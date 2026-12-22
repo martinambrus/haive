@@ -841,7 +841,7 @@ describe('qualification key', () => {
   it.each([
     ['rubricVersion', { rubricVersion: 's5a-v5' }],
     ['promptTemplateSha256', { promptTemplateSha256: sha256('edited instructions') }],
-    ['protocolVersion', { protocolVersion: 's5c-protocol-v2' }],
+    ['protocolVersion', { protocolVersion: 's5c-protocol-v3' }],
   ])('a changed %s changes the key', (name, patch) => {
     expect(keyOf(digestOf(), CONFIG, { ...versions, ...patch })).not.toBe(BASE_KEY);
     expect(
@@ -948,6 +948,19 @@ describe('qualify', () => {
       observations: rows((row) => void (row.calibrationIdentity = h('foreign'))),
     });
     expect(codes(foreign.gate)).toContain('config_mismatch');
+  });
+  it('does not qualify rows stored under protocol v1', () => {
+    const out = qualify({
+      ...base,
+      observations: keyed(
+        (row) =>
+          void ((row.request as { protocolVersion: string }).protocolVersion = 's5c-protocol-v1'),
+      ),
+    });
+    expect(out.qualified).toBe(false);
+    expect(out.gate.failures).toHaveLength(out.gate.requests);
+    for (const failure of out.gate.failures)
+      expect(failure).toMatchObject({ code: 'request_mismatch', detail: 'protocolVersion' });
   });
   it('derives the plan itself: a variant control missing from the rows cannot qualify', () => {
     const withVariants = { ...base, unit: FIX.unit(ALL_KINDS) };

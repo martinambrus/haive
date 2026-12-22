@@ -133,19 +133,9 @@ export function gradePlan(
           valid = false;
         parents.set(op.nodeRef, op.parentRef);
       }
-      if (created.has(op.nodeRef)) {
-        if (
-          !node.title ||
-          !node.body ||
-          node.taskable !== true ||
-          (node.kind ?? 'component') !== 'component'
-        )
-          valid = false;
-      }
-      if (
-        (!existing && !node.codeLinks?.length) ||
-        node.codeLinks?.some((l) => !l.evidence?.trim() || !unit.codePaths?.includes(l.repoPath))
-      )
+      if (created.has(op.nodeRef) && (!node.title || !node.body)) valid = false;
+      // Links are optional, since nothing unbuilt has code to name; a link that is given is checked.
+      if (node.codeLinks?.some((l) => !l.evidence?.trim() || !unit.codePaths?.includes(l.repoPath)))
         valid = false;
       refs.set(op.nodeRef, node);
       ancestry(op.nodeRef);

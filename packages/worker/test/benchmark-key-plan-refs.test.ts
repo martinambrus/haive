@@ -80,6 +80,8 @@ interface PackOptions {
    * declares an item the grader never emits.
    */
   calibration?: 'cite' | 'broken';
+  /** The ideal also edits the target, which the rubric does not list, so without a version. */
+  editsTarget?: boolean;
 }
 
 const CALIBRATION_KINDS = [
@@ -216,6 +218,11 @@ function planPack(opts: PackOptions = {}): Pack {
       : f,
   );
   const { ideal, hard } = planAnswers();
+  if (opts.editsTarget)
+    ideal.ops.push(
+      { op: 'upsert', nodeRef: ROOT_REF, title: 'Target' } as never,
+      { op: 'upsert', nodeRef: 'self', title: 'Target again' } as never,
+    );
   const route = EXECUTION_PATHS[0];
   const triageIdeal = {
     recommended: route,
@@ -458,6 +465,33 @@ describe('bench key-plan-refs', () => {
     expect(gradeCandidate(keyOf(after), PLAN, stale).status).toBe('invalid_output');
   });
 
+  it('accepts a link to a node the prompt shows and the rubric never named', async () => {
+    const ws = await workspace();
+    const cite = (toRef: string) => ({
+      ops: [
+        created('new-x', TARGET, 'src/a.php'),
+        { op: 'link', fromRef: 'new-x', toRef, kind: 'affects' },
+      ],
+    });
+    expect((await ws.run()).code).toBe(0);
+    const key = keyOf(await readPackAt(ws.out));
+    expect(gradeCandidate(key, PLAN, cite(OTHER)).status).not.toBe('invalid_output');
+    expect(gradeCandidate(key, PLAN, cite(`node:${OTHER}`)).status).not.toBe('invalid_output');
+    expect(gradeCandidate(key, PLAN, cite(randomUUID())).status).toBe('invalid_output');
+  });
+
+  it('gives a control that edits the target its captured version', async () => {
+    const ws = await workspace({ editsTarget: true });
+    const got = await ws.run();
+    expect(got.err).toEqual([]);
+    expect(got.code).toBe(0);
+    const ops = unitAnswer(await readPackAt(ws.out), 'ideal').ops.slice(-2);
+    expect(ops.map((o: any) => [o.nodeRef, o.expectedVersion])).toEqual([
+      [TARGET, 3],
+      ['self', 3],
+    ]);
+  });
+
   it('writes a sealed key correction: same input, new key, one more log entry, ready controls', async () => {
     const ws = await workspace();
     const got = await ws.run();
@@ -500,7 +534,7 @@ describe('bench key-plan-refs', () => {
     expect(next.units[PLAN]!.plan).toEqual({
       ...old.units[PLAN]!.plan,
       parentRef: TARGET,
-      existing: { [COMP]: CAPTURED_VERSION },
+      existing: { [TARGET]: 3, [COMP]: CAPTURED_VERSION, [OTHER]: 2 },
     });
     expect(next.units[PLAN]!.criteria).toEqual(old.units[PLAN]!.criteria);
     expect(next.units[TRIAGE]).toEqual(old.units[TRIAGE]);
@@ -548,6 +582,7 @@ describe('bench key-plan-refs', () => {
       { [ROOT_REF]: TARGET, [COMP_REF]: COMP, [PLACEHOLDER_UUID]: COMP },
       { [COMP_REF]: OLD_VERSION },
       { [COMP]: CAPTURED_VERSION },
+      ROOT_REF,
     );
     expect(got.rewritten).toBe(4);
     expect(got.answer.ops).toEqual([
@@ -558,9 +593,12 @@ describe('bench key-plan-refs', () => {
       answer.ops[4],
     ]);
     expect(answer.ops[0]!.nodeRef).toBe(COMP_REF);
-    expect(rewriteControlAnswer(null, {}, {}, {})).toEqual({ answer: null, rewritten: 0 });
+    expect(rewriteControlAnswer(null, {}, {}, {}, ROOT_REF)).toEqual({
+      answer: null,
+      rewritten: 0,
+    });
     const noOps = { ops: 'x' };
-    expect(rewriteControlAnswer(noOps, {}, {}, {}).answer).toBe(noOps);
+    expect(rewriteControlAnswer(noOps, {}, {}, {}, ROOT_REF).answer).toBe(noOps);
   });
 
   it('rebinds the calibration answers so they still materialize', async () => {

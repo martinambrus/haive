@@ -787,6 +787,30 @@ describe('replay: identity inputs', () => {
 });
 
 describe('replay: grader version', () => {
+  // A grading rule can change without a new version string or grader build: the grade's own identity
+  // is then what keeps the stored grade apart from the regrade.
+  it('a changed result under one version and build supersedes the stored grade and keeps it', async () => {
+    const w = await world();
+    const rule = w.gradePort.getMockImplementation()!;
+    w.gradePort.mockImplementation((i) => {
+      const r = rule(i);
+      return {
+        grade: { ...r.grade, status: 'invalid_output', score: 0 },
+        identity: sha256('refused by the earlier rule'),
+      };
+    });
+    const before = await w.run();
+    const stored = canonicalJson(w.rows[0]);
+    w.gradePort.mockImplementation(rule);
+    const after = await w.run();
+    expect(after.status).toBe('appended');
+    expect(after.gradeIdentity).not.toBe(before.gradeIdentity);
+    expect(w.rows).toHaveLength(2);
+    expect(canonicalJson(w.rows[0])).toBe(stored);
+    expect(w.appendSpy.mock.calls.at(-1)![0]).toMatchObject({
+      supersedes: { replayIdentity: before.gradeIdentity },
+    });
+  });
   it('a graded result of another grader version is refused before anything is written', async () => {
     const w = await world();
     const original = w.gradePort.getMockImplementation()!;

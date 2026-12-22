@@ -50,7 +50,7 @@ describe('PR gate item 1: repeated captured-node updates', () => {
   });
   it('keeps creation requirements on nodes created earlier in the patch', () => {
     const output = structuredClone(ideals['plan-expand-c']);
-    output.ops.push({ op: 'upsert', nodeRef: output.ops[0].nodeRef, taskable: false });
+    output.ops.push({ op: 'upsert', nodeRef: output.ops[0].nodeRef, body: null });
     expect(gradeCandidate(key, 'plan-expand-c', output).status).toBe('invalid_output');
   });
 });

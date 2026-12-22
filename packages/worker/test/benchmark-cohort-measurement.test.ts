@@ -42,8 +42,8 @@ describe('shared runtime-cohort derivation', () => {
     });
     const planned = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
     expect({ planHash: planned.planHash, cohortHash: planned.plan.cohortHash }).toEqual({
-      planHash: '410e8348a524debcb7bd3abb7d49c64f357242e1368ed32f1d79fb922bf91422',
-      cohortHash: 'b021542f3530a875c849fafd08c665dc8f92840c947587fba95233ec63d676e4',
+      planHash: '6cde0367a624745b9e40111ef1474baea713f7c5967c358ac6da2f869f2a3ea6',
+      cohortHash: 'b70eaa1417cdd566f4b8929f7973484a341df15972233a27b34e40f0a8b02332',
     });
     const derived = await deriveRuntimeCohort(
       s.pack,
