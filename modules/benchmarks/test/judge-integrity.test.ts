@@ -113,6 +113,14 @@ describe('item3 structural gates precede judging', () => {
       true,
     );
   });
+  it.each(['triage-a', 'plan-expand-c'])('keeps an unsupported check kind a gate in %s', (unit) => {
+    const custom = structuredClone(key);
+    const c = custom.units[unit]!.criteria.find((x) => x.judged && !x.penalty)!;
+    c.structural = { kind: 'containment' };
+    const g = api.gradeCandidate(custom, unit, ideals[unit]);
+    expect(g.judgeItems.map((i) => i.criterionId)).not.toContain(c.id);
+    expect(g.criteria.find((r) => r.id === c.id)!.structuralPassed).toBe(false);
+  });
   it('omits failed primary-fix facts but keeps eligible penalties', () => {
     const r = structuredClone(key.controls['implement-b']!.idealResult!);
     r.tests

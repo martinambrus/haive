@@ -73,7 +73,7 @@ export function gradeTriage(
     .map((c) => c.id);
   // The prompt asks for one or two sentences and never for code names: where the judge reads the
   // fact, a missing anchor is reported and does not score.
-  const judged = unit.criteria.filter((c) => c.judged && c.structural);
+  const judged = unit.criteria.filter((c) => c.judged && c.structural?.kind === 'anchors');
   checks.push(...judged.map((c) => ({ id: `anchors:${c.id}`, passed: matched.includes(c.id) })));
   return result(key, unitId, matched, checks, {
     options,
