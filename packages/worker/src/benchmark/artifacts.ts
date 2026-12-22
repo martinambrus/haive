@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { hashSchema, idSchema } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { visitCredentials } from '@haive/shared/credential-scan';
@@ -30,6 +31,17 @@ export class ArtifactRefusal extends Error {
     this.name = 'ArtifactRefusal';
   }
 }
+
+/** `corrupt` for a second name on a blob: what a publisher meets between another's link and unlink, and
+ *  what a crash there leaves behind. */
+class SecondName extends ArtifactRefusal {
+  constructor() {
+    super('corrupt');
+  }
+}
+/** How often, and how far apart, a publisher reads such a blob again before it lets the refusal stand. */
+export const CLAIM_PAUSES = 500;
+export const CLAIM_PAUSE_MS = 10;
 
 export interface ArtifactLimits {
   blobBytes: number;
@@ -115,9 +127,12 @@ type SyncDirectory = (anchor: string, rel: string) => Promise<void>;
 export interface ArtifactStoreOptions {
   /** Flushes a directory to disk; injected by tests, `syncDirectoryNoFollow` in production. */
   syncDirectory?: SyncDirectory;
-  /** Smaller bounds for a test; production uses `ARTIFACT_LIMITS` and `MAX_STAGING_ENTRIES`. */
+  /** Smaller bounds for a test; production uses `ARTIFACT_LIMITS`, `MAX_STAGING_ENTRIES` and `CLAIM_PAUSES`. */
   limits?: Partial<ArtifactLimits>;
   maxStagingEntries?: number;
+  claimPauses?: number;
+  /** The wait between two reads of a blob another publisher still holds; injected by tests. */
+  claimPause?: () => Promise<unknown>;
 }
 
 export class ArtifactStore {
@@ -129,6 +144,8 @@ export class ArtifactStore {
     private readonly syncDirectory: SyncDirectory,
     private readonly limits: ArtifactLimits,
     private readonly maxStagingEntries: number,
+    private readonly claimPauses: number,
+    private readonly claimPause: () => Promise<unknown>,
   ) {
     this.manifestSchema = makeBundleManifestSchema(limits);
     // The codec bounds entries per array AND keys per object; a member object has five keys.
@@ -180,6 +197,8 @@ export class ArtifactStore {
       opts.syncDirectory ?? syncDirectoryNoFollow,
       { ...ARTIFACT_LIMITS, ...opts.limits },
       opts.maxStagingEntries ?? MAX_STAGING_ENTRIES,
+      opts.claimPauses ?? CLAIM_PAUSES,
+      opts.claimPause ?? (() => sleep(CLAIM_PAUSE_MS)),
     );
     return store;
   }
@@ -309,8 +328,8 @@ export class ArtifactStore {
       throw new ArtifactRefusal('corrupt');
     }
     if (!info) throw new ArtifactRefusal('missing');
-    if (info.kind !== 'file' || info.stats.nlink !== 1 || info.stats.size > maxBytes)
-      throw new ArtifactRefusal('corrupt');
+    if (info.kind !== 'file' || info.stats.size > maxBytes) throw new ArtifactRefusal('corrupt');
+    if (info.stats.nlink !== 1) throw new SecondName();
     let fh: FileHandle | null;
     try {
       fh = await openFileNoFollow(this.root, rel, 'read', { strict: true });
@@ -321,8 +340,9 @@ export class ArtifactStore {
     let data: Buffer;
     try {
       const stat = await fh.stat();
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)
+      if (!stat.isFile() || stat.nlink === 0 || stat.size > maxBytes)
         throw new ArtifactRefusal('corrupt');
+      if (stat.nlink !== 1) throw new SecondName();
       data = Buffer.allocUnsafe(stat.size);
       let filled = 0;
       while (filled < data.length) {
@@ -342,13 +362,19 @@ export class ArtifactStore {
   }
 
   private async existingMatches(hex: string, bytes: Buffer): Promise<boolean> {
-    const existing = await this.readBlob(hex, bytes.length).catch((err: unknown) => {
-      if (err instanceof ArtifactRefusal && err.code === 'missing') return null;
-      throw err;
-    });
-    if (existing === null) return false;
-    if (!existing.equals(bytes)) throw new ArtifactRefusal('corrupt');
-    return true;
+    for (let pauses = 0; ; pauses++) {
+      try {
+        const existing = await this.readBlob(hex, bytes.length);
+        if (!existing.equals(bytes)) throw new ArtifactRefusal('corrupt');
+        return true;
+      } catch (err) {
+        if (err instanceof ArtifactRefusal && err.code === 'missing') return false;
+        // `renameNoFollow` claims a name by link then unlink: a live publisher of the same bytes drops
+        // its second name at once.
+        if (!(err instanceof SecondName) || pauses >= this.claimPauses) throw err;
+        await this.claimPause();
+      }
+    }
   }
 
   /** Flushes the blob's directory and each ancestor up to the root. `ensureDurableDir` skips a

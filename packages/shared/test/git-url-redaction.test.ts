@@ -147,6 +147,13 @@ it.each([
   expect(redactGitText(text)).toContain(text.slice(text.indexOf('then')));
 });
 
+// CPU time of the one call: a loaded runner makes the process wait, which wall time counts and CPU
+// time does not, and no operation count sees a regex backtracking inside the engine. The linear scan
+// of the largest input costs about a tenth of this; rescanning earlier text for each URL costs more.
+const SCAN_CPU_BUDGET_MS = 5_000;
+// Only ends a scan that would never return.
+const SCAN_HANG_GUARD_MS = 60_000;
+
 it.each([
   ['scheme-free text', `'A'.repeat(1_000_000)`, 'input'],
   [
@@ -163,9 +170,9 @@ it.each([
   'bounds diagnostic scanning for %s',
   (_label, input, expected) => {
     // Run the actual exported helper in a killable child: a quadratic regression
-    // must fail within a generous budget instead of hanging the test runner.
+    // must fail instead of hanging the test runner.
     const source = new URL('../src/schemas/git-url.ts', import.meta.url).href;
-    const result = execFileSync(
+    const cpuMs = execFileSync(
       process.execPath,
       [
         '--input-type=module',
@@ -173,16 +180,18 @@ it.each([
         `
     import { redactGitText } from ${JSON.stringify(source)};
     const input = ${input};
+    const before = process.cpuUsage();
     const output = redactGitText(input);
+    const spent = process.cpuUsage(before);
     if (output !== ${expected}) throw new Error('Incorrect diagnostic output');
-    process.stdout.write('complete');
+    process.stdout.write(String((spent.user + spent.system) / 1000));
   `,
       ],
-      { timeout: 5_000, encoding: 'utf8' },
+      { timeout: SCAN_HANG_GUARD_MS, encoding: 'utf8' },
     );
-    expect(result).toBe('complete');
+    expect(Number.parseFloat(cpuMs)).toBeLessThan(SCAN_CPU_BUDGET_MS);
   },
-  10_000,
+  SCAN_HANG_GUARD_MS + 10_000,
 );
 
 it.each([

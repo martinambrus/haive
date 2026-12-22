@@ -1140,6 +1140,9 @@ bounds finalizes `output_overflow` the same way, and any other artifact failure 
 Every directory the root creates has its parent flushed, and every blob publish, an already present blob included, flushes
 the blob's directory chain before it reports success, so a retry after a failed flush never acknowledges an unflushed
 entry; the experiment marker is likewise re-flushed on every mark.
+A blob name is claimed by `link` then `unlink`, so between the two the blob has two names. A reader refuses a second
+name. A publisher of the same bytes reads again for a bounded time, and refuses a name that stays, as a crash between
+the two leaves it until a `bench recover` without `--stamped-before`.
 `settlement.ts` maps terminal evidence to the one `RunResult` the run finalizes with: only an unsent cancellation settles
 `{0,0}` and so releases its reservation, an unknown or unmeasured run keeps the envelope, a stamped zero is refused by the
 database. It keys on structural evidence only (termination cause, the dispatch stamp, verified cleanup, the completion

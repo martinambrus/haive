@@ -19,6 +19,8 @@ import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { visitCredentials } from '@haive/shared/credential-scan';
 import {
   ARTIFACT_LIMITS,
+  CLAIM_PAUSES,
+  CLAIM_PAUSE_MS,
   MAX_STAGING_ENTRIES,
   ArtifactRefusal,
   ArtifactStore,
@@ -182,6 +184,55 @@ describe('blobs', () => {
     await expect(store.putBlob(Buffer.from('diff'))).rejects.toMatchObject({ code: 'corrupt' });
     expect(files(path.join(root, 'staging'))).toEqual([]);
   });
+  // `renameNoFollow` claims a name with link then unlink: a publisher of the same bytes can meet it in between.
+  it('waits out another publisher that still holds a second name on its blob', async () => {
+    const root = tempDir();
+    const winner = path.join(root, 'staging', 'winner');
+    let pauses = 0;
+    const store = await ArtifactStore.open(root, {
+      claimPause: async () => {
+        pauses++;
+        rmSync(winner);
+      },
+    });
+    stores.push(store);
+    const ref = await store.putBlob(Buffer.from('raced'));
+    linkSync(blobFile(root, sha256('raced')), winner);
+    await expect(store.putBlob(Buffer.from('raced'))).resolves.toBe(ref);
+    expect(pauses).toBe(1);
+  });
+  it('refuses a blob whose second name stays, as a crash between link and unlink leaves it', async () => {
+    const root = tempDir();
+    let pauses = 0;
+    const store = await ArtifactStore.open(root, {
+      claimPauses: 3,
+      claimPause: async () => void pauses++,
+    });
+    stores.push(store);
+    await store.putBlob(Buffer.from('raced'));
+    linkSync(blobFile(root, sha256('raced')), path.join(root, 'staging', 'leftover'));
+    await expect(store.putBlob(Buffer.from('raced'))).rejects.toMatchObject({ code: 'corrupt' });
+    expect(pauses).toBe(3);
+  });
+  it('waits out a publisher that claims the name between its check and its claim', async () => {
+    const root = tempDir();
+    const hex = sha256('raced');
+    const winner = path.join(root, 'staging', 'winner');
+    let claim = () => {};
+    // The blob's new directory is flushed after the first existence check and before the claim.
+    const store = await ArtifactStore.open(root, {
+      syncDirectory: async () => claim(),
+      claimPause: async () => rmSync(winner),
+    });
+    stores.push(store);
+    claim = () => {
+      claim = () => {};
+      writeFileSync(blobFile(root, hex), 'raced', { mode: 0o400 });
+      linkSync(blobFile(root, hex), winner);
+    };
+    await expect(store.putBlob(Buffer.from('raced'))).resolves.toBe(artifactRef('blob', hex));
+    expect(files(path.join(root, 'staging'))).toEqual([]);
+  });
   it('a crash after the staging write leaves nothing visible, and recover removes it', async () => {
     const { store, root } = await openStore();
     writeFileSync(path.join(root, 'staging', 'leftover'), 'half', { mode: 0o400 });
@@ -208,6 +259,7 @@ describe('blobs', () => {
       members: 4096,
     });
     expect(MAX_STAGING_ENTRIES).toBe(65536);
+    expect([CLAIM_PAUSES, CLAIM_PAUSE_MS]).toEqual([500, 10]);
   });
   it('refuses one byte over the blob limit and accepts exactly the limit', async () => {
     const store = await ArtifactStore.open(tempDir(), { limits: { blobBytes: 8 } });

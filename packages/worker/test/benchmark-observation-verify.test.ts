@@ -190,7 +190,9 @@ describe('4 verification that hangs or throws', () => {
     let state: 'pending' | 'done' = 'pending';
     const call = w.port.execute(w.req, { proof });
     void call.then(() => (state = 'done'));
-    await reached(() => w.verify.runs === 1);
+    // The hang itself, not only the `run` call: the fake creates the container after real file io, and a
+    // deadline that fires first leaves the cleanup nothing to remove, so `rm` never comes.
+    await reached(() => [...w.verify.table.values()].some((b) => b.release !== undefined));
     await vi.advanceTimersByTimeAsync(TIMEOUTS.verifyMs - 1);
     await pump(20);
     expect(state).toBe('pending');

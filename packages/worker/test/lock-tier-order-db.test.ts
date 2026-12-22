@@ -1251,6 +1251,10 @@ describe.skipIf(!url)(
                 .update(schema.tasks)
                 .set({ updatedAt: T0 })
                 .where(eq(schema.tasks.id, f.taskId));
+              await db
+                .update(schema.taskSteps)
+                .set({ updatedAt: T0 })
+                .where(eq(schema.taskSteps.id, S.id));
               await redriveStalledTasks(
                 db,
                 {
@@ -1379,6 +1383,10 @@ describe.skipIf(!url)(
                   .update(schema.tasks)
                   .set({ updatedAt: T0 })
                   .where(eq(schema.tasks.id, f.taskId));
+                await db
+                  .update(schema.taskSteps)
+                  .set({ updatedAt: T0 })
+                  .where(eq(schema.taskSteps.id, S.id));
                 await redriveStalledTasks(
                   db,
                   {
@@ -1518,7 +1526,14 @@ describe.skipIf(!url)(
               enqueueAdvance: queue,
               queuedInvocationIds: async () => new Set(),
             });
-          else
+          else {
+            // The checkpoint just stamped both rows, and the sweep takes only rows older than its
+            // cutoff: one that reads the clock in the same millisecond finds nothing.
+            await db.update(schema.tasks).set({ updatedAt: T0 }).where(eq(schema.tasks.id, taskId));
+            await db
+              .update(schema.taskSteps)
+              .set({ updatedAt: T0 })
+              .where(eq(schema.taskSteps.id, S.id));
             await redriveStalledTasks(
               db,
               {
@@ -1530,6 +1545,7 @@ describe.skipIf(!url)(
               },
               { staleMs: 0 },
             );
+          }
           expect(queue).toHaveBeenCalledOnce();
           const task = (await taskOf(taskId))!;
           const step = continuationStep();
