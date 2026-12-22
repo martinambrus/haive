@@ -249,20 +249,21 @@ Every criterion has `id`, positive relative `weight` at most 100, and `difficult
 (`easy`, `medium`, `hard`). Its optional `penalty` defaults to false. It must have
 `structural`, `judged`, or both. A criterion with both earns credit only when its
 structural gate passes and its judged fact is established; in a plan unit its
-`code-links` are then only reported and the judged fact alone decides. `requiresPrimaryFix`
+`code-links`, and in a triage unit its `anchors`, are then only reported and the judged fact
+alone decides. `requiresPrimaryFix`
 optionally gates implementation credit on all primary hidden tests passing.
 
 `structural` is one of these strict objects:
 
-| `kind`        | Other fields and evidence required                                                                                                                                                                                                              |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `anchors`     | `paths` and `identifiers` arrays, with at least one entry across them. Raw text must contain an allowed path if paths are listed, and an independent identifier if identifiers are listed. This measures a citation, never its factual meaning. |
-| `review`      | `span` and canonical `severity`; requires a finding with matching changed path, overlapping lines, normalized snippet and coerced severity.                                                                                                     |
-| `code-links`  | Nonempty `paths` array; requires a surviving plan node linking an allowed path. Not a gate when the criterion is also judged.                                                                                                                   |
-| `tests`       | Nonempty `tests` array and `commands` array; all named protected outcomes must pass.                                                                                                                                                            |
-| `commands`    | Nonempty `commands` array; all named verifier command outcomes must pass.                                                                                                                                                                       |
-| `containment` | The trusted verifier's `containmentVerified` observation must be true.                                                                                                                                                                          |
-| `file-report` | Agreement between actual, verifier-reported and candidate-declared changed files.                                                                                                                                                               |
+| `kind`        | Other fields and evidence required                                                                                                                                                                                                                                                            |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchors`     | `paths` and `identifiers` arrays, with at least one entry across them. Raw text must contain an allowed path if paths are listed, and an independent identifier if identifiers are listed. This measures a citation, never its factual meaning. Not a gate when the criterion is also judged. |
+| `review`      | `span` and canonical `severity`; requires a finding with matching changed path, overlapping lines, normalized snippet and coerced severity.                                                                                                                                                   |
+| `code-links`  | Nonempty `paths` array; requires a surviving plan node linking an allowed path. Not a gate when the criterion is also judged.                                                                                                                                                                 |
+| `tests`       | Nonempty `tests` array and `commands` array; all named protected outcomes must pass.                                                                                                                                                                                                          |
+| `commands`    | Nonempty `commands` array; all named verifier command outcomes must pass.                                                                                                                                                                                                                     |
+| `containment` | The trusted verifier's `containmentVerified` observation must be true.                                                                                                                                                                                                                        |
+| `file-report` | Agreement between actual, verifier-reported and candidate-declared changed files.                                                                                                                                                                                                             |
 
 Use only the structural kinds consumed by the unit's grader:
 

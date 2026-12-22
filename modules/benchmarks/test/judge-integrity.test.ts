@@ -99,9 +99,13 @@ describe('item2 grounding is context', () => {
 describe('item3 structural gates precede judging', () => {
   it('omits every gated item and finishes with no fabricated verdicts', () => {
     const custom = structuredClone(key);
-    for (const c of custom.units['triage-a']!.criteria)
-      c.structural = { kind: 'anchors', paths: ['missing.php'], identifiers: [] };
-    const g = api.gradeCandidate(custom, 'triage-a', ideals['triage-a']);
+    for (const c of custom.units['peer-review-c']!.criteria)
+      c.structural = {
+        kind: 'review',
+        span: { path: 'missing.php', startLine: 1, endLine: 1, snippet: 'absent' },
+        severity: 'high',
+      };
+    const g = api.gradeCandidate(custom, 'peer-review-c', ideals['peer-review-c']);
     expect(g.judgeItems).toEqual([]);
     expect(g.status).toBe('graded');
     expect(g.score).toBe(0);

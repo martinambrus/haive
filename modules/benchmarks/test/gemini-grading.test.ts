@@ -153,8 +153,11 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
           const grade = gradeCandidate(key, unitId, minimal);
           expect(
             grade.judgeItems.some((item) => item.criterionId === criterion.id),
-            `${unitId}/${criterion.id} minimal rationale failed anchors gate`,
+            `${unitId}/${criterion.id} minimal rationale never reached the judge`,
           ).toBe(true);
+          const cited = (g: typeof grade) =>
+            g.checks.find((c) => c.id === `anchors:${criterion.id}`)?.passed;
+          expect(cited(grade), `${unitId}/${criterion.id} minimal rationale`).toBe(true);
 
           // Punctuation boundary control: dotless/extensionless variants of dotted identifiers still match
           for (const id of gate.identifiers) {
@@ -167,12 +170,12 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
               rationale: `Verify ${strippedVariant} explicitly in prose.`,
             });
             expect(
-              variantGrade.judgeItems.some((item) => item.criterionId === criterion.id),
+              cited(variantGrade),
               `${unitId}/${criterion.id} failed dotless/extensionless variant "${strippedVariant}"`,
             ).toBe(true);
           }
 
-          // Negative control: rationale missing required anchors never reaches the judge
+          // The prompt asks for one or two sentences, not for names: anchors are reported, not a gate
           const unanchored = {
             recommended: unit.route,
             confidence: 'low',
@@ -181,8 +184,9 @@ describe('Gemini-authored pack grading readiness and fact hygiene', () => {
           const negGrade = gradeCandidate(key, unitId, unanchored);
           expect(
             negGrade.judgeItems.some((item) => item.criterionId === criterion.id),
-            `${unitId}/${criterion.id} unanchored rationale unexpectedly reached judge`,
-          ).toBe(false);
+            `${unitId}/${criterion.id} missing anchors kept the fact from the judge`,
+          ).toBe(true);
+          expect(cited(negGrade), `${unitId}/${criterion.id} unanchored`).toBe(false);
         } else if (gate?.kind === 'code-links') {
           exercisedGateKinds.add('code-links');
           const minimal = {

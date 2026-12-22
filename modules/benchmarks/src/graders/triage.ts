@@ -71,8 +71,13 @@ export function gradeTriage(
         anchorEvidence(native.rationale, c.structural.paths, c.structural.identifiers),
     )
     .map((c) => c.id);
+  // The prompt asks for one or two sentences and never for code names: where the judge reads the
+  // fact, a missing anchor is reported and does not score.
+  const judged = unit.criteria.filter((c) => c.judged && c.structural);
+  checks.push(...judged.map((c) => ({ id: `anchors:${c.id}`, passed: matched.includes(c.id) })));
   return result(key, unitId, matched, checks, {
     options,
+    reportOnly: new Set(judged.map((c) => c.id)),
     answer: raw,
     excerpts: Object.fromEntries(
       unit.criteria.map((c) => [c.id, sourceFields(native.rationale, '$.rationale')]),

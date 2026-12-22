@@ -419,7 +419,10 @@ credit. In a plan unit the judge alone decides a judged criterion (owner decisio
 `code-links` and the keyed dependencies, which are matched through links, are reported as the checks
 `code-links:<criterion>` and `keyed-dependencies` and change neither the score nor what the judge is asked. The
 plan-expand prompt wants a link only where a file already implements a node, so a plan for unbuilt work that
-followed it could score 0 at most. A plan criterion with no judged fact is still decided by its links. Known negatives are judged penalty items; allowed review extras have weight
+followed it could score 0 at most. A plan criterion with no judged fact is still decided by its links. The same holds in a
+triage unit (owner decision 51, 2026-12-22): a judged criterion's `anchors` are reported as `anchors:<criterion>`,
+because the triage prompt asks for one or two sentences and never for code names. Before that, no point of the
+pilot's eight triage-b and triage-c answers reached the judge. A wrong route is still a completed zero. Known negatives are judged penalty items; allowed review extras have weight
 zero and never hide another criterion at the same location. Unknown facts stay
 untriaged. Review reports structural precision over distinct non-neutral findings;
 allowed extras are neutral and unmatched claims exclude matched criteria/extras.

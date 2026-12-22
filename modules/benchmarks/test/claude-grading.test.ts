@@ -162,8 +162,8 @@ describe('Claude-generated pack: grading data and readiness', () => {
     expect(bundled).toEqual([]);
   });
 
-  // A structural anchor is part of the gate in front of the judge, so it may only demand what a
-  // correct answer to the fact necessarily states: every anchor token is a word of the fact itself.
+  // A triage anchor is reported as the check `anchors:<criterion>` and never keeps a fact from the
+  // judge. It still may only name what the fact itself states, or the check says nothing about the fact.
   const anchoredTriage = () =>
     UNITS.flatMap((unit) =>
       key.units[unit]!.kind === 'triage'
@@ -182,7 +182,7 @@ describe('Claude-generated pack: grading data and readiness', () => {
     expect(missing).toEqual([]);
   });
 
-  it('lets a rationale that states only the fact reach the judge for every anchored triage fact', () => {
+  it('cites and reaches the judge for every anchored triage fact a rationale states', () => {
     expect(anchoredTriage().length).toBeGreaterThan(0);
     for (const { unit, c } of anchoredTriage()) {
       const rationale = c.judged!.fact.replace(/^The rationale\s+/, '');
@@ -195,6 +195,10 @@ describe('Claude-generated pack: grading data and readiness', () => {
         grade.judgeItems.map((i) => i.criterionId),
         `${unit}/${c.id}: ${rationale}`,
       ).toContain(c.id);
+      expect(
+        grade.checks.find((x) => x.id === `anchors:${c.id}`)?.passed,
+        `${unit}/${c.id}: ${rationale}`,
+      ).toBe(true);
     }
   });
 
@@ -255,7 +259,7 @@ describe('Claude-generated pack: grading data and readiness', () => {
     }
   });
 
-  it('would refuse a fact whose anchor demands a token the fact does not name (the control can fail)', () => {
+  it('reports a missing anchor when it demands a token the fact does not name (the control can fail)', () => {
     const crafted = copy(key);
     const c = crafted.units['triage-a']!.criteria.find((x) => x.id === 'dead-live')!;
     (c.structural as { identifiers: string[] }).identifiers = ['NotInTheFact'];
@@ -264,7 +268,8 @@ describe('Claude-generated pack: grading data and readiness', () => {
       confidence: 'medium',
       rationale: c.judged!.fact.replace(/^The rationale\s+/, ''),
     });
-    expect(grade.judgeItems.map((i) => i.criterionId)).not.toContain('dead-live');
+    expect(grade.checks.find((x) => x.id === 'anchors:dead-live')?.passed).toBe(false);
+    expect(grade.judgeItems.map((i) => i.criterionId)).toContain('dead-live');
   });
 
   it('refuses a fact that bundles a contrast, a reason, an alternative or a second claim', () => {
@@ -375,7 +380,7 @@ describe('Claude-generated pack: adversarial controls', () => {
     }
   });
 
-  own('withholds a fact whose structural anchor is absent from the rationale', () => {
+  own('lets the judge alone decide a triage fact the rationale states without naming code', () => {
     const answer = {
       recommended: 'quick_bugfix',
       confidence: 'high',
@@ -383,10 +388,13 @@ describe('Claude-generated pack: adversarial controls', () => {
     };
     const grade = gradeCandidate(key, 'triage-a', answer);
     const asked = grade.judgeItems.map((i) => i.criterionId);
-    expect(asked).not.toContain('bug-repro');
-    expect(asked).not.toContain('false-cause');
-    expect(asked).not.toContain('dead-live');
-    expect(asked).toEqual(expect.arrayContaining(['accepts-dst-cause', 'rate-table-is-live']));
+    expect(asked).toEqual(
+      expect.arrayContaining([...positives('triage-a'), 'accepts-dst-cause', 'rate-table-is-live']),
+    );
+    for (const id of ['bug-repro', 'false-cause', 'dead-live'])
+      expect(grade.checks.find((c) => c.id === `anchors:${id}`)?.passed, id).toBe(false);
+    expect(oracle(grade, positives('triage-a')).score).toBe(100);
+    expect(oracle(grade, []).score).toBe(0);
   });
 
   it('applies the 0.8 withhold when the review does not request changes', () => {
