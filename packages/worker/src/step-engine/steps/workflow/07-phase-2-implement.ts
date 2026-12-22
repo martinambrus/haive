@@ -464,7 +464,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
       }
       if (claim.kind === 'undelivered') {
         throw new Error(
-          `The task this one waited for did not deliver this work: ${claim.reason}. Retry this step to implement it anyway.`,
+          `The task this one waited for did not deliver this work: ${claim.reason}. Use Retry to implement it in this task; Retry with AI cannot repair this.`,
         );
       }
       if (claim.kind === 'adjust') {

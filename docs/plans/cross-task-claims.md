@@ -288,7 +288,9 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
       when nothing eligible remains; claim waits never count as issue failures or spend fix-loop
       budget. Built 2026-12-22. **As built:** partial mode needs a `verified` claim admission; any other
       plan runs level by level with a warning.
-   8. Single-mode whole-task park before `07`, the admin switch and idle threshold, acceptance.
+   8. Single-mode whole-task park before `07`, the admin switch and idle threshold, acceptance. Built
+      2026-12-22. **As built:** adjusted paths are admitted again when a revisit applies them; a task whose
+      holders supplied all its work skips the review steps, which refuse an empty change set.
 
    **Settled defaults** (recommendations accepted under the owner's overnight rule, 2026-12-20):
    - Free siblings and later independent issues run in persisted batches; internal dependencies
