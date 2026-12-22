@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { isLockNotAvailable, lockStepRows, schema, type DbTx } from '@haive/database';
 import {
@@ -317,6 +318,12 @@ export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims
   }
 }
 
+/** A repair that gates implementation fails the step, so it outwaits contention that an
+ * observation write gives up on. Late waits run while the repository key is held, so they stay
+ * under the 1 s another writer waits for that key. */
+const CLAIM_REPAIR_LIMITS = { repositoryLockMs: 5_000, lateLockMs: 750 };
+const CLAIM_REPAIR_BACKOFF_MS = [500, 2_000];
+
 /** Before any implementation pipeline, including persisted detect replay. A missing claim
  * is retried using durable bounded planning inputs; no implementation dispatch can overtake
  * a failed enforced admission. The master observation switch still disables all this work. */
@@ -464,7 +471,7 @@ export async function repairSprintClaimBeforeImplementation(
           currentOutput = current.output as Record<string, unknown> | null;
           await guardClaimWrite(ctx, tx);
         },
-        {},
+        parking && verifiedBeforeRepair ? CLAIM_REPAIR_LIMITS : {},
         async (tx, repositoryId, hotspots) => {
           if (parking) {
             const coverage = await recordClaimDependencies(
@@ -512,15 +519,20 @@ export async function repairSprintClaimBeforeImplementation(
     } catch (err) {
       if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
       ctx.throwIfCancelled();
-      if (attempt === 0 && isLockNotAvailable(err)) {
-        ctx.logger.warn({ err }, 'cross-task admission lock timed out; retrying once');
+      const gating = parking && verifiedBeforeRepair;
+      if (isLockNotAvailable(err) && attempt < (gating ? CLAIM_REPAIR_BACKOFF_MS.length : 1)) {
+        ctx.logger.warn({ err }, 'cross-task admission lock timed out; retrying');
+        if (gating) {
+          await delay(CLAIM_REPAIR_BACKOFF_MS[attempt]);
+          ctx.throwIfCancelled();
+        }
         continue;
       }
       ctx.logger.warn(
         { err, taskId: ctx.taskId, taskStepId: ctx.taskStepId },
         'cross-task missing-claim repair failed; admission remains unverified',
       );
-      if (parking && verifiedBeforeRepair) throw err;
+      if (gating) throw err;
       return;
     }
   }
