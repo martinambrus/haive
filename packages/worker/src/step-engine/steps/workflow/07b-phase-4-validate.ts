@@ -36,6 +36,7 @@ import {
   CHANGE_UNREAD_AFTER_FIX_LEAD,
   changedFilesBlock,
   collectImplementationFiles,
+  implementationSupplied,
   fileCoverage,
   NO_CHANGE_SET_FALLBACK,
   isDocsOnlyChange,
@@ -670,6 +671,10 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       'An implementation-validator agent checks the code against the approved spec (logic, edge cases, refactoring impact, dead code, UI language, review dimensions) and loops a fixer agent until valid.',
     requiresCli: false,
     cliRoles: STEP_CLI_ROLES['07b-phase-4-validate'],
+  },
+
+  async shouldRun(ctx: StepContext): Promise<boolean> {
+    return !(await implementationSupplied(ctx));
   },
 
   // Fix-loop: if validation still reports issues after its internal fixer loop, route

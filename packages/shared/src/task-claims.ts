@@ -59,6 +59,8 @@ import {
   TASK_CLAIM_TERMINAL_STATUSES,
   type TaskClaimView,
 } from './task-claim-paths.js';
+import { recordClaimDependencies, type SprintClaimAdmission } from './task-claim-dependencies.js';
+import { logger } from './logger/index.js';
 
 /** Durable protocol states, exported at the existing claims entry point.
  * Infer from storage to keep the closed unions identical without a database → shared cycle. */
@@ -166,6 +168,93 @@ async function recordOverlaps(
   }
 }
 
+/** Steps 1 and 2 of the claim write order, inside the caller's transaction and before its plan
+ * write: the repository key, then the repository row (KEY SHARE). Null when the row is gone. */
+export async function lockTaskClaimRepository(
+  tx: DbTx,
+  repositoryId: string,
+  waitMs: number,
+): Promise<string[] | null> {
+  await boundedLockWait(
+    tx,
+    async () => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repositoryId)}, 0))`,
+      );
+    },
+    waitMs,
+  );
+  const [repo] = await boundedLockWait(
+    tx,
+    () =>
+      tx
+        .select({ hotspots: schema.repositories.claimHotspots })
+        .from(schema.repositories)
+        .where(eq(schema.repositories.id, repositoryId))
+        .for('key share'),
+    waitMs,
+  );
+  return repo?.hotspots ?? null;
+}
+
+/** Step 5 for units a release revisit moved to other paths, under lockTaskClaimRepository and the
+ * caller's ownership fence. The claim only grows and keeps its tenure and components. */
+export async function admitAdjustedClaimUnits(
+  tx: DbTx,
+  taskId: string,
+  repositoryId: string,
+  admission: SprintClaimAdmission,
+  units: { kind: TaskClaimUnitKind; key: string; estimatedFiles: string[] }[],
+  hotspots: string[],
+  parking: boolean,
+): Promise<void> {
+  const leaf = <T>(take: () => Promise<T>) => boundedLockWait(tx, take, LATE_LOCK_WAIT_MS);
+  const [claim] = await leaf(() =>
+    tx
+      .select({
+        expectedFiles: schema.taskClaims.expectedFiles,
+        truncated: schema.taskClaims.expectedFilesTruncated,
+      })
+      .from(schema.taskClaims)
+      .where(eq(schema.taskClaims.taskId, taskId))
+      .for('no key update'),
+  );
+  if (!claim) {
+    logger.warn({ taskId }, 'adjusted claim paths not admitted: the task has no claim');
+    return;
+  }
+  const adjusted = units.map((unit) => {
+    const { files, truncated } = boundClaimPaths(unit.estimatedFiles);
+    return { kind: unit.kind, key: unit.key, files, incomplete: truncated || !files.length };
+  });
+  const held = boundClaimPaths(claim.expectedFiles);
+  const paths = boundClaimPaths(units.flatMap((unit) => unit.estimatedFiles));
+  const added = paths.files.filter((file) => !held.files.includes(file));
+  // Cut the additions, not the union: a sorted cap would drop paths the task already holds.
+  const room = MAX_TASK_CLAIM_FILES - held.files.length;
+  await leaf(() =>
+    tx
+      .update(schema.taskClaims)
+      .set({
+        expectedFiles: boundClaimPaths([...held.files, ...added.slice(0, room)]).files,
+        expectedFilesTruncated:
+          claim.truncated || held.truncated || paths.truncated || added.length > room,
+      })
+      .where(eq(schema.taskClaims.taskId, taskId)),
+  );
+  if (parking)
+    await leaf(() =>
+      recordClaimDependencies(
+        tx,
+        taskId,
+        repositoryId,
+        { ...admission, units: adjusted },
+        hotspots,
+      ),
+    );
+  await leaf(() => recordOverlaps(tx, repositoryId, taskId, hotspots, MAX_TASK_CLAIM_FILES));
+}
+
 type ClaimInput = {
   taskId: string;
   expectedFiles: string[];
@@ -193,26 +282,8 @@ async function mutateClaim(
   if (!task?.repositoryId || task.type !== 'workflow') return;
   const repositoryId = task.repositoryId;
   await db.transaction(async (tx) => {
-    await boundedLockWait(
-      tx,
-      async () => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repositoryId)}, 0))`,
-        );
-      },
-      limits.repositoryLockMs,
-    );
-    const [repo] = await boundedLockWait(
-      tx,
-      () =>
-        tx
-          .select({ hotspots: schema.repositories.claimHotspots })
-          .from(schema.repositories)
-          .where(eq(schema.repositories.id, repositoryId))
-          .for('key share'),
-      limits.repositoryLockMs,
-    );
-    if (!repo || !(await claimsEnabled())) return;
+    const hotspots = await lockTaskClaimRepository(tx, repositoryId, limits.repositoryLockMs);
+    if (!hotspots || !(await claimsEnabled())) return;
     // The planning callback writes DAG rows before the step/task fence; bound each late wait
     // so a concurrent task delete or Retry cannot pin the repository observation transaction.
     if (beforeWrite) await boundedLockWait(tx, () => beforeWrite(tx), limits.lateLockMs);
@@ -228,15 +299,11 @@ async function mutateClaim(
     if (!current) return;
     await boundedLockWait(tx, () => write(tx, repositoryId), limits.lateLockMs);
     if (afterWrite)
-      await boundedLockWait(
-        tx,
-        () => afterWrite(tx, repositoryId, repo.hotspots),
-        limits.lateLockMs,
-      );
+      await boundedLockWait(tx, () => afterWrite(tx, repositoryId, hotspots), limits.lateLockMs);
     // Foreign task event FKs must not wait indefinitely behind a concurrent task deletion.
     await boundedLockWait(
       tx,
-      () => recordOverlaps(tx, repositoryId, taskId, repo.hotspots, limits.maxFiles),
+      () => recordOverlaps(tx, repositoryId, taskId, hotspots, limits.maxFiles),
       limits.lateLockMs,
     );
   });

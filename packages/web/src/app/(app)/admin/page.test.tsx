@@ -2,10 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import AdminPage from './page';
 import {
   buttons,
+  controls,
   createRenderer,
   findAll,
   fire,
+  isDisabled,
   textOf,
+  valueOf,
   type Host,
   type Renderer,
 } from '../../../../test/render-tree';
@@ -66,7 +69,11 @@ const GETS: Record<string, unknown> = {
   '/admin/config/cli-soft-timeout': { enabled: true, percent: 80 },
   '/admin/config/cli-timeout-ladder': { baseMinutes: 30, ladder: '30,60', rungs: [30, 60] },
   '/admin/config/ide': on,
-  '/admin/config/cross-task-claims': on,
+  '/admin/config/cross-task-claims': {
+    enabled: true,
+    parkEnabled: false,
+    holderIdleMinutes: 60,
+  },
   '/admin/config/plan-canvas': on,
   '/admin/config/task-types': { customEnabled: false, moduleEnabled: false },
   '/admin/config/registration-mode': { mode: 'open' },
@@ -523,5 +530,74 @@ describe('admin page: Gemini project settings protection', () => {
     await view.flush();
     expect(findSwitch(view, /Gemini project settings protection/).props.checked).toBe(true);
     expect(textOf(view.tree())).toContain('save refused');
+  });
+});
+
+describe('admin page: cross-task claims card', () => {
+  const PATH = '/admin/config/cross-task-claims';
+  const PARK = /wait for work another task claimed first/;
+  const MINUTES = /minutes before a blocking task waiting on a person is flagged/;
+
+  async function card(claims: {
+    enabled: boolean;
+    parkEnabled: boolean;
+    holderIdleMinutes: number;
+  }) {
+    const stock = GETS[PATH];
+    GETS[PATH] = claims;
+    const view = await mount({ enabled: true });
+    GETS[PATH] = stock;
+    openTabWith(view, /Cross-task claims/);
+    net.calls = [];
+    return view;
+  }
+  const control = (view: Renderer, name: RegExp) => {
+    const found = controls(view.tree(), name)[0];
+    expect(found, `a control named ${name}`).toBeDefined();
+    return found!;
+  };
+  const puts = () => net.calls.filter((call) => call.method === 'PUT');
+  const stored = { enabled: true, parkEnabled: false, holderIdleMinutes: 60 };
+
+  it('disables parking and says why while claims are off', async () => {
+    const view = await card({ ...stored, enabled: false });
+    expect(isDisabled(control(view, PARK))).toBe(true);
+    expect(textOf(view.tree())).toContain('Unavailable while claims are off.');
+  });
+
+  it('sends only the park switch with the current claims value', async () => {
+    const view = await card(stored);
+    expect(isDisabled(control(view, PARK))).toBe(false);
+    expect(textOf(view.tree())).not.toContain('Unavailable while claims are off.');
+    fire.check(control(view, PARK), true);
+    await view.flush();
+    expect(puts()).toEqual([
+      { method: 'PUT', path: PATH, body: { enabled: true, parkEnabled: true } },
+    ]);
+    expect(control(view, PARK).props.checked).toBe(true);
+  });
+
+  it('saves the idle minutes on Save, and refuses a fraction without a request', async () => {
+    const view = await card(stored);
+    const save = () => {
+      let at = control(view, MINUTES).parent;
+      while (at && buttons(view.tree(), /^save/, at).length === 0) at = at.parent;
+      fire.click(buttons(view.tree(), /^save/, at!)[0]!);
+    };
+    expect(valueOf(control(view, MINUTES))).toBe('60');
+    fire.type(control(view, MINUTES), '1.5');
+    view.draw();
+    save();
+    await view.flush();
+    expect(puts()).toEqual([]);
+    expect(textOf(view.tree())).toContain('between 1 and 10080');
+
+    fire.type(control(view, MINUTES), '45');
+    view.draw();
+    save();
+    await view.flush();
+    expect(puts()).toEqual([
+      { method: 'PUT', path: PATH, body: { enabled: true, holderIdleMinutes: 45 } },
+    ]);
   });
 });

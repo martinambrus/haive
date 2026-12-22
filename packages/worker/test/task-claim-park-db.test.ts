@@ -21,7 +21,11 @@ import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registrati
 import * as sandboxKill from '../src/sandbox/sandbox-kill.js';
 import * as worktreePermissions from '../src/repo/worktree-permissions.js';
 import { computeTaskTiming } from '@haive/shared/timing';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -33,6 +37,7 @@ import {
   wakeTaskClaimWaiters,
   type ClaimResume,
 } from '@haive/shared/task-claims';
+import { MERGE_LANDED_EVENT } from '@haive/shared/merge-left-open';
 import { parkForClaims, pollClaimPark } from '../src/queues/task-claim-park.js';
 import { foldCliParkOnResume, foldOrphanedCliParkOnBoot } from '../src/queues/cli-park-timing.js';
 import { redriveStalledTasks } from '../src/queues/stalled-redrive.js';
@@ -71,6 +76,8 @@ import {
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
+import { phase4ValidateStep } from '../src/step-engine/steps/workflow/07b-phase-4-validate.js';
+import { codeReviewStep } from '../src/step-engine/steps/workflow/08c-code-review.js';
 
 // No queue, network, Docker or provider is reachable through this fixture.
 vi.mock('../../api/src/db.js', () => ({ getDb: () => handoffs.db }));
@@ -86,7 +93,8 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   let ctx: StepContext, params: AdvanceStepParams;
   let planner: string, generation: string, repository: string;
   let holders: { taskId: string; claimedAt: string }[];
-  let globalPaused = false;
+  let globalPaused = false,
+    parkingOff = false;
   let enabled = true,
     configFailed = false,
     incorporated = false;
@@ -149,6 +157,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     vi.spyOn(configService, 'getBoolean').mockImplementation(async (key) => {
       if (key === CONFIG_KEYS.GLOBAL_PAUSE) return globalPaused;
       if (configFailed) throw new Error('configuration unavailable');
+      if (parkingOff && key === CONFIG_KEYS.CROSS_TASK_PARK_ENABLED) return false;
       return enabled;
     });
   });
@@ -164,6 +173,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   beforeEach(async () => {
     enabled = true;
     globalPaused = false;
+    parkingOff = false;
     configFailed = false;
     incorporated = false;
     enqueue.mockReset();
@@ -322,6 +332,82 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         }),
       })
       .where(eq(schema.cliInvocations.id, journal.revisit.invocationId!));
+  }
+  /** Ends a holder the way production does: its claim, the landing event when it merged, and the
+   * release derived from those. A completed holder with no landing is what `keep` leaves. */
+  async function endHolder(i: number, how: 'landed' | 'keep') {
+    const h = holders[i]!;
+    await db
+      .insert(schema.taskClaims)
+      .values({ taskId: h.taskId, repositoryId: repository, claimedAt: h.claimedAt });
+    if (how === 'landed')
+      await db.insert(schema.taskEvents).values({
+        taskId: h.taskId,
+        eventType: MERGE_LANDED_EVENT,
+        payload: {
+          claimTenure: h.claimedAt,
+          mergeStage: 'feature',
+          baseShaBefore: 'c'.repeat(40),
+          baseShaAfter: 'b'.repeat(40),
+          landedOn: 'main',
+          landedAt: new Date().toISOString(),
+          repoPath: '/fixture',
+          dir: '/fixture',
+        },
+      });
+    expect(await recordTaskClaimRelease(db, h.taskId)).toBe(true);
+    expect(
+      await db.query.taskClaimReleases.findFirst({
+        where: eq(schema.taskClaimReleases.holderTaskId, h.taskId),
+      }),
+    ).toMatchObject({ outcome: how === 'landed' ? 'landed' : 'ended_without_landing' });
+  }
+  /** The worker dies mid-park: the queued poll is lost. The stalled sweep re-drives the step and
+   * that job goes through the real pickup, which re-arms the park's poll chain. */
+  async function restartMidPark(stepId: string) {
+    await db
+      .update(schema.repositories)
+      .set({ storagePath: '/fixture' })
+      .where(eq(schema.repositories.id, repository));
+    await db
+      .update(schema.tasks)
+      .set({ cliProviderId: provider, runListSnapshot: [stepId], updatedAt: new Date(0) })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    await db
+      .update(schema.taskSteps)
+      .set({ updatedAt: new Date(0) })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    handoffs.jobs.length = 0;
+    const wake = vi.fn(async (..._job: unknown[]) => {});
+    await redriveStalledTasks(
+      db,
+      {
+        enqueueAdvance: wake,
+        enqueueStart: async () => {},
+        failTask: async () => false,
+        queuedTaskJobs: async () => ({ starts: new Set(), steps: new Set() }),
+        queuedInvocationIds: async () => new Set(),
+        stepHeld: () => false,
+        redriveRetryDelaysMs: [],
+      },
+      { staleMs: 120_000 },
+    );
+    const mine = wake.mock.calls.filter((job) => job[0] === ctx.taskId);
+    expect(mine).toEqual([[ctx.taskId, owner, stepId, 0, 1]]);
+    const parkId = (await parked()).id;
+    handoffs.jobs.length = 0;
+    await processTaskJob({
+      name: 'advance-step',
+      data: { taskId: ctx.taskId, userId: owner, stepId, round: 0, epoch: 1 },
+      opts: {},
+      attemptsMade: 0,
+    } as Parameters<typeof processTaskJob>[0]);
+    expect(handoffs.jobs).toMatchObject([
+      { name: 'advance-step', options: { deduplication: { id: `claim-poll-${parkId}-1` } } },
+    ]);
+    expect((await row()).claimWaitId).toBe(parkId);
+    ctx.epoch = 1;
+    params = { ...params, epoch: 1 };
   }
   it('writes one fenced identity, retains work and stamps both rows at exactly the same precision', async () => {
     const before = await row();
@@ -1835,7 +1921,33 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     ]);
     expect(output.degradedNote).toBeUndefined();
   });
-  it('drives resolveDagPhase through the claim park, both releases and the resume to completion', async () => {
+  /** Points the task at a real, clean checkout, runs `body`, and removes it. */
+  async function inCleanTree(body: (tree: string) => Promise<void>) {
+    const tree = mkdtempSync(join(tmpdir(), 'claim-park-tree-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+          cwd: tree,
+          stdio: 'pipe',
+        });
+      git('init', '-q', '-b', 'main');
+      git('commit', '-q', '--allow-empty', '-m', 'base');
+      await db
+        .update(schema.taskSteps)
+        .set({ output: { baseBranch: 'main', worktreePath: tree } })
+        .where(
+          and(
+            eq(schema.taskSteps.taskId, ctx.taskId),
+            eq(schema.taskSteps.stepId, '01-worktree-setup'),
+          ),
+        );
+      await body(tree);
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  }
+  /** The real DAG executor over a three-level plan, with agents and Git stubbed. */
+  async function dagWorld() {
     const h = await partialDag();
     stepRegistry.override(dagExecuteStep);
     await db
@@ -1922,6 +2034,13 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       }
       throw new Error('DAG did not reach a barrier');
     };
+    const restore = () => {
+      for (const spy of [...spies, opened]) spy.mockRestore();
+    };
+    return { h, opened, issues, drive, restore };
+  }
+  it('drives resolveDagPhase through the claim park, both releases and the resume to completion', async () => {
+    const { h, opened, issues, drive, restore } = await dagWorld();
     try {
       const blocked = await drive();
       expect(blocked).toMatchObject({
@@ -1963,7 +2082,133 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect(new Set(opened.mock.calls.map((call) => call[1])).size).toBe(5);
       expect(opened).toHaveBeenCalledTimes(5);
     } finally {
-      for (const spy of [...spies, opened]) spy.mockRestore();
+      restore();
+    }
+  });
+  it('accepts a DAG waiter: free levels, park, restart, one landed and one kept holder, supplied drop, completion', async () => {
+    // Holder 0 holds only A and holder 1 only B.
+    for (const [i, key] of [
+      [0, 'B'],
+      [1, 'A'],
+    ] as const)
+      await db
+        .delete(schema.taskClaimDependencies)
+        .where(
+          and(
+            eq(schema.taskClaimDependencies.holderTaskId, holders[i]!.taskId),
+            eq(schema.taskClaimDependencies.unitKey, key),
+          ),
+        );
+    const { h, opened, issues, drive, restore } = await dagWorld();
+    const byKey = async () => new Map((await issues()).map((i) => [i.issueKey, i]));
+    try {
+      const blocked = await drive();
+      if (blocked.resolved) throw new Error('park');
+      expect(blocked.result.status).toBe('claim_blocked');
+      expect((await byKey()).get('FREE')).toMatchObject({ mergeStatus: 'clean' });
+      expect((await byKey()).get('LATER')).toMatchObject({ mergeStatus: 'clean' });
+      await handleResult(db, queueContext(), '06c-dag-execute', blocked.result);
+      await restartMidPark('06c-dag-execute');
+
+      await endHolder(0, 'landed');
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      expect(merge).not.toHaveBeenCalled();
+      await endHolder(1, 'keep');
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      expect(merge).toHaveBeenCalledTimes(1);
+      const journal = (await parked()).resumeState as ClaimResume;
+      await db
+        .update(schema.cliInvocations)
+        .set({
+          startedAt: new Date(),
+          endedAt: new Date(),
+          exitCode: 0,
+          rawOutput: JSON.stringify({
+            decisions: [
+              {
+                unitKey: 'A',
+                action: 'drop',
+                reason: 'Holder built it',
+                disposition: 'supplied_by_holder',
+              },
+              { unitKey: 'B', action: 'keep' },
+            ],
+          }),
+        })
+        .where(eq(schema.cliInvocations.id, journal.revisit.invocationId!));
+      expect(await poll()).toMatchObject({ status: 'woken' });
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect(await drive()).toMatchObject({ resolved: true });
+
+      const done = await byKey();
+      expect(done.get('A')).toMatchObject({
+        resolution: 'supplied_by_holder',
+        cliInvocationId: null,
+        worktreePath: null,
+      });
+      for (const key of ['B', 'FREE', 'LATER', 'DEPENDENT'])
+        expect(done.get(key)).toMatchObject({ outcome: 'completed', mergeStatus: 'clean' });
+      expect(opened).toHaveBeenCalledTimes(4);
+      expect(merge).toHaveBeenCalledTimes(1);
+      const levels = await db
+        .select()
+        .from(schema.taskDagLevels)
+        .where(eq(schema.taskDagLevels.dagPlanId, h.plan.id));
+      expect(levels.every((level) => level.checkpointedAt !== null)).toBe(true);
+      const output = await dagExecuteStep.apply(ctx, {
+        detected: { mode: 'dag', issueCount: 5, levelCount: 3 },
+        formValues: {},
+        llmOutput: null,
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect(output.dropped).toEqual([
+        expect.objectContaining({ issueKey: 'A', disposition: 'supplied_by_holder' }),
+      ]);
+      // One supplied issue of five still leaves a change of its own to review; all of them, none.
+      expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(true);
+      await db
+        .update(schema.taskDagIssues)
+        .set({ resolution: 'supplied_by_holder', filesModified: [] })
+        .where(eq(schema.taskDagIssues.dagPlanId, h.plan.id));
+      await inCleanTree(async () => {
+        expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(false);
+      });
+    } finally {
+      restore();
+    }
+  });
+  it('accepts Proceed anyway on a DAG waiter: released at once with no release rows', async () => {
+    const { issues, drive, restore } = await dagWorld();
+    try {
+      const blocked = await drive();
+      if (blocked.resolved) throw new Error('park');
+      await handleResult(db, queueContext(), '06c-dag-execute', blocked.result);
+      const helper = new URL('../../api/src/lib/task-claim-proceed.ts', import.meta.url).pathname;
+      const { proceedClaimPark } = await import(helper);
+      await proceedClaimPark(db, ctx.taskId, owner, (await parked()).id);
+      expect((await parked()).state).toBe('proceeded');
+      expect(await row()).toMatchObject({ claimWaitId: null, waitingStartedAt: null });
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect(await drive()).toMatchObject({ resolved: true });
+      expect((await issues()).map((i) => `${i.issueKey}:${i.outcome}`).sort()).toEqual(
+        ['A', 'B', 'DEPENDENT', 'FREE', 'LATER'].map((key) => `${key}:completed`),
+      );
+      expect(merge).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select()
+          .from(schema.taskClaimReleases)
+          .where(eq(schema.taskClaimReleases.repositoryId, repository)),
+      ).toEqual([]);
+    } finally {
+      restore();
     }
   });
   it('batch publication rolls back on Stop, epoch/generation loss and required checkpoint failure', async () => {
@@ -2344,4 +2589,407 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       }
     },
   );
+
+  describe('single-agent plan before 07', () => {
+    const STEP = '07-phase-2-implement';
+    const SPEC = 'SINGLE-SPEC add the export button';
+    let cli: typeof schema.cliProviders.$inferSelect;
+    let round = 0;
+
+    beforeEach(async () => {
+      round = 0;
+      cli = (await db.query.cliProviders.findFirst({
+        where: eq(schema.cliProviders.id, provider),
+      }))!;
+      stepRegistry.override(phase2ImplementStep);
+      await db
+        .update(schema.tasks)
+        .set({
+          currentStepId: STEP,
+          cliProviderId: provider,
+          description: SPEC,
+          autoContinue: false,
+        })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      await db
+        .update(schema.taskSteps)
+        .set({
+          output: {
+            mode: 'single',
+            claimAdmission: {
+              version: 1,
+              planningGeneration: generation,
+              sourceGeneration: 0,
+              state: 'verified',
+              claimWritten: true,
+              units: [{ kind: 'single', key: 'spec', files: ['a.ts'], incomplete: false }],
+            },
+          },
+        })
+        .where(eq(schema.taskSteps.id, planner));
+      await db
+        .update(schema.taskSteps)
+        .set({
+          stepId: STEP,
+          stepIndex: 7,
+          title: 'implement',
+          status: 'pending',
+          startedAt: null,
+          detectOutput: null,
+          output: null,
+        })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      await db
+        .update(schema.taskSteps)
+        .set({ output: { baseBranch: 'main', sandboxWorktreePath: '/workspace' } })
+        .where(
+          and(
+            eq(schema.taskSteps.taskId, ctx.taskId),
+            eq(schema.taskSteps.stepId, '01-worktree-setup'),
+          ),
+        );
+      await db
+        .insert(schema.taskClaims)
+        .values({ taskId: ctx.taskId, repositoryId: repository, expectedFiles: ['a.ts'] });
+      await db
+        .delete(schema.taskClaimDependencies)
+        .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+      await db.insert(schema.taskClaimDependencies).values(
+        holders.map((h) => ({
+          waiterTaskId: ctx.taskId,
+          planningGeneration: generation,
+          unitKind: 'single' as const,
+          unitKey: 'spec',
+          repositoryId: repository,
+          holderTaskId: h.taskId,
+          holderClaimedAt: h.claimedAt,
+          overlapFiles: ['a.ts'],
+        })),
+      );
+      params = { ...params, stepDef: phase2ImplementStep };
+      handoffs.jobs.length = 0;
+    });
+
+    const advance = (formValues?: Record<string, unknown>) =>
+      advanceStep({
+        ...params,
+        db,
+        epoch: ctx.epoch!,
+        round,
+        providers: [cli],
+        moduleDeactivation: null,
+        stepDef: phase2ImplementStep,
+        formValues,
+      });
+    const submit = async () => {
+      expect((await advance()).status).toBe('waiting_form');
+      return advance({ instructions: '' });
+    };
+    const runs = () =>
+      db
+        .select()
+        .from(schema.cliInvocations)
+        .where(eq(schema.cliInvocations.taskStepId, ctx.taskStepId))
+        .orderBy(schema.cliInvocations.createdAt);
+    const handle = async (result: Awaited<ReturnType<typeof advance>>) =>
+      handleResult(
+        db,
+        { ...queueContext(), currentStepId: STEP, runListSnapshot: [STEP] },
+        STEP,
+        result,
+      );
+    const parkSingle = async () => {
+      const result = await submit();
+      expect(result).toMatchObject({
+        status: 'claim_blocked',
+        units: [{ kind: 'single', key: 'spec', estimatedFiles: ['a.ts'] }],
+      });
+      expect(await runs()).toHaveLength(0);
+      await handle(result);
+      expect((await row()).claimWaitId).toBe((await parked()).id);
+      return result;
+    };
+    const settle = async (decision: Record<string, unknown>, landed = false) => {
+      for (let i = 0; i < 2; i++) await release(i);
+      if (landed)
+        await db
+          .update(schema.taskClaimReleases)
+          .set({ outcome: 'landed', landedCommit: 'b'.repeat(40), landedBase: 'main' })
+          .where(eq(schema.taskClaimReleases.repositoryId, repository));
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      const journal = (await parked()).resumeState as ClaimResume;
+      await db
+        .update(schema.cliInvocations)
+        .set({
+          startedAt: new Date(),
+          endedAt: new Date(),
+          exitCode: 0,
+          rawOutput: JSON.stringify({ decisions: [{ unitKey: 'spec', ...decision }] }),
+        })
+        .where(eq(schema.cliInvocations.id, journal.revisit.invocationId!));
+      expect(await poll()).toMatchObject({ status: 'woken' });
+      dispatch.mockClear();
+    };
+    const lastPrompt = async () => (await runs()).at(-1)!.prompt!;
+    const ADJUSTED = 'Adjusted scope after waiting for another task';
+
+    it('C1 parks before any implementation run', async () => {
+      await parkSingle();
+      expect((await row()).status).toBe('pending');
+      expect((await parked()).state).toBe('waiting');
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+    it('C2 a kept unit dispatches exactly one unadjusted run', async () => {
+      await parkSingle();
+      await settle({ action: 'keep' });
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await lastPrompt()).not.toContain(ADJUSTED);
+    });
+    it('C3 an adjusted unit reaches the prompt as fenced data', async () => {
+      await parkSingle();
+      await settle({
+        action: 'adjust',
+        description: 'ONLY-THE-REMAINING-WIRING',
+        estimatedFiles: ['wiring.ts'],
+      });
+      expect((await advance()).status).toBe('waiting_cli');
+      const prompt = await lastPrompt();
+      const block = prompt.slice(prompt.indexOf(ADJUSTED));
+      expect(prompt).toContain(ADJUSTED);
+      // One fenced block holds both: nothing may close it between the markers and the text.
+      const inside = '(?:(?!END UNTRUSTED)[\\s\\S])*';
+      expect(block).toMatch(
+        new RegExp(
+          `BEGIN UNTRUSTED AGENT TEXT${inside}ONLY-THE-REMAINING-WIRING${inside}wiring\\.ts${inside}END UNTRUSTED AGENT TEXT`,
+        ),
+      );
+    });
+    it('K2 an adjusted spec held by an earlier claim parks the next pass', async () => {
+      const claimant = randomUUID();
+      await db.insert(schema.tasks).values({
+        id: claimant,
+        userId: owner,
+        repositoryId: repository,
+        type: 'workflow',
+        title: 'other holder',
+        status: 'running',
+      });
+      await db.insert(schema.taskClaims).values({
+        taskId: claimant,
+        repositoryId: repository,
+        expectedFiles: ['c.ts'],
+        claimedAt: '2026-01-01 00:00:00.000000',
+      });
+      await parkSingle();
+      await settle({ action: 'adjust', description: 'Moved', estimatedFiles: ['c.ts'] });
+      expect(
+        await db
+          .select()
+          .from(schema.taskClaimDependencies)
+          .where(eq(schema.taskClaimDependencies.holderTaskId, claimant)),
+      ).toMatchObject([{ unitKind: 'single', unitKey: 'spec', state: 'unresolved' }]);
+      expect(await advance()).toMatchObject({ status: 'claim_blocked' });
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+    it('C4 work supplied by the holder is not implemented again', async () => {
+      await parkSingle();
+      await settle(
+        { action: 'drop', reason: 'Holder built it', disposition: 'supplied_by_holder' },
+        true,
+      );
+      expect(await advance()).toMatchObject({ status: 'done' });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await row()).output).toMatchObject({ source: 'claim_supplied', filesTouched: [] });
+    });
+    it('C5 undelivered work fails with the reason and a Retry implements it', async () => {
+      await parkSingle();
+      await settle({
+        action: 'drop',
+        reason: 'HOLDER-ABANDONED-IT',
+        disposition: 'undelivered',
+      });
+      expect((await advance()).status).toBe('failed');
+      expect((await row()).errorMessage).toContain('HOLDER-ABANDONED-IT');
+      expect((await row()).errorMessage).toMatch(/retry/i);
+      expect(dispatch).not.toHaveBeenCalled();
+      await resetStepAndDownstream(db, ctx.taskId, STEP, 0, 0, false, [], null);
+      await db
+        .update(schema.tasks)
+        .set({ status: 'running', currentStepId: STEP })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      const epoch = (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }))!
+        .orchestrationEpoch;
+      const again = () =>
+        advanceStep({
+          ...params,
+          db,
+          epoch,
+          providers: [cli],
+          moduleDeactivation: null,
+          stepDef: phase2ImplementStep,
+          formValues: { instructions: '' },
+        });
+      let result = await again();
+      if (result.status === 'waiting_form') result = await again();
+      expect(result.status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    it('C6 Proceed anyway resumes the parked step and dispatches', async () => {
+      await parkSingle();
+      const helper = new URL('../../api/src/lib/task-claim-proceed.ts', import.meta.url).pathname;
+      const { proceedClaimPark } = await import(helper);
+      await proceedClaimPark(db, ctx.taskId, owner, (await parked()).id);
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    /** Answers the revisit that the last release started, then lets it publish. */
+    const decide = async (decision: Record<string, unknown>) => {
+      const journal = (await parked()).resumeState as ClaimResume;
+      await db
+        .update(schema.cliInvocations)
+        .set({
+          startedAt: new Date(),
+          endedAt: new Date(),
+          exitCode: 0,
+          rawOutput: JSON.stringify({ decisions: [{ unitKey: 'spec', ...decision }] }),
+        })
+        .where(eq(schema.cliInvocations.id, journal.revisit.invocationId!));
+      expect(await poll()).toMatchObject({ status: 'woken' });
+      dispatch.mockClear();
+    };
+    it('accepts a single-agent waiter: restart mid-park, a holder lands, the work is dropped as supplied', async () => {
+      await parkSingle();
+      await restartMidPark(STEP);
+      await endHolder(0, 'landed');
+      await endHolder(1, 'keep');
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      expect(merge).toHaveBeenCalledTimes(1);
+      await decide({
+        action: 'drop',
+        reason: 'Holder built it',
+        disposition: 'supplied_by_holder',
+      });
+      expect(await advance()).toMatchObject({ status: 'done' });
+      expect((await row()).output).toMatchObject({ source: 'claim_supplied', filesTouched: [] });
+      // The revisit is the only run the step ever had.
+      expect(await runs()).toHaveLength(1);
+      expect(dispatch).not.toHaveBeenCalled();
+      // Nothing of its own changed, so the steps that refuse an empty change set are skipped,
+      // until a later step writes something.
+      await inCleanTree(async (tree) => {
+        for (const step of [phase4ValidateStep, codeReviewStep])
+          expect(await step.shouldRun!(ctx)).toBe(false);
+        writeFileSync(join(tree, 'late.test.ts'), 'x\n');
+        for (const step of [phase4ValidateStep, codeReviewStep])
+          expect(await step.shouldRun!(ctx)).toBe(true);
+      });
+    });
+    it('accepts a single-agent waiter whose holders all kept: no merge, one run on the current base', async () => {
+      await parkSingle();
+      await endHolder(0, 'keep');
+      await endHolder(1, 'keep');
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      await decide({ action: 'keep' });
+      expect(merge).not.toHaveBeenCalled();
+      expect(((await parked()).resumeState as ClaimResume).merge.status).toBe('skipped');
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await runs()).toHaveLength(2);
+      expect(await lastPrompt()).not.toContain(ADJUSTED);
+    });
+    it('G1 parking off dispatches and never parks', async () => {
+      parkingOff = true;
+      expect((await submit()).status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    it.each(['released', 'proceeded', 'bypassed'] as const)(
+      'G2 a %s edge does not park',
+      async (state) => {
+        await db
+          .update(schema.taskClaimDependencies)
+          .set({ state, resolvedAt: new Date().toISOString() as never })
+          .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+        expect((await submit()).status).toBe('waiting_cli');
+      },
+    );
+    it('G3 a pass whose implementation run exists is not parked', async () => {
+      const edges = await db
+        .select()
+        .from(schema.taskClaimDependencies)
+        .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+      await db
+        .delete(schema.taskClaimDependencies)
+        .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+      expect((await submit()).status).toBe('waiting_cli');
+      await db.insert(schema.taskClaimDependencies).values(edges);
+      // in flight
+      expect((await advance()).status).toBe('waiting_cli');
+      // finished without answering and superseded for a re-dispatch
+      await db
+        .update(schema.cliInvocations)
+        .set({ supersededAt: new Date() })
+        .where(eq(schema.cliInvocations.taskStepId, ctx.taskStepId));
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      // unharvested
+      await db
+        .update(schema.cliInvocations)
+        .set({ startedAt: new Date(), endedAt: new Date(), exitCode: 0, rawOutput: 'done' })
+        .where(
+          and(
+            eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+            isNull(schema.cliInvocations.supersededAt),
+          ),
+        );
+      expect((await advance()).status).toBe('done');
+    });
+    it('G3b a run dispatched without the pass marker is still not parked', async () => {
+      const edges = await db
+        .select()
+        .from(schema.taskClaimDependencies)
+        .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+      await db
+        .delete(schema.taskClaimDependencies)
+        .where(eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId));
+      expect((await submit()).status).toBe('waiting_cli');
+      await db.insert(schema.taskClaimDependencies).values(edges);
+      // A pass dispatched by code without the marker: only its run row protects it.
+      await db
+        .update(schema.taskSteps)
+        .set({ detectOutput: sql`${schema.taskSteps.detectOutput} - 'implementationStarted'` })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect((await advance()).status).toBe('waiting_cli');
+      await db
+        .update(schema.cliInvocations)
+        .set({ startedAt: new Date(), endedAt: new Date(), exitCode: 0, rawOutput: 'done' })
+        .where(eq(schema.cliInvocations.taskStepId, ctx.taskStepId));
+      expect((await advance()).status).toBe('done');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    it('G4 a fix round is not parked', async () => {
+      round = 1;
+      await db.update(schema.tasks).set({ currentRound: 1 }).where(eq(schema.tasks.id, ctx.taskId));
+      await db
+        .update(schema.taskSteps)
+        .set({ round: 1 })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      await db.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'fix_loop.requested',
+        payload: { round: 1, diagnosis: 'broken', sourceStepId: '08-phase-5-verify' },
+      });
+      expect((await submit()).status).toBe('waiting_cli');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+    it('G5 a submitted form on a waiting_form row is not wedged', async () => {
+      expect((await advance()).status).toBe('waiting_form');
+      expect((await row()).status).toBe('waiting_form');
+      const result = await advance({ instructions: '' });
+      expect(result.status).toBe('claim_blocked');
+      await handle(result);
+      expect(await row()).toMatchObject({ status: 'pending', claimWaitId: (await parked()).id });
+      expect(handoffs.jobs.length).toBeGreaterThan(0);
+    });
+  });
 });

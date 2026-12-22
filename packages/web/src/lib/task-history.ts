@@ -292,6 +292,13 @@ function outcome(
       return { message: 'Application outcomes were not confirmed per insight.', tone: 'warning' };
     }
   }
+  if (step.stepId === '07-phase-2-implement' && output.source === 'claim_supplied') {
+    return {
+      message:
+        'The work was already delivered by a task this one waited for; nothing was implemented.',
+      tone: 'neutral',
+    };
+  }
   if (
     step.isPinnedFixTarget ||
     step.stepId === '07-phase-2-implement' ||

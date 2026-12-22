@@ -41,6 +41,12 @@ type CliRetentionUsage = {
   dispatchPromptBytes: number;
 };
 
+type CrossTaskClaimsSettings = {
+  enabled: boolean;
+  parkEnabled: boolean;
+  holderIdleMinutes: number;
+};
+
 /** Runtime governor settings. Every number is 0 = auto-derive from this host. */
 type RuntimeLimitsSettings = {
   enabled: boolean;
@@ -232,6 +238,8 @@ function AdminPageInner() {
   const [savingIde, setSavingIde] = useState(false);
   const [claimsEnabled, setClaimsEnabled] = useState<boolean | null>(null);
   const [savingClaims, setSavingClaims] = useState(false);
+  const [claimParkEnabled, setClaimParkEnabled] = useState(false);
+  const [holderIdleInput, setHolderIdleInput] = useState('');
   const [planCanvasEnabled, setPlanCanvasEnabled] = useState<boolean | null>(null);
   const [registrationMode, setRegistrationMode] = useState<RegistrationMode | null>(null);
   const [savingRegistrationMode, setSavingRegistrationMode] = useState(false);
@@ -383,7 +391,7 @@ function AdminPageInner() {
           '/admin/config/cli-timeout-ladder',
         ),
         api.get<{ enabled: boolean }>('/admin/config/ide'),
-        api.get<{ enabled: boolean }>('/admin/config/cross-task-claims'),
+        api.get<CrossTaskClaimsSettings>('/admin/config/cross-task-claims'),
         api.get<{ enabled: boolean }>('/admin/config/plan-canvas'),
         api.get<{ customEnabled: boolean; moduleEnabled: boolean }>('/admin/config/task-types'),
         api.get<{ mode: RegistrationMode }>('/admin/config/registration-mode'),
@@ -447,6 +455,8 @@ function AdminPageInner() {
       setTimeoutRungs(timeoutLadderData.rungs);
       setIdeEnabled(ideData.enabled);
       setClaimsEnabled(claimsData.enabled);
+      setClaimParkEnabled(claimsData.parkEnabled);
+      setHolderIdleInput(String(claimsData.holderIdleMinutes));
       setPlanCanvasEnabled(planCanvasData.enabled);
       setTaskTypes(taskTypesData);
       setRegistrationMode(registrationModeData.mode);
@@ -1069,18 +1079,37 @@ function AdminPageInner() {
     }
   }
 
-  async function setClaims(next: boolean) {
+  // A PUT carries the current claims value plus the one field being changed.
+  async function saveClaims(
+    enabled: boolean,
+    change: Partial<Omit<CrossTaskClaimsSettings, 'enabled'>> = {},
+  ) {
     setSavingClaims(true);
     try {
-      const result = await api.put<{ enabled: boolean }>('/admin/config/cross-task-claims', {
-        enabled: next,
+      const result = await api.put<CrossTaskClaimsSettings>('/admin/config/cross-task-claims', {
+        enabled,
+        ...change,
       });
       setClaimsEnabled(result.enabled);
+      if (change.parkEnabled !== undefined) setClaimParkEnabled(result.parkEnabled);
+      if (change.holderIdleMinutes !== undefined) {
+        setHolderIdleInput(String(result.holderIdleMinutes));
+      }
+      setError(null);
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Failed to save claims setting');
     } finally {
       setSavingClaims(false);
     }
+  }
+
+  function saveHolderIdleMinutes(enabled: boolean) {
+    const minutes = Number(holderIdleInput);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
+      setError('Minutes must be a whole number between 1 and 10080.');
+      return;
+    }
+    void saveClaims(enabled, { holderIdleMinutes: minutes });
   }
 
   async function setPlanCanvas(next: boolean) {
@@ -2718,10 +2747,44 @@ function AdminPageInner() {
               type="checkbox"
               checked={claimsEnabled}
               disabled={savingClaims}
-              onChange={(e) => void setClaims(e.target.checked)}
+              onChange={(e) => void saveClaims(e.target.checked)}
             />
             {claimsEnabled ? 'Enabled' : 'Disabled'}
           </label>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={claimParkEnabled}
+              disabled={!claimsEnabled || savingClaims}
+              onChange={(e) => void saveClaims(claimsEnabled, { parkEnabled: e.target.checked })}
+            />
+            Wait for work another task claimed first
+          </label>
+          {!claimsEnabled && (
+            <p className="text-xs text-neutral-400">Unavailable while claims are off.</p>
+          )}
+          <MarkdownView body='When on, a task that overlaps a task started before it waits for that work: it runs the parts that do not collide, then parks until the other task finishes. "Proceed anyway" on the task page releases it. Off by default. Changes take effect within about 30 seconds.' />
+          <div className="mt-3 flex items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs text-neutral-400">
+              Minutes before a blocking task waiting on a person is flagged
+              <input
+                type="number"
+                min={1}
+                max={10080}
+                value={holderIdleInput}
+                onChange={(e) => setHolderIdleInput(e.target.value)}
+                className="w-24 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100"
+              />
+            </label>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={savingClaims}
+              onClick={() => saveHolderIdleMinutes(claimsEnabled)}
+            >
+              {savingClaims ? 'Saving...' : 'Save'}
+            </Button>
+          </div>
         </Card>
       )}
 

@@ -7,7 +7,10 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
-import { configService, logger } from '@haive/shared';
+import { CONFIG_KEYS, configService, logger } from '@haive/shared';
+import { taskClaimsLockKey } from '@haive/shared/task-claims';
+import { selectClaimBatch } from '../src/step-engine/dag-claim-batches.js';
+import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
 import {
   advanceClaimContinuation,
   MAX_CLAIM_REVISIT_RETRIES,
@@ -772,6 +775,221 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     });
     expect(issue).toMatchObject({ description: 'New description', estimatedFiles: ['new.ts'] });
     expect(prepare).toHaveBeenCalledTimes(1);
+  });
+  describe('paths a revisit adjusts', () => {
+    let claimant: string;
+    /** The waiter claimed at 11:30; C holds c.ts without any edge, since no unit named it. */
+    async function claimBeside(claimedAt: string) {
+      claimant = randomUUID();
+      await db.insert(schema.tasks).values({
+        id: claimant,
+        userId: foreign,
+        repositoryId: repo,
+        type: 'workflow',
+        title: 'other holder',
+        status: 'running',
+      });
+      await db.insert(schema.taskClaims).values([
+        {
+          taskId: ctx.taskId,
+          repositoryId: repo,
+          expectedFiles: ['a.ts', 'b.ts'],
+          claimedAt: '2026-12-20 11:30:00.000000',
+        },
+        { taskId: claimant, repositoryId: repo, expectedFiles: ['c.ts'], claimedAt },
+      ]);
+    }
+    async function decide() {
+      await release(0, 'ended_without_landing');
+      await release(1, 'ended_without_landing');
+      await advance();
+      await finish([
+        { unitKey: 'A', action: 'adjust', description: 'Moved', estimatedFiles: ['c.ts'] },
+        { unitKey: 'B', action: 'keep' },
+      ]);
+    }
+    const edges = () =>
+      db
+        .select()
+        .from(schema.taskClaimDependencies)
+        .where(
+          and(
+            eq(schema.taskClaimDependencies.waiterTaskId, ctx.taskId),
+            eq(schema.taskClaimDependencies.holderTaskId, claimant),
+          ),
+        );
+    const claim = async () =>
+      (await db.query.taskClaims.findFirst({
+        where: eq(schema.taskClaims.taskId, ctx.taskId),
+      }))!;
+    it('K1 an adjusted path held by an earlier claim gets an edge and defers the unit', async () => {
+      await claimBeside('2026-12-20 11:15:00.000000');
+      await decide();
+      expect((await advance()).status).toBe('complete');
+      expect(await edges()).toMatchObject([
+        { unitKey: 'A', planningGeneration: generation, state: 'unresolved' },
+      ]);
+      expect(await claim()).toMatchObject({
+        expectedFiles: ['a.ts', 'b.ts', 'c.ts'],
+        claimedAt: '2026-12-20 11:30:00',
+      });
+      const events = await db
+        .select()
+        .from(schema.taskEvents)
+        .where(
+          and(
+            eq(schema.taskEvents.taskId, ctx.taskId),
+            eq(schema.taskEvents.eventType, 'task.claim_overlap_observed'),
+          ),
+        );
+      expect(events.map((event) => event.payload)).toMatchObject([{ files: ['c.ts'] }]);
+      await db.insert(schema.taskDagLevels).values([
+        { dagPlanId: plan, level: 0, issueKeys: ['A', 'B'] },
+        { dagPlanId: plan, level: 1, issueKeys: ['C'] },
+      ]);
+      const selection = await selectClaimBatch(
+        db,
+        ctx,
+        (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, ctx.taskStepId),
+        }))!,
+        (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, plan) }))!,
+        await db
+          .select()
+          .from(schema.taskDagLevels)
+          .where(eq(schema.taskDagLevels.dagPlanId, plan))
+          .orderBy(schema.taskDagLevels.level),
+      );
+      const issues = await db
+        .select()
+        .from(schema.taskDagIssues)
+        .where(eq(schema.taskDagIssues.dagPlanId, plan));
+      const id = (key: string) => issues.find((issue) => issue.issueKey === key)!.id;
+      expect(selection).toMatchObject({ kind: 'batch', batch: { issueIds: [id('B')] } });
+    });
+    it('K3 a later claim on an adjusted path makes no edge', async () => {
+      await claimBeside('2026-12-20 11:45:00.000000');
+      await decide();
+      expect((await advance()).status).toBe('complete');
+      expect(await edges()).toEqual([]);
+    });
+    it('K4 parking off at apply time extends the claim and records no edge', async () => {
+      await claimBeside('2026-12-20 11:15:00.000000');
+      await decide();
+      await expect(
+        advance({
+          cut: async (stage: string) => {
+            if (stage === 'decision') throw new Error('CRASH_DECISION');
+          },
+        }),
+      ).rejects.toThrow('CRASH_DECISION');
+      const config = vi.mocked(configService.getBoolean);
+      const original = config.getMockImplementation()!;
+      config.mockImplementation(async (key: string) => key !== CONFIG_KEYS.CROSS_TASK_PARK_ENABLED);
+      try {
+        expect((await advance()).status).toBe('complete');
+      } finally {
+        config.mockImplementation(original);
+      }
+      expect((await claim()).expectedFiles).toEqual(['a.ts', 'b.ts', 'c.ts']);
+      expect(await edges()).toEqual([]);
+    });
+    it('K6 a full claim keeps what it holds and reports the paths it cannot add', async () => {
+      const held = Array.from({ length: 199 }, (_, i) => `held/${String(i).padStart(3, '0')}.ts`);
+      await claimBeside('2026-12-20 11:15:00.000000');
+      await db
+        .update(schema.taskClaims)
+        .set({ expectedFiles: held })
+        .where(eq(schema.taskClaims.taskId, ctx.taskId));
+      await release(0, 'ended_without_landing');
+      await release(1, 'ended_without_landing');
+      await advance();
+      // Two new paths, one free slot; both sort before every held path.
+      await finish([
+        { unitKey: 'A', action: 'adjust', description: 'Moved', estimatedFiles: ['a1.ts', 'c.ts'] },
+        { unitKey: 'B', action: 'keep' },
+      ]);
+      expect((await advance()).status).toBe('complete');
+      const claimed = await claim();
+      expect(claimed.expectedFiles).toHaveLength(200);
+      expect(claimed.expectedFiles).toEqual(expect.arrayContaining(held));
+      expect(claimed.expectedFilesTruncated).toBe(true);
+    });
+    it('K5 a busy claims key retries with nothing written, then applies', async () => {
+      await claimBeside('2026-12-20 11:15:00.000000');
+      await decide();
+      const bounded = { claimLockMs: 100 };
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)}, 0))`,
+        );
+        expect((await advance(bounded)).status).toBe('retry');
+      });
+      expect((await journal()).applied).toBe(false);
+      expect((await claim()).expectedFiles).toEqual(['a.ts', 'b.ts']);
+      const issue = await db.query.taskDagIssues.findFirst({
+        where: and(
+          eq(schema.taskDagIssues.dagPlanId, plan),
+          eq(schema.taskDagIssues.issueKey, 'A'),
+        ),
+      });
+      expect(issue!.description).toBe('First');
+      expect((await advance(bounded)).status).toBe('complete');
+      expect(await edges()).toHaveLength(1);
+    });
+    /** Run one advance while this process holds the claims key, and call `meanwhile` once that
+     * advance waits for it. Releasing the key then lets it go on. */
+    async function whileWaitingForKey(meanwhile: () => Promise<void>) {
+      let pending!: ReturnType<typeof advance>;
+      await db.transaction(async (holder) => {
+        await holder.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)}, 0))`,
+        );
+        pending = advance();
+        await pollLockBarrier(async () => {
+          const [row] = await db.execute(
+            sql`select count(*)::int as waiting from pg_locks where locktype = 'advisory' and not granted`,
+          );
+          return (row as { waiting: number }).waiting > 0;
+        });
+        await meanwhile();
+      });
+      return { pending };
+    }
+    const unitRows = () =>
+      sql`select 1 from task_dag_issues where dag_plan_id = ${plan} and issue_key = 'A'`;
+    const stepRow = () => sql`select 1 from task_steps where id = ${ctx.taskStepId}`;
+    it('K7 waiting for the claims key holds no row of the units or the step', async () => {
+      await claimBeside('2026-12-20 11:15:00.000000');
+      await decide();
+      const { pending } = await whileWaitingForKey(async () => {
+        await db.transaction(async (probe) => {
+          await probe.execute(sql`${unitRows()} for update nowait`);
+          await probe.execute(sql`${stepRow()} for update nowait`);
+        });
+      });
+      expect((await pending).status).toBe('complete');
+    });
+    it.each(['unit', 'step'] as const)(
+      'K8 a locked %s row ends the publish, gives the claims key back and retries',
+      async (locked) => {
+        await claimBeside('2026-12-20 11:15:00.000000');
+        await decide();
+        let pending!: ReturnType<typeof advance>;
+        await db.transaction(async (rowHolder) => {
+          ({ pending } = await whileWaitingForKey(async () => {
+            await rowHolder.execute(sql`${locked === 'unit' ? unitRows() : stepRow()} for update`);
+          }));
+          const first = await Promise.race([
+            pending,
+            new Promise<string>((resolve) => setTimeout(() => resolve('still blocked'), 5_000)),
+          ]);
+          expect(first).toMatchObject({ status: 'retry' });
+        });
+        await pending;
+        expect((await advance()).status).toBe('complete');
+      },
+    );
   });
   it('retains supplied-by-holder drop evidence, satisfies dependents only after merged sync, and reports undelivered scope', async () => {
     await release(0);

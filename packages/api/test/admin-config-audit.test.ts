@@ -148,6 +148,12 @@ vi.mock('@haive/shared', async (importOriginal) => {
     },
   };
 });
+// The real reader goes through shared's own config module, which the mock above does not reach.
+vi.mock('@haive/shared/task-claims', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/task-claims')>()),
+  holderIdleThresholdMinutes: async () =>
+    Number(h.stored.get('config:workflow:crossTaskHolderIdleMinutes') ?? 60),
+}));
 
 import { Hono } from 'hono';
 import {
@@ -308,7 +314,12 @@ const ROUTES: Route[] = [
     b: { enabled: true },
   },
   flag('browser-access', true),
-  flag('cross-task-claims', true),
+  {
+    name: 'cross-task-claims',
+    initial: { enabled: true, parkEnabled: false, holderIdleMinutes: 60 },
+    a: { enabled: false, parkEnabled: true, holderIdleMinutes: 30 },
+    b: { enabled: true, parkEnabled: false, holderIdleMinutes: 90 },
+  },
   flag('plan-canvas', true),
   {
     name: 'task-types',

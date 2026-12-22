@@ -43,6 +43,7 @@ import {
 import { validateAllowlist } from '@haive/shared/egress';
 import { resolveHouseRulesEnabled } from '@haive/shared/global-kb';
 import { resolveCustomToolsEnabled } from '@haive/shared/modularity-server';
+import { holderIdleThresholdMinutes } from '@haive/shared/task-claims';
 import { getDb } from '../db.js';
 import { getRedis } from '../redis.js';
 import { hashPassword } from '../auth/password.js';
@@ -1474,17 +1475,35 @@ adminRoutes.put('/config/plan-canvas', async (c) => {
   return c.json({ enabled });
 });
 
+const crossTaskClaimsSchema = z.object({
+  enabled: z.boolean(),
+  parkEnabled: z.boolean().optional(),
+  holderIdleMinutes: z.number().int().min(1).max(10080).optional(),
+});
+
 adminRoutes.get('/config/cross-task-claims', async (c) => {
   return c.json({
     enabled: await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true),
+    parkEnabled: await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false),
+    holderIdleMinutes: await holderIdleThresholdMinutes(),
   });
 });
+
 adminRoutes.put('/config/cross-task-claims', async (c) => {
-  const { enabled } = planCanvasSchema.parse(await c.req.json());
+  const { enabled, parkEnabled, holderIdleMinutes } = crossTaskClaimsSchema.parse(
+    await c.req.json(),
+  );
   await saveConfig(c.get('userId'), 'cross-task-claims', {
     enabled: [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, enabled, true],
+    parkEnabled: [CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, parkEnabled, false],
+    holderIdleMinutes: [CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES, holderIdleMinutes, 60],
   });
-  return c.json({ enabled });
+  return c.json({
+    enabled,
+    parkEnabled:
+      parkEnabled ?? (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false)),
+    holderIdleMinutes: holderIdleMinutes ?? (await holderIdleThresholdMinutes()),
+  });
 });
 
 const taskTypesSchema = z.object({ customEnabled: z.boolean(), moduleEnabled: z.boolean() });

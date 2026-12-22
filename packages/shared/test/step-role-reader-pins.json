@@ -2684,7 +2684,7 @@
     "symbol": "outcome",
     "context": "EqualsEqualsEqualsToken",
     "value": "07-phase-2-implement",
-    "count": 1,
+    "count": 2,
     "reason": "Physical step identity for UI, forms or history; summary data does not replace execution identity."
   },
   {
@@ -5142,6 +5142,22 @@
     "value": "07-phase-2-implement",
     "count": 1,
     "reason": "Legacy workflow implementation admission: repair its 06b claim before any pipeline or replay; no role output is consumed here."
+  },
+  {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "advanceStepWithinNonce.runPipeline",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Claim park gate of the single-agent implementation step, after its form and before its dispatch; no role output is consumed here."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_impl-changes.ts",
+    "symbol": "holdersSuppliedAll.implement",
+    "context": "loadPreviousStepOutput",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Cross-task claims: reads whether holders delivered the whole implementation, to skip the review steps; a physical step output, not a result role."
   },
   {
     "file": "packages/worker/src/step-engine/task-claims.ts",

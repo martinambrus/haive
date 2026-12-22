@@ -41,6 +41,12 @@ vi.mock('@haive/shared', async (importOriginal) => ({
     },
   },
 }));
+// The real reader goes through shared's own config module, which the mock above does not reach.
+vi.mock('@haive/shared/task-claims', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/task-claims')>()),
+  holderIdleThresholdMinutes: async () =>
+    Number(h.stored.get('config:workflow:crossTaskHolderIdleMinutes') ?? 60),
+}));
 
 import { Hono } from 'hono';
 import { CONFIG_KEYS } from '@haive/shared';
@@ -103,13 +109,58 @@ describe('/admin/config/cross-task-claims', () => {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   it('defaults on, persists the switch, validates values and refuses non-admins', async () => {
-    expect(await (await request('GET')).json()).toEqual({ enabled: true });
+    expect(await (await request('GET')).json()).toEqual({
+      enabled: true,
+      parkEnabled: false,
+      holderIdleMinutes: 60,
+    });
     expect((await request('PUT', { enabled: false })).status).toBe(200);
     expect(h.writes).toEqual([[CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, 'false']]);
-    expect(await (await request('GET')).json()).toEqual({ enabled: false });
+    expect(await (await request('GET')).json()).toEqual({
+      enabled: false,
+      parkEnabled: false,
+      holderIdleMinutes: 60,
+    });
     expect((await request('PUT', { enabled: 'false' })).status).toBe(400);
     h.role = 'user';
     expect((await request('GET')).status).toBe(403);
     expect((await request('PUT', { enabled: true })).status).toBe(403);
+  });
+
+  it('persists parking and the idle threshold, and answers with every current value', async () => {
+    const res = await request('PUT', { enabled: true, parkEnabled: true, holderIdleMinutes: 30 });
+    const saved = { enabled: true, parkEnabled: true, holderIdleMinutes: 30 };
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(saved);
+    expect(h.writes).toEqual([
+      [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, 'true'],
+      [CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, 'true'],
+      [CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES, '30'],
+    ]);
+    expect(await (await request('GET')).json()).toEqual(saved);
+
+    h.writes = [];
+    const only = await request('PUT', { enabled: false });
+    expect(await only.json()).toEqual({ ...saved, enabled: false });
+    expect(h.writes).toEqual([[CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, 'false']]);
+
+    for (const holderIdleMinutes of [1, 10080]) {
+      const edge = await request('PUT', { enabled: true, holderIdleMinutes });
+      expect(edge.status, String(holderIdleMinutes)).toBe(200);
+    }
+  });
+
+  it('refuses a bad threshold or park flag and writes nothing', async () => {
+    for (const bad of [
+      { holderIdleMinutes: 0 },
+      { holderIdleMinutes: 10081 },
+      { holderIdleMinutes: 1.5 },
+      { holderIdleMinutes: '30' },
+      { parkEnabled: 'true' },
+    ]) {
+      const res = await request('PUT', { enabled: true, ...bad });
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(h.writes).toEqual([]);
   });
 });

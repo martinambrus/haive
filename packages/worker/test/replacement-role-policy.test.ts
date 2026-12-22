@@ -39,7 +39,18 @@ describe('pinned effective host role policy', () => {
     const ownShouldRun = vi.fn(() => false);
     const own = { ...replacement(), shouldRun: ownShouldRun };
     const effective = resolveTaskStep(rolePin(2), PRODUCER, registry(own))!;
-    const context = {} as Parameters<NonNullable<StepDefinition['shouldRun']>>[0];
+    // The host reads whether holders delivered the work: here no implementation and no DAG rows.
+    const context = {
+      taskId: 'task',
+      db: {
+        select: () => ({
+          from: () => ({
+            where: () =>
+              Object.assign(Promise.resolve([]), { orderBy: () => ({ limit: async () => [] }) }),
+          }),
+        }),
+      },
+    } as unknown as Parameters<NonNullable<StepDefinition['shouldRun']>>[0];
     expect(effective.shouldRun ? await effective.shouldRun(context) : true).toBe(true);
     expect(ownShouldRun).not.toHaveBeenCalled();
     expect(resolveTaskStep({}, PRODUCER, registry(own))!.shouldRun).toBe(ownShouldRun);

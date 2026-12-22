@@ -1,5 +1,6 @@
 // Real advisory-lock ordering and durable admission require PostgreSQL; variants use pure tests.
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, isLockNotAvailable, schema, type Database } from '@haive/database';
@@ -493,6 +494,61 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       await blocker;
     }
   });
+  /** Repairs a deleted verified claim while another transaction holds `lock` for `holdMs`. */
+  async function repairUnderLock(
+    lock: 'repository' | 'planner step',
+    holdMs: number,
+    before: () => void = () => {},
+  ) {
+    const waiter = await context();
+    await save(waiter, await apply(waiter));
+    await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+    const ctx = await implementation(waiter);
+    before();
+    const acquired = Promise.withResolvers<void>();
+    const blocker = db.transaction(async (tx) => {
+      if (lock === 'repository')
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)},0))`,
+        );
+      else
+        await tx
+          .select()
+          .from(schema.taskSteps)
+          .where(eq(schema.taskSteps.id, waiter.taskStepId))
+          .for('update');
+      acquired.resolve();
+      await delay(holdMs);
+    });
+    await acquired.promise;
+    const startedAt = performance.now();
+    try {
+      const result = await repairSprintClaimBeforeImplementation(ctx);
+      return { result, elapsedMs: performance.now() - startedAt, taskId: waiter.taskId };
+    } finally {
+      await blocker;
+    }
+  }
+  it.each([
+    ['repository', 2_500],
+    ['planner step', 800],
+  ] as const)(
+    'outwaits a %s lock held %ims when the repair gates implementation',
+    async (lock, holdMs) => {
+      const { result, taskId } = await repairUnderLock(lock, holdMs);
+      expect(result).toBe(true);
+      expect(await claim(taskId)).toBeDefined();
+    },
+    15_000,
+  );
+  it('keeps the short bounds for a repair that does not gate implementation', async () => {
+    const { result, elapsedMs, taskId } = await repairUnderLock('repository', 2_500, () => {
+      park = false;
+    });
+    expect(result).toBeUndefined();
+    expect(elapsedMs).toBeLessThan(4_000);
+    expect(await claim(taskId)).toBeUndefined();
+  }, 15_000);
   it.each(['repository-less', 'terminal'] as const)(
     'has nothing to admit for a %s task',
     async (kind) => {

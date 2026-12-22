@@ -1,9 +1,9 @@
 # Cross-task claims
 
 Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check and hotspots,
-read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (default off, no admin
-card yet): with it on, a DAG runs the issues whose files are free and parks for the rest
-("Partial DAG execution"). Slices 3 to 5 (holder awareness, facts, requests) are not built.
+read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (default off, switched on
+the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
+("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slices 3 to 5 (holder awareness, facts, requests) are not built.
 
 ## The claim
 
@@ -105,7 +105,8 @@ that crosses the api.
 The task page shows it in the panel "Other in-flight work" (`web/src/components/tasks/task-claims.tsx`).
 
 **Kill switch:** `CROSS_TASK_CLAIMS_ENABLED`, default on, with an admin card and
-`GET/PUT /admin/config/cross-task-claims`. Off: no writes and no refresh, and the api returns an
+`GET/PUT /admin/config/cross-task-claims` (it also carries `parkEnabled` and `holderIdleMinutes`; a PUT
+that leaves them out does not change them). Off: no writes and no refresh, and the api returns an
 empty list. Existing rows stay.
 
 ## Slice 2 storage
@@ -131,7 +132,8 @@ below).
 - States are closed TypeScript unions over unconstrained text (`TaskClaimDependencyState`,
   `TaskClaimUnitKind`, `TaskClaimParkState`), so a later state needs no migration.
 - Config: `CROSS_TASK_PARK_ENABLED` (default `false`) and `CROSS_TASK_HOLDER_IDLE_MINUTES`
-  (default `60`); no admin card until the switch has something to switch.
+  (default `60`, 1 to 10080), both on the claims admin card. The park box is disabled while claims
+  are off.
 - `packages/database/test/task-claim-protocol-db.test.ts` (gated) pins keys, cascades and the
   live-park index on real PostgreSQL.
 
@@ -210,7 +212,9 @@ before, apart from the two always-on changes at the end of this section.
   or the park switch could not be read. Before `06c-dag-execute` and
   `07-phase-2-implement` the runner calls `repairSprintClaimBeforeImplementation`
   (`worker/src/step-engine/task-claims.ts`), which rewrites the claim and, with parking on, its
-  dependencies, then marks the admission. It retries once on `55P03`; a task with no repository
+  dependencies, then marks the admission. With parking off it retries once on `55P03`. A repair that gates
+  the step (parking on, a verified admission) waits 5 s for the repository and 750 ms for each later lock, under
+  the 1 s another writer waits for the key, and tries three times (500 ms and 2 s apart). A task with no repository
   or already terminal has nothing to admit. With parking off it writes the claim and supersedes
   old generations without adding dependencies, and never fails the step; with parking on a
   repair failure fails the step. A config read failure warns
@@ -252,6 +256,11 @@ planner generation; a stale writer is refused.
   cancelled, superseded or unanswered run is re-dispatched up to `MAX_CLAIM_REVISIT_RETRIES` (2)
   per generation; an invalid reply (schema, a missing, duplicate or unknown unit, a NUL) fails
   closed until Retry. `estimatedFiles` is normalised and capped at 200 paths.
+- **Adjusted paths:** an `adjust` is admitted in the transaction that applies it: the claims key (5 s), the
+  unit and dependency writes, the fence, then `admitAdjustedClaimUnits` adds the paths to the claim (it only
+  grows; the cap cuts the additions, never a held path) and, with parking on, records the new edges, so the unit waits
+  again on a path another task holds. The key is repository-wide, so every later wait is
+  `LATE_LOCK_WAIT_MS`; a timeout rolls back and the next poll applies the journalled decision again.
 - **Another user's holder:** the revisit prompt names it by file paths and component names only
   (no title, summary, commit message or id), inside fences.
 - **Drops:** `supplied_by_holder` is accepted only when the holder's work was merged, and its
@@ -265,7 +274,8 @@ planner generation; a stale writer is refused.
 
 `parkForClaims` and `pollClaimPark` (`worker/src/queues/task-claim-park.ts`) park a step whose
 deferred units wait on holders, and drive the continuation. A step reports its blocked subset as
-`claim_blocked`; only the queue writes the park. `06c-dag-execute` is the one step that returns it.
+`claim_blocked`; only the queue writes the park. `06c-dag-execute` and, for a single-agent plan,
+`07-phase-2-implement` return it.
 
 - **Park write:** one transaction fences the step rows, the `06b` source generation and the task
   pointer, writes the `task_claim_parks` row and the step's `claim_wait_id`, and stamps
@@ -360,6 +370,25 @@ deferred units wait on holders, and drive the continuation. A step reports its b
 - **Boot recovery:** `hasCliWork` counts a `06c` step with a journalled batch as CLI work, which covers a crash between the
   selection and the first dispatch.
 - With parking off and no journal, the executor and the resets neither read nor write the column beyond the check for a journal.
+
+## Single-agent park
+
+`singleClaimBlock` (`worker/src/step-engine/single-claim.ts`) defers the `spec` unit before `07` dispatches, under
+the same condition as partial mode (claims and parking on, a `verified` admission).
+
+- **When:** the unit has an `unresolved` edge of the current planning generation. A fix round never parks, nor does a pass
+  that already let its run dispatch (`implementationStarted` in the detect output, or a live invocation):
+  its work is paid for. A DAG plan has no `spec` unit, so its own `07` pass never parks.
+- **After the release** `07` reads the applied decision (`readSingleClaimOutcome`). `keep` implements the spec. `adjust`
+  adds the remaining scope to the prompt as fenced data, for the life of the plan. `supplied_by_holder` with
+  the merge recorded dispatches nothing and ends the step with `source: 'claim_supplied'`. `undelivered` fails
+  the step. A drop holds only for the pass that waited, so Retry implements the work; Retry with AI keeps
+  the pass and fails again.
+- **Nothing to review:** `implementationSupplied` skips `07a`, `07b`, `08c`, `08c2` and `08d` while holders supplied all
+  the work (that source, or every DAG issue `supplied_by_holder`) and the task has no change of its own, because
+  they refuse an empty change set. It reads the change at each step, so work a later step writes (`08b`'s tests, an
+  applied `08e` insight) is reviewed, and a change that cannot be read is not skipped. Gate 2 is the only human
+  check of a task that skips them all.
 
 ## Rollback
 

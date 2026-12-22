@@ -13,6 +13,7 @@ import {
   assertReviewableChange,
   changedFilesBlock,
   collectImplementationFiles,
+  implementationSupplied,
   fileCoverage,
   NO_CHANGE_SET_FALLBACK,
   type ImplementationFileSet,
@@ -118,7 +119,7 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
       where: eq(schema.tasks.id, ctx.taskId),
       columns: { broadAudit: true },
     });
-    if (task?.broadAudit === false) return false;
+    if (task?.broadAudit === false || (await implementationSupplied(ctx))) return false;
     const worktree = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
     return Boolean((worktree?.output as { worktreePath?: string } | null)?.worktreePath);
   },

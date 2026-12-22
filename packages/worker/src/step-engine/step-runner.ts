@@ -1,6 +1,7 @@
 import { ConfigUnavailableError } from '@haive/shared';
 import type { ClaimDeferredUnit } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from './task-claims.js';
+import { singleClaimBlock } from './single-claim.js';
 import {
   augmentSingletonPrompt,
   augmentMiningPrompt,
@@ -4655,6 +4656,10 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // --- Post-form LLM phase (default) ---
       if (stepDef.llm && !stepDef.llm.preForm) {
+        if (meta.id === '07-phase-2-implement' && partialDagClaims) {
+          const units = await singleClaimBlock(ctx, current, detected);
+          if (units) return { status: 'claim_blocked', row: current, units };
+        }
         const skip =
           stepDef.llm.skipIf?.({
             detected,

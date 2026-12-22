@@ -16,6 +16,7 @@ import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import {
   changedFilesBlock,
   collectImplementationFiles,
+  implementationSupplied,
   type ImplementationFileSet,
 } from './_impl-changes.js';
 
@@ -224,7 +225,7 @@ export const codeSimplifyStep: StepDefinition<SimplifyDetect, SimplifyApply> = {
       where: eq(schema.tasks.id, ctx.taskId),
       columns: { simplifyCode: true },
     });
-    return task?.simplifyCode === true;
+    return task?.simplifyCode === true && !(await implementationSupplied(ctx));
   },
 
   async detect(ctx: StepContext): Promise<SimplifyDetect> {

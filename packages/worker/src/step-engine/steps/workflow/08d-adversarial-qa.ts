@@ -36,6 +36,7 @@ import {
   assertReviewableChange,
   changedFilesBlock,
   collectImplementationFiles,
+  implementationSupplied,
   NO_CHANGE_SET_FALLBACK,
   fileCoverage,
   type FileCoverage,
@@ -935,7 +936,8 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       columns: { adversarialQaLevel: true },
     });
     const level = task?.adversarialQaLevel;
-    return level === 'poc' || level === 'standard' || level === 'enterprise';
+    if (level !== 'poc' && level !== 'standard' && level !== 'enterprise') return false;
+    return !(await implementationSupplied(ctx));
   },
 
   async detect(ctx: StepContext): Promise<AdversarialDetect> {

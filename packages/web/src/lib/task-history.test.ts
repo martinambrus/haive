@@ -715,3 +715,15 @@ describe('projected output roles', () => {
     });
   });
 });
+
+describe('work already delivered by another task', () => {
+  it('says nothing was implemented instead of claiming the change', () => {
+    expect(
+      entry({ round: 0, output: { source: 'claim_supplied', filesTouched: [] } }),
+    ).toMatchObject({
+      message:
+        'The work was already delivered by a task this one waited for; nothing was implemented.',
+      tone: 'neutral',
+    });
+  });
+});
