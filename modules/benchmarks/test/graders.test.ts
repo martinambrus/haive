@@ -207,7 +207,7 @@ describe('grader input bounds', () => {
   });
 });
 describe('plan controls', () => {
-  it('checks schema, parent, stale version, cycles, taskability and injectable breadth/depth', () => {
+  it('checks schema, parent, stale version, cycles, new-node body and injectable breadth/depth', () => {
     expect(ideal('plan-expand-c').score).toBe(100);
     const source = ideals['plan-expand-c'];
     const versioned = structuredClone(key);
@@ -235,7 +235,7 @@ describe('plan controls', () => {
         x.ops[0].parentRef = x.ops[0].nodeRef;
       }),
       changed((x) => {
-        x.ops[0].taskable = false;
+        delete x.ops[0].body;
       }),
     ])
       expect(g.score).toBe(0);
