@@ -1661,7 +1661,7 @@ status: open 2026-12-20 · kind: fix bundle (lows) · found: T871-E reviews (PR 
 
 ### T873 · FNF[ci-flakes] · intermittent CI test failures on main (4 tests)
 
-status: CLAIMED 2026-12-22 21:25Z (session 138428b6, /sonnet-sonnet, branch fix/t873-ci-flakes) · open 2026-12-20 · kind: fix bundle · found: CI runs on main and PR 1557 · priority: P2 (each costs a CI re-run; the first may be a real race)
+status: DONE 2026-12-22 22:34Z: MERGED as #1585 (`35c48a650`, Greptile 5/5 after one valid finding, CI 24/24), deploy waits for an idle benchmark. The runSlots hang was a real race in `packages/worker/src/benchmark/artifacts.ts` (a second publisher met a blob between link and unlink and refused it as corrupt); the other three were test faults, each reproduced by forcing its condition. That CI hit exactly those conditions is inferred, no log shows it. Leftover moved to T815 · opened 2026-12-20 · kind: fix bundle · found: CI runs on main and PR 1557 · priority: P2 (each costs a CI re-run; the first may be a real race)
 
 - `packages/worker/test/benchmark-run.test.ts` "(i) runSlots > never has more than min(concurrency, maxInFlight) executes in flight" hit its 20 s timeout on main (c5aa7ac9d, run 50597072386) and on PR 1557 (run 50617100014). The test is gated by promise arrivals with no timers, so a hang means a third slot never reached `execute` or `runSlots` never settled: check `runSlots` for a lost wake-up before treating it as load. PRE-EXISTING, consequential if real.
 - `packages/worker/test/benchmark-observation-verify.test.ts` "4 verification that hangs or throws > a hang past verifyMs" failed on main (4260a9fde, run 50600052001). PRE-EXISTING. Fix: fake timers or a wider margin, after reading the failure. Again on PR 1568 (ca2eba126, run 50701005185, which does not touch benchmarks): line 201 `reached(() => w.rmWaiting() > 0)` threw "the awaited point was never reached" (`test/support/real-io.ts` 10 s real-time deadline), so the abandoned verify work's role-filtered cleanup did not reach docker rm within 10 s on a loaded runner; 690 other files passed.
@@ -1909,7 +1909,7 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
 10. `worker/src/step-engine/steps/workflow/_verification-stamps.ts:33-40` `CHECKS` hand-duplicates the six wrapped check ids that `stampVerificationStep` already knows (`definition.metadata.id`, ~:239); a seventh wrapped check would have its stamps dropped silently by `parse` (~:133, returns null without a warning). REGRESSION (low, maintenance). Fix: derive the set from the wrapped definitions or warn on an unknown wrapped id; the step-role ratchet pins (`packages/shared/test/step-role-reader-pins.json`) change in the same commit. Found: #1434 CI-fix review.
 
-### T815 · Flaky tests: egress guard timing reads the wall clock (+5)
+### T815 · Flaky tests: egress guard timing reads the wall clock (+6)
 
 status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
@@ -1926,6 +1926,8 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 6. `smoke:plan-canvas` check "plan answer: a reconcile of the flushed file after keep mine changes nothing and asks nothing" failed once on CI (PR #1533, run 50528106781, "End-to-end smokes"; the diff touched only benchmark code): the reconcile reported no change, conflict or report, so the failure is in the version expectation, likely a sweep flush racing the check. Rerun pending. Fix: wait for the mirror sweep to settle before reading versions, or read them inside the reconcile lock.
 
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
+
+Added 2026-12-22 (T873 driver, #1585), PRE-EXISTING, low: wall-time assertions against `docs/architecture/testing.md` in `packages/shared/test/normalize-content.test.ts` ~:38, `trim-glob-slashes.test.ts` ~:64, `logger-error-paths.test.ts` ~:82, `project-state-codec.test.ts` ~:156 and `packages/shared/src/project-state/settings.test.ts` ~:293. They take 0 to 22 ms against 1 to 2 s bounds, so they are unlikely to fail. Fix: bound CPU time or count work, as #1585 did for the redaction scan.
 
 ### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+62)
 
