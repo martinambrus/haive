@@ -327,7 +327,7 @@
   "dependencies": {
     "@haive/database": "workspace:*",
     "@vscode/tree-sitter-wasm": "0.3.1",
-    "dotenv": "17.1.0",
+    "dotenv": "18.0.10",
     "drizzle-orm": "0.45.2",
     "ioredis": "^6.1.1",
     "pino": "^10.4.0",
