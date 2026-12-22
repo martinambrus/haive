@@ -259,7 +259,11 @@ export function createBenchJudgedChain(input: {
       try {
         await memo.result;
       } catch (error) {
-        if (!(error instanceof JudgeChainRefusal) || error.code !== 'family_excluded') throw error;
+        // A family refusal is this contestant's alone; a reused source answers it as ineligible.
+        const familyOnly =
+          (error instanceof JudgeChainRefusal && error.code === 'family_excluded') ||
+          (error instanceof CalibrationReuseRefusal && error.code === 'family_ineligible');
+        if (!familyOnly) throw error;
         memo = undefined;
       }
     }

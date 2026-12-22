@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
 import { runBenchCommand, type BenchDeps } from '../src/benchmark/bench-commands.js';
+import * as controller from '../src/benchmark/run.js';
 import * as runtimePlan from '../src/benchmark/runtime-plan.js';
 import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
 vi.mock('@haive/module-benchmarks/graders', async (original) => ({
@@ -249,5 +250,21 @@ describe('reuse through bench commands and admission', () => {
     expect(w.store.runs.size).toBe(0);
     expect(w.port.execute).not.toHaveBeenCalled();
     expect(w.judges.reserveObservation).not.toHaveBeenCalled();
+  });
+  it('does not let a contestant of another family inherit a family refusal', async () => {
+    const w = await reuseWorld();
+    const runSlots = controller.runSlots;
+    vi.spyOn(controller, 'runSlots').mockImplementation(async (...args) => {
+      const ran = await runSlots(...args);
+      const first = ran.results[0]!.result;
+      if (first.status === 'finalized') {
+        first.result.servedModel = 'contestant-zai';
+        w.store.runs.get(first.runId)!.result!.servedModel = 'contestant-zai';
+      }
+      return ran;
+    });
+    const ran = await w.call(w.args);
+    expect(ran.lines.filter((l) => l.code === 'family_ineligible')).toHaveLength(1);
+    expect(w.judge.execute).toHaveBeenCalledTimes(2);
   });
 });
