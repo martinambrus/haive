@@ -1,3 +1,4 @@
+import { ConfigUnavailableError } from '@haive/shared';
 import type { ClaimDeferredUnit } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from './task-claims.js';
 import {
@@ -187,6 +188,7 @@ import {
   type StepLoopPassRecord,
 } from './step-definition.js';
 import { resolveDagPhase } from './dag-executor.js';
+import { hasPersistedClaimBatch } from './dag-claim-batches.js';
 import { loadDagOutcomeCounts } from './dag-outcomes.js';
 import { learnedLadderBaseMs } from './dispatch-timeout.js';
 import { resolveMergePhase } from './merge-resolver.js';
@@ -4078,8 +4080,23 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       await foldCliParkOnResume(db, current.id);
     }
 
+    let partialDagClaims = false;
     if (meta.id === '06c-dag-execute' || meta.id === '07-phase-2-implement') {
-      await repairSprintClaimBeforeImplementation(ctx);
+      // Only a DAG step row can own a batch journal.
+      const dagStep = stepDef.dagExecute !== undefined;
+      try {
+        partialDagClaims = (await repairSprintClaimBeforeImplementation(ctx, dagStep)) === true;
+      } catch (error) {
+        if (!(error instanceof ConfigUnavailableError)) throw error;
+        // A paid batch must keep its executor and hold until configuration
+        // recovers. A plan with no journal retains pre-parking execution.
+        if (dagStep && (await hasPersistedClaimBatch(ctx)))
+          return { status: 'deferred', row: current, delayMs: 15_000 };
+        ctx.logger.warn(
+          { err: error, taskId, taskStepId: current.id },
+          'cross-task admission config unavailable without a batch; continuing implementation',
+        );
+      }
     }
     await assertRequiredRoleInputs(ctx, stepDef);
     let redetected = false;
@@ -4689,7 +4706,14 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // --- DAG execution phase (multi-level coder fan-out; parks waiting_cli per
       // level until every level checkpoints, then apply finalizes the step) ---
       if (stepDef.dagExecute) {
-        const dagResult = await resolveDagPhase(db, stepDef, current, ctx, params);
+        const dagResult = await resolveDagPhase(
+          db,
+          stepDef,
+          current,
+          ctx,
+          params,
+          partialDagClaims,
+        );
         if (!dagResult.resolved) return dagResult.result;
         current = dagResult.current;
         // Same barrier property as the mining fan-out: reached only once every level has

@@ -154,8 +154,8 @@ async function fence(
   return { step, source, admission, repositoryId: task.repositoryId };
 }
 
-/** The step reports its blocked subset; only the queue writes a park. No production
- * step returns claim_blocked yet. Retain the completed DAG work, inputs and generation,
+/** The step reports its blocked subset; only the queue writes a park.
+ * Retain the completed DAG work, inputs and generation,
  * and carry its actual completed work before opening the pending wait. */
 export async function parkForClaims(
   ctx: StepContext,

@@ -223,7 +223,8 @@ the journal and the merged sync. Any other marked row is reset with its park sup
 transaction, and so is an abandoned orphan that `requeueAbandonedOrphan` requeues (it passes only the row's id and
 marker, keeping a `06b` row's dependency edges). A lost poll enqueue is repaired by the next poll or by the stalled
 sweep (`overduePark`), which also re-drives an answered merge-guidance continuation left `pending`
-([Cross-task claims](cross-task-claims.md), "Claim park").
+([Cross-task claims](cross-task-claims.md), "Claim park"). A `06c` step with a journalled batch
+(`task_dag_plans.execution_batch`) counts as CLI work too, even before its first dispatch ("Partial DAG execution" there).
 
 **A step whose CLI provider is switched off is held.** A fresh step that dispatches a CLI or is
 provider-sensitive is held (`providerHoldFor`, `task-queue.ts`) while the provider its task, step or

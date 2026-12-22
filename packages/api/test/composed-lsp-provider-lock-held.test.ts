@@ -67,6 +67,7 @@ function setup() {
       userStepCliRolePreferences: schema.userStepCliRolePreferences,
       stepCatalog: schema.stepCatalog,
       envTemplates: schema.envTemplates,
+      taskDagPlans: schema.taskDagPlans,
     },
     { rowLocks: true },
   );

@@ -57,6 +57,7 @@ function setup(withRow?: string) {
     userStepCliPreferences: schema.userStepCliPreferences,
     userStepCliRolePreferences: schema.userStepCliRolePreferences,
     stepCatalog: schema.stepCatalog,
+    taskDagPlans: schema.taskDagPlans,
   });
   seedStepCatalog(fake);
   fake.insert(schema.tasks, { id: TASK, userId: USER, status: 'running', orchestrationEpoch: 1 });

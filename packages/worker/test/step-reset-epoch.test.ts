@@ -59,6 +59,7 @@ function resetDb(taskEpoch: number) {
       Promise.resolve(value).then(res, rej),
   });
   const handle = {
+    query: { taskDagPlans: { findFirst: async () => undefined } },
     select: () => ({
       from: () => ({
         where: () => ({
@@ -223,7 +224,8 @@ it.each([null, { version: 1, guardedSpans: [] }])(
       table: 'task_step_agent_minings',
       where: { sql: '"task_step_agent_minings"."task_step_id" in ($1)', params: [target.id] },
     };
-    // Literal statement list from 4e0cc0da4; do not derive it from current reset code.
+    // Literal statement list from 4e0cc0da4 plus the batch journal check, an unlocked read before
+    // the transaction; do not derive it from current reset code.
     expect(statements).toEqual([
       {
         kind: 'select',
@@ -243,6 +245,12 @@ it.each([null, { version: 1, guardedSpans: [] }])(
           sql: '("task_steps"."task_id" = $1 and "task_steps"."round" = $2 and "task_steps"."run_seq" > $3)',
           params: [task.id, 0, 2],
         },
+      },
+      {
+        kind: 'findFirst',
+        table: 'taskDagPlans',
+        columns: { executionBatch: true },
+        where: { sql: '"task_dag_plans"."task_id" = $1', params: [task.id] },
       },
       runSweep,
       miningSweep,

@@ -1,4 +1,4 @@
-import { getTableName, sql } from 'drizzle-orm';
+import { eq, getTableName, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -8,10 +8,96 @@ vi.mock('../src/queues.js', () => ({ getTaskQueue: () => ({ add: async () => und
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { refusingWhenLocked, resetRowsForRerun } from '../src/routes/tasks/steps.js';
+import { ConfigUnavailableError, configService } from '@haive/shared';
 
 const TASK = '00000000-0000-4000-8000-000000000001';
 
 describe('resetting rows for a re-run', () => {
+  it('D5 leaves the batch journal alone when step and task rows are already held', async () => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+      taskDagLevels: schema.taskDagLevels,
+      taskDagIssues: schema.taskDagIssues,
+      dagAgentRuns: schema.dagAgentRuns,
+    });
+    fake.insert(schema.tasks, { id: TASK });
+    const step = fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '06c-dag-execute',
+      status: 'failed',
+    });
+    const plan = fake.insert(schema.taskDagPlans, { taskId: TASK });
+    const level = fake.insert(schema.taskDagLevels, { dagPlanId: plan.id, level: 1 });
+    const issue = fake.insert(schema.taskDagIssues, {
+      taskId: TASK,
+      dagPlanId: plan.id,
+      issueKey: 'A',
+      title: 'A',
+      level: 1,
+      outcome: 'failed_unrecoverable',
+      resolution: 'failed_unrecoverable',
+    });
+    const batch = { levelId: level.id, issueIds: [issue.id], settledIssueIds: [issue.id] };
+    await fake.db
+      .update(schema.taskDagPlans)
+      .set({ executionBatch: batch })
+      .where(eq(schema.taskDagPlans.id, plan.id as string));
+    fake.hooks.beforeUpdate = (table) => {
+      if (table === schema.taskDagPlans) throw new Error('PLAN_WRITE_AFTER_STEP_TASK_LOCKS');
+    };
+    const read = vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    try {
+      await expect(
+        fake.db.transaction((tx) =>
+          resetRowsForRerun(tx as never, TASK, [step as never], new Date(), {
+            rowsHeld: true,
+            partialClaims: true,
+            executionContract: null,
+          }),
+        ),
+      ).resolves.toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+    expect(fake.rows(schema.taskDagIssues)[0]!.outcome).toBe('pending');
+    expect(fake.rows(schema.taskDagPlans)[0]!.executionBatch).toEqual(batch);
+  });
+  it('D3 uses the supplied park switch without reading config inside the reset transaction', async () => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+    });
+    fake.insert(schema.tasks, { id: TASK });
+    const step = fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '06c-dag-execute',
+      status: 'failed',
+    });
+    const read = vi
+      .spyOn(configService, 'getBoolean')
+      .mockRejectedValue(new ConfigUnavailableError('get'));
+    try {
+      await expect(
+        fake.db.transaction((tx) =>
+          resetRowsForRerun(tx as never, TASK, [step as never], new Date(), {
+            executionContract: null,
+            partialClaims: true,
+          } as never),
+        ),
+      ).resolves.toEqual([]);
+      expect(read).not.toHaveBeenCalled();
+      expect(fake.rows(schema.taskSteps)[0]!.status).toBe('pending');
+    } finally {
+      read.mockRestore();
+    }
+  });
   it('ends what a pass recorded for a row after the first sweep and before the row was taken', async () => {
     const fake = createFakeDb({
       tasks: schema.tasks,

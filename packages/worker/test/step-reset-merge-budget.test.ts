@@ -40,6 +40,7 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
       // Read as a bare `where` twice: the downstream rows, then the rows the reset holds.
       let reads = 0;
       const handle = {
+        query: { taskDagPlans: { findFirst: async () => undefined } },
         select: () => ({
           from: () => ({
             where: () => ({

@@ -4661,6 +4661,23 @@ export async function hasCliWork(
     )
     .limit(1);
   if (continuation) return true;
+  if (stepId === '06c-dag-execute') {
+    // Selection commits before the first worktree/run. Recovery must preserve
+    // this pre-dispatch cut even when no invocation exists yet.
+    const [batch] = await db
+      .select({ id: schema.taskDagPlans.id })
+      .from(schema.taskDagPlans)
+      .innerJoin(schema.taskSteps, eq(schema.taskSteps.taskId, schema.taskDagPlans.taskId))
+      .where(
+        and(
+          eq(schema.taskSteps.id, taskStepId),
+          sql`${schema.taskDagPlans.executionBatch}->>'stepRowId' = ${taskStepId}::text`,
+          sql`${schema.taskDagPlans.executionBatch}->>'plannerStepId' = ${schema.taskDagPlans.taskStepId}::text`,
+        ),
+      )
+      .limit(1);
+    if (batch) return true;
+  }
   if (stepId === '08e-insights-triage' || stepId === '10-gate-3-commit') {
     // An insight intent is required state even before its mining reservation exists. Keep
     // its approved snapshot and answers when recovering that pre-dispatch crash window.

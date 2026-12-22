@@ -1,5 +1,6 @@
 import {
   assertClaimRevivalPrepared,
+  claimParkingEnabled,
   withClaimRevival,
   supersedeClaimParks,
 } from '@haive/shared/task-claims';
@@ -40,6 +41,7 @@ import {
   isLockNotAvailable,
   lockStepRows,
   resetDagCurrentLevelForRetry,
+  hasDagBatchJournal,
   CLOSED_GAP_INTO_IDLE_MS,
   CLEAR_STEP_USAGE_STAMP,
   OPEN_WAIT_INTO_IDLE_MS,
@@ -315,6 +317,12 @@ function throwGuardOwnedSkip(): never {
   );
 }
 
+/** Read once before the action owns any reset rows. An unreadable config resets as before claim
+ *  parking; a journalled plan stays partial either way. */
+async function readClaimResetMode(db: ReturnType<typeof getDb>, taskId: string): Promise<boolean> {
+  return (await claimParkingEnabled().catch(() => false)) || (await hasDagBatchJournal(db, taskId));
+}
+
 export async function resetRowsForRerun(
   tx: DbHandle,
   taskId: string,
@@ -322,6 +330,8 @@ export async function resetRowsForRerun(
   now: Date,
   opts: {
     rowsHeld?: boolean;
+    /** Switch snapshot read by the action before its reset transaction. */
+    partialClaims?: boolean;
     lateLockWaitMs?: number;
     preserveGuards?: boolean;
     executionContract?: unknown;
@@ -360,7 +370,9 @@ export async function resetRowsForRerun(
   // DAG level: resetting task_steps alone leaves task_dag_issues failed_unrecoverable, so
   // resolveDagPhase re-derives the same failure and the step re-halts identically. No-op when
   // the task has no DAG / no stuck issue.
-  await resetDagCurrentLevelForRetry(tx, taskId);
+  // A late reset already holds step/task rows. The executor adopts reopened
+  // settled issues; it is the next writer that can safely take the plan first.
+  await resetDagCurrentLevelForRetry(tx, taskId, opts.partialClaims ?? false, !opts.rowsHeld);
   const locked = opts.rowsHeld ? rows : await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
   // The caller's unlocked read can predate a span entry's guard skip; this read is current.
   if (opts.refuseGuardOwnedSkipId) {
@@ -583,6 +595,7 @@ async function lockRowsForMove(
   taskId: string,
   leftActive: readonly { id: string }[],
   now: Date,
+  partialClaims: boolean,
 ): Promise<void> {
   if (leftActive.length === 0) return;
   await sweepRunsOf(
@@ -590,7 +603,7 @@ async function lockRowsForMove(
     leftActive.map((r) => r.id),
     now,
   );
-  await resetDagCurrentLevelForRetry(tx, taskId);
+  await resetDagCurrentLevelForRetry(tx, taskId, partialClaims);
   await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
 }
 
@@ -609,6 +622,7 @@ async function moveTaskToStep(
   now: Date,
   opts: {
     fromFailed?: boolean;
+    partialClaims?: boolean;
     preserveGuards?: boolean;
     executionContract?: unknown;
     liftPause?: { read: Date; role: string | undefined; actorUserId: string };
@@ -619,6 +633,7 @@ async function moveTaskToStep(
   const extra = await resetRowsForRerun(tx, taskId, leftActive, now, {
     preserveGuards: opts.preserveGuards,
     executionContract: opts.executionContract,
+    partialClaims: opts.partialClaims,
   });
   await guardClaimRevival(tx, taskId);
   const [bumped] = await tx
@@ -659,6 +674,7 @@ async function moveTaskToStep(
     rowsHeld: true,
     preserveGuards: opts.preserveGuards,
     executionContract: opts.executionContract,
+    partialClaims: opts.partialClaims,
   });
   return {
     epoch: bumped.epoch,
@@ -712,6 +728,7 @@ export async function retryTaskAtStep(
     ...rows.filter((r) => !cascade.has(r.id) && isLive(r)),
   ];
   const now = new Date();
+  const partialClaims = await readClaimResetMode(db, taskId);
   const moved = await withClaimRevival(db, taskId, async (tx) => {
     await admitNewWork(tx);
     await refuseReviveBesideLive(tx, taskId);
@@ -719,6 +736,7 @@ export async function retryTaskAtStep(
     const cancelled = await cancelLiveRuns(tx, taskId, 'user', now);
     const extra = await resetRowsForRerun(tx, taskId, reset, now, {
       executionContract: task.executionContract,
+      partialClaims,
     });
     const resetWithExtra = [...reset, ...extra];
     // An empty `reset` takes no batch above; the statements below write rows outside it.
@@ -744,6 +762,7 @@ export async function retryTaskAtStep(
     const result = await moveTaskToStep(tx, taskId, target, [], now, {
       fromFailed: true,
       executionContract: task.executionContract,
+      partialClaims,
       liftPause: opts.liftPause,
     });
     const touched = [...resetWithExtra, ...result.leftActive];
@@ -1496,6 +1515,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
 
     let newEpoch = 0;
+    const partialClaims = await readClaimResetMode(db, id);
     const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -1513,7 +1533,11 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         id,
         [step, ...downstreamToReset, ...leftActive],
         now,
-        { executionContract: task.executionContract, refuseGuardOwnedSkipId: step.id },
+        {
+          executionContract: task.executionContract,
+          partialClaims,
+          refuseGuardOwnedSkipId: step.id,
+        },
       );
       const resetLeftActive = [...leftActive, ...extra];
       // Per-step "Override and run": only the clicked step bypasses the
@@ -1576,6 +1600,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       const lateExtra = await resetRowsForRerun(tx, id, late, now, {
         rowsHeld: true,
         executionContract: task.executionContract,
+        partialClaims,
       });
       late.push(...lateExtra);
       await tx.insert(schema.taskEvents).values({
@@ -1735,6 +1760,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       );
       let newEpoch = task.orchestrationEpoch;
       let retriedAgents = 0;
+      const partialClaims = await readClaimResetMode(db, id);
       const activatedMeanwhile = await withClaimRevival(db, id, async (tx) => {
         await admitNewWork(tx);
         await refuseReviveBesideLive(tx, id);
@@ -1780,12 +1806,14 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         const extra = guarded
           ? await resetRowsForRerun(tx, id, downstreamToReset, now, {
               executionContract: task.executionContract,
+              partialClaims,
               // The anchor forces the batch even for an empty reset set.
               ...(downstreamBatchHeld ? { invalidateGuardsAfter: step } : {}),
             })
           : await resetRowsForRerun(tx, id, [...downstreamToReset, ...leftActive], now, {
               preserveGuards: true,
               executionContract: task.executionContract,
+              partialClaims,
             });
         if (guarded) {
           // The forward rescan also holds the batch when no initial row needed resetting.
@@ -1793,6 +1821,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           await resetRowsForRerun(tx, id, leftActive, now, {
             preserveGuards: true,
             executionContract: task.executionContract,
+            partialClaims,
             rowsHeld: downstreamBatchHeld,
           });
         }
@@ -1861,6 +1890,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           rowsHeld: true,
           preserveGuards: true,
           executionContract: task.executionContract,
+          partialClaims,
         });
         await tx.insert(schema.taskEvents).values({
           taskId: id,
@@ -1934,6 +1964,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     );
     const now = new Date();
     let resumedFromIteration = step.iterationCount;
+    const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -1951,7 +1982,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           ),
         );
       // The clicked row joins the rows it resets in one id-ordered batch.
-      await lockRowsForMove(tx, id, leftActive, now);
+      await lockRowsForMove(tx, id, leftActive, now, partialClaims);
       const [held] = await tx
         .select()
         .from(schema.taskSteps)
@@ -1981,6 +2012,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       const result = await moveTaskToStep(tx, id, step, leftActive, now, {
         preserveGuards: true,
         executionContract: task.executionContract,
+        partialClaims,
       });
       await tx.insert(schema.taskEvents).values({
         taskId: id,
@@ -2058,6 +2090,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       [step.id],
       step,
     );
+    const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
@@ -2074,7 +2107,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
           ),
         );
       // The clicked row joins the rows it resets in one id-ordered batch.
-      await lockRowsForMove(tx, id, leftActive, now);
+      await lockRowsForMove(tx, id, leftActive, now, partialClaims);
       const [held] = await tx
         .select()
         .from(schema.taskSteps)
@@ -2108,6 +2141,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       await startIfNeverStarted(tx, step.id);
       const result = await moveTaskToStep(tx, id, step, leftActive, now, {
         executionContract: task.executionContract,
+        partialClaims,
       });
       await tx.insert(schema.taskEvents).values({
         taskId: id,
@@ -2174,11 +2208,12 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       step,
     );
     const now = new Date();
+    const partialClaims = await readClaimResetMode(db, id);
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
       // The clicked row joins the rows it resets in one id-ordered batch.
-      await lockRowsForMove(tx, id, leftActive, now);
+      await lockRowsForMove(tx, id, leftActive, now, partialClaims);
       // A pass can activate the clicked row between the handler's read of its status and this lock. This
       // read waited for the pass, so it sees it: the row is neither in `leftActive` nor among the rows
       // activated meanwhile, so a Skip that marked it skipped would leave its sandbox running.
@@ -2218,6 +2253,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .where(eq(schema.taskSteps.id, step.id));
       const result = await moveTaskToStep(tx, id, step, leftActive, now, {
         executionContract: task.executionContract,
+        partialClaims,
       });
       await tx.insert(schema.taskEvents).values({
         taskId: id,
@@ -2625,6 +2661,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
     // CLI and re-running the step keeps its accrued work/idle/effort (same as retry).
     // computeFoldContribution avoids carrying an orphaned open run's span as work.
     const now = new Date();
+    const partialClaims = await readClaimResetMode(db, id);
     redrive = await withClaimRevival(db, id, async (tx) => {
       if (movesTask) await admitNewWork(tx);
       // The repository lock first, in the order the worker's revivals take it, before any row lock.
@@ -2653,10 +2690,11 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
         .where(eq(schema.taskStepAgentMinings.taskStepId, step.id));
       // The clicked row joins the rows it resets in one id-ordered batch. Even a
       // pending-row switch invalidates downstream pending durable work.
-      await lockRowsForMove(tx, id, leftActive, now);
+      await lockRowsForMove(tx, id, leftActive, now, partialClaims);
       if (!movesTask) {
         const extra = await resetRowsForRerun(tx, id, leftActive, now, {
           executionContract: task.executionContract,
+          partialClaims,
         });
         leftActive.push(...extra);
         pendingResetExtras = extra;
@@ -2706,6 +2744,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
       const moved = movesTask
         ? await moveTaskToStep(tx, id, { ...step, stepId }, leftActive, now, {
             executionContract: task.executionContract,
+            partialClaims,
           })
         : null;
       // After the step row and, when the task moves, the task row, as a pass and a Retry take them.

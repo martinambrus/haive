@@ -1,14 +1,32 @@
+import * as dagExecutor from '../src/step-engine/dag-executor.js';
+import { advanceStep } from '../src/step-engine/step-runner.js';
+import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
+import {
+  selectClaimBatch,
+  settleClaimBatch,
+  publishClaimBatch,
+} from '../src/step-engine/dag-claim-batches.js';
+import { resetDagCurrentLevelForRetry } from '@haive/database';
 import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
 import * as claimContinuation from '../src/step-engine/task-claim-continuation.js';
 import { pauseParkMessage, resolvePause } from '../src/orchestrator/pause.js';
 import * as sandboxFence from '../src/sandbox/cli-sandbox-fence.js';
+import * as dispatcher from '../src/orchestrator/dispatcher.js';
+import * as gitExec from '../src/repo/git-exec.js';
+import * as gitMerge from '../src/step-engine/git-merge.js';
+import * as leftOpenMerge from '../src/step-engine/left-open-merge.js';
+import * as branchRevert from '../src/project-state/branch-revert.js';
+import * as dependencyPolicy from '../src/step-engine/steps/workflow/_dependency-policy.js';
+import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registration.js';
+import * as sandboxKill from '../src/sandbox/sandbox-kill.js';
+import * as worktreePermissions from '../src/repo/worktree-permissions.js';
 import { computeTaskTiming } from '@haive/shared/timing';
 import { randomUUID } from 'node:crypto';
 import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { createDatabase, lockStepRows, schema, type Database } from '@haive/database';
-import { CONFIG_KEYS, configService, logger } from '@haive/shared';
+import { CONFIG_KEYS, ConfigUnavailableError, configService, logger } from '@haive/shared';
 import {
   recordTaskClaimRelease,
   setTaskClaimReleaseWake,
@@ -48,6 +66,7 @@ import {
   processTaskJob,
   reconcileOrphanedSteps,
   handleResult,
+  hasCliWork,
 } from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
@@ -1656,6 +1675,672 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         expect((await parked()).state).toBe('proceeded');
         expect(dispatch).not.toHaveBeenCalled();
         expect(merge).not.toHaveBeenCalled();
+      }
+    },
+  );
+  async function partialDag() {
+    const plan = (await db.query.taskDagPlans.findFirst({
+      where: eq(schema.taskDagPlans.taskId, ctx.taskId),
+    }))!;
+    await db.insert(schema.taskDagLevels).values([
+      { dagPlanId: plan.id, level: 0, issueKeys: ['A', 'B', 'FREE'] },
+      { dagPlanId: plan.id, level: 1, issueKeys: ['LATER'] },
+      { dagPlanId: plan.id, level: 2, issueKeys: ['DEPENDENT'] },
+    ]);
+    await db.insert(schema.taskDagIssues).values([
+      {
+        dagPlanId: plan.id,
+        taskId: ctx.taskId,
+        issueKey: 'LATER',
+        title: 'Later independent',
+        level: 1,
+      },
+      {
+        dagPlanId: plan.id,
+        taskId: ctx.taskId,
+        issueKey: 'DEPENDENT',
+        title: 'After supplied work',
+        level: 2,
+        dependsOn: ['B'],
+      },
+    ]);
+    const select = async () =>
+      selectClaimBatch(
+        db,
+        ctx,
+        await row(),
+        (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, plan.id) }))!,
+        await db
+          .select()
+          .from(schema.taskDagLevels)
+          .where(eq(schema.taskDagLevels.dagPlanId, plan.id))
+          .orderBy(schema.taskDagLevels.level),
+      );
+    const settle = async (selection: Awaited<ReturnType<typeof select>>) => {
+      if (selection.kind === 'blocked') throw new Error('Expected runnable batch');
+      await db
+        .update(schema.taskDagIssues)
+        .set({ outcome: 'completed', mergeStatus: 'clean', mergedAt: new Date() })
+        .where(inArray(schema.taskDagIssues.id, selection.batch.issueIds));
+      return settleClaimBatch(db, ctx, await row(), plan, selection.batch, selection.level);
+    };
+    return { plan, select, settle };
+  }
+  it('partial DAG persists free batches, parks, syncs both releases, adjusts/drops and completes logical levels', async () => {
+    const h = await partialDag();
+    const first = await h.select();
+    expect(first.kind).toBe('batch');
+    if (first.kind === 'blocked') throw new Error('batch');
+    const free = await db.query.taskDagIssues.findFirst({
+      where: and(
+        eq(schema.taskDagIssues.dagPlanId, h.plan.id),
+        eq(schema.taskDagIssues.issueKey, 'FREE'),
+      ),
+    });
+    expect(first.batch.issueIds).toEqual([free!.id]);
+    expect(await hasCliWork(db, ctx.taskStepId, 0, '06c-dag-execute')).toBe(true);
+    expect(await h.select()).toEqual(first); // pre-dispatch restart retains exact batch
+    expect(await h.settle(first)).toBe(false);
+    const later = await h.select();
+    expect(later.kind).toBe('batch');
+    if (later.kind === 'blocked') throw new Error('batch');
+    expect(later.level.level).toBe(1);
+    expect(await h.settle(later)).toBe(true);
+    const blocked = await h.select();
+    expect(blocked.kind).toBe('blocked');
+    if (blocked.kind !== 'blocked') throw new Error('park');
+    expect(blocked.units.map((u) => u.key)).toEqual(['A', 'B']);
+    expect(await parkForClaims(ctx, await row(), blocked.units)).toMatchObject({
+      status: 'parked',
+    });
+    for (let i = 0; i < holders.length; i++)
+      await db.insert(schema.taskClaimReleases).values({
+        repositoryId: repository,
+        holderTaskId: holders[i]!.taskId,
+        claimedAt: holders[i]!.claimedAt,
+        outcome: 'landed',
+        landedCommit: 'a'.repeat(40),
+        landedBase: 'main',
+      });
+    expect(await poll()).toMatchObject({ status: 'parked' });
+    const journal = (await parked()).resumeState as ClaimResume;
+    await db
+      .update(schema.cliInvocations)
+      .set({
+        startedAt: new Date(),
+        endedAt: new Date(),
+        exitCode: 0,
+        rawOutput: JSON.stringify({
+          decisions: [
+            {
+              unitKey: 'A',
+              action: 'adjust',
+              description: 'Use supplied interface',
+              estimatedFiles: ['adjusted.ts'],
+            },
+            {
+              unitKey: 'B',
+              action: 'drop',
+              reason: 'Already supplied',
+              disposition: 'supplied_by_holder',
+            },
+          ],
+        }),
+      })
+      .where(eq(schema.cliInvocations.id, journal.revisit.invocationId!));
+    expect(await poll()).toMatchObject({ status: 'woken' });
+    // Ordinary pickup opens the reoffered step before the next executor pass.
+    await db
+      .update(schema.taskSteps)
+      .set({ status: 'running' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    const adjusted = await h.select();
+    expect(adjusted.kind).toBe('batch');
+    if (adjusted.kind === 'blocked') throw new Error('batch');
+    expect(adjusted.level.level).toBe(0);
+    const a = await db.query.taskDagIssues.findFirst({
+      where: and(
+        eq(schema.taskDagIssues.dagPlanId, h.plan.id),
+        eq(schema.taskDagIssues.issueKey, 'A'),
+      ),
+    });
+    expect(a).toMatchObject({
+      description: 'Use supplied interface',
+      estimatedFiles: ['adjusted.ts'],
+    });
+    expect(await h.settle(adjusted)).toBe(true);
+    const dependent = await h.select();
+    expect(dependent.kind).toBe('batch');
+    if (dependent.kind === 'blocked') throw new Error('batch');
+    expect(dependent.level.level).toBe(2);
+    expect(await h.settle(dependent)).toBe(true);
+    const levels = await db
+      .select()
+      .from(schema.taskDagLevels)
+      .where(eq(schema.taskDagLevels.dagPlanId, h.plan.id));
+    expect(levels.every((l) => l.checkpointedAt !== null)).toBe(true);
+    const output = await dagExecuteStep.apply(ctx, {
+      detected: { mode: 'dag', issueCount: 5, levelCount: 3 },
+      formValues: {},
+      llmOutput: null,
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(output.dropped).toEqual([
+      expect.objectContaining({
+        issueKey: 'B',
+        disposition: 'supplied_by_holder',
+        evidence: expect.any(Object),
+      }),
+    ]);
+    expect(output.degradedNote).toBeUndefined();
+  });
+  it('drives resolveDagPhase through the claim park, both releases and the resume to completion', async () => {
+    const h = await partialDag();
+    stepRegistry.override(dagExecuteStep);
+    await db
+      .update(schema.taskDagIssues)
+      .set({ outcome: 'pending' })
+      .where(
+        and(
+          eq(schema.taskDagIssues.dagPlanId, h.plan.id),
+          eq(schema.taskDagIssues.issueKey, 'FREE'),
+        ),
+      );
+    await db
+      .update(schema.taskSteps)
+      .set({ output: { baseBranch: 'main', worktreePath: '/fixture', branchName: 'feature' } })
+      .where(
+        and(
+          eq(schema.taskSteps.taskId, ctx.taskId),
+          eq(schema.taskSteps.stepId, '01-worktree-setup'),
+        ),
+      );
+    // No agent, Git or Docker: the executor, its SQL, the queue park and the continuation are real.
+    const spies = [
+      vi.spyOn(dispatcher, 'resolveTaskDispatch').mockResolvedValue({
+        mode: 'cli',
+        providerId: provider,
+        invocation: { kind: 'cli', spec: {} },
+      } as never),
+      vi.spyOn(gitExec, 'gitRun').mockImplementation(async (_cwd, args) => ({
+        code: args.includes('diff-tree') ? 1 : 0,
+        stdout: args.includes('show') ? `${String(args.at(-1)).split('--').at(-1)}: done` : '',
+        stderr: '',
+      })),
+      vi.spyOn(leftOpenMerge, 'peekOpenMerge').mockResolvedValue(null),
+      vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]),
+      vi.spyOn(dependencyPolicy, 'assertDependencyCommitSafe').mockResolvedValue(),
+      vi.spyOn(gitlinks, 'unregisteredGitlinks').mockResolvedValue([]),
+      vi.spyOn(sandboxKill, 'killCliSandboxesForTask').mockResolvedValue(undefined as never),
+      vi
+        .spyOn(worktreePermissions, 'ensureSandboxWritableTree')
+        .mockResolvedValue(undefined as never),
+    ];
+    const opened = vi.spyOn(gitMerge, 'openMerge').mockResolvedValue({ kind: 'merged' } as never);
+    const issues = () =>
+      db.select().from(schema.taskDagIssues).where(eq(schema.taskDagIssues.dagPlanId, h.plan.id));
+    const drive = async () => {
+      for (let pass = 0; pass < 12; pass++) {
+        const result = await dagExecutor.resolveDagPhase(
+          db,
+          dagExecuteStep,
+          await row(),
+          ctx,
+          params,
+          true,
+        );
+        if (result.resolved || result.result.status !== 'waiting_cli') return result;
+        const open = await db
+          .select()
+          .from(schema.cliInvocations)
+          .where(
+            and(
+              eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+              isNull(schema.cliInvocations.endedAt),
+            ),
+          );
+        const members = await issues();
+        for (const invocation of open) {
+          const member = members.find((issue) => issue.cliInvocationId === invocation.id)!;
+          await db
+            .update(schema.cliInvocations)
+            .set({
+              startedAt: new Date(),
+              endedAt: new Date(),
+              exitCode: 0,
+              parsedOutput: {
+                issue_id: member.issueKey,
+                outcome: 'completed',
+                files_modified: [`${member.issueKey}.ts`],
+                debt_items: [],
+                concerns: '',
+              },
+            })
+            .where(eq(schema.cliInvocations.id, invocation.id));
+        }
+      }
+      throw new Error('DAG did not reach a barrier');
+    };
+    try {
+      const blocked = await drive();
+      expect(blocked).toMatchObject({
+        resolved: false,
+        result: { status: 'claim_blocked', units: [{ key: 'A' }, { key: 'B' }] },
+      });
+      if (blocked.resolved) throw new Error('park');
+      for (const issue of await issues())
+        if (['A', 'B', 'DEPENDENT'].includes(issue.issueKey))
+          expect(issue).toMatchObject({
+            outcome: 'pending',
+            worktreePath: null,
+            cliInvocationId: null,
+          });
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      await handleResult(db, queueContext(), '06c-dag-execute', blocked.result);
+      expect((await row()).claimWaitId).toBe((await parked()).id);
+      await release(0);
+      await release(1);
+      expect(await poll()).toMatchObject({ status: 'parked' });
+      await finish();
+      expect(await poll()).toMatchObject({ status: 'woken' });
+      // Ordinary pickup opens the reoffered step before the next executor pass.
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect(await drive()).toMatchObject({ resolved: true });
+      expect(
+        (await issues()).map((i) => `${i.issueKey}:${i.outcome}:${i.mergeStatus}`).sort(),
+      ).toEqual(['A', 'B', 'DEPENDENT', 'FREE', 'LATER'].map((key) => `${key}:completed:clean`));
+      const levels = await db
+        .select()
+        .from(schema.taskDagLevels)
+        .where(eq(schema.taskDagLevels.dagPlanId, h.plan.id));
+      expect(levels.every((level) => level.checkpointedAt !== null)).toBe(true);
+      // Five coders and the one revisit; every issue merged once.
+      expect(dispatch).toHaveBeenCalledTimes(6);
+      expect(new Set(opened.mock.calls.map((call) => call[1])).size).toBe(5);
+      expect(opened).toHaveBeenCalledTimes(5);
+    } finally {
+      for (const spy of [...spies, opened]) spy.mockRestore();
+    }
+  });
+  it('batch publication rolls back on Stop, epoch/generation loss and required checkpoint failure', async () => {
+    const h = await partialDag();
+    const active = await h.select();
+    if (active.kind === 'blocked') throw new Error('batch');
+    const original = (await db.query.taskDagPlans.findFirst({
+      where: eq(schema.taskDagPlans.id, h.plan.id),
+    }))!.executionBatch;
+    for (const patch of [{ status: 'failed' as const }, { rerunGeneration: 1 }]) {
+      await db.update(schema.taskSteps).set(patch).where(eq(schema.taskSteps.id, ctx.taskStepId));
+      await expect(
+        publishClaimBatch(db, ctx, { ...(await row()), rerunGeneration: 0 }, h.plan, {
+          ...active.batch,
+          issueIds: [],
+        }),
+      ).rejects.toThrow();
+      expect(
+        (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, h.plan.id) }))!
+          .executionBatch,
+      ).toEqual(original);
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running', rerunGeneration: 0 })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    }
+    for (const moved of [{ epoch: 1 }, { round: 1 }, { userId: randomUUID() }]) {
+      await expect(
+        publishClaimBatch(db, { ...ctx, ...moved }, await row(), h.plan, {
+          ...active.batch,
+          issueIds: [],
+        }),
+      ).rejects.toThrow();
+    }
+    await expect(
+      publishClaimBatch(
+        db,
+        ctx,
+        await row(),
+        h.plan,
+        { ...active.batch, issueIds: [] },
+        async (tx) => {
+          await tx
+            .update(schema.taskDagLevels)
+            .set({ checkpointedAt: new Date() })
+            .where(eq(schema.taskDagLevels.id, active.level.id));
+          throw new Error('CHECKPOINT_FAILURE');
+        },
+      ),
+    ).rejects.toThrow('CHECKPOINT_FAILURE');
+    expect(
+      (await db.query.taskDagLevels.findFirst({
+        where: eq(schema.taskDagLevels.id, active.level.id),
+      }))!.checkpointedAt,
+    ).toBeNull();
+    expect(
+      (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, h.plan.id) }))!
+        .executionBatch,
+    ).toEqual(original);
+  });
+  it.each(['worker', 'api'])(
+    '%s Retry resets the active later batch while an earlier level remains deferred',
+    async (side) => {
+      const h = await partialDag();
+      await h.settle(await h.select());
+      const later = await h.select();
+      if (later.kind === 'blocked') throw new Error('batch');
+      await db
+        .update(schema.taskDagIssues)
+        .set({ outcome: 'failed_unrecoverable', resolution: 'failed_unrecoverable' })
+        .where(eq(schema.taskDagIssues.id, later.batch.issueIds[0]!));
+      if (side === 'worker') {
+        const reset = await resetStepAndDownstream(
+          db,
+          ctx.taskId,
+          '06c-dag-execute',
+          0,
+          0,
+          false,
+          [],
+          null,
+        );
+        if (!reset || reset === 'superseded') throw new Error('Retry refused');
+        ctx = { ...ctx, epoch: reset.newEpoch, rerunGeneration: 1 };
+      } else {
+        const current = await row();
+        await db.transaction((tx) =>
+          resetRowsForRerun(tx, ctx.taskId, [current], new Date(), {
+            executionContract: null,
+            partialClaims: true,
+          }),
+        );
+        ctx = { ...ctx, rerunGeneration: 1 };
+      }
+      await db
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      expect(await h.select()).toMatchObject({
+        kind: later.kind,
+        batch: later.batch,
+        level: { id: later.level.id },
+      });
+      const reset = (await db.query.taskDagIssues.findFirst({
+        where: eq(schema.taskDagIssues.id, later.batch.issueIds[0]!),
+      }))!;
+      expect(reset.outcome).toBe('pending');
+      expect(reset.advisorInvocations).toBe(0);
+    },
+  );
+
+  it('a Stop holding the step beats a waiting batch publisher without deadlock or journal loss', async () => {
+    const h = await partialDag();
+    const active = await h.select();
+    if (active.kind === 'blocked') throw new Error('batch');
+    const snapshot = await row();
+    const acquired = Promise.withResolvers<void>(),
+      releaseStop = Promise.withResolvers<void>();
+    const stop = db.transaction(async (tx) => {
+      await tx
+        .update(schema.taskSteps)
+        .set({ status: 'failed' })
+        .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      acquired.resolve();
+      await releaseStop.promise;
+      await tx
+        .update(schema.tasks)
+        .set({ status: 'failed' })
+        .where(eq(schema.tasks.id, ctx.taskId));
+    });
+    await acquired.promise;
+    const publication = publishClaimBatch(db, ctx, snapshot, h.plan, {
+      ...active.batch,
+      issueIds: [],
+    });
+    const refused = expect(publication).rejects.toThrow();
+    try {
+      await pollLockBarrier(
+        async () => {
+          const rows = await db.execute(
+            sql`select count(*)::int as n from pg_locks where relation='task_steps'::regclass and not granted`,
+          );
+          // PostgreSQL may wait on the owning transaction id rather than a tuple.
+          const transactions = await db.execute(
+            sql`select count(*)::int as n from pg_locks where locktype='transactionid' and not granted and database is null`,
+          );
+          return Number(rows[0]!.n) + Number(transactions[0]!.n) > 0;
+        },
+        { timeoutMs: 1000 },
+      );
+    } finally {
+      releaseStop.resolve();
+      await stop;
+    }
+    await refused;
+    expect(
+      (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, h.plan.id) }))!
+        .executionBatch,
+    ).toEqual(active.batch);
+  });
+  it('D5 a held-row late reset cannot invert the batch publisher lock order', async () => {
+    const h = await partialDag();
+    const active = await h.select();
+    if (active.kind === 'blocked') throw new Error('batch');
+    await db
+      .update(schema.taskDagIssues)
+      .set({ outcome: 'failed_unrecoverable', resolution: 'failed_unrecoverable' })
+      .where(eq(schema.taskDagIssues.id, active.batch.issueIds[0]!));
+    const snapshot = await row();
+    const held = Promise.withResolvers<void>(),
+      finishReset = Promise.withResolvers<void>();
+    const reset = db.transaction(async (tx) => {
+      await lockStepRows(tx, eq(schema.taskSteps.taskId, ctx.taskId));
+      await tx
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, ctx.taskId))
+        .for('no key update');
+      held.resolve();
+      await finishReset.promise;
+      await resetRowsForRerun(tx, ctx.taskId, [snapshot], new Date(), {
+        rowsHeld: true,
+        partialClaims: true,
+        executionContract: null,
+      });
+    });
+    await held.promise;
+    const publication = publishClaimBatch(db, ctx, snapshot, h.plan, {
+      ...active.batch,
+      issueIds: [],
+    });
+    const outcomes = Promise.allSettled([reset, publication]);
+    try {
+      await pollLockBarrier(
+        async () => {
+          const waiting = await db.execute(
+            sql`select count(*)::int as n from pg_locks where locktype='transactionid' and not granted`,
+          );
+          return Number(waiting[0]!.n) > 0;
+        },
+        { timeoutMs: 1000 },
+      );
+    } finally {
+      finishReset.resolve();
+    }
+    const [resetResult, published] = await outcomes;
+    expect(resetResult.status).toBe('fulfilled');
+    expect(published).toMatchObject({
+      status: 'rejected',
+      reason: { name: 'StepSupersededError' },
+    });
+    expect(
+      (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, h.plan.id) }))!
+        .executionBatch,
+    ).toEqual(active.batch);
+    expect(
+      (await db.query.taskDagIssues.findFirst({
+        where: eq(schema.taskDagIssues.id, active.batch.issueIds[0]!),
+      }))!.outcome,
+    ).toBe('pending');
+  });
+  it('a held-row late reset cannot deadlock with a settling batch', async () => {
+    const h = await partialDag();
+    const active = await h.select();
+    if (active.kind === 'blocked') throw new Error('batch');
+    await db
+      .update(schema.taskDagIssues)
+      .set({ outcome: 'failed_unrecoverable', resolution: 'failed_unrecoverable' })
+      .where(eq(schema.taskDagIssues.id, active.batch.issueIds[0]!));
+    const snapshot = await row();
+    const held = Promise.withResolvers<void>(),
+      finishReset = Promise.withResolvers<void>();
+    const reset = db.transaction(async (tx) => {
+      await lockStepRows(tx, eq(schema.taskSteps.taskId, ctx.taskId));
+      await tx
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, ctx.taskId))
+        .for('no key update');
+      held.resolve();
+      await finishReset.promise;
+      await resetRowsForRerun(tx, ctx.taskId, [snapshot], new Date(), {
+        rowsHeld: true,
+        partialClaims: true,
+        executionContract: null,
+      });
+    });
+    await held.promise;
+    const settlement = settleClaimBatch(db, ctx, snapshot, h.plan, active.batch, active.level);
+    const outcomes = Promise.allSettled([reset, settlement]);
+    try {
+      await pollLockBarrier(
+        async () => {
+          const waiting = await db.execute(
+            sql`select count(*)::int as n from pg_locks where locktype='transactionid' and not granted`,
+          );
+          return Number(waiting[0]!.n) > 0;
+        },
+        { timeoutMs: 1000 },
+      );
+    } finally {
+      finishReset.resolve();
+    }
+    const [resetResult, settled] = await outcomes;
+    expect(resetResult.status).toBe('fulfilled');
+    expect(settled).toMatchObject({
+      status: 'rejected',
+      reason: { name: 'StepSupersededError' },
+    });
+    expect(
+      (await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, h.plan.id) }))!
+        .executionBatch,
+    ).toEqual(active.batch);
+    expect(
+      (await db.query.taskDagIssues.findFirst({
+        where: eq(schema.taskDagIssues.id, active.batch.issueIds[0]!),
+      }))!.outcome,
+    ).toBe('pending');
+  });
+  it('Retry reopens a settled failure in a logical level that still waits on claims', async () => {
+    const h = await partialDag();
+    const first = await h.select();
+    if (first.kind === 'blocked') throw new Error('batch');
+    await h.settle(first);
+    const id = first.batch.issueIds[0]!;
+    await db
+      .update(schema.taskDagIssues)
+      .set({ outcome: 'failed_unrecoverable', resolution: 'failed_unrecoverable' })
+      .where(eq(schema.taskDagIssues.id, id));
+    expect(await db.transaction((tx) => resetDagCurrentLevelForRetry(tx, ctx.taskId, true))).toBe(
+      1,
+    );
+    const replay = await h.select();
+    expect(replay.kind).toBe('batch');
+    if (replay.kind === 'blocked') throw new Error('batch');
+    expect(replay.batch.issueIds).toEqual([id]);
+  });
+
+  it.each([
+    { parking: false, admission: 'verified', partial: false },
+    { parking: true, admission: 'verified', partial: true },
+    { parking: true, admission: 'missing', partial: false },
+    { parking: true, admission: 'unverified', partial: false },
+  ])(
+    'D1 06c runner chooses partial=$partial for parking=$parking admission=$admission',
+    async ({ parking, admission, partial }) => {
+      enabled = parking;
+      if (admission !== 'verified') {
+        const source = (await db.query.taskSteps.findFirst({
+          where: eq(schema.taskSteps.id, planner),
+        }))!;
+        const output = source.output as Record<string, any>;
+        if (admission === 'missing') delete output.claimAdmission;
+        else output.claimAdmission.state = 'unverified';
+        await db.update(schema.taskSteps).set({ output }).where(eq(schema.taskSteps.id, planner));
+      }
+      await db
+        .insert(schema.taskClaims)
+        .values({ taskId: ctx.taskId, repositoryId: repository, expectedFiles: ['a.ts', 'b.ts'] });
+      const r = await row();
+      const executor = vi
+        .spyOn(dagExecutor, 'resolveDagPhase')
+        .mockResolvedValue({ resolved: false, result: { status: 'waiting_cli', row: r } });
+      try {
+        expect(
+          await advanceStep({
+            ...params,
+            db,
+            repoPath: ctx.repoPath,
+            workspacePath: ctx.workspacePath,
+            epoch: 0,
+            moduleDeactivation: null,
+            stepDef: dagExecuteStep,
+          }),
+        ).toMatchObject({ status: 'waiting_cli' });
+        expect(executor).toHaveBeenCalledOnce();
+        expect(executor.mock.calls[0]![5]).toBe(partial);
+      } finally {
+        executor.mockRestore();
+      }
+    },
+  );
+  it.each([false, true])(
+    'D3 config outage with journal=%s chooses the compatible executor or defers',
+    async (journalled) => {
+      if (journalled) await (await partialDag()).select();
+      const current = await row();
+      const executor = vi.spyOn(dagExecutor, 'resolveDagPhase').mockResolvedValue({
+        resolved: false,
+        result: { status: 'waiting_cli', row: current },
+      });
+      const read = vi.mocked(configService.getBoolean);
+      const original = read.getMockImplementation()!;
+      read.mockImplementation(async (key, fallback) => {
+        if (key === CONFIG_KEYS.CROSS_TASK_PARK_ENABLED) throw new ConfigUnavailableError('get');
+        return original(key, fallback);
+      });
+      try {
+        expect(
+          await advanceStep({
+            ...params,
+            db,
+            epoch: 0,
+            moduleDeactivation: null,
+            stepDef: dagExecuteStep,
+          }),
+        ).toMatchObject(
+          journalled ? { status: 'deferred', delayMs: 15_000 } : { status: 'waiting_cli' },
+        );
+        if (journalled) expect(executor).not.toHaveBeenCalled();
+        else {
+          expect(executor).toHaveBeenCalledOnce();
+          expect(executor.mock.calls[0]![5]).toBe(false);
+        }
+      } finally {
+        executor.mockRestore();
+        read.mockImplementation(original);
       }
     },
   );

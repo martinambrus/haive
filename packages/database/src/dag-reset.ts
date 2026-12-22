@@ -7,6 +7,19 @@ import type { Database } from './index.js';
 // atomic. A full Database is also assignable, so callers may pass either.
 type DbHandle = Parameters<Parameters<Database['transaction']>[0]>[0];
 
+/** A plan that has journalled a claim batch keeps partial mode whatever the switches say now, as
+ *  the executor does, so a Retry has to reset in that mode too. */
+export async function hasDagBatchJournal(
+  db: Database | DbHandle,
+  taskId: string,
+): Promise<boolean> {
+  const plan = await db.query.taskDagPlans.findFirst({
+    where: eq(schema.taskDagPlans.taskId, taskId),
+    columns: { executionBatch: true },
+  });
+  return plan?.executionBatch != null;
+}
+
 /** An issue is a stuck-failed state a retry should re-attempt iff review/escalation gave
  *  up on it (`resolution = 'failed_unrecoverable'`, whatever its outcome — a review-failed
  *  issue codes fine but is blocked), OR the coder failed before any resolution was recorded
@@ -27,7 +40,7 @@ const isStuckFailed = or(
  * the worker `resetStepAndDownstream`) reset `task_steps` and supersede `cli_invocations`
  * but leave `task_dag_issues` untouched, so `resolveDagPhase` re-derives the SAME failed
  * state on re-run and the step re-wedges with the identical "DAG ... failure" error. This
- * resets the current (lowest non-checkpointed) level's UNRECOVERABLE issues back to
+ * resets the current (active batch, otherwise lowest non-checkpointed) level's failures back to
  * `pending` so step (B) re-dispatches them from a clean slate.
  *
  * Scope is deliberately narrow:
@@ -57,14 +70,35 @@ const isStuckFailed = or(
  * it only ever acts on a genuinely wedged (or in-cascade) DAG.
  *
  * Pass the caller's transaction handle so the whole retry is one atomic unit. Returns the
- * number of issues reset.
+ * number of issues reset. With partialClaims off the original projection and
+ * level selection are retained; the batch journal is neither read nor written.
+ * A late caller holding step/task rows passes writeBatchJournal=false: it may
+ * reopen issues, but only executor adoption can repair the journal in plan-first order.
  */
-export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string): Promise<number> {
+export async function resetDagCurrentLevelForRetry(
+  tx: DbHandle,
+  taskId: string,
+  partialClaims = false,
+  writeBatchJournal = true,
+): Promise<number> {
   const plan = await tx.query.taskDagPlans.findFirst({
     where: eq(schema.taskDagPlans.taskId, taskId),
-    columns: { id: true },
+    columns: partialClaims ? { id: true, executionBatch: true } : { id: true },
   });
   if (!plan) return 0; // not a DAG task
+
+  // A partial DAG can be running a later independent level while an earlier
+  // level waits on claims. Retry owns that active persisted batch, not the wait.
+  const batch = partialClaims
+    ? (plan as { executionBatch?: Record<string, unknown> | null }).executionBatch
+    : null;
+  const activeLevelId =
+    batch &&
+    Array.isArray(batch.issueIds) &&
+    batch.issueIds.length > 0 &&
+    typeof batch.levelId === 'string'
+      ? batch.levelId
+      : null;
 
   // Current level = the lowest level not yet checkpointed (mirrors resolveDagPhase's
   // `levels.find(l => l.checkpointedAt === null)` over an asc-ordered scan).
@@ -72,11 +106,30 @@ export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string)
     .select({ id: schema.taskDagLevels.id, level: schema.taskDagLevels.level })
     .from(schema.taskDagLevels)
     .where(
-      and(eq(schema.taskDagLevels.dagPlanId, plan.id), isNull(schema.taskDagLevels.checkpointedAt)),
+      and(
+        eq(schema.taskDagLevels.dagPlanId, plan.id),
+        isNull(schema.taskDagLevels.checkpointedAt),
+        activeLevelId ? eq(schema.taskDagLevels.id, activeLevelId) : undefined,
+      ),
     )
     .orderBy(schema.taskDagLevels.level)
     .limit(1);
-  const curLevel = levelRows[0];
+  let curLevel = levelRows[0];
+  if (!curLevel && activeLevelId) {
+    // A prior executor may have checkpointed the journalled level. Retry still
+    // owns the lowest unfinished level even before batch adoption runs again.
+    [curLevel] = await tx
+      .select({ id: schema.taskDagLevels.id, level: schema.taskDagLevels.level })
+      .from(schema.taskDagLevels)
+      .where(
+        and(
+          eq(schema.taskDagLevels.dagPlanId, plan.id),
+          isNull(schema.taskDagLevels.checkpointedAt),
+        ),
+      )
+      .orderBy(schema.taskDagLevels.level)
+      .limit(1);
+  }
   if (!curLevel) return 0; // all levels checkpointed → nothing to re-run
 
   const stuck = await tx
@@ -93,6 +146,22 @@ export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string)
   if (ids.length === 0) return 0;
 
   const now = new Date();
+  // A failure settled in a mixed logical level may have been journalled before
+  // the claim park. Explicit Retry reopens it, so it must leave the settled set.
+  if (writeBatchJournal && batch && Array.isArray(batch.settledIssueIds)) {
+    await tx
+      .update(schema.taskDagPlans)
+      .set({
+        executionBatch: {
+          ...batch,
+          settledIssueIds: batch.settledIssueIds.filter(
+            (id: unknown) => typeof id === 'string' && !ids.includes(id),
+          ),
+        },
+        updatedAt: now,
+      })
+      .where(eq(schema.taskDagPlans.id, plan.id));
+  }
   await tx
     .update(schema.taskDagIssues)
     .set({
@@ -120,6 +189,16 @@ export async function resetDagCurrentLevelForRetry(tx: DbHandle, taskId: string)
       updatedAt: now,
     })
     .where(inArray(schema.taskDagIssues.id, ids));
+
+  // A settled batch's worktrees are gone although its level is still open. The executor
+  // creates only missing paths, so a reopened issue must not keep the removed one.
+  const settled: unknown[] = Array.isArray(batch?.settledIssueIds) ? batch.settledIssueIds : [];
+  const removed = ids.filter((id) => settled.includes(id));
+  if (removed.length > 0)
+    await tx
+      .update(schema.taskDagIssues)
+      .set({ worktreePath: null, sandboxWorktreePath: null })
+      .where(inArray(schema.taskDagIssues.id, removed));
 
   // Drop per-attempt agent history for the reset issues (see doc comment: a stale
   // consumed reviewer run would wedge the fresh review).

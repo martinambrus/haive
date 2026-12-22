@@ -302,8 +302,8 @@ async function holderContext(ctx: StepContext, releases: ClaimReleaseEvidence[])
   return holders;
 }
 
-/** Dormant until the claim-park caller is introduced. Every effect is covered by an
- * existing admitted park; this function creates no park and starts no workflow. */
+/** Every effect is covered by an existing admitted park; this function creates
+ * no park and starts no workflow. */
 export async function advanceClaimContinuation(
   ctx: StepContext,
   parkId: string,

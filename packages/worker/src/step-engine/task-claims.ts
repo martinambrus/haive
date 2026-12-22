@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { isLockNotAvailable, lockStepRows, schema, type DbTx } from '@haive/database';
-import { CONFIG_KEYS, configService, sprintPlanSchema, type SprintPlan } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  configService,
+  rethrowIfConfigUnavailable,
+  sprintPlanSchema,
+  type SprintPlan,
+} from '@haive/shared';
 import {
   TASK_CLAIM_TERMINAL_STATUSES,
   readPlannerClaims,
@@ -20,6 +26,7 @@ import { gitExec } from '../repo/git-exec.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { taskWriteTarget, StepSupersededError } from './step-ownership.js';
 import { TaskCancelledError, type StepContext } from './step-definition.js';
+import { hasPersistedClaimBatch } from './dag-claim-batches.js';
 
 /** A short observation write still belongs to the current step attempt. */
 async function guardClaimWrite(ctx: StepContext, tx: DbTx): Promise<void> {
@@ -313,19 +320,28 @@ export async function loadPlannerClaims(ctx: StepContext): Promise<PlannerClaims
 /** Before any implementation pipeline, including persisted detect replay. A missing claim
  * is retried using durable bounded planning inputs; no implementation dispatch can overtake
  * a failed enforced admission. The master observation switch still disables all this work. */
-export async function repairSprintClaimBeforeImplementation(ctx: StepContext): Promise<void> {
+export async function repairSprintClaimBeforeImplementation(
+  ctx: StepContext,
+  // Only the DAG step row can own a batch journal.
+  mayHoldBatch = true,
+): Promise<true | void> {
+  // Outside the try: a failed read must not pass for "no batch" and switch executors mid-run.
+  const journalled = mayHoldBatch && (await hasPersistedClaimBatch(ctx));
   // Match slice-1 observation on an unreadable config: visible warning, no implicit toggle.
   let parking: boolean;
   try {
-    if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))) return;
+    if (!(await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true)))
+      return journalled ? true : undefined;
     parking = await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_PARK_ENABLED, false);
+    if (journalled) return true;
   } catch (err) {
     ctx.throwIfCancelled();
     ctx.logger.warn(
       { err },
       'cross-task admission config unreadable; skipping repair until config recovers',
     );
-    return;
+    rethrowIfConfigUnavailable(err);
+    return journalled ? true : undefined;
   }
   const hasClaimTarget = async () => {
     const task = await ctx.db.query.tasks.findFirst({
@@ -339,6 +355,7 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
     );
   };
   for (let attempt = 0; ; attempt++) {
+    let verifiedBeforeRepair = false;
     try {
       if (!(await hasClaimTarget())) return;
       const source = await ctx.db.query.taskSteps.findFirst({
@@ -358,7 +375,22 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
         columns: { taskId: true },
       });
       let admission = output?.claimAdmission;
-      if (existing && (!admission || admission.claimWritten)) return;
+      // A plan made without an admission never parks; it only gets a missing claim back.
+      const planned = !!admission;
+      if (!planned && parking)
+        ctx.logger.warn(
+          { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
+          'cross-task admission missing; using the level executor',
+        );
+      if (existing && (!admission || admission.claimWritten)) {
+        if (parking && admission?.state === 'verified') return true;
+        if (parking && admission)
+          ctx.logger.warn(
+            { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
+            'cross-task admission unverified; using the level executor',
+          );
+        return;
+      }
       if (!admission) {
         // Legacy plan-only fallback: recover DAG estimates when present. A single-mode plan
         // without retained hints remains explicitly unverified rather than inventing coverage.
@@ -377,8 +409,11 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
           units: claimPlanningUnits(plan, output?.mode === 'dag' ? 'dag' : 'single'),
         };
       }
+      verifiedBeforeRepair = admission.state === 'verified';
       const repair = { ...admission, claimWritten: true };
+      // A rebuilt admission stays unverified: the next pass would read it as 06b's verdict.
       repair.state =
+        planned &&
         repair.units.length > 0 &&
         repair.units.every((unit) => !unit.incomplete) &&
         !boundClaimPaths(repair.units.flatMap((unit) => unit.files)).truncated
@@ -468,7 +503,12 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
         (await configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true))
       )
         throw new Error('Claim admission could not be verified before implementation');
-      return;
+      if (parking && repair.state !== 'verified')
+        ctx.logger.warn(
+          { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
+          'cross-task admission unverified after repair; using the level executor',
+        );
+      return parking && written && repair.state === 'verified' ? true : undefined;
     } catch (err) {
       if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
       ctx.throwIfCancelled();
@@ -477,10 +517,10 @@ export async function repairSprintClaimBeforeImplementation(ctx: StepContext): P
         continue;
       }
       ctx.logger.warn(
-        { err },
+        { err, taskId: ctx.taskId, taskStepId: ctx.taskStepId },
         'cross-task missing-claim repair failed; admission remains unverified',
       );
-      if (parking) throw err;
+      if (parking && verifiedBeforeRepair) throw err;
       return;
     }
   }
