@@ -438,6 +438,8 @@ export function unitOf(key: GradingKey, unitId: string): UnitKey {
   return key.units[unitId]!;
 }
 export type ResultOptions = {
+  /** Criteria whose structural evidence is only a check: their judged fact alone decides them. */
+  reportOnly?: ReadonlySet<string>;
   options?: GraderOptions;
   excerpts?: Record<string, string | SourceField[]>;
   answer?: unknown;
@@ -464,16 +466,17 @@ export function result(
   const unit = unitOf(key, unitId),
     used = limits(extra.options);
   const active = !extra.status || extra.status === 'graded';
+  const gated = (c: Criterion) => !!c.structural && !extra.reportOnly?.has(c.id);
   const criteria = unit.criteria.map((c): CriterionResult => ({
     id: c.id,
     weight: c.weight,
     penalty: c.penalty,
     structuralPassed:
-      extra.gates?.[c.id] === false ? false : c.structural ? matched.includes(c.id) : null,
+      extra.gates?.[c.id] === false ? false : gated(c) ? matched.includes(c.id) : null,
     structuralCredit:
       extra.gates?.[c.id] === false
         ? 0
-        : c.structural
+        : gated(c)
           ? (extra.credits?.[c.id] ?? (matched.includes(c.id) ? 1 : 0))
           : 1,
     judged: !!c.judged,
