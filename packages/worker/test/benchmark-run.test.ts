@@ -941,11 +941,19 @@ describe('(i) runSlots', () => {
       slotIds: ['slot-1', 'slot-2', 'slot-3', 'slot-4'],
       concurrency: 2,
     });
-    await arrived(2);
+    // A slot that ends without reaching execute stops later ones: without this the wait never ends.
+    const endedEarly = done.then((o) => {
+      throw new Error(
+        `runSlots ended after ${gates.length} executes: ${JSON.stringify(o.results.map((r) => r.result))}`,
+      );
+    });
+    endedEarly.catch(() => {});
+    const reachedExecute = (n: number) => Promise.race([arrived(n), endedEarly]);
+    await reachedExecute(2);
     expect(port.inflight).toBe(2);
     expect(port.executeCalls).toBe(2);
     for (let released = 0; released < 4; released += 1) {
-      await arrived(released + 1);
+      await reachedExecute(released + 1);
       gates[released]!();
     }
     const out = await done;
