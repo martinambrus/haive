@@ -258,7 +258,14 @@ function fixture(rows: Row[], review = false) {
       {
         get: (_, name) => ({
           findFirst: async (opts: any) => {
-            if (name === 'taskDagPlans') return plan;
+            if (name === 'taskDagPlans') {
+              const columns = opts?.columns ?? {};
+              const included = Object.keys(columns).filter((key) => columns[key] === true);
+              const keys = included.length ? included : Object.getOwnPropertyNames(plan);
+              return Object.fromEntries(
+                keys.filter((key) => columns[key] !== false).map((key) => [key, plan[key]]),
+              );
+            }
             if (name === 'taskClaims') return { taskId: 'task' };
             if (name === 'tasks')
               return { ...tables.get(schema.tasks)![0], type: 'workflow', repositoryId: 'repo' };
@@ -308,7 +315,6 @@ function fixture(rows: Row[], review = false) {
       set: (patch: Row) => ({
         where: (cond: unknown) => {
           const apply = () => {
-            fault?.(table, patch);
             operations.push({ kind: 'write', table });
             if (
               table === schema.taskSteps &&
@@ -320,6 +326,7 @@ function fixture(rows: Row[], review = false) {
               Object.assign(r, patch);
               if (patch.checkpointedAt) checkpoints.push(r.id);
             }
+            fault?.(table, patch);
             return selected;
           };
           return {
@@ -675,9 +682,37 @@ describe('partial DAG claim batches', () => {
   });
   for (const boundary of ['batch', 'merge', 'checkpoint'])
     it(`restarts at ${boundary} without completing a deferred logical level`, async () => {
-      const h = fixture([issue('A', pending), issue('B'), issue('C', { level: 1 })]);
+      const h = fixture([
+        issue('A', pending),
+        issue('B', { outcome: 'pending' }),
+        issue('C', { level: 1, outcome: 'pending' }),
+      ]);
       deferred(h, 'A');
       forbidDeferredTrees();
+      const drive = async () => {
+        for (let pass = 0; pass < 8; pass++) {
+          const result = await h.run();
+          if (result.resolved || result.result.status !== 'waiting_cli') return result;
+          for (const invocation of h.invocations.filter((inv) => !inv.endedAt)) {
+            const member = h.rows.find((row) => row.cliInvocationId === invocation.id)!;
+            Object.assign(invocation, {
+              startedAt: new Date(),
+              endedAt: new Date(),
+              exitCode: 0,
+              supersededAt: null,
+              consumedAt: null,
+              parsedOutput: {
+                issue_id: member.issueKey,
+                outcome: 'completed',
+                files_modified: [member.issueKey + '.ts'],
+                debt_items: [],
+                concerns: '',
+              },
+            });
+          }
+        }
+        throw new Error('DAG did not reach a barrier');
+      };
       let crashed = false;
       h.fault((table, patch) => {
         if (
@@ -690,12 +725,21 @@ describe('partial DAG claim batches', () => {
           throw new Error('WORKER_DEATH');
         }
       });
-      await expect(h.run()).rejects.toThrow('WORKER_DEATH');
+      await expect(drive()).rejects.toThrow('WORKER_DEATH');
       h.fault();
-      expect(await h.run()).toMatchObject({ result: { status: 'claim_blocked' } });
+      expect(await drive()).toMatchObject({ result: { status: 'claim_blocked' } });
       expect(h.levels[0]!.checkpointedAt).toBeNull();
       expect(h.rows[1]!.mergeStatus).toBe('clean');
       expect(h.rows[2]!.mergeStatus).toBe('clean');
+      expect(
+        h.enqueued.map(
+          (payload) => h.rows.find((row) => row.cliInvocationId === payload.invocationId)!.issueKey,
+        ),
+      ).toEqual(['B', 'C']);
+      expect(vi.mocked(openMerge).mock.calls.map((call) => call[1])).toEqual([
+        'feature--B',
+        'feature--C',
+      ]);
     });
   it('dispatches and ingests only free coders before the claim handoff', async () => {
     const h = fixture([issue('A', pending), issue('B', { outcome: 'pending', resolution: null })]);
