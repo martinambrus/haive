@@ -2783,8 +2783,8 @@ Rollback: revert the commits. No migration and no stored state; the third gated 
 ## T867 A1: calibration source contracts
 
 Plan: [Benchmark comparison report](../plans/benchmark-report.md) section A. A1 adds the contracts, the read and the
-validation that let a later plan reuse one experiment's finalized calibration instead of re-paying it; nothing dispatches,
-plans or admits reuse yet (A2 wires it).
+validation that let a later plan reuse one experiment's finalized calibration instead of re-paying it; A2 (next section)
+wires it.
 
 - `contracts.ts`: an experiment policy may carry an optional, versioned `calibrationSource` (source experiment, its ordered
   calibration observation ids, an evidence digest, the qualification scope and the judge execution projection) and a
@@ -2797,8 +2797,8 @@ plans or admits reuse yet (A2 wires it).
   experiment (each slot dispatched once, finalized, clean) and the existing gate (`qualify`) passes on it. Corpus and gate
   input errors map by their `code`; any other throw propagates. `calibrationEvidenceDigest` hashes a NAMED projection of each
   row (ids, slot, control, order, identities, request and result identity fields), so a column the store gains later or a
-  timestamp never changes a pinned digest. The digest covers recorded evidence, not artifact availability: A2 must
-  authenticate the blobs before it admits reuse.
+  timestamp never changes a pinned digest. The digest covers recorded evidence, not artifact availability: the worker
+  authenticates the blobs before it admits reuse.
 - `JudgeStore.readCalibrationSet` reads one source group in a `repeatable read read only` transaction with a statement
   timeout and a sizing pass; limits can only be tightened. It returns the complete group the source policy declared or a
   refusal code (`source_policy_invalid` for an unparsable stored policy); that the group is the pack's full control set is
@@ -2809,8 +2809,38 @@ plans or admits reuse yet (A2 wires it).
   observations and source policies cannot change), so concurrent inserts cannot interfere. A data-only restore that loads
   experiments before their observations with triggers enabled would refuse reuse experiments; a full `pg_dump` restore
   creates triggers after the data.
-- Not yet: the report counts calibration only from an experiment's own rows, so a reuse consumer will show none until A2;
-  a declaration covers one unit.
+- A declaration covers one unit.
 
 Rollback: revert the code. `0003` stays applied (roll forward, never edit an applied module migration): with no policy
 carrying `calibrationSource` its trigger returns at once, so older code is unaffected.
+
+## T867 A2: calibration reuse wiring
+
+`--calibration-source <experiment uuid> --calibration-artifact-root <abs dir>` on `bench dry-plan` and `bench run` reuses that
+experiment's calibration. The choice is explicit: nothing discovers a source, and a source that does not hold refuses with
+its code, never with a fresh paid calibration.
+
+- Plan: `loadCalibrationSource` (`worker/src/benchmark/calibration-source.ts`) reads the source group, validates it against
+  the target (A1) and authenticates each prompt and reply blob through `ArtifactStore.openReadOnly`, which creates no
+  directory. On a hit the plan and the policy carry the declaration, no calibration slot is declared, and the source, ids
+  and digest join `planHash`. Without the flag the plan and its hash are unchanged. `dry-plan` prints the source, the
+  controls, the calls avoided, the new envelopes and the served-model alias limit.
+- A source must record how its judge ran: every new judged policy carries `judgeExecution` (outside `planHash`, where the
+  runtime document already covers it). An experiment created before A2 has none and refuses `execution_missing`, so reuse
+  starts with the first calibration made on an A2 build.
+- Spend: `bench run` re-reads, re-validates and re-authenticates the source before it opens the artifact root, and again
+  before and after each contestant preflight. `runJudgeObservation` asks `validateCalibrationSource` before its preflight and
+  again right before the candidate reservation. A reuse experiment reserves, sends and settles no calibration call.
+  `judge-admission.ts` takes the check as a dependency that answers a code: its boundary test forbids importing the loader.
+- The judged chain memoizes a unit's qualification. `family_excluded` and `family_ineligible` belong to one contestant, so
+  a contestant of another family checks again; any other refusal stays.
+- Grading and replay: `combineJudgedGrade` re-qualifies from the source rows and refuses `calibration_mismatch`
+  (`source_evidence`) unless ids, scope and digest match the declaration; the grade keeps the source experiment, ids and
+  digest. `replay-routing.ts` takes the source from the stored policy. Same-experiment grades and replays are unchanged.
+- `bench status` shows `calibration` as `reused` or `fresh`, and omits it for an experiment without calibration. `bench
+report` counts a reuse cell's calibration from its source rows, and once in the report totals.
+- Limits: the source's artifact root must be retained, mode 0700 and owned by the calling uid. The offline approval
+  precheck skips a reuse run (it opens no store); the controller still refuses an unapproved plan before any write.
+
+Rollback: revert the commit. A stored reuse experiment then cannot be graded or replayed by the older code; no fresh
+experiment is affected.

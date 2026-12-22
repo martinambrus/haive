@@ -2,8 +2,8 @@ import type { JudgeObservationRow } from './judge-store.js';
 import { canonicalJson, sha256 } from './pack-codec.js';
 import { CALIBRATION_OBSERVATION_LIMIT } from './judge/control-kinds.js';
 
-/** Digest of retained evidence, not artifact availability. A2 must authenticate the blobs
- * through its read-only artifact reader before admitting reuse. Each row is hashed separately
+/** Digest of retained evidence, not artifact availability. The worker authenticates the blobs
+ * through its read-only artifact reader before it admits reuse. Each row is hashed separately
  * to keep canonical codec bounds per observation; arrival order cannot change the digest. */
 export function calibrationEvidenceDigest(rows: readonly JudgeObservationRow[]): string {
   const identities = rows
