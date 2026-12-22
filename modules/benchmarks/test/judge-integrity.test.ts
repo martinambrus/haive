@@ -99,15 +99,27 @@ describe('item2 grounding is context', () => {
 describe('item3 structural gates precede judging', () => {
   it('omits every gated item and finishes with no fabricated verdicts', () => {
     const custom = structuredClone(key);
-    for (const c of custom.units['triage-a']!.criteria)
-      c.structural = { kind: 'anchors', paths: ['missing.php'], identifiers: [] };
-    const g = api.gradeCandidate(custom, 'triage-a', ideals['triage-a']);
+    for (const c of custom.units['peer-review-c']!.criteria)
+      c.structural = {
+        kind: 'review',
+        span: { path: 'missing.php', startLine: 1, endLine: 1, snippet: 'absent' },
+        severity: 'high',
+      };
+    const g = api.gradeCandidate(custom, 'peer-review-c', ideals['peer-review-c']);
     expect(g.judgeItems).toEqual([]);
     expect(g.status).toBe('graded');
     expect(g.score).toBe(0);
     expect(g.criteria.every((c) => c.measured && !c.passed && c.structuralPassed === false)).toBe(
       true,
     );
+  });
+  it.each(['triage-a', 'plan-expand-c'])('keeps an unsupported check kind a gate in %s', (unit) => {
+    const custom = structuredClone(key);
+    const c = custom.units[unit]!.criteria.find((x) => x.judged && !x.penalty)!;
+    c.structural = { kind: 'containment' };
+    const g = api.gradeCandidate(custom, unit, ideals[unit]);
+    expect(g.judgeItems.map((i) => i.criterionId)).not.toContain(c.id);
+    expect(g.criteria.find((r) => r.id === c.id)!.structuralPassed).toBe(false);
   });
   it('omits failed primary-fix facts but keeps eligible penalties', () => {
     const r = structuredClone(key.controls['implement-b']!.idealResult!);

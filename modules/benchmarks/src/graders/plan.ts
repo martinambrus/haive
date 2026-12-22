@@ -214,7 +214,7 @@ export function gradePlan(
     .map((c) => c.id);
   // The prompt asks for a link only where a file already implements the node, so an honest plan for
   // unbuilt work has none: where the judge reads the fact, links are reported and do not score.
-  const judged = unit.criteria.filter((c) => c.judged && c.structural);
+  const judged = unit.criteria.filter((c) => c.judged && c.structural?.kind === 'code-links');
   checks.push(
     ...judged.map((c) => ({ id: `code-links:${c.id}`, passed: matched.includes(c.id) })),
     { id: 'keyed-dependencies', passed: dependencies },
