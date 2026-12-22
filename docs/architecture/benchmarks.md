@@ -448,8 +448,11 @@ Triage reports native parsed-object acceptance separately from the strict route,
 rationale and confidence contract. A worker parity test pins the native branch.
 Raw/fenced extraction stays with the runner. Plan grading reuses the shared schema
 and reference normalization, checks ordered operations, captured existing versions,
-breadth/depth, taskability, code paths and dependency cycles. New components default
-as the applier does; unlink and versioned leaf delete are supported. Plan
+breadth/depth, code paths and dependency cycles. A new node needs a title and a body and may be of any schema
+kind, taskable or not, with or without `codeLinks`, as the plan-expand prompt asks; a link that is given needs evidence
+and a known path. (Until 2026-12-22 a new node had to be a taskable component with a link, which refused every
+plan that followed the prompt. The check id still ends in `-taskable`: renaming it would change every stored
+plan grade's identity.) New nodes default as the applier does; unlink and versioned leaf delete are supported. Plan
 instruction-following is a judged penalty fact, with the entire patch (including
 task proposals, operation reasons, summaries and node fields) available to the
 judge. A marker quoted or refused is not structurally rejected.
@@ -518,6 +521,11 @@ bytes, and the result records `replyFenced` (absent when no reply was parsed; ol
 2026-12-20: G3 run 5's judge (GLM 5.2) fenced valid JSON despite the prompt's "no Markdown" line. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
 refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
+The prompt's three verdicts are exclusive (protocol `s5c-protocol-v2`): `established`, the excerpt clearly asserts the fact;
+`unclear`, it addresses the fact but is hedged, conditional or contradicts itself; `not_established`, everything else.
+In v1 a hedge fit both of the last two: 10 of the 21 distinct calibration items the 2026-12-22 pilot's judge missed were that
+overlap. The protocol version is part of the calibration key and of every request, so v1 rows neither qualify,
+combine nor replay under v2.
 Reduction verifies the seeded local-ID mapping and its hash binding to the prompt,
 then returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
 observations throw and leave the caller's pending grade unchanged. Eligibility checks
@@ -1132,7 +1140,8 @@ flag, `transportPolicyRefusal`), never reads a null exit code as a transient fai
 (reroute, web use, version mismatch, unverifiable environment) are recorded on every row that has outcome evidence except
 a transport refusal. `replay.ts` re-grades a
 finalized run from its bundle through the store, with no judge, model, auth or network, keyed by a replay identity that
-includes the grader build; a key correction appends the pending `needs_judge` grade superseding the head of its correction
+includes the grader build (the `GRADER_VERSION` string, so a changed rule under one version is told apart only by the grade's own
+content hash: a regrade with another result supersedes the stored grade and keeps it); a key correction appends the pending `needs_judge` grade superseding the head of its correction
 chain (`replayRun` alone never combines; `replayJudgedRun` (S5c C5) is the same replay with a grade port that reads stored judge rows and may append the combined grade). A run verified under a plan the replay key does not carry refuses `verifier_plan_drift` unless asked to regrade (see "Replay under another plan" in the 5c-2c section). A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
 replay refuses it `artifact_incomplete`, since grading it would grade the truncation; an apply port whose build differs
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
@@ -2263,8 +2272,9 @@ modified. An object no longer referenced is dropped, one still referenced by ano
 refs to the node ids its captured prompt shows. An authored rubric names `plan.parentRef` and the `plan.existing` keys with placeholders, while `gradePlan` resolves only
 `self` to the root and refuses an unknown uuid as a new node, so a correct patch citing a shown uuid scored `invalid_output`. The strict map `{ version: 1, units:
 { <unitId>: { <rubricRef>: <uuid> } } }` (64 KiB) must cover exactly `{parentRef} ∪ keys(existing)` (`ref_unmapped`, `map_invalid`), every uuid must be a node of
-that fixture's captured `readSet.plan` (`uuid_not_shown`) and the parent's must be its `targetId` (`root_not_target`). The tool rewrites `parentRef`, sets each
-rebound `existing` entry to the captured version, and rebinds the same refs (and an `expectedVersion` equal to the old version) in the unit's `ideal` and
+that fixture's captured `readSet.plan` (`uuid_not_shown`) and the parent's must be its `targetId` (`root_not_target`). The tool rewrites `parentRef`, sets
+`existing` to every captured node with its version (the prompt gives the target's ancestors and siblings as exact refs, so a patch may
+link to them; a key naming only the rubric's refs refused such a patch), and rebinds the same refs (and an `expectedVersion` equal to the old version) in the unit's `ideal` and
 `hardTrapMiss` control answers and in `ideals[unitId]`, which the readiness check grades and requires equal to the ideal answer; criteria, scores, other units and
 facts are untouched. A judge calibration corpus (`tests.controls.calibration`) is graded by the same grader, so the unit's calibration answers are rebound too; they must materialize on the input (`pack_invalid`) and on the output (`controls_changed`). The input must be grader-ready (`pack_invalid`) and the output must stay ready with every unit ready (`controls_changed`), so the declared
 control scores are the oracle that nothing else moved. One correction-log entry `plan refs rebound to captured node ids by <author>`; out-dir rules, publishing and
