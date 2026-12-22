@@ -2274,7 +2274,7 @@ refs to the node ids its captured prompt shows. An authored rubric names `plan.p
 { <unitId>: { <rubricRef>: <uuid> } } }` (64 KiB) must cover exactly `{parentRef} ∪ keys(existing)` (`ref_unmapped`, `map_invalid`), every uuid must be a node of
 that fixture's captured `readSet.plan` (`uuid_not_shown`) and the parent's must be its `targetId` (`root_not_target`). The tool rewrites `parentRef`, sets
 `existing` to every captured node with its version (the prompt gives the target's ancestors and siblings as exact refs, so a patch may
-link to them; a key naming only the rubric's refs refused such a patch), and rebinds the same refs (and an `expectedVersion` equal to the old version) in the unit's `ideal` and
+link to them; a key naming only the rubric's refs refused such a patch), and rebinds the same refs (and an `expectedVersion` equal to the old version; an edit of the target, also as `self`, that carried none because the key did not list the target gets the captured one) in the unit's `ideal` and
 `hardTrapMiss` control answers and in `ideals[unitId]`, which the readiness check grades and requires equal to the ideal answer; criteria, scores, other units and
 facts are untouched. A judge calibration corpus (`tests.controls.calibration`) is graded by the same grader, so the unit's calibration answers are rebound too; they must materialize on the input (`pack_invalid`) and on the output (`controls_changed`). The input must be grader-ready (`pack_invalid`) and the output must stay ready with every unit ready (`controls_changed`), so the declared
 control scores are the oracle that nothing else moved. One correction-log entry `plan refs rebound to captured node ids by <author>`; out-dir rules, publishing and

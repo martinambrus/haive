@@ -90,14 +90,16 @@ function referencedHashes(manifest: PackManifest): Set<string> {
 /**
  * Rebinds the ref fields of a control patch's ops (`nodeRef`, `parentRef`, `fromRef`, `toRef`) whose
  * `node:`-stripped value is a key of `refs`, and the `expectedVersion` of an upsert or delete whose
- * ref was an `existing` key at exactly its old version. Anything else, including an answer that is not
- * `{ ops: [...] }`, is returned as it is. `rewritten` counts the ops that changed.
+ * ref was an `existing` key at exactly its old version. An edit of the root (`rootRef`, or `self`) that
+ * gave no version because `existing` lacked the root gets the captured one. Anything else, including an
+ * answer that is not `{ ops: [...] }`, is returned as it is. `rewritten` counts the ops that changed.
  */
 export function rewriteControlAnswer(
   answer: unknown,
   refs: Readonly<Record<string, string>>,
   oldExisting: Readonly<Record<string, number>>,
   newVersions: Readonly<Record<string, number>>,
+  rootRef: string,
 ): { answer: any; rewritten: number } {
   if (!answer || typeof answer !== 'object' || !Array.isArray((answer as { ops?: unknown }).ops))
     return { answer, rewritten: 0 };
@@ -116,11 +118,12 @@ export function rewriteControlAnswer(
         changed = true;
       }
     }
-    const was = typeof original === 'string' ? stripNodeRefPrefix(original) : null;
+    const bare = typeof original === 'string' ? stripNodeRefPrefix(original) : null;
+    const was = bare === 'self' ? rootRef : bare;
     if (
       (op.op === 'upsert' || op.op === 'delete') &&
       was !== null &&
-      Object.hasOwn(oldExisting, was) &&
+      (Object.hasOwn(oldExisting, was) || was === rootRef) &&
       op.expectedVersion === oldExisting[was]
     ) {
       const next = newVersions[refs[was]!];
@@ -247,7 +250,7 @@ export async function writeKeyPlanRefs(input: KeyPlanRefsInput): Promise<KeyPlan
       const idealCase = record(control.ideal);
       const hardCase = record(control.hardTrapMiss);
       const rewrite = (answer: unknown) =>
-        rewriteControlAnswer(answer, refs, unit.plan!.existing, newExisting);
+        rewriteControlAnswer(answer, refs, unit.plan!.existing, newExisting, unit.plan!.parentRef);
       let calibrationRewritten = 0;
       if (corpus && calibration && Object.hasOwn(corpus.units, unitId)) {
         // The input's calibration answers must materialize before, so a failure afterwards is ours.
