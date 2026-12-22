@@ -2523,6 +2523,33 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         ),
       );
     });
+    it('K2 an adjusted spec held by an earlier claim parks the next pass', async () => {
+      const claimant = randomUUID();
+      await db.insert(schema.tasks).values({
+        id: claimant,
+        userId: owner,
+        repositoryId: repository,
+        type: 'workflow',
+        title: 'other holder',
+        status: 'running',
+      });
+      await db.insert(schema.taskClaims).values({
+        taskId: claimant,
+        repositoryId: repository,
+        expectedFiles: ['c.ts'],
+        claimedAt: '2026-01-01 00:00:00.000000',
+      });
+      await parkSingle();
+      await settle({ action: 'adjust', description: 'Moved', estimatedFiles: ['c.ts'] });
+      expect(
+        await db
+          .select()
+          .from(schema.taskClaimDependencies)
+          .where(eq(schema.taskClaimDependencies.holderTaskId, claimant)),
+      ).toMatchObject([{ unitKind: 'single', unitKey: 'spec', state: 'unresolved' }]);
+      expect(await advance()).toMatchObject({ status: 'claim_blocked' });
+      expect(dispatch).not.toHaveBeenCalled();
+    });
     it('C4 work supplied by the holder is not implemented again', async () => {
       await parkSingle();
       await settle(

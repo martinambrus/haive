@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   boundedLockWait,
+  isLockNotAvailable,
   LATE_LOCK_WAIT_MS,
   lockStepRows,
   isUniqueViolationOf,
@@ -10,11 +11,14 @@ import {
 } from '@haive/database';
 import { type CliExecJobPayload } from '@haive/shared';
 import {
+  admitAdjustedClaimUnits,
   buildClaimRevisitPrompt,
   claimDeferredUnitSchema,
   claimParkEnvelopeSchema,
   claimParkingEnabled,
   claimResumeSchema,
+  claimsEnabled,
+  lockTaskClaimRepository,
   releaseSetIdentity,
   validateRevisitDecision,
   type ClaimDeferredUnit,
@@ -39,6 +43,8 @@ import { noteSavedCliSkip } from './saved-cli-skip.js';
 import type { DispatchPlan } from '../orchestrator/dispatcher.js';
 
 export const MAX_CLAIM_REVISIT_RETRIES = 2;
+/** Admitting adjusted paths gates the unit, so it outwaits an ordinary claim write. */
+const CLAIM_ADMISSION_LOCK_MS = 5_000;
 const promptHash = (prompt: string) => createHash('sha256').update(prompt).digest('hex');
 
 type Park = typeof schema.taskClaimParks.$inferSelect;
@@ -53,6 +59,7 @@ interface PreparedRevisit {
 }
 export interface ClaimContinuationSeams {
   revisitRetryLimit?: number;
+  claimLockMs?: number;
   pinBase(base: string): Promise<string | null>;
   contains(ancestor: string, descendant: string): Promise<boolean>;
   resolveMerge(
@@ -864,7 +871,45 @@ export async function advanceClaimContinuation(
       return hold(
         'The integration worktree no longer contains its pinned base; retaining the hold.',
       );
-    await persist({ ...state, applied: true }, async (tx) => {
+    // An adjusted unit may name paths another task holds: admit them in this same publish.
+    const adjusted = state.revisit.decision!.decisions.flatMap((decision) =>
+      decision.action === 'adjust'
+        ? [
+            {
+              kind: state.units.find((u) => u.key === decision.unitKey)!.kind,
+              key: decision.unitKey,
+              estimatedFiles: decision.estimatedFiles,
+            },
+          ]
+        : [],
+    );
+    let admit: { repositoryId: string; parking: boolean } | undefined;
+    if (adjusted.length) {
+      const parking = await enabled();
+      const claims = await claimsEnabled().catch(() => undefined);
+      if (parking === undefined || claims === undefined)
+        return hold('Claim continuation configuration could not be read; retaining the hold.');
+      if (claims) {
+        const task = await ctx.db.query.tasks.findFirst({
+          where: eq(schema.tasks.id, ctx.taskId),
+          columns: { repositoryId: true },
+        });
+        if (task?.repositoryId) admit = { repositoryId: task.repositoryId, parking };
+      }
+    }
+    let hotspots: string[] | null = null;
+    const apply = async (tx: DbTx) => {
+      if (admit) {
+        hotspots = await lockTaskClaimRepository(
+          tx,
+          admit.repositoryId,
+          seams.claimLockMs ?? CLAIM_ADMISSION_LOCK_MS,
+        );
+        // The key is repository-wide, so every later row wait of this publish stays short: a
+        // Retry, Stop or task delete must not keep every other claim write waiting. A timeout
+        // rolls the publish back and the next poll applies the journalled decision again.
+        await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LATE_LOCK_WAIT_MS}ms'`));
+      }
       const dagPlan = await tx.query.taskDagPlans.findFirst({
         where: and(
           eq(schema.taskDagPlans.taskId, ctx.taskId),
@@ -931,7 +976,25 @@ export async function advanceClaimContinuation(
                 eq(schema.taskClaimDependencies.state, 'unresolved'),
               ),
             );
-    });
+    };
+    try {
+      await persist({ ...state, applied: true }, apply, async (tx) => {
+        if (admit && hotspots)
+          await admitAdjustedClaimUnits(
+            tx,
+            ctx.taskId,
+            admit.repositoryId,
+            (source.output as { claimAdmission: SprintClaimAdmission }).claimAdmission,
+            adjusted,
+            hotspots,
+            admit.parking,
+          );
+      });
+    } catch (err) {
+      // The decision is journalled, so the next poll applies it again.
+      if (admit && isLockNotAvailable(err)) return { status: 'retry' };
+      throw err;
+    }
     await seams.cut?.('applied');
     return completed(journal!);
   } catch (error) {
