@@ -377,6 +377,7 @@ describe('judged replay: missing evidence returns the pending grade', () => {
   type Case = {
     name: string;
     code: string;
+    state?: string;
     build: (
       a: JudgeObservationRow,
       b: JudgeObservationRow,
@@ -455,6 +456,25 @@ describe('judged replay: missing evidence returns the pending grade', () => {
       build: (a, b) => ({ rows: [a, b], judge: idsOf(a, b) }),
     },
     {
+      name: 'candidate rows stored under protocol v1',
+      state: 'rejudge_required',
+      code: 'prompt_changed',
+      build: (a, b, cal) => {
+        for (const row of [a, b])
+          (row.request as { protocolVersion: string }).protocolVersion = 's5c-protocol-v1';
+        return { rows: [a, b, ...cal], judge: idsOf(a, b) };
+      },
+    },
+    {
+      name: 'calibration rows stored under protocol v1',
+      code: 'unqualified',
+      build: (a, b, cal) => {
+        for (const row of cal)
+          (row.request as { protocolVersion: string }).protocolVersion = 's5c-protocol-v1';
+        return { rows: [a, b, ...cal], judge: idsOf(a, b) };
+      },
+    },
+    {
       name: 'one flipped calibration vote',
       code: 'unqualified',
       build: (a, b, cal) => {
@@ -465,13 +485,13 @@ describe('judged replay: missing evidence returns the pending grade', () => {
       },
     },
   ];
-  it.each(cases)('$name is needs_judge/$code with production parity', async (c) => {
+  it.each(cases)('$name stays pending with $code and production parity', async (c) => {
     const w = await world();
     const [a, b] = kit.candidates(w.runId, IDEAL);
     const { rows, judge } = c.build(a, b, calibrationRows());
     const plain = await w.plain();
     const { result, reads } = await w.judged(rows, judge ? { judge } : {});
-    expect(result.judged).toEqual({ state: 'needs_judge', code: c.code });
+    expect(result.judged).toEqual({ state: c.state ?? 'needs_judge', code: c.code });
     expect(result.grade).toMatchObject({ status: 'not_run', score: null });
     expect(result.status).toBe('unchanged');
     expect(result.gradeIdentity).toBe(plain.gradeIdentity);

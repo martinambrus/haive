@@ -719,6 +719,21 @@ describe('combineJudgedGrade stored request fields and faults', () => {
     for (const row of rows) asAny(row.request).protocolVersion = 'protocol-x';
     expect(refused(combine(inputOf(BASE, rows))).code).toBe('prompt_changed');
   });
+  it('refuses candidate rows stored under protocol v1', () => {
+    const rows = pair(BASE);
+    for (const row of rows) asAny(row.request).protocolVersion = 's5c-protocol-v1';
+    expect(refused(combine(inputOf(BASE, rows))).code).toBe('prompt_changed');
+  });
+  it('refuses calibration rows stored under protocol v1', () => {
+    const input = inputOf(BASE);
+    input.calibration.rows = structuredClone(BASE.calibrationRows);
+    for (const row of input.calibration.rows)
+      asAny(row.request).protocolVersion = 's5c-protocol-v1';
+    expect(refused(combine(input))).toMatchObject({
+      code: 'unqualified',
+      detail: 'request_mismatch',
+    });
+  });
   it('refuses a contestant on the Amp CLI whose model is not an OpenAI one', () => {
     const input = inputOf(BASE);
     input.contestantCli = 'amp';

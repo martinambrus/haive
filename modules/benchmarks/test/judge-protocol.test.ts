@@ -413,6 +413,18 @@ describe('deterministic blind prompt', () => {
       spy.mockRestore();
     }
   });
+  it('defines exclusive verdicts, so a hedge fits unclear only', () => {
+    const lines = build().prompt.split('\n');
+    const definition = (verdict: string) => {
+      const found = lines.filter((line) => line.startsWith(`${verdict}: `));
+      expect(found, verdict).toHaveLength(1);
+      return found[0]!;
+    };
+    expect(definition('established')).toContain('clearly asserts');
+    expect(definition('unclear')).toContain('hedged');
+    expect(definition('not_established')).toContain('everything else');
+    expect(definition('not_established')).not.toMatch(/hedg|does not assert/);
+  });
   it('projects only neutral fields and opaque IDs, keeping originals outside delivery', () => {
     const built = build();
     // Polarity is withheld; the combiner applies it after the same entailment task.
