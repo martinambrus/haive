@@ -5,6 +5,7 @@ import {
   CONFIG_KEYS,
   configService,
   rethrowIfConfigUnavailable,
+  sprintPlanSchema,
   type SprintPlan,
 } from '@haive/shared';
 import {
@@ -370,26 +371,46 @@ export async function repairSprintClaimBeforeImplementation(
         where: eq(schema.taskClaims.taskId, ctx.taskId),
         columns: { taskId: true },
       });
-      const admission = output?.claimAdmission;
-      if (!admission) {
+      let admission = output?.claimAdmission;
+      // A plan made without an admission never parks; it only gets a missing claim back.
+      const planned = !!admission;
+      if (!planned && parking)
         ctx.logger.warn(
           { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
           'cross-task admission missing; using the level executor',
         );
-        return;
-      }
-      verifiedBeforeRepair = admission.state === 'verified';
-      if (existing && admission.claimWritten) {
-        if (parking && admission.state === 'verified') return true;
-        if (parking)
+      if (existing && (!admission || admission.claimWritten)) {
+        if (parking && admission?.state === 'verified') return true;
+        if (parking && admission)
           ctx.logger.warn(
             { taskId: ctx.taskId, taskStepId: ctx.taskStepId },
             'cross-task admission unverified; using the level executor',
           );
         return;
       }
+      if (!admission) {
+        // Legacy plan-only fallback: recover DAG estimates when present. A single-mode plan
+        // without retained hints remains explicitly unverified rather than inventing coverage.
+        const stored = await ctx.db.query.taskDagPlans.findFirst({
+          where: eq(schema.taskDagPlans.taskStepId, source.id),
+          columns: { planJson: true },
+        });
+        const parsed = sprintPlanSchema.safeParse(stored?.planJson ?? { mode: 'single' });
+        const plan = parsed.success ? parsed.data : sprintPlanSchema.parse({ mode: 'single' });
+        admission = {
+          version: 1,
+          planningGeneration: randomUUID(),
+          sourceGeneration: source.rerunGeneration ?? 0,
+          state: 'unverified',
+          claimWritten: false,
+          units: claimPlanningUnits(plan, output?.mode === 'dag' ? 'dag' : 'single'),
+        };
+      }
+      verifiedBeforeRepair = admission.state === 'verified';
       const repair = { ...admission, claimWritten: true };
+      // A rebuilt admission stays unverified: the next pass would read it as 06b's verdict.
       repair.state =
+        planned &&
         repair.units.length > 0 &&
         repair.units.every((unit) => !unit.incomplete) &&
         !boundClaimPaths(repair.units.flatMap((unit) => unit.files)).truncated

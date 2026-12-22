@@ -666,6 +666,32 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       await db.query.taskClaims.findFirst({ where: eq(schema.taskClaims.taskId, waiter.taskId) }),
     ).toBeUndefined();
   });
+  it.each([false, true])(
+    'restores a missing claim for a plan without admission and keeps the level executor (park=%s)',
+    async (parkOn) => {
+      park = false;
+      const waiter = await context();
+      const output = await apply(waiter);
+      expect(output).not.toHaveProperty('claimAdmission');
+      await save(waiter, output);
+      await db.delete(schema.taskClaims).where(eq(schema.taskClaims.taskId, waiter.taskId));
+      park = parkOn;
+      const ctx = await implementation(waiter);
+      vi.mocked(ctx.logger.warn).mockClear();
+      // The second pass must not read the rebuilt admission as a 06b verdict.
+      for (let pass = 0; pass < 2; pass++)
+        await expect(repairSprintClaimBeforeImplementation(ctx)).resolves.toBeUndefined();
+      expect((await claim(waiter.taskId)).expectedFiles).toEqual(['a.ts', 'b.ts']);
+      const source = await db.query.taskSteps.findFirst({
+        where: eq(schema.taskSteps.id, waiter.taskStepId),
+      });
+      expect(source?.output).toMatchObject({
+        claimAdmission: { state: 'unverified', claimWritten: true },
+      });
+      // With parking off the level executor is the normal path, so nothing is worth a warning.
+      if (!parkOn) expect(ctx.logger.warn).not.toHaveBeenCalled();
+    },
+  );
   it('writes a successful observation with parking off without admission or dependency rows', async () => {
     const holder = await context(),
       waiter = await context();
