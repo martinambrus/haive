@@ -72,6 +72,8 @@ import {
 import { stepRegistry } from '../src/step-engine/registry.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
 import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
+import { phase4ValidateStep } from '../src/step-engine/steps/workflow/07b-phase-4-validate.js';
+import { codeReviewStep } from '../src/step-engine/steps/workflow/08c-code-review.js';
 
 // No queue, network, Docker or provider is reachable through this fixture.
 vi.mock('../../api/src/db.js', () => ({ getDb: () => handoffs.db }));
@@ -2137,6 +2139,13 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect(output.dropped).toEqual([
         expect.objectContaining({ issueKey: 'A', disposition: 'supplied_by_holder' }),
       ]);
+      // One supplied issue of five still leaves a change of its own to review; all of them, none.
+      expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(true);
+      await db
+        .update(schema.taskDagIssues)
+        .set({ resolution: 'supplied_by_holder' })
+        .where(eq(schema.taskDagIssues.dagPlanId, h.plan.id));
+      expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(false);
     } finally {
       restore();
     }
@@ -2835,6 +2844,9 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       // The revisit is the only run the step ever had.
       expect(await runs()).toHaveLength(1);
       expect(dispatch).not.toHaveBeenCalled();
+      // Nothing of its own changed, so the steps that refuse an empty change set are skipped.
+      for (const step of [phase4ValidateStep, codeReviewStep])
+        expect(await step.shouldRun!(ctx)).toBe(false);
     });
     it('accepts a single-agent waiter whose holders all kept: no merge, one run on the current base', async () => {
       await parkSingle();

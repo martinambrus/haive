@@ -380,6 +380,21 @@ async function changedLineNotes(
   return diff === null ? {} : parseChangedLineRanges(diff);
 }
 
+/** True when holders delivered all this task was asked to build and no later pass built
+ * anything (cross-task claims). It then has no change of its own: the review steps refuse an
+ * empty change set, and the simplifier would fill it with code this task did not write. */
+export async function implementationSupplied(ctx: StepContext): Promise<boolean> {
+  const implement = await loadPreviousStepOutput(ctx.db, ctx.taskId, '07-phase-2-implement');
+  const source = (implement?.output as { source?: string } | null)?.source;
+  if (source) return source === 'claim_supplied';
+  // The issue rows, not 06c's counts: a replanner may add issues after its detect ran.
+  const issues = await ctx.db
+    .select({ resolution: schema.taskDagIssues.resolution })
+    .from(schema.taskDagIssues)
+    .where(eq(schema.taskDagIssues.taskId, ctx.taskId));
+  return issues.length > 0 && issues.every((issue) => issue.resolution === 'supplied_by_holder');
+}
+
 /**
  * Files the implementation touched, for post-implementation steps (3.5
  * simplification, Phase 4 validation): the single-agent 07 output's

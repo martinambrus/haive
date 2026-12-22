@@ -60,6 +60,7 @@ import {
   assertReviewableChange,
   changedFilesBlock,
   collectImplementationFiles,
+  implementationSupplied,
   fileCoverage,
   NO_CHANGE_SET_FALLBACK,
   type ImplementationFileSet,
@@ -1233,6 +1234,10 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     description:
       'A peer reviewer and a security reviewer review the change in parallel; findings surface at gate 2.',
     requiresCli: false,
+  },
+
+  async shouldRun(ctx: StepContext): Promise<boolean> {
+    return !(await implementationSupplied(ctx));
   },
 
   // Fix-loop: blocking peer/security review findings route back to implementation.
