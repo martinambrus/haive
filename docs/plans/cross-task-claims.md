@@ -286,7 +286,8 @@ Settle shapes at implementation. Allocate migration numbers then, columns last
       stamp is the park's, not a form's); the threshold's admin setting ships with PR 8.
    7. Partial DAG execution: a persisted runnable-batch cursor; free work runs, the step parks only
       when nothing eligible remains; claim waits never count as issue failures or spend fix-loop
-      budget.
+      budget. Built 2026-12-22. **As built:** partial mode needs a `verified` claim admission; any other
+      plan runs level by level with a warning.
    8. Single-mode whole-task park before `07`, the admin switch and idle threshold, acceptance.
 
    **Settled defaults** (recommendations accepted under the owner's overnight rule, 2026-12-20):

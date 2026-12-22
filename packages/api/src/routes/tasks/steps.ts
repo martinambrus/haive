@@ -317,7 +317,8 @@ function throwGuardOwnedSkip(): never {
   );
 }
 
-/** Read once before the action owns any reset rows. An outage refuses before locking. */
+/** Read once before the action owns any reset rows. An unreadable config resets as before claim
+ *  parking; a journalled plan stays partial either way. */
 async function readClaimResetMode(db: ReturnType<typeof getDb>, taskId: string): Promise<boolean> {
   return (await claimParkingEnabled().catch(() => false)) || (await hasDagBatchJournal(db, taskId));
 }

@@ -1,9 +1,9 @@
 # Cross-task claims
 
 Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check and hotspots,
-read-only. Nothing parks. Slice 2 (partial park) is being built PR by PR behind
-`CROSS_TASK_PARK_ENABLED` (default off); its storage exists (below), releases and planning
-dependencies are written, and nothing reads them yet. Slices 3 to 5 (holder awareness, facts, requests) are not built.
+read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (default off, no admin
+card yet): with it on, a DAG runs the issues whose files are free and parks for the rest
+("Partial DAG execution"). Slices 3 to 5 (holder awareness, facts, requests) are not built.
 
 ## The claim
 
@@ -110,7 +110,7 @@ empty list. Existing rows stay.
 
 ## Slice 2 storage
 
-Migration `0264` adds the rows partial parking will use; the plan's build order names the PRs
+Migration `0264` adds the rows partial parking uses; the plan's build order names the PRs
 that write them. The release ledger and the dependency rows have writers ("Releases" and
 "Planning dependencies" below); the release continuation reads them ("Release continuation"
 below).
@@ -225,8 +225,7 @@ before, apart from the two always-on changes at the end of this section.
 ## Release continuation
 
 `advanceClaimContinuation` (`worker/src/step-engine/task-claim-continuation.ts`) resumes a waiter
-after its holders release. The `claim` park's poll calls it (see "Claim park"); no production step returns
-`claim_blocked` yet, so nothing parks in production.
+after its holders release. The `claim` park's poll calls it (see "Claim park").
 Its state is journalled in `task_claim_parks.resume_state` (`claimResumeSchema`,
 `shared/src/task-claim-continuation.ts`, version 1). Each phase is written before the work it
 guards and fenced on the park, the step's claim-wait pointer, the source step generation and the
@@ -266,7 +265,7 @@ planner generation; a stale writer is refused.
 
 `parkForClaims` and `pollClaimPark` (`worker/src/queues/task-claim-park.ts`) park a step whose
 deferred units wait on holders, and drive the continuation. A step reports its blocked subset as
-`claim_blocked`; only the queue writes the park. No production step returns it yet.
+`claim_blocked`; only the queue writes the park. `06c-dag-execute` is the one step that returns it.
 
 - **Park write:** one transaction fences the step rows, the `06b` source generation and the task
   pointer, writes the `task_claim_parks` row and the step's `claim_wait_id`, and stamps
@@ -312,8 +311,8 @@ deferred units wait on holders, and drive the continuation. A step reports its b
   up), a dead, completed, cancelled or failed task, and a step no longer parked are refused. The
   advance is queued after commit, best effort, and the stalled sweep recovers a lost enqueue; with
   the park's leftover delayed poll the step still runs once (both orders are pinned in
-  `task-claim-park-db.test.ts`). Nothing reads the `proceeded` dependency state yet: partial DAG
-  execution (slice 2 PR 7) must treat it like `bypassed`.
+  `task-claim-park-db.test.ts`). Partial DAG execution treats `proceeded` like `bypassed`: only an
+  `unresolved` edge defers an issue.
 - **A holder waiting on a person** (`holderWaitingOnPerson`, `shared/src/task-claim-holder-idle.ts`):
   the holder task is `waiting_user` or `waiting_pr`, its current step is `waiting_form` with a
   `waiting_started_at` stamp at least `CROSS_TASK_HOLDER_IDLE_MINUTES` old (global config, default
@@ -330,9 +329,41 @@ deferred units wait on holders, and drive the continuation. A step reports its b
   primary action when a holder waits on a person. List, header and filters keep a needs-input status
   for a claim row whose step has a form waiting.
 
+## Partial DAG execution
+
+`selectClaimBatch` and `settleClaimBatch` (`worker/src/step-engine/dag-claim-batches.ts`) let
+`resolveDagPhase` run a subset of a level instead of the whole level.
+
+- **When:** `repairSprintClaimBeforeImplementation` answers `true` only with claims and parking on and a
+  `06b` admission that is `verified` with its claim written. Any other plan (no admission, unverified, still
+  unverified after repair) runs level by level as before and logs a warning. A plan that has journalled a batch keeps
+  partial mode until it is replaced, whatever the switches say later; a config outage then defers the step 15 s, while
+  a plan without a journal goes on with the level executor. The journal is read outside the config `try`, so a failed read
+  fails the advance instead of passing for "no batch".
+- **Selection:** the lowest unfinished level with a runnable issue. An issue waits while it has an `unresolved` edge of the
+  current planning generation, or while a prerequisite from an earlier level is not settled (a split prerequisite
+  counts once all its children are). A dependency hint inside one level never defers. An issue that already
+  has a worktree or an invocation is never deferred: its work is paid for. With nothing runnable the step returns
+  `claim_blocked` with the deferred issues.
+- **Journal:** `task_dag_plans.execution_batch` holds the step row, the planner row and generations, the running
+  batch and the settled issues. It is committed before the first worktree. `publishClaimBatch` writes it in one
+  transaction, plan row first, then step rows in id order, then the task, fenced on status, round, generations,
+  epoch and owner. A level is checkpointed only when all its issues are settled; review, escalation and dependency
+  blocking see only the batch and the children a split adds to it. Replanning deletes the plan row, so no
+  journal outlives its plan.
+- **Retry:** `resetDagCurrentLevelForRetry` resets the running batch's level, else the lowest unfinished one, and takes the reopened
+  issues out of the settled set. It follows the executor's mode: partial when parking is on or the plan has a journal
+  (`hasDagBatchJournal`). A late reset that already holds step rows leaves the journal alone; the next selection adopts
+  the reopened issues.
+- **Boot recovery:** `hasCliWork` counts a `06c` step with a journalled batch as CLI work, which covers a crash between the
+  selection and the first dispatch.
+- With parking off and no journal, the executor and the resets neither read nor write the column beyond the check for a journal.
+
 ## Rollback
 
 Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
 forward only ([Database migrations](migrations.md)). Reverting the releases, planning or park code leaves their rows in place;
-with the switch off no new park is written.
+with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial
+execution code is reverted: the older executor ignores the journal, so it would dispatch the issues that still wait on
+a holder.
