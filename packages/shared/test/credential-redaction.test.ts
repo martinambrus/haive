@@ -157,6 +157,20 @@ describe('common secret shapes beyond key=value', () => {
     expect(flagged(line)).toEqual([]);
   });
   it.each([
+    '{"type":"system","subtype":"init","apiKeySource":"ANTHROPIC_API_KEY","model":"m:cloud"}',
+    'apiKeySource: "user"',
+    'token_source: "CLAUDE_CODE_OAUTH_TOKEN"',
+  ])('lets a source key name where the credential came from: %s', (line) => {
+    expect(flagged(line)).toEqual([]);
+  });
+  it.each([
+    `apiKeySource: "${secret()}"`,
+    `token_source: "${'ab'.repeat(12)}"`,
+    'apiKeySource: "user", apiKey: "' + secret() + '"',
+  ])('still flags a secret-looking value under or beside a source key: %#', (line) => {
+    expect(flagged(line)).toEqual([1]);
+  });
+  it.each([
     `secret_key_base: "${secret()}"`,
     `password_hash: "${secret()}"`,
     `access_token: "${secret()}"`,
