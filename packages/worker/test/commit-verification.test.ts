@@ -1,0 +1,181 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import {
+  buildVerificationStamp,
+  type CheckSource,
+  type VerificationInputs,
+} from '../src/step-engine/steps/workflow/_commit-verification.js';
+import {
+  appendVerificationTrailer,
+  formatVerificationTrailer,
+  parseVerificationStamp,
+  type VerificationCheck,
+  type VerificationResult,
+  type VerificationStamp,
+} from '../src/step-engine/verification-trailer.js';
+
+const source = (stepId: string, output: object, extra: Partial<CheckSource> = {}): CheckSource => ({
+  stepId,
+  round: 0,
+  status: 'done',
+  output: output as Record<string, unknown>,
+  ...extra,
+});
+const qa = (output: object = {}, extra: Partial<CheckSource> = {}) =>
+  source('08d-adversarial-qa', { ran: true, ...output }, extra);
+const build = (input: Partial<VerificationInputs>) =>
+  buildVerificationStamp({
+    round: 0,
+    build: null,
+    verify: null,
+    testManagement: null,
+    validation: null,
+    browser: null,
+    review: null,
+    qa: null,
+    gate2: null,
+    freshness: [],
+    ...input,
+  });
+const approve = source('09-gate-2-verify-approval', { decision: 'approve' });
+const tree = (state: 'fresh' | 'stale') => ({
+  stepId: '08d-adversarial-qa',
+  state,
+  round: 0,
+  since: 'check' as const,
+  laterWriters: [],
+});
+
+const rows: [string, Partial<VerificationInputs>, VerificationCheck, VerificationResult][] = [
+  ['no row', {}, 'qa', 'none'],
+  ['passed', { qa: qa() }, 'qa', 'passed'],
+  ['failed', { qa: qa({ blocking: true }) }, 'qa', 'failed'],
+  ['NOT RUN', { qa: qa({}, { status: 'skipped' }) }, 'qa', 'not_run'],
+  [
+    'TURNED OFF',
+    {
+      verify: source('08-phase-5-verify', {
+        offSlots: ['lint'],
+        test: { ran: true, passed: true },
+        lint: { ran: false, passed: true },
+      }),
+    },
+    'lint',
+    'not_run',
+  ],
+  [
+    'unticked but detected',
+    {
+      verify: source(
+        '08-phase-5-verify',
+        { test: { ran: true, passed: true }, lint: { ran: false, passed: false } },
+        { detect: { lint: { command: 'eslint' } } },
+      ),
+    },
+    'lint',
+    'not_run',
+  ],
+  [
+    'never detected',
+    {
+      verify: source(
+        '08-phase-5-verify',
+        { test: { ran: true, passed: true }, lint: { ran: false, passed: false } },
+        { detect: { lint: null } },
+      ),
+    },
+    'lint',
+    'none',
+  ],
+  ['PARTIAL', { qa: qa({ coverage: { listed: 1, total: 3, truncated: true } }) }, 'qa', 'not_run'],
+  ['INCOMPLETE', { qa: qa({ qaIncomplete: true }) }, 'qa', 'not_run'],
+  ['stale', { qa: qa(), freshness: [tree('stale')] }, 'qa', 'stale'],
+  ['approved', { qa: qa({ blocking: true }), gate2: approve }, 'qa', 'accepted_risk'],
+];
+
+describe('buildVerificationStamp', () => {
+  it.each(rows)('%s', (_name, input, check, expected) => {
+    const stamp = build(input);
+    expect(stamp.checks[check]).toBe(expected);
+    expect(parseVerificationStamp(stamp)).toEqual(stamp);
+  });
+
+  it('refuses a stored value of another shape', () => {
+    const stamp = build({});
+    for (const value of [
+      null,
+      { ...stamp, version: 2 },
+      { ...stamp, checks: { ...stamp.checks, qa: 'green' } },
+      { ...stamp, checks: {} },
+    ])
+      expect(parseVerificationStamp(value)).toBeNull();
+  });
+});
+
+const dir = mkdtempSync(path.join(tmpdir(), 'trailer-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+/** What git itself reads as trailers after its whitespace cleanup. */
+const parsed = (message: string) => {
+  const file = path.join(dir, 'message');
+  writeFileSync(file, execFileSync('git', ['stripspace'], { input: message }));
+  return execFileSync('git', ['interpret-trailers', '--parse', file], { cwd: dir })
+    .toString()
+    .split('\n')
+    .filter(Boolean);
+};
+const stamp: VerificationStamp = build({ qa: qa() });
+const TRAILER = 'Haive-Verification: qa=passed';
+
+describe('the verification trailer', () => {
+  it('writes values with dashes, and none when nothing ran', () => {
+    expect(formatVerificationTrailer(build({}))).toBe('Haive-Verification: none');
+    expect(formatVerificationTrailer(build({ qa: qa({ ran: false }) }))).toBe(
+      'Haive-Verification: qa=not-run',
+    );
+  });
+
+  it.each([
+    ['a subject alone', 'feat: x', []],
+    ['a body', 'feat: x\n\nbody text', []],
+    ['a trailer block', 'feat: x\n\nCo-Authored-By: A <a@b>', ['Co-Authored-By: A <a@b>']],
+    ['whitespace-only separators', 'feat: x\n  \nReviewed-by: A  ', ['Reviewed-by: A']],
+    [
+      'a sign-off among prose',
+      'feat: x\n\nprose\nSigned-off-by: A <a@b>',
+      ['Signed-off-by: A <a@b>'],
+    ],
+    ['a cherry-pick line', 'feat: x\n\n(cherry picked from commit abc)', []],
+    ['a trailing comment', 'feat: x\n\nAcked-by: A\n\n# note', ['Acked-by: A']],
+  ])('is a real trailer after %s', (_name, message, others) => {
+    const out = appendVerificationTrailer(message, stamp);
+    expect(parsed(out)).toEqual([...others, TRAILER]);
+  });
+
+  it('drops the folded lines of an earlier line with it', () => {
+    const message = 's\n\nTask: 1\nHaive-Verification: old\n  more';
+    expect(parsed(appendVerificationTrailer(message, stamp))).toEqual(['Task: 1', TRAILER]);
+  });
+
+  // Git 2.43 reads `https://` as a trailer named https, 2.56 as text. A paragraph of its own is
+  // read by both.
+  it.each(['https://x.y/z', 'Task: 1\nhttps://x.y/z', 'https://x.y/z\nHaive-Verification: old'])(
+    'stays readable below a line that starts with a URL: %j',
+    (tail) => {
+      const out = appendVerificationTrailer(`s\n\n${tail}`, stamp);
+      expect(out.endsWith(`https://x.y/z\n\n${TRAILER}`)).toBe(true);
+      expect(parsed(out)).toEqual([TRAILER]);
+    },
+  );
+
+  it('replaces every earlier line below the subject', () => {
+    const out = appendVerificationTrailer(
+      'haive-verification: subject\n\nHAIVE-VERIFICATION: x\n\nbody\nHaive-Verification : y',
+      stamp,
+    );
+    expect(out).toBe(`haive-verification: subject\n\nbody\n\n${TRAILER}`);
+    expect(appendVerificationTrailer(out, null)).toBe('haive-verification: subject\n\nbody');
+  });
+});

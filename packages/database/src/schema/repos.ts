@@ -322,6 +322,8 @@ export const repositories = pgTable(
     projectToolingConsent: jsonb('project_tooling_consent'),
     /** Opt-in checks in 07's non-DDEV integration workspace. LAST for migration parity. */
     checksInImplementation: boolean('checks_in_implementation').notNull().default(false),
+    /** Opt-in `Haive-Verification` commit trailer. LAST for migration parity. */
+    verificationTrailerEnabled: boolean('verification_trailer_enabled').notNull().default(false),
   },
   (table) => [
     index('repositories_user_id_idx').on(table.userId),

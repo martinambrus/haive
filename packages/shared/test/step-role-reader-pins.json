@@ -2972,8 +2972,8 @@
     "symbol": "CHECK_RESULT_INPUTS.'10-gate-3-commit'",
     "context": "input",
     "value": "@roles",
-    "count": 1,
-    "reason": "Host-declared optional check-result data edges and canonical producer projection for admission/history; no routing authority."
+    "count": 5,
+    "reason": "Gate 3 declares the five check results it reads for the verification stamp and its validation row."
   },
   {
     "file": "packages/shared/src/step-engine/core-data-ports.ts",
@@ -5166,5 +5166,53 @@
     "value": "04-phase-0b-pre-planning",
     "count": 1,
     "reason": "Workflow-only claim repair reads the same named affected components as recordSprintClaim; no implementation or spec output is substituted."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_commit-verification.ts",
+    "symbol": "loadVerificationStamp.verify",
+    "context": "readRole",
+    "value": "@roles",
+    "count": 1,
+    "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_commit-verification.ts",
+    "symbol": "loadVerificationStamp.testManagement",
+    "context": "readRole",
+    "value": "@roles",
+    "count": 1,
+    "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_commit-verification.ts",
+    "symbol": "loadVerificationStamp.validation",
+    "context": "readRole",
+    "value": "@roles",
+    "count": 1,
+    "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_commit-verification.ts",
+    "symbol": "loadVerificationStamp.browser",
+    "context": "readRole",
+    "value": "@roles",
+    "count": 1,
+    "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_commit-verification.ts",
+    "symbol": "loadVerificationStamp.reviewRow.role",
+    "context": "loadPreviousStepOutput",
+    "value": "@roles",
+    "count": 1,
+    "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_commit-verification.ts",
+    "symbol": "loadVerificationStamp.qa",
+    "context": "readRole",
+    "value": "@roles",
+    "count": 1,
+    "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
   }
 ]

@@ -2,7 +2,8 @@
 
 > **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
 > verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
-> mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
+> mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); **P3's stamp built** 2026-12-23
+> (stamp column and opt-in commit trailer; its modes are not); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -329,6 +330,10 @@ F6, F7. Two parts, one PR each.
 - Rollback: the column is additive (code rollback leaves it unread); the trailer is text; modes
   default to off.
 
+**Stamp as built** (2026-12-23): gate 3 writes `tasks.verification_stamp` after its commit, and a
+repository can opt in to the `Haive-Verification` trailer (D2), which step 12's squash adds again. The
+`GET /stats/quality` count and the modes are not built. Topic: `docs/architecture/workflow-commits.md`.
+
 ### P4. Flaky tests: a rerun to classify, and an explicit rule
 
 F8.
@@ -438,7 +443,6 @@ F14. Two independent parts.
 
 - **D1.** P2: a stale blocking check re-runs automatically (cost: one more step run) or only blocks
   approval until the person re-runs it.
-- **D2.** P3: the commit trailer on by default, opt-in per repository, or not written (column only).
 - **D3.** P6: whether gate 2 lets a person re-open a `dismissed_refuted` finding, which the field
   metric needs.
 - **D4.** P9: the number of unused retrievals before a pruning proposal.
@@ -446,7 +450,8 @@ F14. Two independent parts.
 
 ## Decided
 
-Nothing yet.
+- **D2** (owner, 2026-12-23): the P3 commit trailer is off by default and opt-in per repository; the
+  column is written either way.
 
 ## Critical files
 

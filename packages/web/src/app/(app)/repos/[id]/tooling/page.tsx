@@ -5,7 +5,12 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { DEFAULT_AGENT_RULES } from '@haive/shared/constants';
-import { api, requestCheckoutSync, type ImplementationChecksSettings } from '@/lib/api-client';
+import {
+  api,
+  requestCheckoutSync,
+  type ImplementationChecksSettings,
+  type VerificationTrailerSettings,
+} from '@/lib/api-client';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { Button, Card, FormError, Label } from '@/components/ui';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
@@ -44,7 +49,7 @@ interface ReviewDimensionOption {
   hint: string;
 }
 
-interface ToolingConfig extends ImplementationChecksSettings {
+interface ToolingConfig extends ImplementationChecksSettings, VerificationTrailerSettings {
   repositoryId: string;
   cliTargets?: string[];
   cliTargetsEditable?: boolean;
@@ -172,6 +177,7 @@ export default function RepoToolingPage() {
   const [prWorkflowEnabled, setPrWorkflowEnabled] = useState(false);
   const [stepGuidanceEnabled, setStepGuidanceEnabled] = useState(true);
   const [checksInImplementation, setChecksInImplementation] = useState(false);
+  const [verificationTrailerEnabled, setVerificationTrailerEnabled] = useState(false);
   const [reviewDimensions, setReviewDimensions] = useState<Set<string>>(new Set());
   const [verifySlots, setVerifySlots] = useState<VerifySlots>(slotsFromConfig({}));
   const [verifySaving, setVerifySaving] = useState(false);
@@ -281,6 +287,7 @@ export default function RepoToolingPage() {
         setPrWorkflowEnabled(cfg.prWorkflowEnabled);
         setStepGuidanceEnabled(cfg.stepGuidanceEnabled ?? true);
         setChecksInImplementation(cfg.checksInImplementation ?? false);
+        setVerificationTrailerEnabled(cfg.verificationTrailerEnabled ?? false);
         setReviewDimensions(new Set(cfg.reviewDimensions ?? []));
         setVerifySlots(slotsFromConfig(cfg.verifyCommands));
         const storedRules = rulesStateFrom(cfg.agentRulesOverride);
@@ -415,6 +422,7 @@ export default function RepoToolingPage() {
         prWorkflowEnabled,
         stepGuidanceEnabled,
         checksInImplementation,
+        verificationTrailerEnabled,
         reviewDimensions: [...reviewDimensions],
         appAuth: {
           enabled: appAuthEnabled,
@@ -1161,6 +1169,28 @@ export default function RepoToolingPage() {
               Implementation runs the same lint, typecheck and test commands the verify step will
               run before it finishes. Not used for DDEV repositories or DAG coders. Off by default.
               Save with Save tooling below.
+            </p>
+          </Card>
+
+          <Card>
+            <h2 className="text-lg font-semibold text-neutral-100">Commit verification</h2>
+            <div className="mt-3 flex items-center gap-2">
+              <input
+                id="verificationTrailerEnabled"
+                type="checkbox"
+                className="h-4 w-4 rounded border-neutral-700 bg-neutral-900 text-indigo-500"
+                checked={verificationTrailerEnabled}
+                onChange={(e) => {
+                  setVerificationTrailerEnabled(e.target.checked);
+                  markDirty();
+                }}
+              />
+              <Label htmlFor="verificationTrailerEnabled">Add the Haive-Verification trailer</Label>
+            </div>
+            <p className="mt-1 text-xs text-neutral-400">
+              Gate 3 adds a Haive-Verification line, saying what the checks found, after you approve
+              the commit message. A squash merge carries it. Off by default. Save with Save tooling
+              below.
             </p>
           </Card>
 

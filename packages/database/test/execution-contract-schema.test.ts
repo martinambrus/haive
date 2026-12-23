@@ -13,7 +13,7 @@ it('preserves the nullable execution storage append chain without defaults or ba
       schema.tasks,
       'data_edge_plan',
       'execution_contract',
-      ['budget_token_limit', 'budget_cost_limit_usd', 'budget_parked_at'],
+      ['budget_token_limit', 'budget_cost_limit_usd', 'budget_parked_at', 'verification_stamp'],
     ],
     [schema.taskSteps, 'provider_wait_provider_id', 'guard_state', ['claim_wait_id']],
   ] as const) {

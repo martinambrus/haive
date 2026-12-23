@@ -1322,3 +1322,20 @@ describe('implementation checks switch', () => {
     ).toBe(!value);
   });
 });
+
+describe('verification trailer switch', () => {
+  it('defaults off and says what it adds', async () => {
+    const view = await mount();
+    expect(view.field('verificationTrailerEnabled').props.checked).toBe(false);
+    expect(view.text()).toContain('Haive-Verification');
+    expect(view.text()).toContain('A squash merge carries it');
+  });
+
+  it.each([true, false])('reflects stored %s and saves the opposite value', async (value) => {
+    const view = await mount({ verificationTrailerEnabled: value });
+    expect(view.field('verificationTrailerEnabled').props.checked).toBe(value);
+    view.tick('verificationTrailerEnabled', !value);
+    await view.press('Save tooling');
+    expect(lastBody()).toMatchObject({ verificationTrailerEnabled: !value });
+  });
+});

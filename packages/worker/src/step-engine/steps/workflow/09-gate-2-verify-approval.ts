@@ -94,7 +94,7 @@ import { runtimeSmokeVerdict } from './_runtime-smoke-verdict.js';
 const displayTestRecords = new WeakMap<object, FixTestRecord[]>();
 
 /** Coverage as a step wrote it into `task_steps.output`. */
-interface CoverageOutput {
+export interface CoverageOutput {
   listed?: number;
   total?: number;
   truncated?: boolean;
@@ -103,7 +103,7 @@ interface CoverageOutput {
 
 /** Read a step's recorded coverage. Null on rows written before the steps recorded it —
  *  those are treated as complete, which is what they claimed at the time. */
-function readCoverage(raw: CoverageOutput | undefined): FileCoverage | null {
+export function readCoverage(raw: CoverageOutput | undefined): FileCoverage | null {
   if (!raw || typeof raw.total !== 'number') return null;
   const listed = typeof raw.listed === 'number' ? raw.listed : raw.total;
   return {
@@ -115,7 +115,7 @@ function readCoverage(raw: CoverageOutput | undefined): FileCoverage | null {
 }
 
 /** A list that was capped, or that a failed scan may have left short, covers only part of the change. */
-const partialCoverage = (c: FileCoverage | null | undefined): boolean =>
+export const partialCoverage = (c: FileCoverage | null | undefined): boolean =>
   c?.truncated === true || c?.scanFailed === true;
 
 const SCAN_FAILED =
@@ -338,7 +338,7 @@ function storedRecords(value: unknown): Record<string, unknown>[] {
     ? value.filter((v) => v !== null && typeof v === 'object' && !Array.isArray(v))
     : [];
 }
-function storedReviewOutput(value: unknown): Phase8cOutput {
+export function storedReviewOutput(value: unknown): Phase8cOutput {
   const o = storedRecord(value),
     peer = storedRecord(o.peer),
     security = storedRecord(o.security);

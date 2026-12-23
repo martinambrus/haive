@@ -94,7 +94,13 @@ export const CHECK_RESULT_INPUTS: Readonly<Record<string, readonly DataInput[]>>
     input('browser', CHECK_RESULT_ROLES.browser),
     input('adversarial-qa', CHECK_RESULT_ROLES.adversarialQa),
   ]),
-  '10-gate-3-commit': Object.freeze([input('validation', CHECK_RESULT_ROLES.validation)]),
+  '10-gate-3-commit': Object.freeze([
+    input('validation', CHECK_RESULT_ROLES.validation),
+    input('verify', CHECK_RESULT_ROLES.verify),
+    input('test-management', CHECK_RESULT_ROLES.testManagement),
+    input('browser', CHECK_RESULT_ROLES.browser),
+    input('adversarial-qa', CHECK_RESULT_ROLES.adversarialQa),
+  ]),
   '11-phase-8-learning': Object.freeze([
     input('validation', CHECK_RESULT_ROLES.validation),
     input('verify', CHECK_RESULT_ROLES.verify),
@@ -119,6 +125,7 @@ export const CORE_DATA_INPUTS: Readonly<Record<string, readonly DataInput[]>> = 
     ...reviewInputs,
     input('audit', STEP_ROLES.codeAudit),
   ]),
+  '10-gate-3-commit': Object.freeze([...CHECK_RESULT_INPUTS['10-gate-3-commit']!, ...reviewInputs]),
   '11-phase-8-learning': Object.freeze([
     ...CHECK_RESULT_INPUTS['11-phase-8-learning']!,
     ...reviewInputs,
