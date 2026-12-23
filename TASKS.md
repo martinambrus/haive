@@ -1566,11 +1566,19 @@ No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Op
 
 ### T876 · feature · Verification lessons P3: a verification stamp on every commit, and gate modes
 
-status: open · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: taken 2026-12-23 · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/verification-lessons.md` P3. PR 1: per-check stamp on the task (guarded numbered migration, column last), a host-written commit trailer and a count in `GET /stats/quality`. PR 2: `off`/`observe`/`enforce` per gate signal, admin GET/PUT and a toggle card. Starts after T875, T850 and the T822 run.
 
 Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCommitMessage`, `squash-message.ts`), so a trailer added only at gate 3 never reaches the base branch; append it there too, from the stored stamp. The `verification.tree` events hold freshness only; results come from the check data gate 2 renders. D2 (trailer opt-in, default on, or column only) is asked before the build.
+
+Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, in review), the count in `/m/statistics/quality` (in build), then the modes. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
+
+### T880 · perf · The task page re-renders every step card on each 2 s refresh
+
+status: open · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
+
+PRE-EXISTING. `web/src/app/(app)/tasks/[id]/page.tsx` `reload` calls `setSteps(data.steps)` (~:937) with freshly parsed objects, and `stepCardPropsEqual` (~:4626) compares props with `Object.is`, so the `memo` on `StepCard` never matches after a refresh. Measured on a finished-round task with 82 step rows, dev build: one main-thread task of 370-480 ms and one of about 100 ms every 2 s, with nothing changing on screen. A production build is faster; measure it there before choosing the size of the fix. Fix direction: keep the previous row object when the refreshed one is equal, so unchanged cards keep their props.
 
 ### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
 
@@ -1899,9 +1907,11 @@ status: open · kind: fix · repo: haive-module-translator · found: T820 review
 
 ### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
 
-status: taken (2026-12-23: real Haive workflow run on a private onboarded copy, owner decision 66; the fix comes back as a normal PR) · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
+status: MERGED 2026-12-23 as #1599 (`fb8c2f798`, CI 24/24), written by a real Haive workflow run on a private onboarded copy (owner decision 66); owed: deploy and a browser check of the Activity tab · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
 
 `GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
+
+Accepted limits: a slow connection can download some rows twice; a row committed more than 60 s after its timestamp, or below the newest 150 visible events of the last 60 s, shows after a reload (measured over 485 tasks and 50,557 visible events: at most 61 in any 60 s).
 
 ### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+10)
 
@@ -1937,7 +1947,7 @@ status: DONE 2026-12-18: merged and deployed (#1501, `667ebe491`; 4 review round
 
 Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src/step-engine/steps/workflow/10-gate-3-commit.ts` ~:306-322) and frozen into the parked `form_schema`; detect runs seconds after gate 2's apply, so a manual edit made while gate 3 waits for the person is not shown until a re-detect (Retry, insight page flip), although gate 3 stages everything at submit (plan `docs/plans/verification-lessons.md` F5). VL-P2 records the tree at gate-3 submit as observation data only. Decide whether submit re-compares and reopens the form with a notice (`ReopenStepFormError` pattern), which changes gate flow and belongs with the plan's open decisions D1/D5, or whether the form re-reads live.
 
-### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+10)
+### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+12)
 
 status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
 
@@ -1951,6 +1961,8 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 8. `10-gate-3-commit.ts` ~:610 writes the `submit` stamp at the start of every gate-3 apply, including insight page flips and refused submits, and the payload does not say which, so "tree moved while parked" data mixes flips with final submits. Low. Fix: write it where the decision is known, or add the apply kind to the payload.
 9. No control for `recordGate3Tree` when `readTree` fails or a cancel lands during the read (only the write failure is tested). Test gap.
 10. `worker/src/step-engine/steps/workflow/_verification-stamps.ts:33-40` `CHECKS` hand-duplicates the six wrapped check ids that `stampVerificationStep` already knows (`definition.metadata.id`, ~:239); a seventh wrapped check would have its stamps dropped silently by `parse` (~:133, returns null without a warning). REGRESSION (low, maintenance). Fix: derive the set from the wrapped definitions or warn on an unknown wrapped id; the step-role ratchet pins (`packages/shared/test/step-role-reader-pins.json`) change in the same commit. Found: #1434 CI-fix review.
+11. (T876, 2026-12-23) `07b-phase-4-validate.ts` records no `verification.tree` event, so a test file 08b writes after validation leaves validation reading passed, at gate 2 and in the commit stamp. PRE-EXISTING. Fix direction: wrap the step like the six in `CHECKS`.
+12. (T876, 2026-12-23) `09-gate-2-verify-approval.ts` ~:983 `testsOk` accepts `testsPassed: null`, so gate 2 preselects approve when no test ran, while an incomplete review or browser check does not. PRE-EXISTING; confirm first that a skipped 08b is not meant to read as fine.
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+6)
 
