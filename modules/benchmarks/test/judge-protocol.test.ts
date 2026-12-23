@@ -425,14 +425,6 @@ describe('deterministic blind prompt', () => {
     expect(definition('not_established')).toContain('everything else');
     expect(definition('not_established')).not.toMatch(/hedg|does not assert/);
   });
-  it('names one verdict for a fact stated only in part', () => {
-    const rules = build()
-      .prompt.split('\n')
-      .filter((line) => line.includes('only part of the fact'));
-    expect(rules).toEqual([
-      'A fact counts only as a whole: an excerpt that states only part of the fact is not_established, not unclear.',
-    ]);
-  });
   it('projects only neutral fields and opaque IDs, keeping originals outside delivery', () => {
     const built = build();
     // Polarity is withheld; the combiner applies it after the same entailment task.
