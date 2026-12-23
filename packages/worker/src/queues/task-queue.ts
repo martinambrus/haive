@@ -180,6 +180,7 @@ import {
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { removeTaskWorktree } from '../repo/worktree-remove.js';
 import { splitRepoStoragePath } from '../repo/worktree-paths.js';
+import { decidedWorktreePath, loadTaskWorktreeDecision } from '../repo/task-worktree.js';
 import { pinsEnvTemplate } from '../step-engine/steps/env-replicate/_shared.js';
 import { discardPlanMerge } from '../step-engine/steps/plan/01-plan-merge.js';
 import {
@@ -4287,7 +4288,26 @@ async function handleAdvanceStep(
       deps: workerDeps,
       epoch: ctx.orchestrationEpoch,
     };
-    const claimCtx = buildStepContext(params, existing, new AbortController().signal, () => {});
+    // The release sync merges into, and proves ancestry in, the task's own worktree; the shared
+    // params stay on the repository root, as every other dispatch builds them.
+    const pointer = await db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+      columns: { worktreeBranch: true, worktreePath: true },
+    });
+    const worktree = decidedWorktreePath(
+      await loadTaskWorktreeDecision(db, {
+        taskId: ctx.taskId,
+        columnBranch: pointer?.worktreeBranch,
+        columnPath: pointer?.worktreePath,
+      }),
+      ctx.repoPath,
+    );
+    const claimCtx = buildStepContext(
+      { ...params, workspacePath: worktree ?? ctx.repoPath },
+      existing,
+      new AbortController().signal,
+      () => {},
+    );
     await pollClaimPark(claimCtx, existing, params, {
       hold: async () => {
         const pause = await resolvePause(db, ctx.taskId);

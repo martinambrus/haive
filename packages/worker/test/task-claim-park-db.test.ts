@@ -23,7 +23,7 @@ import * as worktreePermissions from '../src/repo/worktree-permissions.js';
 import { computeTaskTiming } from '@haive/shared/timing';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DelayedError } from 'bullmq';
@@ -1362,6 +1362,80 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       expect(dispatch).not.toHaveBeenCalled();
     },
   );
+  it('production advance merges a landed holder into the task worktree, not the repository root', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'claim-park-git-'));
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+        { cwd, encoding: 'utf8' },
+      ).trim();
+    const worktree = join(dir, '.haive/worktrees/waiter');
+    const dispatchSpy = vi.spyOn(dispatcher, 'resolveTaskDispatch').mockResolvedValue({
+      mode: 'cli',
+      providerId: provider,
+      invocation: { kind: 'cli', spec: { assignedAgentIds: [], command: 'fixture', args: [] } },
+    } as never);
+    try {
+      git(dir, 'init', '-b', 'main');
+      writeFileSync(join(dir, 'shared.txt'), 'base\n');
+      git(dir, 'add', 'shared.txt');
+      git(dir, 'commit', '-m', 'base');
+      mkdirSync(join(dir, '.haive/worktrees'), { recursive: true });
+      git(dir, 'worktree', 'add', '-b', 'waiter', worktree);
+      writeFileSync(join(dir, 'shared.txt'), 'holder\n');
+      git(dir, 'commit', '-am', 'holder landing');
+      const landed = git(dir, 'rev-parse', 'HEAD');
+
+      stepRegistry.override(dagExecuteStep);
+      await db
+        .update(schema.repositories)
+        .set({ storagePath: dir })
+        .where(eq(schema.repositories.id, repository));
+      await db
+        .update(schema.tasks)
+        .set({
+          cliProviderId: provider,
+          runListSnapshot: ['06c-dag-execute'],
+          worktreeBranch: 'waiter',
+          worktreePath: worktree,
+        })
+        .where(eq(schema.tasks.id, ctx.taskId));
+      await db
+        .update(schema.taskSteps)
+        .set({ output: { baseBranch: 'main', branchName: 'waiter', worktreePath: worktree } })
+        .where(
+          and(
+            eq(schema.taskSteps.taskId, ctx.taskId),
+            eq(schema.taskSteps.stepId, '01-worktree-setup'),
+          ),
+        );
+      await park();
+      await release(0);
+      await release(1);
+      await db
+        .update(schema.taskClaimReleases)
+        .set({ outcome: 'landed', landedCommit: landed, landedBase: 'main' })
+        .where(eq(schema.taskClaimReleases.repositoryId, repository));
+
+      await processTaskJob({
+        name: 'advance-step',
+        data: { taskId: ctx.taskId, userId: owner, stepId: '06c-dag-execute', round: 0, epoch: 0 },
+        opts: {},
+        attemptsMade: 0,
+      } as Parameters<typeof processTaskJob>[0]);
+
+      const journal = (await parked()).resumeState as ClaimResume;
+      expect(journal.merge).toEqual({ status: 'merged' });
+      expect(git(worktree, 'show', 'HEAD:shared.txt')).toBe('holder');
+      expect(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('waiter');
+      expect(git(dir, 'rev-parse', 'HEAD')).toBe(landed);
+      expect(journal.revisit.invocationId).not.toBeNull();
+    } finally {
+      dispatchSpy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it.each(['task', 'global', 'provider'] as const)(
     'production advance retains the claim poll identity across a %s hold and its unheld successor',
     async (kind) => {

@@ -249,6 +249,10 @@ planner generation; a stale writer is refused.
   or commit in the `resolving` phase first requires `MERGE_HEAD` to equal the pinned commit
   (`ForeignIntegrationMerge` in `merge-resolver.ts`, a commit-id check), and that refusal holds the step
   and releases the merge-dir claim.
+- **Where it runs:** the poll gives the continuation the task's own worktree as `workspacePath`
+  (`loadTaskWorktreeDecision`), because the shared task context carries the repository root. The
+  dispatch params keep the root. Until 2026-12-23 the root was passed here too, so every landed
+  holder left its waiter held; the control goes through `processTaskJob` for that reason.
 - **Revisit:** one replanner dispatch per continuation returns keep, adjust or drop for every
   deferred unit, outside failure replanning's budget. The journal keeps only the dispatch
   envelope (ids, provider, prompt hash, timeout), never the CLI spec or its env: a replay
