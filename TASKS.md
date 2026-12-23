@@ -1573,7 +1573,7 @@ status: taken 2026-12-23 · kind: feature · approved: owner decision 63 (2026-1
 
 Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCommitMessage`, `squash-message.ts`), so a trailer added only at gate 3 never reaches the base branch; append it there too, from the stored stamp. The `verification.tree` events hold freshness only; results come from the check data gate 2 renders. D2 (trailer opt-in, default on, or column only) is asked before the build.
 
-Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, in review), the count in `/m/statistics/quality` (in build), then the modes. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
+Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (in build). Owed after the deploy: a real gate 3 commit writes the stamp, and the Tooling switch and the Quality card work in a browser. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
