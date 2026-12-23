@@ -1562,7 +1562,7 @@ No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Op
 
 status: taken · owner: haive-main@zathrus · since: 2026-12-23 14:50Z · last: 2026-12-23 14:50Z · kind: chore · found: owner decision 63 (2026-12-23) · priority: P3
 
-One branch, three commits (routine group, postgres 4.3.0, next 16.5.3), and Mermaid 13 on its own branch, landed only if diagram safety is at least as strong as on 11.17.2. #1453 (filelock, werkzeug) cannot land: the Serena install layer pins both exactly and its install exits 2 with the newer ones; close it. Alerts: 182 (hono, low, AWS Lambda adapter only) ends with the sweep; 180 (pillow, medium) has no patched version.
+One branch, three commits (routine group, postgres 4.3.0, next 16.5.3), Mermaid 13 (#1575) dropped by the owner 2026-12-23: we stay on 11.17.2, the newest 11.x and past every advisory, because 12 and 13 change how diagrams look (same reason as #365). #1453 (filelock, werkzeug) cannot land: the Serena install layer pins both exactly and its install exits 2 with the newer ones; close it. Alerts: 182 (hono, low, AWS Lambda adapter only) ends with the sweep; 180 (pillow, medium) has no patched version.
 
 ### T876 · feature · Verification lessons P3: a verification stamp on every commit, and gate modes
 
@@ -1808,15 +1808,15 @@ Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c pe
 - The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
 - A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
 
-### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+13 open, 1 resolved)
+### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+11 open, 3 resolved)
 
-status: taken · owner: haive-main@zathrus · since: 2026-12-23 14:50Z · last: 2026-12-23 14:50Z (owner decision 63: finish the budget leftovers that matter, plus the browser check owed since the deploy) · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
+status: [parked: diminishing returns] 2026-12-23 (item 12 fixed in #1591, item 3 moot, browser check passed; the open items are lows, test gaps and docs; resume on a user report, a measured failure or a related change). Still owed: a hold set by a call that goes over its limit, to be seen in a real run (T822) · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
 
 From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #1461, a17c1d5c9; deploy held until HC-P0 ends).
 
 1. `packages/api/test/task-budget-snapshots.test.ts` checks a fixed list of five creation files, so a sixth production insert into `tasks` would skip the user's budget defaults and still pass. REGRESSION-adjacent (new test's coverage gap). Fix: derive the list from a scan of production sources, or assert through each creation route.
 2. RESOLVED 2026-12-16, no change needed: the task detail GET's third aggregate (`loadTaskBudgetUsage`, `packages/api/src/routes/tasks/index.ts` ~:1285) measured after deploy with EXPLAIN (ANALYZE, BUFFERS) on the largest task (488 invocations): 1.4 ms execution through `cli_invocations_task_id_idx` (307 shared hits), 3.1-3.7 ms per call with the round trip. Under the few-ms bar; no fold.
-3. No route control pins `budget.totalTokens` to null when the spend loader returns a non-finite total (`packages/api/src/routes/tasks/index.ts` ~:1284, the `Number.isFinite` guard). The evaluator side is tested; the route side is not. REGRESSION-adjacent (coverage gap). Fix: one detail-route test with a stubbed loader returning NaN.
+3. RESOLVED 2026-12-23, no change needed: a non-finite total serialises to null anyway. No route control pins `budget.totalTokens` to null when the spend loader returns a non-finite total (`packages/api/src/routes/tasks/index.ts` ~:1284, the `Number.isFinite` guard). The evaluator side is tested; the route side is not. REGRESSION-adjacent (coverage gap). Fix: one detail-route test with a stubbed loader returning NaN.
 4. (P2.1b review F4) Budget-on adds two aggregates per INVOKE pickup (the pause gate and the handler gate, `packages/worker/src/queues/cli-exec/handlers.ts` ~:348) and budget-off adds one task read per completed invocation (`cli-exec/task-budget.ts` ~:57). Fix: reuse the observation the pause gate just made; pass the already-read task to the completion reconciliation.
 5. (P2.1b build) Automatic insight claims check only the manual pause (`_insight-batch.ts` ~:266, `_insight-auto.ts` ~:312), not the budget hold. Admission still defers any call they queue, so no spend leaks; the claim itself is premature. Fix: include `budget_parked_at` in the claim predicate.
 6. (P2.1b build) Migration `0262_task_budgets.sql` ~:18 carries a stale comment. Applied files are never edited; correct it in the next budget migration's comment or the docs.
@@ -1825,7 +1825,7 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 9. (P2.1b re-review, nit) A manually paused task whose budget evaluation throws shows "the task budget could not be evaluated" instead of the pause copy (`orchestrator/pause.ts` ~:67-73). Still held. Fix: prefer the pause copy when `paused_at` is set.
 10. (P2.1b re-review) A persistent budget-evaluation failure defers the job forever with a warn per poll and no alert (`handlers.ts` ~:1838). Intended fail-closed; surface it (event or banner) so it is not silent.
 11. (P2.1b re-review) The F2 control (latch cleared between the refused start CAS and the re-read) runs on the fake DB only (`worker/test/cli-exec-completion.test.ts` ~:874); add the case to the gated Postgres file.
-12. (P2.1c build and review) The API list filters (Paused, Hide paused, Running, Waiting for slot) key on `paused_at` only (`packages/api/src/routes/tasks/index.ts` ~:287), so a budget-held row badged paused is missing from the Paused filter. PRE-EXISTING to P2.1c. Fix: include live `budget_parked_at` in those predicates.
+12. RESOLVED 2026-12-23 in #1591 (`bec52bcca`), checked live. (P2.1c build and review) The API list filters (Paused, Hide paused, Running, Waiting for slot) key on `paused_at` only (`packages/api/src/routes/tasks/index.ts` ~:287), so a budget-held row badged paused is missing from the Paused filter. PRE-EXISTING to P2.1c. Fix: include live `budget_parked_at` in those predicates.
 
 13. (P2.1c review 3, low UX) On the new-task form, with the user's defaults unavailable, the rule that an override needs both dimensions explicitly set or cleared counts a field as explicit only after an `onChange` on it (`packages/web/src/app/(app)/tasks/new/page.tsx` ~:842-858, :1291), so a field the user looked at and left empty still blocks the override. REGRESSION of P2.1c, low. Fix: a per-field "no limit" choice, or treat a focused-and-left-empty field as cleared.
 14. (P2.1c review 3, low a11y) The budget token and USD inputs carry no `aria-invalid` or `aria-describedby`; the validation error shows only in the form-level `FormError` (`role=alert`), far from the budget card on the new-task form (`packages/web/src/components/task-budget.tsx` ~:42-67, :235). REGRESSION of P2.1c, low. Fix: a field-level error id tied to each input.
@@ -4469,6 +4469,10 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+(no task) — Statistics summary answered 500 "integer out of range" on a year across all repositories: token sums cast to int4; `tokenSumSql` sums as double precision in the statistics, task and step totals — PR #1592 (`e6c6c6741`), 2026-12-23, deployed and checked live
+
+T850 (items 3 and 12) — a budget-held task is listed under Paused, the maintenance list marks it, spent USD cut to six decimals — PR #1591 (`bec52bcca`), 2026-12-23, deployed and checked live with a throwaway held task
 
 ### T831 · FNF[ECC-P0b2] · The Gemini adapter ignores the provider's configured model
 
