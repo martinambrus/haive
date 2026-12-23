@@ -74,6 +74,7 @@ const GETS: Record<string, unknown> = {
     parkEnabled: false,
     holderIdleMinutes: 60,
   },
+  '/admin/config/gate-signals': { checkTamper: 'off', staleCheck: 'off' },
   '/admin/config/plan-canvas': on,
   '/admin/config/task-types': { customEnabled: false, moduleEnabled: false },
   '/admin/config/registration-mode': { mode: 'open' },
@@ -600,4 +601,57 @@ describe('admin page: cross-task claims card', () => {
       { method: 'PUT', path: PATH, body: { enabled: true, holderIdleMinutes: 45 } },
     ]);
   });
+});
+
+describe('admin page: gate signals card', () => {
+  const PATH = '/admin/config/gate-signals';
+  const IDS = { checkTamper: 'gate-signal-checkTamper', staleCheck: 'gate-signal-staleCheck' };
+  const byId = (view: Renderer, id: string) =>
+    findAll(view.tree(), (host) => host.tag === 'select' && host.props.id === id)[0];
+
+  async function card() {
+    const view = await mount({ enabled: true });
+    const bar = findAll(view.tree(), (host) => host.tag === 'nav')[0];
+    for (const tab of bar ? buttons(view.tree(), /./, bar) : []) {
+      fire.click(tab);
+      view.draw();
+      if (byId(view, IDS.checkTamper)) break;
+    }
+    expect(byId(view, IDS.checkTamper), 'the check tamper select').toBeDefined();
+    net.calls = [];
+    return view;
+  }
+
+  it('offers off, observe and enforce for each signal', async () => {
+    const view = await card();
+    for (const id of Object.values(IDS)) {
+      const select = byId(view, id)!;
+      expect(valueOf(select)).toBe('off');
+      expect(findAll(select, (host) => host.tag === 'option').map((o) => o.props.value)).toEqual([
+        'off',
+        'observe',
+        'enforce',
+      ]);
+    }
+  });
+
+  it.each(['checkTamper', 'staleCheck'] as const)(
+    'saves only %s when it changes',
+    async (signal) => {
+      const view = await card();
+      fire.type(byId(view, IDS[signal])!, 'enforce');
+      view.draw();
+      await view.flush();
+      const puts = () => net.calls.filter((call) => call.method === 'PUT');
+      // A card with its own Save button sends nothing until it is pressed.
+      for (let at = byId(view, IDS[signal])!.parent; at && !puts().length; at = at.parent) {
+        const save = buttons(view.tree(), /^save/i, at)[0];
+        if (!save) continue;
+        fire.click(save);
+        await view.flush();
+        break;
+      }
+      expect(puts()).toEqual([{ method: 'PUT', path: PATH, body: { [signal]: 'enforce' } }]);
+    },
+  );
 });

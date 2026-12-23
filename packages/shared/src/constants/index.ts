@@ -8,6 +8,7 @@ import {
   volumePrefix,
 } from '../naming/index.js';
 export * from './default-agent-rules.js';
+export * from './gate-signals.js';
 export * from './secret-env.js';
 export * from './activity-events.js';
 

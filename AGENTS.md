@@ -232,8 +232,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Learning reconcile](docs/architecture/learning-reconcile.md): step 11 telemetry event.
 - [Learned step guidance](docs/architecture/step-guidance.md): injection events, held counters,
   11e recurrence. `guidance-events.ts`, `guidance-context.ts`.
-- [Workflow commits](docs/architecture/workflow-commits.md): messages, previews, attention, gitlinks, the submit tree re-check, the verification stamp and trailer.
-  `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`, `_gate-attention.ts`, `_staged-credentials.ts`, `_gate3-tree.ts`, `_commit-verification.ts`.
+- [Workflow commits](docs/architecture/workflow-commits.md): messages, previews, attention, gitlinks, the submit tree re-check, the verification stamp and trailer, gate signal modes.
+  `10-gate-3-commit`, `_commit-diff.ts`, `_gitlink-registration.ts`, `_gate-attention.ts`, `_staged-credentials.ts`, `_gate3-tree.ts`, `_commit-verification.ts`, `_gate-signals.ts`.
 
 ### CLI adapters
 

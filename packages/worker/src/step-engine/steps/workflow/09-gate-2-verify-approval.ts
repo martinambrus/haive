@@ -1,6 +1,13 @@
 import { gateAttentionRow, loadGateAttention, type GateAttention } from './_gate-attention.js';
 import { tamperRow, projectTamperHistory, type TamperHistory } from './_check-tamper.js';
 import { loadTamperHistory } from './_check-tamper-store.js';
+import {
+  checkGateSignals,
+  describeStanding,
+  recordGateObserved,
+  standingSignals,
+  type GateEnforce,
+} from './_gate-signals.js';
 import { attemptsRow, loadAttemptPreview, observeAttempts } from './_fix-attempts.js';
 import {
   loadVerificationFreshness,
@@ -28,7 +35,14 @@ import {
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { CONFIG_KEYS, configService } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  configService,
+  GATE_REASON_MAX_CHARS,
+  GATE_SIGNAL_NAMES,
+  readGateSignalMode,
+  type GateSignal,
+} from '@haive/shared';
 import type { FormSchema, StatusSummaryItem } from '@haive/shared';
 import { schema } from '@haive/database';
 import {
@@ -149,6 +163,8 @@ interface LiteCheck {
 interface VerifyGateDetect {
   attemptsSummary?: ReturnType<typeof attemptsRow>;
   verificationFreshness?: VerificationFreshness[];
+  /** Signals in enforce when the form was built, and which of them stood. Absent when none is. */
+  gateEnforce?: GateEnforce;
   /** Per-slot verify results from 08-phase-5-verify. A check with ran:false was
    *  skipped (no command detected / unticked) and must NOT be shown as a fail. */
   verify: {
@@ -459,6 +475,8 @@ interface VerifyGateApply {
   /** Concrete runtime errors (browser console/network + HTTP smoke excerpt) appended to
    *  the restart diagnosis so the fixer can reproduce them in-browser. */
   runtimeErrors: string;
+  /** Enforced signals this approval went over, with the person's reason. */
+  acceptedBlocks?: { signal: GateSignal; reason: string }[];
 }
 
 interface StoredCheck {
@@ -597,6 +615,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           }
         : null,
   },
+
+  humanOnlyFormFields: ['overrideReason'],
 
   async detect(ctx: StepContext): Promise<VerifyGateDetect> {
     const verifyResult = await readRole(ctx, CHECK_RESULT_ROLES.verify);
@@ -918,6 +938,16 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const verificationFreshness = await loadVerificationFreshness(ctx, currentFingerprint);
 
     const tamperHistory = projectTamperHistory(await loadTamperHistory(ctx.db, ctx.taskId));
+    const enforced: GateSignal[] = [];
+    for (const signal of GATE_SIGNAL_NAMES) {
+      if ((await readGateSignalMode(signal)) === 'enforce') enforced.push(signal);
+    }
+    const gateEnforce = enforced.length
+      ? {
+          signals: enforced,
+          standing: standingSignals(enforced, verificationFreshness, tamperHistory),
+        }
+      : undefined;
     return {
       verify: {
         test: liteCheck(output.test),
@@ -954,6 +984,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       houseRules,
       sensitivePaths,
       ...(verificationFreshness.length ? { verificationFreshness } : {}),
+      ...(gateEnforce ? { gateEnforce } : {}),
       ...(reviewerPersonas === undefined ? {} : { reviewerPersonas }),
     };
   },
@@ -1203,7 +1234,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     if (houseRow) rows.push(houseRow);
     const attention = gateAttentionRow(detected.sensitivePaths);
     if (attention) rows.push(attention);
-    rows.push(...verificationFreshnessRows(detected.verificationFreshness));
+    const enforced = detected.gateEnforce?.signals ?? [];
+    const standing = detected.gateEnforce?.standing ?? [];
+    rows.push(
+      ...verificationFreshnessRows(detected.verificationFreshness, {
+        staleEnforced: enforced.includes('staleCheck'),
+      }),
+    );
 
     if (detected.testManagement) {
       const tp = detected.testManagement.testsPassed;
@@ -1467,7 +1504,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       'To have this task fix one, reject with feedback that names it; otherwise consider a follow-up task.',
     );
     if (similarRow) rows.push(similarRow);
-    const tamper = tamperRow(detected.tamperHistory);
+    const tamper = tamperRow(
+      detected.tamperHistory,
+      {},
+      enforced.includes('checkTamper') ? 'here' : undefined,
+    );
     if (tamper) rows.push(tamper);
     if (detected.attemptsSummary) rows.push(detected.attemptsSummary);
     const testRow = fixTestEditsRow(displayTestRecords.get(detected) ?? []);
@@ -1521,15 +1562,36 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           label: 'Feedback for the next iteration (optional)',
           rows: 4,
         },
+        ...(standing.length
+          ? [
+              {
+                type: 'textarea' as const,
+                id: 'overrideReason',
+                label: 'Reason for approving anyway',
+                description: `Approving needs a written reason while these stand: ${describeStanding(standing)}. At most ${GATE_REASON_MAX_CHARS} characters are kept.`,
+                rows: 3,
+                visibleWhen: { field: 'decision', equals: 'approve' },
+              },
+            ]
+          : []),
       ],
       submitLabel: 'Record decision',
     };
   },
 
   async apply(ctx, args): Promise<VerifyGateApply> {
-    const values = args.formValues as { decision?: string; feedback?: string };
+    const values = args.formValues as {
+      decision?: string;
+      feedback?: string;
+      overrideReason?: unknown;
+    };
     const decision: 'approve' | 'reject' = values.decision === 'reject' ? 'reject' : 'approve';
+    const signals =
+      decision === 'approve' ? await checkGateSignals(ctx, values.overrideReason) : undefined;
     await recordGate2Tree(ctx, decision);
+    if (signals?.observed.length) {
+      await recordGateObserved(ctx, '09-gate-2-verify-approval', signals.observed);
+    }
     ctx.logger.info({ decision }, 'verify gate decision recorded');
     // On approve the browser is no longer needed (no later step uses it), so stop the
     // in-runner headed-browser desktop to free the runner's RAM/CPU. Best-effort and
@@ -1550,6 +1612,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       feedback: values.feedback ?? '',
       auditFindings: args.detected.codeAudit?.findings ?? [],
       runtimeErrors: buildRuntimeErrorsBlock(args.detected),
+      ...(signals?.acceptedBlocks.length ? { acceptedBlocks: signals.acceptedBlocks } : {}),
     };
   },
 };

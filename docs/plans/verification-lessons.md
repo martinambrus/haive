@@ -2,8 +2,8 @@
 
 > **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
 > verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
-> mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); **P3's stamp built** 2026-12-23
-> (stamp column and opt-in commit trailer; its modes are not); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
+> mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); **P3 built** 2026-12-23
+> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -332,8 +332,15 @@ F6, F7. Two parts, one PR each.
 
 **Stamp as built** (2026-12-23): gate 3 writes `tasks.verification_stamp` after its commit, and a
 repository can opt in to the `Haive-Verification` trailer (D2), which step 12's squash adds again.
-`GET /m/statistics/quality` counts the window's commits by stamp and the Quality tab shows them. The
-modes are not built. Topics: `docs/architecture/workflow-commits.md`, `docs/architecture/statistics.md`.
+`GET /m/statistics/quality` counts the window's commits by stamp and the Quality tab shows them.
+Topics: `docs/architecture/workflow-commits.md`, `docs/architecture/statistics.md`.
+
+**Modes as built** (2026-12-23): check tamper and stale checks each have an admin setting `off`
+(default), `observe` or `enforce`, read by gate 2 at the decision. Observe writes one hidden
+`verification.gate_observed` event per decision; enforce needs a written reason to approve, which the
+stamp records as `acceptedBlocks`. Counting the events in the statistics is not built, and no mode is
+on: D5 stays open. Gate 1 and gate 3, the gate 2 a gate 3 insight cycle skips, and `quick_bugfix`
+(no gate 2) are not gated. Topic: `docs/architecture/workflow-commits.md`.
 
 ### P4. Flaky tests: a rerun to classify, and an explicit rule
 

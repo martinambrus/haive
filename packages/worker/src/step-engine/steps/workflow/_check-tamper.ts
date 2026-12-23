@@ -525,6 +525,20 @@ const flagLine = (f: TamperFlag) =>
   `- ${asPlainText(f.file)}:${f.line} — ${asPlainText(f.class)} (${asPlainText(f.api)})`;
 const introduction =
   'Host scan against the fork point after each writing pass. No check is re-run and nothing blocks. Flags do not establish weakening or whether the approved spec explains an edit. Enforce is not enabled.';
+/** Under enforce: `here` is the gate that asks for the reason, `at-gate-2` a later one. */
+export type TamperEnforce = 'here' | 'at-gate-2';
+const enforceCopy: Record<TamperEnforce, { introduction: string; detail: string }> = {
+  here: {
+    introduction:
+      'Host scan against the fork point after each writing pass. No check is re-run. Flags do not establish weakening or whether the approved spec explains an edit. Approving needs a written reason while flags stand.',
+    detail: 'Approving needs a written reason while flags stand.',
+  },
+  'at-gate-2': {
+    introduction:
+      'Host scan against the fork point after each writing pass. No check is re-run and nothing blocks here. Flags do not establish weakening or whether the approved spec explains an edit. Enforce applies to gate 2 approval.',
+    detail: 'Evidence only at this gate. Enforce applies to gate 2 approval.',
+  },
+};
 
 /** Gate detect stores only what its row can display, plus omission counts. Never the
  * cumulative attribution index or off-screen flags. Reprojection is idempotent. */
@@ -590,20 +604,23 @@ export function projectTamperHistory(
 export function tamperRow(
   history?: TamperHistory,
   limits: DisplayLimits = {},
+  enforce?: TamperEnforce,
 ): StatusSummaryItem | null {
   if (!TAMPER_OBSERVE_ENABLED || !history?.records.length) return null;
   const projected = projectTamperHistory(history, limits)!;
   const omitted = projected.omittedFlags + projected.records.reduce((n, r) => n + r.omitted, 0);
+  const copy = enforce ? enforceCopy[enforce] : undefined;
   const body = [
-    introduction,
+    copy?.introduction ?? introduction,
     ...[...projected.records].reverse().flatMap((r) => [...passLines(r), ...r.flags.map(flagLine)]),
     `Display omitted: ${projected.omittedPasses} passes, ${omitted} flags (gate: 32 KiB / 240 lines).`,
   ].join('\n');
   return {
     label: 'Check tamper observation',
     status: 'info',
-    statusLabel: 'OBSERVE',
+    statusLabel: enforce === 'here' ? 'ENFORCE' : 'OBSERVE',
     detail:
+      copy?.detail ??
       'Evidence only; approval is unchanged. Flags would require acceptance with a reason in enforce mode.',
     body,
     defaultOpen: false,

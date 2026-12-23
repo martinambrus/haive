@@ -1,10 +1,21 @@
 import type { schema } from '@haive/database';
+import { GATE_SIGNALS } from '../constants/gate-signals.js';
 
 export type VerificationStamp = NonNullable<
   (typeof schema.tasks.$inferSelect)['verificationStamp']
 >;
 export type VerificationCheck = keyof VerificationStamp['checks'];
 export type VerificationResult = VerificationStamp['checks'][VerificationCheck];
+
+const isAcceptedBlock = (value: unknown): boolean => {
+  const block = value as { signal?: unknown; reason?: unknown } | null;
+  return (
+    typeof block?.signal === 'string' &&
+    Object.hasOwn(GATE_SIGNALS, block.signal) &&
+    typeof block.reason === 'string' &&
+    block.reason.length > 0
+  );
+};
 
 /** In trailer order. */
 export const VERIFICATION_CHECKS = [
@@ -35,6 +46,9 @@ export function parseVerificationStamp(value: unknown): VerificationStamp | null
   const checks = s.checks;
   if (!checks || typeof checks !== 'object') return null;
   if (!VERIFICATION_CHECKS.every((name) => VERIFICATION_RESULTS.includes(checks[name])))
+    return null;
+  const blocks: unknown = s.acceptedBlocks;
+  if (blocks !== undefined && !(Array.isArray(blocks) && blocks.every(isAcceptedBlock)))
     return null;
   return s as VerificationStamp;
 }

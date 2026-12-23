@@ -63,13 +63,20 @@ export async function loadTamperHistory(
   db: Pick<Database, 'select'>,
   taskId: string,
 ): Promise<TamperHistory | undefined> {
-  if (!TAMPER_OBSERVE_ENABLED) return undefined;
   try {
-    return await readHistory(db, taskId);
+    return await readTamperHistory(db, taskId);
   } catch (err) {
     logger.warn({ err, taskId }, 'check tamper observation unavailable (non-fatal)');
     return undefined;
   }
+}
+
+/** For a decision: a failed read throws instead of reading as "no flags". */
+export async function readTamperHistory(
+  db: Pick<Database, 'select'>,
+  taskId: string,
+): Promise<TamperHistory | undefined> {
+  return TAMPER_OBSERVE_ENABLED ? readHistory(db, taskId) : undefined;
 }
 
 async function readHistory(

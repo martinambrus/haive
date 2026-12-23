@@ -17,6 +17,12 @@ import {
   DEFAULT_CLI_TIMEOUT_LADDER,
   DEFAULT_TASK_ATTACHMENT_MAX_BYTES,
   DISPLAY_CURRENCIES,
+  GATE_SIGNAL_MODES,
+  GATE_SIGNAL_NAMES,
+  GATE_SIGNALS,
+  readGateSignalMode,
+  type GateSignal,
+  type GateSignalMode,
   REGISTRATION_MODES,
   SECRET_KEYS,
   MAIL_DEFAULTS,
@@ -1432,6 +1438,40 @@ adminRoutes.put('/config/qa-verify', async (c) => {
       lenses ??
       (await configService.getNumber(CONFIG_KEYS.QA_VERIFY_LENSES, QA_VERIFY_PANEL_LENSES)),
   });
+});
+
+const gateSignalsSchema = z.object(
+  Object.fromEntries(
+    GATE_SIGNAL_NAMES.map((signal) => [signal, z.enum(GATE_SIGNAL_MODES).optional()]),
+  ) as Record<GateSignal, z.ZodOptional<z.ZodEnum<{ [M in GateSignalMode]: M }>>>,
+);
+
+async function gateSignalModes() {
+  return Object.fromEntries(
+    await Promise.all(
+      GATE_SIGNAL_NAMES.map(async (signal) => [signal, await readGateSignalMode(signal)]),
+    ),
+  ) as Record<GateSignal, GateSignalMode>;
+}
+
+// What gate 2 does with each of its signals: nothing, record what enforce would have blocked,
+// or ask for a written reason before an approval. The worker reads it at the decision.
+adminRoutes.get('/config/gate-signals', async (c) => c.json(await gateSignalModes()));
+
+adminRoutes.put('/config/gate-signals', async (c) => {
+  const body = gateSignalsSchema.parse(await c.req.json());
+  await saveConfig(
+    c.get('userId'),
+    'gate-signals',
+    Object.fromEntries(
+      GATE_SIGNAL_NAMES.map((signal): [string, ConfigField] => [
+        signal,
+        [GATE_SIGNALS[signal].configKey, body[signal], 'off'],
+      ]),
+    ),
+  );
+  log.info(body, 'gate signal modes updated');
+  return c.json(await gateSignalModes());
 });
 
 const browserAccessSchema = z.object({ enabled: z.boolean() });

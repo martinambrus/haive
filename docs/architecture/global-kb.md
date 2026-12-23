@@ -510,7 +510,7 @@ covers 08e's writes and quick_bugfix's 08b; a leftover untracked file trips it t
 ms per fingerprint on a 90-file change. A capped file list is attributed to the check it was given to
 ("the validator" or "the code review").
 
-**Every verify and review result is stamped with the tree it read (observe mode).** 08, 08a (tester
+**Every verify and review result is stamped with the tree it read.** 08, 08a (tester
 passes only), 08b, 08c, 08c2 and 08d each write hidden `verification.tree` task events
 (`_verification-stamps.ts`): a read stamp before the check's own work and, only when the check ran, a
 completed stamp with `changeFingerprint` at completion. Events, not step output, since a reset clears
@@ -524,7 +524,8 @@ fingerprint is null. A missing pre-work read only drops the "changed during the 
 is then judged on the completion alone (T816). An unchanged result adds no row, nor does a check that
 finished before the deploy (it has no stamp). Gate 3 also compares with the tree
 recorded at gate 2's decision (`recordGate2Tree`), and gate 3's submit records its own tree as data
-only (`recordGate3Tree`). Nothing blocks, re-runs or changes a decision: D1 and D5 of
+only (`recordGate3Tree`). Nothing blocks or changes a decision unless an admin sets the stale-check signal to `enforce`
+([Gate signal modes](workflow-commits.md#gate-signal-modes)); no check is re-run, and D1 and D5 of
 `docs/plans/verification-lessons.md` stay open. The rows are `statusSummary` entries built in
 `form()`, so a gate parked before the deploy renders and submits unchanged. Each write is its own
 short transaction (`VERIFICATION_STAMP_WRITE_TIMEOUT_MS`) fenced like `guardClaimWrite` (step row

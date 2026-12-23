@@ -113,40 +113,40 @@ vi.mock('@haive/shared', async (importOriginal) => {
     if (!h.cache.has(key)) h.cache.set(key, h.stored.get(key) ?? null);
     return h.cache.get(key) ?? null;
   };
-  return {
-    ...(await importOriginal<typeof import('@haive/shared')>()),
-    configService: {
-      get: async (key: string) => cached(key),
-      getFresh: async (key: string) => {
-        const value = h.stored.get(key) ?? null;
-        h.cache.set(key, value);
-        return value;
-      },
-      getBoolean: async (key: string, fallback = false) => {
-        const value = cached(key);
-        return value === null ? fallback : value === 'true' || value === '1';
-      },
-      getNumber: async (key: string, fallback = 0) => {
-        const parsed = Number.parseInt(cached(key) ?? '', 10);
-        return Number.isNaN(parsed) ? fallback : parsed;
-      },
-      set: async (key: string, value: string) => {
-        if (h.gate) {
-          const gate = h.gate;
-          h.gate = null;
-          h.onParked();
-          await gate;
-        }
-        if (h.writeFails || h.writes.length === h.failAfterWrites) {
-          throw new Error('redis is down');
-        }
-        h.writes.push([key, value]);
-        h.stored.set(key, value);
-        if (!h.external) h.cache.delete(key);
-      },
-      publish: async () => 1,
+  const actual = await importOriginal<typeof import('@haive/shared')>();
+  // Patched onto the real service so shared's own readers see the same stored values.
+  Object.assign(actual.configService, {
+    get: async (key: string) => cached(key),
+    getFresh: async (key: string) => {
+      const value = h.stored.get(key) ?? null;
+      h.cache.set(key, value);
+      return value;
     },
-  };
+    getBoolean: async (key: string, fallback = false) => {
+      const value = cached(key);
+      return value === null ? fallback : value === 'true' || value === '1';
+    },
+    getNumber: async (key: string, fallback = 0) => {
+      const parsed = Number.parseInt(cached(key) ?? '', 10);
+      return Number.isNaN(parsed) ? fallback : parsed;
+    },
+    set: async (key: string, value: string) => {
+      if (h.gate) {
+        const gate = h.gate;
+        h.gate = null;
+        h.onParked();
+        await gate;
+      }
+      if (h.writeFails || h.writes.length === h.failAfterWrites) {
+        throw new Error('redis is down');
+      }
+      h.writes.push([key, value]);
+      h.stored.set(key, value);
+      if (!h.external) h.cache.delete(key);
+    },
+    publish: async () => 1,
+  });
+  return { ...actual };
 });
 // The real reader goes through shared's own config module, which the mock above does not reach.
 vi.mock('@haive/shared/task-claims', async (importOriginal) => ({
@@ -322,6 +322,13 @@ const ROUTES: Route[] = [
   },
   flag('plan-canvas', true),
   {
+    name: 'gate-signals',
+    initial: { checkTamper: 'off', staleCheck: 'off' },
+    a: { checkTamper: 'observe', staleCheck: 'enforce' },
+    b: { checkTamper: 'enforce' },
+    refuse: [{ checkTamper: 'x' }, { staleCheck: 'on' }, { checkTamper: 1 }],
+  },
+  {
     name: 'task-types',
     initial: { customEnabled: false, moduleEnabled: false },
     a: { customEnabled: true, moduleEnabled: false },
@@ -490,7 +497,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(44);
+    expect(ROUTES).toHaveLength(45);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {
@@ -729,4 +736,32 @@ it.each(['GET', 'PUT'] as const)('Gemini settings %s refuses non-admins', async 
   } finally {
     h.role = 'admin';
   }
+});
+
+describe('PUT /admin/config/gate-signals', () => {
+  it('replies with the effective values of both signals', async () => {
+    const res = await put('gate-signals', { staleCheck: 'observe' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ checkTamper: 'off', staleCheck: 'observe' });
+  });
+
+  it('reads an unknown stored value as off', async () => {
+    h.stored.set('config:workflow:gateCheckTamperMode', 'block');
+    h.stored.set('config:workflow:gateStaleCheckMode', 'enforce');
+    expect(await read('gate-signals')).toMatchObject({
+      checkTamper: 'off',
+      staleCheck: 'enforce',
+    });
+  });
+
+  it('refuses a user who is not an admin', async () => {
+    h.role = 'user';
+    try {
+      expect((await put('gate-signals', { checkTamper: 'enforce' })).status).toBe(403);
+      expect((await send('GET', 'gate-signals')).status).toBe(403);
+      expect([h.audits, h.writes]).toEqual([[], []]);
+    } finally {
+      h.role = 'admin';
+    }
+  });
 });

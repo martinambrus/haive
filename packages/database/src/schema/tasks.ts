@@ -512,6 +512,8 @@ export const tasks = pgTable(
         | 'smoke',
         'passed' | 'failed' | 'not_run' | 'accepted_risk' | 'stale' | 'none'
       >;
+      /** Gate signals approved over, with the person's reason. */
+      acceptedBlocks?: { signal: string; reason: string }[];
     }>(),
   },
   (table) => [
