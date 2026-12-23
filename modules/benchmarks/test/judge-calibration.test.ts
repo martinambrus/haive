@@ -841,7 +841,7 @@ describe('qualification key', () => {
   it.each([
     ['rubricVersion', { rubricVersion: 's5a-v5' }],
     ['promptTemplateSha256', { promptTemplateSha256: sha256('edited instructions') }],
-    ['protocolVersion', { protocolVersion: 's5c-protocol-other' }],
+    ['protocolVersion', { protocolVersion: 's5c-protocol-v3' }],
   ])('a changed %s changes the key', (name, patch) => {
     expect(keyOf(digestOf(), CONFIG, { ...versions, ...patch })).not.toBe(BASE_KEY);
     expect(

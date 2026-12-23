@@ -528,13 +528,15 @@ bytes, and the result records `replyFenced` (absent when no reply was parsed; ol
 2026-12-20: G3 run 5's judge (GLM 5.2) fenced valid JSON despite the prompt's "no Markdown" line. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
 refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
-The prompt's three verdicts are exclusive (protocol `s5c-protocol-v3`): `established`, the excerpt clearly asserts the fact;
+The prompt's three verdicts are exclusive (protocol `s5c-protocol-v2`): `established`, the excerpt clearly asserts the fact;
 `unclear`, it addresses the fact but is hedged, conditional or contradicts itself; `not_established`, everything else.
 In v1 a hedge fit both of the last two: 10 of the 21 distinct calibration items the 2026-12-22 pilot's judge missed were that
-overlap. v3 adds that a fact counts only as a whole: stated only in part is `not_established`. v2 left that open: over ten real
-plans (2026-12-22/23, partly stated by agy's blind reading) DeepSeek V4 Pro, Kimi K3 and GLM 5.2 left 8 of 15 such facts
-unsettled and credited 3. The protocol version is part of the calibration key and of every request, so rows of an earlier version neither
-qualify, combine nor replay under v3.
+overlap. The protocol version is part of the calibration key and of every request, so rows of another version neither
+qualify, combine nor replay under v2.
+v3 (2026-12-23, one night) added that a fact stated only in part is `not_established`, and was withdrawn; do not reuse the name.
+MEASURED: on `plan-expand-c` 5 of 13 partly stated facts still stayed unsettled (v2: 8 of 15), and on `implement-b` DeepSeek V4 Pro,
+qualified under v2, answered `not_established` in both calls on the one hedged calibration item expected `unclear`, so it no longer qualified.
+A wording change needs a calibration run on every unit in use before it ships, not only on the unit it was written for.
 Reduction verifies the seeded local-ID mapping and its hash binding to the prompt,
 then returns only S5a `JudgeVerdict[]` for `combineVerdicts`; invalid/missing
 observations throw and leave the caller's pending grade unchanged. Eligibility checks
