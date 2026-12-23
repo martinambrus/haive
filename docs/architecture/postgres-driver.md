@@ -4,7 +4,7 @@ How the api, worker and database packages use postgres.js, and the tests that pi
 Read this before upgrading postgres.js or changing connection, retry, transaction or shutdown
 handling.
 
-postgres.js v4.2.0 is unpatched; the 3.4.9 patch and its pnpm entry are gone.
+postgres.js v4.3.0 is unpatched; the 3.4.9 patch and its pnpm entry are gone.
 `pg-startup-storm.test.ts` pins bounded startup retries through `connect_timeout`, stable
 connection error codes and zero unhandled rejections, with `eager_types` on for type loading.
 Retries now back off until the deadline, rather than stopping after `hosts × 3` closes;

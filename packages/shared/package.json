@@ -331,7 +331,7 @@
     "drizzle-orm": "0.45.2",
     "ioredis": "^6.2.0",
     "pino": "^10.4.0",
-    "postgres": "^4.2.0",
+    "postgres": "^4.3.0",
     "web-tree-sitter": "0.27.3",
     "zod": "^4.6.6"
   },

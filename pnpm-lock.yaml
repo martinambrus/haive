@@ -45,8 +45,8 @@ importers:
         specifier: ^17.7.0
         version: 17.7.0
       postgres:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.3.0
+        version: 4.3.0
       prettier:
         specifier: ^3.10.3
         version: 3.10.3
@@ -75,8 +75,8 @@ importers:
         specifier: ^4.13.28
         version: 4.13.28
       postgres:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.3.0
+        version: 4.3.0
       zod:
         specifier: ^4.6.6
         version: 4.6.7
@@ -101,7 +101,7 @@ importers:
         version: link:../../packages/web-kit
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0)
+        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0)
       hono:
         specifier: ^4.13.28
         version: 4.13.28
@@ -159,7 +159,7 @@ importers:
         version: 5.0.1
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0)
+        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0)
       hono:
         specifier: ^4.13.28
         version: 4.13.28
@@ -211,10 +211,10 @@ importers:
     dependencies:
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0)
+        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0)
       postgres:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.3.0
+        version: 4.3.0
     devDependencies:
       '@types/node':
         specifier: ^26.6.12
@@ -242,7 +242,7 @@ importers:
         version: 17.1.0
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0)
+        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0)
       ioredis:
         specifier: ^6.2.0
         version: 6.2.0
@@ -250,8 +250,8 @@ importers:
         specifier: ^10.4.0
         version: 10.4.0
       postgres:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.3.0
+        version: 4.3.0
       web-tree-sitter:
         specifier: 0.27.3
         version: 0.27.3
@@ -279,10 +279,10 @@ importers:
         version: 6.0.0
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0)
+        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0)
       postgres:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.3.0
+        version: 4.3.0
     devDependencies:
       '@types/bcrypt':
         specifier: ^6.0.0
@@ -486,7 +486,7 @@ importers:
         version: 5.0.1
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0)
+        version: 0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0)
       ioredis:
         specifier: ^6.2.0
         version: 6.2.0
@@ -3106,8 +3106,8 @@ packages:
     resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
     engines: {node: ^10 || ^12 || >=14}
 
-  postgres@4.2.0:
-    resolution: {integrity: sha512-9/HKJPaDuY7bhg97y8aYcTaF9hNAXGu85Fo/TNGnPkVoTGZWLsJNcLmhjv291K4mxC4glRdsfsbV42986JbntQ==}
+  postgres@4.3.0:
+    resolution: {integrity: sha512-szNqTXEd4J7oYteLv420B2uDz1dVciUuS15aLjiJUdLma3vRpgxXJgX6cbYiAK8BfLmSwhhdnqe8xgC5Dsuy2w==}
     engines: {node: '>=18'}
 
   prettier@3.10.3:
@@ -5342,10 +5342,10 @@ snapshots:
       esbuild: 0.28.1
       tsx: 4.23.16
 
-  drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(postgres@4.2.0):
+  drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(postgres@4.3.0):
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
-      postgres: 4.2.0
+      postgres: 4.3.0
 
   ecdsa-sig-formatter@1.0.11:
     dependencies:
@@ -6284,7 +6284,7 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.3.0
 
-  postgres@4.2.0: {}
+  postgres@4.3.0: {}
 
   prettier@3.10.3: {}
 

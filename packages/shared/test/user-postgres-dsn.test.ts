@@ -118,6 +118,22 @@ it('preserves supported TLS, multi-host and userinfo parsing without treating or
   }
 });
 
+it('lets the libpq user, password and dbname parameters change the login, never the dial target', async () => {
+  const password = randomBytes(8).toString('hex');
+  const dsn = `postgres://user@db.invalid:5432/store?user=other&password=${password}&dbname=%2Fvar%2Frun`;
+  expect(() => assertUserPostgresDsn(dsn)).not.toThrow();
+  const pg = postgres(dsn, { max: 1 });
+  expect(pg.options.host).toEqual(['db.invalid']);
+  expect(pg.options.path).toBeFalsy();
+  expect([pg.options.user, pg.options.pass, pg.options.database]).toEqual([
+    'other',
+    password,
+    '/var/run',
+  ]);
+  expect(dsnDialHost(dsn)).toBe('db.invalid');
+  await pg.end({ timeout: 0 });
+});
+
 it('uses input guidance for a DSN refused before save or test', () => {
   expect(() => assertUserPostgresDsn('postgres://user@db.invalid/store?sslkey=')).toThrow(
     'PostgreSQL connection parameter "sslkey" is not allowed. Remove the parameter and try again.',
