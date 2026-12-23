@@ -16,6 +16,7 @@ import {
   type UpgradeStatusResponse,
 } from '@/lib/api-client';
 import { BlockingTaskTitle } from '@/components/blocking-task-title';
+import { isBudgetHeld } from '@/lib/task-state';
 import { Badge, Button, Card, FormError, Input, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { usePageTitle } from '@/lib/use-page-title';
@@ -87,6 +88,7 @@ function TaskRow({
               {t.pausedByAdmin ? 'paused by admin' : 'paused by owner'}
             </Badge>
           ) : null}
+          {isBudgetHeld(t) ? <Badge variant="warning">held at its budget</Badge> : null}
         </div>
         <div className="mt-1 text-xs text-neutral-500">
           {t.ownerName ??

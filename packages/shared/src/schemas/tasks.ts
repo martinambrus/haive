@@ -426,10 +426,11 @@ export const PLAN_MERGE_LIVE_STATUSES = [
  *  its EXISTS predicate instead. Shared so the web dropdown and the query agree. */
 export const WAITING_SLOT_FILTER_TOKEN = 'waiting_slot';
 
-/** Filter token for "the user paused this task" — like WAITING_SLOT_FILTER_TOKEN a DERIVED
- *  state rather than a task status: the row keeps whatever status it had and carries
+/** Filter token for "this task is paused, by a person or by its budget" — like
+ *  WAITING_SLOT_FILTER_TOKEN a DERIVED state rather than a task status: the row keeps whatever status it had and carries
  *  `tasks.paused_at`. expandTaskStatusFilter returns null for it and the api branches on
- *  this constant to add its own predicate (paused_at IS NOT NULL, minus terminal tasks).
+ *  this constant to add its own predicate (paused_at IS NOT NULL, minus terminal tasks, or a live
+ *  task held at its budget through budget_parked_at).
  *  Shared so the web dropdown and the query agree.
  *
  *  The listing also takes a separate `?hidePaused=1` flag, which subtracts exactly this set from

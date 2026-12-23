@@ -208,7 +208,7 @@ export function FilesReadSection({
           {figure(
             'Estimated tokens',
             estimateText(report.totals.estimatedTokens),
-            'characters / 4 over weighted runs',
+            'characters / 4, times the turns each read stayed in context',
           )}
           {c.partial > 0 &&
             figure('Partial runs', formatCount(c.partial), 'counts are floors', true)}

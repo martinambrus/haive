@@ -283,14 +283,17 @@ taskRoutes.get('/', async (c) => {
         : notInArray(schema.tasks.type, knownTaskTypes() as never[]),
     );
   }
+  // The two holds the listing badges `paused`. A budget hold counts only while the task is live,
+  // as isBudgetHeld in the web reads it: the latch outlives a task that failed or died under it.
+  const pausedSql = sql`(${schema.tasks.pausedAt} is not null and ${schema.tasks.status} not in ('completed', 'cancelled'))`;
+  const budgetHeldSql = sql`(${schema.tasks.budgetParkedAt} is not null and ${schema.tasks.deadAt} is null and ${schema.tasks.status} not in ('completed', 'cancelled', 'failed'))`;
   if (statusToken === PAUSED_FILTER_TOKEN) {
     // Derived state, not a task status: a paused task keeps whatever status it had (usually
-    // `running`) and carries `paused_at`, so expandTaskStatusFilter returns null for this token
-    // by design and the predicate lives here. Deliberately task-scoped — the GLOBAL pause is not
+    // `running`) and carries `paused_at` or `budget_parked_at`, so expandTaskStatusFilter returns
+    // null for this token by design and the predicate lives here. Deliberately task-scoped — the GLOBAL pause is not
     // folded in, or flipping the admin switch would swell this filter from a handful of
     // deliberately-held tasks to every open task at once. The app-wide banner says that instead.
-    conds.push(isNotNull(schema.tasks.pausedAt));
-    conds.push(not(inArray(schema.tasks.status, ['completed', 'cancelled'])));
+    conds.push(sql`(${pausedSql} or ${budgetHeldSql})`);
   } else if (statusToken === WAITING_SLOT_FILTER_TOKEN) {
     // Derived state, not a task status: a task queued behind a capacity cap stays `running`
     // (see deriveSlotWait), so this token cannot be expanded into a status IN (...) list —
@@ -323,7 +326,7 @@ taskRoutes.get('/', async (c) => {
       conds.push(not(currentStepParkedSql()));
       // …and the paused half, which is also stored as `running`, so the three tokens name
       // disjoint sets.
-      conds.push(isNull(schema.tasks.pausedAt));
+      conds.push(isNull(schema.tasks.pausedAt), isNull(schema.tasks.budgetParkedAt));
       // …and the dead half, which keeps the status it died in but has nothing working on it.
       conds.push(isNull(schema.tasks.deadAt));
     }
@@ -334,9 +337,7 @@ taskRoutes.get('/', async (c) => {
       // listing badges that row `paused` — so it must disappear here too. The WAITING_SLOT branch
       // needs no copy of this: it already subtracts paused. Task-scoped only; folding in the GLOBAL
       // pause would empty the whole listing the moment the admin switch flips.
-      conds.push(
-        sql`(${schema.tasks.pausedAt} is null or ${schema.tasks.status} in ('completed', 'cancelled'))`,
-      );
+      conds.push(sql`not (${pausedSql} or ${budgetHeldSql})`);
     }
   }
   // plan_merge joins plan_chat for the same reason: it is a conversation answered on

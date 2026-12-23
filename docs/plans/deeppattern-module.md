@@ -252,7 +252,8 @@ within its budget. Built-in and static-admin semantics remain unchanged througho
 
 Status: paused by owner decision on 2026-11-14 until a full workflow run gave a fresh 08c
 baseline to compare against; resumed 2026-11-16 (T680) once two clean real-task 08c baselines
-existed. Owed: the comparison against those baselines and the owner go/no-go. The Phase 0 benchmark (precision 24%, recall 3 of 26, no new real
+existed. **No-go on 2026-12-23, parked:** on 10 planted-bug changes it found 1 of the 2 bugs that 08c
+misses, by a rule fixed beforehand; the module is not built. The Phase 0 benchmark (precision 24%, recall 3 of 26, no new real
 findings) puts it at best a report-only second opinion, never a gate. Part A continues.
 ### Module shape
 

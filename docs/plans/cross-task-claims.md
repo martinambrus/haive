@@ -1,9 +1,9 @@
 # Cross-task claims: tasks that see each other's work and park only the part that collides
 
 > Status: slice 1 shipped 2026-12-13 in #1432 (read-only claims, overlap events, task-page panel, kill switch
-> `CROSS_TASK_CLAIMS_ENABLED`, migration `0259`; topic file `docs/architecture/cross-task-claims.md`). Slice 2 in
-> progress since 2026-12-20, built PR by PR behind `CROSS_TASK_PARK_ENABLED` (default off); its build order and settled
-> defaults are under Slices. Slices 3 to 5 not started. Planned 2026-12-07 against `main` at `bac4fc700`.
+> `CROSS_TASK_CLAIMS_ENABLED`, migration `0259`; topic file `docs/architecture/cross-task-claims.md`). Slice 2
+> shipped 2026-12-22 (8 PRs, the last #1581; resume repair #1590) behind `CROSS_TASK_PARK_ENABLED` (default off) and was
+> tested live on 2026-12-23; its build order and settled defaults are under Slices. Slices 3 to 5 not started. Planned 2026-12-07 against `main` at `bac4fc700`.
 >
 > Owner decisions (2026-12-07, brainstormed in one session):
 > - Response to an overlap is the **partial park** (DAG issues that collide wait, the rest run).

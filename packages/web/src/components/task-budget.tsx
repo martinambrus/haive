@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from 'react';
 import { taskBudgetLimitsSchema } from '@haive/shared/schemas';
 import { api, type TaskBudget, type TaskBudgetBand, type TaskBudgetLimits } from '@/lib/api-client';
-import { isBudgetHeld } from '@/lib/task-state';
+import { budgetUsdText, isBudgetHeld } from '@/lib/task-state';
 import { Button, Card, CardHeader, CardTitle, FormError, Input, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogTitle } from '@/components/dialog';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
@@ -212,7 +212,7 @@ export function TaskBudgetPanel({
           {budget.costLimitUsd !== null && (
             <BudgetMeter
               label="USD budget"
-              used={`$${budget.costUsd} / $${budget.costLimitUsd} USD`}
+              used={`$${budgetUsdText(budget.costUsd)} / $${budget.costLimitUsd} USD`}
               usedValue={Number(budget.costUsd)}
               limit={Number(budget.costLimitUsd)}
               band={budget.costBand}
