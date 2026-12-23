@@ -27,6 +27,8 @@ export interface VerificationFreshness {
   stepId: string;
   state: 'fresh' | 'stale' | 'unknown' | 'changed_during_check';
   since: 'check' | 'decision';
+  /** The round that recorded the tree; only with `allRounds`. */
+  round?: number;
   /** Later writers are timeline context, not proof that one caused the difference. */
   laterWriters: string[];
 }
@@ -323,11 +325,13 @@ export async function recordGate3Tree(ctx: StepContext): Promise<void> {
 }
 
 /** Latest result per check in this round and its current Retry generation. Step output is
- * deliberately not consulted: explicit resets clear it. Skipped/unfinished rows attest nothing. */
+ * deliberately not consulted: explicit resets clear it. Skipped/unfinished rows attest nothing.
+ * `allRounds` also takes older rounds' checks, reports each entry's round, and throws instead of
+ * answering with an empty list, which a caller would read as "no evidence against". */
 export async function loadVerificationFreshness(
   ctx: StepContext,
   currentFingerprint: () => Promise<string | null>,
-  { withGate2 = false }: { withGate2?: boolean } = {},
+  { withGate2 = false, allRounds = false }: { withGate2?: boolean; allRounds?: boolean } = {},
 ): Promise<VerificationFreshness[]> {
   try {
     const events = await readEvents(ctx);
@@ -354,7 +358,7 @@ export async function loadVerificationFreshness(
         !p ||
         p.round > (ctx?.round ?? 0) ||
         (p.phase !== 'completed' && p.phase !== 'decision') ||
-        (p.phase === 'completed' && p.round !== (ctx?.round ?? 0)) ||
+        (!allRounds && p.phase === 'completed' && p.round !== (ctx?.round ?? 0)) ||
         (p.phase === 'decision' && !withGate2)
       )
         continue;
@@ -383,6 +387,7 @@ export async function loadVerificationFreshness(
     return [...latest.values()].map(({ p, row }) => ({
       stepId: p.stepId,
       since: p.phase === 'decision' ? 'decision' : 'check',
+      ...(allRounds ? { round: p.round } : {}),
       state:
         p.changeFingerprint === null || now === null
           ? 'unknown'
@@ -405,6 +410,7 @@ export async function loadVerificationFreshness(
         .map((r) => r.stepId),
     }));
   } catch (err) {
+    if (allRounds) throw err;
     warn(ctx, err);
     return [];
   }

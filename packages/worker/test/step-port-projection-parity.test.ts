@@ -137,7 +137,8 @@ it('covers actual effective-spec adapter importers, including the run-config sta
 });
 
 it('pins review consumers to the direct gate reader and the house-rules/history adapters', () => {
-  const consumers = ['09-gate-2-verify-approval', '11-phase-8-learning'];
+  // Gate 3 reads the review for the verification stamp, through _commit-verification.
+  const consumers = ['09-gate-2-verify-approval', '10-gate-3-commit', '11-phase-8-learning'];
   expect(
     nodes()
       .filter((node) => node.inputs.some((input) => input.role === STEP_ROLES.codeReview))
@@ -150,6 +151,7 @@ it('pins review consumers to the direct gate reader and the house-rules/history 
   expect(readers.sort()).toEqual(
     [
       '09-gate-2-verify-approval.ts',
+      '_commit-verification.ts',
       '_fix-loop.ts',
       '_gate-house-rules.ts',
       '_prompt-defect.ts',

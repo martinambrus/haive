@@ -36,6 +36,12 @@ import {
 } from './_fix-test-edits.js';
 import { assertDependencyCommitSafe } from './_dependency-policy.js';
 import { assertGate3TreeUnchanged, readGate3Tree, type Gate3Tree } from './_gate3-tree.js';
+import {
+  loadVerificationStamp,
+  loadVerificationTrailerEnabled,
+  persistVerificationStamp,
+} from './_commit-verification.js';
+import { appendVerificationTrailer } from '../../verification-trailer.js';
 import type { FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -765,7 +771,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       return { ...summary, committed: false, commitSha: null, message: 'no git repo' };
     }
     const workspace = args.detected.workspacePath;
-    const message = (values.commitMessage ?? generatedCommitMessage(args.llmOutput) ?? '').trim();
+    let message = (values.commitMessage ?? generatedCommitMessage(args.llmOutput) ?? '').trim();
     if (!message) throw new Error('Enter a commit message before committing.');
     // Re-read at submission: a checkout may have gained or lost its first commit
     // while the form was parked, and persisted detection may predate this field.
@@ -785,6 +791,10 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     // form time (unknown), and a form the runner filled itself (unattended, nobody to re-ask).
     if (!args.autoSubmitted && args.detected.tree?.fingerprint != null)
       await assertGate3TreeUnchanged(workspace, args.detected.tree, () => ctx.throwIfCancelled());
+    // Both read before staging: the stamp's freshness compares the tree about to be committed.
+    const verificationStamp = await loadVerificationStamp(ctx);
+    if (await loadVerificationTrailerEnabled(ctx))
+      message = appendVerificationTrailer(message, verificationStamp);
     const add = await gitRun(workspace, stageAllArgs(excludedRepositories));
     if (add.code !== 0) {
       throw new Error(`git add failed: ${add.stderr || add.stdout}`);
@@ -805,6 +815,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         ...(excludedRepositories.length ? { excludedRepositories } : {}),
       };
     }
+    await persistVerificationStamp(ctx, verificationStamp);
     const sha = await readLanded(workspace, ['rev-parse', 'HEAD']);
     const commitSha = sha.code === 0 ? sha.stdout.trim() : null;
     ctx.logger.info({ commitSha, message }, 'workflow commit finalised');

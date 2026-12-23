@@ -944,7 +944,7 @@ describe('10-gate-3-commit persisted changed paths', () => {
       previousIterations: [],
     });
     expect(out.committed).toBe(true);
-    const paths = stored[0]?.changedPaths ?? [];
+    const paths = stored.find((v) => v.changedPaths)?.changedPaths ?? [];
     expect(paths).toEqual(expect.arrayContaining(['c d.txt', 'é.txt']));
     expect(paths.filter((p) => p.startsWith('"'))).toEqual([]);
   });
