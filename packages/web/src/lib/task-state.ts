@@ -10,6 +10,11 @@ export function isBudgetHeld(task: TaskToneLike): boolean {
   return task.budgetParkedAt != null;
 }
 
+/** A spend figure cut to six decimals, never rounded up: near a limit that would read as reached. */
+export function budgetUsdText(usd: string): string {
+  return usd.replace(/(\.\d{6})\d+$/, '$1');
+}
+
 /** Resume carries fresh figures, which can differ from the last successful poll. */
 export function budgetResumeNotice(error: {
   code?: string;
@@ -22,7 +27,9 @@ export function budgetResumeNotice(error: {
   if (budget?.tokenLimit != null)
     figures.push(`${budget.totalTokens ?? 'Unknown'} / ${budget.tokenLimit} tokens`);
   if (budget?.costLimitUsd != null)
-    figures.push(`$${budget.costUsd ?? 'Unknown'} / $${budget.costLimitUsd} USD`);
+    figures.push(
+      `$${budgetUsdText(String(budget.costUsd ?? 'Unknown'))} / $${budget.costLimitUsd} USD`,
+    );
   return `Resume refused: task budget reached${figures.length ? ` (${figures.join('; ')})` : ''}. Raise or clear a limit, then Resume.`;
 }
 

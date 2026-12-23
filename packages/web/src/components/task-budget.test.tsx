@@ -92,6 +92,10 @@ describe('task budget meter', () => {
     expect(screen.getByText('$0.90009 / $1.0001 USD')).toBeTruthy();
     expect(Number(screen.getByRole('meter').getAttribute('aria-valuenow'))).toBeCloseTo(90);
   });
+  it('cuts a long USD figure to six decimals without rounding it up to the limit', () => {
+    panel(budget({ tokenLimit: null, costLimitUsd: '10.0000', costUsd: '9.999999900000000026' }));
+    expect(screen.getByText('$9.999999 / $10.0000 USD')).toBeTruthy();
+  });
   it.each([
     [74, 50, 74],
     [89, 75, 89],

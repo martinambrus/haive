@@ -130,17 +130,35 @@ describe.skipIf(!url)('GET /tasks status filters and dead tasks, on Postgres', (
     expect(await idsFor('?status=running')).toContain(ALIVE);
   });
 
-  it('keeps an unparked budget-held task in running and excludes budget-held slot parks', async () => {
-    await db
-      .update(schema.tasks)
-      .set({ budgetParkedAt: new Date() })
-      .where(eq(schema.tasks.id, ALIVE));
-    await db
-      .update(schema.tasks)
-      .set({ budgetParkedAt: new Date() })
-      .where(eq(schema.tasks.id, PARKED_ALIVE));
-    expect(await idsFor('?status=running')).toContain(ALIVE);
-    expect(await idsFor('?status=waiting_slot')).not.toContain(PARKED_ALIVE);
+  describe('a task held at its budget', () => {
+    const hold = (id: string, over: Partial<typeof schema.tasks.$inferInsert> = {}) =>
+      db
+        .update(schema.tasks)
+        .set({ budgetParkedAt: new Date(), ...over })
+        .where(eq(schema.tasks.id, id));
+
+    it('is listed under paused only, parked for a slot or not', async () => {
+      await hold(ALIVE);
+      await hold(PARKED_ALIVE);
+      expect(await idsFor('?status=paused')).toEqual([ALIVE, PARKED_ALIVE].sort());
+      expect(await idsFor('?status=running')).toEqual([STALE_REASON]);
+      expect(await idsFor('?status=waiting_slot')).toEqual([]);
+    });
+
+    it('is left out by hidePaused', async () => {
+      await hold(ALIVE);
+      const ids = await idsFor('?status=unfinished&hidePaused=1');
+      expect(ids).not.toContain(ALIVE);
+      expect(ids).toContain(STALE_REASON);
+    });
+
+    it('stops counting as paused once it failed, finished or died, as its badge does', async () => {
+      await hold(DEAD);
+      await hold(ALIVE, { status: 'failed' });
+      await hold(CANCELLED_DEAD);
+      expect(await idsFor('?status=paused')).toEqual([]);
+      expect(await idsFor('?hidePaused=1')).toEqual(ALL);
+    });
   });
 
   it('keys on dead_at, so a dead_reason left on a revived task does not hide it', async () => {

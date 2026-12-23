@@ -216,6 +216,7 @@ maintenanceRoutes.get('/blocking', async (c) => {
     type: schema.tasks.type,
     status: schema.tasks.status,
     pausedAt: schema.tasks.pausedAt,
+    budgetParkedAt: schema.tasks.budgetParkedAt,
     currentStepId: schema.tasks.currentStepId,
     currentStepStatus: schema.taskSteps.status,
     updatedAt: schema.tasks.updatedAt,

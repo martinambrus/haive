@@ -2621,6 +2621,7 @@ export interface BlockingTask {
   pausedAt: string | null;
   /** Absent from an api that predates it. */
   pausedByAdmin?: boolean;
+  budgetParkedAt?: string | null;
   currentStepId: string | null;
   /** Current step at the task's round; absent from older APIs. */
   currentStepStatus?: string | null;

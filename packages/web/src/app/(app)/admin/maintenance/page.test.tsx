@@ -283,6 +283,14 @@ describe('maintenance page task pause controls', () => {
     expect(textOf(view.tree())).not.toContain('paused by');
   });
 
+  it('marks a task held at its budget', async () => {
+    blockingTasks = [blockingTask({ budgetParkedAt: '2026-10-01T09:00:00.000Z' })];
+    const view = await mount();
+
+    expect(textOf(view.tree())).toContain('held at its budget');
+    expect(buttons(view)).toEqual(['Pause']);
+  });
+
   it('marks an owner pause and offers Resume beside Take over pause', async () => {
     blockingTasks = [blockingTask({ pausedAt: '2026-10-01T09:00:00.000Z' })];
     const view = await mount();

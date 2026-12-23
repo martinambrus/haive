@@ -79,6 +79,7 @@ interface Blocking {
     currentStepStatus: string | null;
     pausedAt: string | null;
     pausedByAdmin: boolean;
+    budgetParkedAt: string | null;
     ownerId: string | null;
     ownerEmail: string | null;
   }[];
@@ -343,6 +344,15 @@ describe.skipIf(!url)('maintenance routes on Postgres', () => {
       expect(byId.get(started.id)).toBe(true);
       expect(byId.get(heldBack.id)).toBe(false);
       expect(byId.get(idle.id)).toBe(false);
+    });
+
+    it('says which task its budget holds', async () => {
+      const held = await task({ budgetParkedAt: new Date() });
+      const free = await task();
+
+      const byId = new Map((await blocking()).tasks.map((t) => [t.id, t.budgetParkedAt]));
+      expect(byId.get(held.id)).toEqual(expect.any(String));
+      expect(byId.get(free.id)).toBeNull();
     });
 
     it('counts a task with one started run beside a held-back one', async () => {
