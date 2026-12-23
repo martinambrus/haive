@@ -2105,7 +2105,7 @@ SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/
 5. DESIGN (not a fix-bundle item): `source_task_id` re-approve gap (documented in `docs/architecture/step-guidance.md`, Known gap). #1487 did not change it; its new `injection_unrecorded` outcome moves no counter, so it cannot widen the gap.
 6. PRE-EXISTING (found by the #1487 driver): `worker/src/step-engine/steps/workflow/11e-prompt-guidance.ts` ~:520-535 counts its summary buckets from the recomputed classification even when `recordGuidanceRecurrence` returns false on a retry. Stored counters never move twice; only the summary text can disagree. Fix: bucket only on `true`.
 7. REGRESSION, low (#1487): `classifyGuidanceRecurrence` `cli` subquery (`guidance-events.ts`) names the provider of a step row's first invocation, but a DAG row also hosts reviewers and advisors; documented as approximate in `step-guidance.md`. Fix: record `cli` at injection time.
-   Live check owed: after the next real 11e run, a `guidance.injected` event and non-zero `injected_tasks` for a shown item.
+   Live check PASSED 2026-12-23 on a real workflow run (T822), with one seeded repository lesson and the global switch on only while `07a-code-simplify` started: the lesson was in the stored prompt, one `guidance.injected` event named it and `injected_tasks` went from 0 to 1. Lesson deleted, switch off again. NOT covered: 11e proposing and approving a lesson, and recurrence. Good to know: with the global switch off, a dispatch leaves no event and no log line, so an unseen lesson looks the same as a bug.
 
 ### T805 · FNF[T804] · held-descriptor git: argv order pinned only on root plus git 2.56
 
