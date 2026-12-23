@@ -1572,6 +1572,14 @@ status: open · kind: feature · approved: owner decision 63 (2026-12-23) · pri
 
 Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCommitMessage`, `squash-message.ts`), so a trailer added only at gate 3 never reaches the base branch; append it there too, from the stored stamp. The `verification.tree` events hold freshness only; results come from the check data gate 2 renders. D2 (trailer opt-in, default on, or column only) is asked before the build.
 
+### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
+
+status: open · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+
+PRE-EXISTING. `08b-test-management` detects a framework only by a config file at the workspace root (`scanTestInfra`), and `primary` is the first one found. In a monorepo with a root `playwright.config.ts` and one `vitest.config.ts` per package, it finds `playwright` and `pkg-script`, so every changed unit test is handed to `npx playwright test`. Measured on T822: round 0 could not collect the Vitest files; in round 5 the related test was a real browser test whose `webServer` needs Docker, which a sandbox does not have. The run died with `Process from config.webServer was not able to start`, the tester agent said so on each of its 5 passes, and the step then opened an implementation round.
+
+Two separate fixes: (1) pick the runner per changed test file from the nearest package config, not one runner for the repository; (2) a Playwright run whose web server cannot start executed no test, so it is not run, with the reason, never a failed test (`classifyTestEnvFailure` knows only the two missing-browser errors; measure what the runner raises before matching it). Related: T878.
+
 ### T878 · fix · A Node workspace without installed dependencies fails verification as a code defect
 
 status: open · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
