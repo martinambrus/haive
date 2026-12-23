@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { databaseName } from '../naming/index.js';
+import { databaseName, withDatabase } from '../naming/index.js';
 import postgres from 'postgres';
 import { hasPgCode, isDuplicateDatabase, type Database } from '@haive/database';
 import { logger } from '../logger/index.js';
@@ -226,10 +226,7 @@ async function resolveInternal(
     internalDatabaseReady.add(adminKey);
   }
 
-  const url = new URL(haiveUrl);
-  url.pathname = `/${dbName}`;
-
-  const pg = postgres(url.toString(), {
+  const pg = postgres(withDatabase(haiveUrl, dbName), {
     ...poolOptions(opts),
     // Internal only: end abandoned statements on Haive's server when close() drops the socket.
     connection: { client_connection_check_interval: CONNECTION_CHECK_MS },

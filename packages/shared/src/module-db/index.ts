@@ -2,7 +2,7 @@ import postgres from 'postgres';
 import { sql } from 'drizzle-orm';
 import { isDuplicateDatabase, type Database } from '@haive/database';
 import { logger } from '../logger/index.js';
-import { databaseName } from '../naming/index.js';
+import { databaseName, withDatabase } from '../naming/index.js';
 
 const log = logger.child({ module: 'module-db' });
 
@@ -52,10 +52,8 @@ export async function openModuleDatabase(
 
   const haiveUrl = process.env.DATABASE_URL;
   if (!haiveUrl) throw new Error('DATABASE_URL not set');
-  const url = new URL(haiveUrl);
-  url.pathname = `/${dbName}`;
 
-  const pg = postgres(url.toString(), {
+  const pg = postgres(withDatabase(haiveUrl, dbName), {
     max: 2,
     // The startup setting also bounds the transaction waiting or running inside withSchemaLock.
     connection: { client_connection_check_interval: CONNECTION_CHECK_MS },

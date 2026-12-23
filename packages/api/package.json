@@ -34,17 +34,17 @@
     "@haive/module-benchmarks": "workspace:*",
     "@haive/module-statistics": "workspace:*",
     "@haive/shared": "workspace:*",
-    "@hono/node-server": "^2.1.11",
+    "@hono/node-server": "^2.1.13",
     "archiver": "^8.0.0",
     "bcrypt": "^6.0.0",
-    "bullmq": "^6.7.12",
+    "bullmq": "^6.7.16",
     "dockerode": "^5.0.1",
     "drizzle-orm": "0.45.2",
-    "hono": "^4.13.23",
-    "ioredis": "^6.1.1",
+    "hono": "^4.13.28",
+    "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.2",
-    "nodemailer": "10.6.3",
-    "ws": "^8.23.1",
+    "nodemailer": "10.6.8",
+    "ws": "^8.23.4",
     "zod": "^4.6.6"
   },
   "devDependencies": {
@@ -54,7 +54,7 @@
     "@types/jsonwebtoken": "^9.0.7",
     "@types/nodemailer": "8.0.2",
     "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.3",
     "vitest": "^5.1.2"
   }

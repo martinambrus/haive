@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { databaseName } from '../naming/index.js';
+import { databaseName, withDatabase } from '../naming/index.js';
 import postgres from 'postgres';
 import { sql } from 'drizzle-orm';
 import { hasPgCode, isDuplicateDatabase, type Database } from '@haive/database';
@@ -176,15 +176,13 @@ const poolOptions = (opts: RagConnectOptions) => ({
   ...(opts.fetchTypes === undefined ? {} : { fetch_types: opts.fetchTypes }),
 });
 
-/** The per-project database's connection string: DATABASE_URL with the path swapped.
- *  `url.search` is preserved deliberately — an install that carries `sslmode` or any
- *  other parameter there must carry it to the per-project store too. */
+/** The per-project database's connection string: DATABASE_URL with the database swapped.
+ *  Its other parameters are preserved deliberately — an install that carries `sslmode`
+ *  there must carry it to the per-project store too. */
 function internalRagUrl(dbName: string): string {
   const haiveUrl = process.env.DATABASE_URL;
   if (!haiveUrl) throw new Error('DATABASE_URL not set');
-  const url = new URL(haiveUrl);
-  url.pathname = `/${dbName}`;
-  return url.toString();
+  return withDatabase(haiveUrl, dbName);
 }
 
 /** True when a database of that name exists. Kept separate from the create branch so
