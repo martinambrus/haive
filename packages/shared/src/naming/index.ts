@@ -234,3 +234,13 @@ export function ownsLabelValue(value: string | null | undefined): boolean {
   if (value === undefined || value === null || value === '') return id === DEFAULT_INSTALL_ID;
   return value === id;
 }
+
+/** `url` pointed at another database of the same server. postgres.js reads `?dbname=` and
+ *  `?database=` ahead of the path, so both go; `sslmode` and every other parameter stays. */
+export function withDatabase(url: string, database: string): string {
+  const target = new URL(url);
+  target.pathname = `/${database}`;
+  for (const name of ['dbname', 'database'])
+    if (target.searchParams.has(name)) target.searchParams.delete(name);
+  return target.toString();
+}
