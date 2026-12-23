@@ -1574,6 +1574,12 @@ Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCom
 
 Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, in review), the count in `/m/statistics/quality` (in build), then the modes. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
+### T881 · fix · Statistics page text below the dark-UI contrast floor
+
+status: open · kind: fix · found: T876 statistics driver (2026-12-23) · priority: P4
+
+PRE-EXISTING. Labels, hints and empty states of the statistics page use neutral-500, 600 or 700, below the neutral-400 floor `docs/architecture/statistics.md` states for its files-read card: 69 lines of `modules/statistics/src/web/stats-page.tsx`, `components/stat-tile.tsx` ~:45,60 and `components/ranked-bars.tsx` ~:51,70,79,97. Fix direction: raise text to neutral-400 in the two shared components first, then the page; leave borders and backgrounds alone; check every tab in a browser.
+
 ### T880 · perf · The task page re-renders every step card on each 2 s refresh
 
 status: open · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
