@@ -64,8 +64,11 @@ function hasLiteralAssignment(
     const key = match[1]!
       .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
       .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2');
-    if (METADATA_SEGMENT.test(key.split(/[_-]/).pop()!)) continue;
+    const last = key.split(/[_-]/).pop()!;
+    if (METADATA_SEGMENT.test(last)) continue;
     const value = match[group]!;
+    // `apiKeySource: "ANTHROPIC_API_KEY"` names where a credential came from; a secret there still counts.
+    if (/^source$/i.test(last) && !secretLooking(value)) continue;
     if (keyPattern.test(key) && !placeholder(value) && valueTest(value)) return true;
   }
   return false;
