@@ -1139,7 +1139,8 @@ but is no longer written before the claim), carrying the intended `RunResult` an
 compares the journalled result with the stored row by canonical JSON: identical returns the row, different is a
 `conflict`. The artifact root (`artifacts.ts`, `run-bundle.ts`) is one controller-owned private directory holding
 content-addressed blobs, run and grade bundles, pack directories and the journal; every member is secret-scanned before
-any is written, and a hit finalizes the run `secret_refused` with no artifact; an answer or evidence over the artifact
+any is written, and a hit finalizes the run `secret_refused` with no artifact (the stored `delivery` therefore has the env
+values that scan would refuse blanked: a key-based provider such as Ollama passes its login there, which dropped every run); an answer or evidence over the artifact
 bounds finalizes `output_overflow` the same way, and any other artifact failure rethrows so recovery settles `unknown`.
 Every directory the root creates has its parent flushed, and every blob publish, an already present blob included, flushes
 the blob's directory chain before it reports success, so a retry after a failed flush never acknowledges an unflushed
