@@ -155,10 +155,20 @@ describe('the verification trailer', () => {
   });
 
   it('drops the folded lines of an earlier line with it', () => {
-    const message = 's\n\nhttps://x.y/z\nHaive-Verification: old\n  more';
-    const others = parsed(message).filter((line) => !line.startsWith('Haive-Verification'));
-    expect(parsed(appendVerificationTrailer(message, stamp))).toEqual([...others, TRAILER]);
+    const message = 's\n\nTask: 1\nHaive-Verification: old\n  more';
+    expect(parsed(appendVerificationTrailer(message, stamp))).toEqual(['Task: 1', TRAILER]);
   });
+
+  // Git 2.43 reads `https://` as a trailer named https, 2.56 as text. A paragraph of its own is
+  // read by both.
+  it.each(['https://x.y/z', 'Task: 1\nhttps://x.y/z', 'https://x.y/z\nHaive-Verification: old'])(
+    'stays readable below a line that starts with a URL: %j',
+    (tail) => {
+      const out = appendVerificationTrailer(`s\n\n${tail}`, stamp);
+      expect(out.endsWith(`https://x.y/z\n\n${TRAILER}`)).toBe(true);
+      expect(parsed(out)).toEqual([TRAILER]);
+    },
+  );
 
   it('replaces every earlier line below the subject', () => {
     const out = appendVerificationTrailer(

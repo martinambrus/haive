@@ -50,7 +50,9 @@ export function formatVerificationTrailer(stamp: VerificationStamp): string {
 
 const OWN_LINE = /^haive-verification[ \t]*:/i;
 const GIT_GENERATED = ['Signed-off-by: ', '(cherry picked from commit '];
-const TRAILER_LINE = /^[A-Za-z0-9-]+[ \t]*:/;
+// A line that starts with a URL is text here: git 2.56 reads it so, older versions as a trailer, and
+// only a trailer in a paragraph of its own is read by both.
+const TRAILER_LINE = /^[A-Za-z0-9-]+(?:[ \t]+:|:(?!\/\/))/;
 const isBlank = (line: string) => line.trim() === '';
 const isComment = (line: string) => line.startsWith('#');
 
