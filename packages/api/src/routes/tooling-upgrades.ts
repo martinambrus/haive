@@ -507,6 +507,7 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
       prWorkflowEnabled: true,
       stepGuidanceEnabled: true,
       checksInImplementation: true,
+      verificationTrailerEnabled: true,
       reviewDimensions: true,
       ragEmbedDegradedAt: true,
       ragEmbedDegradedReason: true,
@@ -582,6 +583,7 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
     prWorkflowEnabled: repo.prWorkflowEnabled,
     stepGuidanceEnabled: repo.stepGuidanceEnabled,
     checksInImplementation: repo.checksInImplementation,
+    verificationTrailerEnabled: repo.verificationTrailerEnabled,
     // RAG embedding health. `ragEmbedDegradedAt` is the structural flag the page
     // gates on; the reason beside it is display copy that outlives the state.
     ragEmbedDegradedAt: repo.ragEmbedDegradedAt?.toISOString() ?? null,
@@ -742,6 +744,7 @@ const TOOLING_SECURITY_FIELDS = [
   'verifyCommands',
   'prWorkflowEnabled',
   'checksInImplementation',
+  'verificationTrailerEnabled',
 ] as const;
 
 /** The PATCH body. A field of the wrong type is a 400 `Validation failed` naming it, before any
@@ -760,6 +763,7 @@ const toolingPatchBodySchema = z.looseObject({
   prWorkflowEnabled: z.boolean().optional(),
   stepGuidanceEnabled: z.boolean().optional(),
   checksInImplementation: z.boolean().optional(),
+  verificationTrailerEnabled: z.boolean().optional(),
   reviewDimensions: z.array(z.string()).optional(),
   verifyCommands: z.unknown().optional(),
   /** Absent: leave it. null: follow Haive's default rules again (column NULL). Text, '' included:
@@ -957,6 +961,9 @@ toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
     }
     if (typeof body.checksInImplementation === 'boolean') {
       updates.checksInImplementation = body.checksInImplementation;
+    }
+    if (typeof body.verificationTrailerEnabled === 'boolean') {
+      updates.verificationTrailerEnabled = body.verificationTrailerEnabled;
     }
     if (typeof body.stepGuidanceEnabled === 'boolean') {
       updates.stepGuidanceEnabled = body.stepGuidanceEnabled;

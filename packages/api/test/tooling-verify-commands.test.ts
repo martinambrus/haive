@@ -149,3 +149,34 @@ describe('implementation checks opt-in', () => {
     expect(fake.rows(schema.auditEvents)).toEqual([]);
   });
 });
+
+describe('verification trailer opt-in', () => {
+  it.each([true, false])('GET returns and PATCH stores and audits %s', async (value) => {
+    const fake = setup();
+    fake.patch(schema.repositories, REPO, { verificationTrailerEnabled: !value });
+    expect((await patch({ verificationTrailerEnabled: value })).status).toBe(200);
+    expect(fake.rows(schema.auditEvents)).toMatchObject([
+      {
+        action: 'repository.security.update',
+        metadata: { fields: ['verificationTrailerEnabled'] },
+      },
+    ]);
+    const response = await app.request(`/${REPO}/tooling-config`);
+    expect(await response.json()).toMatchObject({ verificationTrailerEnabled: value });
+  });
+
+  it.each(['true', 1, null])('refuses non-boolean %j before writing', async (value) => {
+    const fake = setup();
+    fake.patch(schema.repositories, REPO, { verificationTrailerEnabled: true });
+    expect((await patch({ verificationTrailerEnabled: value })).status).toBe(400);
+    expect(fake.rows(schema.repositories)[0]).toMatchObject({ verificationTrailerEnabled: true });
+    expect(fake.rows(schema.auditEvents)).toEqual([]);
+  });
+
+  it("answers 404 on another user's repository and changes nothing", async () => {
+    const fake = setup({ test: 'x' }, OTHER_USER);
+    fake.patch(schema.repositories, REPO, { verificationTrailerEnabled: false });
+    expect((await patch({ verificationTrailerEnabled: true })).status).toBe(404);
+    expect(fake.rows(schema.repositories)[0]).toMatchObject({ verificationTrailerEnabled: false });
+  });
+});

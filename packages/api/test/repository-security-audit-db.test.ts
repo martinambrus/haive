@@ -1484,6 +1484,7 @@ describe.skipIf(!url)('Repository security settings commit with their audit, on 
     ['verifyCommands', { test: 'synthetic-command' }, 1],
     ['prWorkflowEnabled', false, false],
     ['checksInImplementation', true, true],
+    ['verificationTrailerEnabled', true, true],
   ] as const;
   for (const [field, value, safeValue] of securityCases)
     for (const refused of [false, true])

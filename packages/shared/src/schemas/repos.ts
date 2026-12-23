@@ -203,3 +203,8 @@ export type VerifyCommands = z.infer<typeof verifyCommandsSchema>;
 export interface ImplementationChecksSettings {
   checksInImplementation: boolean;
 }
+
+/** Repository opt-in for the `Haive-Verification` commit trailer. */
+export interface VerificationTrailerSettings {
+  verificationTrailerEnabled: boolean;
+}
