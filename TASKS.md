@@ -1573,7 +1573,7 @@ status: taken 2026-12-23 · kind: feature · approved: owner decision 63 (2026-1
 
 Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCommitMessage`, `squash-message.ts`), so a trailer added only at gate 3 never reaches the base branch; append it there too, from the stored stamp. The `verification.tree` events hold freshness only; results come from the check data gate 2 renders. D2 (trailer opt-in, default on, or column only) is asked before the build.
 
-Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (in build). Owed after the deploy: a real gate 3 commit writes the stamp, and the Tooling switch and the Quality card work in a browser. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
+Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Owed after the deploy: a real gate 3 commit writes the stamp, and the Tooling switch and the Quality card work in a browser. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
@@ -1724,7 +1724,7 @@ status: DONE 2026-12-22 22:34Z: MERGED as #1585 (`35c48a650`, Greptile 5/5 after
 - `test/git-url-redaction.test.ts` "bounds diagnostic scanning for successive ambiguous authorities ..." failed on main (ee7367a51, run 50602530819, Unit tests (other packages)). PRE-EXISTING; likely a wall-clock bound on a loaded runner. Fix: measure work, not time.
 - `packages/worker/test/lock-tier-order-db.test.ts` "approved pre-form continuation checkpoint > a stalled-recovered null-form continuation ..." (expected the queue called once, got 0) failed on gated shard 1 of PR 1560 (faee1b7ff, run 50638439887) whose diff does not touch it; main 9da008bea was green, three local runs on the PR branch passed, and the next head's CI passed. PRE-EXISTING. Fix: read the failure; likely a recovery sweep racing the assertion.
 
-(+3, 2026-12-23, T875 driver, local runs on a loaded machine) `packages/api/test/queue-add-ratchet.test.ts` ~:135 (5 s default limit; 16/16 alone) and `packages/api/test/global-kb-config-audit-db.test.ts` ~:203 (teardown limit; 44/44 alone) time out under load; `benchmark-retrieval-db` failed its determinism test once and passed 8 of 8 reruns. PRE-EXISTING. Fix direction: explicit limits on the first two.
+(+3, 2026-12-23, T875 driver, local runs on a loaded machine) `packages/api/test/queue-add-ratchet.test.ts` ~:135 (5 s default limit; 16/16 alone; again in the T876 driver's full run) and `packages/api/test/global-kb-config-audit-db.test.ts` ~:203 (teardown limit; 44/44 alone) time out under load; `benchmark-retrieval-db` failed its determinism test once and passed 8 of 8 reruns. PRE-EXISTING. Fix direction: explicit limits on the first two.
 
 ### T870 · FNF[translator-reply-fence] · translator refuses a JSON reply wrapped in a code fence, spending a paid attempt (+1)
 
@@ -2765,7 +2765,7 @@ status: done 2026-11-20 (#1293, 523880e5f, worker reloaded 15:59Z) · kind: fix 
 
 Resolution: the diagnosis above did not hold for the live error. Codex read its GitHub releases, not npm, and `per_page=100` answered 504 after 11.3 s (each release carries some 330 KB of assets). #1293 points codex at the npm package it installs from, with an opt-in `releasesOnly` filter (codex republishes every release per platform as `X.Y.Z-<platform>`; amp keeps its hyphenated releases), and every npm source, CLI and tool alike through the shared `fetchVersionsFromSource`, now asks for the abbreviated document. Live 15:59Z: the codex row holds 200 versions, latest 0.171.0, no fetch error and no platform builds.
 
-### T694 · FNF[insight-gate3] · insight-cycle approval exposures beside the gate-3 park (+12)
+### T694 · FNF[insight-gate3] · insight-cycle approval exposures beside the gate-3 park (+14)
 
 status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open for items 6, 7, 8, 13, 14, 17-20 (fenced run 2026-11-27: items 16 and 5 DONE and item 9's coverage added, merged #1395 (810d78e88) and live: a task Retry's re-offer keeps an accepted, not yet picked-up answer and its generation, the gate row's own step Retry still re-asks; the queue-level validation recheck polls task status and epoch and aborts its read on cancel; review 1 PASS, its leftovers added as items 17-20); items 1, 3 and 4 done by #1294 (2c29b923a, deployed 2026-11-20 17:29Z); items 2 and 10 done by #1296 (0dd72fa79, deployed 2026-11-21 01:48Z; owner decisions 2026-11-20, item 10 option B; the input-variant matrices moved to the fake-database layer in the same PR); item 11 done by #1299 (815216209, deployed 2026-11-21 03:45Z); item 15 done by #1301 (5bddd0d36, deployed 2026-11-21 07:47Z) · kind: fix · found: review of the gate-3 park change 2026-11-16 · priority: P2
 
@@ -2789,6 +2789,8 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 18. (#1395 review L2) The queue-level abort (`TaskCancelledError` from `validationSuccessor`) has no catch: it reaches `runTaskJob`, logs at error level, calls the fenced `markTaskFailed` (a no-op for cancel, stop or a newer epoch) and BullMQ retries up to twice, each dropped by the guards. Harmless, but noisy; an epoch-less job carrying `formValues` is not dropped by the epoch guard (remote). Fix direction: convert the abort to the step path's clean cancelled result.
 19. (#1395 review N1, N2) `readQueueValidationSnapshot` (`worker/src/queues/validation-recheck.ts` ~:145-181) copies the step runner's cancel poll (`step-runner.ts` ~:3846-3868) and differs on a null epoch; its interval callback has no outer try. Extract one helper.
 20. (#1395 review N3) `settleActiveStepsIn` (`api/src/lib/task-control.ts` ~:296-340, the START-replay Retry) still re-offers every `waiting_form` row, answered ones included; vacuous in practice (runs only when the task has no current-step row).
+21. LOW, from T876 (#1602): a gate 3 insight cycle that skips gate 2 (`task-queue.ts` ~:2580-2605) never meets an `enforce` gate signal, so that cycle's tamper flags or stale checks need no reason. `quick_bugfix` has no gate 2 by design. Matters only once a signal is set to `enforce`.
+22. LOW, new with #1602: when a refused approval rebuilds the form, a passing read failure in gate 2's `detect` (`09-gate-2-verify-approval.ts`) can leave out the reason field until the next reopen. It fails closed: the approval stays refused.
 
 ### T689 · Deep-analysis core runtime: guarded spans (P7) and custom fix target (P8)
 
