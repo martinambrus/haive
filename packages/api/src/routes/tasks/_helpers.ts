@@ -37,6 +37,7 @@ import {
   providerBreakdownWhere,
   outputTokensSumSql,
   outputUnknownRunsSql,
+  tokenSumSql,
   realCostUsdSql,
   type TaskProviderUsage,
 } from '@haive/shared/stats-server';
@@ -977,12 +978,12 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
         and (${tu} ->> 'autoCompactWindow') is null
         and (${tu} ->> 'autoCompactPercent') is null
       )`,
-      inputTokens: sql<number>`coalesce(sum((${tu} ->> 'inputTokens')::numeric), 0)::int`,
+      inputTokens: tokenSumSql(tu, 'inputTokens'),
       outputTokens: outputTokensSumSql(tu),
       outputUnknownRuns: outputUnknownRunsSql(tu),
-      totalTokens: sql<number>`coalesce(sum((${tu} ->> 'totalTokens')::numeric), 0)::int`,
-      cacheReadTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheReadTokens')::numeric), 0)::int`,
-      cacheCreationTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheCreationTokens')::numeric), 0)::int`,
+      totalTokens: tokenSumSql(tu, 'totalTokens'),
+      cacheReadTokens: tokenSumSql(tu, 'cacheReadTokens'),
+      cacheCreationTokens: tokenSumSql(tu, 'cacheCreationTokens'),
       // Real dollars, decided by the shared rule (snapshot when the cost pass ran,
       // legacy metered + api_key filter otherwise).
       costUsd: realCostUsdSql(),
@@ -1110,12 +1111,12 @@ export async function sumTaskTokens(
   const rows = await db
     .select({
       taskId: schema.cliInvocations.taskId,
-      inputTokens: sql<number>`coalesce(sum((${tu} ->> 'inputTokens')::numeric), 0)::int`,
+      inputTokens: tokenSumSql(tu, 'inputTokens'),
       outputTokens: outputTokensSumSql(tu),
       outputUnknownRuns: outputUnknownRunsSql(tu),
-      totalTokens: sql<number>`coalesce(sum((${tu} ->> 'totalTokens')::numeric), 0)::int`,
-      cacheReadTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheReadTokens')::numeric), 0)::int`,
-      cacheCreationTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheCreationTokens')::numeric), 0)::int`,
+      totalTokens: tokenSumSql(tu, 'totalTokens'),
+      cacheReadTokens: tokenSumSql(tu, 'cacheReadTokens'),
+      cacheCreationTokens: tokenSumSql(tu, 'cacheCreationTokens'),
       // Real dollars, decided by the shared rule (snapshot when the cost pass ran,
       // legacy metered + api_key filter otherwise).
       costUsd: realCostUsdSql(),

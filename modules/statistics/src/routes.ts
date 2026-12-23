@@ -44,6 +44,7 @@ import {
   outputTokensSumSql,
   outputUnknownRowSql,
   outputUnknownRunsSql,
+  tokenSumSql,
   realCostRowSql,
   realCostUsdSql,
   notionalCostRowSql,
@@ -1203,11 +1204,11 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         .select({
           stepId: schema.taskSteps.stepId,
           provider: schema.cliProviders.name,
-          inputTokens: sql<number>`coalesce(sum((${tu} ->> 'inputTokens')::numeric), 0)::int`,
+          inputTokens: tokenSumSql(tu, 'inputTokens'),
           outputTokens: outputTokensSumSql(tu),
           outputUnknownRuns: outputUnknownRunsSql(tu),
-          cacheReadTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheReadTokens')::numeric), 0)::int`,
-          cacheCreationTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheCreationTokens')::numeric), 0)::int`,
+          cacheReadTokens: tokenSumSql(tu, 'cacheReadTokens'),
+          cacheCreationTokens: tokenSumSql(tu, 'cacheCreationTokens'),
         })
         .from(schema.cliInvocations)
         .innerJoin(schema.tasks, eq(schema.tasks.id, schema.cliInvocations.taskId))
