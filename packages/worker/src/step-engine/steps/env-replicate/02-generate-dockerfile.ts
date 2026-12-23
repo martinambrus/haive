@@ -82,10 +82,10 @@ export const generateDockerfileStep: StepDefinition<
     // Dockerfile can never build, so re-render from declared deps — which now
     // floors PHP to 5.6 — so the step self-heals on retry instead of the user
     // having to hand-edit it. A re-rendered Dockerfile is buildable, so this
-    // does not loop.
+    // does not loop. The same goes for one that enables a corepack Node no longer ships.
     const saved = row.generatedDockerfile;
     const dockerfile =
-      saved && !dockerfileTargetsUnbuildablePhp(saved)
+      saved && !dockerfileTargetsUnbuildablePhp(saved) && !dockerfileEnablesMissingCorepack(saved)
         ? saved
         : renderDockerfile(row.baseImage, declaredDeps);
     return {
@@ -536,6 +536,8 @@ export function renderDockerfile(baseImage: string, rawDeps: Record<string, unkn
     lines.push(
       '    && apt-get install -y --no-install-recommends nodejs build-essential python3 pkg-config \\',
     );
+    // Node 25 and later ship without corepack.
+    lines.push('    && (command -v corepack >/dev/null || npm install -g corepack) \\');
     lines.push('    && corepack enable');
     lines.push('');
   }
@@ -999,12 +1001,22 @@ export function dockerfileTargetsUnbuildablePhp(dockerfile: string): boolean {
   return /\bphp(5\.[0-5]|[0-4]\.\d+)-[a-z]/.test(dockerfile);
 }
 
+/** True for the generator's old Node block on 25 and later: `corepack enable` with nothing that
+ *  installs corepack, so the build stops with exit 127. The current block is never flagged. */
+export function dockerfileEnablesMissingCorepack(dockerfile: string): boolean {
+  return /\/setup_(?:2[5-9]|[3-9]\d)\.x \| bash - \\\n.* nodejs .*\\\n\s*&& corepack enable/.test(
+    dockerfile,
+  );
+}
+
 function renderDepInstallBlock(language: string, manager: PackageManager): string[] {
   switch (manager) {
     case 'npm':
       return ['COPY package.json package-lock.json ./', 'RUN npm ci --omit=dev'];
     case 'pnpm':
-      return ['COPY package.json pnpm-lock.yaml ./', 'RUN pnpm install --frozen-lockfile --prod'];
+      // An install also needs the workspace file and any .pnpmfile, which are not copied; fetch
+      // reads the lockfile alone.
+      return ['COPY package.json pnpm-lock.yaml ./', 'RUN pnpm fetch --prod'];
     case 'yarn':
       return ['COPY package.json yarn.lock ./', 'RUN yarn install --frozen-lockfile --production'];
     case 'bun':
