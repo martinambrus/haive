@@ -68,8 +68,8 @@ result or its original failure. This is not a required security/audit write.
 
 ## Readers and checks
 
-The authenticated events API returns these rows unmodified and accepts
-`?type=learning.reconciled` for benchmark consumers. The web Activity feed filters this
+The authenticated events API returns these rows unmodified, only when asked with
+`?type=learning.reconciled` (benchmark consumers). The web Activity feed filters this
 measurement type through `activityEvents`; an all-measurement list uses the normal empty
 state. Task history, steering, learning refinement, merge/dead/stop recovery, estimates,
 statistics and timing backfills already select their own event types. Event types and
@@ -77,7 +77,7 @@ payloads in the database/API/web contracts are open strings/records; there is no
 union or exhaustive switch to extend. Readers checked: learning refine and accepted
 (`_learning-feedback.ts`), the history digest, fix loop, merges, the statistics module and
 the timing backfill scripts all filter by type; the only unfiltered reader is
-`GET /tasks/:id/events`.
+`GET /tasks/:id/events`, which without `?type=` leaves out `HIDDEN_ACTIVITY_EVENT_TYPES`.
 
 `11-phase-8-learning-outcome.test.ts` exercises each stage, replay and deliberate Retry,
 partial insert/update/delete/investigation/promotion failures, failed event insertion,

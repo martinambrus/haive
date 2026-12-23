@@ -730,6 +730,7 @@ jobs:
           api test/task-start-attachments-db.test.ts TASK_START_ATTACHMENTS_TEST_URL task_start_attachments_test pg
           api test/repo-upload-retry-db.test.ts UPLOAD_RETRY_TEST_URL upload_retry_test_ci pg
           api test/task-list-dead.test.ts TASK_LIST_DEAD_TEST_URL task_list_dead_test pg
+          api test/task-events-paging-db.test.ts TASK_EVENTS_PAGING_TEST_URL task_events_paging_test pg
           api test/integrations-broker.test.ts INTEGRATIONS_BROKER_TEST_URL integrations_broker_test pg
           api test/custom-mcp-db.test.ts CUSTOM_MCP_TEST_URL custom_mcp_test pg
           api test/files-read-route-db.test.ts FILES_READ_TEST_URL files_read_test pg

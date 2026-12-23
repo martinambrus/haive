@@ -39,15 +39,21 @@ describe('bounded insight event pages through the polled route', () => {
       fake.insert(schema.tasks, { id: TASK, userId: USER });
       const values = Array.from({ length: 31 }, (_, n) => ({ id: `item-${n}` }));
       const payload = Object.fromEntries(fields.map((key) => [key, values]));
-      fake.insert(schema.taskEvents, { taskId: TASK, eventType, payload, createdAt: new Date() });
+      fake.insert(schema.taskEvents, {
+        taskId: TASK,
+        eventType,
+        payload,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+      });
       fake.insert(schema.taskEvents, {
         taskId: TASK,
         eventType: 'unrelated',
         payload: { values },
-        createdAt: new Date(),
+        createdAt: new Date('2026-01-01T00:00:01Z'),
       });
       h.db = fake.db;
-      const first = await app.request(`/tasks/${TASK}/events`);
+      const query = eventType === 'insight.batch' ? '?type=insight.batch,unrelated' : '';
+      const first = await app.request(`/tasks/${TASK}/events${query}`);
       expect(first.status).toBe(200);
       const events = ((await first.json()) as EventResponse).events;
       for (const key of fields) {
@@ -75,7 +81,7 @@ describe('bounded insight event pages through the polled route', () => {
     };
     fake.insert(schema.taskEvents, { taskId: TASK, eventType: 'insight.batch', payload });
     h.db = fake.db;
-    const response = await app.request(`/tasks/${TASK}/events`);
+    const response = await app.request(`/tasks/${TASK}/events?type=insight.batch`);
     expect(response.status).toBe(200);
     const shown = ((await response.json()) as EventResponse).events[0]!.payload;
     expect(shown).not.toHaveProperty('worktreeBefore');

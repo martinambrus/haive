@@ -533,7 +533,7 @@ export function createFakeDb<const T extends Record<string, PgTable>>(
     return (row) => Object.fromEntries(parts.map(([k, value]) => [k, value(row)]));
   }
 
-  /** Column aliases, null-presence checks and the millisecond clock in projections. */
+  /** Column aliases, null-presence checks, the event `orderKey` and the millisecond clock. */
   function project(table: PgTable, fields: Record<string, unknown>, row: FakeRow): FakeRow {
     const keyOf = columnKeys(table);
     return Object.fromEntries(
@@ -549,6 +549,17 @@ export function createFakeDb<const T extends Record<string, PgTable>>(
               text(chunks[1]) === ' IS NOT NULL'
             ) {
               return [alias, row[testedKey] != null];
+            }
+            // The event page's microsecond `orderKey`; a fake Date carries milliseconds only.
+            const atKey = keyOf.get(chunks[1]);
+            if (
+              chunks.length === 3 &&
+              atKey !== undefined &&
+              text(chunks[0]) === 'to_char(' &&
+              text(chunks[2]) === `, 'YYYY-MM-DD"T"HH24:MI:SS.US')` &&
+              row[atKey] instanceof Date
+            ) {
+              return [alias, `${(row[atKey] as Date).toISOString().slice(0, -1)}000`];
             }
           }
           // Only the millisecond clock projection used by a retained run's timing snapshot.

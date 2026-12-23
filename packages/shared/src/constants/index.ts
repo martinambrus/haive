@@ -9,6 +9,7 @@ import {
 } from '../naming/index.js';
 export * from './default-agent-rules.js';
 export * from './secret-env.js';
+export * from './activity-events.js';
 
 export const APP_NAME = 'Haive';
 
