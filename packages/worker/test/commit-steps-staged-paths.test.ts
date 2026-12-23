@@ -1261,6 +1261,17 @@ describe('a git read that gave no answer stops the commit instead of reading as 
   }
   const collect = (repo: string) => collectOnboardingStagePaths(repo, {} as never, 't1');
 
+  it('names .ripgreprc only when 01_5 wrote it, so a worktree gets it from the commit', async () => {
+    stepOutputs.current = {
+      '01_5-ripgrep-config': { output: { configWritten: true, path: '.ripgreprc' } },
+    };
+    expect(await collect('/unread')).toEqual({ add: ['.ripgreprc'], remove: [] });
+    stepOutputs.current = {
+      '01_5-ripgrep-config': { output: { configWritten: false, path: null } },
+    };
+    expect(await collect('/unread')).toEqual({ add: [], remove: [] });
+  });
+
   it('commitRecorded refuses when the MERGE_HEAD probe gave no answer, and HEAD stays', async () => {
     const repo = await repoWith({ 'a.md': 'base\n' });
     await git(repo, ['checkout', '-q', '-b', 'side']);

@@ -132,6 +132,9 @@ export async function collectOnboardingStagePaths(
   const stepOutput = async (stepId: string) =>
     (await loadPreviousStepOutput(db, taskId, stepId))?.output ?? null;
 
+  const ripgrep = repoRel(field(await stepOutput('01_5-ripgrep-config'), 'path'));
+  if (ripgrep !== null) add.add(ripgrep);
+
   const generated = await stepOutput('07-generate-files');
   const quarantineReadmes = new Set<string>();
   const movedReadmes = new Set<string>();
