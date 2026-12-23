@@ -1814,7 +1814,7 @@ Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c pe
 
 ### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+11 open, 3 resolved)
 
-status: [parked: diminishing returns] 2026-12-23 (item 12 fixed in #1591, item 3 moot, browser check passed; the open items are lows, test gaps and docs; resume on a user report, a measured failure or a related change). Still owed: a hold set by a call that goes over its limit, to be seen in a real run (T822) · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
+status: [parked: diminishing returns] 2026-12-23 (item 12 fixed in #1591, item 3 moot, browser check passed; the open items are lows, test gaps and docs; resume on a user report, a measured failure or a related change). The last owed live check PASSED 2026-12-23 in a real run (T822): one review call took the task from 8,186,972 to 8,550,320 tokens over a limit of 8,236,972; one `task.budget_parked` event, no new call in the next 60 s, Resume refused with 409 `task_budget_exceeded`, and accepted after the limit was cleared (`task.budget_resumed`) · kind: fix · found: ECC P2.1a review (2026-12-16) · priority: P4
 
 From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #1461, a17c1d5c9; deploy held until HC-P0 ends).
 
