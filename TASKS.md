@@ -1565,6 +1565,8 @@ No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Op
 - (2026-12-23, model comparison) The judge step refuses a whole implement unit when the answer plus all changed files passes 16,384 characters (`modules/benchmarks/src/graders/common.ts` ~:25; `judge/prompt.ts` ~:179 "Incomplete judge evidence"): implement-a runs total 26,000 to 31,000 bytes, implement-b 8,000 to 13,000. Very likely the cause of every `prompt_refused` there; `packages/worker/src/benchmark/judge-admission.ts` ~:123-151 hides which refusal it was. Fix both before the next set of units is pinned, since it changes pack and plan hashes.
 - (2026-12-23 22:32Z, model comparison DONE) GLM 5.2 medium and Kimi K3 medium: 90, 90 on both units, every answer stored. Verdict by the rule fixed in advance (too easy when no setting loses a hidden test in both of its runs): both units are too easy. A: 10 of 10 runs full marks. B: 11 of 14 (Haiku 5.5 medium lost points in 2 of 4, Sonnet 5.5 low in 1 of 4), a hint of a difference, not a ranking. Next: the owner writes a harder set with Gemini 4 Neon at extra high effort (kit ready), then Astra from 12-27.
 
+Third pair (2026-12-24, written by Gemini Neon at xhigh effort): both units out. Blind solves: Neon high 90/90 on both; Neon low, two runs, 90 and 90 on the first unit (too easy), 10 and 10 on the second. The second score came from one defect in the hidden tests, a demand the task text never states; with only that corrected nothing fails, so the unit is unfair as is and too easy when corrected. No calibration, pin or plan was made. Next: Astra writes units from 2026-12-27. New acceptance step for any pack: the weakest solver runs twice before calibration, and criteria that all fail together get a fairness check first.
+
 ### T876 · feature · Verification lessons P3: a verification stamp on every commit, and gate modes
 
 status: taken 2026-12-23 · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
@@ -1589,7 +1591,7 @@ PRE-EXISTING. Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/t
 
 ### T880 · perf · The task page re-renders every step card on each 2 s refresh
 
-status: open · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
+status: taken 2026-12-24 (branch `perf/step-cards-keep-unchanged`) · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
 
 PRE-EXISTING. `web/src/app/(app)/tasks/[id]/page.tsx` `reload` calls `setSteps(data.steps)` (~:937) with freshly parsed objects, and `stepCardPropsEqual` (~:4626) compares props with `Object.is`, so the `memo` on `StepCard` never matches after a refresh. Measured on a finished-round task with 82 step rows, dev build: one main-thread task of 370-480 ms and one of about 100 ms every 2 s, with nothing changing on screen. A production build is faster; measure it there before choosing the size of the fix. Fix direction: keep the previous row object when the refreshed one is equal, so unchanged cards keep their props.
 
