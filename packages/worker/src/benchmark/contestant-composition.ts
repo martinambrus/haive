@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { CacheTtl } from '@haive/shared';
+import { visitCredentials } from '@haive/shared/credential-scan';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { TransportPolicy } from '../cli-adapters/transport-policy.js';
@@ -247,6 +248,21 @@ async function verifyCandidate(input: {
     : unavailableMembers(VERIFICATION_EVIDENCE_REASON.failed, source.planSha256);
 }
 
+/** The spec as the run bundle keeps it. An env value the secret scan would refuse is blanked, since one
+ *  hit drops the whole run: Ollama and other key-based providers pass their login through env. Only env
+ *  is touched, so a credential anywhere else in the spec is still refused. */
+function withoutLoginValues(spec: Record<string, unknown>): Record<string, unknown> {
+  if (!spec.env || typeof spec.env !== 'object') return spec;
+  const env = Object.entries(spec.env).map(([name, value]) => {
+    let hit = false;
+    visitCredentials(canonicalJson({ [name]: value }), () => {
+      hit = true;
+    });
+    return [name, hit ? '<redacted>' : value];
+  });
+  return { ...spec, env: Object.fromEntries(env) };
+}
+
 export function createContestant(
   deps: ContestantDeps,
 ): Required<Pick<ObservationPortOptions, 'prepare' | 'finish'>> {
@@ -320,7 +336,7 @@ export function createContestant(
       // The host cwd is used only by the host spawner and is not part of the frozen delivery.
       const { cwd: _cwd, ...spec } = dispatchPlan.invocation.spec;
       const plain = JSON.parse(JSON.stringify(spec)) as Record<string, unknown>;
-      const delivery = Buffer.from(canonicalJson(plain));
+      const delivery = Buffer.from(canonicalJson(withoutLoginValues(plain)));
 
       let retrieval: RetrievalMaterial | null = null;
       const preparation = readPreparation(ref);

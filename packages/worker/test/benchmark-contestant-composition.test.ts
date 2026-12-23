@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { visitCredentials } from '@haive/shared/credential-scan';
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { TransportPolicy } from '../src/cli-adapters/transport-policy.js';
@@ -188,6 +189,32 @@ describe('prepare mapping (P1)', () => {
     expect(sha256(delivery)).toBe(deliveryHash(plan.dispatchPlan));
     expect(delivery.toString('utf8')).not.toContain('/host/only/path');
     expect(delivery.toString('utf8')).not.toContain('cwd');
+  });
+
+  it.each([
+    ['a key', randomBytes(24).toString('hex')],
+    ['the fixed word an Ollama run gets', 'ollama'],
+  ])('stores the delivery without the login value: %s', async (_name, value) => {
+    const env = {
+      ANTHROPIC_API_KEY: value,
+      ANTHROPIC_AUTH_TOKEN: value,
+      ANTHROPIC_MODEL: 'm:cloud',
+    };
+    const spec = { ...SPEC, env };
+    const plan = planFor(triage, { invocation: { kind: 'cli', spec } });
+    const { contestant } = build(triage, { plan });
+    const prepared = await contestant.prepare(requestFor(triage), ctxFor('/repo'));
+    const stored = prepared.delivery!.toString('utf8');
+    const hits: string[] = [];
+    visitCredentials(stored, (_line, kind) => hits.push(kind));
+    expect(hits).toEqual([]);
+    expect(JSON.parse(stored).env).toEqual({
+      ANTHROPIC_API_KEY: '<redacted>',
+      ANTHROPIC_AUTH_TOKEN: '<redacted>',
+      ANTHROPIC_MODEL: 'm:cloud',
+    });
+    // The CLI itself still gets the value.
+    expect(prepared.spec.env).toEqual(env);
   });
 
   it('refuses a plan that is not a cli invocation', async () => {
