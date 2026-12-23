@@ -1581,6 +1581,12 @@ status: open · kind: fix · found: T876 statistics driver (2026-12-23) · prior
 
 PRE-EXISTING. Labels, hints and empty states of the statistics page use neutral-500, 600 or 700, below the neutral-400 floor `docs/architecture/statistics.md` states for its files-read card: 69 lines of `modules/statistics/src/web/stats-page.tsx`, `components/stat-tile.tsx` ~:45,60 and `components/ranked-bars.tsx` ~:51,70,79,97. Fix direction: raise text to neutral-400 in the two shared components first, then the page; leave borders and backgrounds alone; check every tab in a browser.
 
+### T882 · FNF[tooling-save-pins-defaults] · saving any repository tooling setting pins today's defaults
+
+status: open · kind: fix · found: T876 live check (2026-12-23) · priority: P4
+
+PRE-EXISTING. Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:405-440), so one save of any setting turns `review_dimensions`, `lsp_servers` and `lsp_server_versions` from NULL into today's defaults. NULL means all review dimensions, so such a repository never picks up one added later. Fix direction: send only fields the person changed.
+
 ### T880 · perf · The task page re-renders every step card on each 2 s refresh
 
 status: open · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
@@ -3350,14 +3356,13 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 6. `purgeNpxTrees` leaves corrupt `_cacache` blobs (npm-cache.ts:149-172). PRE-EXISTING.
 7. Other npx/npm users not reviewed for the same shared-cache rule: 08b-test-management, 06a-db-migrate, _test-env-guard, ddev-playwright, resolvers, codex-app-server-probe.ts:322, 01b-install-plugins.ts:286, cli-versions/codegen.ts. Audit.
 
-### T562 · FNF[tooling-version-pins] · stored tooling version pins are not revalidated at their sinks (+1)
+### T562 · FNF[tooling-version-pins] · stored tooling version pins are not revalidated at their sinks
 
 status: done 2026-11-27, merged #1386 (0f5aafb1b): did not reproduce; #1246 (7164a86ca) already checks every stored pin at its sink (Chrome MCP surface and config, dependency copy/reuse, RTK composition from repository pin, cached head/latest and retained inputs, pinnable LSP recipes) and the upgrade route refuses such candidates without a write; controls pin it, sandbox.md records the audit · kind: fix · found: T354 run · priority: P3
 
 1. Stored `chrome_devtools_mcp_version` rows written before the PATCH validation reach `npx` and Dockerfile `RUN` sinks unchecked: exec-core.ts:543, mcp-config.ts:295, env-replicate/01-declare-deps.ts:847, 02-generate-dockerfile.ts:800-801. Fix: call `normalizeChromeDevtoolsMcpVersion` at each sink (or one reader). PRE-EXISTING.
 2. Upgrade-apply writes the feed's `latest` unchecked (tooling-upgrades.ts:127). PRE-EXISTING.
 3. `rtk-version` validation is loose (settings.ts:236, tooling-upgrades.ts:843). PRE-EXISTING.
-4. LOW, PRE-EXISTING (T876 live check, 2026-12-23): Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:405-440), so one save of any setting turns `review_dimensions`, `lsp_servers` and `lsp_server_versions` from NULL into today's defaults. NULL means all review dimensions, so such a repository never picks up one added later. Fix direction: send only fields the person changed.
 
 ### T563 · FNF[custom-tool-start-gate] · start gate leftovers from the T346 build (+1)
 
