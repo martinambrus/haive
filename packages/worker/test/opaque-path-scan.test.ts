@@ -10,9 +10,9 @@ import {
 // instead", missed them TWICE — before and after the class was named in the prompt.
 // These carry no keyword to grep for.
 describe('looksGenerated', () => {
-  // The three real segments from a live Drupal 7 repo.
-  it('flags the segments that were actually missed', () => {
-    for (const s of ['lfewjngfsda47wq', '19dd78sa09dsa', 'ps03cxmasa']) {
+  // Made-up values with the shape of three segments found in a Drupal 7 repo.
+  it('flags segments of the shape that was actually missed', () => {
+    for (const s of ['qcathhbbvho45zh', '95pk67ja56bka', 'wj69zslica']) {
       expect(looksGenerated(s), s).toBe(true);
     }
   });
@@ -62,22 +62,22 @@ describe('scanTextForOpaquePaths', () => {
       'activit.module',
       [
         '<?php',
-        "  $items['cron-trash-cleanup/19dd78sa09dsa'] = array(",
+        "  $items['cron-trash-cleanup/95pk67ja56bka'] = array(",
         "    'access callback' => TRUE,",
       ].join('\n'),
     );
     expect(hits).toHaveLength(1);
-    expect(hits[0]).toMatchObject({ file: 'activit.module', line: 2, segment: '19dd78sa09dsa' });
-    expect(hits[0]!.literal).toBe('cron-trash-cleanup/19dd78sa09dsa');
+    expect(hits[0]).toMatchObject({ file: 'activit.module', line: 2, segment: '95pk67ja56bka' });
+    expect(hits[0]!.literal).toBe('cron-trash-cleanup/95pk67ja56bka');
   });
 
   // Framework-agnostic on purpose: the shape is a quoted path, not a Drupal call.
   it('finds the same shape in a non-Drupal route', () => {
     const hits = scanTextForOpaquePaths(
       'routes.js',
-      "app.post('/hooks/ps03cxmasa-cxlkad', handler)",
+      "app.post('/hooks/wj69zslica-cxlkad', handler)",
     );
-    expect(hits.map((h) => h.segment)).toEqual(['ps03cxmasa-cxlkad']);
+    expect(hits.map((h) => h.segment)).toEqual(['wj69zslica-cxlkad']);
   });
 
   it('leaves an ordinary route alone', () => {

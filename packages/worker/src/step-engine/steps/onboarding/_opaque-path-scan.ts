@@ -6,7 +6,7 @@ export interface OpaquePathHit {
   file: string;
   /** 1-based line, as the agent will see it when it opens the file. */
   line: number;
-  /** The whole literal, e.g. `cron-trash-cleanup/19dd78sa09dsa`. */
+  /** The whole literal, e.g. `cron-trash-cleanup/95pk67ja56bka`. */
   literal: string;
   /** The segment that triggered the hit. */
   segment: string;
@@ -35,10 +35,10 @@ const VOWELS = /[aeiouAEIOU]/g;
  *
  *  Deliberately not a Shannon-entropy score: the useful signal here is "a human did not
  *  choose these characters", and the two cheap proxies for that are a vowel-starved run
- *  of letters and a mix of letters with digits. MEASURED against the three real hits on a
- *  live Drupal 7 repo — `lfewjngfsda47wq`, `19dd78sa09dsa`, `ps03cxmasa` — and against the
- *  ordinary segments beside them (`cron-notifications`, `admin`, `node`, `webhook`), which
- *  every rule below leaves alone. */
+ *  of letters and a mix of letters with digits. MEASURED on a Drupal 7 repo against three
+ *  hits of the shape `qcathhbbvho45zh`, `95pk67ja56bka`, `wj69zslica` (made-up values) and
+ *  against the ordinary segments beside them (`cron-notifications`, `admin`, `node`,
+ *  `webhook`), which every rule below leaves alone. */
 export function looksGenerated(segment: string): boolean {
   if (segment.length < MIN_SEGMENT) return false;
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return false;
@@ -56,9 +56,9 @@ export function looksGenerated(segment: string): boolean {
  *
  *  Two cheap proxies for "a human did not choose these characters", deliberately not a
  *  Shannon score: a vowel-starved run of letters, or letters interleaved with digits.
- *  MEASURED against the three real hits on a live Drupal 7 repo — `lfewjngfsda47wq`,
- *  `19dd78sa09dsa`, `ps03cxmasa` — and against the ordinary segments beside them
- *  (`notifications`, `inspections`, `dashboard`), which both rules leave alone. */
+ *  MEASURED on a Drupal 7 repo against three hits of the shape `qcathhbbvho45zh`,
+ *  `95pk67ja56bka`, `wj69zslica` (made-up values) and against the ordinary segments
+ *  beside them (`notifications`, `inspections`, `dashboard`), which both rules leave alone. */
 function runLooksGenerated(run: string): boolean {
   if (KNOWN_GENERATED.some((re) => re.test(run))) return false;
   const letters = run.replace(/[^A-Za-z]/g, '');
@@ -116,7 +116,7 @@ export interface OpaquePathScanResult {
  *  across three onboarding runs of one repo: the two tasks whose prompt wired `rag_search`
  *  found the secret route segments, and the `ragMode: 'none'` task — told to "discover with
  *  grep / ripgrep instead" — missed them TWICE, before and after the class was named in the
- *  prompt. These secrets carry no keyword to grep for: `cron-trash-cleanup/19dd78sa09dsa`
+ *  prompt. These secrets carry no keyword to grep for: `cron-trash-cleanup/95pk67ja56bka`
  *  contains no `password`, `secret`, `key` or `token`. Handing the model the candidates
  *  makes discovery deterministic and leaves it the judgement, which is the same bargain
  *  `collectImplementationFiles` strikes for reviewers. */

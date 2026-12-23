@@ -57,15 +57,15 @@ describe('secret sweep candidate block', () => {
   const hit = {
     file: 'sites/all/modules/activit/activit.module',
     line: 1116,
-    literal: 'cron-trash-cleanup/19dd78sa09dsa',
-    segment: '19dd78sa09dsa',
+    literal: 'cron-trash-cleanup/95pk67ja56bka',
+    segment: '95pk67ja56bka',
   };
 
   it('lists a candidate with its file, line and segment', () => {
     const p = promptWith({ opaquePaths: [hit], opaquePathsOmitted: 0 });
     expect(p).toContain('sites/all/modules/activit/activit.module:1116');
-    expect(p).toContain('cron-trash-cleanup/19dd78sa09dsa');
-    expect(p).toContain('segment: `19dd78sa09dsa`');
+    expect(p).toContain('cron-trash-cleanup/95pk67ja56bka');
+    expect(p).toContain('segment: `95pk67ja56bka`');
   });
 
   // Framed as candidates, not findings: most are ordinary, and a block that reads as an

@@ -407,7 +407,7 @@ describe('detect tracked-file state', () => {
     const root = await mkdtemp(join(tmpdir(), 'haive-sweep-tracked-'));
     try {
       await gitExec(['init'], { cwd: root });
-      const route = "const r = '/lfewjngfsda47wq/export';\n";
+      const route = "const r = '/qcathhbbvho45zh/export';\n";
       for (const name of ['a b.js', 'é.js', 'plain.js', 'loose.js']) {
         await writeFile(join(root, name), route);
       }

@@ -534,7 +534,7 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
     // `rag_search` found the secret route segments and the `ragMode: 'none'` task —
     // told to "discover with grep / ripgrep instead" — missed them TWICE, before and
     // after the class was named in the prompt. There is no keyword to grep for in
-    // `cron-trash-cleanup/19dd78sa09dsa`.
+    // `cron-trash-cleanup/95pk67ja56bka`.
     //
     // Scoped by the framework's own excludePaths (plus composer's declared layout) only
     // to keep the LIST readable — MEASURED, without it 28 of 31 candidates were
