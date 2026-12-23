@@ -21,6 +21,7 @@ overrides:
   markdown-it: ^14.3.3
   minimatch: ^11.0.8
   semver@^7: ^7.8.6
+  es-toolkit: ^1.53.1
   '@haive/shared': workspace:*
   '@haive/database': workspace:*
   '@haive/web-kit': workspace:*
@@ -2424,9 +2425,6 @@ packages:
 
   es-module-lexer@2.3.2:
     resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
-
-  es-toolkit@1.50.0:
-    resolution: {integrity: sha512-OyZKhUVvEep9ITEiwHn8GKnMRQIVqoSIX7WnRbkWgJkllCujilqP2rD0u979tkl8wqyc8ICwlc1UBVv/Sl1G6w==}
 
   es-toolkit@1.53.2:
     resolution: {integrity: sha512-iUqZ+NlwH4jUgRmXZUxFBsV/9762TQEa1O4IXLFBmDEjVHScBytKuseX23I0+v9ShZ5MYxEx6WKNzm6IPnex8g==}
@@ -5381,8 +5379,6 @@ snapshots:
 
   es-module-lexer@2.3.2: {}
 
-  es-toolkit@1.50.0: {}
-
   es-toolkit@1.53.2: {}
 
   esbuild@0.28.1:
@@ -5943,7 +5939,7 @@ snapshots:
       dagre-d3-es: 7.0.14
       dayjs: 1.11.21
       dompurify: 3.5.1
-      es-toolkit: 1.50.0
+      es-toolkit: 1.53.2
       fastdom: 1.0.12
       katex: 0.18.10
       khroma: 2.1.0

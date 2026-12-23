@@ -83,6 +83,7 @@
       "markdown-it": "^14.3.3",
       "minimatch": "^11.0.8",
       "semver@^7": "^7.8.6",
+      "es-toolkit": "^1.53.1",
       "@haive/shared": "workspace:*",
       "@haive/database": "workspace:*",
       "@haive/web-kit": "workspace:*"
