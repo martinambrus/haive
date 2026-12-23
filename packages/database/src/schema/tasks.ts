@@ -495,6 +495,24 @@ export const tasks = pgTable(
     budgetCostLimitUsd: numeric('budget_cost_limit_usd', { precision: 12, scale: 4 }),
     /** Reserved for P2.1b enforcement; no writer in P2.1a. */
     budgetParkedAt: timestamp('budget_parked_at'),
+    /** What the checks found when gate 3 committed. Survives step output resets. LAST for parity. */
+    verificationStamp: jsonb('verification_stamp').$type<{
+      version: 1;
+      round: number;
+      build: string | null;
+      checks: Record<
+        | 'tests'
+        | 'lint'
+        | 'typecheck'
+        | 'test_management'
+        | 'validation'
+        | 'browser'
+        | 'review'
+        | 'qa'
+        | 'smoke',
+        'passed' | 'failed' | 'not_run' | 'accepted_risk' | 'stale' | 'none'
+      >;
+    }>(),
   },
   (table) => [
     index('tasks_user_id_idx').on(table.userId),
