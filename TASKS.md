@@ -1794,13 +1794,15 @@ status: DONE 2026-12-18 (#1510 merged `0960ee6ef`, deployed by pull at idle; ben
 
 Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `protected-materialize.ts`) records `unavailable` for every fault, which replay stores as no score, so a candidate can escape a failing grade. Decision: overflow the candidate causes (more than 64 dynamic lint paths, more than 256 record entries, an unsafe tree or symlink, a materialize limit refusal) grades `invalid`; a crash, `exit(0)` or timeout grades failed once a health canary (the protected tests run against the reference tree first) proves the harness works. Only verifier and infrastructure faults stay `unavailable`. Needs: a fault origin on every refusal, the canary run and its evidence member, the grader mapping, docs (benchmarks.md S3 PR F section) and controls per class.
 
-### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories
+### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories (+1)
 
 status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
 
 Parked 2026-12-17: the index is not widened. The one code collector every RAG writer uses (10-rag-populate, 02-pre-rag-sync, 11c) skips the whole `.haive-data` directory (`CODE_IGNORE_DIRS` has `HAIVE_DATA_DIR`, `onboarding/_rag-collect.ts:35`, applied in `isCodePathEligible` ~:109), and the KB collectors read only their own `knowledge_base`/`learnings` prefixes. So the pre-ticked `.haive-data/state` and `.state-writes` entries only clutter the 09_7/01g/11b1 form (one shared `detectRagSourceSelection`). Resume if the form clutter is reported; the cheap fix is to build the form tree with the collector's `CODE_IGNORE_DIRS`, so the form and the index agree.
+
+(T822 run, 2026-12-23) The same form also pre-ticks generated folders that git ignores: `11b1-rag-source-selection` ticked 516 `.pnpm-store` folders of 839 in total, plus `node_modules`, `.turbo` and `test-results`, all with a file count of 0, so nothing extra is indexed. PRE-EXISTING. Fix direction: leave out folders git ignores, or folders with no code files, from the defaults.
 
 ### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4)
 
