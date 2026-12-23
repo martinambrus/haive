@@ -1595,7 +1595,7 @@ PRE-EXISTING. `web/src/app/(app)/tasks/[id]/page.tsx` `reload` calls `setSteps(d
 
 ### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
 
-status: open · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: taken 2026-12-24 (branch `fix/checks-need-installed-deps`, T879 stacked) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. `08b-test-management` detects a framework only by a config file at the workspace root (`scanTestInfra`), and `primary` is the first one found. In a monorepo with a root `playwright.config.ts` and one `vitest.config.ts` per package, it finds `playwright` and `pkg-script`, so every changed unit test is handed to `npx playwright test`. Measured on T822: round 0 could not collect the Vitest files; in round 5 the related test was a real browser test whose `webServer` needs Docker, which a sandbox does not have. The run died with `Process from config.webServer was not able to start`, the tester agent said so on each of its 5 passes, and the step then opened an implementation round.
 
@@ -1603,7 +1603,7 @@ Two separate fixes: (1) pick the runner per changed test file from the nearest p
 
 ### T878 · fix · A Node workspace without installed dependencies fails verification as a code defect
 
-status: open · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: taken 2026-12-24 (branch `fix/checks-need-installed-deps`, T879 stacked) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. A workflow task's worktree starts without `node_modules`. Only two things ever install there: `01a-app-boot` when the person keeps the app running (`installCommand`, ~:477), or an agent that happens to do it. With the app not started, `08-phase-5-verify` ran the declared test command and the detected type check, both stopped at `Command "turbo" not found` (pnpm: "node_modules missing"), and the step opened a fix round as if the code were wrong. The run cost one validation pass and one fix round.
 
