@@ -2662,11 +2662,15 @@ status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; 
 
 The cleanup's submodule history check skips a submodule with no `.git` in the checkout. After `git submodule deinit`, its administrative directory still lives under `.git/worktrees/<id>/modules/<name>` and can hold unpushed refs, and `git worktree prune` removes it with the worktree. Reaching it needs a no-change task that committed inside a submodule and then deinitialized it. Fix when touched: also read `.git/worktrees/<id>/modules/*` directly and apply the same retention check, with a real-git control. A submodule pinned to a commit only a remote tag reaches is refused permanently (documented); negating the base gitlink there is unsafe while that commit may exist only in the worktree's own module directory.
 
-### T698 · Change-size measurement edge cases: a git spawn ENOENT read as a deleted file, an invalid nested-repo key freezing the measurement, untested real abort path
+### T698 · Change-size measurement edge cases: a git spawn ENOENT read as a deleted file, an invalid nested-repo key freezing the measurement, untested real abort path (+1)
 
 status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: review of #1242 · priority: P4
 
 Three narrow items in `packages/worker/src/step-engine/steps/workflow/_change-size.ts`, none reachable in normal runs: (1) the per-file catch treats any `ENOENT` as an absent head file, but the same try also runs `ls-tree`/`cat-file`, so a git spawn ENOENT would count the file as null instead of making the measurement unknown (take the ENOENT branch only for `readFileNoFollow`); (2) `Object.keys(set.nestedRepositories).map(toSafeRel)` sits outside the per-item guard, so one invalid nested key freezes the whole measurement as a non-retryable unknown (normalise it with the files or skip it); (3) no test covers `gitExec` rejecting with a plain error while the signal is aborted (the code handles it through `ctx.throwIfCancelled()`).
+
+(+1, 2026-12-23, T822 run) 21 non-test source files get size `null` because the tree-sitter TypeScript grammar cannot parse them, so an edit to one is missing from the change size (it is counted in `nullFiles`, as designed). Measured by parsing every TypeScript file in the repository: 19 use a tagged template with a type argument (``sql<T>`...` ``, among them `packages/api/src/routes/tasks/steps.ts` and `packages/worker/src/step-engine/steps/workflow/_fix-loop.ts`), 1 an inline `import('...')` type (`packages/web/src/app/(app)/tasks/[id]/page.tsx` ~:642), 1 `export type *` (`packages/shared/src/cli-providers/index.ts` ~:31). PRE-EXISTING, low. Fix direction: a newer grammar package if one parses them; otherwise accept a tree whose only errors are these known shapes and mark the size `approximate`.
+
+Live acceptance of the counter (`docs/plans/parsimony-lessons.md` P0) PASSED 2026-12-23 on the same run: all three sizes were recorded at `07a-code-simplify`; the simplifier took the change from 1,014 to 991 net units, and the fixup pass changed nothing.
 
 ### T697 · Change-size projection drops escape sequences inside template literals
 
