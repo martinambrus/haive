@@ -42,6 +42,15 @@ describe('shared runtime-cohort derivation', () => {
     });
     const planned = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
     expect({ planHash: planned.planHash, cohortHash: planned.plan.cohortHash }).toEqual({
+      planHash: '16121087fd5cbbd52913452653499ae9b0d3f75997cdcda70a66b98b6a3a24d6',
+      cohortHash: 'c93efeb185c27b3d2d50c4e66765ccbbf902d64549d586cd590e5c6291e0b5dd',
+    });
+    // Only the evidence cap moved these: the previous cap, stated, still gives the previous hashes.
+    const capped: any = structuredClone(s.runtime);
+    capped.judgingPolicy.judgeOptions = { maxExcerptChars: 16384 };
+    capped.judgingPolicy.graderOptions = { maxExcerptChars: 16384 };
+    const before = await buildRuntimePlan(s.pack, s.input, capped, s.vendorDir);
+    expect({ planHash: before.planHash, cohortHash: before.plan.cohortHash }).toEqual({
       planHash: '6cde0367a624745b9e40111ef1474baea713f7c5967c358ac6da2f869f2a3ea6',
       cohortHash: 'b70eaa1417cdd566f4b8929f7973484a341df15972233a27b34e40f0a8b02332',
     });

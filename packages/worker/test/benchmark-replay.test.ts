@@ -7,12 +7,14 @@ import ts from 'typescript';
 import { gradeInputSchema, type Grade, type Pack } from '@haive/module-benchmarks/contracts';
 import {
   GRADER_VERSION,
+  gradeCandidate,
   gradeImplementation,
   gradingRubricSchema,
+  readGradingKey,
   toGradeDto,
   type GradingKey,
 } from '@haive/module-benchmarks/graders';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { canonicalJson, readPackDirectory, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { BenchmarkStoreError } from '@haive/module-benchmarks/store';
 import { visitCredentials } from '@haive/shared/credential-scan';
 import { ArtifactStore } from '../src/benchmark/artifacts.js';
@@ -26,6 +28,7 @@ import { RUN_MEMBER, blobMember, publishRunBundle } from '../src/benchmark/run-b
 import { buildVerifierEvidence } from '../src/benchmark/verifier-evidence.js';
 import {
   ReplayRefusal,
+  defaultGrade,
   replayRun,
   type ReplayDeps,
   type ReplayGradeInput,
@@ -749,8 +752,35 @@ describe('replay: secret fallback', () => {
     }
     expect(code).toBe('secret_refused');
     expect(text.includes(secret)).toBe(false);
+    expect(text).toContain('"secretRefusal":{"rule":"provider key"');
+    expect(text).toContain('"pointer":"/grade/unmatchedClaims/0"');
     expect(w.rows).toHaveLength(0);
     expect(w.appendSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('replay: stored excerpt cap', () => {
+  it('a grade stored under the old 16384 cap replays unchanged', async () => {
+    const pack = await readPackDirectory(
+      new URL('../../../benchmarks/packs/', import.meta.url).pathname,
+      'php-reference-v1',
+    );
+    const key = readGradingKey(pack);
+    const recorded = structuredClone(key.controls['implement-b']!.idealResult!) as any;
+    recorded.changedFiles = [{ path: 'README.md', text: 'word '.repeat(6200) }];
+    const output = { summary: 'Updated documentation', filesTouched: recorded.reportedFiles };
+    const w = await world({ verifier: JSON.stringify(recorded) });
+    w.deps.parseAnswer = () => output;
+    w.deps.grade = (i) => {
+      const old = gradeCandidate(key, 'implement-b', i.output, i.recorded as typeof recorded, {
+        maxExcerptChars: 16384,
+      });
+      return { grade: toGradeDto(old), identity: old.identity };
+    };
+    expect((await w.run()).status).toBe('appended');
+    w.deps.grade = (i) => defaultGrade({ ...i, pack, unitId: 'implement-b' });
+    expect((await w.run()).status).toBe('unchanged');
+    expect(w.rows).toHaveLength(1);
   });
 });
 

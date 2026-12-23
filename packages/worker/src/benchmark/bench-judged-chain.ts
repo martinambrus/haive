@@ -1,5 +1,6 @@
 import type { Pack } from '@haive/module-benchmarks/contracts';
 import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
+import type { JudgePromptRefusalReason } from '@haive/module-benchmarks/judge';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   CalibrationReuseRefusal,
@@ -7,7 +8,7 @@ import {
   judgeExecutionProjection,
   type CalibrationReader,
 } from './calibration-source.js';
-import { ArtifactStore } from './artifacts.js';
+import { ArtifactStore, type ArtifactRefusalCode } from './artifacts.js';
 import type { BenchPlan } from './bench-plan.js';
 import { judgedReplayAction } from './grade.js';
 import {
@@ -48,7 +49,7 @@ export class JudgeChainRefusal extends Error {
   constructor(
     readonly code: ChainCode,
     readonly runtimeClosed = false,
-    readonly detail?: RunRuntimeRefusal['detail'],
+    readonly detail?: RunRuntimeRefusal['detail'] | JudgePromptRefusalReason | ArtifactRefusalCode,
     readonly cleanupCode?: JudgeCleanupCode,
   ) {
     super(code);
@@ -64,7 +65,10 @@ function requireClean(
     throw new JudgeChainRefusal(
       result.code,
       result.code === 'runtime_mismatch' || result.code === 'child_refused',
-      undefined,
+      // For this code the detail is a prompt reason or the prompt artifact's refusal code.
+      result.code === 'prompt_refused'
+        ? (result.detail as JudgePromptRefusalReason | ArtifactRefusalCode | undefined)
+        : undefined,
       result.cleanupCode,
     );
   if (result.status === 'in_flight' || result.status === 'lost_claim')
@@ -230,7 +234,14 @@ export function createBenchJudgedChain(input: {
       corpusOptions: { ...policy.corpus, judge: policy.judgeOptions },
     };
     const planned = planJudgeCalibration(target);
-    if (!planned.ok) throw new JudgeChainRefusal(planned.code);
+    if (!planned.ok)
+      throw new JudgeChainRefusal(
+        planned.code,
+        false,
+        planned.code === 'prompt_refused'
+          ? (planned.detail as JudgePromptRefusalReason)
+          : undefined,
+      );
     const context = planned.plan.basis.unit.context;
     if (
       sha256(canonicalJson({ context, seedRecipe: CANDIDATE_SEED_RECIPE })) !==
@@ -252,7 +263,12 @@ export function createBenchJudgedChain(input: {
       map: policy.familyMap,
       options: policy.judgeOptions,
     });
-    if (!request.ok) throw new JudgeChainRefusal(request.code);
+    if (!request.ok)
+      throw new JudgeChainRefusal(
+        request.code,
+        false,
+        request.code === 'prompt_refused' ? request.reason : undefined,
+      );
     const family = planned.plan.basis.identityEvidence.contestant.family;
     let memo = calibration.get(planned.plan.key);
     if (memo && memo.family !== family) {

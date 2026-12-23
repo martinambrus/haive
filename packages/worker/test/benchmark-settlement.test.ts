@@ -737,6 +737,19 @@ describe('secrets and post-model stages', () => {
     expect(r.exclusions).toContain('secret_refused');
     expect(JSON.stringify(r)).not.toContain(secret);
   });
+  it('settleSafely names the rule and the place, never the matched text', () => {
+    const value = randomBytes(12).toString('hex');
+    const tools = { toolUsage: { source: 'stream', tools: { password: value } } as never };
+    const r = check(settleSafely(ev({ outcome: outcome(tools) })));
+    expect(r).toMatchObject({
+      secretRefusal: { rule: 'credential assignment', pointer: '/tools/tools/password' },
+    });
+    expect(JSON.stringify(r)).not.toContain(value);
+    // A key that is itself the secret leaves no pointer to echo it.
+    const keyed = check(settleSafely(leaky()));
+    expect(keyed).toMatchObject({ secretRefusal: { rule: 'provider key' } });
+    expect(keyed).not.toHaveProperty('secretRefusal.pointer');
+  });
   it('settleSafely is identical to settle when nothing is refused', () => {
     expect(settleSafely(ev())).toEqual(settle(ev()));
   });

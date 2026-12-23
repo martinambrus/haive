@@ -192,7 +192,7 @@ describe('grader input bounds', () => {
       maxNodes: 32,
       maxDepth: 8,
       maxClaimChars: 4096,
-      maxExcerptChars: 16384,
+      maxExcerptChars: 64 * 1024,
       lineTolerance: 0,
       maxChecks: 256,
       maxUnmatchedClaims: 256,

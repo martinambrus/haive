@@ -893,6 +893,7 @@ async function resultEvent(
       gradeState,
       gradeRef,
       artifactRef: result?.artifactRef ?? null,
+      ...(result?.secretRefusal ? { secretRefusal: result.secretRefusal } : {}),
     }),
     gradeRefusal,
     gradeRefusalDetail,
@@ -1712,11 +1713,22 @@ async function commandContext(
           ? { paths: error.paths }
           : (error instanceof RuntimePlanRefusal ||
                 error instanceof AuthoringRefusal ||
-                error instanceof VerificationSourceRefusal) &&
+                error instanceof VerificationSourceRefusal ||
+                error instanceof JudgeChainRefusal) &&
               error.detail !== undefined
-            ? { detail: error.detail }
-            : error instanceof ReplayRefusal && error.judged
-              ? { judged: error.judged, action: judgedReplayAction(error.judged) }
+            ? {
+                detail: error.detail,
+                ...(error instanceof RuntimePlanRefusal && error.reason
+                  ? { reason: error.reason }
+                  : {}),
+              }
+            : error instanceof ReplayRefusal
+              ? {
+                  ...(error.judged
+                    ? { judged: error.judged, action: judgedReplayAction(error.judged) }
+                    : {}),
+                  ...(error.secretRefusal ? { secretRefusal: error.secretRefusal } : {}),
+                }
               : {};
       stdout(JSON.stringify(refusedLine(code, extra)));
       return 3;

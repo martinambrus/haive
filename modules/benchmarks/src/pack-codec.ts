@@ -12,6 +12,7 @@ import {
   type Pack,
   type PackManifest,
   type ObjectRef,
+  type SecretLocation,
 } from './contracts.js';
 
 export const PACK_LIMITS = Object.freeze({
@@ -216,18 +217,75 @@ export function assertSafeData(
 ): void {
   // The bounded encoder walks original values and keys before JSON escaping can
   // hide quoted assignments. Scan the result too for structured key/value pairs.
-  const json = encodeCanonicalJson(value, {}, arrayEntries, (text) =>
-    assertSafeBytes(Buffer.from(text)),
-  );
-  assertSafeBytes(Buffer.from(json));
+  const scan = (text: string) => {
+    const hit = firstCredential(Buffer.from(text));
+    if (hit) throw new SecretRefusal(locateInValue(value) ?? { rule: hit.rule });
+  };
+  scan(encodeCanonicalJson(value, {}, arrayEntries, scan));
 }
-function assertSafeBytes(data: Buffer): void {
+export class SecretRefusal extends Error {
+  constructor(readonly secretRefusal: SecretLocation) {
+    super('Secret-looking material refused');
+    this.name = 'SecretRefusal';
+  }
+}
+type CredentialHit = Pick<SecretLocation, 'rule'> & { line: number };
+function firstCredential(data: Buffer): CredentialHit | null {
   // Binary bundles are scanned too; NUL must not bypass the shared text scanner.
-  let secret = false;
-  visitCredentials(data.toString('latin1').replaceAll('\0', ''), () => {
-    secret = true;
+  let hit: CredentialHit | null = null;
+  visitCredentials(data.toString('latin1').replaceAll('\0', ''), (line, rule) => {
+    hit ??= { rule, line };
   });
-  if (secret) throw new Error('Secret-looking material refused');
+  return hit;
+}
+const trips = (text: string): boolean => firstCredential(Buffer.from(text)) !== null;
+/** Adds what names the place; a name that itself trips the scan is left out. */
+export function secretAt(
+  location: SecretLocation,
+  place: { member?: string; path?: string; pointer?: string },
+): SecretLocation {
+  const safe = Object.entries(place).filter(
+    ([, name]) => name !== undefined && name.length <= 1024 && !trips(name),
+  );
+  return { ...location, ...Object.fromEntries(safe) };
+}
+function locateInValue(value: unknown, keys: string[] = []): SecretLocation | null {
+  const at = (rule: SecretLocation['rule'], segments: string[], line?: number): SecretLocation => {
+    const location = { rule, ...(line === undefined ? {} : { line }) };
+    // An escaped pointer can hide what a raw key shows, so the keys are checked too.
+    if (!segments.length || segments.some(trips)) return location;
+    const pointer = segments.map((k) => `/${k.replaceAll('~', '~0').replaceAll('/', '~1')}`);
+    return secretAt(location, { pointer: pointer.join('') });
+  };
+  if (keys.length > PACK_LIMITS.depth) return null;
+  if (typeof value === 'string') {
+    const hit = firstCredential(Buffer.from(value));
+    return hit ? at(hit.rule, keys, hit.line) : null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  for (const [key, child] of Object.entries(value)) {
+    const own = firstCredential(Buffer.from(key));
+    if (own) return at(own.rule, [...keys, key]);
+    const found = locateInValue(child, [...keys, key]);
+    if (found) return found;
+    if (child === null || typeof child !== 'object') {
+      const pair = firstCredential(Buffer.from(JSON.stringify({ [key]: child })));
+      if (pair) return at(pair.rule, [...keys, key]);
+    }
+  }
+  return null;
+}
+/** The first hit in stored bytes: a JSON pointer where they are a JSON document, else a line. */
+export function locateCredential(data: Buffer): SecretLocation | null {
+  const hit = firstCredential(data);
+  if (!hit) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(data.toString('utf8'));
+  } catch {
+    return hit;
+  }
+  return (value && typeof value === 'object' ? locateInValue(value) : null) ?? hit;
 }
 // A parent directory may be shared only with exactly the same spelling. Comparing
 // every prefix also catches aliases whose leaves differ and file/directory conflicts.
@@ -314,7 +372,8 @@ export function validatePack(pack: Pack, overrides: LimitOverrides = {}): Pack {
       refs.some((r) => r.sha256 === hash && r.bytes !== data.length)
     )
       throw new Error('Object hash/size mismatch');
-    assertSafeBytes(data);
+    const secret = locateCredential(data);
+    if (secret) throw new SecretRefusal(secret);
   }
   for (const hash of expected) if (!pack.objects.has(hash)) throw new Error('Missing object');
   return { manifest, objects: pack.objects };

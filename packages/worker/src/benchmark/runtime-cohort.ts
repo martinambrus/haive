@@ -14,6 +14,7 @@ import { CANDIDATE_SEED_RECIPE, judgingPolicyHash } from './judging-policy.js';
 import type { MutationLimits } from './mutation.js';
 import { limitsIdentity } from './observation-limits.js';
 import { snapshotVendor } from './protected-materialize.js';
+import type { JudgePromptRefusalReason } from '@haive/module-benchmarks/judge';
 import { parseRuntimeDocument, RuntimePlanRefusal } from './runtime-document.js';
 import { RETRIEVAL_URL } from './retrieval-config.js';
 import {
@@ -141,7 +142,14 @@ export async function deriveRuntimeCohort(
     graderOptions: runtime.judgingPolicy.graderOptions,
     corpusOptions: { ...runtime.judgingPolicy.corpus, judge: runtime.judgingPolicy.judgeOptions },
   });
-  if (!calibration.ok) throw new RuntimePlanRefusal('judge_plan_refused', calibration.code);
+  if (!calibration.ok)
+    throw new RuntimePlanRefusal(
+      'judge_plan_refused',
+      calibration.code,
+      calibration.code === 'prompt_refused'
+        ? (calibration.detail as JudgePromptRefusalReason)
+        : undefined,
+    );
   const policyHash = judgingPolicyHash(runtime.judgingPolicy);
   const judging = {
     context: calibration.plan.basis.unit.context,

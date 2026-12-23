@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
-import { effortSchema } from '@haive/module-benchmarks/contracts';
+import { effortSchema, type SecretLocation } from '@haive/module-benchmarks/contracts';
 import { familyOf } from '@haive/module-benchmarks/judge';
 import { assertSafeData, canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type {
@@ -259,6 +259,7 @@ export interface JudgeSettlementInput {
   /** The published raw reply, or null when it was not (or could not be) published. */
   response: { artifactRef: string; sha256: string } | null;
   secretRefused: boolean;
+  secretRefusal?: SecretLocation;
   outputRefused: boolean;
   /** Scratch ids already used by earlier calls in this process; a repeat must not reuse one. */
   usedScratch: ReadonlySet<string>;

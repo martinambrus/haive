@@ -1,4 +1,5 @@
 import './support/benchmark-enforcement-fake.js';
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
 import { ReplayRefusal } from '../src/benchmark/replay.js';
@@ -44,13 +45,33 @@ describe('bench run terminal judged refusals', () => {
     });
     const result = await w.invoke();
     expect(result.code).toBe(3);
-    expect(result.lines).toContainEqual(expect.objectContaining({ code: 'prompt_refused' }));
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({ code: 'prompt_refused', detail: 'unblinded' }),
+    );
     expect(w.judgePort).not.toHaveBeenCalled();
     expect(w.judge.prove).not.toHaveBeenCalled();
     expect(w.judge.execute).not.toHaveBeenCalled();
     expect(w.judges.reserveObservation).not.toHaveBeenCalled();
     expect(w.judges.rows.size).toBe(0);
     expect(w.close).toHaveBeenCalledOnce();
+  });
+
+  it('prints the rule and place of a refused secret, never the text', async () => {
+    const w = await world();
+    const secret = ['ghp', '_', randomBytes(18).toString('hex')].join('');
+    const execute = vi.mocked(w.port.execute).getMockImplementation()!;
+    vi.mocked(w.port.execute).mockImplementation(async (req, opts) => {
+      const evidence = await execute(req, opts);
+      evidence.answer = Buffer.from(`answer ${secret}`);
+      return evidence;
+    });
+    const result = await w.invoke();
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({
+        secretRefusal: { rule: 'provider key', member: 'answer', line: 1 },
+      }),
+    );
+    expect(JSON.stringify(result.lines)).not.toContain(secret);
   });
 
   it('reports an unusable calibration observation as unqualified without candidate reservations', async () => {

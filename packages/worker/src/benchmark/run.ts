@@ -4,10 +4,11 @@ import {
   type ChildExecutionCode,
 } from './child-execution-refusal.js';
 import type { AuthMode, CacheTtl, LivePriceRow } from '@haive/shared';
-import type { PackManifest, RunResult } from '@haive/module-benchmarks/contracts';
+import type { PackManifest, RunResult, SecretLocation } from '@haive/module-benchmarks/contracts';
 import {
   canonicalJson,
   readPackDirectory,
+  secretAt,
   sha256,
   type LimitOverrides,
 } from '@haive/module-benchmarks/pack-codec';
@@ -373,6 +374,16 @@ export function bundleMembers(
   return { members, postModelFailure, preApplyHash };
 }
 
+/** A file blob is named by its hash; the manifest says which repository path held it. */
+function withChangedPath(location: SecretLocation, ev: ObservationEvidence): SecretLocation {
+  const member = location.member;
+  if (!ev.candidate || !member?.startsWith('blob.')) return location;
+  const entry = buildMutationManifest(ev.candidate.base, ev.candidate.result).entries.find(
+    (e) => e.kind === 'file' && e.op !== 'delete' && blobMember(e.after.sha256) === member,
+  );
+  return entry ? secretAt(location, { path: entry.path }) : location;
+}
+
 type Existing = RunSlotResult | { resume: RunRow };
 function classifyExisting(existing: RunRow, entry: JournalEntry | null): Existing {
   if (existing.outcome !== null)
@@ -523,6 +534,7 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
 
   let ref: string | null = null;
   let secretRefused = false;
+  let secretRefusal: SecretLocation | undefined;
   let outputRefused = false;
   let postModelFailure: 'apply' | null = null;
   let preApplyHash: string | null = null;
@@ -533,8 +545,10 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
       preApplyHash = built.preApplyHash;
       ref = await publishRunBundle(deps.artifacts, { runId: stamped.id, members: built.members });
     } catch (e) {
-      if (e instanceof ArtifactRefusal && e.code === 'secret') secretRefused = true;
-      else if (e instanceof ArtifactRefusal && e.code === 'too_large') outputRefused = true;
+      if (e instanceof ArtifactRefusal && e.code === 'secret') {
+        secretRefused = true;
+        secretRefusal = e.secretRefusal && withChangedPath(e.secretRefusal, ev);
+      } else if (e instanceof ArtifactRefusal && e.code === 'too_large') outputRefused = true;
       else throw e;
     }
   }
@@ -549,6 +563,7 @@ export async function runSlot(deps: RunDeps, input: RunSlotInput): Promise<RunSl
     effortDecision: ev?.effortDecision ?? null,
     observedCliVersion: ev?.observedCliVersion ?? null,
     secretRefused,
+    secretRefusal,
     outputRefused,
     artifact: {
       ref: secretRefused || outputRefused ? null : ref,

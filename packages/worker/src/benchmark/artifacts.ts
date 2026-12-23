@@ -2,9 +2,13 @@ import { randomBytes } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { hashSchema, idSchema } from '@haive/module-benchmarks/contracts';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
-import { visitCredentials } from '@haive/shared/credential-scan';
+import { hashSchema, idSchema, type SecretLocation } from '@haive/module-benchmarks/contracts';
+import {
+  canonicalJson,
+  locateCredential,
+  secretAt,
+  sha256,
+} from '@haive/module-benchmarks/pack-codec';
 import {
   ensureDirNoFollow,
   lstatNoFollow,
@@ -26,6 +30,7 @@ export class ArtifactRefusal extends Error {
   constructor(
     readonly code: ArtifactRefusalCode,
     message?: string,
+    readonly secretRefusal?: SecretLocation,
   ) {
     super(message ?? `Artifact refused: ${code}`);
     this.name = 'ArtifactRefusal';
@@ -109,15 +114,6 @@ export interface Bundle {
   /** The member's bytes after a size and hash recheck, or null when the manifest has no such member. */
   member(name: string): Promise<Buffer | null>;
 }
-
-const containsSecret = (bytes: Buffer): boolean => {
-  // The same view the pack codec scans: latin1, NUL removed so a NUL cannot hide a credential.
-  let hit = false;
-  visitCredentials(bytes.toString('latin1').replaceAll('\0', ''), () => {
-    hit = true;
-  });
-  return hit;
-};
 
 const errnoOf = (err: unknown) => (err as NodeJS.ErrnoException | undefined)?.code;
 const blobDir = (hex: string) => `blobs/sha256/${hex.slice(0, 2)}`;
@@ -226,7 +222,8 @@ export class ArtifactStore {
 
   async putBlob(bytes: Buffer): Promise<string> {
     this.assertSize(bytes, this.limits.blobBytes);
-    if (containsSecret(bytes)) throw new ArtifactRefusal('secret');
+    const hit = locateCredential(bytes);
+    if (hit) throw new ArtifactRefusal('secret', undefined, hit);
     return this.publishBlob(bytes);
   }
 
@@ -257,7 +254,10 @@ export class ArtifactStore {
     });
     if (!manifest.success) throw new ArtifactRefusal('invalid_bundle');
     // Every member is scanned before the first write: one hit refuses the whole bundle.
-    for (const m of members) if (containsSecret(m.bytes)) throw new ArtifactRefusal('secret');
+    for (const m of members) {
+      const hit = locateCredential(m.bytes);
+      if (hit) throw new ArtifactRefusal('secret', undefined, secretAt(hit, { member: m.name }));
+    }
     let manifestBytes: Buffer;
     try {
       manifestBytes = Buffer.from(canonicalJson(manifest.data, this.manifestCodec));

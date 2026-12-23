@@ -443,6 +443,19 @@ cannot override failed structural gates. Identity includes the complete grade,
 limits and judge provenance. Cross-family/blind dispatch belongs to S5c; no judging
 calls occur here. Prose and open-ended quality remain unmeasured.
 
+One judged excerpt is capped at 65,536 characters (`MAX_JUDGE_EXCERPT_CHARS`, also the judge protocol's cap). The cap
+was 16,384 until 2026-12-24; an implementation excerpt is the answer plus every changed file, and measured 26,000 to
+31,000 bytes on one unit that no plan could judge (cut evidence is the very likely, not proven, cause). 65,536 is about
+twice the largest measured. Each judge item carries its own copy, so `maxGradeBytes` (512 KiB) and the judge request
+limit (512 KiB) bound the total first: about 480 KiB divided by the number of judged facts (measured 2026-12-24: about
+33,800 characters each for the reference implementation unit's 13). A pending grade over
+fifteen sixteenths of `maxGradeBytes` keeps its judge items with the excerpts withheld and marked truncated, so the judge
+refuses them instead of the grade turning `invalid_output`, which scores 0; the last sixteenth is room for the verdicts.
+A grade made under a cap of 16,384 or less keeps the earlier behaviour, so it replays unchanged. The cap is part of the
+grade identity, the judging policy hash, the calibration key (`excerptPolicySha256`) and the plan and cohort hashes: a
+calibration made under another cap is not reused, and a plan approved before the change matches only when its runtime
+document states `maxExcerptChars: 16384` in both `judgeOptions` and `graderOptions`.
+
 S1 storage and its SQL status constraint are unchanged. `toGradeDto` stores pending
 grades as `not_run` with null score and `coverage.gradingStatus = needs_judge`, and
 preserves the complete judge interface/identity in coverage. Final grades use
@@ -519,8 +532,12 @@ Hyphens, digit runs, underscores and sentence-ending dots end identity tokens;
 path separators and file-extension dots preserve data such as CLAUDE.md,
 .claude/settings.json and GEMINI.md. Claude.ai is also treated as path data.
 Known leakage refuses without rewriting originals. Truncated/unavailable items
-refuse. Replies require the exact ID set and strict JSON with only criterionId and verdict;
-extra properties, including rationale, are refused. A reply that is, as a whole, one closed fenced block
+refuse. A refused prompt throws `JudgePromptRefusal` with a `reason`: `truncated`, `unavailable`, `unblinded`, `size`
+(item count or a context, excerpt, request or prompt limit) or `invalid`, taken from the refusal's own structure and
+never from its message. `prompt_refused` stays the code callers match; the reason travels beside it (`detail` on a
+`bench run` refusal line, `reason` on a runtime plan refusal). Replies require the exact ID set and strict JSON with
+only criterionId and verdict; extra properties, including rationale, are refused. A reply that is, as a whole, one closed
+fenced block
 (`parseJudgeReplyWithMetadata`: found by `scanFences`, opener on the first non-blank line, closer on the last, info
 string empty or `json`) is unwrapped and its inside goes through the same strict codec; anything else around the JSON
 is refused. The whole raw reply is bounded and strictly decoded before unwrapping, the response hash covers the raw
@@ -1142,6 +1159,10 @@ content-addressed blobs, run and grade bundles, pack directories and the journal
 any is written, and a hit finalizes the run `secret_refused` with no artifact (the stored `delivery` therefore has the env
 values that scan would refuse blanked: a key-based provider such as Ollama passes its login there, which dropped every run); an answer or evidence over the artifact
 bounds finalizes `output_overflow` the same way, and any other artifact failure rethrows so recovery settles `unknown`.
+A `secret_refused` result (also on its `bench run` line), judge result or `bench replay` refusal carries
+`secretRefusal`: the scanner `rule` and the place (`member`, repository `path`, JSON `pointer`, `line`), never the
+matched text or its surroundings, and a name that itself trips the scan is left out. One with no `secretRefusal` was not
+a scanner hit, or predates this.
 Every directory the root creates has its parent flushed, and every blob publish, an already present blob included, flushes
 the blob's directory chain before it reports success, so a retry after a failed flush never acknowledges an unflushed
 entry; the experiment marker is likewise re-flushed on every mark.
@@ -1156,7 +1177,9 @@ flag, `transportPolicyRefusal`), never reads a null exit code as a transient fai
 a transport refusal. `replay.ts` re-grades a
 finalized run from its bundle through the store, with no judge, model, auth or network, keyed by a replay identity that
 includes the grader build (the `GRADER_VERSION` string, so a changed rule under one version is told apart only by the grade's own
-content hash: a regrade with another result supersedes the stored grade and keeps it); a key correction appends the pending `needs_judge` grade superseding the head of its correction
+content hash: a regrade with another result supersedes the stored grade and keeps it). It grades under the head grade's
+`maxExcerptChars`, so a later default does not move a stored score (a stored judging policy's grader options win);
+a key correction appends the pending `needs_judge` grade superseding the head of its correction
 chain (`replayRun` alone never combines; `replayJudgedRun` (S5c C5) is the same replay with a grade port that reads stored judge rows and may append the combined grade). A run verified under a plan the replay key does not carry refuses `verifier_plan_drift` unless asked to regrade (see "Replay under another plan" in the 5c-2c section). A member the observation reported cut short (`ObservationEvidence.incomplete`) is published `complete: false` and
 replay refuses it `artifact_incomplete`, since grading it would grade the truncation; an apply port whose build differs
 from the identity's refuses `apply_build_mismatch`. The controller never enqueues a task.
@@ -2465,8 +2488,8 @@ when no runner is alive; a malformed cutoff throws `JudgeRecoveryInputError` bef
 unsent reservations as `cancelled {0,0}`. There is no judge journal: a controller lost between the
 call and the finalize loses that vote, never the budget. `buildBlindJudgePrompt` wraps C1 behind a
 controller-owned label bound (`JUDGE_LABEL_LIMIT` 64, injectable) and tallies every C1 prompt refusal
-per matrix cell (`JudgeRefusalTally`); C1 throws a plain `Error` for the unblinded refusal, so C3
-counts all of them as `prompt_refused` and never reads message text.
+per matrix cell (`JudgeRefusalTally`); C3 counts every C1 refusal as `prompt_refused`, returns the refusal's typed reason
+beside it and never reads message text.
 
 **Tests.** `benchmark-judge-exec.test.ts` (profile, spec, delivered bytes incl. the stdin path),
 `-manifest` (derivation and authentication), `-evidence` (isolation, identity, tools, cleanup and
@@ -2674,7 +2697,8 @@ the calibration slot ids without loading the executor chain; `judge-calibration.
 `getObservation` and `getObservationBySlot` of the judge store. `req.judge = {observationIds: [a, b],
 calibrationExperimentId?}`. The result is the `replayRun` result plus `judged: {state, code?}`.
 
-`createJudgedGrade` recomputes the pending S5a grade as `defaultGrade` does, then, in order and never throwing for
+`createJudgedGrade` recomputes the pending S5a grade as `defaultGrade` does (under the stored policy's grader options,
+else the head grade's excerpt cap), then, in order and never throwing for
 stored data: no `judge` is `needs_judge/no_observations`; an id that is not a uuid or a row that is absent is
 `observation_missing` (no read for a malformed id); an invalid `calibrationExperimentId` is `calibration_unreadable`;
 the pack's control corpus (`controls.calibration`) unreadable is `corpus_invalid`, absent or without the unit is
