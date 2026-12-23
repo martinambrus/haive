@@ -61,7 +61,7 @@ moving a project between installs "must work and be synced correctly and fully".
   `mcpSettingsJson` consent-gated; rag connection, ollama, keepRepoMcpServers local);
   machine-local — placement/identity, runtime status, `secret_mask_*` (a committed file must never
   lower another machine's masking), `pr_workflow_enabled`, `step_guidance_enabled`,
-  `checks_in_implementation`,
+  `checks_in_implementation`, `verification_trailer_enabled`,
   `rag_embed_lexical_only`, `onboarded_at`/`onboarding_reset_at`; derived — detection, file tree,
   applicable ids. Step guidance is not synced for now.
 - **Import, `syncProjectStateFromCheckout(db, repoId)`** (worker `src/project-state/`), under a

@@ -368,3 +368,48 @@ made after the preview reopen the form at submit (Tree re-check at submit); what
 scan finds in the staged files is reported by its counts and warnings and never blocks or reopens
 the gate. There is no credential validity check and the
 shared scanner's placeholder exclusions and lexical blind spots still apply.
+
+## Verification stamp and commit trailer
+
+Gate 3 records what each check found about the tree it commits in `tasks.verification_stamp`
+(`{version: 1, round, build, checks}`, `_commit-verification.ts`; `build` is the Haive build stamp).
+A step reset clears outputs, so the row is the durable copy. It is written only after gate 3's commit
+landed: a failed commit, "nothing to commit" and an unticked Commit leave it, the last commit wins,
+and a stamp that cannot be built writes null.
+
+Checks: `tests`, `lint`, `typecheck` and `smoke` (08), `test_management` (08b), `validation` (07b),
+`browser` (08a), `review` (08c), `qa` (08d). The code audit and house rules are not in it. Values:
+
+- `none`: the run has no row for the check, no command was detected for the slot, or the runtime was
+  not probed.
+- `not_run`: the row is not done; the slot is turned off, unticked or stopped by its environment; no
+  slot ran; or the result is skipped, manual, unreviewed, incomplete or covers only part of the change.
+- `passed` / `failed`: the check completed. Validation follows gate 2's predicate, so `VALID` with
+  advisory issues or a `FAIL` dimension reads passed although its role adapter says incomplete. An
+  advisory review verdict or an unrefuted upstream finding reads failed.
+- `accepted_risk`: failed, and this round's gate 2 approved.
+- `stale`: a passed or failed result whose `verification.tree` completion fingerprint differs from the
+  tree being committed or cannot be compared (a task with no worktree has none). With no such event,
+  the row is from an earlier round or the tree changed since the gate 2 decision. Validation writes no
+  tree event and relies on the validation recheck rounds, so a change by a step that triggers none (08b
+  writing tests) is not detected. "Changed during the check" with an unchanged completion tree counts
+  as fresh.
+
+A repository can opt in to a commit trailer (Tooling page, "Commit verification";
+`repositories.verification_trailer_enabled`, off by default). Gate 3 then appends one line after the
+person approved the message, so no model writes it:
+
+```
+Haive-Verification: tests=passed lint=passed browser=not-run review=passed
+```
+
+`none` checks are left out (`Haive-Verification: none` when all are). The line joins an existing
+trailer block as git decides one (`verification-trailer.ts`) and replaces any line of that name below
+the subject, its folded lines included. Step 12's squash writes a new message, so it appends the line
+again from the stored stamp. With the switch off both messages are unchanged.
+
+Limits: KB and skill commits (11, 11b, 11d), run-app and onboarding commits get no line. The line
+describes the tree gate 3 committed, not commits made after it. A tree that is clean at gate 3 (a DAG
+run whose issue commits hold everything) gets no stamp and no line. A forge-side squash can drop the
+line. `git interpret-trailers --parse` does not read it below a `---` line in the body;
+`git log --format='%(trailers)'` does.
