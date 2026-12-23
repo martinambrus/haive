@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { outputTokensSumSql, outputUnknownRunsSql } from './output-tokens.js';
+import { outputTokensSumSql, outputUnknownRunsSql, tokenSumSql } from './output-tokens.js';
 import { COST_METERED_PROVIDERS, resolveCostBasis } from '../cli-providers/catalog.js';
 import type { AuthMode, CliProviderName } from '../types/index.js';
 
@@ -277,11 +277,11 @@ export async function providerBreakdownWhere(
       provider: schema.cliProviders.name,
       authMode: schema.cliProviders.authMode,
       invocations: sql<number>`count(*)::int`,
-      inputTokens: sql<number>`coalesce(sum((${tu} ->> 'inputTokens')::numeric), 0)::int`,
+      inputTokens: tokenSumSql(tu, 'inputTokens'),
       outputTokens: outputTokensSumSql(tu),
       outputUnknownRuns: outputUnknownRunsSql(tu),
-      cacheReadTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheReadTokens')::numeric), 0)::int`,
-      cacheCreationTokens: sql<number>`coalesce(sum((${tu} ->> 'cacheCreationTokens')::numeric), 0)::int`,
+      cacheReadTokens: tokenSumSql(tu, 'cacheReadTokens'),
+      cacheCreationTokens: tokenSumSql(tu, 'cacheCreationTokens'),
       costUsd: realCostUsdSql(),
       // The subscription counterfactual, kept beside the real number rather than folded
       // into it — the UI shows it greyed and clearly labelled as not-spent.
