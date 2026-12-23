@@ -786,7 +786,8 @@ it reloads the complete cohort and host policy before classification; it always 
 complete inventory before checking outstanding decisions. A bounded output keeps whole-batch
 outcome totals (`itemCounts`) beside its item page, so the history line counts every item. Claims and classification/batch journal records stay complete in Postgres;
 `GET /tasks/:id/events` pages their insight arrays with omitted counts, and
-`?insightOffset=30` reads the next page (optionally combined with `type`).
+`?insightOffset=30` reads the next page (optionally combined with `type`). `insight.batch` is
+returned only with `?type=`.
 
 `loadFixLoopDiagnosis()` takes no argument and returns `FixLoopRead` or null. It serves only
 the step the task's pinned execution contract names as its fix target, and only while that

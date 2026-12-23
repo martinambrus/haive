@@ -198,5 +198,5 @@ complete report evidence.
 The owner-scoped `GET /tasks/:id/reports/:reportId` pages entries, and `/events` bounds
 its item copies too. Unsupported report payloads return typed HTTP 422 rather than
 an internal-server error. The generic reader renders every body through MarkdownView.
-`insight.page` and `task.markdown_report` stay available through the API and are hidden
-from the human Activity feed alongside insight batch records.
+`insight.page` and `task.markdown_report` stay available through the events API with `?type=`
+and are hidden from the human Activity feed alongside insight batch records.

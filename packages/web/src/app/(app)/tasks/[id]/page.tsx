@@ -41,7 +41,6 @@ import {
   type ApiError,
   type Task,
   type TaskAction,
-  type TaskEvent,
   type TaskStatus,
   type TaskStep,
   type StepStatus,
@@ -55,6 +54,15 @@ import { DdevRebuildDialog, canRebuildDdev } from '@/components/ddev-rebuild-dia
 import { StepPortView } from '@/components/step-port-view';
 import { TaskHistoryBell, TaskHistoryPanel, useTaskHistory } from '@/components/task-history';
 import { activityEvents } from '@/lib/activity-events';
+import {
+  emptyActivityPages,
+  mergeEventPage,
+  nextEventRequest,
+  olderQuery,
+  refreshQuery,
+  type TaskVisit,
+  type EventPage,
+} from '@/lib/activity-pages';
 import {
   ArrowLeft,
   Ban,
@@ -816,8 +824,16 @@ export default function TaskDetailPage() {
   const history = useTaskHistory(id, steps);
   const [historyStepToFocus, setHistoryStepToFocus] = useState<string | null>(null);
   const [upcomingCliSteps, setUpcomingCliSteps] = useState<UpcomingCliStep[]>([]);
-  const [events, setEvents] = useState<TaskEvent[]>([]);
-  const visibleActivityEvents = activityEvents(events);
+  const [activity, setActivity] = useState(() => emptyActivityPages(taskReadScope.current));
+  // The drain loop reads the latest merged state without waiting for a render.
+  const activityRef = useRef(activity);
+  if (activityRef.current.visit !== taskReadScope.current) {
+    activityRef.current = emptyActivityPages(taskReadScope.current);
+  }
+  if (activity.visit !== taskReadScope.current) setActivity(activityRef.current);
+  const visibleActivityEvents = activityEvents(activity.events);
+  const firstEventLoads = useRef(new Set<TaskVisit>());
+  const [loadingOlderFor, setLoadingOlderFor] = useState<TaskVisit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -1016,13 +1032,46 @@ export default function TaskDetailPage() {
   }, [task?.status, task?.repositoryId, isPlanTask]);
 
   const reloadEvents = useCallback(async () => {
+    const visit = taskReadScope.current;
+    if (visit.id !== id) return;
     try {
-      const data = await api.get<{ events: TaskEvent[] }>(`/tasks/${id}/events`);
-      setEvents(data.events);
+      for (;;) {
+        const held = activityRef.current;
+        const kind = nextEventRequest(held, firstEventLoads.current);
+        if (!kind) return;
+        if (kind === 'first') firstEventLoads.current.add(visit);
+        const data = await api
+          .get<EventPage>(`/tasks/${id}/events?${refreshQuery(held)}`)
+          .finally(() => {
+            if (kind === 'first') firstEventLoads.current.delete(visit);
+          });
+        if (taskReadScope.current !== visit) return;
+        const before = activityRef.current;
+        const next = mergeEventPage(before, visit, kind, data);
+        activityRef.current = next;
+        setActivity(next);
+        if (kind === 'first' || !data.hasMore || next === before) return;
+      }
     } catch {
       // swallow
     }
   }, [id]);
+
+  const loadOlderEvents = async () => {
+    const visit = taskReadScope.current;
+    setLoadingOlderFor(visit);
+    try {
+      const query = olderQuery(activityRef.current);
+      const data = await api.get<EventPage>(`/tasks/${id}/events?${query}`);
+      if (taskReadScope.current !== visit) return;
+      activityRef.current = mergeEventPage(activityRef.current, visit, 'older', data);
+      setActivity(activityRef.current);
+    } catch {
+      // swallow
+    } finally {
+      setLoadingOlderFor((current) => (current === visit ? null : current));
+    }
+  };
 
   useEffect(() => {
     void reload();
@@ -2610,6 +2659,16 @@ export default function TaskDetailPage() {
 
       {tab === 'activity' && (
         <div className="flex flex-col gap-2">
+          {activity.hasOlder && (
+            <Button
+              variant="secondary"
+              className="self-center"
+              disabled={loadingOlderFor === activity.visit}
+              onClick={() => void loadOlderEvents()}
+            >
+              Load older events
+            </Button>
+          )}
           {visibleActivityEvents.length === 0 && (
             <div className="text-sm text-neutral-500">No events yet.</div>
           )}

@@ -8,6 +8,8 @@ import { parseExecutionContract } from '@haive/shared/modularity';
 import { markdownReportPage } from './_markdown-report.js';
 import { z } from 'zod';
 import { insightEventPage } from './_insight-event-page.js';
+import { parseEventPageQuery, type EventPageQuery } from './_event-page.js';
+import { HIDDEN_ACTIVITY_EVENT_TYPES } from '@haive/shared/constants';
 import { assertExecutionContractUsable } from '../../lib/execution-contract-admission.js';
 import { projectTaskPorts } from '../../lib/step-port-projection.js';
 import { projectTaskStepOutputRoles } from '../../lib/step-output-roles.js';
@@ -26,6 +28,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gte,
   inArray,
   lt,
@@ -2212,6 +2215,37 @@ taskRoutes.get('/:id/reports/:reportId', async (c) => {
   return c.json(markdownReportPage(report.payload, offset));
 });
 
+async function selectEventPage(
+  db: ReturnType<typeof getDb>,
+  taskId: string,
+  { limit, before, after }: EventPageQuery,
+) {
+  const { createdAt, id, eventType } = schema.taskEvents;
+  const bound = (at: string) => sql`${at}::timestamp`;
+  const tuple = (at: string, rowId: string) => sql`(${bound(at)}, ${rowId}::uuid)`;
+  const rows = await db
+    .select({
+      ...getTableColumns(schema.taskEvents),
+      orderKey: sql<string>`to_char(${createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
+    })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        eq(schema.taskEvents.taskId, taskId),
+        notInArray(eventType, [...HIDDEN_ACTIVITY_EVENT_TYPES]),
+        before ? sql`(${createdAt}, ${id}) < ${tuple(before.at, before.id)}` : undefined,
+        after?.id ? sql`(${createdAt}, ${id}) >= ${tuple(after.at, after.id)}` : undefined,
+        after && !after.id ? sql`${createdAt} >= ${bound(after.at)}` : undefined,
+        after?.have.length ? notInArray(id, after.have) : undefined,
+      ),
+    )
+    .orderBy(after ? asc(createdAt) : desc(createdAt), after ? asc(id) : desc(id))
+    .limit(limit + 1);
+  const events = rows.slice(0, limit);
+  if (!after) events.reverse();
+  return { events, hasMore: rows.length > limit };
+}
+
 taskRoutes.get('/:id/events', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
@@ -2221,9 +2255,8 @@ taskRoutes.get('/:id/events', async (c) => {
     columns: { id: true },
   });
   if (!task) throw new HttpError(404, 'Task not found');
-  // `?type=` narrows to one event type. The Activity tab wants everything; a caller
-  // restoring one widget's history (the terminal's steer list) wants a handful, and a
-  // long task carries hundreds of events it would otherwise download to discard.
+  // `?type=` returns every event of those types, hidden ones included; without it the
+  // Activity tab gets one page of visible events.
   // Several types may be asked for at once, comma-separated. Insight journal arrays
   // are bounded display copies; ?insightOffset=30 reads their next page.
   const types = c.req.query('type')?.split(',').filter(Boolean);
@@ -2233,21 +2266,19 @@ taskRoutes.get('/:id/events', async (c) => {
     .nonnegative()
     .max(Number.MAX_SAFE_INTEGER)
     .parse(c.req.query('insightOffset') ?? 0);
-  const events = await db
-    .select()
-    .from(schema.taskEvents)
-    .where(
-      types?.length
-        ? and(eq(schema.taskEvents.taskId, id), inArray(schema.taskEvents.eventType, types))
-        : eq(schema.taskEvents.taskId, id),
-    )
-    .orderBy(asc(schema.taskEvents.createdAt));
-  return c.json({
-    events: events.map((event) => ({
-      ...event,
-      payload: insightEventPage(event.eventType, event.payload, insightOffset),
-    })),
-  });
+  const shown = <T extends { eventType: string; payload: Record<string, unknown> | null }>(
+    event: T,
+  ) => ({ ...event, payload: insightEventPage(event.eventType, event.payload, insightOffset) });
+  if (types?.length) {
+    const events = await db
+      .select()
+      .from(schema.taskEvents)
+      .where(and(eq(schema.taskEvents.taskId, id), inArray(schema.taskEvents.eventType, types)))
+      .orderBy(asc(schema.taskEvents.createdAt));
+    return c.json({ events: events.map(shown) });
+  }
+  const page = await selectEventPage(db, id, parseEventPageQuery(c.req.query()));
+  return c.json({ events: page.events.map(shown), hasMore: page.hasMore });
 });
 
 // Step submit/action/skip + per-step CLI routes. Mounted at '/' so the

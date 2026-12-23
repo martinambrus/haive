@@ -424,7 +424,7 @@ target caps, one omission line); a gate parked before the feature deployed has n
 failure never changes the run: it is logged, the hand-offs isolate it in a savepoint so the fix request, its
 `fix_loop.started` and the pointer move still commit, and gate 2 omits the row. In 07 and the DAG the ownership probe runs
 outside that guard, so a refusal or a failed lock query behaves as any stale write does; at the workflow tail only a
-refusal stops scoring, and any other error is logged and the task completes unscored (the completion is epoch-fenced). Both event types are hidden from Activity and returned by the events API. The 08b, 07b and 08a fixers ask
+refusal stops scoring, and any other error is logged and the task completes unscored (the completion is epoch-fenced). Both event types are hidden from Activity and returned by the events API only with `?type=`. The 08b, 07b and 08a fixers ask
 for a root cause but record no attempt yet (`self-improvement-memory-lessons.md` P1 scope).
 
 ## Test edits during a repair
@@ -449,7 +449,7 @@ step id, epoch, manifest hash, file count, state/reason and before-event referen
 also `protectedChanged` when set, a BEFORE also its
 `worktreeRel` when set and, with observation on, the fork point and `repairPass`), never full manifests, file content, patches
 or the workspace's host path. The before-event id pins that pass through later passes and
-step resets. `/events` and the history digest carry only these small references, independent of repository file count.
+step resets. `/events` (with `?type=` or without) and the history digest carry only these small references, independent of repository file count.
 
 Migration `0238_fix_test_content.sql` creates `fix_test_blobs`, keyed by task and SHA-256,
 with raw content size metadata, nullable content bytea and an appended `manifest_gzip` bytea,

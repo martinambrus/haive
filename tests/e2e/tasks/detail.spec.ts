@@ -95,6 +95,40 @@ test.describe('task detail page', () => {
     await expect(page.getByText(/seed-event-note/)).toBeVisible();
   });
 
+  test('Activity tab loads older events past the first page', async ({ page, sql, users }) => {
+    const { userId } = await users.register(page.request, { prefix: 'task-activity-older' });
+    const fixture = await seedTaskFixture(sql, userId, 'activity-older');
+
+    await sql`
+      insert into task_events (task_id, event_type, payload, created_at)
+      select ${fixture.taskId}, 'task.created',
+        jsonb_build_object('note', 'seed-' || n || '-end'),
+        timestamp '2026-01-01' + n * interval '1 second'
+      from generate_series(1, 101) as n
+    `;
+
+    await page.goto(`/tasks/${fixture.taskId}`);
+    await page.getByRole('button', { name: 'Activity' }).click();
+
+    const rows = page.getByText('task.created', { exact: true });
+    await expect(rows).toHaveCount(100);
+    await expect(page.getByText(/seed-1-end/)).toHaveCount(0);
+
+    const loadOlder = page.getByRole('button', { name: 'Load older events' });
+    await loadOlder.click();
+    await expect(rows).toHaveCount(101);
+    await expect(page.getByText(/seed-1-end/)).toBeVisible();
+    await expect(loadOlder).toHaveCount(0);
+
+    await sql`
+      insert into task_events (task_id, event_type, payload)
+      values (${fixture.taskId}, 'task.created', ${sql.json({ note: 'seed-live-end' })})
+    `;
+    await expect(page.getByText(/seed-live-end/)).toBeVisible();
+    await expect(rows).toHaveCount(102);
+    await expect(loadOlder).toHaveCount(0);
+  });
+
   test('the Terminal tab says why the shell is unavailable', async ({ page, sql, users }) => {
     const { userId } = await users.register(page.request, { prefix: 'task-terminal' });
     const fixture = await seedTaskFixture(sql, userId, 'terminal');
