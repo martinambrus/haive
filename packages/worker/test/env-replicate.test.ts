@@ -10,6 +10,7 @@ import {
   stableStringify,
 } from '../src/step-engine/steps/env-replicate/01-declare-deps.js';
 import {
+  dockerfileEnablesMissingCorepack,
   dockerfileTargetsUnbuildablePhp,
   renderDockerfile,
 } from '../src/step-engine/steps/env-replicate/02-generate-dockerfile.js';
@@ -335,6 +336,37 @@ describe('renderDockerfile', () => {
     expect(out).toContain('build-essential');
     expect(out).toContain('python3');
     expect(out).toContain('pkg-config');
+  });
+
+  it('installs corepack where Node no longer ships it (25 and later)', () => {
+    const out = renderDockerfile('ubuntu:24.04', {
+      runtimes: ['node'],
+      versions: { node: '26.0.0' },
+    });
+    const install = out.indexOf('command -v corepack >/dev/null || npm install -g corepack');
+    expect(install).toBeGreaterThan(out.indexOf('nodejs build-essential'));
+    expect(install).toBeLessThan(out.indexOf('&& corepack enable'));
+  });
+
+  it('only downloads pnpm packages, since an install also needs workspace files not copied', () => {
+    const out = renderDockerfile('ubuntu:24.04', {
+      runtimes: ['node'],
+      versions: { node: '26.0.0' },
+      preinstallDeps: true,
+      packageManagers: { node: 'pnpm' },
+    });
+    expect(out).toContain('COPY package.json pnpm-lock.yaml ./\nRUN pnpm fetch --prod\n');
+    expect(out).not.toContain('pnpm install');
+  });
+
+  it('re-renders a saved Dockerfile that enables a corepack Node does not ship', () => {
+    const fresh = (node: string) =>
+      renderDockerfile('ubuntu:24.04', { runtimes: ['node'], versions: { node } });
+    const old = (node: string) => fresh(node).replace(/ {4}&& \(command -v corepack.*\n/, '');
+    expect(old('26.0.0')).toContain('pkg-config \\\n    && corepack enable');
+    expect(dockerfileEnablesMissingCorepack(old('26.0.0'))).toBe(true);
+    expect(dockerfileEnablesMissingCorepack(old('24.1.0'))).toBe(false);
+    expect(dockerfileEnablesMissingCorepack(fresh('26.0.0'))).toBe(false);
   });
 
   it('adds a PHP install block with the declared version', () => {
