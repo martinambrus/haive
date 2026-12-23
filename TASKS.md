@@ -965,7 +965,7 @@ Follow-ups found by the #1314 driver:
 (+1, 2026-12-18, T836 S3 F driver) third opt-in case: `benchmark-protected-verify-docker.test.ts` needed a data exemption row in `scripts/test/ci-gated-list.test.mjs`, since the guard has no opt-in category.
 (+1, 2026-12-20, cross-task claims slice 2 PR 2 review) about 171 gated test files guard their URL with `new URL(url).pathname.startsWith('/<prefix>')` only; postgres.js 4.2.0 copies query parameters into the connection settings, so `?database=<other>` on an accepted path connects elsewhere. PRE-EXISTING, minor (test env only). Fix: one shared guard helper that also refuses a query string (as `packages/database/test/task-claim-protocol-db.test.ts` now does), adopted by the gated-list check.
 
-(+1, 2026-12-23, T875 driver) postgres.js 4.3.0 also reads `?dbname=`, a second way past the gated tests' path guard (same fix: refuse a query string). The same parameter in `DATABASE_URL` would win over the path that `internalRagUrl` (`packages/shared/src/rag/connection.ts` ~:182) and `packages/shared/src/global-kb/connection.ts` ~:229 swap in; 4.2.0 could not connect with it, and no install is known to set it. PRE-EXISTING, minor.
+(+1, 2026-12-23, T875 driver) postgres.js 4.3.0 also reads `?dbname=`, a second way past the gated tests' path guard (same fix: refuse a query string). The same parameter in `DATABASE_URL` was fixed in #1593 (`withDatabase`). PRE-EXISTING, minor.
 
 ### T743 · FNF[extension-lock-recovery] · the extension's window lock has no stale recovery
 
@@ -1563,12 +1563,6 @@ No PR owns it. `docs/architecture/benchmarks.md` "S3 PR E" (~:1131-1138) and "Op
 - (owed live check from PR 4, 2026-12-19) The inspect shapes the proof verifier tolerates (`NetworkMode` as id or name, absent IPAM Gateway, `Config.User`; `egress-proof.ts` ~:123-129, ~:181) were measured only on Docker Desktop 29.10.1; native Linux docker is unmeasured. An owner-run `BENCHMARK_EGRESS_DOCKER_TEST=1` row on a Linux host before G3.
 
 - (2026-12-23, model comparison) The judge step refuses a whole implement unit when the answer plus all changed files passes 16,384 characters (`modules/benchmarks/src/graders/common.ts` ~:25; `judge/prompt.ts` ~:179 "Incomplete judge evidence"): implement-a runs total 26,000 to 31,000 bytes, implement-b 8,000 to 13,000. Very likely the cause of every `prompt_refused` there; `packages/worker/src/benchmark/judge-admission.ts` ~:123-151 hides which refusal it was. Fix both before the next set of units is pinned, since it changes pack and plan hashes.
-
-### T875 · chore · Dependency sweep 2026-12-23 (Dependabot #1571-#1575, #1453)
-
-status: taken · owner: haive-main@zathrus · since: 2026-12-23 14:50Z · last: 2026-12-23 14:50Z · kind: chore · found: owner decision 63 (2026-12-23) · priority: P3
-
-One branch, three commits (routine group, postgres 4.3.0, next 16.5.3), Mermaid 13 (#1575) dropped by the owner 2026-12-23: we stay on 11.17.2, the newest 11.x and past every advisory, because 12 and 13 change how diagrams look (same reason as #365). #1453 (filelock, werkzeug) cannot land: the Serena install layer pins both exactly and its install exits 2 with the newer ones; close it. Alerts: 182 (hono, low, AWS Lambda adapter only) ends with the sweep; 180 (pillow, medium) has no patched version.
 
 ### T876 · feature · Verification lessons P3: a verification stamp on every commit, and gate modes
 
@@ -4479,6 +4473,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T875 — dependency sweep 2026-12-23: security releases of next, hono, @hono/node-server, ws and nodemailer, postgres 4.3.0 and the routine groups; a `dbname` in `DATABASE_URL` no longer redirects the RAG, global KB and module stores; Playwright held at 1.66.0 (visual baselines), Mermaid stays on 11.17.2 (owner); #1571-#1575 and #1453 closed; only alert 180 (pillow, no patch) stays open — PR #1593 (`50614040c`), 2026-12-23, deployed and checked live
 
 (no task) — Statistics summary answered 500 "integer out of range" on a year across all repositories: token sums cast to int4; `tokenSumSql` sums as double precision in the statistics, task and step totals — PR #1592 (`e6c6c6741`), 2026-12-23, deployed and checked live
 
