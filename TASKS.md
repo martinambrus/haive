@@ -1570,6 +1570,8 @@ status: open · kind: feature · approved: owner decision 63 (2026-12-23) · pri
 
 `docs/plans/verification-lessons.md` P3. PR 1: per-check stamp on the task (guarded numbered migration, column last), a host-written commit trailer and a count in `GET /stats/quality`. PR 2: `off`/`observe`/`enforce` per gate signal, admin GET/PUT and a toggle card. Starts after T875, T850 and the T822 run.
 
+Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCommitMessage`, `squash-message.ts`), so a trailer added only at gate 3 never reaches the base branch; append it there too, from the stored stamp. The `verification.tree` events hold freshness only; results come from the check data gate 2 renders. D2 (trailer opt-in, default on, or column only) is asked before the build.
+
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
 status: open · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
@@ -1877,7 +1879,7 @@ status: open · kind: fix · repo: haive-module-translator · found: T820 review
 
 ### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
 
-status: open (owner decision 63, 2026-12-23: the next real Haive workflow run is on this task, after T875 and T850) · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
+status: taken (2026-12-23: real Haive workflow run on a private onboarded copy, owner decision 66; the fix comes back as a normal PR) · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
 
 `GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
 
@@ -3845,8 +3847,10 @@ From the T431 review (2026-10-30). PRE-EXISTING, minor, consequence unmeasured. 
 
 ### T444 · FNF[agent-rules-size-cap] [design] · the repository rules override may be 64 KiB, but codex reads only the first 32 KiB of AGENTS.md
 
-status: parked · reason: diminishing returns (2026-11-01 scan): Explicitly minor oversized-override edge requires unusually large rules; resume when resume when actual repository rules exceed Codex's readable limit · priority: P4
+status: open · resumed 2026-12-23: the resume condition is met (measured below) · priority: P4
 From the T119 review (2026-10-30). Minor. shared project-state limits.ts ~:12 `MAX_AGENT_RULES_BYTES` is 64 KiB, while codex reads only the first 32 KiB of AGENTS.md (the reason AGENTS.md itself is kept under 32 KiB), so a large override silently truncates what codex sees, and the rest of the file after the block with it. Decide: a 24-32 KiB cap, or a size hint on the Tooling editor.
+
+Measured 2026-12-23: onboarding a private copy of Haive grew its AGENTS.md from 32,332 to 45,626 bytes. The project-info, cli-rules and rtk-ref regions are appended after the repository's own text, so they lie almost entirely past the 32 KiB codex reads. The case is not only a large override: any repository whose own AGENTS.md is near the cap loses Haive's rules on codex. Decide also where the regions go (before the repository's text, or a warning at onboarding).
 
 ### T450 · FNF[install-ownership-of-runners] · the runtime-runner reaper removes runners this install's database does not know, volumes included
 
