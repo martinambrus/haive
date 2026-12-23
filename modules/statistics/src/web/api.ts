@@ -1,6 +1,10 @@
 import type { HostApi } from '@haive/web-kit/host';
 import type { CostDisplay } from '@haive/web-kit/format-cost';
-import type { FilesReadReport, buildTimeCostReport } from '@haive/shared/stats';
+import type {
+  FilesReadReport,
+  VerificationSummary,
+  buildTimeCostReport,
+} from '@haive/shared/stats';
 
 export type StatsTimeCost = Omit<ReturnType<typeof buildTimeCostReport>, 'rows'> & {
   rows: (ReturnType<typeof buildTimeCostReport>['rows'][number] & {
@@ -335,6 +339,7 @@ export interface StatsQuality {
   }>;
   /** Why an `open` finding is not evidence a defect still stands. Rendered verbatim. */
   caveat: string;
+  verification: VerificationSummary;
 }
 
 export interface StatsEstimates {

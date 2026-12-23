@@ -1,45 +1,16 @@
-import type { schema } from '@haive/database';
+import {
+  VERIFICATION_CHECKS,
+  parseVerificationStamp,
+  type VerificationCheck,
+  type VerificationResult,
+  type VerificationStamp,
+} from '@haive/shared/stats';
 
 // The `Haive-Verification` commit trailer and the stored stamp it is written from. A leaf module:
 // the squash message builder reads it, and must not pull the gate steps in with it.
 
-export type VerificationStamp = NonNullable<
-  (typeof schema.tasks.$inferSelect)['verificationStamp']
->;
-export type VerificationCheck = keyof VerificationStamp['checks'];
-export type VerificationResult = VerificationStamp['checks'][VerificationCheck];
-
-/** In trailer order. */
-export const VERIFICATION_CHECKS = [
-  'tests',
-  'lint',
-  'typecheck',
-  'test_management',
-  'validation',
-  'browser',
-  'review',
-  'qa',
-  'smoke',
-] as const satisfies readonly VerificationCheck[];
-const RESULTS: readonly VerificationResult[] = [
-  'passed',
-  'failed',
-  'not_run',
-  'accepted_risk',
-  'stale',
-  'none',
-];
-
-/** The stored jsonb is never trusted: null unless every field has the expected shape. */
-export function parseVerificationStamp(value: unknown): VerificationStamp | null {
-  const s = value as Partial<VerificationStamp> | null | undefined;
-  if (!s || s.version !== 1 || !Number.isInteger(s.round)) return null;
-  if (s.build !== null && typeof s.build !== 'string') return null;
-  const checks = s.checks;
-  if (!checks || typeof checks !== 'object') return null;
-  if (!VERIFICATION_CHECKS.every((name) => RESULTS.includes(checks[name]))) return null;
-  return s as VerificationStamp;
-}
+export { VERIFICATION_CHECKS, parseVerificationStamp };
+export type { VerificationCheck, VerificationResult, VerificationStamp };
 
 export function formatVerificationTrailer(stamp: VerificationStamp): string {
   const parts = VERIFICATION_CHECKS.filter((name) => stamp.checks[name] !== 'none').map(

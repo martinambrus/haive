@@ -8,3 +8,4 @@ export * from './tokens.js';
 export * from './tool-usage.js';
 export * from './check-runs.js';
 export * from './files-read.js';
+export * from './verification.js';

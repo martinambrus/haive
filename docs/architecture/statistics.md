@@ -403,6 +403,28 @@ threshold. The card does not use `StatTile` or `RankedBars`: their hint and rank
 sits below the dark-UI floor of neutral-400, and `RankedBars` truncates the END of a label, which for a
 path is the file name.
 
+## Commit verification
+
+`GET /m/statistics/quality` also returns `verification`, what the stored stamps of the window's commits
+say (`summarizeVerificationStamps`, `@haive/shared/stats`), and the Quality tab shows it in its own card,
+also when the window has no review findings. Like the findings, it ignores the provider facet.
+
+The population is tasks, not rows: a task in the caller's scope with a `10-gate-3-commit` row that is
+done, has output `committed` true and ended in `[from, to)`, counted once however many such rows it has.
+A reset of gate 3 clears its output and end time, so such a task leaves the counts until gate 3 commits
+again. A run whose tree is clean at gate 3, its work committed earlier (a DAG run's issue commits), is not
+counted.
+
+Each of those commits is stamped or unstamped. A null column, an unknown version or a malformed value is
+unstamped: it adds nothing to the per-check counts and is never read as `none` or `passed`. A stamped
+commit adds one to one result of each of the nine checks, so a check's six counts sum to `stamped`.
+What the results mean: [Workflow commits](workflow-commits.md). The parser lives in
+`@haive/shared/stats` because the module may not import the worker, which re-exports it.
+
+Tests: `packages/api/test/stats-quality-verification-db.test.ts` (gated `STATS_VERIFICATION_TEST_URL`),
+`packages/web/test/statistics-quality-verification.test.tsx` and
+`packages/shared/src/stats/verification.test.ts`.
+
 ## Plan-page attention
 
 `GET /m/statistics/summary` reports `time.planActiveMs` separately from the completed-task
