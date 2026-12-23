@@ -1573,7 +1573,7 @@ status: taken 2026-12-23 · kind: feature · approved: owner decision 63 (2026-1
 
 Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCommitMessage`, `squash-message.ts`), so a trailer added only at gate 3 never reaches the base branch; append it there too, from the stored stamp. The `verification.tree` events hold freshness only; results come from the check data gate 2 renders. D2 (trailer opt-in, default on, or column only) is asked before the build.
 
-Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Owed after the deploy: a real gate 3 commit writes the stamp, and the Tooling switch and the Quality card work in a browser. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
+Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Deployed 2026-12-23; the Tooling switch (on, reload, off) and the Quality card work in a browser. Still owed: a real gate 3 commit writes the stamp. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
@@ -1916,7 +1916,7 @@ status: open · kind: fix · repo: haive-module-translator · found: T820 review
 
 ### T822 · Task events route returns every event, unbounded; Activity downloads hidden telemetry
 
-status: MERGED 2026-12-23 as #1599 (`fb8c2f798`, CI 24/24), written by a real Haive workflow run on a private onboarded copy (owner decision 66); owed: deploy and a browser check of the Activity tab · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
+status: done 2026-12-23 (#1599 `fb8c2f798`, deployed), written by a real Haive workflow run on a private onboarded copy (owner decision 66); live check passed: 485 of 485 visible events, none twice, no hidden type, an empty refresh carries no events · kind: perf · found: SIM-P1 fix round 1 driver (2026-12-13) · priority: P4
 
 `GET /tasks/:id/events` (`api/src/routes/tasks/index.ts` ~:2107-2142) with no `?type=` selects every event of the task with no limit, and the Activity tab asks for everything, then hides the telemetry types in the browser (`web/src/lib/activity-events.ts`). Each observe-only journal adds weight (`guidance.injected`, verification stamps, `fix_loop.attempt`/`attempt_scored`, insight journals). PRE-EXISTING. Fix direction: the route excludes the hidden types unless asked for by `?type=` (one shared list with the web filter), and pages by `createdAt`.
 
@@ -3350,13 +3350,14 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 6. `purgeNpxTrees` leaves corrupt `_cacache` blobs (npm-cache.ts:149-172). PRE-EXISTING.
 7. Other npx/npm users not reviewed for the same shared-cache rule: 08b-test-management, 06a-db-migrate, _test-env-guard, ddev-playwright, resolvers, codex-app-server-probe.ts:322, 01b-install-plugins.ts:286, cli-versions/codegen.ts. Audit.
 
-### T562 · FNF[tooling-version-pins] · stored tooling version pins are not revalidated at their sinks
+### T562 · FNF[tooling-version-pins] · stored tooling version pins are not revalidated at their sinks (+1)
 
 status: done 2026-11-27, merged #1386 (0f5aafb1b): did not reproduce; #1246 (7164a86ca) already checks every stored pin at its sink (Chrome MCP surface and config, dependency copy/reuse, RTK composition from repository pin, cached head/latest and retained inputs, pinnable LSP recipes) and the upgrade route refuses such candidates without a write; controls pin it, sandbox.md records the audit · kind: fix · found: T354 run · priority: P3
 
 1. Stored `chrome_devtools_mcp_version` rows written before the PATCH validation reach `npx` and Dockerfile `RUN` sinks unchecked: exec-core.ts:543, mcp-config.ts:295, env-replicate/01-declare-deps.ts:847, 02-generate-dockerfile.ts:800-801. Fix: call `normalizeChromeDevtoolsMcpVersion` at each sink (or one reader). PRE-EXISTING.
 2. Upgrade-apply writes the feed's `latest` unchecked (tooling-upgrades.ts:127). PRE-EXISTING.
 3. `rtk-version` validation is loose (settings.ts:236, tooling-upgrades.ts:843). PRE-EXISTING.
+4. LOW, PRE-EXISTING (T876 live check, 2026-12-23): Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:405-440), so one save of any setting turns `review_dimensions`, `lsp_servers` and `lsp_server_versions` from NULL into today's defaults. NULL means all review dimensions, so such a repository never picks up one added later. Fix direction: send only fields the person changed.
 
 ### T563 · FNF[custom-tool-start-gate] · start gate leftovers from the T346 build (+1)
 
