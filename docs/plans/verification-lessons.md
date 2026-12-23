@@ -331,8 +331,9 @@ F6, F7. Two parts, one PR each.
   default to off.
 
 **Stamp as built** (2026-12-23): gate 3 writes `tasks.verification_stamp` after its commit, and a
-repository can opt in to the `Haive-Verification` trailer (D2), which step 12's squash adds again. The
-`GET /stats/quality` count and the modes are not built. Topic: `docs/architecture/workflow-commits.md`.
+repository can opt in to the `Haive-Verification` trailer (D2), which step 12's squash adds again.
+`GET /m/statistics/quality` counts the window's commits by stamp and the Quality tab shows them. The
+modes are not built. Topics: `docs/architecture/workflow-commits.md`, `docs/architecture/statistics.md`.
 
 ### P4. Flaky tests: a rerun to classify, and an explicit rule
 

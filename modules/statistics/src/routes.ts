@@ -1,5 +1,17 @@
 import { Hono } from 'hono';
-import { and, eq, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService, isDisplayCurrency, logger } from '@haive/shared';
@@ -27,6 +39,7 @@ import {
   normalizeTokens,
   sumNormalizedTokens,
   summarizeThroughput,
+  summarizeVerificationStamps,
   TASK_CLASSES,
   type ThroughputRun,
   type UnusedToolingRow,
@@ -1845,6 +1858,31 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         .groupBy(sql`coalesce(${schema.reviewFindings.raw} ->> 'dimension', 'unclassified')`),
     ]);
 
+    // One row per task, however many committed gate 3 rows it has.
+    const committed = await db
+      .select({ stamp: schema.tasks.verificationStamp })
+      .from(schema.tasks)
+      .where(
+        and(
+          ...scope,
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(schema.taskSteps)
+              .where(
+                and(
+                  eq(schema.taskSteps.taskId, schema.tasks.id),
+                  eq(schema.taskSteps.stepId, '10-gate-3-commit'),
+                  eq(schema.taskSteps.status, 'done'),
+                  sql`${schema.taskSteps.output} ->> 'committed' = 'true'`,
+                  gte(schema.taskSteps.endedAt, from),
+                  lt(schema.taskSteps.endedAt, to),
+                ),
+              ),
+          ),
+        ),
+      );
+
     const findings = Number(totals?.findings) || 0;
     const asCounts = (rows: Array<{ key: string | null; n: number }>) =>
       rows
@@ -1871,6 +1909,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         // share is reviewer NOISE, which is the only thing here that judges a reviewer.
         refutedRatio: sampledRatio(Number(r.refuted) || 0, Number(r.n) || 0),
       })),
+      verification: summarizeVerificationStamps(committed.map((row) => row.stamp)),
       // Stated on the response rather than left for the reader to infer, because absence of a
       // finding is the one thing this table cannot be read as.
       caveat:
