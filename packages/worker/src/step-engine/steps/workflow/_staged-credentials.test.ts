@@ -270,6 +270,21 @@ describe('staged scan resource and data boundaries', () => {
     ).toBe(true);
   });
 
+  it('caps a binary probe at the named limit and names it on the Limits line', async () => {
+    const run = runner('\0', '-\t-\ta.bin\0');
+    const data = await scanStagedCredentials('/task', { run, limits: { binaryProbeBytes: 17 } });
+    expect(run.mock.calls[1]?.[3]?.maxBuffer).toBe(17);
+    expect(stagedCredentialsRow(data)?.body).toContain('17 bytes per binary probe');
+  });
+
+  it('prints the default binary probe cap for a scan persisted without it', async () => {
+    const data = await scanStagedCredentials('/task', { run: runner('\0', '-\t-\ta.bin\0') });
+    const { binaryProbeBytes: _absent, ...limits } = data.limits;
+    const body = stagedCredentialsRow({ ...data, limits: limits as typeof data.limits })!.body;
+    expect(body).toContain(`${64 * 1024} bytes per binary probe`);
+    expect(body).not.toContain('undefined');
+  });
+
   it('pins production limits', () => {
     expect(STAGED_SCAN_LIMITS).toEqual({
       maxFiles: 500,
@@ -277,6 +292,7 @@ describe('staged scan resource and data boundaries', () => {
       perFileBytes: 512 * 1024,
       totalBytes: 8 * 1024 * 1024,
       inventoryBytes: 2 * 1024 * 1024,
+      binaryProbeBytes: 64 * 1024,
       timeoutMs: 20_000,
     });
   });

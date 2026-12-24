@@ -15,6 +15,7 @@ export const STAGED_SCAN_LIMITS = {
   perFileBytes: 512 * 1024,
   totalBytes: 8 * 1024 * 1024,
   inventoryBytes: 2 * 1024 * 1024,
+  binaryProbeBytes: 64 * 1024,
   timeoutMs: 20_000,
 };
 type Limits = typeof STAGED_SCAN_LIMITS;
@@ -153,7 +154,7 @@ export async function scanStagedCredentials(
         }
         const cap = Math.min(
           limits.perFileBytes,
-          binaryStat ? 64 * 1024 : limits.totalBytes - bytes,
+          binaryStat ? limits.binaryProbeBytes : limits.totalBytes - bytes,
         );
         const patch = await run(
           workspace,
@@ -318,7 +319,7 @@ export function stagedCredentialsRow(
             `Scan incomplete: ${scan.incomplete.join(', ')}. Unscanned content may contain credentials.`,
           ]
         : []),
-      `Limits: ${scan.limits.maxFiles} changed files; ${scan.limits.perFileBytes} bytes per patch; ${scan.limits.totalBytes} patch bytes total; ${scan.limits.inventoryBytes} inventory bytes; ${scan.limits.maxHits} candidates; ${scan.limits.timeoutMs} ms including staging preview.`,
+      `Limits: ${scan.limits.maxFiles} changed files; ${scan.limits.perFileBytes} bytes per patch; ${scan.limits.totalBytes} patch bytes total; ${scan.limits.inventoryBytes} inventory bytes; ${scan.limits.binaryProbeBytes ?? STAGED_SCAN_LIMITS.binaryProbeBytes} bytes per binary probe; ${scan.limits.maxHits} candidates; ${scan.limits.timeoutMs} ms including staging preview.`,
       'The actual staged index is scanned again immediately before commit; later hits or incomplete coverage are recorded as step warnings.',
     ].join('\n\n'),
     defaultOpen: true,
