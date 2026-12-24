@@ -1137,6 +1137,7 @@ async function detectNodeRunner(repoPath: string): Promise<string> {
     ['pnpm-lock.yaml', 'pnpm'],
     ['yarn.lock', 'yarn'],
     ['bun.lockb', 'bun'],
+    ['bun.lock', 'bun'],
   ];
   for (const [lockfile, runner] of byLockfile) {
     if (await repoFileExists(repoPath, lockfile)) return runner;

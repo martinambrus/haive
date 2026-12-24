@@ -192,6 +192,9 @@ restart during the install leaves a partial `node_modules`, which reads as insta
 process was killed (exit 137, usually out of memory) is NOT RUN on both runners, except a DDEV run
 that used its whole time budget, where the kill is the deadline's own; a host timeout is exit 1 and
 stays a failure. Canonical verify output with such a check reads `incomplete`, not `passed`.
+A package script runs with the root lockfile's manager in 01a's order: pnpm, bun (`bun.lockb` or
+`bun.lock`), yarn, npm. On DDEV a manager the web container lacks is NOT RUN; its note suggests
+`corepack_enable` for pnpm and yarn, never for bun, which corepack does not provide.
 
 **08b picks the runner per changed test file.** A monorepo's unit tests belong to their packages,
 while detection sees only the root. For each JS or TS file, `runnerForFile` walks up from it to the

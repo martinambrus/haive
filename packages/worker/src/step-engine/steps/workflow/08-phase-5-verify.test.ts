@@ -66,6 +66,7 @@ import {
   buildVerifyDegradedNote,
   buildVerifyCommand,
   ddevSlot,
+  resolveSlots,
   parseRuntimeSmokeOutput,
   phase5VerifyStep,
   runRuntimeSmoke,
@@ -112,6 +113,39 @@ describe('buildVerifyCommand', () => {
       'run',
       'test',
     ]);
+  });
+
+  it('builds host and guarded DDEV commands for a bun script', async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'verify-bun-'));
+    try {
+      await writeFile(
+        path.join(workspace, 'package.json'),
+        JSON.stringify({ scripts: { test: 'x' } }),
+      );
+      await writeFile(path.join(workspace, 'bun.lock'), '');
+
+      expect((await resolveSlots(workspace, false)).test).toEqual({
+        kind: 'host',
+        label: 'bun run test',
+        argv: ['bun', 'run', 'test'],
+      });
+      expect((await resolveSlots(workspace, true)).test).toEqual({
+        kind: 'ddev',
+        label: 'ddev exec bun run test',
+        argv: [
+          'exec',
+          'sh',
+          '-c',
+          `'command -v "\\$1" >/dev/null 2>&1 || exit 199; exec "\\$@"'`,
+          'sh',
+          'bun',
+          'run',
+          'test',
+        ],
+      });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
   });
 
   it('returns null for pm runner without a package manager or script', () => {
@@ -747,6 +781,39 @@ describe('phase5VerifyStep.apply', () => {
         buildVerifyCommand({ runner: 'pm', pm: 'pnpm', script: 'test' }, true),
       );
       expect(ddevSlot(persisted, false)).toBe(persisted);
+    });
+
+    it('re-resolves a persisted host bun slot on DDEV', () => {
+      const persisted = {
+        kind: 'host' as const,
+        label: 'bun run test',
+        argv: ['bun', 'run', 'test'],
+      };
+      expect(ddevSlot(persisted, true)).toMatchObject({
+        kind: 'ddev',
+        label: 'ddev exec bun run test',
+        argv: expect.arrayContaining(['sh', '-c', 'bun', 'run', 'test']),
+      });
+    });
+
+    it('reports a missing bun as not run, without the corepack hint', async () => {
+      ddevExec.mockImplementation(async (_handle: unknown, args: string) =>
+        args.includes('curl')
+          ? { exitCode: 0, output: 'HTTP/1.1 200 OK\r\n\r\nok\nHAIVE_HTTP_CODE=200' }
+          : { exitCode: 199, output: `${/pm-missing-[0-9a-f]+/.exec(args)?.[0]}\n` },
+      );
+      const persisted = {
+        kind: 'host' as const,
+        label: 'bun run test',
+        argv: ['bun', 'run', 'test'],
+      };
+
+      const out = await runApply({ test: persisted }, { runTest: true });
+
+      expect(out.test).toMatchObject({
+        ran: false,
+        note: 'bun is not available in the DDEV web container',
+      });
     });
 
     describe('a pnpm or yarn script on DDEV', () => {

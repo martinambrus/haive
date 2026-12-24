@@ -69,7 +69,7 @@ import {
 // commands run inside the per-task DDEV runner when the project uses DDEV
 // (where the toolchain lives), else in the task's sandbox. The 3-checkbox form is unchanged.
 
-type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'none';
+type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'bun' | 'none';
 
 export type VerifySlotName = 'test' | 'lint' | 'typecheck';
 
@@ -242,7 +242,11 @@ export function declinedConfigsSentence(declined: string[] | undefined): string 
 export function ddevSlot(cmd: SlotCommand | null, ddevMode: boolean): SlotCommand | null {
   if (!cmd || !ddevMode || cmd.kind !== 'host') return cmd;
   const [pm, verb, script] = cmd.argv;
-  if ((pm === 'pnpm' || pm === 'npm' || pm === 'yarn') && verb === 'run' && script) {
+  if (
+    (pm === 'pnpm' || pm === 'npm' || pm === 'yarn' || pm === 'bun') &&
+    verb === 'run' &&
+    script
+  ) {
     return buildVerifyCommand({ runner: 'pm', pm, script }, true);
   }
   return cmd;
@@ -380,6 +384,8 @@ async function readJsonScripts(workspace: string, file: string): Promise<Record<
 
 async function detectPackageManager(workspace: string): Promise<PackageManager> {
   if (await hasWorkspaceEntry(workspace, 'pnpm-lock.yaml')) return 'pnpm';
+  if (await hasWorkspaceEntry(workspace, 'bun.lockb')) return 'bun';
+  if (await hasWorkspaceEntry(workspace, 'bun.lock')) return 'bun';
   if (await hasWorkspaceEntry(workspace, 'yarn.lock')) return 'yarn';
   if (await hasWorkspaceEntry(workspace, 'package-lock.json')) return 'npm';
   if (await hasWorkspaceEntry(workspace, 'package.json')) return 'npm';
