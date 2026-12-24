@@ -1770,9 +1770,15 @@ status: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), 
 
 A step-linked CLI invocation can be marked started and then fail before it runs (`worker/src/queues/cli-exec/handlers.ts` ~:412-416: a throw while loading provider secrets or git identity fails both attempts and leaves the row started, unended). The minute sweep treats a started run as live (`queues/stalled-redrive.ts` ~:462), so the step stays waiting until a worker restart or a manual Retry. PRE-EXISTING. T858 (PR 1651) fixed the same shape for step recaps only: no live queue job and no sandbox labelled with the invocation id means the run is lost. Fix direction: apply that proof to step-linked runs and end them as failed so the step's normal failure path runs; read `docs/architecture/worker-restarts.md` first (boot recovery, stalled tasks).
 
+### T899 · FNF[state-journal-gc] · The project-state write journal keeps one folder per write forever
+
+status: open 2026-12-24 · kind: design · found: T894 driver (TASKS_02, PR 1652) · priority: P4
+
+Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
+
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:03Z · (fix and trace) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:18Z · (in review as PR 1652: 06_7, 09_7, 01g and 11b1 start both state folders unticked; the stage folder is kept by design, filed as T899) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
 
 The onboarding mining scope step `06_7` ticks `.haive-data/.state-writes` (the state journal) for mining by default; #1616 (T844) fixed the same default in workflow `01g` only. A stage folder from 2026-10-26 is still in that journal directory, so a stale write staging was never cleaned (cause not traced). PRE-EXISTING. Fix: exclude Haive's own state directories in 06_7 as #1616 did in 01g (cross-code), and trace why the stage folder survived.
 
