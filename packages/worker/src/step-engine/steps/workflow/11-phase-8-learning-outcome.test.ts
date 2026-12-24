@@ -288,6 +288,42 @@ describe('reconcile outcome', () => {
       globalCandidates: { kept: 0 },
     });
   });
+  it('offers each planned removal once, ticked', () => {
+    const s = setup();
+    const llm = raw();
+    llm.entries.push({ op: 'delete', targetId: 'gone' });
+    const form = phase8LearningStep.form!(s.ctx, s.args.detected, llm)!;
+    expect(form.fields.find((f) => f.id === 'removeLearnings')).toMatchObject({
+      type: 'multi-select',
+      options: [{ value: 'gone' }, { value: 'missing' }],
+      defaults: ['gone', 'missing'],
+    });
+    llm.entries = [entry('fresh')];
+    const without = phase8LearningStep.form!(s.ctx, s.args.detected, llm)!;
+    expect(without.fields.some((f) => f.id === 'removeLearnings')).toBe(false);
+  });
+  it('keeps a learning whose removal the reviewer unticked and applies the rest', async () => {
+    const s = setup();
+    s.args.formValues = { removeLearnings: ['missing'] };
+    const out = await phase8LearningStep.apply(s.ctx, s.args);
+    expect(io.files.get(`${dir}/gone.md`)).toBe('# Gone\ngone content');
+    expect(out.deleted).toEqual([]);
+    expect(out.written).toHaveLength(4);
+    expect(s.event()).toMatchObject({
+      learnings: {
+        planned: ops(4, 1, 1),
+        human: { removed: 2, edited: 1, excluded: 0 },
+        approved: ops(3, 1, 0),
+        writes: { attempted: ops(3, 1, 0) },
+      },
+    });
+  });
+  it('removes a ticked learning', async () => {
+    const s = setup();
+    s.args.formValues = { removeLearnings: ['gone', 'missing'] };
+    expect((await phase8LearningStep.apply(s.ctx, s.args)).deleted).toEqual([`${dir}/gone.md`]);
+    expect(io.files.has(`${dir}/gone.md`)).toBe(false);
+  });
   it('distinguishes failed global promotion from a kept and successfully written candidate', async () => {
     const s = setup();
     io.promote.mockResolvedValueOnce(null as never);

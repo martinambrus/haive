@@ -1631,6 +1631,9 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     const insertCount = entries.filter((e) => e.op === 'insert').length;
     const updateCount = entries.filter((e) => e.op === 'update').length;
     const deleteCount = entries.filter((e) => e.op === 'delete').length;
+    const removals = new Map(
+      entries.flatMap((e) => (e.op === 'delete' && e.targetId ? [[e.targetId, e.title]] : [])),
+    );
     const opTag = (e: LearningEntry): string =>
       e.op === 'update'
         ? `UPDATE → ${e.targetId}`
@@ -1747,6 +1750,21 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
                 default: true,
               },
             ]),
+        ...(removals.size > 0
+          ? [
+              {
+                type: 'multi-select' as const,
+                id: 'removeLearnings',
+                label: 'Learnings to remove; untick one to keep it',
+                options: [...removals].map(([id, title]) => ({
+                  value: id,
+                  label: title,
+                  description: `${LEARNINGS_DIR}/${id}.md`,
+                })),
+                defaults: [...removals.keys()],
+              },
+            ]
+          : []),
         ...(kbChanged && kbSync
           ? [
               {
@@ -1862,6 +1880,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       outcome.investigation.parsed = parseInvestigation(args.llmOutput ?? null) ? 1 : 0;
       const values = args.formValues as {
         writeFiles?: boolean;
+        removeLearnings?: string[];
         keepKbSync?: boolean;
         keepSkillSync?: boolean;
         applySkillRemovals?: boolean;
@@ -1941,11 +1960,13 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         deletions,
       );
       outcome.learnings.planned = countLearningOps(reconciled);
-      const plan = await applyStagedLearningEdits(
-        worktreePath,
-        reconciled,
-        outcome.learnings.human,
-      );
+      // A form parked before this field existed sends none: every planned removal stands.
+      const removals = values.removeLearnings;
+      const confirmed = removals
+        ? reconciled.filter((p) => p.op !== 'delete' || removals.includes(p.id))
+        : reconciled;
+      outcome.learnings.human.removed += reconciled.length - confirmed.length;
+      const plan = await applyStagedLearningEdits(worktreePath, confirmed, outcome.learnings.human);
       outcome.learnings.reviewed = true;
       if (values.writeFiles === false) outcome.learnings.human.excluded = plan.length;
       else outcome.learnings.approved = countLearningOps(plan);
