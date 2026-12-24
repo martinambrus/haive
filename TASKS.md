@@ -2258,7 +2258,7 @@ SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/
 
 ### T805 · FNF[T804] · held-descriptor git: argv order pinned only on root plus git 2.56
 
-status: in review 2026-12-24 (item 1: #1620) · kind: test · found: T804 review (2026-12-13) · priority: P4
+status: done 2026-12-24 (item 1: #1620) · kind: test · found: T804 review (2026-12-13) · priority: P4
 
 1. `--git-dir=.` before `--bare` in `worker/src/repo/git-tool.ts` ~:20 is pinned only by the real-git test (`worker/test/tool-spawn.test.ts` ~:64), which can fail only as root on git 2.56+; on a non-root host or git 2.54 dropping or swapping the flags passes every test. Add an argv-level assertion. PRE-EXISTING (no argv test existed).
 2. CLOSED 2026-12-13, not pursued (owner skipped the upstream report). Was: git 2.56 `setup.c` ~:1143 plus `repository.c` ~:252 canonicalize the implicit worktree twice, so an unprivileged process handed a directory descriptor behind a private parent fails with EACCES where 2.54 did not. Candidate git mailing-list report; evidence in the session's T804 strace logs.
