@@ -55,7 +55,11 @@ import {
   stageNamed,
   stagedChanges,
 } from './_stage-paths.js';
-import { forgetResetRemovals, resetRemovalsToStage } from './_reset-removals.js';
+import {
+  forgetResetRemovals,
+  resetRemovalsToStage,
+  type ResetRemovalPlan,
+} from './_reset-removals.js';
 import {
   cliRulesRegionRecord,
   dropIgnoredRulesFiles,
@@ -116,12 +120,7 @@ async function resolveStagePlan(
   ownFiles: readonly string[],
   ownRemoved: readonly string[],
   warnings: string[],
-): Promise<{
-  add: string[];
-  remove: string[];
-  resetKeep: Awaited<ReturnType<typeof resetRemovalsToStage>>['keep'];
-  resetPending: boolean;
-}> {
+): Promise<{ add: string[]; remove: string[]; reset: ResetRemovalPlan }> {
   const recorded = await collectOnboardingStagePaths(ctx.repoPath, ctx.db, ctx.taskId);
   const add = new Set<string>([
     ...FIXED_STAGE_PATHS,
@@ -144,7 +143,7 @@ async function resolveStagePlan(
       );
     for (const r of artifactRows) add.add(r.diskPath);
   }
-  const reset = repositoryId
+  const reset: ResetRemovalPlan = repositoryId
     ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
     : { remove: [], keep: [], pending: false };
   if (reset.remove.length > 0) {
@@ -154,7 +153,7 @@ async function resolveStagePlan(
     );
   }
   const remove = [...new Set([...recorded.remove, ...ownRemoved, ...reset.remove])];
-  return { add: [...add], remove, resetKeep: reset.keep, resetPending: reset.pending };
+  return { add: [...add], remove, reset };
 }
 
 /** Used only when neither the repo's bound credential nor the user carries an identity,
@@ -965,10 +964,11 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       ownRemoved,
       warnings,
     );
+    const { reset } = plan;
     const forgetResetRecord = async (): Promise<void> => {
       const repositoryId = taskRow[0]?.repositoryId;
-      if (plan.resetPending && repositoryId) {
-        await forgetResetRemovals(ctx.db, repositoryId, plan.resetKeep, warnings, ctx.logger);
+      if (reset.pending && repositoryId) {
+        await forgetResetRemovals(ctx.db, repositoryId, reset.keep, warnings, ctx.logger);
       }
     };
     const existingPaths: string[] = [];
@@ -1041,7 +1041,9 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       } else {
         // Any other commit is built in a private index, so what the person staged stays theirs.
         const plan = { add: keep, remove: removedPaths };
-        staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings);
+        staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings, undefined, {
+          expectedHead: reset.head,
+        });
       }
       stagedPaths.push(...staged);
 

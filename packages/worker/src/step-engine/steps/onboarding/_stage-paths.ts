@@ -400,7 +400,7 @@ export async function commitRecorded(
   }
   const parent = head.code === 0 ? head.stdout.trim() : '';
   if (options.expectedHead !== undefined && parent !== options.expectedHead)
-    throw new Error('project state push HEAD changed before its commit');
+    throw new Error('HEAD changed before the commit was made');
   const indexFile = path.join(tmpdir(), `${randomUUID()}.index`);
   const temp = { GIT_INDEX_FILE: indexFile };
   try {

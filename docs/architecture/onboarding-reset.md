@@ -268,10 +268,11 @@ later reset moves it: it is the person's, and HEAD keeps it. `12-post-onboarding
 HEAD blob is still that one, and whose index entry holds no other content, and clear the column once
 their commit path succeeds; with no commit asked for they leave it. A path written again or restored
 is therefore not removed, neither is one committed since with other content, and one with other
-content staged is left to the person, with a warning. A path that cannot be checked (a file or a
-link where its directory was) stays recorded and is checked again at the next commit. The record
-goes by path and content, so a file given the same content again and then deleted by hand is staged
-as removed too. The id is HEAD's, not the removed bytes': a tracked file whose copy on disk already
+content staged is left to the person, with a warning. The commit that removes them is made only if
+HEAD is still the commit they were compared with. A path that cannot be checked (a file or a link
+where its directory was) stays recorded and is checked again at the next commit. The record goes by
+path and content, so a file given the same content again and then deleted by hand is staged as
+removed too. The id is HEAD's, not the removed bytes': a tracked file whose copy on disk already
 differed from HEAD when the reset removed it still leaves HEAD, where history keeps it. A second
 reset before any commit unions with what is stored, the newer id winning, bounded at
 10,000 entries and 512 KiB of paths (the rest are logged and stay in HEAD). A repository with no git

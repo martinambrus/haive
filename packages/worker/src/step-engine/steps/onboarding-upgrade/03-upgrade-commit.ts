@@ -20,7 +20,11 @@ import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { initGitWorkspace } from '../../../repo/git-init.js';
 import { gitWorkspaceStatus, requireUsableGit } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { forgetResetRemovals, resetRemovalsToStage } from '../onboarding/_reset-removals.js';
+import {
+  forgetResetRemovals,
+  resetRemovalsToStage,
+  type ResetRemovalPlan,
+} from '../onboarding/_reset-removals.js';
 import { commitRecorded, stageNamed, stagedChanges } from '../onboarding/_stage-paths.js';
 import {
   RULES_IMPORT_LINE,
@@ -346,7 +350,7 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
       .where(eq(schema.tasks.id, ctx.taskId))
       .limit(1);
     const repositoryId = task?.repositoryId ?? null;
-    const reset = repositoryId
+    const reset: ResetRemovalPlan = repositoryId
       ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
       : { remove: [], keep: [], pending: false };
     for (const rel of reset.remove) {
@@ -424,7 +428,9 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
       } else {
         // Any other commit is built in a private index, so what the person staged stays theirs.
         const plan = { add: toStage, remove: removedPaths };
-        staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings);
+        staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings, undefined, {
+          expectedHead: reset.head,
+        });
       }
       stagedPaths.push(...staged);
 

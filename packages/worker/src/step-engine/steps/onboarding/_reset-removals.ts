@@ -12,16 +12,26 @@ import {
 import type { StepContext } from '../../step-definition.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 
+export interface ResetRemovalPlan {
+  remove: string[];
+  /** The entries that could not be judged, which stay recorded. */
+  keep: OnboardingResetRemoval[];
+  /** There is a record to rewrite once the commit path succeeds. */
+  pending: boolean;
+  /** The commit `remove` was compared with, set when it names anything: a commit that removes them
+   *  must be made on this one. */
+  head?: string;
+}
+
 /** The files an onboarding reset removed that a commit should still take out of HEAD: gone from
  *  disk, and in HEAD with the blob the reset saw. One written again, restored, committed or staged
- *  with other content since is left alone. `keep` holds the entries that could not be judged.
- *  `pending` says there is a record to rewrite once the commit path succeeds. */
+ *  with other content since is left alone. */
 export async function resetRemovalsToStage(
   repoPath: string,
   db: Database,
   repositoryId: string,
   warnings: string[],
-): Promise<{ remove: string[]; keep: OnboardingResetRemoval[]; pending: boolean }> {
+): Promise<ResetRemovalPlan> {
   const [row] = await db
     .select({ removals: schema.repositories.onboardingResetRemovals })
     .from(schema.repositories)
@@ -46,18 +56,26 @@ export async function resetRemovalsToStage(
     );
   }
 
+  if (gone.length === 0) return { remove: [], keep, pending };
+
   const gitEnv = { GIT_CEILING_DIRECTORIES: path.dirname(repoPath) };
-  const head = new Map<string, string>();
+  const commit = await gitRun(repoPath, ['rev-parse', '-q', '--verify', 'HEAD^{commit}'], gitEnv);
+  if (gitGaveNoAnswer(commit)) {
+    throw new Error('could not read HEAD for the onboarding reset: git gave no answer');
+  }
+  // No HEAD, or no repository: nothing can be compared yet.
+  if (commit.code !== 0) return { remove: [], keep: [...keep, ...gone], pending };
+  const head = commit.stdout.trim();
+  const tracked = new Map<string, string>();
   for (const chunk of literalPathspecChunks(gone.map((e) => e.path))) {
-    const tree = await gitRun(repoPath, ['ls-tree', '-z', 'HEAD', '--', ...chunk], gitEnv);
+    const tree = await gitRun(repoPath, ['ls-tree', '-z', head, '--', ...chunk], gitEnv);
     if (gitGaveNoAnswer(tree)) {
       throw new Error('could not list the files the onboarding reset removed: git gave no answer');
     }
-    // No HEAD, or no repository: nothing can be compared yet.
     if (tree.code !== 0) return { remove: [], keep: [...keep, ...gone], pending };
-    for (const [rel, oid] of parseHeadBlobs(tree.stdout)) head.set(rel, oid);
+    for (const [rel, oid] of parseHeadBlobs(tree.stdout)) tracked.set(rel, oid);
   }
-  const candidates = gone.filter((e) => head.get(e.path) === e.oid);
+  const candidates = gone.filter((e) => tracked.get(e.path) === e.oid);
 
   // Other content in the index, or a conflict stage, is work a removal would drop.
   const oids = new Map(candidates.map((e) => [e.path, e.oid]));
@@ -82,7 +100,8 @@ export async function resetRemovalsToStage(
       `${staged.size} files an onboarding reset removed were not staged as removed: other content is staged at their path`,
     );
   }
-  return { remove: [...oids.keys()].filter((rel) => !staged.has(rel)), keep, pending };
+  const remove = [...oids.keys()].filter((rel) => !staged.has(rel));
+  return remove.length > 0 ? { remove, keep, pending, head } : { remove, keep, pending };
 }
 
 /** Cut the record down to `keep`. The commit has already landed, so a failure is only a warning. */

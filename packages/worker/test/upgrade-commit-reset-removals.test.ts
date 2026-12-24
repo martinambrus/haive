@@ -6,9 +6,23 @@ import { promisify } from 'node:util';
 import { getTableColumns } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveGitEnv } from '../src/secrets/user-git-identity.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { upgradeCommitStep } from '../src/step-engine/steps/onboarding-upgrade/03-upgrade-commit.js';
+
+vi.mock('../src/secrets/user-git-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/secrets/user-git-identity.js')>();
+  return { ...actual, resolveGitEnv: vi.fn(actual.resolveGitEnv) };
+});
+
+/** Runs `change` once after the reset record is checked and before the commit: the step reads the
+ *  git identity between the two. */
+const beforeCommit = (change: () => Promise<void>) =>
+  vi.mocked(resolveGitEnv).mockImplementationOnce(async () => {
+    await change();
+    return {};
+  });
 
 const run = promisify(execFile);
 const git = async (repo: string, args: string[]): Promise<string> =>
@@ -166,6 +180,24 @@ describe('03 commits the deletions a reset left', () => {
 
     expect(await headFiles(repo)).toContain(skill('blocked'));
     expect(stored(fake)).toEqual([record[1]]);
+  });
+
+  it('refuses to commit when HEAD moved after the record was checked', async () => {
+    const repo = await seeded(['old']);
+    const record = [await removal(repo, 'old')];
+    await rm(path.join(repo, skill('old')));
+    const fake = setup(record, { writtenPaths: [], deletedPaths: [] });
+    beforeCommit(async () => {
+      await put(repo, skill('old'), 'committed since the check\n');
+      await git(repo, ['add', '--', skill('old')]);
+      await git(repo, ['commit', '-q', '-m', 'theirs']);
+      await rm(path.join(repo, skill('old')));
+    });
+
+    await expect(apply(repo, fake)).rejects.toThrow('HEAD changed');
+
+    expect(await git(repo, ['show', `HEAD:${skill('old')}`])).toBe('committed since the check\n');
+    expect(stored(fake)).toEqual(record);
   });
 
   it('leaves HEAD and the record alone when the person declines the commit', async () => {
