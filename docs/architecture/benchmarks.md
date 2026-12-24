@@ -2856,7 +2856,9 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
 - A grade head carrying `coverage.planDrift` (a `bench replay --plan-drift regrade`, not verified under the corrected
   plan; owner decision 83) is never scored, whatever its status: it is counted as `plan_drift` and listed in the cell's
   `planDrift` row (run, score, identity and both plan hashes), so it enters no mean, interval, pilot `s_p`, comparison or
-  all-k. Structural, semantic and judge tallies still cover every current head, as they already do for pending grades.
+  all-k. A flagged head of an already excluded run (exclusions, or an outcome other than `succeeded`) is counted as
+  `excluded` but still listed in the row. Structural, semantic and judge tallies still cover every current head, as they
+  already do for pending grades.
 - Compatibility: two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
   admission, judge slots). Effort moves `transport.toolPolicyHash` and the cohort's `compositionHash`; a hash is dropped
   only after its preimage matched, so the report needs the retained plan and the composition of both experiments. A

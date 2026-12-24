@@ -212,6 +212,15 @@ describe('plan-drift regrades', () => {
     expect(cell.gradeHeads.find((g) => g.runId === grade.runId)!.eligibility).toBe('plan_drift');
     expect(cell.structural.grades).toBe(2);
   });
+  it('lists a flagged regrade of an excluded run but counts it as excluded', () => {
+    const f = reportFixture();
+    const grade = gradesOf(f, f.a.exp.id)[0]!;
+    f.snapshot.runs.find((r) => r.id === grade.runId)!.outcome = 'failed';
+    flag(grade);
+    const cell = cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id);
+    expect(cell.excluded).toMatchObject({ excluded: 1, plan_drift: 0 });
+    expect(cell.planDrift).toMatchObject([{ runId: grade.runId, runPlanSha256, keyPlanSha256 }]);
+  });
   it('changes the mean, keys on presence and nulls hashes that are not 64-hex', () => {
     const f = reportFixture();
     flag(gradesOf(f, f.a.exp.id)[0]!, { runPlanSha256: 'not-a-hash', keyPlanSha256: null });

@@ -366,7 +366,8 @@ export function calculateReport(
           const status = eligibility(g, r);
           if (status === 'eligible' && g) eligible.push({ run: r, grade: g });
           else if (status !== 'eligible') excluded[status]++;
-          if (status === 'plan_drift' && g) {
+          // Listed on the flag alone: a flagged regrade of an excluded run is still a regrade to show.
+          if (g && 'planDrift' in record(g.breakdown.coverage)) {
             const flag = record(record(g.breakdown.coverage).planDrift);
             planDrift.push({
               runId: r.id,
