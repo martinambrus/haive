@@ -1,7 +1,7 @@
 // Per-repo estimation-accuracy aggregation for the estimates dashboard (task-time
 // estimation v2.4). Pure: the API supplies each completed task's recorded AI estimate and
 // its MEASURED actual effort (computeTaskTiming), and these functions derive the per-task
-// error and the repo-level calibration summary (MAPE, median bias, over/under counts). The
+// error and the repo-level calibration summary (median error, median bias, over/under counts). The
 // target metric is EFFORT (agent work + user-active), matching 00b-estimate and the
 // completion verdict card — never raw wall-clock.
 
@@ -29,8 +29,9 @@ export interface EstimationAccuracyRow extends EstimationDatum {
 
 export interface EstimationAccuracySummary {
   taskCount: number;
-  /** Mean Absolute Percentage Error of the AI estimate vs actual effort. 0 when no rows. */
-  mapePct: number;
+  /** Median absolute percentage error of the AI estimate vs actual effort. null when there are
+   *  no usable pairs. */
+  medianAbsErrorPct: number | null;
   /** Median actual/ai ratio across the repo: > 1 means the estimator ran UNDER (tasks took
    *  longer than predicted), < 1 over. null when there are no usable pairs. */
   medianBiasFactor: number | null;
@@ -74,15 +75,13 @@ export function buildEstimationAccuracy(data: EstimationDatum[]): {
     if (d.actualHours > d.aiEstimatedHours) under += 1;
     else if (d.actualHours < d.aiEstimatedHours) over += 1;
   }
-  const mapePct = absErrors.length
-    ? round2(absErrors.reduce((a, b) => a + b, 0) / absErrors.length)
-    : 0;
+  const medianError = median(absErrors);
   const medianRatio = median(ratios);
   return {
     rows,
     summary: {
       taskCount: rows.length,
-      mapePct,
+      medianAbsErrorPct: medianError == null ? null : round2(medianError),
       medianBiasFactor: medianRatio == null ? null : round2(medianRatio),
       underestimateCount: under,
       overestimateCount: over,

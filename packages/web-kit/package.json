@@ -37,6 +37,10 @@
       "types": "./dist/format-throughput.d.ts",
       "default": "./dist/format-throughput.js"
     },
+    "./median-figure": {
+      "types": "./dist/median-figure.d.ts",
+      "default": "./dist/median-figure.js"
+    },
     "./host": {
       "types": "./dist/host.d.ts",
       "default": "./dist/host.js"

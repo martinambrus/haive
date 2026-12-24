@@ -1379,9 +1379,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
    *
    * Assigned personas are counted on any RECORDED row — an assignment is a dispatch fact, valid on
    * a `none` row — and `assignedRecordedSince` says from when they exist at all, so a client can
-   * say "not yet recorded" rather than render an empty list as "unused". The unused report itself
-   * needs the installed inventory from disk and waits for the link-refusing readers of
-   * `@haive/shared/fs-safe`; until then a repository-scoped request answers `scan-unavailable`.
+   * say "not yet recorded" rather than render an empty list as "unused".
    */
   statsRoutes.get('/tool-usage', async (c) => {
     const userId = c.get('userId');
@@ -1681,7 +1679,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         nearTimeout: sql<number>`count(*) filter (where ${schema.cliInvocations.timeoutMs} is not null and ${schema.cliInvocations.durationMs} >= ${schema.cliInvocations.timeoutMs} * 0.98)::int`,
         withTimeout: sql<number>`count(*) filter (where ${schema.cliInvocations.timeoutMs} is not null)::int`,
         identityDiffers: sql<number>`count(*) filter (where ${schema.cliInvocations.modelIdentity} ->> 'match' = 'differs')::int`,
-        identityKnown: sql<number>`count(*) filter (where ${schema.cliInvocations.modelIdentity} ->> 'match' is not null)::int`,
+        identityKnown: sql<number>`count(*) filter (where ${schema.cliInvocations.modelIdentity} ->> 'match' in ('exact', 'differs'))::int`,
       })
       .from(schema.cliInvocations)
       .innerJoin(schema.tasks, eq(schema.tasks.id, schema.cliInvocations.taskId))
@@ -1919,7 +1917,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
 
   /**
    * Estimate accuracy across every repository, using the same aggregator the per-repo dashboard
-   * already uses so the two cannot disagree about what MAPE means here.
+   * already uses so the two cannot disagree about what these figures mean here.
    */
   statsRoutes.get('/estimates', async (c) => {
     const userId = c.get('userId');

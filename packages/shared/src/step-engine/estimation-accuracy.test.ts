@@ -18,12 +18,12 @@ function datum(ai: number, actual: number, over: Partial<EstimationDatum> = {}):
 }
 
 describe('buildEstimationAccuracy', () => {
-  it('empty input -> zeroed summary, no rows', () => {
+  it('empty input -> no medians, no rows', () => {
     const { rows, summary } = buildEstimationAccuracy([]);
     expect(rows).toEqual([]);
     expect(summary).toEqual({
       taskCount: 0,
-      mapePct: 0,
+      medianAbsErrorPct: null,
       medianBiasFactor: null,
       underestimateCount: 0,
       overestimateCount: 0,
@@ -38,12 +38,21 @@ describe('buildEstimationAccuracy', () => {
     expect(rows[0]!.absErrorPct).toBe(50);
     expect(rows[1]!.signedErrorPct).toBe(-100);
     expect(rows[1]!.absErrorPct).toBe(100);
-    // MAPE = mean(50, 100) = 75.
-    expect(summary.mapePct).toBe(75);
+    // Median of (50, 100) = 75.
+    expect(summary.medianAbsErrorPct).toBe(75);
     expect(summary.underestimateCount).toBe(1);
     expect(summary.overestimateCount).toBe(1);
     // ratios actual/ai: 4/2=2, 2/4=0.5 -> median 1.25.
     expect(summary.medianBiasFactor).toBe(1.25);
+  });
+
+  it('keeps one short task from dominating the typical error', () => {
+    const { summary } = buildEstimationAccuracy([
+      ...[1, 2, 3, 4].map(() => datum(1, 1.1)),
+      datum(2, 0.05),
+    ]);
+    expect(summary.medianAbsErrorPct).toBe(9.09);
+    expect(summary.taskCount).toBe(5);
   });
 
   it('drops data with a non-positive estimate or actual', () => {
@@ -60,7 +69,7 @@ describe('buildEstimationAccuracy', () => {
     const { summary } = buildEstimationAccuracy([datum(3, 3)]);
     expect(summary.underestimateCount).toBe(0);
     expect(summary.overestimateCount).toBe(0);
-    expect(summary.mapePct).toBe(0);
+    expect(summary.medianAbsErrorPct).toBe(0);
     expect(summary.medianBiasFactor).toBe(1);
   });
 });
