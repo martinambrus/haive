@@ -300,6 +300,26 @@ describe('buildDefaultMcpServers', () => {
   });
 });
 
+describe('includeSerena', () => {
+  const last = (includeSerena?: unknown) =>
+    buildDefaultMcpServers({
+      repoPath: '/haive/workdir',
+      includeSerena: includeSerena as boolean | undefined,
+    }).at(-1);
+
+  it('appends haive-serena last for the worktree', () => {
+    expect(last(true)).toEqual({
+      name: 'haive-serena',
+      command: '/opt/haive-serena-2.1.0/bin/haive-serena',
+      args: ['/haive/workdir'],
+    });
+  });
+
+  it.each([undefined, false, 'yes', 1])('leaves it out for %s', (flag) => {
+    expect(last(flag)!.name).not.toBe('haive-serena');
+  });
+});
+
 describe('additive merge of user MCP servers', () => {
   const haive: McpServerSpec[] = [
     { name: 'haive-rag', command: 'node', args: ['/haive/haive-rag-mcp.mjs'], env: { X: '1' } },
@@ -746,6 +766,7 @@ describe('HAIVE_MCP_SERVER_NAMES', () => {
       includeIntegrations: true,
       integrationsServerPath: '/haive/haive-integrations-mcp.mjs',
       integrationsApiUrl: 'http://api:3001',
+      includeSerena: true,
     });
     expect(everything.map((s) => s.name).sort()).toEqual([...HAIVE_MCP_SERVER_NAMES].sort());
   });

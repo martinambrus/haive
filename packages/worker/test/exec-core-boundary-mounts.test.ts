@@ -686,6 +686,72 @@ it('protects a tool-disabled summary at the same final spawn boundary', async ()
   expect(await readdir(treeDir)).not.toContain('.claude');
 });
 
+it('turns haive-serena off for a codex summary run', async () => {
+  provider.name = 'codex';
+  try {
+    const payload = {
+      ...payloadFor('cli'),
+      purpose: 'step_summary' as const,
+      toolProfile: 'none' as const,
+      spec: { command: 'codex', args: ['exec'], env: {} },
+    };
+    await executeByKind(db, payload, {} as never, {});
+    const [spec] = stubs.runInSandbox.mock.calls[0]!;
+    expect(spec.extraFiles).toContainEqual({ containerPath: '/haive/serena-off', content: '' });
+    expect(stubs.mcp).not.toHaveBeenCalled();
+  } finally {
+    provider.name = 'claude-code';
+  }
+});
+
+it.each([true, false])(
+  'records a failed haive-serena start only for a run that declared it, declared=%s',
+  async (declared) => {
+    provider.name = 'codex';
+    toolingEvents.length = 0;
+    stubs.mcp.mockResolvedValueOnce({
+      files: [],
+      extraArgs: [],
+      ...(declared ? { serenaDeclared: true as const } : {}),
+    });
+    const line = (name: string) =>
+      `${JSON.stringify({ method: 'mcpServer/startupStatus/updated', params: { name, status: 'failed' } })}\n`;
+    stubs.runInSandbox.mockImplementationOnce(async (spec) => {
+      spec.onStdoutChunk(line('haive-rag') + line('haive-serena'));
+      return { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false };
+    });
+    try {
+      const payload = {
+        ...payloadFor('cli'),
+        taskId: `task-start-${declared}`,
+        spec: {
+          command: 'codex',
+          args: ['app-server'],
+          env: {},
+          outputFormat: 'codex-app-server' as const,
+          codexAppServer: { prompt: 'x', model: null, effort: null, execArgs: ['exec'] },
+        },
+      };
+      await executeByKind(db, payload, {} as never, {});
+      await vi.waitFor(() =>
+        expect(toolingEvents.filter((e: any) => e.eventType === 'navigation.start_failed')).toEqual(
+          declared
+            ? [
+                {
+                  taskId: 'task-start-true',
+                  eventType: 'navigation.start_failed',
+                  payload: { provider: 'codex' },
+                },
+              ]
+            : [],
+        ),
+      );
+    } finally {
+      provider.name = 'claude-code';
+    }
+  },
+);
+
 it.each([true, false])(
   'records the final policy argv in the live header and stored stream, enabled=%s',
   async (enabled) => {

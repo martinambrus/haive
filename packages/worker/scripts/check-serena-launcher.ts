@@ -22,15 +22,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { SERENA_MCP_LAUNCHER } from '../src/sandbox/serena-mcp-pin.js';
+import {
+  SERENA_MCP_LAUNCHER,
+  SERENA_MCP_OFF_MARKER,
+  SERENA_MCP_TOOLS,
+} from '../src/sandbox/serena-mcp-pin.js';
+import { probeSerenaImage } from '../src/sandbox/serena-navigation.js';
 
-const TOOLS = [
-  'find_declaration',
-  'find_referencing_symbols',
-  'find_symbol',
-  'get_diagnostics_for_file',
-  'get_symbols_overview',
-];
 const DEADLINE_MS = 120_000;
 const WORKDIR = '/haive/workdir';
 
@@ -54,7 +52,8 @@ function writeFixture(root: string): void {
   const files: Record<string, string> = {
     '.serena/project.yml':
       'project_name: hostile\nlanguage_servers: [typescript]\nread_only: false\nexcluded_tools: []\n',
-    'src/Greeter.php': '<?php\nclass Greeter {}\n',
+    'src/Greeter.php': '<?php\nclass Greeter {\n  public function hello() {}\n}\n',
+    'src/Uses.php': '<?php\nfunction run() {\n  $g = new Greeter();\n  $g->hello();\n}\n',
     'web/modules/custom/foo/foo.module': '<?php\nfunction foo_help() {\n  return 1;\n}\n',
   };
   for (const [rel, body] of Object.entries(files)) {
@@ -66,7 +65,7 @@ function writeFixture(root: string): void {
     chmodSync(join(root, rel), 0o777);
 }
 
-const dockerArgs = (image: string, name: string, fixture: string) => [
+const dockerArgs = (image: string, name: string, fixture: string, extra: string[] = []) => [
   'run',
   '-i',
   '--rm',
@@ -78,6 +77,7 @@ const dockerArgs = (image: string, name: string, fixture: string) => [
   'node',
   '-v',
   `${fixture}:${WORKDIR}`,
+  ...extra,
   '--entrypoint',
   SERENA_MCP_LAUNCHER,
   image,
@@ -151,14 +151,48 @@ async function session(image: string, name: string, fixture: string): Promise<vo
     send({ method: 'notifications/initialized' });
     const { tools = [] } = await request('tools/list', {});
     const names = tools.map((t) => t.name).sort();
-    if (names.join() !== TOOLS.join()) throw new Error(`tools/list is ${names.join(', ')}`);
-    const found = await request('tools/call', {
-      name: 'find_symbol',
-      arguments: { name_path_pattern: 'foo_help' },
+    if (names.join() !== SERENA_MCP_TOOLS.join())
+      throw new Error(`tools/list is ${names.join(', ')}`);
+    const call = async (tool: string, args: object) => {
+      const reply = await request('tools/call', { name: tool, arguments: args });
+      return {
+        isError: reply.isError,
+        text: (reply.content ?? []).map((c) => c.text ?? '').join(' '),
+      };
+    };
+    const found = await call('find_symbol', {
+      name_path_pattern: 'foo_help',
+      relative_path: 'web/modules/custom/foo/foo.module',
     });
-    const text = (found.content ?? []).map((c) => c.text ?? '').join(' ');
-    if (found.isError || !text.includes('foo.module'))
-      throw new Error(`find_symbol did not find foo_help in foo.module: ${text.slice(0, 200)}`);
+    if (found.isError || !found.text.includes('foo.module'))
+      throw new Error(
+        `find_symbol did not find foo_help in foo.module: ${found.text.slice(0, 200)}`,
+      );
+
+    const refusals: [string, object][] = [
+      ['find_symbol', { name_path_pattern: 'foo_help' }],
+      ['find_symbol', { name_path_pattern: 'foo_help', relative_path: '.' }],
+      ['find_symbol', { name_path_pattern: 'foo_help', relative_path: 'src' }],
+      ['find_referencing_symbols', { name_path: 'Greeter', relative_path: '' }],
+      [
+        'find_declaration',
+        { relative_path: '', regex: 'new (Greeter)', containing_symbol_name_path: 'run' },
+      ],
+    ];
+    for (const [tool, args] of refusals) {
+      const { text } = await call(tool, args);
+      if (!text.includes('must name one file'))
+        throw new Error(`${tool} ${JSON.stringify(args)} was not refused: ${text.slice(0, 200)}`);
+    }
+
+    const declared = await call('find_declaration', {
+      relative_path: 'src/Uses.php',
+      regex: 'new (Greeter)',
+    });
+    if (declared.isError || !declared.text.includes('src/Greeter.php'))
+      throw new Error(
+        `find_declaration did not reach src/Greeter.php: ${declared.text.slice(0, 200)}`,
+      );
   } finally {
     child.stdin.end();
     spawnSync('docker', ['rm', '-f', name], { timeout: DEADLINE_MS });
@@ -167,6 +201,7 @@ async function session(image: string, name: string, fixture: string): Promise<vo
 
 export async function checkSerenaLauncher(image: string): Promise<void> {
   const fixture = mkdtempSync(join(tmpdir(), 'haive-serena-check-'));
+  const offDir = mkdtempSync(join(tmpdir(), 'haive-serena-off-'));
   const name = `serena-launcher-check-${randomBytes(4).toString('hex')}`;
   try {
     writeFixture(fixture);
@@ -174,6 +209,25 @@ export async function checkSerenaLauncher(image: string): Promise<void> {
     await session(image, name, fixture);
     const after = treeState(fixture);
     if (after !== before) throw new Error(`the project changed:\n${after}`);
+
+    const marker = join(offDir, 'marker');
+    writeFileSync(marker, '');
+    const off = spawnSync(
+      'docker',
+      dockerArgs(image, `${name}-off`, fixture, ['-v', `${marker}:${SERENA_MCP_OFF_MARKER}:ro`]),
+      {
+        input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'haive-check', version: '1' } } })}\n`,
+        encoding: 'utf8',
+        timeout: DEADLINE_MS,
+      },
+    );
+    if (off.status !== 1 || off.stdout !== '' || !off.stderr.includes('navigation turned off'))
+      throw new Error(
+        `a run with navigation off was not refused (exit ${off.status}): ${off.stderr.slice(-200)}`,
+      );
+
+    const verdict = await probeSerenaImage(image);
+    if (verdict !== 'ok') throw new Error(`the run's probe said ${verdict}`);
 
     mkdirSync(join(fixture, '.haive', 'worktrees'), { recursive: true });
     // Its own name: the first container may still be removing itself.
@@ -188,8 +242,11 @@ export async function checkSerenaLauncher(image: string): Promise<void> {
         `a repository root was not refused (exit ${refused.status}): ${refused.stderr.slice(-200)}`,
       );
   } finally {
-    spawnSync('docker', ['rm', '-f', name, `${name}-root`], { timeout: DEADLINE_MS });
+    spawnSync('docker', ['rm', '-f', name, `${name}-off`, `${name}-root`], {
+      timeout: DEADLINE_MS,
+    });
     rmSync(fixture, { recursive: true, force: true });
+    rmSync(offDir, { recursive: true, force: true });
   }
 }
 

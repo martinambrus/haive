@@ -45,6 +45,7 @@ describe('HAIVE_MCP_SERVER_NAMES', () => {
       customServerPath: '/haive/haive-custom-mcp.mjs',
       customApiUrl: 'http://api:3001',
       ...INTEGRATIONS,
+      includeSerena: true,
     });
     const names = everything.map((s) => s.name);
     expect(names).toContain(SERVER_NAME);

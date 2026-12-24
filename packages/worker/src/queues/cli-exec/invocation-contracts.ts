@@ -194,6 +194,7 @@ export interface InvocationSinks {
   model?(model: ObservedModel): void;
   turnSent?(): void;
   turnAccepted?(): void;
+  mcpStartFailed?(server: string): void;
   /** A kernel-owned phase deadline, distinct from an external cancellation. */
   phaseDeadline?(): void;
 }

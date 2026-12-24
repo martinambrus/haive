@@ -20,6 +20,7 @@ export const HAIVE_MCP_SERVER_NAMES = [
   'ddev-control',
   'haive-custom',
   'haive-integrations',
+  'haive-serena',
 ] as const;
 
 export function isHaiveMcpServer(name: string): boolean {

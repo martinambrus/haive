@@ -11,6 +11,14 @@ export const SERENA_MCP_ROOT = `/opt/haive-serena-${SERENA_MCP_VERSION}`;
 export const SERENA_MCP_PYTHON = `${SERENA_MCP_ROOT}/venv/bin/python`;
 export const SERENA_MCP_LAUNCHER = `${SERENA_MCP_ROOT}/bin/haive-serena`;
 export const SERENA_MCP_IMAGE_LABEL = 'haive.serena-mcp';
+export const SERENA_MCP_TOOLS = [
+  'find_declaration',
+  'find_referencing_symbols',
+  'find_symbol',
+  'get_diagnostics_for_file',
+  'get_symbols_overview',
+] as const;
+export const SERENA_MCP_OFF_MARKER = '/haive/serena-off';
 
 const CONTEXT_FILES = [
   'serena-mcp-requirements.txt',

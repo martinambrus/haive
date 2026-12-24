@@ -1473,10 +1473,10 @@ Token acceptance still does not prove that the named release exists. Repository 
 columns default to NULL; boot does not seed them. The core Dockerfile's RTK ARG comes
 from the shipped default/operator build environment, never a repository pin.
 
-## Optional Serena MCP install layer (P1)
+## Optional Serena MCP server (codex, gemini, antigravity)
 
-P1 installs assets only; no default MCP server, CLI configuration, capability flag, prompt or
-readiness rule uses Serena yet, so no agent sees a difference. `serena-mcp-pin.ts` adds the layer
+The image layer installs the assets; `resolveMcpExtraFiles` declares the server for a task's
+worktree runs (below). No prompt names it yet. `serena-mcp-pin.ts` adds the layer
 to a composed image when its provider is catalogued, MCP-capable and lacks native/plugin LSP
 support (today codex, gemini and antigravity), the task owner's provider of that name is enabled,
 and the repository's current `lspServers` selection holds PHP (`intelephense`).
@@ -1491,8 +1491,8 @@ back as before; P1 adds nothing to core/provider images.
 of 2026-12-24 a TypeScript server on the Haive repository peaked at 4,934 MiB, and under the
 4,472 MiB per-container cap of that 24 GB host it died at the cap (the cap is 4,096 MiB on a 16 GB
 host). The other accepted choices: the repository's Tooling `lspServers` selection is the opt-in;
-P2 will reach only worktree steps with a built environment image; `supportsLsp` is not split into
-`lspBridge` (P3 dropped); five tools instead of ten.
+the server reaches only worktree steps whose image holds a working layer; `supportsLsp` is not split
+into `lspBridge` (P3 dropped); five tools instead of ten.
 
 The layer carries `LABEL haive.serena-mcp="2.1.0"` and `haive.serena-mcp.libc="glibc"`.
 The labels name the requested recipe and its libc requirement, not proof of installation.
@@ -1501,8 +1501,8 @@ On a base where `getconf GNU_LIBC_VERSION` fails (Alpine/musl included), the ins
 before downloads or tree creation; the PHP fallback is also skipped. The shared Node prerequisite
 may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found that locked
 psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing `cc`.
-P2 must check glibc compatibility AND the versioned tree's `install.sha256` before declaring a
-server; a label alone cannot certify this optional installation. Its ordered context digest covers
+A label alone cannot certify this optional installation, so a run starts the server once before it
+declares it (below). The layer's ordered context digest covers
 the installer, both Python locks, the launcher and five JSON configuration files, so any of them
 changes the composed tag.
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
@@ -1555,13 +1555,37 @@ user's `~/.config/intelephense`. The external project folder exists BEFORE the s
 because Serena falls back to the repository's own `.serena` when the configured folder is missing;
 without it the server writes `.serena/.gitignore` and `.serena/cache` into the project. So a
 committed `.serena/project.yml` is ignored and nothing is created in the project. The server is the
-isolated interpreter (`python -I -c 'from serena.cli import top_level; top_level()'`) on stdio with
-the dashboard and GUI off. **A task repository is never trusted:** `trusted_project_path_patterns`
+isolated interpreter (`python -I -c`) on stdio with the dashboard and GUI off. Before it starts
+Serena it replaces `SolidLanguageServer.request_full_symbol_tree`, the only whole-project symbol
+walk, so a symbol call with no file or with a directory answers a tool error that says to search the
+text for the file first; a renamed method stops the start. The launcher also refuses to start when
+`/haive/serena-off` exists. **A task repository is never trusted:** `trusted_project_path_patterns`
 is `[]` and no task path goes into the layer.
 
-**What it does not answer.** Under `vendor/` and gitignored paths an explicit path is an error, an
-unscoped `find_symbol` returns `[]` with no error, and references into them are dropped. An empty
-answer is therefore not proof of absence.
+**What it does not answer.** A symbol call must name a file. Under `vendor/` and gitignored paths an
+explicit path is an error and references into them are dropped. An empty answer is therefore not
+proof of absence.
+
+**Declaring it.** `resolveMcpExtraFiles` asks `resolveSerenaNavigation`
+(`sandbox/serena-navigation.ts`), which declares `haive-serena` only when the CLI is codex, gemini or
+antigravity, the run is a worktree run that is not `rag_only`, `none` or a snapshot, the
+repository's `lsp_servers` holds PHP (a selection Haive cannot read counts as not selected) and the
+run's image passes a probe. The terminal and the benchmarks never pass `includeSerena`. The probe
+wants the image label, then starts the launcher on a one-file project in a throwaway container
+(`--network none`, at most 45 s, removed) and asks for exactly the five tools and one answer. A
+success or a definite failure (exit 3, 126 or 127) is kept per image id; a timeout or a docker error
+is asked again on the next run, and every miss fails closed. A task on a repository that selects PHP
+gets one `navigation.skipped` event per provider and reason (`no_environment_image`, `no_layer`,
+`probe_failed`).
+
+A server declared earlier leaves the CLI's task volume on the next run that resolves MCP and fails
+the gate, through the same marker-driven merge as every Haive server. A `step_summary` run skips
+that step and boots what the volume holds, so codex, gemini and antigravity summary runs mount an
+empty `/haive/serena-off`, which the launcher refuses on.
+
+A start failure during a run: codex app-server reports `mcpServer/startupStatus/updated`, and a
+`failed` status for `haive-serena` writes one `navigation.start_failed` task event. `codex exec`,
+gemini and agy report nothing Haive reads, so their start failure stays unshown.
 
 **Memory** (2026-12-24, one run per row, `--network none`, 6 GiB limit, container `memory.peak`;
 the last two columns are the two processes' peak RSS, all in MiB):
@@ -1580,18 +1604,22 @@ the last two columns are the two processes' peak RSS, all in MiB):
   and none hangs, so a tree that outgrows the cap loses tool calls, not the agent run. But
   `get_diagnostics_for_file` then answers `{}`, as for a clean file.
 - The cap bounds intelephense only. A path-less `find_symbol` asks for every file's symbols and
-  Serena keeps them, so its process grows to 1 and 2 GiB; the first such call took 40 to 68 s,
-  and codex allows a tool 60 s by default.
-- Beside an agent that peaks at 1,736 MiB, the Magento tree with one path-less search adds up to
-  5,049 MiB, above a 4,096 MiB container cap; path-scoped use adds up to 2,839 MiB, above the
-  2,048 MiB agent planning weight. These are sums, not measured combined peaks. P2 must settle
-  this before it declares the server. See [Runtime and agent capacity](runtime-capacity.md).
+  Serena keeps them, so its process grew to 1 and 2 GiB and the first call took 40 to 68 s. The
+  launcher refuses it, and no CLI timeout, container limit or `AGENT_WEIGHT_MB` changed (codex's
+  tool timeout defaults to 300 s in the 0.179.0 source; its public docs say 60).
+- The heaviest call left is `find_referencing_symbols` on a widely used symbol: on the Magento tree
+  `__` (about 3,600 referencing files, 12,923 references) peaked at 1,656 MiB in 39 s and answered
+  that the result was too long. Beside an agent that peaks at 1,736 MiB that is 3,392 MiB, under a
+  4,096 MiB container cap and above the 2,048 MiB agent planning weight. These are sums, not measured
+  combined peaks. See [Runtime and agent capacity](runtime-capacity.md).
 
 The arm64 architecture job (`scripts/check-cli-arch.ts`) composes each eligible provider with PHP,
 imports the isolated package offline as node and runs `scripts/check-serena-launcher.ts` on one of
 those images: `tools/list` is exactly the five tools beside a hostile committed
-`.serena/project.yml`, a Drupal symbol is found, nothing changes in the project and a repository
-root is refused. No arm64 run was made locally.
+`.serena/project.yml`, a Drupal symbol is found in its file, a call with no file or a directory is
+refused, `find_declaration` reaches another file, the run's own probe says `ok`, a run with
+`/haive/serena-off` and a repository root are refused and nothing changes in the project. No arm64
+run was made locally.
 
 Acceptance (2026-12-24, amd64) built the composed codex image with a PHP selection on the existing
 local core and ran it as node with no network. Beyond the checks above it answered symbol
@@ -1643,8 +1671,10 @@ tree and the memory figures above; remove probe resources.
 selections, captured from the reviewed origin/main fixtures. Intentional changes to runtime tools,
 provider codegen or Claude recipes must regenerate and review these expected outputs; never
 refresh them merely to silence a Serena regression. The structural no-Serena equality check stays.
-Rollback is code-only: remove the optional layer gate before removing assets. Existing images keep
-their files; P1 has no server or database state to undo. Never alter a retained verified reference.
+Rollback is code-only: stop passing `includeSerena` to stop declaring the server, and remove the
+optional layer gate before removing assets. Existing images keep their files. A task volume that
+holds a `haive-serena` entry loses it on its next run; there is no database state to undo (the task
+events stay). Never alter a retained verified reference.
 
 ## Optional composed LSP recipes
 

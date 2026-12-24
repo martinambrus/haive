@@ -34,6 +34,7 @@ import {
   type DockerVolumeMount,
 } from '../../sandbox/docker-runner.js';
 import { imageCarriesGitMcp } from '../../sandbox/git-mcp-pin.js';
+import { resolveSerenaNavigation } from '../../sandbox/serena-navigation.js';
 import {
   SANDBOX_WORKDIR,
   SANDBOX_USER_HOME,
@@ -193,6 +194,7 @@ export interface McpResolution {
   /** CLI args the caller must append to spec.args so the binary actually
    *  loads the bind-mounted MCP config (e.g. claude-code's `--mcp-config`). */
   extraArgs: string[];
+  serenaDeclared?: true;
 }
 
 const CDP_PROBE_ATTEMPTS = 3;
@@ -467,6 +469,15 @@ export async function resolveMcpExtraFiles(
       { image: sandboxImage },
       'sandbox image carries no baked git MCP server, so it is not declared',
     );
+  const serenaDeclared = await resolveSerenaNavigation(db, {
+    taskId,
+    providerName,
+    sandboxImage,
+    ragOnly,
+    hasWorktree,
+    runner,
+  });
+  const serena = serenaDeclared ? { serenaDeclared: true as const } : {};
 
   const servers = buildDefaultMcpServers({
     repoPath: sandboxWorkdir,
@@ -507,6 +518,7 @@ export async function resolveMcpExtraFiles(
     // At a repository root, an fs-safe lookup anchored at its storage root must also prove
     // `.git` is a real directory: an absent entry, gitfile or link cannot start the server.
     includeGit: gitDeclared,
+    includeSerena: serenaDeclared,
     // `filesystem` survives a rag-only run because grounding on disk is still the job. A
     // REPO-LESS run is the one case where that argument runs out: its workspace is an empty
     // scratch directory, so the server would announce eleven tools over nothing. Declaring it
@@ -617,7 +629,7 @@ export async function resolveMcpExtraFiles(
       requireWritten(
         await mergeGeminiMcpIntoSettings(taskId, serversToJsonObject(servers, userServers)),
       );
-      return { files: serverFiles, extraArgs: [] };
+      return { files: serverFiles, extraArgs: [], ...serena };
     case 'cli-merge': {
       const diagnostics = { failedNames: [] as readonly string[] };
       const merged = await mergeCliMcpIntoTaskVolume(
@@ -635,17 +647,18 @@ export async function resolveMcpExtraFiles(
           ? `the CLI's MCP configuration could not be written to its task volume (the \`mcp add\` of ${describeInvalidTools(failed)} failed)`
           : undefined,
       );
-      return { files: serverFiles, extraArgs: [] };
+      return { files: serverFiles, extraArgs: [], ...serena };
     }
     case 'volume-write':
       requireWritten(
         await writeMcpFileIntoTaskVolume(taskId, providerName, config.path, config.content),
       );
-      return { files: serverFiles, extraArgs: [] };
+      return { files: serverFiles, extraArgs: [], ...serena };
     case 'bind':
       return {
         files: [{ containerPath: config.path, content: config.content }, ...serverFiles],
         extraArgs: config.cliArgs ?? [],
+        ...serena,
       };
   }
 }

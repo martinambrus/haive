@@ -7,6 +7,7 @@ import {
   type CliProviderName,
 } from '@haive/shared';
 import { GIT_MCP_PYTHON } from './git-mcp-pin.js';
+import { SERENA_MCP_LAUNCHER } from './serena-mcp-pin.js';
 
 const EMPTY_MCP_SETTINGS = '{\n  "mcpServers": {}\n}\n';
 
@@ -71,6 +72,7 @@ export interface BuildDefaultMcpServersOptions {
   databaseUrl?: string;
   includeFilesystem?: boolean;
   includeGit?: boolean;
+  includeSerena?: boolean;
   includeChromeDevtools?: boolean;
   /** When set, chrome-devtools connects to this already-running browser's CDP
    *  endpoint (the headed Chrome on the task's DDEV runner desktop) instead of
@@ -383,6 +385,10 @@ export function buildDefaultMcpServers(opts: BuildDefaultMcpServersOptions): Mcp
     });
   }
 
+  if (opts.includeSerena === true) {
+    servers.push({ name: 'haive-serena', command: SERENA_MCP_LAUNCHER, args: [opts.repoPath] });
+  }
+
   return servers;
 }
 
@@ -535,9 +541,8 @@ export function serversToJsonObject(
 }
 
 /** Deliberately ignores McpServerSpec.timeout. The TOML CLIs express a per-tool cap as
- *  `tool_timeout_sec` (seconds), and codex already defaults it to 60s — tighter than the
- *  cap the JSON side needs. Rendering our millisecond value here would either be read as
- *  seconds or, at 300, loosen codex from 60s to five minutes. */
+ *  `tool_timeout_sec` (seconds); codex's default is 300s in the 0.179.0 source (its public docs
+ *  say 60). Our millisecond value rendered here would be read as seconds. */
 function codexTomlBlock(
   name: string,
   command: string,

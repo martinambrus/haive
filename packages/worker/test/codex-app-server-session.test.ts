@@ -640,3 +640,24 @@ describe('createCodexAppServerSession contextWindow', () => {
     expect(session.getTokenUsage()).toBeNull();
   });
 });
+
+describe('codex app-server MCP startup status', () => {
+  const status = (params: unknown) => note('mcpServer/startupStatus/updated', params);
+
+  it('reports a failed server', () => {
+    const onMcpStartupFailed = vi.fn();
+    const { session } = acceptedSession({ onMcpStartupFailed });
+    session.onChunk(status({ name: 'haive-serena', status: 'failed', error: 'boom' }));
+    expect(onMcpStartupFailed.mock.calls).toEqual([['haive-serena']]);
+  });
+
+  it.each([
+    ['a ready server', { name: 'haive-serena', status: 'ready' }],
+    ['a nameless failure', { status: 'failed' }],
+  ])('stays quiet for %s', (_name, params) => {
+    const onMcpStartupFailed = vi.fn();
+    const { session } = acceptedSession({ onMcpStartupFailed });
+    session.onChunk(status(params));
+    expect(onMcpStartupFailed).not.toHaveBeenCalled();
+  });
+});
