@@ -221,8 +221,14 @@ cliPricingRoutes.post('/prices', async (c) => {
     throw new HttpError(400, 'at least one rate must be set');
   }
 
-  const now = new Date();
   const row = await db.transaction(async (tx) => {
+    // The live-row index cannot stop a second vendor-wide row (NULL providers never collide), so
+    // writes for one (provider, model) run one at a time. `now` is read under the lock, which
+    // keeps a row's close after its start.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`manual-model-price:${body.provider ?? ''}:${modelKey}`}, 0))`,
+    );
+    const now = new Date();
     await tx
       .update(schema.cliModelPrices)
       .set({ effectiveTo: now })
