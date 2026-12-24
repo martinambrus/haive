@@ -1307,7 +1307,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:16Z · last: 
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:21Z · last: 2026-12-24T22:21Z · (fixing items 3-5, 7, 10-13; 1, 2, 6, 8, 9 to be parked) · VL-P1 landed #1441 2026-12-15 · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:21Z · last: 2026-12-24T22:57Z · (in review as PR 1654: items 3, 4, 7, 10-13 fixed; 5 dropped; 1, 2, 6, 8, 9 parked as diminishing returns; T901 filed) · VL-P1 landed #1441 2026-12-15 · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
 
 1. `wouldRequireAcceptance` ignores a pass's omitted flags, and sibling DAG worktrees share high-water identities for the same path and marker (`_check-tamper.ts` ~:408). Matters only for enforce (plan D5). REGRESSION (P1-added).
 2. On mode, P6's taint and `protectedChanged` logic sees P1's wider path class (`_fix-test-store.ts` ~:536), so a masked P1-added path stops later content retention for the whole task. Accepted in fix round 2; REGRESSION, rare.
@@ -1770,6 +1770,14 @@ Every write that changes a project-state record file creates a stage folder unde
 status: open 2026-12-24 · kind: design · found: T896 driver (TASKS_02, PR 1653) · priority: P4
 
 On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, reinstates and untracks start unticked and conflicts default to skip (~:648, :673, :697, :715, :738), so an entry the first attempt already applied and the person now leaves unticked is not listed (~:223, ~:1228). Verified for a rules removal (T896 evidence `fnf-retry-unticked.log`): disk has no region, HEAD keeps it, the artifact row stays live, and a rollback has nothing to restore. The other actions are from code reading. PRE-EXISTING. Needs a decision: restore the earlier attempt's change, or list it for commit regardless. Also low, same area: a claim file removed by an attempt that dies after its record write is not listed on Retry (~:1961-1973), so HEAD keeps it and `git status` shows it deleted.
+
+### T901 · FNF[check-tamper-tables] · check-tamper framework table leftovers after T825
+
+status: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
+
+1. `worker/src/step-engine/steps/workflow/_check-tamper.ts` ~:263: Pest `it()`/`test()` calls are not counted, so removing Pest tests raises no `test-count-drop`. PRE-EXISTING.
+2. Same file ~:388: the config and call retry rules report `retries: 0` or `jest.retryTimes(0)` as added retries (the T825 declaration rule skips a literal 0; these older rules do not). PRE-EXISTING.
+3. `worker/test/09-gate-2-verify-approval.test.ts` ~:1335: the mock database has no `select`, so passing runs log warnings. PRE-EXISTING, low.
 
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
