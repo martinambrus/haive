@@ -490,9 +490,12 @@ from prose. Live judge calibration is a separate S5c gate. Invalid keys return n
 readiness; runtime admission remains the runner's responsibility.
 
 Runtime defaults are `maxClaims: 128`, `maxNodes: 32`, `maxDepth: 8`,
-`maxClaimChars: 4096`, `maxExcerptChars: 16384`, `lineTolerance: 0`, `maxChecks: 256`,
+`maxClaimChars: 4096`, `maxExcerptChars: 65536`, `lineTolerance: 0`, `maxChecks: 256`,
 `maxUnmatchedClaims: 256`, `maxTouchedTests: 256`, `maxGradeBytes: 524288`,
-`maxChangedFiles: 40`, `maxChangedFileChars: 131072`. Changed-file text limits
+`maxChangedFiles: 40`, `maxChangedFileChars: 131072`. Above an excerpt cap of 16,384,
+a pending grade over fifteen sixteenths of `maxGradeBytes` keeps its judge items
+with their excerpts withheld and marked truncated, which the judge refuses.
+Changed-file text limits
 count code points per file; oversized files/arrays produce an invalid grade rather
 than an implicit cut. S5b must preserve `truncated: true` when it cuts upstream.
 Codec defaults for bytes, entries and depth are also recorded. All limits are

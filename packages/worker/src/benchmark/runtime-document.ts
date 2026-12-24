@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { admissionCapsSchema, idSchema } from '@haive/module-benchmarks/contracts';
+import type { JudgePromptRefusalReason } from '@haive/module-benchmarks/judge';
 import { assertSafeData } from '@haive/module-benchmarks/pack-codec';
 import {
   MAX_RUN_CPUS,
@@ -103,6 +104,7 @@ export class RuntimePlanRefusal extends Error {
   constructor(
     readonly code: RuntimeRefusalCode,
     readonly detail?: CalibrationPlanCode | 'family_excluded',
+    readonly reason?: JudgePromptRefusalReason,
   ) {
     super(code);
     this.name = 'RuntimePlanRefusal';

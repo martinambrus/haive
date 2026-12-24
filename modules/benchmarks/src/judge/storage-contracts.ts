@@ -6,6 +6,7 @@ import {
   effortSchema,
   hashSchema,
   idSchema,
+  secretRefusalSchema,
 } from '../contracts.js';
 import { JUDGE_LIMITS, factVerdictSchema, observationIdentitySchema } from './contracts.js';
 
@@ -131,6 +132,7 @@ export const judgeResultSchema = z
     usage: data,
     cost: data,
     admissionUsage: admissionUsageSchema,
+    secretRefusal: secretRefusalSchema.optional(),
   })
   .refine(
     (r) => r.startedAt === null || Date.parse(r.startedAt) <= Date.parse(r.endedAt),

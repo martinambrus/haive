@@ -7,7 +7,7 @@ import {
   type JudgeOptions,
   type JudgeResult,
 } from '@haive/module-benchmarks/judge';
-import { assertSafeData, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { assertSafeData, SecretRefusal, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
   JUDGE_VIOLATIONS,
   type JudgeEligibilityInput,
@@ -354,6 +354,7 @@ export function settleJudge(
     effortDecision: e.evidence?.effortDecision ?? null,
     observedCliVersion: e.evidence?.observedCliVersion ?? null,
     secretRefused: e.secretRefused,
+    secretRefusal: e.secretRefusal,
     outputRefused: e.outputRefused,
     artifact: { ref: null, preApplyHash: null, postApplyHash: null },
     touchedTests: [],
@@ -452,6 +453,7 @@ export function settleJudge(
         : null,
     usage: run.usage,
     cost: run.cost,
+    ...(run.secretRefusal ? { secretRefusal: run.secretRefusal } : {}),
     admissionUsage: { tokens: positiveOrNull(adm.tokens), usd: positiveOrNull(adm.usd) },
   };
 }
@@ -465,7 +467,9 @@ export function settleJudgeSafely(
   try {
     assertSafeData(result);
     return result;
-  } catch {
-    return settleJudge({ ...e, secretRefused: true }, opts);
+  } catch (error) {
+    const secretRefusal =
+      e.secretRefusal ?? (error instanceof SecretRefusal ? error.secretRefusal : undefined);
+    return settleJudge({ ...e, secretRefused: true, secretRefusal }, opts);
   }
 }

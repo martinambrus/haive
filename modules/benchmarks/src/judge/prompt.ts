@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { canonicalFamilySchema, type CanonicalFamily } from './contracts.js';
 import { idSchema } from '../contracts.js';
 import type { JudgeItem } from '../graders/common.js';
-import { canonicalJson, sha256 } from '../pack-codec.js';
+import { canonicalJson, JsonLimitError, sha256 } from '../pack-codec.js';
 import { FAMILY_MAP, familyOf, type FamilyMap } from './policy.js';
 import {
   JUDGE_PROTOCOL_VERSION,
@@ -39,6 +39,32 @@ export type JudgePromptInput = {
   /** Optional additional labels cannot replace the derived minimum. */
   hiddenLabels?: readonly string[];
 };
+export type JudgePromptRefusalReason =
+  'truncated' | 'unavailable' | 'unblinded' | 'size' | 'invalid';
+export class JudgePromptRefusal extends Error {
+  constructor(
+    message: string,
+    readonly reason: JudgePromptRefusalReason,
+  ) {
+    super(message);
+    this.name = 'JudgePromptRefusal';
+  }
+}
+/** A limit still refuses; the reason comes from structured issue fields, never message text. */
+function sized<T>(build: () => T): T {
+  try {
+    return build();
+  } catch (error) {
+    if (error instanceof JsonLimitError) throw new JudgePromptRefusal(error.message, 'size');
+    if (error instanceof z.ZodError) {
+      const size = error.issues.every(
+        (i) => i.code === 'too_big' || (i.code === 'custom' && i.params?.reason === 'size'),
+      );
+      throw new JudgePromptRefusal(error.message, size ? 'size' : 'invalid');
+    }
+    throw error;
+  }
+}
 const identityLabel = z.string().trim().min(1).max(256);
 const identityEvidenceSchema = z.strictObject({
   contestant: z.strictObject({
@@ -169,15 +195,18 @@ export function buildJudgePrompt(
 ): BuiltJudgePrompt {
   const limits = judgeLimits(options);
   if (!input.seed.trim() || input.seed.length > 256 || !input.seed.isWellFormed())
-    throw new Error('Invalid shuffle seed');
+    throw new JudgePromptRefusal('Invalid shuffle seed', 'invalid');
   if (!input.items.length || input.items.length > limits.maxItems)
-    throw new Error('Judge item count limit');
+    throw new JudgePromptRefusal('Judge item count limit', 'size');
   if (new Set(input.items.map((i) => i.criterionId)).size !== input.items.length)
-    throw new Error('Duplicate source criterion');
-  for (const item of input.items) {
-    idSchema.parse(item.criterionId);
-    if (item.truncated || item.unavailableReason) throw new Error('Incomplete judge evidence');
-  }
+    throw new JudgePromptRefusal('Duplicate source criterion', 'invalid');
+  for (const item of input.items) idSchema.parse(item.criterionId);
+  const incomplete = input.items.some((i) => i.truncated)
+    ? 'truncated'
+    : input.items.some((i) => i.unavailableReason)
+      ? 'unavailable'
+      : null;
+  if (incomplete) throw new JudgePromptRefusal('Incomplete judge evidence', incomplete);
   const permutation = seededCriterionMapping(
     input.seed,
     input.items.map((i) => i.criterionId),
@@ -185,16 +214,18 @@ export function buildJudgePrompt(
   );
   const byId = new Map(input.items.map((item) => [item.criterionId, item]));
   const ordered = permutation.map((p) => byId.get(p.criterionId)!);
-  const request = makeJudgeRequestSchema(limits).parse({
-    context: input.context,
-    items: ordered.map((item, i) => ({
-      criterionId: permutation[i]!.requestId,
-      fact: item.fact,
-      grounding: item.grounding,
-      excerpt: item.excerpt,
-    })),
-  });
-  const data = canonicalJson(request, { jsonBytes: limits.maxRequestBytes });
+  const request = sized(() =>
+    makeJudgeRequestSchema(limits).parse({
+      context: input.context,
+      items: ordered.map((item, i) => ({
+        criterionId: permutation[i]!.requestId,
+        fact: item.fact,
+        grounding: item.grounding,
+        excerpt: item.excerpt,
+      })),
+    }),
+  );
+  const data = sized(() => canonicalJson(request, { jsonBytes: limits.maxRequestBytes }));
   const labels = derivedIdentityLabels(input, map);
   // Inspect decoded strings too: JSON escaping must not hide a known label.
   const texts = (value: unknown): string[] =>
@@ -210,11 +241,13 @@ export function buildJudgePrompt(
     .join('\n')
     .toLowerCase();
   if (labels.some((label) => containsIdentity(dynamicText, label)))
-    throw new Error('Unblinded judge request');
+    throw new JudgePromptRefusal('Unblinded judge request', 'unblinded');
   // Bounds have been checked before wrapping; never cut a finished fence/prompt.
   const prompt = renderJudgeRequest(request);
-  if (Buffer.byteLength(prompt) > limits.maxPromptBytes) throw new Error('Judge prompt byte limit');
-  if (Buffer.byteLength(data) > limits.maxRequestBytes) throw new Error('Judge request byte limit');
+  if (Buffer.byteLength(prompt) > limits.maxPromptBytes)
+    throw new JudgePromptRefusal('Judge prompt byte limit', 'size');
+  if (Buffer.byteLength(data) > limits.maxRequestBytes)
+    throw new JudgePromptRefusal('Judge request byte limit', 'size');
   return {
     protocolVersion: JUDGE_PROTOCOL_VERSION,
     seed: input.seed,

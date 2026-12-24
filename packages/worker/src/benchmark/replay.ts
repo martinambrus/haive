@@ -1,11 +1,17 @@
-import type { Grade, Pack, PackManifest } from '@haive/module-benchmarks/contracts';
+import type { Grade, Pack, PackManifest, SecretLocation } from '@haive/module-benchmarks/contracts';
 import { gradeInputSchema } from '@haive/module-benchmarks/contracts';
-import { gradeCandidate, readGradingKey, toGradeDto } from '@haive/module-benchmarks/graders';
+import {
+  gradeCandidate,
+  readGradingKey,
+  toGradeDto,
+  type GraderOptions,
+} from '@haive/module-benchmarks/graders';
 import type { FamilyMap, JudgeOptions } from '@haive/module-benchmarks/judge';
 import {
   assertSafeData,
   canonicalJson,
   readPackDirectory,
+  SecretRefusal,
   sha256,
 } from '@haive/module-benchmarks/pack-codec';
 import type { BenchmarkStore } from '@haive/module-benchmarks/store';
@@ -61,6 +67,7 @@ export class ReplayRefusal extends Error {
   constructor(
     readonly code: ReplayRefusalCode,
     readonly judged?: JudgedOutcome,
+    readonly secretRefusal?: SecretLocation,
   ) {
     super(`Replay refused: ${code}`);
     this.name = 'ReplayRefusal';
@@ -75,6 +82,8 @@ export interface ReplayGradeInput {
   output: unknown;
   recorded: unknown;
   graderVersion: string;
+  /** The head grade's own evidence cap, so a later default does not move a stored score. */
+  graderOptions?: GraderOptions;
 }
 
 export interface ReplayGraded {
@@ -145,6 +154,7 @@ export const defaultGrade = (input: ReplayGradeInput): ReplayGraded => {
     input.unitId,
     input.output,
     input.recorded ?? undefined,
+    input.graderOptions,
   );
   return { grade: toGradeDto(candidate), identity: candidate.identity };
 };
@@ -340,12 +350,19 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     }
   }
 
+  const headGrade = head
+    ? await deps.store.getGrade(run.id, head.graderVersion, head.keyHash, head.replayIdentity)
+    : null;
+  const headLimits = headGrade?.breakdown.coverage?.limits as
+    { maxExcerptChars?: unknown } | undefined;
+  const cap = headLimits?.maxExcerptChars;
   const graded = await (deps.grade ?? defaultGrade)({
     pack,
     unitId,
     output: deps.parseAnswer(fixture, gradedText.toString('utf8')),
     recorded,
     graderVersion: req.graderVersion,
+    ...(typeof cap === 'number' ? { graderOptions: { maxExcerptChars: cap } } : {}),
   });
   // The grade port stamps the grader's own version; a request for another one cannot be honoured.
   if (graded.grade.graderVersion !== req.graderVersion)
@@ -430,8 +447,12 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
   try {
     assertSafeData(input);
     assertSafeData(replayDoc);
-  } catch {
-    throw new ReplayRefusal('secret_refused');
+  } catch (err) {
+    throw new ReplayRefusal(
+      'secret_refused',
+      undefined,
+      err instanceof SecretRefusal ? err.secretRefusal : undefined,
+    );
   }
   try {
     artifactRef = await deps.artifacts.putBundle({ kind: 'grade', id: run.id }, [
@@ -450,7 +471,7 @@ export async function replayRun(deps: ReplayDeps, req: ReplayRequest): Promise<R
     ]);
   } catch (err) {
     if (err instanceof ArtifactRefusal && err.code === 'secret')
-      throw new ReplayRefusal('secret_refused');
+      throw new ReplayRefusal('secret_refused', undefined, err.secretRefusal);
     return refuseArtifact(err);
   }
   input.artifactRef = artifactRef;

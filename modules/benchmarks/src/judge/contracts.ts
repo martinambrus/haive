@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { decodeUtf8Strict } from '@haive/shared/fs-safe';
 import { fenceOpener, scanFences } from '@haive/shared/markdown-fences';
 import { hashSchema } from '../contracts.js';
-import { criterionSchema } from '../graders/common.js';
+import { criterionSchema, MAX_JUDGE_EXCERPT_CHARS } from '../graders/common.js';
 import { canonicalJson, JsonLimitError, parseStrictJson } from '../pack-codec.js';
 
 export const JUDGE_PROTOCOL_VERSION = 's5c-protocol-v2';
@@ -10,7 +10,7 @@ export const JUDGE_LIMITS = Object.freeze({
   maxItems: 128,
   maxContextChars: 4096,
   maxFactChars: 4096,
-  maxExcerptChars: 16384,
+  maxExcerptChars: MAX_JUDGE_EXCERPT_CHARS,
   maxGroundingBytes: 32768,
   maxRequestBytes: 512 * 1024,
   maxPromptBytes: 768 * 1024,
@@ -43,12 +43,15 @@ export type CanonicalFamily = z.infer<typeof canonicalFamilySchema>;
 const requestIdSchema = z.string().regex(/^q\d{4}$/);
 const groundingSchema = criterionSchema.shape.judged.unwrap().shape.grounding.unwrap();
 const chars = (max: number, nonempty = false) =>
-  z
-    .string()
-    .refine(
-      (s) => s.isWellFormed() && [...s].length <= max && (!nonempty || s.trim().length > 0),
-      'Judge text limit or invalid/empty text',
-    );
+  z.string().superRefine((s, ctx) => {
+    const invalid = !s.isWellFormed() || (nonempty && !s.trim().length);
+    if (invalid || [...s].length > max)
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Judge text limit or invalid/empty text',
+        params: { reason: invalid ? 'invalid' : 'size' },
+      });
+  });
 export function makeJudgeRequestSchema(options: JudgeOptions = {}) {
   const limits = judgeLimits(options);
   return z
@@ -59,14 +62,17 @@ export function makeJudgeRequestSchema(options: JudgeOptions = {}) {
           z.strictObject({
             criterionId: requestIdSchema,
             fact: chars(limits.maxFactChars, true),
-            grounding: groundingSchema.nullable().refine((g) => {
-              try {
-                canonicalJson(g, { jsonBytes: limits.maxGroundingBytes });
-                return true;
-              } catch {
-                return false;
-              }
-            }, 'Judge grounding byte limit'),
+            grounding: groundingSchema.nullable().refine(
+              (g) => {
+                try {
+                  canonicalJson(g, { jsonBytes: limits.maxGroundingBytes });
+                  return true;
+                } catch {
+                  return false;
+                }
+              },
+              { message: 'Judge grounding byte limit', params: { reason: 'size' } },
+            ),
             excerpt: chars(limits.maxExcerptChars, true),
           }),
         )

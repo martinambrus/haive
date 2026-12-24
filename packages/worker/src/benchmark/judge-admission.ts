@@ -13,6 +13,8 @@ import {
   type JudgeOptions,
   type JudgePromptInput,
   type JudgeResult,
+  JudgePromptRefusal,
+  type JudgePromptRefusalReason,
 } from '@haive/module-benchmarks/judge';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import {
@@ -116,11 +118,12 @@ export const JUDGE_LABEL_LIMIT = 64;
 
 export type BlindPromptResult =
   | { ok: true; built: BuiltJudgePrompt }
-  | { ok: false; code: 'prompt_refused' | 'labels_unbounded' };
+  | { ok: false; code: 'prompt_refused'; reason: JudgePromptRefusalReason }
+  | { ok: false; code: 'labels_unbounded' };
 
 /** C1's buildJudgePrompt behind the controller's own bounds. Any C1 refusal (including the
- *  unblinded one: C1 throws a plain Error, so it is not told apart by code) is counted for the
- *  cell and returned as `prompt_refused`; never thrown to the caller. */
+ *  unblinded one) is counted for the cell and returned as `prompt_refused` with its reason; never
+ *  thrown to the caller. */
 export function buildBlindJudgePrompt(
   input: JudgePromptInput,
   ctx: {
@@ -148,7 +151,11 @@ export function buildBlindJudgePrompt(
     )
       throw e;
     ctx.tally.add(ctx.cellId, 'prompt_refused');
-    return { ok: false, code: 'prompt_refused' };
+    return {
+      ok: false,
+      code: 'prompt_refused',
+      reason: e instanceof JudgePromptRefusal ? e.reason : 'invalid',
+    };
   }
 }
 
@@ -578,6 +585,7 @@ export async function runJudgeObservation(
 
   let response: { artifactRef: string; sha256: string } | null = null;
   let secretRefused = false;
+  let secretRefusal: JudgeResult['secretRefusal'];
   let outputRefused = false;
   const raw = evidence?.outcome?.rawOutput;
   if (typeof raw === 'string' && raw.length > 0) {
@@ -587,8 +595,10 @@ export async function runJudgeObservation(
     } catch (e) {
       // The call is paid and stamped: whatever else the store raised, the reply is recorded as
       // refused output and the observation settles.
-      if (e instanceof ArtifactRefusal && e.code === 'secret') secretRefused = true;
-      else outputRefused = true;
+      if (e instanceof ArtifactRefusal && e.code === 'secret') {
+        secretRefused = true;
+        secretRefusal = e.secretRefusal;
+      } else outputRefused = true;
     }
   }
   await deps.hooks?.at('after_publish');
@@ -610,6 +620,7 @@ export async function runJudgeObservation(
       familyMap: map,
       response,
       secretRefused,
+      secretRefusal,
       outputRefused,
       usedScratch: used,
       sharedReadOnlyVolumes: deps.sharedReadOnlyVolumes ?? [],

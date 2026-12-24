@@ -335,6 +335,15 @@ export const experimentInputSchema = z.strictObject({
 });
 export type ExperimentInput = z.input<typeof experimentInputSchema>;
 export const outcomeSchema = z.enum(['succeeded', 'failed', 'timed_out', 'cancelled', 'unknown']);
+/** Which scanner rule refused and where; never the matched text or its surroundings. */
+export const secretRefusalSchema = z.strictObject({
+  rule: z.enum(['credential assignment', 'provider key', 'private key', 'credential URL']),
+  member: z.string().max(128).optional(),
+  path: z.string().max(1024).optional(),
+  pointer: z.string().max(1024).optional(),
+  line: z.number().int().positive().optional(),
+});
+export type SecretLocation = z.infer<typeof secretRefusalSchema>;
 const observation = dataSchema.nullable();
 export const runResultSchema = z
   .strictObject({
@@ -353,6 +362,7 @@ export const runResultSchema = z
     preApplyHash: hashSchema.nullable(),
     postApplyHash: hashSchema.nullable(),
     admissionUsage: admissionUsageSchema.optional(),
+    secretRefusal: secretRefusalSchema.optional(),
   })
   .refine(
     (r) => r.startedAt === null || Date.parse(r.startedAt) <= Date.parse(r.endedAt),
@@ -431,6 +441,7 @@ export const resultEventSchema = z.strictObject({
   gradeState: z.enum(['graded', 'invalid_output', 'not_run', 'unavailable']),
   gradeRef: gradeIdentitySchema.nullable(),
   artifactRef: artifactRefSchema.nullable(),
+  secretRefusal: secretRefusalSchema.optional(),
 });
 export type ResultEvent = z.infer<typeof resultEventSchema>;
 const packOption = z.string().min(1).max(512);

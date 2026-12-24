@@ -706,6 +706,9 @@ describe('(e) a secret in the answer', () => {
     const r = await runSlot(await deps(w), input(w));
     const result = finalizedResult(r);
     expect(result.exclusions).toContain('secret_refused');
+    expect(result).toMatchObject({
+      secretRefusal: { rule: 'provider key', member: 'answer', line: 1 },
+    });
     expect(result.artifactRef).toBeNull();
     expect(result.usage).toBeNull();
     expect(JSON.stringify(r)).not.toContain(secret);
@@ -1021,6 +1024,26 @@ describe('candidate trees', () => {
     expect(names).toContain(RUN_MEMBER.mutationManifest);
     expect(names).toContain(`blob.${sha256(Buffer.from('two'))}`);
     expect(names).toContain(`blob.${sha256(Buffer.from('new'))}`);
+  });
+  it('names the repository path of a changed file that holds a secret', async () => {
+    const secret = ['ghp', '_', randomBytes(18).toString('hex')].join('');
+    const text = `line one\n${secret}\n`;
+    const base = tree([file('src/a.txt', 'one')]);
+    const result = tree([file('src/a.txt', text)]);
+    const blobs = new Map([[sha256(Buffer.from(text)), Buffer.from(text)]]);
+    const w = world(
+      new FakePort({ execute: () => okEvidence({ candidate: { base, result, blobs } }) }),
+    );
+    const r = finalizedResult(await runSlot(await deps(w), input(w)));
+    expect(r).toMatchObject({
+      secretRefusal: {
+        rule: 'provider key',
+        member: `blob.${sha256(Buffer.from(text))}`,
+        path: 'src/a.txt',
+        line: 2,
+      },
+    });
+    expect(JSON.stringify(r)).not.toContain(secret);
   });
   it('a refused manifest is published without it and settles apply_failed', async () => {
     const base = tree([file('a', 'x')]);

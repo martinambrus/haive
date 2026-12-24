@@ -10,8 +10,9 @@ import {
   effortDecisionSchema,
   runResultSchema,
   type RunResult,
+  type SecretLocation,
 } from '@haive/module-benchmarks/contracts';
-import { assertSafeData } from '@haive/module-benchmarks/pack-codec';
+import { assertSafeData, SecretRefusal } from '@haive/module-benchmarks/pack-codec';
 import type { EffortDecision } from '../cli-adapters/types.js';
 import type { ExecutionOutcome } from '../queues/cli-exec/invocation-contracts.js';
 import { calculateInvocationCost } from '../queues/cli-exec/invocation-completion.js';
@@ -56,6 +57,8 @@ export interface SettlementEvidence {
   effortDecision: EffortDecision | null;
   observedCliVersion: string | null;
   secretRefused: boolean;
+  /** Which rule refused and where; kept only on a refused result. */
+  secretRefusal?: SecretLocation;
   /** The run's output exceeded what an artifact can hold: the same drop as a secret, other exclusion. */
   outputRefused?: boolean;
   artifact: { ref: string | null; preApplyHash: string | null; postApplyHash: string | null };
@@ -322,6 +325,7 @@ export function settle(e: SettlementEvidence): RunResult {
       exclusions: [...exclusions].sort(),
       startedAt: e.dispatchedAt,
       durationMs: e.durationMs,
+      ...(e.secretRefused && e.secretRefusal ? { secretRefusal: e.secretRefusal } : {}),
     });
   }
 
@@ -350,7 +354,9 @@ export function settleSafely(e: SettlementEvidence): RunResult {
   try {
     assertSafeData(result);
     return result;
-  } catch {
-    return settle({ ...e, secretRefused: true });
+  } catch (error) {
+    const secretRefusal =
+      e.secretRefusal ?? (error instanceof SecretRefusal ? error.secretRefusal : undefined);
+    return settle({ ...e, secretRefused: true, secretRefusal });
   }
 }

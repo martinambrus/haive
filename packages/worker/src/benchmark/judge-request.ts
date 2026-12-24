@@ -7,6 +7,7 @@ import {
   type CanonicalFamily,
   type FamilyMap,
   type JudgeOptions,
+  type JudgePromptRefusalReason,
 } from '@haive/module-benchmarks/judge';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import type { BenchmarkStore } from '@haive/module-benchmarks/store';
@@ -201,7 +202,8 @@ export type CandidateRequestResult =
       };
       targetRunId: string;
     }
-  | { ok: false; code: BindingRefusalCode | 'prompt_refused' | 'labels_unbounded' };
+  | { ok: false; code: BindingRefusalCode | 'labels_unbounded' }
+  | { ok: false; code: 'prompt_refused'; reason: JudgePromptRefusalReason };
 
 export async function buildCandidateJudgeRequest(
   port: CandidateBindingProvider,
@@ -233,7 +235,10 @@ export async function buildCandidateJudgeRequest(
       maxLabels: input.maxLabels,
     },
   );
-  if (!prompt.ok) return { ok: false, code: prompt.code };
+  if (!prompt.ok)
+    return prompt.code === 'prompt_refused'
+      ? { ok: false, code: prompt.code, reason: prompt.reason }
+      : { ok: false, code: prompt.code };
   return {
     ok: true,
     built: prompt.built,

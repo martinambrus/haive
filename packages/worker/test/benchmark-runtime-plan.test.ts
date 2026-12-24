@@ -388,7 +388,7 @@ describe('approved runtime plan', () => {
     const s = await setup();
     const first = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
     const policy = first.plan.runtime!.judgingPolicy;
-    expect(policy).toHaveProperty('graderOptions.maxExcerptChars', 16384);
+    expect(policy).toHaveProperty('graderOptions.maxExcerptChars', 64 * 1024);
     expect(policy).toHaveProperty('labels.candidateRecipe', 'target-run-and-slot-v1');
     const changed: any = structuredClone(s.runtime);
     changed.judgingPolicy.graderOptions = { maxExcerptChars: 8192 };

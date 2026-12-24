@@ -626,8 +626,12 @@ describe('D storage', () => {
       const w = await world(withOutcome({ rawOutput: `${replyFor(built)} ${secret}` }));
       const r = finalized(await run(w));
       expect(r.exclusions).toContain('secret_refused');
+      expect(r).toMatchObject({
+        secretRefusal: { rule: 'provider key', line: expect.any(Number) },
+      });
       expect(r.rawResponse).toBeNull();
       expect(r.votes).toBeNull();
+      expect(JSON.stringify(r)).not.toContain(secret);
       expect(JSON.stringify(only(w))).not.toContain(secret);
     });
     it('D an oversized reply is output_overflow with no response', async () => {
@@ -950,6 +954,7 @@ describe('F carry 40/42: the blind prompt wrapper', () => {
     expect(buildBlindJudgePrompt(unblinded, { cellId: 'c1', tally, map: familyMap })).toEqual({
       ok: false,
       code: 'prompt_refused',
+      reason: 'unblinded',
     });
     expect(
       buildBlindJudgePrompt(input(), {
@@ -958,7 +963,7 @@ describe('F carry 40/42: the blind prompt wrapper', () => {
         map: familyMap,
         options: { maxItems: 1 },
       }),
-    ).toEqual({ ok: false, code: 'prompt_refused' });
+    ).toEqual({ ok: false, code: 'prompt_refused', reason: 'size' });
     expect(buildBlindJudgePrompt(input(), { cellId: 'c2', tally, map: familyMap }).ok).toBe(true);
     expect(tally.counts()).toEqual({ c1: { prompt_refused: 2 } });
   });

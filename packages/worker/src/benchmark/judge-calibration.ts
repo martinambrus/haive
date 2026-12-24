@@ -17,6 +17,7 @@ import {
   planCalibrationUnit,
   qualificationKey,
   qualify,
+  JudgePromptRefusal,
   readControlCorpus,
   unitDigest,
   type CalibrationPlanEntry,
@@ -180,7 +181,7 @@ export function planJudgeCalibration(target: CalibrationTarget): PlanResult {
       e instanceof ReferenceError
     )
       throw e;
-    return fail('prompt_refused');
+    return fail('prompt_refused', e instanceof JudgePromptRefusal ? e.reason : 'invalid');
   }
 }
 

@@ -17,12 +17,15 @@ import {
 } from '../pack-codec.js';
 
 export const GRADER_VERSION = 's5a-v4';
+export const MAX_JUDGE_EXCERPT_CHARS = 64 * 1024;
+// The cap before this one. A grade made under it keeps its envelope behaviour, so it replays unchanged.
+const PREVIOUS_JUDGE_EXCERPT_CHARS = 16 * 1024;
 export const GRADER_LIMITS = Object.freeze({
   maxClaims: 128,
   maxNodes: 32,
   maxDepth: 8,
   maxClaimChars: 4096,
-  maxExcerptChars: 16384,
+  maxExcerptChars: MAX_JUDGE_EXCERPT_CHARS,
   lineTolerance: 0,
   maxChecks: 256,
   maxUnmatchedClaims: 256,
@@ -298,7 +301,7 @@ export function limits(options: GraderOptions = {}): GraderLimits {
   for (const [k, cap] of Object.entries({
     maxClaims: 128,
     maxClaimChars: 4096,
-    maxExcerptChars: 16384,
+    maxExcerptChars: MAX_JUDGE_EXCERPT_CHARS,
     maxChecks: 256,
     maxUnmatchedClaims: 256,
     maxTouchedTests: 256,
@@ -625,6 +628,28 @@ function finish(grade: CandidateGrade): CandidateGrade {
     matched: positives.filter((c) => c.passed).map((c) => c.id),
     penalties: grade.criteria.filter((c) => c.penalty && c.passed).map((c) => c.id),
   };
+  // Keep a sixteenth free for a later combine; withheld evidence is pending, not a zero.
+  const room = grade.limits.maxGradeBytes - Math.floor(grade.limits.maxGradeBytes / 16);
+  if (
+    grade.limits.maxExcerptChars > PREVIOUS_JUDGE_EXCERPT_CHARS &&
+    !grade.verdicts.length &&
+    grade.judgeItems.some((i) => i.excerpt) &&
+    !bounded(grade, { jsonBytes: room })
+  )
+    return finish({
+      ...grade,
+      judgeItems: grade.judgeItems.map((i) => ({
+        ...i,
+        excerpt: '',
+        truncated: true,
+        fields: i.fields.map((f) => ({
+          ...f,
+          sourceEndByte: 0,
+          excerptStartByte: 0,
+          excerptEndByte: 0,
+        })),
+      })),
+    });
   if (
     !bounded(grade, { jsonBytes: grade.limits.maxGradeBytes }) &&
     grade.coverage?.envelopeLimit !== true

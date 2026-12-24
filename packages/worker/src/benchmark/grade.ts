@@ -189,13 +189,14 @@ export function createJudgedGrade(deps: {
   let outcome: JudgedOutcome = { state: 'not_applicable' };
   const grade = async (input: ReplayGradeInput): Promise<ReplayGraded> => {
     outcome = { state: 'not_applicable' };
+    const graderOptions = deps.policy?.graderOptions ?? input.graderOptions;
     const key = readGradingKey(input.pack);
     const candidate = gradeCandidate(
       key,
       input.unitId,
       input.output,
       (input.recorded ?? undefined) as RecordedResult | undefined,
-      deps.policy?.graderOptions,
+      graderOptions,
     );
     const pending: ReplayGraded = { grade: toGradeDto(candidate), identity: candidate.identity };
     if (candidate.status !== 'needs_judge') return pending;
@@ -285,7 +286,7 @@ export function createJudgedGrade(deps: {
       expectedTargetRunId: deps.run.id,
       ...(map ? { map } : {}),
       ...(judgeOptions ? { judgeOptions } : {}),
-      ...(deps.policy ? { graderOptions: deps.policy.graderOptions } : {}),
+      ...(graderOptions ? { graderOptions } : {}),
       ...(deps.policy ? { calibrationLabels: deps.policy.labels.calibration } : {}),
     });
     if (!res.ok)
