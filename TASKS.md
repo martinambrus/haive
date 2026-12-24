@@ -1337,7 +1337,7 @@ Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider")
 
 ### T840 · FNF[T835] · Serena install layer: leftovers after P1 (+10)
 
-status: open · kind: fix · found: T835 reviews (2026-12-15) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 1-3 and the two silent-drop notices; the indexer item to be parked) · kind: fix · found: T835 reviews (2026-12-15) · priority: P4
 
 Connected, none blocking P1 (#1452). (1) A musl-skipped image still carries the constant labels `haive.serena-mcp` and `haive.serena-mcp.libc`; docs require P2 to check glibc and the tree's `install.sha256`, but nothing in the image says "skipped": write a marker on the skip path or rename the libc label `...requires-libc` (`worker/src/sandbox/serena-mcp-pin.ts` ~:61-62, `sandbox-image/install-serena-mcp.sh` ~:11-13). (2) The glibc guard has no version floor: a glibc older than the lock's manylinux floor would fail a task image build; record the floor in `docs/architecture/sandbox.md` or add it to the guard. (3) `sandboxCoreIdentity` excludes Serena assets by name prefix (`sandbox-core-image.ts` ~:53): a future core file named `serena-*` would drop out of the identity; add a control that every COPY source of the core `Dockerfile` is hashed, or move the assets to a sibling directory. (4) `normalizeLspSelection` throws on an unknown key, so a raw-SQL bad `repositories.lsp_servers` value fails composition for codex/gemini/antigravity (all writers filter keys; latent). Related first-party, PRE-EXISTING: (5) `install-git-mcp.sh` and `install-serena-mcp.sh` duplicate ~45 lines of uv bootstrap (same hashes in two places). (6) `buildLspNodeSetup()` / `lsp-layer.ts` npm recipes have no integrity pins and `buildHaiveRuntimeToolsLayer` pipes `curl | sh` for uv. (7) Provider user creation on a bare Alpine base assumes shadow tools. Third-party: Serena's repository `.serena` fallback (P2 must precreate private state); psutil 7.0.0 has no CPython 3.13 musllinux wheel (handled by the skip).
 
@@ -2140,7 +2140,7 @@ The `schema` job (`.github/workflows/schema.yml`, `timeout-minutes: 60`) took 38
 
 ### T838 · FNF[T824] · grok percentage compaction: leftovers after the build (+3)
 
-status: open · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 2, 3 and a form warning below the verified grok version, with T813 in one PR; the 1.0.112 binary check to be parked) · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
 
 Connected, all low, none blocking T824's PR. (1) Older grok pins (runnable floor 0.2.116, `shared/src/cli-providers/install-metadata.ts` ~:191-193) may ignore `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`, yet the run still records `autoCompactPercent` and the badge divides by `W*P/100`: add a version gate or a form warning below the verified 1.0.94. Also above it: a new grok row's image installs grok 1.0.112 (seen 2026-12-15 in the live check; the owner's row is on 1.0.94), whose env support is unverified; check `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` in a 1.0.112 binary. (2) The grok badge scales the 256,000 static fallback window (`worker/src/.../context-windows.ts` ~:32-33), so with a percent it is an estimate of an estimate; the task-page tooltip should say "estimated". (3) `autoCompactEnv` (`worker/src/cli-adapters/base-adapter.ts` ~:206-208) does not range-check the column at runtime: a hand-edited `0` is emitted as `"0"` but records nothing, so that run shows the observed-compaction label; skip emission outside 1..100. Third-party, unmeasured: grok's env-first precedence, integer-only grammar, what `0` does, and whether the percent is of the model's context window (`docs/architecture/cli-adapters.md` ~:123); re-measure on a newer grok binary.
 
@@ -2165,7 +2165,7 @@ Accepted limits: a slow connection can download some rows twice; a row committed
 
 ### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+10)
 
-status: open · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 6, 7, 8, 10; 1-5 and 9 to be parked) · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
 
 In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 
@@ -2314,7 +2314,7 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
-status: open · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 2 and 4 with T838 in one PR; 1 (live), 3, 5, 6 to be parked) · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
 
 #1430 (66e50a408, migration 0258) shipped the per-provider auto-compact window. Open items:
 
