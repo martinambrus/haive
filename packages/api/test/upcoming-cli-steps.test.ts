@@ -149,6 +149,39 @@ describe('buildUpcomingCliSteps', () => {
     expect(Object.keys(review?.miningSeatProviders ?? {})).toEqual(seats);
   });
 
+  const ADVERSARIES = [
+    'edge-case-breaker',
+    'workflow-disruptor',
+    'auth-bandit',
+    'injection-infector',
+    'logic-lunatic',
+    'chaos-creator',
+  ];
+  const VERIFIERS = ['qa-verify:execute', 'qa-verify:target', 'qa-verify:linkage'];
+  it.each([
+    ['a poc task', 'task-1', 'poc', [...ADVERSARIES.slice(0, 2), ...VERIFIERS]],
+    ['a standard task', 'task-1', 'standard', [...ADVERSARIES.slice(0, 4), ...VERIFIERS]],
+    ['an enterprise task', 'task-1', 'enterprise', [...ADVERSARIES, ...VERIFIERS]],
+    ['a none task', 'task-1', 'none', VERIFIERS],
+    ['a task with no level yet', 'task-1', null, VERIFIERS],
+    ['no task yet', null, undefined, [...ADVERSARIES, ...VERIFIERS]],
+  ] as const)(
+    "lists 08d's adversary seats for %s by its QA level",
+    async (_, taskId, level, seats) => {
+      const out = await buildUpcomingCliSteps(
+        makeFakeDb(undefined, level),
+        flags,
+        'user-1',
+        taskId,
+        'workflow',
+        [],
+      );
+      const qa = out.find((s) => s.stepId === '08d-adversarial-qa');
+      expect(qa?.miningSeats?.map((s) => s.id)).toEqual(seats);
+      expect(Object.keys(qa?.miningSeatProviders ?? {})).toEqual(seats);
+    },
+  );
+
   it('returns nothing for a pipeline with no CLI steps of its own', async () => {
     expect(await ids('env_replicate')).toEqual([]);
     expect(await ids('run_app')).toEqual([]);

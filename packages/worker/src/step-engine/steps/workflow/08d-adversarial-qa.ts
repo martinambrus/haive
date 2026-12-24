@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { CONFIG_KEYS, configService } from '@haive/shared';
+import { adversarySeatRuns, CONFIG_KEYS, configService } from '@haive/shared';
 import { readTolerant } from './_read-tolerant.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type {
@@ -118,9 +118,9 @@ export const ADVERSARIES: AdversaryDef[] = [
 ];
 
 function rosterForLevel(level: QaLevel): AdversaryDef[] {
-  if (level === 'poc') return ADVERSARIES.slice(0, 2);
-  if (level === 'standard') return ADVERSARIES.slice(0, 4);
-  return ADVERSARIES.slice(0, 6);
+  // detect reads a missing level as poc and shouldRun skips none, so only these three reach here.
+  const runs = level === 'poc' || level === 'standard' ? level : 'enterprise';
+  return ADVERSARIES.filter((a) => adversarySeatRuns(a.id, runs));
 }
 
 interface AdversarialDetect {

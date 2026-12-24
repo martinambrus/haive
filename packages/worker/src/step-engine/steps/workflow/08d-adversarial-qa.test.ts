@@ -2,7 +2,13 @@ import { adaptPromptForCliCapabilities } from '../_retrieval-guidance.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { activePersonaNonce } from '../../persona-seal.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
+import {
+  ADVERSARY_SEAT_IDS,
+  adversarySeatRuns,
+  configService,
+  logger,
+  STEP_MINING_SEATS,
+} from '@haive/shared';
 import {
   parseAdversaryOutput,
   adversaryIdsForLevel,
@@ -56,6 +62,16 @@ describe('adversaryIdsForLevel', () => {
     expect(adversaryIdsForLevel('enterprise').slice(0, 4)).toEqual(
       adversaryIdsForLevel('standard'),
     );
+  });
+});
+
+describe('adversary roster and the shared seat rule', () => {
+  it('runs exactly the seats adversarySeatRuns names at each level that runs 08d', () => {
+    for (const level of ['poc', 'standard', 'enterprise'] as const) {
+      expect(adversaryIdsForLevel(level), level).toEqual(
+        ADVERSARY_SEAT_IDS.filter((id) => adversarySeatRuns(id, level)),
+      );
+    }
   });
 });
 

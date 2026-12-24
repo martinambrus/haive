@@ -171,6 +171,25 @@ export function codeReviewSeatRuns(seatId: string, level: string | null | undefi
   return level === 'enterprise';
 }
 
+/** 08d's adversaries in roster order: `poc` runs the first 2, `standard` 4, `enterprise` all 6. */
+export const ADVERSARY_SEAT_IDS = [
+  'edge-case-breaker',
+  'workflow-disruptor',
+  'auth-bandit',
+  'injection-infector',
+  'logic-lunatic',
+  'chaos-creator',
+] as const;
+
+/** Whether 08d dispatches this seat at a task's QA level. 08d runs no adversary at none or with
+ *  no level (its shouldRun); the PoC verifier seats are not level-gated. */
+export function adversarySeatRuns(seatId: string, level: string | null | undefined): boolean {
+  const index = (ADVERSARY_SEAT_IDS as readonly string[]).indexOf(seatId);
+  if (index < 0) return true;
+  const count = level === 'poc' ? 2 : level === 'standard' ? 4 : level === 'enterprise' ? 6 : 0;
+  return index < count;
+}
+
 /** Per-step MINING SEATS: the individually addressable agents inside a fan-out step,
  *  keyed by step id. A seat's id is the `roleKey` its dispatch carries, and per-seat
  *  provider choices are stored in the SAME tables the loop roles above use —
@@ -191,9 +210,8 @@ export function codeReviewSeatRuns(seatId: string, level: string | null | undefi
  *  Rosters are CUMULATIVE BY QA LEVEL, so not every seat listed here runs on every task:
  *  08c's lens reviewers arrive at `standard` (operational) and `enterprise` (all four),
  *  and 08d's roster is 2 at `poc`, 4 at `standard`, 6 at `enterprise`. The registry lists
- *  every seat that can exist. A task's readers leave out 08c lenses its level never
- *  dispatches (`codeReviewSeatRuns`); an 08d seat the level never dispatches simply goes
- *  unused.
+ *  every seat that can exist. A task's readers leave out the 08c lenses and 08d adversaries
+ *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`).
  *
  *  Keep in sync with `REVIEW_LENSES` / `REFUTE_LENSES` in 08c-code-review.ts and
  *  `ADVERSARIES` in 08d-adversarial-qa.ts. */
