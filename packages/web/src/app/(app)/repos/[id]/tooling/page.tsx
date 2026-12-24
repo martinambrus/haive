@@ -111,6 +111,42 @@ interface GuidanceItem {
   updatedAt: string;
 }
 
+/** A stored NULL on these follows Haive's default: every review dimension, later ones too, and
+ *  each task's declared LSP servers. The page loads the effective value, so sending it unchanged
+ *  would pin today's default; Save sends each only when it differs from the last stored state. */
+interface DefaultFollowingKeys {
+  reviewDimensions: string;
+  lspServers: string;
+  lspServerVersions: string;
+}
+
+function lspPins(
+  options: LspOption[],
+  checked: Set<string>,
+  versions: Record<string, string>,
+): Record<string, string> {
+  const pins: Record<string, string> = {};
+  for (const opt of options) {
+    if (checked.has(opt.value) && opt.pinnable && versions[opt.value]) {
+      pins[opt.value] = versions[opt.value]!;
+    }
+  }
+  return pins;
+}
+
+function defaultFollowingKeys(
+  reviewDimensions: Iterable<string>,
+  lspServers: Iterable<string>,
+  pins: Record<string, string>,
+): DefaultFollowingKeys {
+  const setKey = (values: Iterable<string>) => JSON.stringify([...new Set(values)].sort());
+  return {
+    reviewDimensions: setKey(reviewDimensions),
+    lspServers: setKey(lspServers),
+    lspServerVersions: JSON.stringify(Object.entries(pins).sort(([a], [b]) => a.localeCompare(b))),
+  };
+}
+
 function VersionSelect({
   value,
   onChange,
@@ -179,6 +215,7 @@ export default function RepoToolingPage() {
   const [checksInImplementation, setChecksInImplementation] = useState(false);
   const [verificationTrailerEnabled, setVerificationTrailerEnabled] = useState(false);
   const [reviewDimensions, setReviewDimensions] = useState<Set<string>>(new Set());
+  const [storedDefaults, setStoredDefaults] = useState<DefaultFollowingKeys | null>(null);
   const [verifySlots, setVerifySlots] = useState<VerifySlots>(slotsFromConfig({}));
   const [verifySaving, setVerifySaving] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
@@ -289,6 +326,13 @@ export default function RepoToolingPage() {
         setChecksInImplementation(cfg.checksInImplementation ?? false);
         setVerificationTrailerEnabled(cfg.verificationTrailerEnabled ?? false);
         setReviewDimensions(new Set(cfg.reviewDimensions ?? []));
+        setStoredDefaults(
+          defaultFollowingKeys(
+            cfg.reviewDimensions ?? [],
+            cfg.lspServers,
+            lspPins(cfg.lspOptions, new Set(cfg.lspServers), lv),
+          ),
+        );
         setVerifySlots(slotsFromConfig(cfg.verifyCommands));
         const storedRules = rulesStateFrom(cfg.agentRulesOverride);
         setRulesLoaded(storedRules);
@@ -394,18 +438,16 @@ export default function RepoToolingPage() {
     setError(null);
     setSaved(false);
     try {
-      const lspServerVersions: Record<string, string> = {};
-      for (const opt of config?.lspOptions ?? []) {
-        if (lspChecked.has(opt.value) && opt.pinnable && lspVersions[opt.value]) {
-          lspServerVersions[opt.value] = lspVersions[opt.value]!;
-        }
-      }
+      const lspServerVersions = lspPins(config?.lspOptions ?? [], lspChecked, lspVersions);
+      const current = defaultFollowingKeys(reviewDimensions, lspChecked, lspServerVersions);
+      const changed = (key: keyof DefaultFollowingKeys) =>
+        storedDefaults === null || storedDefaults[key] !== current[key];
       await api.patch(`/repositories/${repositoryId}/tooling`, {
         rtkEnabled,
         rtkVersion: rtkVersion || null,
         chromeDevtoolsMcpVersion: chromeVersion || null,
-        lspServers: [...lspChecked],
-        lspServerVersions,
+        ...(changed('lspServers') ? { lspServers: [...lspChecked] } : {}),
+        ...(changed('lspServerVersions') ? { lspServerVersions } : {}),
         claimHotspots: claimHotspots
           .split('\n')
           .map((s) => s.trim())
@@ -423,7 +465,7 @@ export default function RepoToolingPage() {
         stepGuidanceEnabled,
         checksInImplementation,
         verificationTrailerEnabled,
-        reviewDimensions: [...reviewDimensions],
+        ...(changed('reviewDimensions') ? { reviewDimensions: [...reviewDimensions] } : {}),
         appAuth: {
           enabled: appAuthEnabled,
           loginUrl: appAuthLoginUrl,
@@ -436,6 +478,7 @@ export default function RepoToolingPage() {
         ...(appAuthUsername ? { appAuthUsername } : {}),
         ...(appAuthPassword ? { appAuthPassword } : {}),
       });
+      setStoredDefaults(current);
       if (appAuthUsername) setAppAuthUsernameSet(true);
       if (appAuthPassword) setAppAuthPasswordSet(true);
       setAppAuthUsername('');
