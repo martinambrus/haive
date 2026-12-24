@@ -12,21 +12,24 @@ import { MarkdownView } from '@/components/markdown/markdown-view';
 export function ClaimNewOverlapNote({ payload }: { payload: unknown }) {
   const other = (payload as { otherTask?: { id?: unknown; title?: unknown } | null } | null)
     ?.otherTask;
+  const named = typeof other?.id === 'string' && typeof other.title === 'string';
   return (
-    <p className="text-sm text-neutral-300">
-      Both this task and{' '}
-      {typeof other?.id === 'string' && typeof other.title === 'string' ? (
-        <Link
-          href={`/tasks/${encodeURIComponent(other.id)}`}
-          className="text-sky-400 underline break-words"
-        >
-          {other.title}
-        </Link>
-      ) : (
-        'another task'
-      )}{' '}
-      changed these files. Whichever lands second may have to resolve a conflict.
-    </p>
+    <div className="space-y-1">
+      {named && (
+        <p className="text-sm text-neutral-300">
+          Other task:{' '}
+          <Link
+            href={`/tasks/${encodeURIComponent(other.id as string)}`}
+            className="text-sky-400 underline break-words"
+          >
+            {other.title as string}
+          </Link>
+        </p>
+      )}
+      <MarkdownView
+        body={`Both this task and ${named ? 'the other task' : 'another task'} changed these files. Whichever lands second may have to resolve a conflict.`}
+      />
+    </div>
   );
 }
 

@@ -150,8 +150,11 @@ it('links the same-user task a new overlap names', async () => {
   expect(links).toHaveLength(1);
   expect(links[0]!.props.href).toBe(`/tasks/${otherTaskId}`);
   expect(textOf(links[0]!)).toBe('Parser');
-  expect(textOf(view.tree())).toContain('Both this task and ');
+  expect(textOf(view.tree())).toContain('Both this task and the other task changed these files.');
   expect(textOf(view.tree())).toContain('may have to resolve a conflict.');
+  // The prose goes through the markdown renderer; the title stays out of it.
+  const prose = findAll(view.tree(), (host) => host.tag === 'p').map((p) => textOf(p));
+  expect(prose.some((t) => t.startsWith('Both this task') && !t.includes('Parser'))).toBe(true);
 });
 
 it.each([
