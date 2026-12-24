@@ -1637,7 +1637,7 @@ Two separate fixes: (1) pick the runner per changed test file from the nearest p
 
 ### T878 · fix · A Node workspace without installed dependencies fails verification as a code defect
 
-status: in review 2026-12-24 (#1606, branch `fix/checks-need-installed-deps`) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: on hold 2026-12-24 (#1606, branch `fix/checks-need-installed-deps`; review 1 found three gaps for Yarn and two lockfile kinds, not corrected yet, do not merge) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. A workflow task's worktree starts without `node_modules`. Only two things ever install there: `01a-app-boot` when the person keeps the app running (`installCommand`, ~:477), or an agent that happens to do it. With the app not started, `08-phase-5-verify` ran the declared test command and the detected type check, both stopped at `Command "turbo" not found` (pnpm: "node_modules missing"), and the step opened a fix round as if the code were wrong. The run cost one validation pass and one fix round.
 
