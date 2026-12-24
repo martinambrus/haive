@@ -6,8 +6,18 @@
  *   pnpm --filter @haive/worker exec tsx scripts/check-serena-launcher.ts <image>
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -24,9 +34,21 @@ const TOOLS = [
 const DEADLINE_MS = 120_000;
 const WORKDIR = '/haive/workdir';
 
-/** Every path in the fixture, relative and sorted: the proof that nothing was created. */
-const listing = (root: string) =>
-  readdirSync(root, { recursive: true, encoding: 'utf8' }).sort().join('\n');
+/** Every path in the fixture with its mode and content: the proof that nothing was written. */
+export const treeState = (root: string): string =>
+  readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .sort()
+    .map((rel) => {
+      const path = join(root, rel);
+      const stat = lstatSync(path);
+      const content = stat.isFile()
+        ? createHash('sha256').update(readFileSync(path)).digest('hex')
+        : stat.isSymbolicLink()
+          ? readlinkSync(path)
+          : '';
+      return `${rel} ${stat.mode.toString(8)} ${content}`;
+    })
+    .join('\n');
 
 function writeFixture(root: string): void {
   const files: Record<string, string> = {
@@ -148,9 +170,9 @@ export async function checkSerenaLauncher(image: string): Promise<void> {
   const name = `serena-launcher-check-${randomBytes(4).toString('hex')}`;
   try {
     writeFixture(fixture);
-    const before = listing(fixture);
+    const before = treeState(fixture);
     await session(image, name, fixture);
-    const after = listing(fixture);
+    const after = treeState(fixture);
     if (after !== before) throw new Error(`the project changed:\n${after}`);
 
     mkdirSync(join(fixture, '.haive', 'worktrees'), { recursive: true });
