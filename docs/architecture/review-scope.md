@@ -268,8 +268,12 @@ The api's seat pickers and the task list's usage strip list a lens only where th
 level dispatches it: `codeReviewSeatRuns` (`@haive/shared`), which 08c also dispatches by. The
 level is null, read as none, until it is set, mostly by 06-run-config, so no lens is listed before
 that; with no task every seat is listed. 08d's adversaries follow the same rule
-(`adversarySeatRuns`): 2 at poc, 4 at standard, 6 at enterprise, none without a level; its PoC
-verifier seats and 08c's refuter seats are listed whatever the admin refutation settings say. Each
+(`adversarySeatRuns`): 2 at poc, 4 at standard, 6 at enterprise, none without a level. 08c's
+refuter seats are listed only while the admin's refutation pass is on and runs its full panel of
+three lenses (`refuterSeatRuns`, which 08c also picks its lenses by): fewer lenses run one generic
+refuter, which is no seat, and a failed settings read lists every seat. A 08c whose detect has run
+is listed by the settings it stored there, which the run prefers to the live ones. 08d's PoC
+verifier seats are listed whatever the admin settings say. Each
 lens has an onboarding preset and agent spec, and a
 repository's `.claude/agents/<lens>.md` takes precedence over the persona in 08c, so a change to a
 persona changes its spec too. The JSON reply shape is the exception: every 08c reviewer prompt says

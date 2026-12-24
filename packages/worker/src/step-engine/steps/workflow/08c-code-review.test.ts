@@ -32,7 +32,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
     description: 'Preserve existing permissions',
   })),
 }));
-import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
+import { configService, logger, REFUTER_SEAT_IDS, STEP_MINING_SEATS } from '@haive/shared';
 import { houseRuleShortIds, type HouseRulesStamp } from '@haive/shared/global-kb';
 import { schema } from '@haive/database';
 import { eq } from 'drizzle-orm';
@@ -3685,5 +3685,11 @@ describe('08c peer dimension checks', () => {
     expect(all.find((a) => a.agentId === 'peer-reviewer')!.prompt).toContain(
       `Include one checks row for EVERY enabled dimension: ${ALL_REVIEW_DIMENSION_IDS.join(', ')}.`,
     );
+  });
+});
+
+describe('refuter lenses and the shared seat rule', () => {
+  it('names one seat per lens', () => {
+    expect(REFUTE_LENSES.map((lens) => `refuter:${lens.id}`)).toEqual([...REFUTER_SEAT_IDS]);
   });
 });

@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { CLI_DISPATCH_STEPS } from '@haive/shared';
-import { buildUpcomingCliSteps } from '../src/routes/tasks/_helpers.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLI_DISPATCH_STEPS, CONFIG_KEYS, configService } from '@haive/shared';
+import {
+  buildUpcomingCliSteps,
+  enrichStepsWithCliPreferences,
+} from '../src/routes/tasks/_helpers.js';
 import { staticStepFlags } from './step-flags-fixture.js';
 
 const flags = staticStepFlags();
@@ -34,6 +37,10 @@ const ids = async (taskType: string, started: string[] = []): Promise<string[]> 
   );
 
 describe('buildUpcomingCliSteps', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("offers only the CLI steps of the task's own pipeline", async () => {
     const workflow = await ids('workflow');
     expect(workflow).toContain('08a-browser-verify');
@@ -179,6 +186,63 @@ describe('buildUpcomingCliSteps', () => {
       const qa = out.find((s) => s.stepId === '08d-adversarial-qa');
       expect(qa?.miningSeats?.map((s) => s.id)).toEqual(seats);
       expect(Object.keys(qa?.miningSeatProviders ?? {})).toEqual(seats);
+    },
+  );
+
+  const panelSettings = (values: Record<string, boolean | number>) => {
+    vi.spyOn(configService, 'getBoolean').mockImplementation(
+      async (key, fallback) => (values[key] as boolean | undefined) ?? fallback!,
+    );
+    vi.spyOn(configService, 'getNumber').mockImplementation(
+      async (key, fallback) => (values[key] as number | undefined) ?? fallback!,
+    );
+  };
+  const seatsOf = async (stepId: string): Promise<string[] | undefined> => {
+    const out = await buildUpcomingCliSteps(
+      makeFakeDb(undefined, 'standard'),
+      flags,
+      'user-1',
+      'task-1',
+      'workflow',
+      [],
+    );
+    return out.find((s) => s.stepId === stepId)?.miningSeats?.map((s) => s.id);
+  };
+  const REVIEWERS = [...BASE, 'operational-reviewer'];
+
+  it.each([
+    ['default settings', {}, [...REVIEWERS, ...REFUTERS]],
+    ['the refuter pass off', { [CONFIG_KEYS.REVIEW_REFUTE_ENABLED]: false }, REVIEWERS],
+    ['one refuter lens', { [CONFIG_KEYS.REVIEW_REFUTE_LENSES]: 1 }, REVIEWERS],
+  ])("lists 08c's refuter seats under %s", async (_, values, seats) => {
+    panelSettings(values);
+    expect(await seatsOf('08c-code-review')).toEqual(seats);
+  });
+
+  const startedSeats = async (stepId: string, detectOutput: unknown) =>
+    (
+      await enrichStepsWithCliPreferences(
+        makeFakeDb(undefined, 'standard'),
+        flags,
+        'user-1',
+        [{ stepId, detectOutput }],
+        'task-1',
+      )
+    )[0]!.miningSeats?.map((s) => s.id);
+
+  it.each([
+    [
+      '08c-code-review',
+      CONFIG_KEYS.REVIEW_REFUTE_ENABLED,
+      { refuteEnabled: true, refuteLensCount: 3 },
+      [...REVIEWERS, ...REFUTERS],
+    ],
+    ['08c-code-review', 'none', { refuteEnabled: false, refuteLensCount: 3 }, REVIEWERS],
+  ])(
+    'lists a started %s by the panel settings its detect stored (live off: %s)',
+    async (stepId, off, detectOutput, seats) => {
+      panelSettings(off === 'none' ? {} : { [off]: false });
+      expect(await startedSeats(stepId, detectOutput)).toEqual(seats);
     },
   );
 

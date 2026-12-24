@@ -190,6 +190,26 @@ export function adversarySeatRuns(seatId: string, level: string | null | undefin
   return index < count;
 }
 
+/** The admin settings a verification panel is dispatched by. */
+export interface PanelSettings {
+  enabled: boolean;
+  lensCount: number;
+}
+
+/** 08c's refuter seats, one per lens (`REFUTE_LENSES`). */
+export const REFUTER_SEAT_IDS = ['refuter:reach', 'refuter:impact', 'refuter:defense'] as const;
+
+/** A panel's lens seats are dispatched only while its pass is on and at the full panel size: fewer
+ *  lenses run one generic agent, whose roleKey is no seat. Other seats are not the panel's. */
+function panelSeatRuns(panel: readonly string[], seatId: string, settings: PanelSettings): boolean {
+  if (!panel.includes(seatId)) return true;
+  return settings.enabled && settings.lensCount >= panel.length;
+}
+
+export function refuterSeatRuns(seatId: string, settings: PanelSettings): boolean {
+  return panelSeatRuns(REFUTER_SEAT_IDS, seatId, settings);
+}
+
 /** Per-step MINING SEATS: the individually addressable agents inside a fan-out step,
  *  keyed by step id. A seat's id is the `roleKey` its dispatch carries, and per-seat
  *  provider choices are stored in the SAME tables the loop roles above use —
@@ -211,7 +231,8 @@ export function adversarySeatRuns(seatId: string, level: string | null | undefin
  *  08c's lens reviewers arrive at `standard` (operational) and `enterprise` (all four),
  *  and 08d's roster is 2 at `poc`, 4 at `standard`, 6 at `enterprise`. The registry lists
  *  every seat that can exist. A task's readers leave out the 08c lenses and 08d adversaries
- *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`).
+ *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`), and the refuter seats
+ *  the admin settings leave undispatched (`refuterSeatRuns`).
  *
  *  Keep in sync with `REVIEW_LENSES` / `REFUTE_LENSES` in 08c-code-review.ts and
  *  `ADVERSARIES` in 08d-adversarial-qa.ts. */

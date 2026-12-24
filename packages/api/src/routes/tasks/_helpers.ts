@@ -32,6 +32,11 @@ import {
   observedCompactionTokens,
   codeReviewSeatRuns,
   adversarySeatRuns,
+  refuterSeatRuns,
+  REFUTER_SEAT_IDS,
+  CONFIG_KEYS,
+  configService,
+  type PanelSettings,
 } from '@haive/shared';
 import { RESOURCE_LIMITS, lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { summarizeThroughput, type ThroughputSummary } from '@haive/shared/stats';
@@ -291,13 +296,87 @@ interface SeatTask {
   adversarialQaLevel?: string | null;
 }
 
+interface PanelSettingsByStep {
+  refute: PanelSettings;
+}
+
+/** The live admin settings for 08c's refuter panel. Undefined when they cannot be read, which
+ *  lists every seat. */
+async function loadPanelSettings(): Promise<PanelSettingsByStep | undefined> {
+  try {
+    const [refuteEnabled, refuteLenses] = await Promise.all([
+      configService.getBoolean(CONFIG_KEYS.REVIEW_REFUTE_ENABLED, true),
+      configService.getNumber(CONFIG_KEYS.REVIEW_REFUTE_LENSES, REFUTER_SEAT_IDS.length),
+    ]);
+    return { refute: { enabled: refuteEnabled, lensCount: refuteLenses } };
+  } catch (err) {
+    logger.warn({ err }, 'Cannot read the review panel settings; listing every seat');
+    return undefined;
+  }
+}
+
+/** The settings one step's panel runs by: what its `detect` stored, which the worker prefers to the
+ *  live read (`refuteEnabled ?? configService…`), else the live one. */
+function panelsFor(
+  live: PanelSettingsByStep | undefined,
+  detectOutput: unknown,
+): PanelSettingsByStep | undefined {
+  if (!live) return undefined;
+  const d = (detectOutput ?? {}) as { refuteEnabled?: boolean; refuteLensCount?: number };
+  return {
+    refute: {
+      enabled: d.refuteEnabled ?? live.refute.enabled,
+      lensCount: d.refuteLensCount ?? live.refute.lensCount,
+    },
+  };
+}
+
+/** By task id, the `detect` output of each listed task's current 08c row in its current round,
+ *  for `panelsFor`. */
+async function loadPanelDetects(
+  db: ReturnType<typeof getDb>,
+  tasks: readonly { id: string; currentStepId: string | null; currentRound?: number }[],
+): Promise<Map<string, unknown>> {
+  const atPanel = tasks.filter((t) => t.currentStepId === '08c-code-review');
+  if (atPanel.length === 0) return new Map();
+  const rows = await db
+    .select({
+      taskId: schema.taskSteps.taskId,
+      round: schema.taskSteps.round,
+      detectOutput: schema.taskSteps.detectOutput,
+    })
+    .from(schema.taskSteps)
+    .where(
+      and(
+        inArray(
+          schema.taskSteps.taskId,
+          atPanel.map((t) => t.id),
+        ),
+        eq(schema.taskSteps.stepId, '08c-code-review'),
+      ),
+    );
+  const byRow = new Map(rows.map((r) => [`${r.taskId}:${r.round}`, r.detectOutput]));
+  return new Map(atPanel.map((t) => [t.id, byRow.get(`${t.id}:${t.currentRound ?? 0}`)]));
+}
+
 /** Whether this task dispatches the seat: the insight step's Triage seat only when the task acts
- *  on insights automatically, and 08c's lens reviewers and 08d's adversaries by its QA level. */
-function taskRunsSeat(task: SeatTask, stepId: string, seatId: string): boolean {
+ *  on insights automatically, 08c's lens reviewers and 08d's adversaries by its QA level, and
+ *  08c's refuter seats by the admin's panel settings. */
+function taskRunsSeat(
+  task: SeatTask,
+  stepId: string,
+  seatId: string,
+  panels?: PanelSettingsByStep,
+): boolean {
   if (stepId === INSIGHT_STEP_ID && seatId === INSIGHT_TRIAGE_SEAT) {
     return INSIGHT_AUTO_ACTION_AVAILABLE && task.autoActOnInsights === true;
   }
-  if (stepId === '08c-code-review') return codeReviewSeatRuns(seatId, task.adversarialQaLevel);
+  if (stepId === '08c-code-review') {
+    return (
+      codeReviewSeatRuns(seatId, task.adversarialQaLevel) &&
+      (!panels || refuterSeatRuns(seatId, panels.refute))
+    );
+  }
   if (stepId === '08d-adversarial-qa') return adversarySeatRuns(seatId, task.adversarialQaLevel);
   return true;
 }
@@ -431,7 +510,9 @@ function effectiveStepProvider(args: {
   };
 }
 
-export async function enrichStepsWithCliPreferences<T extends { stepId: string; round?: number }>(
+export async function enrichStepsWithCliPreferences<
+  T extends { stepId: string; round?: number; detectOutput?: unknown },
+>(
   db: ReturnType<typeof getDb>,
   flags: StepFlagMap,
   userId: string,
@@ -468,6 +549,8 @@ export async function enrichStepsWithCliPreferences<T extends { stepId: string; 
   const stepIds = [...new Set(steps.map((s) => s.stepId))];
   const miningSeats = await resolveMiningSeats(db);
   const seatTask = await loadSeatTask(db, taskId, stepIds);
+  const panels =
+    seatTask && stepIds.includes('08c-code-review') ? await loadPanelSettings() : undefined;
   const { byStep, byStepEffort, roleByStep, roleEffortByStep } = await loadStepCliPrefRows(
     db,
     flags,
@@ -514,7 +597,9 @@ export async function enrichStepsWithCliPreferences<T extends { stepId: string; 
   return steps.map((s) => {
     const roles = flags.get(s.stepId)?.cliRoles ?? undefined;
     const seats = seatTask
-      ? miningSeats[s.stepId]?.filter((seat) => taskRunsSeat(seatTask, s.stepId, seat.id))
+      ? miningSeats[s.stepId]?.filter((seat) =>
+          taskRunsSeat(seatTask, s.stepId, seat.id, panelsFor(panels, s.detectOutput)),
+        )
       : miningSeats[s.stepId];
     const roleProviders = roleByStep.get(s.stepId) ?? new Map<string, string>();
     const roleEfforts = roleEffortByStep.get(s.stepId) ?? new Map<string, string | null>();
@@ -673,8 +758,11 @@ export async function resolveCurrentStepCliProviderIds(
     db,
     tasks.map((t) => t.id),
   );
+  const panels = stepIds.includes('08c-code-review') ? await loadPanelSettings() : undefined;
+  const panelDetects = panels ? await loadPanelDetects(db, tasks) : new Map<string, unknown>();
   for (const task of tasks) {
     const stepId = task.currentStepId;
+    const taskPanels = panelsFor(panels, panelDetects.get(task.id));
     const stepChoices = stepId ? choices.get(task.id)?.get(stepId) : undefined;
     if (
       unavailableRoundChoice(
@@ -696,7 +784,7 @@ export async function resolveCurrentStepCliProviderIds(
       const roles = [
         ...((stepId ? miningSeats[stepId] : undefined) ?? []),
         ...((stepId ? flags.get(stepId)?.cliRoles : undefined) ?? []),
-      ].filter((r) => taskRunsSeat(task, stepId ?? '', r.id));
+      ].filter((r) => taskRunsSeat(task, stepId ?? '', r.id, taskPanels));
       const ids = ['default', ...roles.map((r) => r.id)].map(
         (role) =>
           effectiveStepProvider({
@@ -743,7 +831,7 @@ export async function resolveCurrentStepCliProviderIds(
     // The step default is kept even when every seat is set: it is the fallthrough for a seat
     // the user never touched, and it runs a fan-out step's summary pass.
     for (const seat of (stepId ? miningSeats[stepId] : undefined) ?? []) {
-      if (!taskRunsSeat(task, stepId ?? '', seat.id)) continue;
+      if (!taskRunsSeat(task, stepId ?? '', seat.id, taskPanels)) continue;
       push(usable(slot(seat.id, roleProviders.get(seat.id) ?? null)) ?? stepDefault);
     }
     for (const role of (stepId ? flags.get(stepId)?.cliRoles : undefined) ?? []) {

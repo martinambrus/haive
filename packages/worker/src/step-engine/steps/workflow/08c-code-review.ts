@@ -70,6 +70,7 @@ import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import {
   codeReviewSeatRuns,
+  refuterSeatRuns,
   CONFIG_KEYS,
   configService,
   REVIEW_LENS_SEAT_IDS,
@@ -431,7 +432,11 @@ type RefuteLens = (typeof REFUTE_LENSES)[number];
  *  two lenses would be a panel that cannot be unanimous about anything the third would have
  *  caught, which is a worse bargain than one honest generalist. */
 function refuteLensesFor(lensCount: number): (RefuteLens | null)[] {
-  return lensCount >= REFUTE_LENSES.length ? [...REFUTE_LENSES] : [null];
+  // `enabled` is decided where the wave is dispatched.
+  const panel = REFUTE_LENSES.filter((lens) =>
+    refuterSeatRuns(`refuter:${lens.id}`, { enabled: true, lensCount }),
+  );
+  return panel.length > 0 ? panel : [null];
 }
 
 /** One distinct issue in a dispatch, deduped by the reviewer-agnostic issue key. */
