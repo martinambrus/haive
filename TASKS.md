@@ -745,7 +745,7 @@ PRE-EXISTING, by design today. The step-11 learning review offers `writeFiles` (
 
 Decided and built 2026-12-24 (#1614): the step 11 form lists the planned removals as ticked boxes, and unticking one keeps that learning. A form without the field removes them all, as before.
 
-Owed after the install: a look at the removal list on a real step 11.
+Owed after the install: a look at the removal list on a real step 11. The workflow run of 2026-12-24 planned no removal, so the list did not show.
 
 ### T725 · FNF[translator-render] · Translator render step and artifact lows (+10)
 
@@ -1639,6 +1639,7 @@ The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/N
 - A worker restart during the install leaves a partial `node_modules` that reads as installed.
 - Gate 2 still pre-selects approve when the 08b tests did not run. PRE-EXISTING.
 - 08b is skipped when the root has neither a test config nor a test script. PRE-EXISTING.
+- A verify command that dies from lack of memory (Node "JavaScript heap out of memory", exit 134) goes to the fix loop as a code defect, `08-phase-5-verify` to `07`, although no agent can repair it. Seen on the T858 run: the worker's full typecheck needs about 3.8 GB and Node had a 2 GB heap in the sandbox. PRE-EXISTING.
 - `packages/worker/test/benchmark-observation-child.test.ts` ~:119 and ~:134 take 16 s of a 20 s limit and time out under load. PRE-EXISTING.
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
@@ -1971,7 +1972,7 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 13. (P2.1c review 3, low UX) On the new-task form, with the user's defaults unavailable, the rule that an override needs both dimensions explicitly set or cleared counts a field as explicit only after an `onChange` on it (`packages/web/src/app/(app)/tasks/new/page.tsx` ~:842-858, :1291), so a field the user looked at and left empty still blocks the override. REGRESSION of P2.1c, low. Fix: a per-field "no limit" choice, or treat a focused-and-left-empty field as cleared.
 14. (P2.1c review 3, low a11y) The budget token and USD inputs carry no `aria-invalid` or `aria-describedby`; the validation error shows only in the form-level `FormError` (`role=alert`), far from the budget card on the new-task form (`packages/web/src/components/task-budget.tsx` ~:42-67, :235). REGRESSION of P2.1c, low. Fix: a field-level error id tied to each input.
 
-### T858 · FNF[T852] · Step-summary recovery leftovers (+7)
+### T858 · FNF[T852] · Step-summary recovery leftovers (+6)
 
 status: open · kind: fix · found: T852 review (2026-12-17) · priority: P4
 
@@ -1982,7 +1983,7 @@ Items left by T852 (the sweep that re-dispatches unstarted summary invocations w
 3. Recovery ignores a later `PATCH /tasks/:id/summary-cli` (recaps turned off or another provider picked): up to 3 short tool-less calls can still run. Parity with a live original job.
 4. `staleStep` compares the worker's clock (`step.endedAt`) with the DB's (`row.createdAt`); only a DB clock lagging by more than the dispatch latency would misjudge. Latent.
 5. Tests: the in-transaction budget-latch recheck is not proven independently of the pre-transaction check; no test runs a restored payload through the real `handleCliExecJob`.
-6. The summary pass runs first and unguarded in the stalled sweep (`stalled-redrive.ts` ~:1073): a DB error in its candidate select skips the step-linked passes for that tick (siblings are equally unguarded).
+6. DONE 2026-12-24 (#1622 `ce0d1cabb`, installed): each awaited pass of `StalledTaskSweeper.sweep()` is caught on its own, logs a warning with its `pass` name and counts as 0; the later passes still run. Made by a real workflow run (40 min, Sonnet medium).
 7. Unverified, likely moot: the recovery's dispatch snapshot does not carry `spec.pastedPersonaPaths` (`dispatcher.ts` ~:1121), set only when a prompt carries persona markers; if a summary prompt can, a recovered recap skips the exec-time recheck of those paths.
 
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
@@ -2211,7 +2212,7 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: item 3 MERGED 2026-12-24 as #1612 `4ed49f794`, not installed yet (it also names each folder checkbox and arrow of the tree) (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed 2026-12-24; check on a real form with choices owed) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: MERGED and installed 2026-12-24 (items 1 and 2 as #1611 `082da79b8`, item 3 as #1612 `4ed49f794`, which also names each folder checkbox and arrow of the tree). Checked on real forms of a workflow run: the folder tree and a radio choice carry their question. Owed: a look at the bundle editor on a real form · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
