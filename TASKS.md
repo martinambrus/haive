@@ -3741,7 +3741,7 @@ PRE-EXISTING unless marked. Worker `sandbox/`.
 status: done 2026-11-13 #1132 (8bdb0f01a): confirmed Rebuild DDEV action (API, exclusive worker job, dialog); owed: a live rebuild of a real DDEV task in the browser (none on the dev install), see T647 item 3 · kind: decision · found: #1128 review 2026-11-13 · priority: P4
 Since #1128 a failed warm start keeps the runner; its error names the container and says that removing it rebuilds from the last database snapshot and loses every change since. The only rebuild paths are removing the container by hand or the failed-task reaper (180 min). OWNER DECISION 2026-11-13: add the in-app "Rebuild DDEV" action, confirming the loss.
 
-### T651 · FNF[two-install-isolation-lows] · cross-install sweep leftovers after #1140 (+4)
+### T651 · FNF[two-install-isolation-lows] · cross-install sweep leftovers after #1140 (+6)
 
 status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1140 review 2026-11-13 · priority: P4
 
@@ -3749,6 +3749,8 @@ status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; 
 2. Low, theoretical. `auth-volume-reaper.ts` ~:79 has the same id-only match on auth volumes.
 3. Low, transitional. Shells created before #1140 carry no label, and the default install's sweep still claims them from every install until they are gone. It ends once old shells age out; no action unless it is seen.
 4. By design, recorded. Legacy unlabelled sandbox cores are kept by every install, because their owner cannot be proven: about one ~1.56 GB core per install until removed by hand.
+5. (S4 live rerun 2026-12-24) `ensureDdevRunnerImage` (`packages/worker/src/sandbox/ddev-runner.ts`) builds the DDEV runner image without a `haive.install` label; its only cleanup filters by the per-install repository name, so it is safe today. PRE-EXISTING, low. Fix: stamp the label at build like the other worker-built images (#1140).
+6. (S4 live rerun 2026-12-24) `ensureDdevRegistryCache` (same file) reports the cache ready even when connecting it to the sandbox network fails; seen only when an install's worker booted without its api (no `<id>-sandbox` network yet). PRE-EXISTING, low. Fix: treat a failed connect as not ready.
 
 ### T647 · FNF[runtime-wait-outcome] · runtime waits read a finished or missing job as pending or failed (+3)
 
