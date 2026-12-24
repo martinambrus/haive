@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { diffLines } from 'diff';
 import type { DiffDetails, FormField, FormSchema, LeafFormField } from '@haive/shared';
 import { Button, FormError, Input, Label } from '@/components/ui';
@@ -552,6 +552,8 @@ interface FieldRowProps {
 }
 
 function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowProps) {
+  // Generated, since two forms on one page can hold the same field id.
+  const labelId = useId();
   if (field.type === 'note') {
     if (field.variant === 'warning') {
       return (
@@ -590,7 +592,10 @@ function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowPr
   }
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={field.id}>
+      <Label
+        id={labelId}
+        htmlFor={field.type === 'select-with-text' ? `${labelId}-control` : field.id}
+      >
         {field.label}
         {field.required && <span className="ml-1 text-red-400">*</span>}
       </Label>
@@ -602,6 +607,7 @@ function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowPr
       )}
       <FieldControl
         field={field}
+        labelId={labelId}
         value={value}
         onChange={onChange}
         disabled={disabled}
@@ -611,7 +617,14 @@ function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowPr
   );
 }
 
-function FieldControl({ field, value, onChange, disabled, repositoryId }: FieldRowProps) {
+function FieldControl({
+  field,
+  labelId,
+  value,
+  onChange,
+  disabled,
+  repositoryId,
+}: FieldRowProps & { labelId: string }) {
   const selectClass = cn(
     'h-10 w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 text-sm text-neutral-100 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500',
   );
@@ -768,7 +781,7 @@ function FieldControl({ field, value, onChange, disabled, repositoryId }: FieldR
       };
 
       return (
-        <div className="flex flex-col gap-2">
+        <div role="group" aria-labelledby={labelId} className="flex flex-col gap-2">
           {options.length > 1 && (
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -821,7 +834,7 @@ function FieldControl({ field, value, onChange, disabled, repositoryId }: FieldR
     }
     case 'radio':
       return (
-        <div className="flex flex-col gap-2">
+        <div role="radiogroup" aria-labelledby={labelId} className="flex flex-col gap-2">
           {field.options.map((opt) => (
             <label key={opt.value} className="flex flex-col gap-0.5 text-sm text-neutral-200">
               <span className="flex items-center gap-2">
@@ -864,6 +877,7 @@ function FieldControl({ field, value, onChange, disabled, repositoryId }: FieldR
       return (
         <div className="flex flex-col gap-2">
           <select
+            id={`${labelId}-control`}
             value={mode === 'predefined' ? current : '__custom__'}
             disabled={disabled}
             className={selectClass}
@@ -885,6 +899,7 @@ function FieldControl({ field, value, onChange, disabled, repositoryId }: FieldR
           {mode === 'custom' && (
             <Input
               type="text"
+              aria-labelledby={labelId}
               value={current}
               placeholder={field.placeholder}
               disabled={disabled}
@@ -898,6 +913,7 @@ function FieldControl({ field, value, onChange, disabled, repositoryId }: FieldR
       return (
         <RadioWithTextareaControl
           field={field}
+          labelId={labelId}
           value={value}
           onChange={onChange}
           disabled={disabled}
@@ -966,6 +982,7 @@ type RadioWithTextareaField = Extract<LeafFormField, { type: 'radio-with-textare
 
 interface RadioWithTextareaControlProps {
   field: RadioWithTextareaField;
+  labelId: string;
   value: unknown;
   onChange: (value: unknown) => void;
   disabled: boolean;
@@ -978,6 +995,7 @@ interface RadioWithTextareaControlProps {
  *  alone can't distinguish "nothing picked" from "custom selected, blank"). */
 function RadioWithTextareaControl({
   field,
+  labelId,
   value,
   onChange,
   disabled,
@@ -1002,7 +1020,7 @@ function RadioWithTextareaControl({
   const customLabel = field.customLabel ?? 'Custom answer';
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div role="radiogroup" aria-labelledby={labelId} className="flex flex-col gap-1.5">
       {field.predefined.map((opt) => (
         <label key={opt.value} className="flex items-center gap-2 text-sm text-neutral-200">
           <input
@@ -1036,6 +1054,7 @@ function RadioWithTextareaControl({
       </label>
       {mode === 'custom' && (
         <textarea
+          aria-label={customLabel}
           rows={field.rows ?? 4}
           value={current}
           placeholder={field.placeholder}
