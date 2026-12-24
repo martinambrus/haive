@@ -963,7 +963,9 @@ describe('(i) runSlots', () => {
     expect(port.executeCalls).toBe(4);
     expect(port.maxInflight).toBe(2);
     expect(out.results.map((r) => r.result.status)).toEqual(Array(4).fill('finalized'));
-  });
+    // No timer here: each wait is for the next execute, so a loaded runner only makes it slow.
+    // It overran the 20 s default twice on CI and passed on rerun.
+  }, 60_000);
   it('maxInFlight caps a larger concurrency', async () => {
     const w = world(new FakePort());
     const out = await runSlots(await deps(w, { maxInFlight: 1 }), {
