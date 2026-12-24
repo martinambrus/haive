@@ -247,11 +247,14 @@ export class CredentialBroker {
       ? entry.source !== undefined && names.length === 0
       : !entry.source && names.every((n) => spec.env?.includes(n));
     if (!shapeOk) throw new BrokerRefusal('registry_invalid');
-    const volume = entry.source?.volume;
-    const live = [DEFAULT_INSTALL_ID, this.opts.liveInstallId];
-    if (live.some((id) => volume?.startsWith(`${id}_cli_auth_`)))
-      throw new BrokerRefusal('registry_invalid');
+    if (this.#liveAuthVolume(entry.source?.volume)) throw new BrokerRefusal('registry_invalid');
     return spec;
+  }
+
+  /** A volume of the live install's CLI logins: never copied from or carried into. */
+  #liveAuthVolume(volume: string | undefined): boolean {
+    const live = [DEFAULT_INSTALL_ID, this.opts.liveInstallId];
+    return live.some((id) => volume?.startsWith(`${id}_cli_auth_`));
   }
 
   async #acquire(req: AcquireRequest): Promise<Lease> {
@@ -495,6 +498,9 @@ export class CredentialBroker {
       if (entry.source.volume !== src.volume || entry.source.generation !== src.generation) {
         return this.#block(ref, lock, 'carry_unverified', homes);
       }
+      // A lock written before the live-volume refusal may still name a live login: never mount it.
+      if (this.#liveAuthVolume(src.volume))
+        return this.#block(ref, lock, 'carry_unverified', homes);
       const h = this.#helper(journal, lock.leaseId);
       const fp = await runHelper(h, scripts.fingerprint(spec.file), { src: src.volume });
       const now = fp.stdout.trim();

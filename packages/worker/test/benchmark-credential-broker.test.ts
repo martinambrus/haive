@@ -1534,6 +1534,26 @@ describe('D3 journal and name validation at settle', () => {
     },
   );
 
+  it('recover of a lock written before the live-volume refusal never mounts that live login', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    await w.broker.acquire(req);
+    // State left by an older install: the registry and the lock both name a live login volume.
+    const live = `haive_cli_auth_${hex(4)}`;
+    w.fake.seed(live, { 'auth.json': hex(8) });
+    w.reg.entries[ref]!.source = { volume: live, generation: 0 };
+    await flushReg(w);
+    const lock = await readLock(w, ref);
+    await writeFile(
+      join(w.dir, 'locks', `${ref}.lock`),
+      JSON.stringify({ ...lock, source: { ...(lock.source as object), volume: live } }),
+      { mode: 0o600 },
+    );
+    const before = w.fake.calls.length;
+    expect(await w.broker.recover(ref)).toMatchObject({ ok: false, reason: 'carry_unverified' });
+    expect(JSON.stringify(w.fake.calls.slice(before))).not.toContain(live);
+  });
+
   it.each(['/', '/etc', '..', '../x', '-v', '.hidden', 'a/b', ''])(
     'runHelper refuses the mount name %j before docker',
     async (bad) => {

@@ -1084,7 +1084,8 @@ Credential broker (`credential-broker.ts`, `credential-broker-volume.ts`). A con
 directory (`registry.json`, `secrets/<ref>.json`, `locks/`) maps an opaque `credentialRef` to a CLI, an
 auth mode, a routing hash, the env names or the one credential file the CLI needs and, for a file, a
 source volume with a generation; a source volume in the live CLI auth family (`haive_cli_auth_` or
-`<live install id>_cli_auth_`) is refused `registry_invalid`. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
+`<live install id>_cli_auth_`) is refused `registry_invalid`, and a finish or recover whose lock (written by an older
+install) names one blocks `carry_unverified` without mounting it. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
 and the caller's routing hash and compares each for equality (`ref_unknown`, `observation_mismatch`,
 `cli_mismatch`, `auth_mode_mismatch`, `routing_mismatch`). It creates the lock exclusively (a lock left
 by a crash is never cleared by age or pid: `lock_held` until `recover`), creates the observation's own
