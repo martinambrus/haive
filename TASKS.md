@@ -1787,6 +1787,20 @@ status: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) �
 2. `worker/src/orchestrator/house-rules-dispatch.ts` ~:181 and `_gate3-tree.ts` ~:109: mode bits, symlink targets and nested repository contents are not read, so a `chmod` or a retargeted link reads fresh. PRE-EXISTING.
 3. `_gate-signals.ts` ~:37: under `enforce`, only `stale` needs a reason, so `unknown` passes without one; T816's size limits (20,000 files, 512 MiB) add a way to reach `unknown`. PRE-EXISTING rule; decide whether `unknown` should need a reason too (read `docs/architecture/workflow-commits.md`, gate signal modes, first).
 
+### T903 · security · A runtime container can influence what the worker's own git runs
+
+status: open 2026-12-25 · kind: security (needs a design decision) · found: T811 driver (TASKS_02), fixture probe for half of the chain · priority: P1
+
+PRE-EXISTING. Details are kept off this public board: TASKS_02 holds them in its private ledger (`SECURITY-T903.md`) and has sent the owner the fix options. Area: the app and DDEV runners' unmasked view of the repository (`docs/architecture/sandbox-masking.md` ~:288) meeting the known host-git residual described there (~:294).
+
+### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
+
+status: open 2026-12-25 · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
+
+1. The fork point still depends on refs: a moved base branch, or a tag or `refs/<name>` of the same name, moves it (`worker/src/orchestrator/fork-point-personas.ts` ~:45). Other readers still honour replace refs and grafts: `step-engine/review-diff.ts` ~:280, `steps/workflow/_impl-changes.ts` ~:175 (also scopes the judges' house rules), `_external-drift.ts` ~:122, `_change-size.ts` ~:123, `step-engine/task-claims.ts` ~:276, gate 3's credential base (`10-gate-3-commit.ts` ~:475); after T811 the review diff and the dependency policy can pick different fork points under replace refs or grafts, and nothing compares them. Proposed design: record the base commit id at worktree setup and use it everywhere. PRE-EXISTING. Includes T811 item 7 (tag-ambiguous base names).
+2. (T811 item 3) Custom judging steps (task types) still read template personas from the worktree (`orchestrator/agent-isolation.ts` ~:340): prompt steps cannot declare that they judge, and the two persona readers behave differently. PRE-EXISTING, design.
+3. `benchmark/capture-inventory.ts` ~:13 omits `orchestrator/fork-point-personas.ts`, which shapes the code review prompt. PRE-EXISTING.
+
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:18Z · (in review as PR 1652: 06_7, 09_7, 01g and 11b1 start both state folders unticked; the stage folder is kept by design, filed as T899) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
@@ -2313,7 +2327,7 @@ Persona markers are rewritten syntactically, and no scrubber tells a Haive-writt
 
 ### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+12)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:05Z · last: 2026-12-24T22:05Z · (fixing items 1-3 and 9, triaging the rest) · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:05Z · last: 2026-12-24T23:08Z · (in review as PR 1656: items 1, 2, 8 (first half), 9 fixed; 3 needs a design, moved to T904; 4-7, 8 (second half) and the three T812 notes parked as diminishing returns) · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
 
 #1428 (24c7ec2ed) makes judging seats read their persona from the task's fork point. Open items:
 
