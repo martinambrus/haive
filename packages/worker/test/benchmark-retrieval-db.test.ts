@@ -482,6 +482,40 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
     if (query === 'retry_backoff_ms') expect(hits[0]!.ranks!.ident).toBe(1);
   });
 
+  it.each([
+    [
+      'hybrid',
+      {},
+      'invoice workspace',
+      [
+        ['invoice workspace invoice workspace', '[1,1,1,1,1,1,1,0.5]'],
+        ['invoice filler filler workspace', '[1,1,1,1,1,1,1,1]'],
+      ],
+    ],
+    [
+      'lexical with an identifier',
+      { lexicalOnly: true },
+      'getUserById retry_backoff_ms',
+      [
+        ['getUserById retry_backoff_ms getUserById retry_backoff_ms', '[1,1,1,1,1,1,1,1]'],
+        ['getUserById filler filler retry_backoff_ms', '[1,1,1,1,1,1,1,1]', 'fn-getuserbyid'],
+      ],
+    ],
+  ])('breaks a tie in the final score by id in a %s search', async (_name, cfg, query, pair) => {
+    const { pg, conn } = await scratch();
+    await ensureRagSchema(conn);
+    // Row 1 wins one ranking and row 2 the other, so both end on the same score.
+    for (const id of [2, 1]) {
+      const [content, vector, section = 'file'] = pair[id - 1]!;
+      await pg`INSERT INTO ai_rag_embeddings (id, source_type, source_path, section_id, content, vector)
+        VALUES (${id}, 'code', ${`src/f${id}.ts`}, ${section}, ${content!}, ${vector!})`;
+    }
+    const hits = await ragHybridSearch(conn, Array(DIMS).fill(1), query, cfg);
+    expect(hits.map((h) => h.sourcePath)).toEqual(['src/f1.ts', 'src/f2.ts']);
+    expect(hits[0]!.rrf).toBe(hits[1]!.rrf);
+    expect(hits[0]!.ranks).not.toEqual(hits[1]!.ranks);
+  });
+
   it('serves through a read-only role that cannot write', async () => {
     const ro = postgres(urlFor(primary.name, reader.role, reader.password), {
       max: 1,
