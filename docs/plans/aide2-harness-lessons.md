@@ -523,6 +523,10 @@ field comparison by P0's stamp is enough. Rollback: tooling only.
 - **D4.** A cheaper provider for narrow seats as a product default, or user configuration only.
 - **D5.** F11: collapse repeated lines in test output before the tail cut (structural, with no banner
   matching), parked until more 08b runs exist.
+  Measured 2026-12-24 with the F11 method over 578 stored `fix_loop.requested` diagnoses: test
+  output reaches them through 08 verify (14 diagnoses, 9.3% of characters in repeated lines,
+  median 6.5%, worst 22.8%, none at 25% or more) and 08b (1 diagnosis, 0%); every other source
+  is at most 1.1%. Not worth building; re-measure if a diagnosis is seen cut short by repeats.
 
 ## Decided
 
