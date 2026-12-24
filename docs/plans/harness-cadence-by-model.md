@@ -341,6 +341,28 @@ from 07 on and saves nothing, because 08 had no failure to prevent. One easy pai
 benefit P0 measured; that needs a task whose first 08 pass fails with the setting off. The default
 stays off until such a pair has run.
 
+**Search for a harder pair (2026-12-24 night, owner decision 86).** Same settings as the first pair,
+on three real leftovers chosen for wider changes (3 to 9 files, shared readers, existing tests):
+T369 items 16-17, T816 item 11 and T821 item 10. Each ran first with the setting off, and B was to
+run only on a task whose first 08 pass failed. None did, so no pair ran.
+
+| | A1 | A2 | A3 |
+|---|---|---|---|
+| 07 cost, turns, shell calls | $0.790, 22, 20 | $0.888, 24, 21 | $0.643, 14, 13 |
+| Cost from 07 to gate 3 | $1.603 | $1.566 | $1.225 |
+| 08 first pass, fix rounds | passed, 0 | passed, 0 | passed, 0 |
+| Diff | 9 files, +157/-17 | 4 files, +122/-11 | 8 files, +62/-29 |
+
+With the setting off, 07 still ran checks of its own in every run: targeted vitest and
+`tsc --noEmit` in all three, the full worker suite in A1 and A2, and `turbo run typecheck` in A3.
+On this repository Sonnet 5.6 at medium already checks its own work before 08, so the failure the
+setting would prevent did not occur in four runs out of four (the first pair's A included). That is a
+small sample on one repository and one model; P0's gain was measured on a cheaper model. Two
+implementers reported that the full worker suite inside the agent sandbox fails tests for reasons
+unrelated to the change (for example `spawn unzip ENOENT`), which an implementer must tell apart
+from its own failures; not checked further. The default stays off, as decided; a pair on a cheaper
+model or another repository is what could still show a benefit.
+
 ### P2. Config-name mismatch check (parked)
 
 The article's one failure that a cheap deterministic check catches before any test is env-var
