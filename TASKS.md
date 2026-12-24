@@ -1936,12 +1936,20 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 
 ### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+4)
 
+status: open · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · open: item 3 (unverified hesitation) and the three items found 2026-12-24 at the end of this entry · kind: fix bundle · priority: P4
+
 Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor (the persona's positional "closing severity note" reference) was fixed in #1459 (f50c2b56a), which made the reference non-positional.
 
 - The CLI picker shows every 08c seat at every QA level, so a standard task lists a Test Quality Reviewer (and Performance, Simplicity) that never runs (`packages/api/src/routes/tasks/_helpers.ts` ~:489 `enrichStepsWithCliPreferences`, ~:1400 `buildUpcomingCliSteps`). PRE-EXISTING mechanism. Fix: level-aware seat filtering.
 - Onboarding discovery presets omit the simplicity and test-quality lenses (`06_5-agent-discovery.ts` ~:149). PRE-EXISTING. Fix: derive the presets from the lens registry.
 - `BEHAVIOUR_FIX_LINES` (`_fix-loop.ts` ~:735) tells the fixer to change a test expectation only where the spec proves it wrong; a "cannot fail" or "no-throw-only" finding needs exactly that. Unverified hesitation. Fix: a line allowing a test to be strengthened when a review finding asks for it.
 - `tamperReviewNotice` uses `Object.hasOwn(TAMPER_CLASSES, f.class)` (`_check-tamper.ts` ~:492), which coerces a non-string class; a corrupted stored flag `['coverage']` prints `coverage` instead of `unknown`. Display only. Fix: `typeof f.class === 'string' &&`.
+
+Found 2026-12-24 (T847 driver and PR #1640 review), all PRE-EXISTING:
+
+- 08d's adversary seats are listed at every QA level (`shared/src/step-engine/types.ts` ~:223), but 08d runs 2, 4 or 6 of them by level (`08d-adversarial-qa.ts` `rosterForLevel` ~:120). Same shape as item 1; needs 08d's own level semantics (whether 08d runs at all at none). Fix: a shared `adversarySeatRuns` beside `codeReviewSeatRuns`, used by 08d and the api's `taskRunsSeat`.
+- 08c's refuter seats are listed even when refuting is off or fewer refuter lenses are configured (`types.ts` ~:219, `08c-code-review.ts` ~:1648). Low; same fix shape.
+- design: a repository that recorded its agent choice before a preset existed is never offered that preset at upgrade (`buildAgentTemplateItem.applies` keeps to `acceptedAgentIds`), so the simplicity and test-quality presets reach new onboardings only. Offering newly introduced presets apart from ones the user declined needs a record of which presets existed at the choice.
 
 ### T848 · FNF[ECC-P1C]: pre-report gate leftovers (+3)
 
