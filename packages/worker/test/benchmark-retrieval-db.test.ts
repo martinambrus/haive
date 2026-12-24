@@ -465,6 +465,23 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
     }
   }, 120_000);
 
+  it.each([
+    ['lexical', { lexicalOnly: true, candidatePool: 6 }, 'invoice workspace'],
+    ['lexical with an identifier', { lexicalOnly: true, candidatePool: 6 }, 'retry_backoff_ms'],
+    ['hybrid', {}, 'invoice workspace'],
+    ['hybrid with an identifier', {}, 'retry_backoff_ms'],
+  ])('breaks ties by id in a %s search', async (_name, cfg, query) => {
+    const { pg, conn } = await scratch();
+    await ensureRagSchema(conn);
+    // Stored last id first, so an unbroken tie comes back in the wrong order.
+    for (let id = 12; id > 0; id--)
+      await pg`INSERT INTO ai_rag_embeddings (id, source_type, source_path, section_id, content, vector)
+        VALUES (${id}, 'code', ${`src/f${id}.ts`}, 'file', 'retry_backoff_ms invoice workspace', '[1,1,1,1,1,1,1,1]')`;
+    const hits = await ragHybridSearch(conn, Array(DIMS).fill(1), query, { ...cfg, topK: 4 });
+    expect(hits.map((h) => h.sourcePath)).toEqual([1, 2, 3, 4].map((id) => `src/f${id}.ts`));
+    if (query === 'retry_backoff_ms') expect(hits[0]!.ranks!.ident).toBe(1);
+  });
+
   it('serves through a read-only role that cannot write', async () => {
     const ro = postgres(urlFor(primary.name, reader.role, reader.password), {
       max: 1,
