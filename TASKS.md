@@ -1754,7 +1754,7 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
-status: open 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:03Z · (fix and trace) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
 
 The onboarding mining scope step `06_7` ticks `.haive-data/.state-writes` (the state journal) for mining by default; #1616 (T844) fixed the same default in workflow `01g` only. A stage folder from 2026-10-26 is still in that journal directory, so a stale write staging was never cleaned (cause not traced). PRE-EXISTING. Fix: exclude Haive's own state directories in 06_7 as #1616 did in 01g (cross-code), and trace why the stage folder survived.
 
