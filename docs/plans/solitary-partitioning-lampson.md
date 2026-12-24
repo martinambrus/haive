@@ -182,7 +182,15 @@ images and the DDEV registry cache with install ownership, scopes dangling-core 
 label, and reads label-less image configs correctly. Stubbed Docker controls reproduce all four
 defects before the fixes and pass afterwards, including own/foreign/legacy shell ownership and
 in-use core retention. The cache has no role-based sweep; its ensure replaces only its own named
-stopped container. A live rerun of the corrected sweeps remains pending.
+stopped container.
+
+S4 live rerun (2026-12-24, owner decision 88): two main checkouts again (`haive` and `s4b`). Every
+control passed per kind: CLI sandboxes, terminal shells, login containers (on-demand and scheduled),
+runtime and unlabelled runners, auth volumes, provider and composed images, dangling cores and the
+DDEV registry cache; nothing crossed installs, and the cleanup restored the pre-state (containers,
+volumes, networks and images matched; only the dev worker and dev-libs were recreated). Not
+exercised: the legacy dev login-container rule, IDE editors, egress gateways, env-template images and
+an in-use composed image. Two lows it found are filed on the board (T651).
 
 ## Open questions
 

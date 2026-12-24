@@ -558,8 +558,9 @@ In v1 a hedge fit both of the last two: 10 of the 21 distinct calibration items 
 overlap. The protocol version is part of the calibration key and of every request, so rows of another version neither
 qualify, combine nor replay under the current one.
 v3 (2026-12-23, one night) added that a fact stated only in part is `not_established`, and was withdrawn; do not reuse the name.
-The current version is `s5c-protocol-v4` (T890): the same wording, but implementation excerpts carry diffs, so a judge
-qualified on whole-file evidence is not qualified for them.
+The current version is `s5c-protocol-v4` (T890): implementation excerpts carry diffs, so a judge qualified on
+whole-file evidence is not qualified for them, and the instructions gain one sentence on reading a unified diff
+(`-` removed, `+` added, the rest unchanged context).
 MEASURED: on `plan-expand-c` 5 of 13 partly stated facts still stayed unsettled (v2: 8 of 15), and on `implement-b` DeepSeek V4 Pro,
 qualified under v2, answered `not_established` in both calls on the one hedged calibration item expected `unclear`, so it no longer qualified.
 A wording change needs a calibration run on every unit in use before it ships, not only on the unit it was written for.
