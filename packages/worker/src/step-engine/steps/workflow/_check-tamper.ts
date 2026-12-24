@@ -110,7 +110,52 @@ export const JAVASCRIPT_WAIT_APIS = [
     /\bnew\s+Promise\s*\(\s*(?:\([^()\n]{0,200}\)|\w+)\s*=>\s*(?:\{\s*)?setTimeout\s*\(\s*[\w.]+\s*,\s*\d/g,
   ),
 ];
+// Bounded strings and three paren levels keep these PHP matchers linear.
+const PHP_STRING = String.raw`'(?:[^'\\]|\\.){0,300}'|"(?:[^"\\]|\\.){0,300}"`;
+const phpParen = (inner: string) => String.raw`\((?:[^()'"{};]|${PHP_STRING}${inner}){0,200}\)`;
+const PHP_ARGS = phpParen(`|${phpParen(`|${phpParen('')}`)}`);
+const PEST_MODIFIER = /^(?:skip(?:OnCi|OnWindows|OnMac|OnLinux|OnPhp|Locally)?|todo|only)$/;
+// A chain hangs off a closure end, or off a closure-less it/test/describe statement.
+const pestModifiers: Api['match'] = (text) => {
+  const found: Match[] = [];
+  const call = new RegExp(String.raw`\s*${PHP_ARGS}`, 'y');
+  // Line comments may sit between chain elements.
+  const gap = String.raw`(?:\s|(?://|#)[^\n]{0,300}(?=\n))*`;
+  const segment = new RegExp(String.raw`${gap}->(\w+)(${PHP_ARGS})`, 'y');
+  for (const anchor of text.matchAll(/\}\)|(?:^|[;{}])[ \t]*(?:it|test|describe)(?=\s*\()/gm)) {
+    let at = anchor.index + anchor[0].length;
+    if (anchor[0] !== '})') {
+      call.lastIndex = at;
+      if (!call.test(text)) continue;
+      at = call.lastIndex;
+    }
+    segment.lastIndex = at;
+    for (let i = 0, m = segment.exec(text); m && i < 9; i++, m = segment.exec(text)) {
+      const [whole, name, args] = m as unknown as [string, string, string];
+      if (!PEST_MODIFIER.test(name)) continue;
+      if (name === 'skip' && /^\(\s*\d/.test(args)) continue;
+      if (name === 'only' && !/^\(\s*\)$/.test(args)) continue;
+      found.push({
+        index: m.index + whole.length - args.length - name.length - 2,
+        0: `->${name}(`,
+      });
+    }
+  }
+  return found;
+};
+const phpRequires: Api['match'] = (text) => {
+  const attribute = new RegExp(
+    String.raw`#\[\s*(?:[\\\w]{1,200}\s*(?:${PHP_ARGS}\s*)?,\s*){0,8}((?:\\?PHPUnit\\Framework\\Attributes\\)?Requires\w*)\s*\(`,
+    'g',
+  );
+  return [...text.matchAll(attribute)].map((m) => ({
+    index: m.index + m[0].lastIndexOf(m[1]!),
+    0: m[1]!,
+  }));
+};
 export const PHPUNIT_APIS = [
+  api('Pest skip/todo/only', 'skip-focus', pestModifiers),
+  api('PHPUnit #[Requires*]', 'skip-focus', phpRequires),
   api('markTestSkipped/Incomplete', 'skip-focus', /\bmarkTest(?:Skipped|Incomplete)\s*\(/g),
   api('@skip', 'skip-focus', /@(?:skip|requires)\b/g),
   api('sleep/usleep', 'fixed-wait', /\b(?:sleep|usleep)\s*\(/g),
@@ -123,6 +168,7 @@ export const PYTEST_APIS = [
     /\bpytest\.(?:mark\.(?:skip|skipif|xfail)|skip|xfail)\b/g,
   ),
   api('time/asyncio.sleep', 'fixed-wait', /\b(?:time|asyncio)\.sleep\s*\(/g),
+  api('pytest.importorskip', 'skip-focus', /\bpytest\.importorskip\s*\(/g),
   api('reruns', 'retries', /(?:\breruns\s*=\s*|--reruns[=\s]+)(\d+)/g),
 ];
 export const UNITTEST_APIS = [

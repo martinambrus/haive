@@ -42,6 +42,26 @@ const markers = [
   ['JUnit ignore', 'src/ATest.kt', '@Ignore'],
   ['xUnit', 'tests/ATests.cs', '[Fact(Skip = "x")]'],
   ['NUnit', 'tests/ATests.cs', '[Ignore("x")]'],
+  ['Pest skip after closure', 'tests/ATest.php', "it('x', function () {})->skip();"],
+  ['Pest skip reason', 'tests/ATest.php', "test('x', function () {\t})->group('a')->skip('why');"],
+  ['Pest skipOnCi', 'tests/ATest.php', "it('x', function () {})->skipOnCi();"],
+  ['Pest skipOnWindows', 'tests/ATest.php', "it('x', function () {})->skipOnWindows();"],
+  ['Pest skipOnMac', 'tests/ATest.php', "it('x', function () {})->skipOnMac();"],
+  ['Pest skipOnLinux', 'tests/ATest.php', "it('x', function () {})->skipOnLinux();"],
+  ['Pest skipOnPhp', 'tests/ATest.php', "it('x', function () {})->skipOnPhp('8.1');"],
+  ['Pest skipLocally', 'tests/ATest.php', "it('x', function () {})->skipLocally();"],
+  ['Pest only', 'tests/ATest.php', "it('x', function () {})->only();"],
+  ['Pest todo without closure', 'tests/ATest.php', "it('does (a) thing; {x}')->todo();"],
+  ['Pest arrow closure', 'tests/ATest.php', "it('x', fn () => expect(f(1))->toBe(1))->skip();"],
+  ['Pest describe', 'tests/ATest.php', "describe('x')->with([1, 2])->skip();"],
+  ['PHPUnit Requires', 'tests/ATest.php', "#[RequiresPhp('8.4')]"],
+  ['PHPUnit Requires list', 'tests/ATest.php', "#[TestDox('a'), RequiresPhpExtension('gd')]"],
+  [
+    'PHPUnit Requires FQN',
+    'tests/ATest.php',
+    "#[\\PHPUnit\\Framework\\Attributes\\RequiresOperatingSystem('Linux')]",
+  ],
+  ['pytest importorskip', 'tests/test_a.py', 'np = pytest.importorskip("numpy")'],
 ] as const;
 const waits = [
   ['tests/a.ts', 'await sleep(1000);'],
@@ -802,4 +822,41 @@ it('the Cypress object form stays with the runMode rule', () => {
     "it('x', { retries: { runMode: 2, openMode: 0 } }, f);",
   );
   expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode', 'retries.runMode/openMode']);
+});
+
+it.each([
+  'User::query()->skip(10)->take(5);',
+  "$c->only(['a']);",
+  '$q->skip($n)->get();',
+  "it('x', function () {\n  $q->skip($n)->get();\n});",
+  '$rows = collect($a)->filter(function ($x) {\n  return $x;\n})->skip(2);',
+  "it('x', function () {})->only(['a']);",
+  "#[TestDox('Requires login')]",
+  "#[TestDox('a, Requires(b)')]",
+])('not a skip or focus marker: %j', (text) => {
+  expect(
+    scanCheckFile('tests/ATest.php', '', text).filter((f) => f.class === 'skip-focus'),
+  ).toEqual([]);
+});
+
+it('a Pest modifier on its own line is reported on that line, each one once', () => {
+  const after = "it('x', function () {\n  f();\n})\n  ->skip()\n  ->todo();";
+  expect(
+    scanCheckFile('tests/ATest.php', '', after).filter((f) => f.class === 'skip-focus'),
+  ).toMatchObject([{ line: 4 }, { line: 5 }]);
+});
+
+it('a comment between a closure end and its modifier hides neither the skip nor its line', () => {
+  const after = "it('x', function () {})\n  // see Foo->bar\n  # and ->baz\n  ->skip();";
+  expect(
+    scanCheckFile('tests/ATest.php', '', after).filter((f) => f.class === 'skip-focus'),
+  ).toMatchObject([{ line: 4 }]);
+});
+
+it.each([
+  ['statement starts', 'it(\n'.repeat(20_000)],
+  ['chains', '})->a()'.repeat(20_000)],
+  ['blank space', ' '.repeat(100_000) + '\n'.repeat(100_000) + '#['.repeat(20_000)],
+])('many Pest and attribute openings (%s) do not stall', { timeout: 5_000 }, (_, text) => {
+  expect(scanCheckFile('tests/ATest.php', '', text)).toEqual([]);
 });
