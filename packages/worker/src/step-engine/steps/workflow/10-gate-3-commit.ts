@@ -34,6 +34,7 @@ import {
   type FixTestSummary,
   type FixTestRecord,
 } from './_fix-test-edits.js';
+import { recordDeliveredSize } from './_change-size.js';
 import { assertDependencyCommitSafe } from './_dependency-policy.js';
 import { assertGate3TreeUnchanged, readGate3Tree, type Gate3Tree } from './_gate3-tree.js';
 import {
@@ -765,6 +766,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       commitMessage?: string;
     };
     if (!values.commit) {
+      await recordDeliveredSize(ctx, args.detected.workspacePath, false);
       return { ...summary, committed: false, commitSha: null, message: 'commit skipped' };
     }
     if (!args.detected.hasGit) {
@@ -807,6 +809,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
     if (!(await gitCommitStaged(workspace, message, commitEnv))) {
+      await recordDeliveredSize(ctx, workspace, false);
       return {
         ...summary,
         committed: false,
@@ -838,6 +841,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       );
     }
     await warnStep(ctx, notes);
+    await recordDeliveredSize(ctx, workspace, true);
     return {
       ...summary,
       committed: true,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
   readFileNoFollow,
@@ -12,7 +12,7 @@ import {
 } from '@haive/shared/fs-safe';
 import type { ChangeSizeSet, FileTexts, ChangeSizeCounter } from '@haive/shared/change-size';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
-import { gitExec } from '../../../repo/git-exec.js';
+import { gitExec, gitRun } from '../../../repo/git-exec.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { collectImplementationFiles } from './_impl-changes.js';
 
@@ -21,6 +21,7 @@ export const CHANGE_SIZE_HOST_LIMITS = {
   maxFiles: 100,
   gitTimeoutMs: 10_000,
 } as const;
+export const DELIVERED_SIZE_DEADLINE_MS = 30_000;
 export type MeasurementOptions = Partial<{ [K in keyof typeof CHANGE_SIZE_HOST_LIMITS]: number }>;
 
 export interface SizeMeasurement {
@@ -308,5 +309,108 @@ export async function recordChangeSize(
       'Change-size measurement could not be retained; continuing with unknown size',
     );
     return unknownSize('Measurement could not be retained.');
+  }
+}
+
+/** The diff is never split between models: every started run of the task's steps is listed,
+ * superseded and failed ones too, since Retry does not revert what they wrote. */
+async function deliveredWriters(ctx: StepContext) {
+  const rows = await ctx.db
+    .select({
+      stepId: schema.taskSteps.stepId,
+      provider: schema.cliProviders.name,
+      identity: schema.cliInvocations.modelIdentity,
+      supersededAt: schema.cliInvocations.supersededAt,
+    })
+    .from(schema.cliInvocations)
+    .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
+    .leftJoin(schema.cliProviders, eq(schema.cliInvocations.cliProviderId, schema.cliProviders.id))
+    .where(
+      and(eq(schema.cliInvocations.taskId, ctx.taskId), isNotNull(schema.cliInvocations.startedAt)),
+    );
+  const writers = new Map<string, Record<string, unknown> & { count: number }>();
+  for (const row of rows) {
+    const writer = {
+      stepId: row.stepId,
+      provider: row.provider,
+      requested: row.identity?.requested ?? null,
+      served: row.identity?.served ?? null,
+      superseded: row.supersededAt !== null,
+    };
+    const key = JSON.stringify(writer);
+    const seen = writers.get(key);
+    if (seen) seen.count++;
+    else writers.set(key, { ...writer, count: 1 });
+  }
+  return [...writers.values()];
+}
+
+/** Appends one row per finished gate 3 pass: the final diff from the fork point, and who ran.
+ * Recording only, so nothing but a task cancel reaches the caller. */
+export async function recordDeliveredSize(
+  ctx: StepContext,
+  worktreePath: string,
+  committed: boolean,
+  deadline: AbortSignal = AbortSignal.timeout(DELIVERED_SIZE_DEADLINE_MS),
+): Promise<void> {
+  const failed = (err: unknown, message: string) => {
+    if (err instanceof TaskCancelledError) throw err;
+    ctx.throwIfCancelled();
+    ctx.logger.warn({ err }, message);
+  };
+  try {
+    const ready = await availableCounter(ctx);
+    let headSha: string | null = null;
+    let measurement: SizeMeasurement;
+    try {
+      const signal = AbortSignal.any([ctx.signal, deadline]);
+      const git = async (args: string[]) => {
+        const result = await gitRun(worktreePath, args, undefined, { signal });
+        if (result.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+        return result.stdout;
+      };
+      headSha = (await git(['rev-parse', '--verify', 'HEAD'])).trim();
+      // A commit staged the whole tree; without one, only a clean tree is what HEAD holds.
+      if (!committed && (await git(['--no-optional-locks', 'status', '--porcelain', '-uall']))) {
+        measurement = unknownSize('commit skipped');
+      } else {
+        measurement = await measureImplementationSize({ ...ctx, signal }, worktreePath);
+        const files = measurement.result?.files ?? [];
+        if (measurement.state === 'measured' && measurement.baseCommit === headSha)
+          measurement = unknownSize('no committed change');
+        else if (files.length > 0 && files.every((file) => !file.size))
+          measurement = unknownSize('No changed file could be measured.');
+      }
+    } catch (err) {
+      failed(err, 'Delivered change size could not be measured');
+      measurement = unknownSize();
+    }
+    ctx.throwIfCancelled();
+    if (deadline.aborted) measurement = unknownSize('Measurement exceeded its time limit.');
+    let writers: Awaited<ReturnType<typeof deliveredWriters>> | null = null;
+    try {
+      writers = await deliveredWriters(ctx);
+    } catch (err) {
+      failed(err, 'Delivered change size writers could not be read');
+    }
+    await ctx.db.insert(schema.taskEvents).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'change_size.delivered',
+      payload: {
+        ...(ready
+          ? {
+              counterVersion: ready.module.CHANGE_SIZE_VERSION,
+              ...ready.module.CHANGE_SIZE_DEPENDENCIES,
+            }
+          : {}),
+        headSha,
+        committed,
+        measurement,
+        writers,
+      },
+    });
+  } catch (err) {
+    failed(err, 'Delivered change size could not be recorded');
   }
 }
