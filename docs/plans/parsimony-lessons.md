@@ -1,10 +1,12 @@
 # What Parsimony offers Haive: measured change size, and the statistics to read it
 
 > Implementation review: 2026-11-12 against `3426c8c34`; corrections are folded into the relevant sections.
-> **P0 implemented; live acceptance pending** 2026-11-16. Five findings from Parsimony (parsimony.lasu.dev,
-> github.com/La5u/Parsimony), turned into phases. P1–P3 remain proposals; the
-> counter parses with tree-sitter (2026-10-17). P0 gates everything else: without a counter there is
-> no number for any later phase to read.
+> **P0 implemented; live acceptance passed** 2026-12-23 (T822 in `TASKS.md`). **P2 built** 2026-12-24:
+> median estimate error, each estimate median with its n and grey below 5, the model-mismatch count
+> limited to runs that named a model, and the two cross-model tables labelled unpaired. P1 and P3 are
+> open. Five findings from Parsimony (parsimony.lasu.dev, github.com/La5u/Parsimony), turned into
+> phases; the counter parses with tree-sitter (2026-10-17). P0 gates everything else: without a
+> counter there is no number for any later phase to read.
 
 ## Context
 

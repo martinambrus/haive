@@ -12,6 +12,7 @@ import { formatDuration } from '@haive/web-kit/format-duration';
 import { formatCost } from '@haive/web-kit/format-cost';
 import { formatTokens, formatTokensAtLeast } from '@haive/web-kit/format-tokens';
 import { formatSampledTps } from '@haive/web-kit/format-throughput';
+import { medianFigure } from '@haive/web-kit/median-figure';
 import {
   getStatsEstimates,
   getStatsFilesRead,
@@ -1309,7 +1310,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                     from what was configured — an endpoint can serve a different model with no
                     config change here. Not every CLI reports one: codex and amp name no model at
                     all, so their runs are counted as not recorded rather than as a model or as a
-                    zero.
+                    zero. Unpaired: each model got different tasks.
                   </CardDescription>
                 </CardHeader>
                 {steps.models.length === 0 ? (
@@ -1367,7 +1368,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                     reports spent waiting on the model, prompt processing included; the
                     claude-family CLIs and gemini report it, so codex and amp show a dash there. Per
                     wall-clock second divides by the whole run, tool calls and sandbox included.
-                    Fewer than five runs show their count instead of a rate.
+                    Fewer than five runs show their count instead of a rate. Unpaired: each model
+                    got different tasks.
                   </CardDescription>
                 </CardHeader>
                 <ThroughputChart days={timeline?.days ?? []} />
@@ -2114,10 +2116,14 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                 <StatTile label="Tasks" value={formatCount(estimates.summary.taskCount)} />
                 <StatTile
-                  label="MAPE"
-                  value={`${estimates.summary.mapePct.toFixed(0)}%`}
-                  hint="mean absolute error"
-                  underSampledNote={estimates.summary.taskCount < 5 ? 'too few' : null}
+                  label="Median error"
+                  value={
+                    estimates.summary.medianAbsErrorPct == null
+                      ? '—'
+                      : `${estimates.summary.medianAbsErrorPct.toFixed(0)}%`
+                  }
+                  {...medianFigure(estimates.summary.taskCount, 'median absolute error')}
+                  hintTone="text-neutral-400"
                 />
                 <StatTile
                   label="Bias"
@@ -2126,7 +2132,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                       ? '—'
                       : `${estimates.summary.medianBiasFactor.toFixed(2)}×`
                   }
-                  hint="median actual / estimate"
+                  {...medianFigure(estimates.summary.taskCount, 'median actual / estimate')}
+                  hintTone="text-neutral-400"
                 />
                 <StatTile
                   label="Under / over"

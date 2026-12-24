@@ -368,7 +368,7 @@ export interface EstimationAccuracyRow {
 export interface EstimationAccuracySummary {
   taskCount: number;
   /** Mean Absolute Percentage Error of the AI estimate vs actual effort. */
-  mapePct: number;
+  medianAbsErrorPct: number | null;
   /** Median actual/ai ratio: > 1 => the estimator ran under across the repo. */
   medianBiasFactor: number | null;
   underestimateCount: number;

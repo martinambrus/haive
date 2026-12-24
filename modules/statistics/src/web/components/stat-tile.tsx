@@ -15,6 +15,8 @@ export interface StatTileProps {
   moreIsBetter?: boolean;
   /** Tailwind colour class for the value. Defaults to the neutral figure colour. */
   tone?: string;
+  /** Tailwind colour class for the hint. */
+  hintTone?: string;
   /** Shown in place of the delta when the figure is built from too few observations. */
   underSampledNote?: string | null;
   className?: string;
@@ -36,6 +38,7 @@ export function StatTile({
   delta,
   moreIsBetter = true,
   tone = 'text-neutral-100',
+  hintTone = 'text-neutral-600',
   underSampledNote,
   className,
 }: StatTileProps) {
@@ -57,7 +60,7 @@ export function StatTile({
         ) : null}
       </div>
       <p className={cn('font-mono text-xl font-semibold', tone)}>{value}</p>
-      {hint ? <p className="text-[11px] text-neutral-600">{hint}</p> : null}
+      {hint ? <p className={cn('text-[11px]', hintTone)}>{hint}</p> : null}
     </div>
   );
 }

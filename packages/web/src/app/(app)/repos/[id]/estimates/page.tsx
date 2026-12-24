@@ -10,6 +10,7 @@ import {
 } from '@/lib/api-client';
 import { Card } from '@/components/ui';
 import { usePageTitle } from '@/lib/use-page-title';
+import { medianFigure } from '@haive/web-kit/median-figure';
 import { rememberTaskOrigin } from '@/lib/task-origin';
 
 function fmtHours(h: number | null): string {
@@ -21,12 +22,24 @@ function fmtSignedPct(pct: number): string {
   return `${pct > 0 ? '+' : ''}${pct.toFixed(0)}%`;
 }
 
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function Stat({
+  label,
+  value,
+  hint,
+  tone = 'text-neutral-100',
+  hintTone = 'text-neutral-600',
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  tone?: string;
+  hintTone?: string;
+}) {
   return (
     <div>
       <p className="text-xs text-neutral-500">{label}</p>
-      <p className="text-xl font-semibold text-neutral-100">{value}</p>
-      {hint && <p className="text-[11px] text-neutral-600">{hint}</p>}
+      <p className={`text-xl font-semibold ${tone}`}>{value}</p>
+      {hint && <p className={`text-[11px] ${hintTone}`}>{hint}</p>}
     </div>
   );
 }
@@ -89,9 +102,14 @@ export default function EstimatesPage() {
               <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
                 <Stat label="Tasks" value={String(summary.taskCount)} />
                 <Stat
-                  label="MAPE"
-                  value={`${summary.mapePct.toFixed(0)}%`}
-                  hint="mean abs. % error"
+                  label="Median error"
+                  value={
+                    summary.medianAbsErrorPct == null
+                      ? '—'
+                      : `${summary.medianAbsErrorPct.toFixed(0)}%`
+                  }
+                  {...medianFigure(summary.taskCount, 'median abs. % error')}
+                  hintTone="text-neutral-400"
                 />
                 <Stat
                   label="Median bias"
@@ -100,15 +118,17 @@ export default function EstimatesPage() {
                       ? '—'
                       : `${summary.medianBiasFactor.toFixed(2)}×`
                   }
-                  hint={
+                  {...medianFigure(
+                    summary.taskCount,
                     summary.medianBiasFactor == null
-                      ? undefined
+                      ? 'median actual / estimate'
                       : summary.medianBiasFactor > 1
                         ? 'tasks ran longer than estimated'
                         : summary.medianBiasFactor < 1
                           ? 'tasks ran shorter than estimated'
-                          : 'on target'
-                  }
+                          : 'on target',
+                  )}
+                  hintTone="text-neutral-400"
                 />
                 <Stat
                   label="Under / over"
