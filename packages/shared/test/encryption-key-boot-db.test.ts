@@ -21,6 +21,7 @@ import {
 import { CONFIG_KEYS, configService } from '../src/config/config.service.js';
 import { SecretUnreadableError } from '../src/config/secret-unreadable.js';
 import { SecretsService } from '../src/config/secrets.service.js';
+import { racingFirstRead } from './fixtures/racing-first-read.js';
 
 const url = process.env.ENCRYPTION_KEY_BOOT_TEST_URL;
 const oldKey = 'ab'.repeat(32);
@@ -408,6 +409,21 @@ describe.skipIf(!url)('a present key that cannot read the stored system secrets'
     await second.initialize(db);
     expect(await second.getMasterKek()).toBe(generated);
     expect(await auditRows()).toHaveLength(0);
+  });
+
+  it('G7 api and worker generating together on an empty table hold the one stored KEK', async () => {
+    const views = racingFirstRead(db, peerDb);
+    const services = [new SecretsService(), new SecretsService()] as const;
+    await services[0].initialize(views[0]);
+    await services[1].initialize(views[1]);
+
+    const [first, second] = await Promise.all(services.map((svc) => svc.getMasterKek()));
+
+    const [row] = await db.$client<
+      { encrypted_value: string }[]
+    >`select encrypted_value from system_secrets where key = 'master_kek'`;
+    expect(first === second).toBe(true);
+    expect(decrypt(row!.encrypted_value, keyB) === first).toBe(true);
   });
 });
 

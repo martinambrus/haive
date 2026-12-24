@@ -13,6 +13,7 @@ import { CONFIG_KEYS, configService } from '../src/config/config.service.js';
 import { SecretUnreadableError } from '../src/config/secret-unreadable.js';
 import { SECRET_KEYS, SecretsService } from '../src/config/secrets.service.js';
 import { decrypt, encrypt } from '../src/crypto/index.js';
+import { racingFirstRead } from './fixtures/racing-first-read.js';
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const NAMES = [
@@ -101,7 +102,7 @@ function fakeDb() {
   function insertBuilder(table: unknown, onCall: () => void) {
     return {
       values(row: Record<string, unknown>) {
-        const write = () => {
+        const write = (replace: boolean) => {
           onCall();
           if (table === schema.auditEvents) {
             const id = (row.id as string | undefined) ?? hex(8);
@@ -109,14 +110,16 @@ function fakeDb() {
             audits.set(id, row);
             return [{ id }];
           }
-          rows.set(row.key as string, row.encryptedValue as string);
-          return [];
+          const key = row.key as string;
+          if (!replace && rows.has(key)) return [];
+          rows.set(key, row.encryptedValue as string);
+          return [{ key }];
         };
         return {
           onConflictDoUpdate: async () => {
-            write();
+            write(true);
           },
-          onConflictDoNothing: () => ({ returning: async () => write() }),
+          onConflictDoNothing: () => ({ returning: async () => write(false) }),
         };
       },
     };
@@ -536,5 +539,26 @@ describe('A8 a refusal discloses neither the ciphertext nor the plaintext', () =
     fixture.set(unreadableRows());
     const error = await expectRefusal(new SecretsService().initialize(fixture.db), NAMES);
     leakChecks([...fixture.rows.values()], error);
+  });
+});
+
+describe('two processes generating on an empty table', () => {
+  it.each([
+    ['getMasterKek', SECRET_KEYS.MASTER_KEK],
+    ['getJwtSecret', SECRET_KEYS.JWT_SECRET],
+    ['getEmailBlindIndexPepper', SECRET_KEYS.EMAIL_BLIND_INDEX_PEPPER],
+  ] as const)('B1 %s hands both the one stored value', async (method, name) => {
+    const fixture = fakeDb();
+    const views = racingFirstRead(fixture.db, fixture.db);
+    const services = [new SecretsService(), new SecretsService()] as const;
+    await services[0].initialize(views[0]);
+    await services[1].initialize(views[1]);
+
+    const [first, second] = await Promise.all(services.map((svc) => svc[method]()));
+
+    expect(first === second).toBe(true);
+    expect(decrypt(fixture.rows.get(name)!, keyB) === first).toBe(true);
+    expect(fixture.rows.size).toBe(1);
+    expect(logger.info).toHaveBeenCalledTimes(3); // two initialized, one generated
   });
 });

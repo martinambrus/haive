@@ -133,34 +133,51 @@ export class SecretsService {
   }
 
   async getJwtSecret(): Promise<string> {
-    const existing = await this.get(SECRET_KEYS.JWT_SECRET);
-    if (existing) return existing;
-    const generated = randomBytes(64).toString('hex');
-    await this.set(SECRET_KEYS.JWT_SECRET, generated, 'JWT signing secret');
-    logger.info('Generated new JWT secret');
-    return generated;
+    return this.getOrGenerate(SECRET_KEYS.JWT_SECRET, 64, 'JWT signing secret', 'JWT secret');
   }
 
   async getEmailBlindIndexPepper(): Promise<string> {
-    const existing = await this.get(SECRET_KEYS.EMAIL_BLIND_INDEX_PEPPER);
-    if (existing) return existing;
-    const generated = randomBytes(32).toString('hex');
-    await this.set(
+    return this.getOrGenerate(
       SECRET_KEYS.EMAIL_BLIND_INDEX_PEPPER,
-      generated,
+      32,
       'Email blind index HMAC pepper',
+      'email blind index pepper',
     );
-    logger.info('Generated new email blind index pepper');
-    return generated;
   }
 
   async getMasterKek(): Promise<string> {
-    const existing = await this.get(SECRET_KEYS.MASTER_KEK);
+    return this.getOrGenerate(
+      SECRET_KEYS.MASTER_KEK,
+      32,
+      'Master KEK for envelope encryption',
+      'master KEK',
+    );
+  }
+
+  /** Generates only for an absent row, and the first writer wins. api and worker both start on an
+   * empty table on a first install, so an upsert let the later one replace the value the earlier
+   * one was already holding (the KEK for the life of its process): every caller reads it back. */
+  private async getOrGenerate(
+    key: string,
+    bytes: number,
+    description: string,
+    label: string,
+  ): Promise<string> {
+    const existing = await this.get(key);
     if (existing) return existing;
-    const generated = randomBytes(32).toString('hex');
-    await this.set(SECRET_KEYS.MASTER_KEK, generated, 'Master KEK for envelope encryption');
-    logger.info('Generated new master KEK');
-    return generated;
+    const inserted = await this.db!.insert(schema.systemSecrets)
+      .values({
+        key,
+        encryptedValue: encrypt(randomBytes(bytes).toString('hex'), this.encryptionKey!),
+        description,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: schema.systemSecrets.key })
+      .returning({ key: schema.systemSecrets.key });
+    if (inserted.length) logger.info(`Generated new ${label}`);
+    const stored = await this.getFresh(key);
+    if (!stored) throw new Error(`Secret '${key}' was not stored`);
+    return stored;
   }
 
   clearCache(): void {
