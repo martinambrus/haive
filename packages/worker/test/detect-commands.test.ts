@@ -45,6 +45,16 @@ describe('detectCommands', () => {
     expect(await detectCommandsForTest(dir)).toEqual(['pnpm run test']);
   });
 
+  // Bun 1.2 writes the text lockfile bun.lock by default; bun.lockb is the older binary one.
+  it.each(['bun.lock', 'bun.lockb'])('uses bun for a repository with %s', async (lock) => {
+    await writeFile(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vitest' } }),
+    );
+    await writeFile(path.join(dir, lock), '');
+    expect(await detectCommandsForTest(dir)).toEqual(['bun run test']);
+  });
+
   it('reads composer scripts and Makefile targets', async () => {
     await writeFile(
       path.join(dir, 'composer.json'),

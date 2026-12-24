@@ -90,6 +90,24 @@ describe('phase5VerifyStep.detect lint runners', () => {
     expect(out.phpLint ?? null).toBeNull();
   });
 
+  it.each(['bun.lock', 'bun.lockb'])('runs scripts with bun when %s is present', async (lock) => {
+    await put('package.json', JSON.stringify({ scripts: { lint: 'eslint .' } }));
+    await put(lock, '');
+
+    expect((await detect()).lint?.argv).toEqual(['bun', 'run', 'lint']);
+  });
+
+  it('ranks bun above yarn and npm lockfiles, and below pnpm', async () => {
+    await put('package.json', JSON.stringify({ scripts: { lint: 'eslint .' } }));
+    for (const lock of ['bun.lock', 'yarn.lock', 'package-lock.json']) await put(lock, '');
+
+    expect((await detect()).lint?.argv).toEqual(['bun', 'run', 'lint']);
+
+    await put('pnpm-lock.yaml', '');
+
+    expect((await detect()).lint?.argv).toEqual(['pnpm', 'run', 'lint']);
+  });
+
   // The Drupal recommended-project shape: the only tooling is core's, and it targets core.
   it('declines a sailorix-shaped core/ and lists it, running nothing', async () => {
     await put('.eslintrc.json', '{"extends":"./core/.eslintrc.json"}');

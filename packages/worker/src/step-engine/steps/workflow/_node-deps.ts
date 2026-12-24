@@ -107,7 +107,10 @@ export async function execSlot(
       return { ran: false, note, exitCode: res.exitCode, output: note, raw: res.output };
     }
     if (guardAt >= 0 && res.exitCode === PM_MISSING_EXIT && res.output.includes(marker)) {
-      const note = `${cmd.argv[guardAt + 2]} is not available in the DDEV web container (set corepack_enable: true in .ddev/config.yaml)`;
+      const tool = cmd.argv[guardAt + 2];
+      // corepack does not provide Bun.
+      const hint = tool === 'bun' ? '' : ' (set corepack_enable: true in .ddev/config.yaml)';
+      const note = `${tool} is not available in the DDEV web container${hint}`;
       return { ran: false, note, exitCode: res.exitCode, output: note, raw: res.output };
     }
     if (res.exitCode === KILLED_EXIT && !isDeadlineKill(performance.now() - startedAt)) {
