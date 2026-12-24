@@ -1737,7 +1737,7 @@ REGRESSION since `af823e260` (2026-10-12, onboarding and upgrade commit only rec
 
 ### T893 · FNF[install-script-lows] · install and upgrade script lows from the v0.3.0-rc.1 upgrade check (+6)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T21:30Z · last: 2026-12-24T21:30Z · (items 1-4 and 6; item 5 left, same shape as T648) · filed 2026-12-24 · kind: fix bundle · found: rc upgrade check (owner decision 89, evidence `.claude/tmp/codex-run/NIGHT-1224/rc-upgrade/`) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T21:30Z · last: 2026-12-24T21:51Z · (items 1-4 and 6 in review as PR 1649; item 5 left with T648) · filed 2026-12-24 · kind: fix bundle · found: rc upgrade check (owner decision 89, evidence `.claude/tmp/codex-run/NIGHT-1224/rc-upgrade/`) · priority: P3
 
 1. `./haive version` calls `localhost:${HAIVE_API_PORT:-3001}` from the shell environment and never reads the install's `.env`, so a second install asks the first one (`install/install.sh` ~:972). PRE-EXISTING. Fix: load the install env as `upgrade` does.
 2. `uninstall.sh --purge` prints that everything is gone but leaves an anonymous Postgres volume: the pg18 image declares `VOLUME /var/lib/postgresql` while compose mounts `/var/lib/postgresql/data` (`docker-compose.yml` ~:23-25), and uninstall runs `down` without `-v` (`install.sh` ~:1087). PRE-EXISTING. Fix: never `down -v`: it would also remove the five volumes with a global `name:` that every install on the machine shares (`install.sh` ~:1018-1022 says why uninstall avoids it). Remove only this project's anonymous volumes under `--purge`, or mount the image's declared path if existing installs' data can follow (corrected 2026-12-24).
