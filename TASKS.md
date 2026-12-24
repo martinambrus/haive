@@ -739,9 +739,11 @@ Added 2026-11-21 (#1306 driver):
 
 ### T724 · Step 11 review cannot keep one learning the recorder plans to delete
 
-status: open · kind: design · found: agent-memory pilot pair 2 (the treatment task's step 11) 2026-11-19 · priority: P4
+status: in review 2026-12-24 (#1614) · kind: design · found: agent-memory pilot pair 2 (the treatment task's step 11) 2026-11-19 · priority: P4
 
 PRE-EXISTING, by design today. The step-11 learning review offers `writeFiles` (every planned op or none), the KB and skill sync switches, and an instruction. A planned insert or update can be vetoed alone by emptying its staged draft in the inline editor. A planned delete cannot: a delete op gets no `editPath` (`packages/worker/src/step-engine/steps/workflow/11-phase-8-learning.ts` `learningOpsToDiffFiles` ~:1103, pinned by `11-phase-8-learning.test.ts` ~:528-529). A reviewer who wants to keep one learning the recorder calls stale must reject every op or spend a re-roll through the instruction. Seen on a real run: the recorder planned 2 new, 2 updated and 1 removed learning, and the removal could only be refused by rejecting all five. Needs a decision: a per-op keep for deletes (for example a staged tombstone the reviewer can clear) or a per-op checklist for every op. Interacts with the deletion identity records (#1202) and the replay rules in T672.
+
+Decided and built 2026-12-24 (#1614): the step 11 form lists the planned removals as ticked boxes, and unticking one keeps that learning. A form without the field removes them all, as before.
 
 ### T725 · FNF[translator-render] · Translator render step and artifact lows (+10)
 
@@ -1592,6 +1594,20 @@ Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCom
 
 Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Deployed 2026-12-23; the Tooling switch (on, reload, off) and the Quality card work in a browser. Still owed: a real gate 3 commit writes the stamp. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
+### T886 · FNF[night-run-1224] · small finds of the 2026-12-24 run
+
+status: open · kind: fix bundle · found: night run 2026-12-24 · priority: P4
+
+- The CI step "Committed snapshot read-only mounts" (`.github/workflows/ci.yml` ~:1141-1149) waits 300 s for the sandbox image. On a slow runner the image took longer and the job failed once (#1610); the rerun passed. PRE-EXISTING. Fix: a longer wait inside a longer step limit.
+- Change size counts a file whose name is not valid UTF-8 as empty instead of unknown: the name is decoded with replacement characters, `ls-tree` finds nothing, and `readBlob` returns an empty file (`worker/src/step-engine/steps/workflow/_change-size.ts` ~:156-161). Read in the code, not run.
+- `docs/plans/refactoring-economics-lessons.md` ~:7 still says the browser check of the "Files read" card is owed. It was done on 2026-12-24.
+
+### T885 · fix · A click on the plan's impact graph does not open the node
+
+status: in review 2026-12-24 (#1615) · kind: fix · found: night run 2026-12-24, reproduced in the browser · priority: P3
+
+The graph captures the pointer on every press, so the browser sends the click to the canvas and not to the node (`packages/web/src/components/plan/plan-graph.tsx`). PRE-EXISTING since the graph was added. Owed after the install: a real click in the plan panel.
+
 ### T884 · fix · The installer gives up when GitHub's API refuses one request
 
 status: open · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
@@ -1655,7 +1671,7 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: in review 2026-12-24 (PR 1 of 3 MERGED as #1610 `3b9909460`, installed together with PR 2; PR 2 of 3: #1613, branch `feat/serena-declare`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: in review 2026-12-24 (PR 1 of 3 MERGED as #1610 `3b9909460`, installed together with PR 2; PR 2 of 3: #1613, branch `feat/serena-declare`, its one review finding is corrected) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
@@ -1905,13 +1921,15 @@ Found by the ECC P1.3 reviews (pre-report gate in the 07b, 08c and 08d reviewer 
 
 ### T849 · FNF[ECC-P1D]: peer dimension-check leftovers (+3)
 
-status: open · kind: fix · found: ECC P1.4 reviews (PR #1460, 2026-12-16) · priority: P4
+status: parked 2026-12-24 [parked: diminishing returns] · kind: fix · found: ECC P1.4 reviews (PR #1460, 2026-12-16) · priority: P4
 
 Found by the ECC P1.4 reviews (one check row per enabled dimension in the 08c peer reply; merged as #1460, feaa0b642; deploy held until HC-P0 ends).
 
 - After deploy, measure the missing-dimension rate per peer pass (`peer.checks` in the 08c output against the enabled set). It decides two things: whether gate 2 should keep defaulting to reject for an incomplete review whose only gap is missing rows (`09-gate-2-verify-approval.ts` INCOMPLETE status), and whether the item below is needed. Measurement, not code.
 - The synthetic "omitted dimension checks" finding is counted like a real peer finding by three readers: the step 11 learning digest (`_task-history-digest.ts` ~:96 `findingCount`, tier at ~:288-291), `review_findings` rows (`recordReviewFindings`, later accepted by `acceptRemainingReviewFindings` in `task-queue.ts` ~:3457, so it reaches `modules/statistics/src/routes.ts` ~:1793-1812), and the gate-2 `recurrenceTag` on a pathless finding. PRE-EXISTING mechanism (the unreadable-reviewer finding already does this), made more frequent by #1460. Fix if the rate is high: mark synthetic findings (a `synthetic: true` raw flag) and skip them in the digest, statistics and recurrence.
 - A status with a run of spaces (`not  applicable`) normalises to `not--applicable` and counts as missing (`08c-code-review.ts` ~:149, `/[_ ]/g` replaces each character, not a run). Harmless false "incomplete", unlikely. Fix: `/[_\s]+/g`.
+
+Measured 2026-12-24 (stored 08c outputs): the 9 passes of 2026-12-23 all hold 14 of 14 check rows, so none missed one. The 22 earlier passes since 2026-12-16 have no `checks` key; all of them ran before 12:03 on the day #1460 merged. A small sample, but at this rate the second item is not needed, and the third has not happened. Resume when a real pass misses a row.
 
 ### T850 · FNF[ECC-P2A]: task budget leftovers after P2.1a/b/c (+11 open, 3 resolved)
 
@@ -2169,7 +2187,7 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: item 3 in review 2026-12-24 (#1612; it also names each folder checkbox and arrow of the tree) (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed 2026-12-24; check on a real form with choices owed) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: item 3 MERGED 2026-12-24 as #1612 `4ed49f794`, not installed yet (it also names each folder checkbox and arrow of the tree) (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed 2026-12-24; check on a real form with choices owed) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
