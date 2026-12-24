@@ -10,6 +10,7 @@ import {
 import { finishObservedTestCapture } from './steps/workflow/_fix-test-settlement.js';
 import { tamperReviewNotice, TAMPER_OBSERVE_ENABLED } from './steps/workflow/_check-tamper.js';
 import { loadTamperHistory } from './steps/workflow/_check-tamper-store.js';
+import { loadClaimChangesBlock } from './steps/workflow/_claim-changes.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { resolveRunTitle } from './run-title.js';
 import { finalizeCanonicalCheckResult } from './check-result-output.js';
@@ -1607,6 +1608,8 @@ async function resolveAiFixPhase(
     };
   }
 
+  // It edits the task's files like any fixer, so it is told what later tasks already changed there.
+  const claimChanges = await loadClaimChangesBlock(db, params.taskId);
   // The ledger but no attachments notice: this agent repairs the workspace, not the task's work.
   const prompt = await augmentPromptWithTerseness(
     await augmentPromptWithLedger(
@@ -1621,6 +1624,7 @@ async function resolveAiFixPhase(
           : '',
         `Failure error:\n${fixCtx.priorError ? fencedAgentBlock(fixCtx.priorError) : '(none recorded)'}`,
         fixCtx.priorOutput ? `\nOutput tail:\n${fencedAgentBlock(fixCtx.priorOutput)}` : '',
+        ...(claimChanges ? ['', claimChanges] : []),
         '',
         'Make minimal, correct edits. The step re-runs automatically after you finish — do NOT run it yourself. When done, stop.',
       ].join('\n'),

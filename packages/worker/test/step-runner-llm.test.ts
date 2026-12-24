@@ -53,6 +53,11 @@ vi.mock('../src/lsp/configured-lsp.js', async (importOriginal) => {
   };
 });
 
+const claimChanges = vi.hoisted(() => ({ block: '' }));
+vi.mock('../src/step-engine/steps/workflow/_claim-changes.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  loadClaimChangesBlock: async () => claimChanges.block,
+}));
 vi.mock('../src/orchestrator/global-kb-context.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   resolveGlobalKbContext: async () => ({
@@ -1838,6 +1843,21 @@ describe('a saved CLI the composed-LSP lock refuses', () => {
     expect(warning).toContain('"Claude Code"');
     const invInsert = state.inserts.find((i) => i.table === 'cli_invocations');
     expect(invInsert!.row.prompt).toContain('Diagnose the root cause');
+  });
+
+  it('shows the ai-fix agent the files later tasks already changed', async () => {
+    const block = '=== Already changed by another task ===\nfenced list';
+    claimChanges.block = block;
+    try {
+      const state = freshState();
+      state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+      await runStep(state, claude, [claude]);
+      const prompt = String(state.inserts.find((i) => i.table === 'cli_invocations')!.row.prompt);
+      expect(prompt).toContain(block);
+      expect(prompt.indexOf(block)).toBeLessThan(prompt.indexOf('Make minimal, correct edits.'));
+    } finally {
+      claimChanges.block = '';
+    }
   });
 
   it('writes no notice and keeps the effort when the saved pick is allowed', async () => {
