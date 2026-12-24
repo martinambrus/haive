@@ -140,7 +140,8 @@ export async function probeSerenaImage(
 
 type NavigationEvent = 'navigation.skipped' | 'navigation.start_failed';
 
-const recorded = new Set<string>();
+/** Writes in progress. A finished one is found in the database. */
+const recording = new Set<string>();
 
 export async function recordNavigationEvent(
   db: Database,
@@ -149,8 +150,8 @@ export async function recordNavigationEvent(
   payload: { provider: CliProviderName; reason?: string },
 ): Promise<void> {
   const claim = [taskId, eventType, payload.provider, payload.reason ?? ''].join('|');
-  if (recorded.has(claim)) return;
-  recorded.add(claim);
+  if (recording.has(claim)) return;
+  recording.add(claim);
   try {
     const previous = await db.query.taskEvents.findMany({
       where: and(
@@ -167,8 +168,9 @@ export async function recordNavigationEvent(
     if (previous.length === 0)
       await db.insert(schema.taskEvents).values({ taskId, eventType, payload });
   } catch (err) {
-    recorded.delete(claim);
     log.warn({ err, taskId, eventType }, 'navigation event unavailable');
+  } finally {
+    recording.delete(claim);
   }
 }
 

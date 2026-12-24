@@ -1,3 +1,5 @@
+import { type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
 import { describe, expect, it, vi } from 'vitest';
 import type { DockerRunner } from '../src/sandbox/docker-runner.js';
@@ -144,7 +146,18 @@ function dbFor(opts: { templateStatus?: string; lspServers?: string[]; rows?: un
           generatedDockerfile: 'FROM x',
         }),
       },
-      taskEvents: { findMany: read(opts.rows ?? []) },
+      taskEvents: {
+        findMany: async ({ where }: { where: SQL }) => {
+          reads();
+          if (opts.rows) return opts.rows;
+          const { params } = new PgDialect().sqlToQuery(where);
+          return inserted.filter(({ taskId, eventType, payload }) =>
+            [taskId, eventType, ...Object.values(payload as object)].every((v) =>
+              params.includes(v),
+            ),
+          );
+        },
+      },
     },
     insert: () => ({
       values: async (row: (typeof inserted)[number]) => {
@@ -233,6 +246,26 @@ describe('resolveSerenaNavigation', () => {
 });
 
 describe('recordNavigationEvent', () => {
+  it('writes one event for calls at the same moment', async () => {
+    const { db, inserted } = dbFor();
+    const taskId = nextTask();
+    const record = () =>
+      recordNavigationEvent(db, taskId, 'navigation.start_failed', { provider: 'codex' });
+    await Promise.all([record(), record()]);
+    expect(inserted).toHaveLength(1);
+  });
+
+  it('keeps nothing in memory after the write', async () => {
+    const { db, inserted, reads } = dbFor();
+    const taskId = nextTask();
+    const record = () =>
+      recordNavigationEvent(db, taskId, 'navigation.start_failed', { provider: 'codex' });
+    await record();
+    await record();
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(inserted).toHaveLength(1);
+  });
+
   it('writes nothing when the event is already stored', async () => {
     const { db, inserted } = dbFor({ rows: [{ id: 'e1' }] });
     await recordNavigationEvent(db, nextTask(), 'navigation.start_failed', { provider: 'codex' });
