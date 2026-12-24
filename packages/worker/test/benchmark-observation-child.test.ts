@@ -159,7 +159,8 @@ describe('observation child preflight', () => {
     // Everything valid, a store that refuses the login: the verification stage is reached.
     const before = logins;
     const late = await runChild(baseEnv());
-    expect(logins).toBeGreaterThan(before);
+    // One dial: a terminal error is not retried (docs/architecture/testing.md).
+    expect(logins).toBe(before + 1);
     expect(late.lines).toHaveLength(1);
     expect(late.frame?.kind).toBe(CHILD_REFUSED_KIND);
     expect(late.frame?.code).toBe('child_failed');
