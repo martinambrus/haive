@@ -1727,6 +1727,14 @@ Found, not fixed (PRE-EXISTING):
 
 PR 3 adds the prompt lines when the run starts, not at dispatch as the design had it, because only the start knows whether the server is declared. Owed after the install: a live agy run on a PHP repository with an environment image, codex from 2026-12-27, and gemini after a login.
 
+### T890 · design · The implement judge sees whole changed files, so a contestant's size decides whether it is scored
+
+status: open 2026-12-24 · kind: design (judge evidence; owner question) · found: T889 driver (2026-12-24, ledger `.claude/tmp/codex-run/NIGHT-1224/t889/ledger.md`) · priority: P2 (before the 12-27 comparisons are read)
+
+The implementation judge excerpt is the contestant's whole answer plus every changed file in full (`modules/benchmarks/src/graders/implementation.ts` ~:127-129, `graders/common.ts` ~:232-250), capped at 65,536 characters, which binds before the 64 KiB / 256 KiB / 40-file grade-input limits. A cut excerpt marks every judged item `truncated` and the judge prompt refuses. T889 (#1645) refuses at authoring a unit whose reference already truncates, but a reference just under the cap still passes while a wordier contestant, or one that touches an extra file, truncates. Its judged points then go unscored where a terser contestant's are scored, which skews a model comparison. PRE-EXISTING.
+
+Fix directions: (1, recommended) give the judge each changed file's diff hunks with context instead of the whole file, so evidence size follows the change, not the file; this changes what the judge reads, so it needs a fresh judge calibration on the units that use judged points; (2) an authoring margin (refuse a reference above, say, half the cap): cheaper, but contestants still truncate past it; (3) report truncated runs per model next to the headline, so the skew is visible though not removed. Owner question: judge evidence is owner-decided methodology (decisions 49, 51).
+
 ### T889 · design · A benchmark unit can be authored whose judged points the judge can never score
 
 status: open 2026-12-24 · kind: design (benchmark authoring check) · found: T865 driver (2026-12-24, ledger `.claude/tmp/codex-run/NIGHT-1224/t865/ledger.md`), measured by the session on stored grade results (counts only) · priority: P2 (before the 12-27 units are authored)
