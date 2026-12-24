@@ -2006,3 +2006,172 @@ test('platform install env output redacts the Mailpit password', () => {
     .find((line) => line.includes('sed -E') && line.includes('<elided>'));
   assert.ok(redact?.includes('|MAILPIT_UI_PASSWORD)'), 'CI must redact the new install secret');
 });
+
+// Version resolution. The anonymous GitHub API runs out of requests on a shared address, so
+// `latest` also reads the tag from the web page's redirect.
+const tagPage = 'https://github.com/o/r/releases/tag/v1.2.3';
+function resolveSh(want, env) {
+  const source = readFileSync(join(repo, 'install/install.sh'), 'utf8');
+  const die = source.match(/^die\(\) .*\n/m)?.[0];
+  const resolver = source.match(/^resolve_version\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(die && resolver, 'die and resolve_version found in install.sh');
+  const bin = mkdtempSync(join(tmpdir(), 'install-resolve-'));
+  try {
+    writeFileSync(
+      join(bin, 'curl'),
+      `#!/bin/sh
+case "$*" in
+  *api.github.com*)
+    [ -z "$API_TAG" ] || { printf '{"tag_name": "%s"}\\n' "$API_TAG"; case "$*" in *http_code*) printf '\\n200' ;; esac; exit 0; }
+    case "$*" in *http_code*) printf '\\n%s' "$API_STATUS" ;; esac
+    exit 22 ;;
+  *https://github.com/o/r/releases/latest*)
+    [ -n "$FINAL_URL" ] || exit 6
+    case "$*" in *url_effective*) printf '%s' "$FINAL_URL" ;; esac ;;
+  *) exit 99 ;;
+esac
+`,
+    );
+    chmodSync(join(bin, 'curl'), 0o755);
+    const script = `set -eu\nREPO=o/r\nAPI=https://api.github.com/repos/o/r\n${die}${resolver}TAG=$(resolve_version ${want})\nprintf '%s' "$TAG"`;
+    return spawnSync('/bin/sh', ['-c', script], {
+      env: { PATH: `${bin}:/usr/bin:/bin`, API_STATUS: '403', ...env },
+      encoding: 'utf8',
+    });
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+test('resolve sh: latest takes the tag from the API when it answers', () => {
+  const r = resolveSh('latest', { API_TAG: 'v2.0.0' });
+  assert.equal(r.stdout, 'v2.0.0', r.stderr);
+});
+test('resolve sh: latest falls back to the release page redirect', () => {
+  const r = resolveSh('latest', { FINAL_URL: tagPage });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'v1.2.3');
+});
+test('resolve sh: latest names the request limit and status when both fail', () => {
+  const r = resolveSh('latest', {});
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /HTTP 403\b.*\b60 anonymous API requests an hour.*--version <v>/);
+});
+test('resolve sh: an unreachable API reports no HTTP status', () => {
+  const r = resolveSh('latest', { API_STATUS: '000' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /60 anonymous API requests/);
+  assert.doesNotMatch(r.stderr, /answered HTTP/);
+});
+test('resolve sh: a redirect that names no single tag fails cleanly', () => {
+  for (const url of [
+    'https://github.com/o/r/releases',
+    'https://github.com/o/r/releases/tag/',
+    `${tagPage}/extra`,
+    `${tagPage} x`,
+  ]) {
+    const r = resolveSh('latest', { FINAL_URL: url });
+    assert.notEqual(r.status, 0, url);
+    assert.equal(r.stdout, '', url);
+    assert.match(r.stderr, /could not resolve the latest release/, url);
+  }
+});
+test('resolve sh: next names the request limit', () => {
+  const r = resolveSh('next', { FINAL_URL: tagPage });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /prerelease.*60 anonymous API requests an hour.*--version <v>/);
+});
+
+// finalUrl is exposed as ResponseUri by Windows PowerShell 5.1 and as
+// RequestMessage.RequestUri by PowerShell 7.
+function resolvePs1(want, { apiTag = '', apiStatus = 403, finalUrl = '', shape = '7' }) {
+  const source = readFileSync(join(repo, 'install/install.ps1'), 'utf8');
+  const die = source.match(/^function Die\(.*\n/m)?.[0];
+  const resolver = source.match(/^function Resolve-HaiveVersion\([\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(die && resolver, 'Die and Resolve-HaiveVersion found in install.ps1');
+  const root = mkdtempSync(join(tmpdir(), 'install-resolve-'));
+  const response =
+    shape === '5.1'
+      ? `[pscustomobject]@{ ResponseUri = [uri]'${finalUrl}' }`
+      : `[pscustomobject]@{ RequestMessage = [pscustomobject]@{ RequestUri = [uri]'${finalUrl}' } }`;
+  const api = apiTag
+    ? `[pscustomobject]@{ tag_name = '${apiTag}' }`
+    : apiStatus
+      ? `throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('refused', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]${apiStatus}))`
+      : `throw [System.Net.Http.HttpRequestException]::new('no route')`;
+  const web = finalUrl
+    ? `if ($Uri -ne 'https://github.com/o/r/releases/latest') { throw "unexpected $Uri" }; [pscustomobject]@{ BaseResponse = ${response} }`
+    : `throw 'unreachable'`;
+  try {
+    const file = join(root, 'resolve.ps1');
+    writeFileSync(
+      file,
+      `$ErrorActionPreference = 'Stop'\nImport-Module Microsoft.PowerShell.Utility\n$Repo = 'o/r'\n$ApiBase = 'https://api.github.com/repos/o/r'\nfunction Invoke-RestMethod { param($Uri) ${api} }\nfunction Invoke-WebRequest { param($Uri, $Method, [switch]$UseBasicParsing) ${web} }\n${die}${resolver}Resolve-HaiveVersion '${want}'\n`,
+    );
+    const args = ['-NoProfile', '-File', file];
+    return hostPwsh
+      ? spawnSync('pwsh', args, { encoding: 'utf8' })
+      : spawnSync(
+          'docker',
+          [
+            'run',
+            '--rm',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--user',
+            `${process.getuid()}:${process.getgid()}`,
+            '-v',
+            `${root}:${root}`,
+            image,
+            'pwsh',
+            ...args,
+          ],
+          { encoding: 'utf8' },
+        );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+const pwshResolve = {
+  skip:
+    skipPwsh || (!process.env.CI && !hostPwsh && !containerPwsh)
+      ? 'pwsh unavailable; pull the existing harness PowerShell image or run in CI'
+      : false,
+};
+
+test('resolve ps1: latest takes the tag from the API when it answers', pwshResolve, () => {
+  const r = resolvePs1('latest', { apiTag: 'v2.0.0' });
+  assert.equal(r.stdout.trim(), 'v2.0.0', r.stdout + r.stderr);
+});
+test('resolve ps1: latest falls back to the release page redirect', pwshResolve, () => {
+  for (const shape of ['5.1', '7']) {
+    const r = resolvePs1('latest', { finalUrl: tagPage, shape });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim(), 'v1.2.3', shape);
+  }
+});
+test('resolve ps1: latest names the request limit and status when both fail', pwshResolve, () => {
+  const r = resolvePs1('latest', {});
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout, /HTTP 403\b.*\b60 anonymous API requests an hour.*-Version <v>/);
+});
+test('resolve ps1: an unreachable API reports no HTTP status', pwshResolve, () => {
+  const r = resolvePs1('latest', { apiStatus: 0 });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout, /60 anonymous API requests/);
+  assert.doesNotMatch(r.stdout, /answered HTTP/);
+});
+test('resolve ps1: a redirect that names no single tag fails cleanly', pwshResolve, () => {
+  for (const finalUrl of ['https://github.com/o/r/releases', `${tagPage}/extra`]) {
+    const r = resolvePs1('latest', { finalUrl });
+    assert.notEqual(r.status, 0, finalUrl);
+    assert.match(r.stdout, /could not resolve the latest release/, finalUrl);
+  }
+});
+test('resolve ps1: next names the request limit', pwshResolve, () => {
+  const r = resolvePs1('next', { finalUrl: tagPage });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout, /prerelease.*60 anonymous API requests an hour.*-Version <v>/);
+});

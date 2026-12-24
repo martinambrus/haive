@@ -202,15 +202,27 @@ resolve_version() {
   want="${1:-latest}"
   case "$want" in
     ""|latest)
-      tag=$(curl -fsSL "${API}/releases/latest" 2>/dev/null \
+      # The last line of the response is the HTTP status (000 when nothing answered).
+      resp=$(curl -fsSL -w '\n%{http_code}' "${API}/releases/latest" 2>/dev/null) || true
+      tag=$(printf '%s\n' "$resp" \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-      [ -n "$tag" ] || die "could not resolve the latest release from GitHub. Check your network, or pass --version <v>."
+      if [ -z "$tag" ]; then
+        # The web page is not under the API's limit, and redirects to .../releases/tag/<tag>.
+        url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null) || url=""
+        case "$url" in */releases/tag/*) tag=${url##*/releases/tag/} ;; esac
+        case "$tag" in *[/[:space:]]*) tag="" ;; esac
+      fi
+      if [ -z "$tag" ]; then
+        status=$(printf '%s\n' "$resp" | tail -n 1)
+        case "$status" in ""|000|200) status="" ;; *) status=" The API answered HTTP ${status}." ;; esac
+        die "could not resolve the latest release from GitHub.${status} GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass --version <v>."
+      fi
       ;;
     next)
       # Newest release including prereleases. The API lists newest-first.
       tag=$(curl -fsSL "${API}/releases?per_page=1" 2>/dev/null \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-      [ -n "$tag" ] || die "could not resolve a prerelease from GitHub. Check your network, or pass --version <v>."
+      [ -n "$tag" ] || die "could not resolve a prerelease from GitHub. GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass --version <v>."
       ;;
     *)
       case "$want" in v*) tag="$want" ;; *) tag="v${want}" ;; esac
