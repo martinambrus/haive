@@ -154,6 +154,29 @@ describe('tracked agent config inventory', () => {
     },
   );
 
+  it('T842 lists only paths under the root for a gitfile repository', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'haive-agent-gitfile-'));
+    const outer = join(fixture, 'outer');
+    const repo = join(fixture, 'root');
+    try {
+      await mkdir(join(outer, 'secret-name'), { recursive: true });
+      await mkdir(join(outer, 'private/.claude'), { recursive: true });
+      await mkdir(repo);
+      await writeFile(join(outer, 'AGENTS.md'), 'rules');
+      await writeFile(join(outer, 'secret-name/CLAUDE.md'), 'rules');
+      await writeFile(join(outer, 'private/.claude/settings.json'), '{}');
+      execFileSync('git', ['init', '-q', outer]);
+      execFileSync('git', ['-C', outer, 'add', '--force', '.']);
+      await writeFile(join(repo, 'AGENTS.md'), 'rules');
+      await writeFile(join(repo, '.git'), `gitdir: ${join(outer, '.git')}\n`);
+      const report = await scanAgentConfigReport(repo);
+      expect(report.entries).toEqual([{ kind: 'rules', source: 'AGENTS.md', detail: '' }]);
+      expect(JSON.stringify(report)).not.toMatch(/secret-name|private/);
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('C2 inventories tracked settings/MCP/rules and unsupported formats without reading ordinary or untracked files', async () => {
     const report = await scanAgentConfigReport(root);
     expect(report.partial).toBe(false);

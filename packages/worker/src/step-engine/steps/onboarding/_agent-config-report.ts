@@ -551,6 +551,7 @@ export async function scanAgentConfigReport(
   const limits = limitsWith(options.limits ?? {});
   const checkCancelled = options.checkCancelled ?? (() => {});
   checkCancelled();
+  let external = false;
   try {
     if ((await lstatNoFollow(repoPath, '', { strict: true })) === null) {
       checkCancelled();
@@ -558,10 +559,13 @@ export async function scanAgentConfigReport(
       note(report, 'inventory-unavailable');
       return report;
     }
-    if ((await lstatNoFollow(repoPath, '.git', { strict: true })) === null) {
+    const git = await lstatNoFollow(repoPath, '.git', { strict: true });
+    if (git === null) {
       checkCancelled();
       return { ...emptyReport(), state: 'not-a-repository' };
     }
+    // A gitfile (submodule, linked worktree) is followed, but its index is outside the root.
+    external = git.kind !== 'directory';
   } catch {
     checkCancelled();
     const report = emptyReport();
@@ -600,6 +604,8 @@ export async function scanAgentConfigReport(
       }
       const kind = candidate(path);
       if (!kind) continue;
+      // Path-only entries are never read, so an outside index must not name one the root lacks.
+      if (external && (await lstatNoFollow(repoPath, path)) === null) continue;
       if (pathOnly(kind)) {
         if (listed.length < limits.maxFiles) listed.push({ path, bytes: null });
         else omittedFiles++;

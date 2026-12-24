@@ -254,7 +254,9 @@ and 04_5 do; leaving the checkbox unchecked does not prevent submission.
 Scope matches the credential aid's `git ls-files` inventory, reused through `trackedPaths`:
 tracked **working-tree bytes**, including staged additions and local edits, rather than a
 pinned commit or history scan. Files are read with bounded fs-safe operations anchored at the
-repository root; settings links are refused. Rules and unsupported files are inventoried without
+repository root; settings links are refused. A `.git` that is not a directory is still followed, because Haive imports
+submodule and linked-worktree folders; its index lives outside the root, so only paths that exist
+under the root are listed (path-only entries are never read, and would otherwise name them). Rules and unsupported files are inventoried without
 reading their bodies. A missing root `.git` entry, checked structurally through fs-safe after
 confirming the root itself exists, yields
 state `not-a-repository`: nothing is committed, so the report is empty and returns no form.
