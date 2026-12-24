@@ -194,12 +194,27 @@ function Test-Preflight {
 
 function Resolve-HaiveVersion([string]$want) {
   if (-not $want -or $want -eq 'latest') {
-    try { return (Invoke-RestMethod "$ApiBase/releases/latest").tag_name }
-    catch { Die "could not resolve the latest release from GitHub. Check your network, or pass -Version <v>." }
+    $status = ''
+    try {
+      $tag = (Invoke-RestMethod "$ApiBase/releases/latest").tag_name
+      if ($tag) { return $tag }
+    } catch {
+      if ($_.Exception.Response) { $status = " The API answered HTTP $([int]$_.Exception.Response.StatusCode)." }
+    }
+    # The web page is not under the API's limit, and redirects to .../releases/tag/<tag>.
+    try {
+      $response = (Invoke-WebRequest "https://github.com/$Repo/releases/latest" -Method Head -UseBasicParsing).BaseResponse
+      # Windows PowerShell 5.1 and PowerShell 7 expose the final address differently.
+      $url = if ($response.ResponseUri) { $response.ResponseUri } else { $response.RequestMessage.RequestUri }
+      if ("$url" -cmatch '/releases/tag/([^/\s]+)$') { return $Matches[1] }
+    } catch { }
+    Die "could not resolve the latest release from GitHub.$status GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass -Version <v>."
   }
   if ($want -eq 'next') {
-    try { return (Invoke-RestMethod "$ApiBase/releases?per_page=1")[0].tag_name }
-    catch { Die "could not resolve a prerelease from GitHub. Check your network, or pass -Version <v>." }
+    # Windows PowerShell 5.1 returns an empty list as one object, whose [0] is $null, no error.
+    try { $tag = (Invoke-RestMethod "$ApiBase/releases?per_page=1")[0].tag_name } catch { $tag = '' }
+    if ($tag) { return $tag }
+    Die "could not resolve a prerelease from GitHub. GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass -Version <v>."
   }
   if ($want.StartsWith('v')) { return $want }
   return "v$want"
