@@ -174,5 +174,6 @@ the context-left figure is described there.
 
 - Settled 2026-12-13 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider"): the
   env var first appears in 2.1.75; the binary assumes 1,000,000 for an unrecognised model on 2.1.332
-  (200,000 on 2.1.220 to 2.1.234), so on non-Anthropic rows the setting is not capped at the model's
-  real window. A form warning below 2.1.75 is not built (no row is pinned below it).
+  (200,000 on 2.1.220 to 2.1.234), so, INFERRED from those and not measured on 2.1.332, on
+  non-Anthropic rows the setting is not capped at the model's real window. A form warning below 2.1.75
+  is not built (no row is pinned below it).
