@@ -335,7 +335,8 @@ occurrence high-water mark, keyed on file, class, API and a setting (for a marke
 text with its trimmed line, read within 200 characters either side; for a retry its value; none for
 the other classes), outlives the window, so a
 later pass re-showing a marker does not take it over. A pass whose P6 after reference already committed is settled: a lost reply, replay or
-restart never rescans or re-attributes. Activity hides the event.
+restart never rescans or re-attributes. Activity hides this event and P6's capture events: the
+gate rows are where a person reads them.
 
 Gate 2 shows one informational row, "Check tamper observation" (OBSERVE); gate 3 shows it when no
 gate-2 approve or reject exists. Newest pass first, capped at 32 KiB / 240 lines with the cut

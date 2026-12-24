@@ -14,6 +14,9 @@ import {
   tamperReviewNotice,
   JUNIT_APIS,
 } from './_check-tamper.js';
+import { HIDDEN_ACTIVITY_EVENT_TYPES } from '@haive/shared/constants';
+import { FIX_TEST_AFTER, FIX_TEST_BEFORE } from './_fix-test-events.js';
+import { CHECK_TAMPER_EVENT } from './_check-tamper-store.js';
 
 const markers = [
   ['JS', 'tests/a.test.ts', 'test.skip("x", () => {});'],
@@ -859,4 +862,10 @@ it.each([
   ['blank space', ' '.repeat(100_000) + '\n'.repeat(100_000) + '#['.repeat(20_000)],
 ])('many Pest and attribute openings (%s) do not stall', { timeout: 5_000 }, (_, text) => {
   expect(scanCheckFile('tests/ATest.php', '', text)).toEqual([]);
+});
+
+it('keeps every tamper-observation record out of the Activity feed', () => {
+  expect(HIDDEN_ACTIVITY_EVENT_TYPES).toEqual(
+    expect.arrayContaining([FIX_TEST_BEFORE, FIX_TEST_AFTER, CHECK_TAMPER_EVENT]),
+  );
 });

@@ -73,3 +73,13 @@ it('keeps change size measurements in the API, out of Activity', () => {
     ]),
   ).toEqual([{ eventType: 'task.started' }]);
 });
+
+it('hides the host records of a fix pass, as it does the check-tamper observation', () => {
+  expect(
+    activityEvents([
+      { eventType: 'fix_tests.before' },
+      { eventType: 'fix_tests.after' },
+      { eventType: 'fix_tests.future_action' },
+    ]),
+  ).toEqual([{ eventType: 'fix_tests.future_action' }]);
+});

@@ -1,4 +1,6 @@
-/** Task event types kept out of the human Activity feed; `?type=` still returns them. */
+/** Task event types kept out of the human Activity feed; `?type=` still returns them.
+ * Host records of what a pass changed or a check observed are hidden here
+ * (the gate rows show them to people). */
 export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'learning.reconciled',
   'guidance.injected',
@@ -13,6 +15,8 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'task.markdown_report',
   'verification.tree',
   'verification.check_tamper',
+  'fix_tests.before',
+  'fix_tests.after',
   'verification.gate_observed',
   'task.claim_overlap_observed',
   'task.pr_merged',
