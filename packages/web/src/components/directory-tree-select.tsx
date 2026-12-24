@@ -155,6 +155,8 @@ function TreeNodeRow({
           <button
             type="button"
             onClick={() => onExpand(node.path)}
+            aria-label={`Subfolders of ${node.label}`}
+            aria-expanded={isExpanded}
             className="flex h-5 w-5 shrink-0 items-center justify-center text-neutral-500 hover:text-neutral-300"
           >
             <svg
@@ -172,6 +174,7 @@ function TreeNodeRow({
         {/* Checkbox */}
         <input
           type="checkbox"
+          aria-label={node.label}
           checked={checkState === 'checked'}
           ref={(el) => {
             if (el) el.indeterminate = checkState === 'indeterminate';

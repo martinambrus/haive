@@ -938,12 +938,14 @@ function FieldControl({
     case 'directory-tree': {
       const current = Array.isArray(value) ? (value as string[]) : [];
       return (
-        <DirectoryTreeSelect
-          tree={field.tree}
-          value={current}
-          onChange={(paths) => onChange(paths)}
-          disabled={disabled}
-        />
+        <div role="group" aria-labelledby={labelId}>
+          <DirectoryTreeSelect
+            tree={field.tree}
+            value={current}
+            onChange={(paths) => onChange(paths)}
+            disabled={disabled}
+          />
+        </div>
       );
     }
     case 'bundle-composer': {
@@ -956,16 +958,18 @@ function FieldControl({
         );
       }
       return (
-        <BundleComposer
-          initialBundles={field.initialBundles}
-          allowAddZip={field.allowAddZip}
-          allowAddGit={field.allowAddGit}
-          credentialOptions={field.credentialOptions}
-          repositoryId={repositoryId}
-          value={current}
-          onChange={(next) => onChange(next)}
-          disabled={disabled}
-        />
+        <div role="group" aria-labelledby={labelId}>
+          <BundleComposer
+            initialBundles={field.initialBundles}
+            allowAddZip={field.allowAddZip}
+            allowAddGit={field.allowAddGit}
+            credentialOptions={field.credentialOptions}
+            repositoryId={repositoryId}
+            value={current}
+            onChange={(next) => onChange(next)}
+            disabled={disabled}
+          />
+        </div>
       );
     }
     case 'global-kb-status':
