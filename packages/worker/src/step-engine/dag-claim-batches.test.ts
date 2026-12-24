@@ -28,6 +28,11 @@ vi.mock('./task-claims.js', async (original) => ({
   ...(await original<typeof import('./task-claims.js')>()),
   refreshClaimActualFiles: vi.fn(),
 }));
+const waiterChanges = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  readWaiterChanges: async () => waiterChanges.list,
+}));
 vi.mock('./claim-drop-evidence.js', () => ({ readSuppliedClaimDrops: vi.fn() }));
 
 vi.mock('./steps/workflow/_fix-test-store.js', () => ({
@@ -507,6 +512,17 @@ describe('partial DAG claim batches', () => {
     expect(h.plan.executionBatch.issueIds).toEqual(['A']);
     expect(h.plan.executionBatch.settledIssueIds).toEqual([]);
     expect(h.enqueued).toHaveLength(1);
+  });
+  it('gives a dispatched coder the files a later task already changed', async () => {
+    waiterChanges.list = [{ files: ['src/taken.ts'], truncated: false }];
+    const h = fixture([issue('A', { outcome: 'pending' })]);
+    h.stepDef.dagExecute.buildCoderPrompt = (i: Row) => `${i.issueKey}\n${i.claimChanges ?? ''}`;
+    try {
+      expect(await h.run()).toMatchObject({ result: { status: 'waiting_cli' } });
+      expect(JSON.stringify(vi.mocked(resolveTaskDispatch).mock.calls)).toContain('src/taken.ts');
+    } finally {
+      waiterChanges.list = [];
+    }
   });
   it('D3 keeps the per-level cancellation check in the level executor', async () => {
     const h = fixture([issue('A'), issue('B', { level: 1 })]);

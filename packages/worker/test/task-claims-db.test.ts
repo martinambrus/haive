@@ -13,6 +13,7 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
 }));
 import { refreshClaimActualFiles, recordSprintClaim } from '../src/step-engine/task-claims.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
+import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 const url = process.env.TASK_CLAIMS_WORKER_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/task_claims_worker_test'))
@@ -421,5 +422,89 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
     expect(
       await db.select().from(schema.taskDagPlans).where(eq(schema.taskDagPlans.taskId, id)),
     ).toHaveLength(1);
+  });
+  it('lists for the holder what later claims changed, with no foreign title or hotspot', async () => {
+    const stranger = randomUUID();
+    await db.insert(schema.users).values({
+      id: stranger,
+      emailEncrypted: 'test',
+      emailBlindIndex: stranger,
+      passwordHash: 'test',
+    });
+    const claimed = async (title: string, userId: string, expected: string[], actual: string[]) => {
+      const id = randomUUID();
+      await db.insert(schema.tasks).values({
+        id,
+        userId,
+        repositoryId: repo,
+        type: 'workflow',
+        title,
+        status: 'running',
+      });
+      await writeTaskClaim(db, { taskId: id, expectedFiles: expected, componentIds: [] });
+      await refreshTaskClaim(db, id, actual, new Date());
+      return id;
+    };
+    try {
+      await claimed('older title', owner, [], ['src/older-only.ts']);
+      const holder = await claimed('holder title', owner, ['src/shared.ts'], []);
+      const mine = await claimed('same user title', owner, [], ['src/aaa.ts', 'pnpm-lock.yaml']);
+      await claimed('foreign title', stranger, [], ['src/zzz.ts', 'src/shared.ts']);
+      const prompt = async () => {
+        const ctx = {
+          db,
+          taskId: holder,
+          taskStepId: randomUUID(),
+          userId: owner,
+          repoPath: '/fixture',
+          workspacePath: '/fixture',
+          sandboxWorkdir: '/haive/workdir',
+          round: 0,
+          epoch: 0,
+          rerunGeneration: 0,
+          logger: { info: vi.fn(), warn: vi.fn() },
+          throwIfCancelled() {},
+          emitProgress: async () => {},
+        } as unknown as StepContext;
+        const detected = {
+          taskBrief: 'brief',
+          specSummary: '',
+          spec: 'spec',
+          specView: 'spec',
+          sandboxWorkspacePath: '/haive/workdir',
+          gateFeedback: '',
+          fixContext: null,
+          fixIsHuman: false,
+          fixMarked: false,
+          fixGuidance: '',
+          sameCheckRepeat: null,
+          priorFixContext: '',
+          round: 0,
+          planImpact: '',
+          browserTesting: false,
+        };
+        const before = JSON.stringify(detected);
+        await phase2ImplementStep.llm!.prepare!({ ctx, detected, formValues: {} } as never);
+        const text = phase2ImplementStep.llm!.buildPrompt({ detected, formValues: {} } as never);
+        expect(before).not.toContain('src/');
+        expect(JSON.stringify(detected)).not.toContain('src/');
+        return text;
+      };
+      const first = await prompt();
+      expect(first).toContain('=== Already changed by another task ===');
+      expect(first).toContain('Task "same user title":\n- src/aaa.ts');
+      expect(first).toContain("Another user's task:\n- src/shared.ts\n- src/zzz.ts");
+      // The waiter that changed a file the holder claims is listed first.
+      expect(first.indexOf("Another user's task:")).toBeLessThan(first.indexOf('same user title'));
+      for (const hidden of ['foreign title', 'pnpm-lock.yaml', 'older title', 'src/older-only.ts'])
+        expect(first).not.toContain(hidden);
+      await db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, mine));
+      const second = await prompt();
+      expect(second).toContain('src/zzz.ts');
+      expect(second).not.toContain('src/aaa.ts');
+    } finally {
+      await db.delete(schema.tasks).where(eq(schema.tasks.repositoryId, repo));
+      await db.delete(schema.users).where(eq(schema.users.id, stranger));
+    }
   });
 });

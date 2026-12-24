@@ -453,6 +453,8 @@ export interface DagCoderContext {
    *  builds it once per dispatch pass and every coder in the level gets the same
    *  one. Empty string when the repo has no plan. */
   planImpact: string;
+  /** Files later claimants already changed, pre-rendered once per dispatch pass. */
+  claimChanges?: string;
 }
 
 /** Declared by the DAG-executor step. The runner drives the persisted DAG one

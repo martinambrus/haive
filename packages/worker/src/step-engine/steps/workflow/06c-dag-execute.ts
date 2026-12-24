@@ -100,6 +100,7 @@ function buildCoderPrompt(issue: DagCoderContext, upstreamDebt: string): string 
       ? `Acceptance criteria (for this issue only):\n- ${issue.acceptanceCriteria.join('\n- ')}`
       : '',
     issue.planImpact ? `\n${issue.planImpact}` : '',
+    issue.claimChanges ? `\n${issue.claimChanges}` : '',
     // The upstream block is built from the same `debtItems` the four review prompts carry —
     // the DAG reviewer's own `issues`, which REPO_IS_DATA_LINES asks it to fill with quoted
     // tree text whenever that text tried to steer it. This consumer is the most privileged

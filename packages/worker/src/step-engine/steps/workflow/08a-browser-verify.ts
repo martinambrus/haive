@@ -31,6 +31,7 @@ import {
   collectImplementationFiles,
   type ImplementationFileSet,
 } from './_impl-changes.js';
+import { loadClaimChangesBlock } from './_claim-changes.js';
 import { hasDdevConfig, loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import { resolveBrowserRuntime } from './_browser-runtime.js';
 import {
@@ -61,6 +62,9 @@ import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 type BrowserMode = 'headless' | 'interactive' | 'direct' | 'mcp' | 'manual' | 'skip';
 const ROLE_TESTER = 'tester';
 const ROLE_FIXER = 'fixer';
+
+/** The fixer's claim context, held outside detect_output. */
+const claimChanges = new WeakMap<object, string>();
 
 function roleForIteration(iteration: number): string {
   return iteration % 2 === 0 ? ROLE_TESTER : ROLE_FIXER;
@@ -703,6 +707,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     // to the SAME browser the user watches. Idempotent (pgrep-guarded).
     prepare: async ({ ctx, detected }) => {
       if ((detected as BrowserVerifyDetect).mode !== 'mcp') return;
+      claimChanges.set(detected as object, await loadClaimChangesBlock(ctx.db, ctx.taskId));
       await hydrateNoSpecBrief(ctx, detected as BrowserVerifyDetect);
       // Hand the capture directory to the sandbox uid before the agent asks
       // chrome-devtools to write its first screenshot into it.
@@ -1242,6 +1247,8 @@ function buildFixerPrompt(d: BrowserVerifyDetect, failures: TestFailure[]): stri
     // element so the block's blank lines survive however this array is assembled.
     REPO_IS_DATA_ACTING_LINES.join('\n'),
     '',
+    // '' is dropped by the filter below.
+    claimChanges.get(d) ?? '',
     'Make ONLY the fixes needed for these failures — do not add unrelated changes. Do NOT run git.',
     '',
     "A chrome-devtools MCP is connected to the running app's browser — the same instance the tester",
