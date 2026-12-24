@@ -59,15 +59,18 @@ describe('claimChangesBlock', () => {
   });
 
   it('stops at the byte budget without cutting a path', async () => {
-    const { claimChangesBlock, CLAIM_CHANGES_LIMITS } = await load();
-    const long = (name: string) => `${name.repeat(4000)}/a.ts`;
-    const text = claimChangesBlock([
-      { files: [long('a'), long('b'), long('c')], truncated: false },
-      { files: [long('d')], truncated: false },
-    ]);
-    expect(Buffer.byteLength(listed(text))).toBeLessThan(CLAIM_CHANGES_LIMITS.maxBytes + 100);
-    expect(listed(text)).toContain(`- ${long('a')}\n- ${long('b')}\n`);
-    expect(listed(text)).not.toContain('cccc');
+    const { claimChangesBlock } = await load();
+    // 9 bytes each: two fit a 20-byte budget, the third and the next task's do not.
+    const text = claimChangesBlock(
+      [
+        { files: ['aaaa/a.ts', 'bbbb/b.ts', 'cccc/c.ts'], truncated: false },
+        { files: ['dddd/d.ts'], truncated: false },
+      ],
+      { maxTasks: 5, maxFiles: 30, maxBytes: 20 },
+    );
+    expect(listed(text)).toContain('- aaaa/a.ts\n- bbbb/b.ts\n');
+    expect(listed(text)).not.toContain('cc');
+    expect(listed(text)).not.toContain('dd');
     expect(text).toContain(
       'NOTE: not every changed file is listed: 1 more files and 1 more tasks.',
     );
