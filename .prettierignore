@@ -46,3 +46,4 @@ benchmarks/captured
 # Measured RAG query records are deliberately minified and size-checked (<=150 KB).
 packages/worker/test/fixtures/rag-eval/baseline-hybrid.json
 packages/worker/test/fixtures/rag-eval/baseline-lexical.json
+packages/worker/test/fixtures/rag-eval/query-instruction/*.json
