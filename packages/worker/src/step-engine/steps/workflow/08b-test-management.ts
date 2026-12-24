@@ -22,6 +22,7 @@ import { hydrateNoSpecBrief, resolveApprovedSpec } from './_spec-artifact.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ensureAppServing, withDdevProgress } from './_app-runtime.js';
 import {
+  ABORTED_EXIT,
   argvNeedsNode,
   installNodeDeps,
   isDeadlineKill,
@@ -752,8 +753,8 @@ async function runGroup(
   const elapsedMs = performance.now() - startedAt;
   const killed =
     run.notRun === undefined &&
-    run.exitCode === KILLED_EXIT &&
-    !(cmd.kind === 'ddev' && isDeadlineKill(elapsedMs));
+    (run.exitCode === ABORTED_EXIT ||
+      (run.exitCode === KILLED_EXIT && !(cmd.kind === 'ddev' && isDeadlineKill(elapsedMs))));
   const notRun = run.notRun !== undefined || killed;
   const result: TestRunResult = {
     ran: !notRun,
@@ -767,7 +768,7 @@ async function runGroup(
       cmd,
       result,
       note:
-        `${killedNote(run.command)}. The related tests were written, and the suite is ` +
+        `${killedNote(run.command, run.exitCode)}. The related tests were written, and the suite is ` +
         `NOT known to be green.`,
     };
   }

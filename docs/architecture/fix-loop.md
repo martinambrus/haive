@@ -194,8 +194,11 @@ stages with `git add -A`. It takes the package manager's default store, so a lat
 `pnpm add` finds the store `node_modules` was linked from. When it fails, its `node_modules` is
 removed and each check that needed it is NOT RUN with the same note, so no round is spent. A worker
 restart during the install leaves a partial `node_modules`, which reads as installed. A check whose
-process was killed (exit 137, usually out of memory) is NOT RUN on both runners, except a DDEV run
-that used its whole time budget, where the kill is the deadline's own; a host timeout is exit 1 and
+process was killed (exit 137, usually out of memory) or aborted (exit 134, which Node reports at its
+heap limit) is NOT RUN on both runners, except a 137 from a DDEV run that used its whole time budget,
+where the kill is the deadline's own. MEASURED on T858: the worker's typecheck needed about 3.8 GB
+against a 2 GB sandbox heap, and the fix round its 134 opened could change nothing. A host timeout,
+or a wrapper that reports the abort as its own exit 1, is exit 1 and
 stays a failure. Canonical verify output with such a check reads `incomplete`, not `passed`.
 A package script runs with the root lockfile's manager in 01a's order: pnpm, bun (`bun.lockb` or
 `bun.lock`), yarn, npm. On DDEV a manager the web container lacks is NOT RUN; its note suggests

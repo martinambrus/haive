@@ -104,6 +104,17 @@ describe('08b: the notRun field of the pass log follows whether the selective ru
     expect(logged().notRun).toBe(true);
   });
 
+  it.each([
+    [137, 'was killed (exit 137, usually out of memory)'],
+    [134, "aborted (exit 134, usually Node's heap limit)"],
+  ])('is true when the run ended with exit %s', async (exitCode, note) => {
+    m.ddevExec.mockResolvedValue({ exitCode, output: 'Aborted (core dumped)' });
+    const out = await apply(['tests/OkTest.php']);
+    expect(out.testRun).toMatchObject({ ran: false, passed: false });
+    expect(out.degradedNote).toContain(note);
+    expect(logged().notRun).toBe(true);
+  });
+
   it('is true when the runner could not enumerate any test of a failed run', async () => {
     m.ddevExec
       .mockResolvedValueOnce({ exitCode: 1, output: 'failed' })

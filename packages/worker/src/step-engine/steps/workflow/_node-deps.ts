@@ -113,8 +113,11 @@ export async function execSlot(
       const note = `${tool} is not available in the DDEV web container${hint}`;
       return { ran: false, note, exitCode: res.exitCode, output: note, raw: res.output };
     }
-    if (res.exitCode === KILLED_EXIT && !isDeadlineKill(performance.now() - startedAt)) {
-      return killedRun(cmd.label, res.output);
+    if (
+      res.exitCode === ABORTED_EXIT ||
+      (res.exitCode === KILLED_EXIT && !isDeadlineKill(performance.now() - startedAt))
+    ) {
+      return killedRun(cmd.label, res.output, res.exitCode);
     }
     return {
       ran: true,
@@ -136,7 +139,9 @@ export async function execSlot(
     { initialLine: cmd.argv.join(' ') },
   );
   if (!res.ran) return { ran: false, exitCode: 1, output: res.note, raw: res.note, note: res.note };
-  if (res.exitCode === KILLED_EXIT) return killedRun(cmd.label, res.output);
+  if (res.exitCode === KILLED_EXIT || res.exitCode === ABORTED_EXIT) {
+    return killedRun(cmd.label, res.output, res.exitCode);
+  }
   return {
     ran: true,
     exitCode: res.exitCode,
@@ -148,15 +153,20 @@ export async function execSlot(
 /** What a shell reports for a SIGKILL, the kernel's out-of-memory kill among them. */
 export const KILLED_EXIT = 137;
 
+/** What a shell reports for a SIGABRT: Node aborts this way when it reaches its heap limit. */
+export const ABORTED_EXIT = 134;
+
 /** ddevExec's own `timeout` ends 10s before the budget, so a KILL that late is our deadline's. */
 export const isDeadlineKill = (elapsedMs: number): boolean => elapsedMs >= SLOT_TIMEOUT_MS - 10_000;
 
-export const killedNote = (label: string): string =>
-  `${label} was killed (exit ${KILLED_EXIT}, usually out of memory) — not run`;
+export const killedNote = (label: string, exitCode: number = KILLED_EXIT): string =>
+  exitCode === ABORTED_EXIT
+    ? `${label} aborted (exit ${ABORTED_EXIT}, usually Node's heap limit) — not run`
+    : `${label} was killed (exit ${KILLED_EXIT}, usually out of memory) — not run`;
 
-function killedRun(label: string, raw: string): SlotRun {
-  const note = killedNote(label);
-  return { ran: false, note, exitCode: KILLED_EXIT, output: checkOutputExcerpt(raw) || note, raw };
+function killedRun(label: string, raw: string, exitCode: number): SlotRun {
+  const note = killedNote(label, exitCode);
+  return { ran: false, note, exitCode, output: checkOutputExcerpt(raw) || note, raw };
 }
 
 const NODE_TOOLS = new Set(['npm', 'npx', 'pnpm', 'yarn', 'bun']);
@@ -294,7 +304,10 @@ export async function installNodeDeps(
     const run = await execSlot({ kind, label, argv, ...(env ? { env } : {}) }, ctx, handle);
     installed = run.ran && run.exitCode === 0;
     if (installed) return null;
-    const how = run.ran || run.exitCode === KILLED_EXIT ? `exit ${run.exitCode}` : run.note!;
+    const how =
+      run.ran || run.exitCode === KILLED_EXIT || run.exitCode === ABORTED_EXIT
+        ? `exit ${run.exitCode}`
+        : run.note!;
     const tail = run.raw.slice(-OUTPUT_TAIL).trim();
     return {
       note: `dependency install failed (${label}, ${how}), so this check was not run`,
