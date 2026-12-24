@@ -96,6 +96,11 @@ When the DAG commit's `git add -A` stages nothing though the status listed entri
 inside a nested repository the branch already holds. The step commits nothing and stores a warning
 per path. Whether anything is staged comes from the exit code of `diff --cached --quiet`.
 
+A step warning renders as markdown, and each appended note is its own paragraph (a blank line between
+notes, `stepWarningAppend`). Data inside a note (a path, ref, label or git output) goes through
+`code()`, `codeLine()` or `literal()` (`step-engine/markdown-literal.ts`), or markdown rewrites it:
+`__x__` turns bold, `\"` loses its backslash and line breaks collapse.
+
 The invocation asks for a JSON `commitMessage` containing a subject and optional body and
 instructs the agent to answer from the supplied changes without using tools. `disableTools`
 is a best-effort optimization: adapters that support it disable built-in tools; the others
@@ -331,8 +336,8 @@ to staged-only coverage and states that committed task changes may be missing, e
 Apply scans the actual index against that frozen base again after staging and before committing;
 older detection without a base retains staged-only behavior. Only counts and fixed
 coverage reasons remain in apply output, since generic recap prompts can receive it. Detailed
-locations and incompleteness are saved as best-effort plain-text step warnings, matching the
-existing warning banner. Ordinary warning-write failures cannot block this informational scan;
+locations and incompleteness are saved as best-effort step warnings in markdown, a list item per
+candidate with its path in a code span. Ordinary warning-write failures cannot block this informational scan;
 TaskCancelledError and StepSupersededError propagate, including through scan/preview catches.
 Scratch indexes and their companion locks are removed after success, Git failure and cancellation.
 
@@ -344,21 +349,25 @@ Git textconv and external diff drivers are disabled, renames are read as deletio
 and literal pathspecs keep repository names from becoming options or patterns. Both diff reads
 pass `--text`. Git numstat may still report `-` under `-diff` / `binary` attributes, so those
 records receive a forced-text probe capped at 64 KiB (or the injected per-file limit if smaller).
+The change inventory leaves deletions out (`--diff-filter=d`): they add no lines.
+Each probe is one git spawn, so at most 200 records are probed. Later `-` records are left unread
+and counted as not probed (reason `binary probe limit`); the text files after them are still scanned.
 A NUL-containing or overflowing probe is disclosed as binary without spending text-file slots
 or the total patch-byte budget. A complete probe without NUL is scanned as text; zero added
-lines, including a deleted attribute-marked text file, are clean.
+lines are clean.
 Invalid UTF-8 in a path, hunk header or file marks that file unreadable and scanning continues
 with later files. Unreadable patches and exceeded limits produce INCOMPLETE with fixed reasons;
 timeouts say time limit and output overflow says byte limit (oversized for a per-file patch).
 A clean bounded scan adds no row and makes no exhaustive coverage claim.
 
 Limits (injectable for tests): 500 non-binary patch candidates, 512 KiB per text patch,
-8 MiB of patches total, 2 MiB per change inventory, 100 retained candidates, and 20 seconds
+8 MiB of patches total, 2 MiB per change inventory, 100 retained candidates, 64 KiB and 200 records
+for binary probes, and 20 seconds
 for each scan including fork-point resolution and scratch preparation for the preview.
 Index-copy listings retain the gitlink helper's repository-sized 64 MiB budget instead of the
 change-inventory cap; staging commands retain Git's normal 64 MiB budget too. Only the scan's
 diff/numstat reads use its smaller output caps. Output overflow is disclosed as byte limit.
-Deletions and mode-only records
+Mode-only records
 with zero added lines spend no file slot. Limits and omitted hits are stated in the row.
 These are patch-byte limits, so a large single added line can be unavailable. Paths are capped
 at 500 Unicode code points and JSON-quoted inside CommonMark code spans whose delimiters are sized to

@@ -18,6 +18,7 @@ import { resolveGitEnv } from '../secrets/user-git-identity.js';
 import { handBackAfterMove, isHaiveProjection, revParse } from '../step-engine/git-merge.js';
 import type { StepContext } from '../step-engine/step-definition.js';
 import { appendStepWarning } from '../step-engine/step-ownership.js';
+import { code } from '../step-engine/markdown-literal.js';
 
 /** The task event recorded each time a branch had its Haive files put back. */
 export const PROJECTIONS_PUT_BACK_EVENT = 'branch.projections_put_back';
@@ -574,9 +575,9 @@ function noteOf(payload: unknown): string | null {
   }
   const paths = p.paths.filter((x): x is string => typeof x === 'string');
   const count = typeof p.pathCount === 'number' ? p.pathCount : paths.length;
-  const listed = paths.slice(0, NOTE_PATHS).map((x) => JSON.stringify(x));
+  const listed = paths.slice(0, NOTE_PATHS).map((x) => code(JSON.stringify(x)));
   const more = count - listed.length;
-  return `Haive put back ${count} of its own project files on ${p.branch}, since a task branch must not change them: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. They are as they were where the branch forked (${p.mergeBase.slice(0, 7)}), in commit ${p.commit.slice(0, 7)}; the branch's own version stays in commit ${p.preRevertSha.slice(0, 7)} until git removes it. To change one, use the repository's settings.`;
+  return `Haive put back ${count} of its own project files on ${code(p.branch)}, since a task branch must not change them: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. They are as they were where the branch forked (${p.mergeBase.slice(0, 7)}), in commit ${p.commit.slice(0, 7)}; the branch's own version stays in commit ${p.preRevertSha.slice(0, 7)} until git removes it. To change one, use the repository's settings.`;
 }
 
 /** One warning note per time this task had Haive files put back, oldest first. */

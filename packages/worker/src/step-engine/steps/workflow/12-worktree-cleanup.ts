@@ -40,6 +40,7 @@ import {
   resolveForgeProvider,
   type OpenPrResult,
 } from '../../../forge/index.js';
+import { code } from '../../markdown-literal.js';
 
 type CleanupAction = 'merge_remove' | 'remove_only' | 'keep' | 'create_pr';
 
@@ -144,7 +145,7 @@ function branchLeftoverMessage(branch: string, reason: BranchLeftover['reason'])
     'symbolic-ref': 'it is a symbolic ref pointing to another branch',
     'config-cleanup-refused': 'its ref is gone but Git refused to remove its branch configuration',
   };
-  return `Branch ${branch} needs cleanup because ${explanation[reason]}. Inspect the branch in the repository terminal, finish any rebase or bisect, then Retry; delete it manually only after checking its commits are safe.`;
+  return `Branch ${code(branch)} needs cleanup because ${explanation[reason]}. Inspect the branch in the repository terminal, finish any rebase or bisect, then Retry; delete it manually only after checking its commits are safe.`;
 }
 
 interface WorktreeCleanupApply {

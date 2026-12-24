@@ -65,7 +65,7 @@ describe.skipIf(!url)('a step warning appended in one statement, on Postgres', (
     };
     await warnStep(ctx, [mine]);
     expect(raced).toBe(true);
-    expect(await warningOf(row.id)).toBe(`${other} ${mine}`);
+    expect(await warningOf(row.id)).toBe(`${other}\n\n${mine}`);
   });
 
   it('keeps the same text once', async () => {
@@ -77,13 +77,13 @@ describe.skipIf(!url)('a step warning appended in one statement, on Postgres', (
     expect(await warningOf(direct.id)).toBe(a);
     await appendStepWarning(db, direct.id, b);
     await appendStepWarning(db, direct.id, a);
-    expect(await warningOf(direct.id)).toBe(`${a} ${b}`);
+    expect(await warningOf(direct.id)).toBe(`${a}\n\n${b}`);
 
     const viaWarnStep = await seed();
     await warnStep({ db, taskStepId: viaWarnStep.id }, [a, a]);
     expect(await warningOf(viaWarnStep.id)).toBe(a);
     await warnStep({ db, taskStepId: viaWarnStep.id }, [b, a]);
-    expect(await warningOf(viaWarnStep.id)).toBe(`${a} ${b}`);
+    expect(await warningOf(viaWarnStep.id)).toBe(`${a}\n\n${b}`);
   });
 
   it('refuses a row that is not the pass own, and appends to one that is', async () => {
@@ -97,7 +97,7 @@ describe.skipIf(!url)('a step warning appended in one statement, on Postgres', (
     for (const status of ['running', 'waiting_form', 'waiting_cli', 'done'] as const) {
       const row = await seed({ status, warningMessage: 'before' });
       await appendStepWarning(db, row.id, 'added');
-      expect(await warningOf(row.id)).toBe('before added');
+      expect(await warningOf(row.id)).toBe('before\n\nadded');
     }
   });
 
@@ -115,7 +115,7 @@ describe.skipIf(!url)('a step warning appended in one statement, on Postgres', (
       const run = await seedRun(row.id);
       await appendInvocationStepWarning(db, run.id, row.id, 'fallback note');
       await appendInvocationStepWarning(db, run.id, row.id, 'fallback note');
-      expect(await warningOf(row.id)).toBe('merge note fallback note');
+      expect(await warningOf(row.id)).toBe('merge note\n\nfallback note');
     });
 
     it('writes nothing after Retry resets and reclaims the same step row', async () => {
@@ -238,7 +238,7 @@ describe.skipIf(!url)('a step warning appended in one statement, on Postgres', (
     const row = await seed({ status: 'done' });
     await appendStepWarning(db, row.id, 'first');
     await appendStepWarning(db, row.id, 'second');
-    expect(await warningOf(row.id)).toBe('first second');
+    expect(await warningOf(row.id)).toBe('first\n\nsecond');
     const reset = await resetStepAndDownstream(db, taskId, row.stepId, row.round);
     expect(reset).not.toBeNull();
     expect(await warningOf(row.id)).toBeNull();

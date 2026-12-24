@@ -7,7 +7,7 @@ import { gitRun, GIT_TIMED_OUT, type GitRunResult } from '../../../repo/git-exec
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { withStagedIndex } from './_gitlink-registration.js';
-import { attentionPath, attentionPathText, truncateAttentionPath } from './_gate-attention.js';
+import { attentionPath, truncateAttentionPath } from './_gate-attention.js';
 
 export const STAGED_SCAN_LIMITS = {
   maxFiles: 500,
@@ -346,17 +346,18 @@ export function stagedCredentialsRow(
   };
 }
 
-/** warning_message is currently a plain-text banner; do not put Markdown formatting into it. */
+/** warning_message renders as markdown: one paragraph per note, a list item per candidate, and each
+ *  path in a code span. */
 export function stagedCredentialsWarning(scan: StagedCredentialScan): string | null {
   if (!stagedCredentialsRow(scan)) return null;
   const hits = scan.hits.slice(0, STAGED_SCAN_LIMITS.maxHits);
   const omitted = scan.omitted + scan.hits.length - hits.length;
+  const items = hits.map(
+    (hit) => `- ${attentionPath(hit.file)}: line ${hit.line}, ${hit.kind}; value fully withheld.`,
+  );
   return [
     `Staged credentials: ${scan.incomplete.length ? 'INCOMPLETE' : 'ATTENTION'}. Values fully withheld.`,
-    ...hits.map(
-      (hit) =>
-        `${attentionPathText(hit.file)}: line ${hit.line}, ${hit.kind}; value fully withheld.`,
-    ),
+    ...(items.length ? [items.join('\n')] : []),
     ...(omitted ? [`${omitted} more candidates omitted.`] : []),
     ...(scan.unprobed ? [unprobedLine(scan.unprobed)] : []),
     ...(scan.incomplete.length
@@ -367,5 +368,5 @@ export function stagedCredentialsWarning(scan: StagedCredentialScan): string | n
     ...(scan.incomplete.includes('task base unavailable')
       ? ['Only staged added lines were scanned; committed task changes may be missing.']
       : []),
-  ].join('\n');
+  ].join('\n\n');
 }

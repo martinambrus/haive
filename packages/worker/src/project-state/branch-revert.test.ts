@@ -1117,8 +1117,8 @@ describe('the warning notes', () => {
     h.events.push({ eventType: PUT_BACK_EVENT, payload: { paths: 'not a list' } });
     const notes = await projectionRevertNotes(h.db as never, 'task-1');
     expect(notes).toHaveLength(2);
-    expect(notes[0]).toContain('12 of its own project files on feature/x');
-    expect(notes[0]).toContain(JSON.stringify(GLOBS));
+    expect(notes[0]).toContain('12 of its own project files on `feature/x`');
+    expect(notes[0]).toContain(`\`${JSON.stringify(GLOBS)}\``);
     expect(notes[0]).toContain('and 10 more');
     expect(notes[0]).toContain('commit aaaaaaa');
     expect(notes[0]).toContain('commit bbbbbbb');

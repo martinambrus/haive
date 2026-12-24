@@ -3,6 +3,7 @@ import { logger } from '@haive/shared';
 import type { DispatchPlan } from '../orchestrator/dispatcher.js';
 import { providerLabel } from '../orchestrator/provider-hold.js';
 import { StepSupersededError, appendStepWarning } from './step-ownership.js';
+import { codeLine } from './markdown-literal.js';
 
 const log = logger.child({ module: 'saved-cli-skip' });
 
@@ -12,8 +13,8 @@ export function savedCliSkipNote(
 ): string | null {
   const skipped = plan.skippedSavedPreference;
   if (!skipped || !plan.provider) return null;
-  const saved = skipped.label ? ` ("${skipped.label}")` : '';
-  return `Your saved CLI for this step${saved} cannot launch on this task: its language-server setup only allows another CLI. This step ran on "${providerLabel(plan.provider)}" instead.`;
+  const saved = skipped.label ? ` (${codeLine(skipped.label)})` : '';
+  return `Your saved CLI for this step${saved} cannot launch on this task: its language-server setup only allows another CLI. This step ran on ${codeLine(providerLabel(plan.provider))} instead.`;
 }
 
 export async function noteSavedCliSkip(

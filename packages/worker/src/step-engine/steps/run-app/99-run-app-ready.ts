@@ -38,6 +38,7 @@ import {
   putBackProjections,
   warnStep,
 } from '../../../project-state/branch-revert.js';
+import { literal } from '../../markdown-literal.js';
 
 // Git identity fallback when the user has no name/email on file — mirrors
 // 10-gate-3-commit so a commit-back never fails for a missing identity.
@@ -481,7 +482,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     const pushTo = values.push && detected.hasOrigin ? detected.branch : null;
     if (values.push && detected.hasOrigin && !pushTo) {
       await warnStep(ctx, [
-        `The push you asked for was not made: ${detected.branchError ?? "the checkout's current branch was not read"}.`,
+        `The push you asked for was not made: ${detected.branchError ? literal(detected.branchError) : "the checkout's current branch was not read."}`,
       ]);
     }
     // With a push asked for, a Retry after a failed put-back finds its commit made and still pushes.

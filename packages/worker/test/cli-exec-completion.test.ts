@@ -77,6 +77,7 @@ import { WORKER_REPO_STORAGE_ROOT } from '../src/repo/worktree-git-boundary.js';
 import { CliLoginRequiredError } from '../src/queues/cli-exec/_shared.js';
 import { codexAppServerFallbackWarning } from '../src/cli-adapters/codex-app-server-verdict.js';
 import { applyWarningPatch } from './support/step-warning-patch.js';
+import { codeLine } from '../src/step-engine/markdown-literal.js';
 
 function tableNameOf(table: unknown): string {
   const sym = Object.getOwnPropertySymbols(table as object).find(
@@ -759,7 +760,7 @@ describe('a codex run that fell back to codex exec', () => {
     expect(stepWrites).toHaveLength(1);
     expect(stepWrites[0]!.tx).not.toBeNull();
     expect(applyWarningPatch('earlier note', stepWrites[0]!.set.warningMessage)).toBe(
-      `earlier note ${codexAppServerFallbackWarning(failure, '1.2.3')}`,
+      `earlier note\n\n${codexAppServerFallbackWarning(failure, '1.2.3', codeLine)}`,
     );
   });
 

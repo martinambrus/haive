@@ -152,6 +152,7 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
+import { codeLine } from '../../step-engine/markdown-literal.js';
 
 /** The auth volume a provider row owns. Both users here (the pre-login chown and sign-out)
  *  must agree with what a task actually mounts, so they resolve it through the same shared
@@ -455,7 +456,7 @@ async function runCliExecJob(
               db,
               row.id,
               payload.taskStepId,
-              codexAppServerFallbackWarning(codexAppServerFailure, codexBinaryVersion),
+              codexAppServerFallbackWarning(codexAppServerFailure, codexBinaryVersion, codeLine),
             );
         } else if (codexBinaryVersion) {
           const dropped = await forgetCodexAppServerVerdictForOtherBinary(

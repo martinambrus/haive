@@ -7,5 +7,5 @@ export function applyWarningPatch(current: string | null, patch: unknown): strin
   if (typeof patch === 'string' || patch === null) return patch;
   const note = new PgDialect().sqlToQuery(patch as SQL).params[0] as string;
   if (current?.includes(note)) return current;
-  return [current, note].filter(Boolean).join(' ');
+  return [current, note].filter(Boolean).join('\n\n');
 }

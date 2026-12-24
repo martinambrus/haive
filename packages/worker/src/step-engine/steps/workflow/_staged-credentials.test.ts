@@ -315,6 +315,20 @@ describe('staged scan resource and data boundaries', () => {
     expect(body).not.toContain('undefined');
   });
 
+  it('writes the warning as markdown with each path in a code span of a list item', () => {
+    const scan = {
+      hits: [{ file: '__x__.env', line: 3, kind: 'private key' as const }],
+      omitted: 0,
+      files: 1,
+      incomplete: [],
+      limits: STAGED_SCAN_LIMITS,
+    };
+    expect(stagedCredentialsWarning(scan)!.split('\n\n')).toEqual([
+      'Staged credentials: ATTENTION. Values fully withheld.',
+      '- `"__x__.env"`: line 3, private key; value fully withheld.',
+    ]);
+  });
+
   it('pins production limits', () => {
     expect(STAGED_SCAN_LIMITS).toEqual({
       maxFiles: 500,

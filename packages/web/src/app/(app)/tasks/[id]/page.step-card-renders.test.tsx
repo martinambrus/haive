@@ -213,3 +213,13 @@ describe('task page: a card that did not re-render still acts on current data', 
     expect(container.querySelector('[data-step-id]')).toBeNull();
   });
 });
+
+describe('task page: a step warning is markdown', () => {
+  it('renders code spans and list items', async () => {
+    await mount([stepRow(1, { warningMessage: 'Skipped `__init__.py`.\n\n- one\n- two' })]);
+    expect([...card('s1').querySelectorAll('code')].map((el) => el.textContent)).toContain(
+      '__init__.py',
+    );
+    expect(card('s1').querySelectorAll('li')).toHaveLength(2);
+  });
+});
