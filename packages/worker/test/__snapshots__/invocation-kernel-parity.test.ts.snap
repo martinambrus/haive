@@ -1277,6 +1277,8 @@ exports[`production parity pins > codex app-server keeps JSON-RPC stdin and mode
           "features.multi_agent_v2=false",
           "-c",
           "skills.bundled.enabled=false",
+          "-c",
+          "project_doc_max_bytes=131072",
           "--mcp-config",
           "/fixture/mcp.json",
         ],
@@ -1356,7 +1358,7 @@ exports[`production parity pins > codex app-server keeps JSON-RPC stdin and mode
       "requests": [],
     },
     "streamLog": "[2m# workdir: /haive/workdir[0m
-[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c project_doc_max_bytes=131072 --mcp-config /fixture/mcp.json
 [2m# turn prompt: prompt[0m
 {"id":1,"result":{"userAgent":"haive/0.154.0"}}
 {"id":2,"result":{"thread":{"id":"t","cliVersion":"0.154.0"},"model":"requested-model"}}
@@ -1440,7 +1442,7 @@ exports[`production parity pins > codex app-server keeps JSON-RPC stdin and mode
       "stdout",
       "data",
       "[2m# workdir: /haive/workdir[0m
-[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c project_doc_max_bytes=131072 --mcp-config /fixture/mcp.json
 [2m# turn prompt: prompt[0m
 ",
     ],
@@ -3701,6 +3703,8 @@ exports[`production parity pins > production default falls back exactly once wit
           "features.multi_agent_v2=false",
           "-c",
           "skills.bundled.enabled=false",
+          "-c",
+          "project_doc_max_bytes=131072",
           "--mcp-config",
           "/fixture/mcp.json",
         ],
@@ -3753,6 +3757,8 @@ exports[`production parity pins > production default falls back exactly once wit
           "features.multi_agent_v2=false",
           "-c",
           "skills.bundled.enabled=false",
+          "-c",
+          "project_doc_max_bytes=131072",
           "-c",
           "model_reasoning_effort="high"",
           "--model",
@@ -3849,12 +3855,12 @@ exports[`production parity pins > production default falls back exactly once wit
       },
     },
     "streamLog": "[2m# workdir: /haive/workdir[0m
-[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c project_doc_max_bytes=131072 --mcp-config /fixture/mcp.json
 [2m# turn prompt: prompt[0m
 
 [33m[codex app-server unavailable at spawn: fixture stderr — re-running on codex exec][0m
 [2m# workdir: /haive/workdir[0m
-[36m$[0m codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c 'model_reasoning_effort="high"' --model requested-model --skip-git-repo-check --mcp-config /fixture/mcp.json
+[36m$[0m codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c project_doc_max_bytes=131072 -c 'model_reasoning_effort="high"' --model requested-model --skip-git-repo-check --mcp-config /fixture/mcp.json
 {"type":"thread.started","thread_id":"t"}
 {"type":"item.completed","item":{"id":"a","type":"agent_message","text":"ANSWER"}}
 {"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":3,"output_tokens":2}}
@@ -3934,7 +3940,7 @@ exports[`production parity pins > production default falls back exactly once wit
       "stdout",
       "data",
       "[2m# workdir: /haive/workdir[0m
-[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false --mcp-config /fixture/mcp.json
+[36m$[0m codex app-server -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c project_doc_max_bytes=131072 --mcp-config /fixture/mcp.json
 [2m# turn prompt: prompt[0m
 ",
     ],
@@ -3990,7 +3996,7 @@ exports[`production parity pins > production default falls back exactly once wit
       "stdout",
       "data",
       "[2m# workdir: /haive/workdir[0m
-[36m$[0m codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c 'model_reasoning_effort="high"' --model requested-model --skip-git-repo-check --mcp-config /fixture/mcp.json
+[36m$[0m codex exec --json --dangerously-bypass-approvals-and-sandbox -c features.multi_agent_v2=false -c skills.bundled.enabled=false -c project_doc_max_bytes=131072 -c 'model_reasoning_effort="high"' --model requested-model --skip-git-repo-check --mcp-config /fixture/mcp.json
 ",
     ],
     [

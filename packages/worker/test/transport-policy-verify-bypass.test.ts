@@ -81,7 +81,14 @@ const claudeStamp = () => stampFor('claude-code', POLICY, 'claude', { stepDenial
 
 // --- codex
 const CODEX_POLICY: TransportPolicy = { ...POLICY, toolsOff: false, mcp: 'inherit' };
-const CFG = ['-c', 'features.multi_agent_v2=false', '-c', 'skills.bundled.enabled=false'];
+const CFG = [
+  '-c',
+  'features.multi_agent_v2=false',
+  '-c',
+  'skills.bundled.enabled=false',
+  '-c',
+  'project_doc_max_bytes=131072',
+];
 const codexExec = (extra: string[] = []): DeliveredSpec => ({
   command: 'codex',
   args: [

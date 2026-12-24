@@ -86,7 +86,14 @@ const withEnv = (env: Record<string, string>) =>
 const withArgs = (extra: string[]) => claudeSpec({ args: [...claudeArgs(), ...extra] });
 
 // --- hand-built codex deliveries
-const CODEX_CFG = ['-c', 'features.multi_agent_v2=false', '-c', 'skills.bundled.enabled=false'];
+const CODEX_CFG = [
+  '-c',
+  'features.multi_agent_v2=false',
+  '-c',
+  'skills.bundled.enabled=false',
+  '-c',
+  'project_doc_max_bytes=131072',
+];
 const codexExecArgs = (extra: string[] = []) => [
   'exec',
   '--json',

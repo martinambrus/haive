@@ -84,15 +84,18 @@ describe('claude family: bundled skills off, descriptions kept', () => {
   }
 });
 
-describe('codex: system skills off', () => {
+describe('codex: fixed overrides on every transport', () => {
   // codex installs and lists five `.system` skills of its own, and `skill-creator` was pulled into
   // 33 runs of Haive's own skill-generation steps (MEASURED on 0.154.0). Every transport has to
   // carry the override, the exec fallback of an app-server run included.
   const codexProvider = provider({ model: 'gpt-5.6-sol' });
-  const hasOverride = (args: string[]): boolean => {
-    const i = args.indexOf('skills.bundled.enabled=false');
-    return i > 0 && args[i - 1] === '-c';
-  };
+  // codex cuts AGENTS.md at 32 KiB by default, mid-file and without a warning, so it gets a larger
+  // limit the same way.
+  const hasOverride = (args: string[]): boolean =>
+    ['skills.bundled.enabled=false', 'project_doc_max_bytes=131072'].every((override) => {
+      const i = args.indexOf(override);
+      return i > 0 && args[i - 1] === '-c';
+    });
 
   it('on the one-shot exec run', () => {
     const spec = new CodexAdapter().buildCliInvocation(codexProvider, 'do x', {});

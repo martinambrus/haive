@@ -147,7 +147,14 @@ describe('G4: inherited property names never reach a bare TypeError', () => {
   const SCALE = { values: ['low', 'medium', 'high'], max: 'high' } as const;
   const stampFor = (t: PolicyTransport, command: string) =>
     resolveTransportPolicy(t, NONE, { effortScale: SCALE, command }).stamp;
-  const CFG = ['-c', 'features.multi_agent_v2=false', '-c', 'skills.bundled.enabled=false'];
+  const CFG = [
+    '-c',
+    'features.multi_agent_v2=false',
+    '-c',
+    'skills.bundled.enabled=false',
+    '-c',
+    'project_doc_max_bytes=131072',
+  ];
   const execSpec = (extra: string[]): DeliveredSpec => ({
     command: 'codex',
     args: ['exec', '--json', ...CFG, ...extra],

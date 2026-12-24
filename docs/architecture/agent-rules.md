@@ -45,9 +45,10 @@ agents through dispatch alone, and a personal rule is never written into the com
 
 It is never skipped because the repository "already delivers" the rules, which was unsafe four
 ways: the block written into every repository was damaged by the dedup bug until #232, codex reads
-only the first 32 KiB of AGENTS.md, antigravity's native loading is unmeasured, and the
-repository's block is its own and may differ from every provider's rules. The cost is a duplicate
-where the repository copy also loads.
+only the first 32 KiB of AGENTS.md unless told otherwise (Haive's own runs raise that to 128 KiB
+with `-c project_doc_max_bytes`, a codex started by hand does not), antigravity's native loading is
+unmeasured, and the repository's block is its own and may differ from every provider's rules. The
+cost is a duplicate where the repository copy also loads.
 
 - **Only a block at position 0 is Haive's.** A stored prompt dispatched again has its block
   REPLACED with today's rules, and null rules strip a leading block, so a switched-off dispatch

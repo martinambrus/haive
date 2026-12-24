@@ -125,6 +125,8 @@ describe('codex steering transport', () => {
       'features.multi_agent_v2=false',
       '-c',
       'skills.bundled.enabled=false',
+      '-c',
+      'project_doc_max_bytes=131072',
     ]);
     expect(spec.outputFormat).toBe('codex-app-server');
     expect(spec.steerable).toBe(true);
@@ -156,6 +158,8 @@ describe('codex steering transport', () => {
       'features.multi_agent_v2=false',
       '-c',
       'skills.bundled.enabled=false',
+      '-c',
+      'project_doc_max_bytes=131072',
       '-c',
       'model_reasoning_effort="high"',
       '--model',
