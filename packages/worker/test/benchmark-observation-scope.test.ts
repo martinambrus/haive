@@ -10,11 +10,16 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { withObservationScope } from '../src/benchmark/observation-scope.js';
+import {
+  recoverObservationScope,
+  withObservationScope,
+} from '../src/benchmark/observation-scope.js';
 import {
   BENCHMARK_LABEL,
   createOwnedNetwork,
   createOwnedVolume,
+  ownedContainerName,
+  ownershipLabels,
   resolveIdentity,
   type DockerPort,
   type JournalEntry,
@@ -449,5 +454,42 @@ describe('withObservationScope', () => {
     );
     expect(r.ok).toBe(false);
     expect(docker.calls.filter((c) => c[1] === 'create')).toEqual([]);
+  });
+});
+
+describe('a removed entry that never had a docker id', () => {
+  const late = (docker: FakeDocker, id: OwnerIdentity, name: string): void => {
+    docker.containers.push({ id: hex(32), name, labels: ownershipLabels(id, 'verify') });
+  };
+
+  it('recovery removes the container the daemon created after it was marked removed', async () => {
+    const parent = await makeParent();
+    const id = identity();
+    const docker = new FakeDocker();
+    const name = ownedContainerName(id);
+    await ensureDirNoFollow(parent, dirName(id), { mode: 0o700 });
+    await writeFileNoFollow(
+      path.join(parent, dirName(id)),
+      'journal.json',
+      JSON.stringify([{ kind: 'container', name, role: 'verify', status: 'removed' }]),
+    );
+    late(docker, id, name);
+    const cleanup = await recoverObservationScope({ parent, identity: id, docker: docker.port });
+    expect(docker.containers).toEqual([]);
+    expect(cleanup.scratch).toBe('removed');
+  });
+
+  it('the finish of a live scope does not revisit it', async () => {
+    const parent = await makeParent();
+    const id = identity();
+    const docker = new FakeDocker();
+    const name = ownedContainerName(id);
+    await withObservationScope({ parent, identity: id, docker: docker.port }, async (s) => {
+      await s.journal.intend('container', name, 'verify');
+      await s.journal.mark(name, 'removed');
+      late(docker, id, name);
+    });
+    expect(docker.calls).toEqual([]);
+    expect(docker.containers).toHaveLength(1);
   });
 });

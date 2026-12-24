@@ -71,7 +71,9 @@ export const scratchName = (identity: OwnerIdentity): string =>
 async function finishScope(
   scope: ObservationScope,
   docker: DockerPort,
-  options: Pick<ObservationScopeOptions, 'extra' | 'cleanup'>,
+  options: Pick<ObservationScopeOptions, 'extra'> & {
+    cleanup?: Parameters<typeof cleanupJournalled>[2];
+  },
   removeScratch: () => Promise<void>,
 ): Promise<ScopeCleanup> {
   const { journal, dir } = scope;
@@ -233,7 +235,8 @@ export async function recoverObservationScope(options: {
       journal,
       containers: containerReservations(journal),
     };
-    return await finishScope(scope, docker, options, async () => {
+    const cleanup = { ...options.cleanup, removedWithoutId: true };
+    return await finishScope(scope, docker, { extra: options.extra, cleanup }, async () => {
       await removeNoFollow(parent, name, {
         recursive: true,
         expectedDirectory: await fileIdentity(held),

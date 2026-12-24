@@ -911,7 +911,9 @@ create and fails closed; the id is recorded after. Journal writes run one at a t
 the snapshot taken when it runs, so the last write always carries every entry. `cleanupJournalled` handles containers, then
 networks, then volumes: it lists by exact id (by exact name when a crash left no id), refuses a
 resource whose labels are not the observation's and removes only the id it listed. Absence is a
-successful empty listing; anything else is `unverified`. It never throws and never touches a decoy.
+successful empty listing; anything else is `unverified`. It never throws and never touches a decoy. A recovered scope
+(`recoverObservationScope`) also settles again each `removed` entry that never had a docker id, since its create may have
+landed after that proof.
 `withObservationScope` (`observation-scope.ts`) wraps one observation: a 0700 scratch directory
 `obs-<20 hex>` created with no-follow calls and claimed by an exclusive create of a `.claim` file
 inside it (of two concurrent scopes for one observation, exactly one runs; the other throws and
