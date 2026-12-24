@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { formSchemaSchema } from '@haive/shared/schemas';
 import { FormRenderer, type FormValues } from './form-renderer';
@@ -49,6 +49,35 @@ it('names a dropdown with a custom answer, and the custom answer box', () => {
   );
   expect(screen.getByRole('combobox', { name: 'Which one?' })).toBeTruthy();
   expect(screen.getByRole('textbox', { name: 'Which one?' })).toBeTruthy();
+});
+
+it('names a folder tree after its field, and each folder in it', () => {
+  const child = { path: 'src/api', label: 'api' };
+  const tree = [{ path: 'src', label: 'src', children: [child] }];
+  render(renderFields([{ type: 'directory-tree', id: 'pick', label: 'Which folders?', tree }]));
+  const group = screen.getByRole('group', { name: 'Which folders?' });
+  expect(within(group).getByRole('checkbox', { name: 'src' })).toBeTruthy();
+  const arrow = within(group).getByRole('button', { name: 'Subfolders of src' });
+  expect(arrow.getAttribute('aria-expanded')).toBe('true');
+  expect(within(group).getByRole('checkbox', { name: 'api' })).toBeTruthy();
+  fireEvent.click(arrow);
+  expect(arrow.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('names the bundle editor after its field', () => {
+  const field = {
+    type: 'bundle-composer',
+    id: 'pick',
+    label: 'Which bundles?',
+    initialBundles: [],
+    allowAddZip: true,
+    allowAddGit: true,
+    credentialOptions: [],
+  };
+  const schema = formSchemaSchema.parse({ title: 'Form', fields: [field] });
+  render(<FormRenderer schema={schema} repositoryId="repo" onSubmit={() => {}} />);
+  const group = screen.getByRole('group', { name: 'Which bundles?' });
+  expect(within(group).getAllByRole('button').length).toBeGreaterThan(0);
 });
 
 it('keeps two forms with the same field id apart', () => {
