@@ -4,8 +4,8 @@
 >
 > Implementation review: 2026-11-12 against `3426c8c34`; corrections are folded into the relevant sections.
 > **In progress** 2026-11-28. P0 is built: the recording tranche (tally feeds, paths, versioned
-> records and a convergent backfill) and the statistics tranche (the "Files read" card; its browser
-> check is owed). The original measurement scripts and output are unavailable, so the
+> records and a convergent backfill) and the statistics tranche (the "Files read" card, checked in
+> a browser). The original measurement scripts and output are unavailable, so the
 > same-population reproduction remains unverified.
 > Initially assessed 2026-10-17. One source: Giles Edwards-Alexander, "The Economic Benefit of
 > Refactoring", martinfowler.com (Exploring Gen AI), 30 July 2026. Four items, turned into phases.

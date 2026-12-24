@@ -104,8 +104,8 @@ is the line between this plan and the self-rating loops that degraded.
 invocation id (the id slot is null; the dispatch identity is the step row, round and generation);
 `cli` names the CLI that received the injected prompt; a retried 11e does not count an item the
 same task created; injection is recorded on the step runner's `llm` dispatch, each fan-out agent and
-the DAG coders (T806; the fan-out wiring is inert until a fan-out step can be a fix target). Owed: the
-live check below.
+the DAG coders (T806; the fan-out wiring is inert until a fan-out step can be a fix target). Checked
+live on 2026-12-23: a lesson reached the prompt of a real run and was counted.
 
 **Finding.** `step_guidance` is Haive's harness memory: lessons about how Haive's own prompts
 asked for the work, appended by `augmentPromptWithLearnedGuidance` (`guidance-context.ts`, called

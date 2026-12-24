@@ -255,6 +255,19 @@ it('reads unreported untracked additions, committed changes and removals, and re
   expect(refused.result?.files.find((f) => f.path === 'escape.py')?.size).toBeNull();
 });
 
+it('calls the size of a file unknown when its name is not UTF-8', async () => {
+  const { ctx } = context();
+  await writeFile(
+    Buffer.concat([Buffer.from(`${root}/bad-`), Buffer.from([0xff, 0x2e, 0x70, 0x79])]),
+    'x=1\n',
+  );
+  await gitExec(['add', '.'], { cwd: root });
+  const measured = await measureImplementationSize(ctx, root);
+  expect(measured.state).toBe('measured');
+  expect(measured.result?.files).toContainEqual({ path: 'bad-\uFFFD.py', size: null });
+  expect(measured.result?.total.nullFiles).toBe(1);
+});
+
 it('makes an over-budget capture explicitly unknown at a small injectable host limit', async () => {
   const { ctx } = context();
   expect(await measureImplementationSize(ctx, root, undefined, { totalBytes: 1 })).toMatchObject({
