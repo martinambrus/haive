@@ -191,7 +191,10 @@ removed and each check that needed it is NOT RUN with the same note, so no round
 restart during the install leaves a partial `node_modules`, which reads as installed. A check whose
 process was killed (exit 137, usually out of memory) is NOT RUN on both runners, except a DDEV run
 that used its whole time budget, where the kill is the deadline's own; a host timeout is exit 1 and
-stays a failure. Canonical verify output with such a check reads `incomplete`, not `passed`.
+stays a failure. A check that aborted (exit 134, which Node reports at its heap limit) is NOT RUN on
+both runners at any time (MEASURED on T858: the worker's typecheck needed about 3.8 GB against a
+2 GB sandbox heap, and the fix round it opened could change nothing). A wrapper that turns the
+abort into its own exit 1 still reads as a failure. Canonical verify output with such a check reads `incomplete`, not `passed`.
 
 **08b picks the runner per changed test file.** A monorepo's unit tests belong to their packages,
 while detection sees only the root. For each JS or TS file, `runnerForFile` walks up from it to the

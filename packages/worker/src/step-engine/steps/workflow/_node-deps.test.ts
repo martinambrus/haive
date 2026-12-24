@@ -406,6 +406,46 @@ describe('08 verify: a killed run', () => {
     );
   });
 
+  // MEASURED (T858, 2026-12-24): the worker's typecheck reached Node's heap limit in the sandbox
+  // and pnpm reported exit 134; the fix round it opened could change nothing.
+  it('is not run on the host when Node aborts at its heap limit', async () => {
+    await mkdir(path.join(ws, 'node_modules'));
+    m.run.mockResolvedValue({
+      ran: true,
+      exitCode: 134,
+      output: 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory',
+    });
+    const { out, detected } = await verify({ typecheck: pm('typecheck') });
+    expect(out.typecheck).toMatchObject({
+      ran: false,
+      passed: false,
+      note: "pnpm run typecheck aborted (exit 134, usually Node's heap limit) — not run",
+    });
+    expect(phase5VerifyStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(canonicalCheckResult(CHECK_RESULT_ROLES.verify, out, detected)!.resultStatus).not.toBe(
+      'passed',
+    );
+  });
+
+  it('is not run on DDEV when Node aborts, however late in its budget', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    m.ensureAppServing.mockResolvedValue({
+      mode: 'ddev',
+      url: null,
+      handle: { container: 'c', projectDir: '/p' },
+    });
+    m.ddevExec.mockImplementation(async (_h: unknown, args: string) => {
+      if (args.includes('curl')) return { exitCode: 0, output: 'HAIVE_HTTP_CODE=200' };
+      vi.advanceTimersByTime(595_000);
+      return { exitCode: 134, output: 'Aborted (core dumped)' };
+    });
+    await mkdir(path.join(ws, 'node_modules'));
+    const test = buildVerifyCommand({ runner: 'phpunit' }, true)!;
+    const { out } = await verify({ test }, { ddevMode: true });
+    expect(out.test.ran).toBe(false);
+    expect(phase5VerifyStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
   it('keeps a host timeout as a failure', async () => {
     await mkdir(path.join(ws, 'node_modules'));
     m.run.mockResolvedValue({ ran: true, exitCode: 1, output: '[timed out after 600s]' });
