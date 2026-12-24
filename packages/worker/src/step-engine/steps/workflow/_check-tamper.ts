@@ -179,6 +179,12 @@ const isRunnerSetup = (file: string) =>
   /(^|\/)(?:(?:jest|vitest|vite|playwright|cypress|mocha)\.config\.[^/]+|(?:jest|vitest)\.setup\.[^/]+|setupTests\.[^/]+|\.mocharc(?:\.[^/]+)?)$/i.test(
     file,
   );
+// A `retry` key is a test setting only as a declaration's second argument or in describe.configure.
+const TEST_OPTION_RETRIES = api(
+  'test declaration retry',
+  'retries',
+  /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`)\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g,
+);
 const COVERAGE_APIS = [
   api(
     'coverage threshold',
@@ -290,6 +296,15 @@ export function scanCheckFile(
             add('check-definition', `jest.${key}`);
         if (JSON.stringify(a.eslintConfig) !== JSON.stringify(b.eslintConfig))
           add('check-definition', 'eslintConfig');
+        const count = (v: unknown) =>
+          typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN;
+        for (const block of ['jest', 'mocha'])
+          for (const key of ['retries', 'retry']) {
+            const was = count(a[block]?.[key]),
+              value = count(b[block]?.[key]);
+            if (Number.isFinite(value) && !(value <= was))
+              add('retries', `package.json ${block}.${key}`, 1, String(value));
+          }
       }
     } catch {
       add('check-definition', 'manifest scripts unreadable');
@@ -297,7 +312,7 @@ export function scanCheckFile(
   }
   // Retry settings also occur in runner manifests, not just test sources.
   const rules = test
-    ? frameworks(file)
+    ? [...frameworks(file)]
     : [
         ...JEST_APIS,
         ...VITEST_APIS,
@@ -308,6 +323,7 @@ export function scanCheckFile(
         ...JUNIT_APIS,
         ...PHPUNIT_APIS,
       ].filter((a) => a.class === 'retries');
+  if (test && /\.[cm]?[jt]sx?$/.test(file) && !isRunnerSetup(file)) rules.push(TEST_OPTION_RETRIES);
   for (const rule of new Set(rules)) {
     if (RUNNER_RETRY_APIS.has(rule) && !isRunnerSetup(file)) continue;
     if (

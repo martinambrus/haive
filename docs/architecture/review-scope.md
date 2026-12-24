@@ -315,7 +315,11 @@ an existing marker never flags; retry settings compare by their maxima and a val
 comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are
 read only in runner config and setup files, `vite.config.*` included, so a test of
 an application's own retry option does not flag; call-style APIs (`jest.retryTimes`,
-`vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. A
+`vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. There a
+`retry` or `retries` key also counts where it sets a test: the options object that is a
+declaration's second argument (`it('name', { retry: 2 }, fn)`, Vitest's `{ count }` form
+included) and `describe.configure({ retries })`. In `package.json`, the `retries` and `retry` keys
+of the `jest` and `mocha` blocks are compared too. A
 `vite.config.*` is test evidence (captured and scanned) but not a check-defining file, so a plugin
 edit does not flag. Every source test the classifier knows, Cypress `*.cy.*` files included, is test
 evidence as well. P6's own row, notice, counters and patch budget see the legacy test-evidence
@@ -339,10 +343,10 @@ unchanged and a skip the spec asked for is legitimate. Enforce, a flag blocking 
 person accepts it with a reason, is a later owner decision (plan D5).
 
 Blind spots: lexical only, no framework is run; P6's skipped trees; Pest, PHP attributes and
-`pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; key-style
-retries inside test files (Vitest per-test `{ retry: n }`, Playwright `describe.configure`) and
-runner blocks in `package.json` are not read; a settlement whose transaction failed and was swallowed
-leaves that pass out of the tamper row (P6's row shows it as not captured). Rollback:
+`pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; a retry
+option anywhere else (`.each(table)('name', …)`, a third argument, a nested object before the key)
+is not read; a settlement whose transaction failed and was swallowed leaves that pass out of the
+tamper row (P6's row shows it as not captured). Rollback:
 set the constant false; the event rows stay unread. No migration.
 
 ## Implementation change sizes

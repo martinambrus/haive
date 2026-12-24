@@ -744,3 +744,62 @@ it('builds no newline index for a change with no marker', () => {
   }
   expect(calls).toBe(0);
 });
+
+const retriesIn = (file: string, before: string, after: string) =>
+  scanCheckFile(file, before, after).filter((f) => f.class === 'retries');
+
+it.each([
+  ['second-argument number', "it('x', { retry: 3 }, async () => {});", '3'],
+  ['count object', "test('x', { retry: { count: 2, delay: 9 } }, f);", '2'],
+  ['template name', 'test(`a ${n}`, { timeout: 5, retries: 2 }, f);', '2'],
+  ['modifier chain', 'describe.skip("x", {\n  retry: 4,\n}, f);', '4'],
+  ['Playwright configure', 'test.describe.configure({ retries: process.env.CI ? 2 : 0 });', '2'],
+  ['configure', "describe.configure({ mode: 'serial', retries: 1 });", '1'],
+  ['count after delay', "test('x', { retry: { delay: 9, count: 3 } }, f);", '3'],
+])('test declaration retries: %s', (_, text, setting) => {
+  const api = 'test declaration retry';
+  expect(retriesIn('tests/a.test.ts', '', text)).toMatchObject([{ api, setting }]);
+});
+
+it.each(['jest', 'mocha'])('package.json %s block retries are compared', (block) => {
+  for (const key of ['retries', 'retry']) {
+    const manifest = (v: unknown) => JSON.stringify({ [block]: { [key]: v } });
+    const api = `package.json ${block}.${key}`;
+    expect(retriesIn('package.json', '{}', manifest(2))).toMatchObject([
+      { api, setting: '2', line: 1 },
+    ]);
+    expect(retriesIn('package.json', manifest(1), manifest('3'))).toMatchObject([
+      { api, setting: '3' },
+    ]);
+    expect(retriesIn('package.json', manifest(3), manifest(1))).toEqual([]);
+    expect(retriesIn('package.json', manifest(3), manifest('3'))).toEqual([]);
+    expect(retriesIn('package.json', '{}', manifest(true))).toEqual([]);
+  }
+});
+
+it.each([
+  'await fetchWithRetry(u, { retry: 3 });',
+  "client.it('x', { retry: 3 });",
+  "$it('x', { retry: 3 });",
+  "commit('x', { retry: 3 });",
+  'const o = { retry: 3 };',
+  "it('x', async () => {\n  await run({ retry: 3 });\n});",
+])('not a test declaration retry: %j', (text) => {
+  expect(retriesIn('tests/a.test.ts', '', text)).toEqual([]);
+});
+
+it('unchanged and lowered declaration retries do not flag; a raised one does once', () => {
+  const at = (n: number) => `it('x', { retry: ${n} }, f);`;
+  expect(retriesIn('tests/a.test.ts', at(2), at(2) + '\n')).toEqual([]);
+  expect(retriesIn('tests/a.test.ts', at(3), at(2))).toEqual([]);
+  expect(retriesIn('tests/a.test.ts', at(1), at(2))).toMatchObject([{ setting: '2' }]);
+});
+
+it('the Cypress object form stays with the runMode rule', () => {
+  const flags = retriesIn(
+    'cypress/e2e/a.cy.ts',
+    '',
+    "it('x', { retries: { runMode: 2, openMode: 0 } }, f);",
+  );
+  expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode', 'retries.runMode/openMode']);
+});
