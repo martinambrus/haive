@@ -1,16 +1,16 @@
-import { pathSchema } from '@haive/module-benchmarks/contracts';
 import { phpControlArgs } from '@haive/module-benchmarks/control-container';
+import { recordedResultSchema, type RecordedResult } from '@haive/module-benchmarks/graders';
 import {
-  bounded,
-  recordedResultSchema,
-  type RecordedResult,
-} from '@haive/module-benchmarks/graders';
-import type { LimitOverrides } from '@haive/module-benchmarks/pack-codec';
+  JsonLimitError,
+  canonicalJson,
+  type LimitOverrides,
+} from '@haive/module-benchmarks/pack-codec';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 import { BENCHMARK_LABEL } from './resource-guards.js';
 import {
   VERIFY_LIMITS,
   VerifyRefusal,
+  isVerifiablePath,
   validateVerificationPlan,
   type FaultOrigin,
   type VerificationPlan,
@@ -40,17 +40,12 @@ export type InvocationResult = {
   fault?: FaultOrigin;
 };
 
-const RESERVED_ROOTS = ['.haive', '.haive-data', 'node_modules', 'vendor'];
 const TOUCHED_MAX = 256;
 export const NOT_RUN_EXIT_CODES = new Set([125, 126, 127]);
 const DISPLAY = ['-d', 'display_errors=stderr'];
-const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
-function lintPathSafe(path: string): boolean {
-  if (!pathSchema.safeParse(path).success || path.includes('%')) return false;
-  const first = fold(path.split('/')[0]!);
-  return !first.startsWith('-') && !RESERVED_ROOTS.includes(first);
-}
+// Lint gets an absolute path, so `%` and a leading `-` in a candidate's name are harmless.
+const lintPathSafe = (path: string): boolean => isVerifiablePath(path, true);
 
 /** Applied to candidate-named paths only, so a refusal is the candidate's. */
 function checkLintPath(path: string): void {
@@ -66,7 +61,7 @@ const byCodePoint = (a: string, b: string): number => {
   return left.length - right.length;
 };
 
-/** Candidate-named files are lintable only when the same check as the plan's own paths passes. */
+/** Splits candidate-named files into the lintable and the refused. */
 export function splitLintPaths(paths: readonly string[]): { safe: string[]; unsafe: string[] } {
   const unique = [...new Set(paths)].sort(byCodePoint);
   return {
@@ -220,6 +215,10 @@ const FORBIDDEN_KINDS: (keyof Forbidden)[] = [
   'legacyCommand',
 ];
 
+declare const verified: unique symbol;
+/** A record only `assembleRecorded` produces; the brand is a type, never a runtime key. */
+export type VerifiedRecorded = Omit<RecordedResult, 'changedFiles'> & { readonly [verified]: true };
+
 export function assembleRecorded(input: {
   plan: VerificationPlan;
   invocations: Invocation[];
@@ -239,15 +238,20 @@ export function assembleRecorded(input: {
 }):
   | {
       status: 'ok';
-      recorded: Omit<RecordedResult, 'changedFiles'>;
+      recorded: VerifiedRecorded;
       /** Outcomes recorded `failed` by the canary rule; absent when none. */
       candidateFaults?: number;
     }
   | {
       status: 'unavailable';
-      reason: 'incomplete_results' | 'cleanup_unverified' | 'tree_changed' | 'record_too_large';
+      reason:
+        | 'incomplete_results'
+        | 'cleanup_unverified'
+        | 'tree_changed'
+        | 'record_schema'
+        | 'record_too_large';
     }
-  | { status: 'invalid'; reason: 'record_too_large' } {
+  | { status: 'invalid'; reason: 'record_schema' | 'record_too_large' } {
   if (!input.treeVerified) return { status: 'unavailable', reason: 'tree_changed' };
   if (!input.cleanupVerified) return { status: 'unavailable', reason: 'cleanup_unverified' };
 
@@ -335,11 +339,19 @@ export function assembleRecorded(input: {
     forbidden,
   };
   // The grader parses the full record with its default bounds: refuse here what it would call invalid.
-  const fits = (value: unknown) =>
-    recordedResultSchema.safeParse(value).success && bounded(value, input.recordBounds);
+  const refusalOf = (value: unknown): 'record_schema' | 'record_too_large' | null => {
+    if (!recordedResultSchema.safeParse(value).success) return 'record_schema';
+    try {
+      canonicalJson(value, input.recordBounds);
+      return null;
+    } catch (err) {
+      return err instanceof JsonLimitError ? 'record_too_large' : 'record_schema';
+    }
+  };
   const full = { ...recorded, changedFiles: [] };
-  if (!fits(full)) {
-    // Over a bound: the candidate caused it when the part the plan owns still fits on its own.
+  const refusal = refusalOf(full);
+  if (refusal !== null) {
+    // Refused: the candidate caused it when the part the plan owns still passes on its own.
     const plannedLint = new Set(input.plan.lint);
     const planOwned = {
       ...full,
@@ -356,10 +368,12 @@ export function assembleRecorded(input: {
       reportedFiles: [],
       touchedTests: [],
     };
-    if (fits(planOwned)) return { status: 'invalid', reason: 'record_too_large' };
-    return { status: 'unavailable', reason: 'record_too_large' };
+    const planRefusal = refusalOf(planOwned);
+    if (planRefusal === null) return { status: 'invalid', reason: refusal };
+    return { status: 'unavailable', reason: planRefusal };
   }
+  const branded = recorded as VerifiedRecorded;
   return candidateFaults > 0
-    ? { status: 'ok', recorded, candidateFaults }
-    : { status: 'ok', recorded };
+    ? { status: 'ok', recorded: branded, candidateFaults }
+    : { status: 'ok', recorded: branded };
 }

@@ -28,13 +28,14 @@ import {
   type ChangedFileInput,
   type GradeInputLimits,
 } from './grade-inputs.js';
+import type { VerifiedRecorded } from './verify-run.js';
 import type { JudgedReplayRequest, ReplayGradeInput, ReplayGraded } from './replay.js';
 import { CANDIDATE_SEED_RECIPE, type JudgingPolicy } from './judging-policy.js';
 
 /** What `assembleRecorded` and `runProtectedVerification` both produce. `invalid` is the verifier
  * saying the candidate's own files made a verification impossible (overflow, unsafe tree). */
 export type Verification =
-  | { status: 'ok'; recorded: Omit<RecordedResult, 'changedFiles'> }
+  | { status: 'ok'; recorded: VerifiedRecorded }
   | { status: 'invalid'; reason: string }
   | { status: 'unavailable'; reason: string };
 

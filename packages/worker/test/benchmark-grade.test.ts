@@ -7,9 +7,9 @@ import {
 } from '@haive/module-benchmarks/graders';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import { describe, expect, it } from 'vitest';
-import { buildVerifierRecord } from '../src/benchmark/grade.js';
+import { buildVerifierRecord, type Verification as VerifierInput } from '../src/benchmark/grade.js';
 import type { ChangedFileInput } from '../src/benchmark/grade-inputs.js';
-import type { assembleRecorded } from '../src/benchmark/verify-run.js';
+import type { assembleRecorded, VerifiedRecorded } from '../src/benchmark/verify-run.js';
 import type { ProtectedVerifyResult } from '../src/benchmark/protected-verify.js';
 
 type Verification = ReturnType<typeof assembleRecorded>;
@@ -40,7 +40,11 @@ const baseOf = (over: Partial<Base> = {}): Base => ({
   forbidden: noForbidden,
   ...over,
 });
-const ok = (over: Partial<Base> = {}): Verification => ({ status: 'ok', recorded: baseOf(over) });
+const verified = (recorded: Base) => recorded as VerifiedRecorded;
+const ok = (over: Partial<Base> = {}): Verification => ({
+  status: 'ok',
+  recorded: verified(baseOf(over)),
+});
 const files = [file('src/b.php', '<?php // b'), file('src/a.php', '<?php // a')];
 
 // Minimal synthetic key, parsed through the real schema so a wrong shape fails loudly.
@@ -251,8 +255,17 @@ describe('composition with the protected verification result', () => {
     treeHash: { before: 'a', after: 'a' },
     retainScratch: false,
   };
+  it('a hand-built ok value is not a verified record (typecheck proves it)', () => {
+    // @ts-expect-error: only assembleRecorded produces a verified record
+    const forged: VerifierInput = { status: 'ok', recorded: baseOf() };
+    expect(forged.status).toBe('ok');
+  });
   it('a ProtectedVerifyResult is accepted as the verification input (typecheck proves it)', () => {
-    const okResult: ProtectedVerifyResult = { status: 'ok', recorded: baseOf(), evidence };
+    const okResult: ProtectedVerifyResult = {
+      status: 'ok',
+      recorded: verified(baseOf()),
+      evidence,
+    };
     const r = buildVerifierRecord({ verification: okResult, files });
     expect(r.status).toBe('recorded');
     expect(grade(r.status === 'recorded' ? r.recorded : undefined).status).toBe('graded');

@@ -29,6 +29,7 @@ import {
   removeVerificationTempDirs,
   vendorWithPlan,
   verificationPack,
+  withGradingKey,
 } from './support/benchmark-verification-pack.js';
 import { loadVerificationSource } from '../src/benchmark/verification-source.js';
 
@@ -591,10 +592,11 @@ describe('verification pre-spend checks (R2)', () => {
     packOpts: Partial<Opts> = {},
     docker?: (image: string, args: string[]) => Promise<Reply>,
     mutateVendor?: (dir: string) => void,
+    keyed: (pack: Pack) => Pack = (pack) => pack,
   ) {
     const { vendorDir, plan } = await vendorWithPlan();
     mutateVendor?.(vendorDir);
-    const pack = verificationPack(packOf(implement.ref), { plan, ...packOpts });
+    const pack = keyed(verificationPack(packOf(implement.ref), { plan, ...packOpts }));
     const fake = vi.fn(async (args: string[], _opts?: unknown) =>
       docker ? docker(plan.image, args) : reply({ stdout: `${plan.image}\n` }),
     );
@@ -712,7 +714,7 @@ describe('verification pre-spend checks (R2)', () => {
 
   it('a valid run carries image, hash and the loaded pack; docker saw exactly one inspect', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const w = await wired();
+    const w = await wired({}, undefined, undefined, (pack) => withGradingKey(pack));
     const prepared = await w.contestant.prepare(requestFor(implement), ctxFor(repo()));
     expect(vi.getTimerCount()).toBe(0);
     const source = loadVerificationSource(w.pack);
@@ -729,6 +731,19 @@ describe('verification pre-spend checks (R2)', () => {
         { timeoutMs: VERIFICATION_INSPECT_TIMEOUT_MS },
       ],
     ]);
+  });
+
+  it('carries the lint extensions of the unit of the grading key', async () => {
+    const w = await wired({}, undefined, undefined, (pack) =>
+      withGradingKey(pack, ['.php', '.inc']),
+    );
+    const prepared = await w.contestant.prepare(requestFor(implement), ctxFor(repo()));
+    expect(prepared.verification).toMatchObject({ lintExtensions: ['.php', '.inc'] });
+  });
+
+  it('a grading key that cannot be read refuses verification_invalid', async () => {
+    const w = await wired();
+    expect(await code(w)).toBe('verification_invalid');
   });
 
   it('unwired: no verification key', async () => {

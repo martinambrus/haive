@@ -9,7 +9,7 @@ import {
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
-import { droppedVerificationPath } from './verification-paths.js';
+import { droppedVerificationPath, isLintedFile } from './verification-paths.js';
 import {
   MutationRefusal,
   snapshotTree,
@@ -143,6 +143,7 @@ export async function materializeVerification(input: {
   vendorAnchor: string;
   plan: VerificationPlan;
   scratchParent: string;
+  lintExtensions?: readonly string[];
   limits?: { candidate?: Partial<MutationLimits>; vendor?: Partial<MutationLimits> };
   ports?: { copyFile?: typeof copyFileNoFollow; remove?: typeof removeNoFollow };
 }): Promise<Materialized> {
@@ -185,7 +186,7 @@ export async function materializeVerification(input: {
   const droppedFiles = source.files
     .filter(
       (file) =>
-        file.path.endsWith('.php') &&
+        isLintedFile(file.path, input.lintExtensions) &&
         fold(file.path).split('/')[0] !== 'vendor' &&
         isDropped(file.path),
     )

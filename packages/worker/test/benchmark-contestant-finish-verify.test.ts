@@ -4,7 +4,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Pack } from '@haive/module-benchmarks/contracts';
-import { GRADER_VERSION, gradeImplementation, toGradeDto } from '@haive/module-benchmarks/graders';
+import {
+  GRADER_VERSION,
+  gradeImplementation,
+  toGradeDto,
+  type GradingKey,
+} from '@haive/module-benchmarks/graders';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { ArtifactStore } from '../src/benchmark/artifacts.js';
 import {
@@ -69,6 +74,7 @@ interface RigOptions {
   restoreFails?: boolean;
   /** Wire verification (default) or leave it unwired. */
   wired?: boolean;
+  lintExtensions?: string[];
 }
 
 async function rig(opts: RigOptions = {}) {
@@ -176,6 +182,7 @@ async function rig(opts: RigOptions = {}) {
     source,
     pack: {} as unknown as Pack,
     unitId: UNIT,
+    lintExtensions: opts.lintExtensions ?? [],
   } as PreparedVerificationState;
   const contestant = createContestant({
     loadPack: async () => {
@@ -228,7 +235,12 @@ const recordOf = (done: Done) => JSON.parse(done.verifier!.toString('utf8'));
 const entries = async (dir: string): Promise<string[]> => readdir(dir).catch(() => [] as string[]);
 
 /** A compact replay of one run bundle holding the finish members, graded by the real implementation grader. */
-async function replay(done: Done, plan?: VerificationPlan) {
+async function replay(
+  done: Done,
+  plan?: VerificationPlan,
+  key: GradingKey = GRADING_KEY,
+  output: typeof GRADE_OUTPUT = GRADE_OUTPUT,
+) {
   const root = await tmp('finish-replay');
   const artifacts = await ArtifactStore.open(root);
   const runId = randomUUID();
@@ -293,14 +305,9 @@ async function replay(done: Done, plan?: VerificationPlan) {
     restoreBase: async () => {
       throw new Error('a unit with applyMode none never restores a tree');
     },
-    parseAnswer: () => GRADE_OUTPUT,
+    parseAnswer: () => output,
     grade: (input) => {
-      const graded = gradeImplementation(
-        GRADING_KEY,
-        UNIT,
-        input.output,
-        input.recorded ?? undefined,
-      );
+      const graded = gradeImplementation(key, UNIT, input.output, input.recorded ?? undefined);
       return { grade: toGradeDto(graded), identity: graded.identity };
     },
     scratchParent: root,
@@ -349,6 +356,25 @@ describe('verification inside finish', () => {
     expect(done.verifier).not.toEqual(Buffer.from(VERIFIER_UNWIRED_RECORD));
     const res = await replay(done, r.p.plan);
     expect(res.status).toBe('appended');
+    expect(res.grade.status).toBe('graded');
+  });
+
+  it('a changed file of an extra lint extension of the unit is linted and graded', async () => {
+    const files = ['src/App.php', 'src/x.inc'];
+    const r = await rig({
+      edits: { 'src/App.php': FIXED_APP, 'src/x.inc': php('include') },
+      answer: JSON.stringify({ summary: 'fixed', filesTouched: files }),
+      lintExtensions: ['.inc'],
+    });
+    const done = await r.finish();
+    expect(recordOf(done).lint).toContainEqual({ id: 'src/x.inc', status: 'passed' });
+    const unit = { ...GRADING_KEY.units[UNIT]!, lintExtensions: ['.php', '.inc'] };
+    const res = await replay(
+      done,
+      r.p.plan,
+      { ...GRADING_KEY, units: { ...GRADING_KEY.units, [UNIT]: unit } },
+      { ...GRADE_OUTPUT, filesTouched: files },
+    );
     expect(res.grade.status).toBe('graded');
   });
 

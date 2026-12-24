@@ -2,6 +2,10 @@ import type { VerificationPlan } from './verify-plan.js';
 
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
+/** Whether the supervisor lints this file: `.php`, or one of the unit's own extensions. */
+export const isLintedFile = (path: string, extensions: readonly string[] = []): boolean =>
+  ['.php', ...extensions].some((ext) => path.endsWith(ext));
+
 /** Paths replaced or excluded when the materializer copies a candidate tree. */
 export function droppedVerificationPath(
   plan: VerificationPlan,

@@ -113,9 +113,10 @@ describe('buildInvocations', () => {
 
   it('refuses unsafe dynamic lint paths and accepts a clean twin', () => {
     expect(() => buildInvocations(plan, ['src/ok.php'])).not.toThrow();
+    expect(() => buildInvocations(plan, ['-x.php', 'src/a%20.php'])).not.toThrow();
     for (const bad of [
-      '-x.php',
-      'src/a%20.php',
+      '.haive/x.php',
+      'node_modules/x.php',
       '../x.php',
       'vendor/x.php',
       'Vendor/x.php',
@@ -133,9 +134,17 @@ describe('buildInvocations', () => {
   });
 
   it('splitLintPaths separates unsafe paths, deduplicated and code-point sorted', () => {
-    const unsafe = ['-a.php', 'src/100%.php', 'vendor/x.php', 'a:b.php', 'src/a\x01b.php'];
-    const got = splitLintPaths(['src/b.php', ...unsafe, 'src/a.php', 'src/b.php', unsafe[0]!]);
-    expect(got.safe).toEqual(['src/a.php', 'src/b.php']);
+    const unsafe = ['.haive-data/a.php', 'vendor/x.php', 'a:b.php', 'src/a\x01b.php'];
+    const lintable = ['-a.php', 'src/100%.php'];
+    const got = splitLintPaths([
+      'src/b.php',
+      ...unsafe,
+      ...lintable,
+      'src/a.php',
+      'src/b.php',
+      unsafe[0]!,
+    ]);
+    expect(got.safe).toEqual(['-a.php', 'src/100%.php', 'src/a.php', 'src/b.php']);
     expect(got.unsafe).toEqual([...unsafe].sort());
     expect(splitLintPaths([])).toEqual({ safe: [], unsafe: [] });
     expect(splitLintPaths(['\u{1F600}.php', '\uFF5E.php']).safe).toEqual([
@@ -520,6 +529,34 @@ describe('assembleRecorded', () => {
     };
     expect(run(256).status).toBe('ok');
     expect(run(300)).toEqual({ status: 'unavailable', reason: 'record_too_large' });
+  });
+
+  it.each(['../x', 'src/\ud800.php'])(
+    'a candidate path the record schema or encoder refuses (%j) is invalid record_schema',
+    (path) => {
+      expect(assemble({ reportedFiles: [path] })).toEqual({
+        status: 'invalid',
+        reason: 'record_schema',
+      });
+    },
+  );
+
+  it('a plan-owned schema failure is unavailable record_schema', () => {
+    const blank: Invocation[] = [{ ...find('suite', 'public'), expect: ['   '] }];
+    expect(assemble({ invocations: blank }, [])).toEqual({
+      status: 'unavailable',
+      reason: 'record_schema',
+    });
+  });
+
+  it('candidate paths alone over the record bound are invalid record_too_large', () => {
+    const many = Array.from({ length: 17 }, (_, i) => `src/g${i}.php`);
+    const bounds = { entries: 16 };
+    expect(assemble({ reportedFiles: many.slice(0, 16), recordBounds: bounds }).status).toBe('ok');
+    expect(assemble({ reportedFiles: many, recordBounds: bounds })).toEqual({
+      status: 'invalid',
+      reason: 'record_too_large',
+    });
   });
 
   it('lint and command: exit 0 passes, nonzero completed fails', () => {

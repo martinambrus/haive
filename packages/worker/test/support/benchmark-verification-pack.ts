@@ -3,13 +3,25 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ObjectRef, Pack } from '@haive/module-benchmarks/contracts';
-import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { GRADER_VERSION } from '@haive/module-benchmarks/graders';
+import { canonicalJson, sealManifest, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { snapshotTree } from '../../src/benchmark/mutation.js';
 import {
   validateVerificationPlan,
   type VerificationPlan,
 } from '../../src/benchmark/verify-plan.js';
-import { BOOT, BAR, FOO, HIDDEN, hex, ID_A, ID_B, ID_H } from './benchmark-verify-kit.js';
+import { fixture } from './benchmark-fixture.js';
+import {
+  BOOT,
+  BAR,
+  FOO,
+  GRADING_KEY,
+  HIDDEN,
+  hex,
+  ID_A,
+  ID_B,
+  ID_H,
+} from './benchmark-verify-kit.js';
 
 const hash = sha256('runtime');
 const dirs: string[] = [];
@@ -148,4 +160,66 @@ export function verificationPack(base: Pack, opts: VerificationPackOptions): Pac
     } as unknown as Pack['manifest'],
     objects,
   };
+}
+
+/** `pack` sealed with a grading key `readGradingKey` accepts, one implementation unit per fixture.
+ *  Every other object stays reachable as a source file entry, so nothing is left unreferenced. */
+export function withGradingKey(pack: Pack, lintExtensions: string[] = ['.php']): Pack {
+  const base = fixture();
+  const objects = new Map([...base.objects, ...pack.objects]);
+  const inputs = pack.manifest.inputs;
+  const units = inputs.fixtures.map((f) => f.unitId);
+  const control = { answer: null, result: null, expectedCovered: [], expectedScore: 0 };
+  const coverage = {
+    ideal: control,
+    empty: control,
+    hardTrapMiss: { ...control, omitted: ['c-tests', 'c-files'] },
+    weights: { 'c-tests': 40 },
+    judgeEvidence: { 'c-tests': [{ field: '$.f', text: 't' }] },
+  };
+  const unit = { ...GRADING_KEY.units['impl-a']!, lintExtensions };
+  const tests = JSON.parse(objects.get(pack.manifest.key.tests.sha256)!.toString('utf8')) as object;
+  const key = {
+    ...base.manifest.key,
+    tests: ref(objects, {
+      ...tests,
+      controls: { coverage: Object.fromEntries(units.map((id) => [id, coverage])) },
+    }),
+    rubric: ref(objects, {
+      grading: {
+        version: GRADER_VERSION,
+        allowedExtras: 'weight 0; no credit and no penalty',
+        evidenceRule:
+          'Structural evidence is deterministic; factual meaning requires explicit judge verdicts',
+        units: Object.fromEntries(units.map((id) => [id, unit])),
+      },
+    }),
+    correctionLog: ref(objects, []),
+  };
+  const body = {
+    ...base.manifest,
+    packId: pack.manifest.packId,
+    inputs: { ...base.manifest.inputs, fixtures: inputs.fixtures, runtime: inputs.runtime },
+    key,
+  };
+  const used = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if ('sha256' in value) used.add((value as ObjectRef).sha256);
+    else Object.values(value).forEach(visit);
+  };
+  visit(body);
+  const extra = [...objects]
+    .filter(([digest]) => !used.has(digest))
+    .map(([digest, data]) => ({
+      sha256: digest,
+      bytes: data.length,
+      path: `extra/${digest}`,
+      mode: '100644' as const,
+    }));
+  const manifest = sealManifest({
+    ...body,
+    inputs: { ...body.inputs, files: [...body.inputs.files, ...extra] },
+  });
+  return { manifest, objects };
 }
