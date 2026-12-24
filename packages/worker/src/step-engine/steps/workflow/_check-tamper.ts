@@ -28,16 +28,43 @@ export interface TamperFlag {
   api: string;
   setting?: string;
 }
+interface Match {
+  index: number;
+  0: string;
+  1?: string;
+  2?: string;
+}
 interface Api {
   name: string;
   class: TamperClass;
-  pattern: RegExp;
+  match: (text: string) => Match[];
 }
-const api = (name: string, kind: TamperClass, pattern: RegExp): Api => ({
+const api = (name: string, kind: TamperClass, pattern: RegExp | Api['match']): Api => ({
   name,
   class: kind,
-  pattern,
+  match: typeof pattern === 'function' ? pattern : (text) => [...text.matchAll(pattern)],
 });
+// A linear scan: one regex over the whole call is quadratic on many unclosed `@Test(`.
+const testNgDisabled: Api['match'] = (text) => {
+  const found: Match[] = [];
+  let end = 0,
+    close = -1,
+    rejected = -1;
+  for (const m of text.matchAll(/@Test\s*\(/g)) {
+    if (m.index < end) continue;
+    const open = m.index + m[0].length - 1;
+    if (close < open) close = text.indexOf(')', open + 1);
+    if (close < 0) break;
+    if (close === rejected) continue;
+    if (!/\benabled\s*=\s*false\b/.test(text.slice(open + 1, close))) {
+      rejected = close;
+      continue;
+    }
+    end = close + 1;
+    found.push({ index: m.index, 0: text.slice(m.index, end) });
+  }
+  return found;
+};
 // One named table per framework family; messages/reasons are never matched.
 const JAVASCRIPT_TEST_MARKERS = [
   api(
@@ -125,7 +152,7 @@ export const RSPEC_APIS = [
   api('retry', 'retries', /\bretry\s*:\s*(\d+)/g),
 ];
 export const JUNIT_APIS = [
-  api('TestNG.Test.enabled', 'skip-focus', /@Test\s*\([^)]*\benabled\s*=\s*false\b[^)]*\)/g),
+  api('TestNG.Test.enabled', 'skip-focus', testNgDisabled),
   api('@Disabled/@Ignore', 'skip-focus', /@(?:Disabled|Ignore)\b/g),
   api('Thread.sleep', 'fixed-wait', /\bThread\.sleep\s*\(/g),
   api('rerunFailingTestsCount', 'retries', /\brerunFailingTestsCount["']?\s*(?:>|[:=])\s*(\d+)/g),
@@ -195,12 +222,15 @@ const declarations = (file: string, text: string): number => {
   return [...text.matchAll(pattern)].length;
 };
 const retryValue = (value: string) =>
-  Math.max(0, ...[...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].map((m) => Number(m[0])));
+  [...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].reduce((max, m) => Math.max(max, Number(m[0])), 0);
 // Index once: even line lookup must not re-scan a minified file for every marker.
 const lineLookup = (text: string) => {
-  const starts = [0];
-  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  let starts: number[] | undefined;
   return (index: number) => {
+    if (!starts) {
+      starts = [0];
+      for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+    }
     let lo = 0,
       hi = starts.length;
     while (lo < hi) {
@@ -286,10 +316,10 @@ export function scanCheckFile(
       !(test && /\.[cm]?[jt]sx?$/.test(file))
     )
       continue;
-    const old = [...left.matchAll(rule.pattern)];
-    const next = [...right.matchAll(rule.pattern)];
+    const old = rule.match(left);
+    const next = rule.match(right);
     if (rule.class === 'retries') {
-      const oldMax = Math.max(-1, ...old.map((m) => retryValue(m[1]!)));
+      const oldMax = old.reduce((max, m) => Math.max(max, retryValue(m[1]!)), -1);
       for (const m of next) {
         const value = retryValue(m[1]!);
         if (value > oldMax) add(rule.class, rule.name, lineOf(m.index), String(value));
@@ -297,7 +327,7 @@ export function scanCheckFile(
     } else {
       const key = (value: string) => value.replace(/\s+/g, '').replace(/\d+/g, '#');
       const inventory = new Map<string, number>();
-      const context = (text: string, m: RegExpExecArray) => {
+      const context = (text: string, m: Match) => {
         const start = Math.max(0, m.index - 200);
         const offset = m.index - start;
         const window = text.slice(start, m.index + m[0].length + 200);
@@ -345,11 +375,11 @@ export function scanCheckFile(
 
   if (/coverage|threshold|fail_under|fail-under|nycrc/.test(file + '\n' + left + '\n' + right)) {
     for (const rule of COVERAGE_APIS) {
-      const old = [...left.matchAll(rule.pattern)];
-      const next = [...right.matchAll(rule.pattern)];
+      const old = rule.match(left);
+      const next = rule.match(right);
       // Cancel exact key/value occurrences before pairing changes: moving an unchanged
       // threshold must not look like a reduction. Keyed counts keep all passes linear.
-      const key = (m: RegExpExecArray) => `${m[1]}\0${Number(m[2])}`;
+      const key = (m: Match) => `${m[1]}\0${Number(m[2])}`;
       const inventory = new Map<string, number>();
       for (const m of old) inventory.set(key(m), (inventory.get(key(m)) ?? 0) + 1);
       const matched = new Set<number>();

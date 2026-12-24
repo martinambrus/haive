@@ -12,6 +12,7 @@ import {
   tamperRow,
   projectTamperHistory,
   tamperReviewNotice,
+  JUNIT_APIS,
 } from './_check-tamper.js';
 
 const markers = [
@@ -679,4 +680,67 @@ it('prints unknown for a stored flag class that is not a string', () => {
   };
   expect(tamperReviewNotice(history)).toContain('tests/a.ts:1 — unknown;');
   expect(tamperRow(history)!.body).toContain(' — unknown (');
+});
+
+it.each([
+  ['unclosed', '@Test('.repeat(80_000)],
+  ['one shared close', '@Test('.repeat(80_000) + 'enabled = true)'],
+])('many @Test( openings (%s) do not stall the event loop', { timeout: 5_000 }, (_, text) => {
+  expect(scanCheckFile('src/ATest.java', '', text)).toEqual([]);
+});
+
+it.each([
+  '@Test(enabled = false) void a() {}',
+  '@Test\n  (\n  groups = "x",\n  enabled\n  =\n  false\n)\nvoid a() {}',
+  '@Test(enabled=false) void a() {}\n@Test ( enabled = false, priority = 1) void b() {}',
+  '@Test(enabled = true) void a() {}',
+  '@Test(dataProvider = name(), enabled = false) void a() {}',
+  '@Test(timeOut = f(1) + 2) @Test(enabled = false)',
+  '@Test( @Test(enabled = false) @Test(enabled = false)',
+  '@Test(x @Test(enabled = false)) @Test(enabled = false)',
+  '@Test(enabled = false',
+  '@Test(a @Test(b @Test(c',
+  '@Test(a) @Test(b @Test(enabled = false)',
+  '@Test void a() {} enabled = false)',
+  '@Test(disenabled = false) @Test(enabled = falsey) @Testx(enabled = false)',
+])('TestNG matcher finds what the replaced regex found: %j', (text) => {
+  const rule = JUNIT_APIS.find((a) => a.name === 'TestNG.Test.enabled')!;
+  const oracle = /@Test\s*\([^)]*\benabled\s*=\s*false\b[^)]*\)/g;
+  expect(rule.match(text).map((m) => [m.index, m[0]])).toEqual(
+    [...text.matchAll(oracle)].map((m) => [m.index, m[0]]),
+  );
+});
+
+it('very many retry matches, or numbers in one value, are compared without overflow', () => {
+  const lines = 'retries: 1\n'.repeat(200_000);
+  expect(
+    scanCheckFile('playwright.config.ts', lines, lines + 'retries: 2\n').filter(
+      (f) => f.class === 'retries',
+    ),
+  ).toMatchObject([{ setting: '2' }]);
+  expect(
+    scanCheckFile('playwright.config.ts', '', 'retries: ' + '1 '.repeat(200_000)).filter(
+      (f) => f.class === 'retries',
+    ),
+  ).toMatchObject([{ setting: '1' }]);
+});
+
+it('builds no newline index for a change with no marker', () => {
+  const after = 'const a = 2;\nconst b = 3;\n';
+  const indexOf = String.prototype.indexOf;
+  let calls = 0;
+  const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (
+    this: string,
+    search,
+    position,
+  ) {
+    if (search === '\n' && String(this) === after) calls++;
+    return indexOf.call(this, search, position);
+  });
+  try {
+    expect(scanCheckFile('tests/a.ts', 'const a = 1;\nconst b = 3;\n', after)).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(calls).toBe(0);
 });
