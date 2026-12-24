@@ -1084,6 +1084,15 @@ export class StalledTaskSweeper {
     });
   }
 
+  private async runPass(pass: string, run: () => Promise<number | void>): Promise<number> {
+    try {
+      return (await run()) ?? 0;
+    } catch (err) {
+      log.warn({ err, pass }, 'stalled sweep pass failed');
+      return 0;
+    }
+  }
+
   /** Exposed for deterministic tests. */
   async sweep(): Promise<{ redriven: number }> {
     this.startClaimReleasePass();
@@ -1092,15 +1101,26 @@ export class StalledTaskSweeper {
     } catch (err) {
       log.warn({ err }, 'repair evidence expiry failed');
     }
-    let redriven = await redriveStepSummaries(this.db, undefined, { staleMs: this.staleMs });
-    redriven += await redriveStalledTasks(this.db, defaultDeps, { staleMs: this.staleMs });
-    redriven += await redriveCancelledTasks(this.db, defaultCancelDeps, { staleMs: this.staleMs });
-    redriven += await redriveStoppedTasks(this.db, defaultStopDeps, { staleMs: this.staleMs });
+    const { db, staleMs } = this;
+    let redriven = await this.runPass('redriveStepSummaries', () =>
+      redriveStepSummaries(db, undefined, { staleMs }),
+    );
+    redriven += await this.runPass('redriveStalledTasks', () =>
+      redriveStalledTasks(db, defaultDeps, { staleMs }),
+    );
+    redriven += await this.runPass('redriveCancelledTasks', () =>
+      redriveCancelledTasks(db, defaultCancelDeps, { staleMs }),
+    );
+    redriven += await this.runPass('redriveStoppedTasks', () =>
+      redriveStoppedTasks(db, defaultStopDeps, { staleMs }),
+    );
     this.startAbandonPass();
-    redriven += await redriveRepoCleanups(this.db);
-    await reconcileStrandedCloningRepos(this.db);
-    await reconcileStrandedSyncingBundles(this.db);
-    await this.bundleOrphans.sweep(this.db);
+    redriven += await this.runPass('redriveRepoCleanups', () => redriveRepoCleanups(db));
+    await this.runPass('reconcileStrandedCloningRepos', () => reconcileStrandedCloningRepos(db));
+    await this.runPass('reconcileStrandedSyncingBundles', () =>
+      reconcileStrandedSyncingBundles(db),
+    );
+    await this.runPass('bundleOrphans.sweep', () => this.bundleOrphans.sweep(db));
     return { redriven };
   }
 }
