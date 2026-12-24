@@ -20,6 +20,8 @@ const TOKEN = secret();
 const GRANT = secret();
 const AUTH = secret();
 const BLANK_PROVIDER = 'provider-blank';
+const KEY_PROVIDER = 'provider-api-key';
+const API_KEY = secret();
 const KEPT = secret();
 
 /** Every value a drizzle condition binds, flattened. */
@@ -42,7 +44,14 @@ const rows = [
   { providerId: PROVIDER, secretName: 'ANTHROPIC_AUTH_TOKEN', ...envelopeEncrypt(AUTH, KEK) },
   { providerId: BLANK_PROVIDER, secretName: 'EMPTY_API_KEY', ...envelopeEncrypt('', KEK) },
   { providerId: BLANK_PROVIDER, secretName: 'KEPT_API_KEY', ...envelopeEncrypt(KEPT, KEK) },
+  {
+    providerId: KEY_PROVIDER,
+    secretName: 'CLAUDE_CODE_OAUTH_TOKEN',
+    ...envelopeEncrypt(TOKEN, KEK),
+  },
+  { providerId: KEY_PROVIDER, secretName: 'ANTHROPIC_API_KEY', ...envelopeEncrypt(API_KEY, KEK) },
 ];
+const authModes: Record<string, string> = { [KEY_PROVIDER]: 'api_key' };
 
 let db: Database;
 beforeEach(() => {
@@ -52,6 +61,12 @@ beforeEach(() => {
   };
   db = {
     query: {
+      cliProviders: {
+        findFirst: async (opts: { where: unknown }) => {
+          const id = conditionValues(opts.where)[0] as string;
+          return { authMode: authModes[id] ?? 'subscription' };
+        },
+      },
       cliProviderSecrets: {
         findMany: async (opts: { where: unknown }) => matching(opts.where),
         findFirst: async (opts: { where: unknown }) => matching(opts.where)[0],
@@ -91,6 +106,15 @@ describe('worker-only provider secrets', () => {
     ).toBe(true);
   });
 
+  it('gives an API-key row its key only, not a login token it still stores (T721.5)', async () => {
+    const resolved = await resolveProviderSecrets(db, KEY_PROVIDER);
+    expect(Object.keys(resolved)).toEqual(['ANTHROPIC_API_KEY']);
+    expect(resolved.ANTHROPIC_API_KEY === API_KEY).toBe(true);
+    expect(
+      (await readProviderSecretToken(db, KEY_PROVIDER, 'CLAUDE_CODE_OAUTH_TOKEN')) === TOKEN,
+    ).toBe(true);
+  });
+
   it('skips a stored empty value instead of injecting it as an empty variable', async () => {
     const resolved = await resolveProviderSecrets(db, BLANK_PROVIDER);
     expect(Object.keys(resolved).includes('EMPTY_API_KEY')).toBe(false);
@@ -103,6 +127,7 @@ it('T748.5 omits whitespace secrets and preserves padded real values', async () 
   const value = ` ${randomBytes(16).toString('hex')}\n`;
   const db = {
     query: {
+      cliProviders: { findFirst: async () => ({ authMode: 'subscription' }) },
       cliProviderSecrets: {
         findMany: async () => [
           { secretName: 'BLANK_TOKEN', ...envelopeEncrypt(' \t\n\u00a0', KEK) },
