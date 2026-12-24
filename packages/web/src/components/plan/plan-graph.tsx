@@ -161,6 +161,11 @@ export function PlanGraph({
         onPointerUp={() => {
           drag.current = null;
         }}
+        // A touch or pen press the browser takes over ends without an up or a click.
+        onPointerCancel={() => {
+          drag.current = null;
+          press.current = null;
+        }}
         // The captured pointer sends its click here, so the node is the one pressed.
         onClick={(e) => {
           const pressed = press.current;

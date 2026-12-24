@@ -65,3 +65,11 @@ it('opens the node of a click that came without a press', async () => {
   fireEvent.click(box);
   expect(open).toHaveBeenCalledTimes(1);
 });
+
+it('ends the press when the browser cancels it', async () => {
+  const { box, canvas, transform } = await graph();
+  fireEvent.pointerDown(box, { clientX: 10, clientY: 10 });
+  fireEvent.pointerCancel(canvas);
+  fireEvent.pointerMove(canvas, { clientX: 90, clientY: 90 });
+  expect(transform()).toMatch(/translate\(0px/);
+});
