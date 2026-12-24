@@ -574,7 +574,7 @@ describe('ragHybridSearch identifier ranker prefers a definition', () => {
 
     const cte = identCte(calls.find((c) => c.statement.includes('ident AS ('))!.statement);
     expect(cte).toMatch(/row_number\(\) OVER \(ORDER BY defines DESC, idf_score DESC, id\)/);
-    expect(cte).toMatch(/ORDER BY defines DESC, idf_score DESC\s+LIMIT 3/);
+    expect(cte).toMatch(/ORDER BY defines DESC, idf_score DESC, id\s+LIMIT 3/);
   });
 
   it.each([

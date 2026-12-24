@@ -455,7 +455,7 @@ function identifierCteSql(
           WHERE e.content_tsv @@ $${queryParam}::tsquery${extra}
         ) s
         WHERE idf_score > 0
-        ORDER BY defines DESC, idf_score DESC
+        ORDER BY defines DESC, idf_score DESC, id
         LIMIT ${Math.max(0, cfg.identifierCandidates)}
       ),`;
 }
@@ -587,7 +587,8 @@ export async function ragHybridSearch(
     // cast, so the dense candidate CTE must ORDER BY the SAME cast to use it — an
     // uncast `vector <=>` falls back to a full sequential scan. The outer `dense`
     // CTE re-derives d_rank over the returned pool and recomputes dense_sim at full
-    // `vector` precision for the relevance gate.
+    // `vector` precision for the relevance gate. Every other ORDER BY ends on `id`, so equal
+    // scores keep one order; this one cannot, or it would lose the index.
     //
     // A per-repo read widens hnsw.ef_search to 200 (40 settles in the wrong region), raises
     // cpu_operator_cost so the planner keeps HNSW, and scans iteratively to fill a shared store's pool.
@@ -610,19 +611,19 @@ export async function ragHybridSearch(
       ),
       dense AS (
         SELECT id,
-               row_number() OVER (ORDER BY hd) AS d_rank,
+               row_number() OVER (ORDER BY hd, id) AS d_rank,
                1 - (vector <=> (SELECT qv FROM q)) AS dense_sim
         FROM dense_c
       ),
       lex AS (
         SELECT id,
                row_number() OVER (
-                 ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC
+                 ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC, id
                ) AS l_rank,
                ts_rank_cd(content_tsv, (SELECT qq FROM q)) AS ts
         FROM ${RAG_TABLE}
         WHERE content_tsv @@ (SELECT qq FROM q)${lexExtra}
-        ORDER BY ts DESC
+        ORDER BY ts DESC, id
         LIMIT $3
       ),
       ${
@@ -664,7 +665,7 @@ export async function ragHybridSearch(
                        ELSE $5::double precision END)
          OR COALESCE(l.ts, 0) > 0
          ${useIdent ? 'OR i.i_rank IS NOT NULL' : ''}
-      ORDER BY rrf DESC
+      ORDER BY rrf DESC, e.id
       LIMIT $8
       `;
     const params = [
@@ -722,12 +723,12 @@ export async function ragHybridSearch(
       lex AS (
         SELECT id,
                row_number() OVER (
-                 ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC
+                 ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC, id
                ) AS l_rank,
                ts_rank_cd(content_tsv, (SELECT qq FROM q)) AS ts
         FROM ${RAG_TABLE}
         WHERE content_tsv @@ (SELECT qq FROM q)${lexExtra}
-        ORDER BY ts DESC
+        ORDER BY ts DESC, id
         LIMIT $${poolParam}
       ),
       ${identifierCteSql(cfg, lexExtra, identTermsParam, identIdfsParam, identQueryParam)}
@@ -754,7 +755,7 @@ export async function ragHybridSearch(
       JOIN ${RAG_TABLE} e ON e.id = c.id
       LEFT JOIN lex l ON l.id = c.id
       LEFT JOIN ident i ON i.id = c.id
-      ORDER BY rrf DESC
+      ORDER BY rrf DESC, e.id
       LIMIT $3
       `,
         [
@@ -777,16 +778,16 @@ export async function ragHybridSearch(
         (ts_rank_cd(content_tsv, (SELECT qq FROM q))
           / (ts_rank_cd(content_tsv, (SELECT qq FROM q)) + 1)) AS hybrid,
         (1.0 / ($2 + row_number() OVER (
-          ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC
+          ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC, id
         ))) * (CASE WHEN source_type = 'runbook' THEN $${boostParamJ}::double precision ELSE 1 END) AS rrf,
         NULL::bigint AS d_rank,
         row_number() OVER (
-          ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC
+          ORDER BY ts_rank_cd(content_tsv, (SELECT qq FROM q)) DESC, id
         ) AS l_rank,
         NULL::bigint AS i_rank
       FROM ${RAG_TABLE}
       WHERE content_tsv @@ (SELECT qq FROM q)${lexExtra}
-      ORDER BY rrf DESC
+      ORDER BY rrf DESC, id
       LIMIT $3
       `,
         baseParams,
