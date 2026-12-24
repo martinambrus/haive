@@ -1807,6 +1807,13 @@ In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EX
 4. ~:328, ~:691: rules paths and note paths get no env-value replacement. Negligible.
 5. Related first-party: `web/src/app/(app)/tasks/[id]/page.tsx` ~:4416 `degradedNote` is still plain pre-wrap text, against the every-prose-body-through-markdown rule (T841 converted the warning beside it).
 
+### T906 · FNF[history-coverage] · Task history reads a capped or scan-failed 07b as "No issues found"
+
+status: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
+
+1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
+2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
+
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
 status: open 2026-12-24 · kind: design (new mechanism) · found: T860 analyst (2026-12-24, `.claude/tmp/codex-run/NIGHT-1224/t860/analysis/notes-b.md`) · priority: P3
@@ -2159,7 +2166,7 @@ Accepted limits: a slow connection can download some rows twice; a row committed
 
 ### T821 · FNF[SIM-P1] · fix attempts: leftovers after reviews 2-4 (+10)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 6, 7, 8, 10; 1-5 and 9 to be parked) · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:36Z · (in review as PR 1659: items 6, 7, 8, 10 fixed; 1-5 and 9 parked as diminishing returns; T906 filed) · kind: fix · found: SIM-P1 review 2 (2026-12-13) · priority: P4
 
 In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 
