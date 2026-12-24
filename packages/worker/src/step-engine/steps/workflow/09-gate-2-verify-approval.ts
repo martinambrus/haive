@@ -209,7 +209,13 @@ interface VerifyGateDetect {
     coverage?: ValidationCoverage | null;
   } | null;
   /** Phase 5b test management summary line (null when the step didn't run). */
-  testManagement: { line: string; testsPassed: boolean | null } | null;
+  testManagement: {
+    line: string;
+    testsPassed: boolean | null;
+    /** 08b wrote or changed tests and has no verdict on them: its run of the related tests found
+     *  nothing runnable, did not start or finish, or was turned off. Optional: older rows lack it. */
+    notRun?: true;
+  } | null;
   /** Phase 5a browser testing result (null when the step didn't run). */
   browser: {
     method: string;
@@ -665,15 +671,22 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     let testManagement: VerifyGateDetect['testManagement'] = null;
     if (p5?.action) {
       const counts = `created ${(p5.testsCreated ?? []).length}, updated ${(p5.testsUpdated ?? []).length}, deleted ${(p5.testsDeleted ?? []).length}`;
+      // The canonical status reads `not-run` for these and for a pass that wrote no test alike,
+      // so the written count tells them apart.
+      const written = (p5.testsCreated ?? []).length + (p5.testsUpdated ?? []).length;
+      const notRun = p5.testsPassed == null && p5.action !== 'skip' && written > 0;
       const runState =
         p5.testsPassed === true
           ? 'related tests PASS'
           : p5.testsPassed === false
             ? 'related tests FAIL'
-            : 'tests not run';
+            : notRun
+              ? 'related tests NOT RUN (see step 08b for why)'
+              : 'tests not run';
       testManagement = {
         line: `Test management (${p5.action}): ${counts}; ${runState}`,
         testsPassed: p5.testsPassed ?? null,
+        ...(notRun ? { notRun: true as const } : {}),
       };
     }
 
@@ -1011,8 +1024,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // A validator given only part of the change has said nothing about the rest, whatever it returned.
     const validationPartial = partialCoverage(v?.coverage);
     const validationOk = v === null || (v.verdict === 'VALID' && !validationPartial);
-    const testsOk =
-      detected.testManagement === null || detected.testManagement.testsPassed !== false;
+    const tm = detected.testManagement;
+    const testsOk = tm === null || (tm.testsPassed !== false && !tm.notRun);
     const b = detected.browser;
     // A pass with no evidence the browser was ever driven is not a clean check. It does
     // not block (the CODE may be fine — the VERIFICATION failed), but it must not default
@@ -1244,10 +1257,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
 
     if (detected.testManagement) {
       const tp = detected.testManagement.testsPassed;
+      const notRun = tp == null && detected.testManagement.notRun === true;
       rows.push({
         label: 'Test management',
-        status: tp === false ? 'fail' : tp === true ? 'pass' : 'info',
-        statusLabel: tp === false ? 'FAIL' : tp === true ? 'PASS' : 'INFO',
+        status: tp === false ? 'fail' : tp === true ? 'pass' : notRun ? 'warn' : 'info',
+        statusLabel: tp === false ? 'FAIL' : tp === true ? 'PASS' : notRun ? 'NOT RUN' : 'INFO',
         detail: detected.testManagement.line.replace(/^Test management[^:]*:\s*/, ''),
       });
     }
