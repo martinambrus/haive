@@ -104,6 +104,20 @@ describe('buildScopeTree', () => {
     expect(nm?.children).toBeUndefined();
   });
 
+  it('shows the Haive write journal as one folder', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'scope-tree-journal-'));
+    try {
+      await mkdir(path.join(repo, '.haive-data', '.state-writes', 'stage'), { recursive: true });
+      const tree = await buildScopeTree(repo);
+      const data = find(subdirs(tree), '.haive-data');
+      expect(data?.children).toEqual([
+        { path: '.haive-data/.state-writes', label: '.state-writes', fileCount: 0 },
+      ]);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   it('shows a pnpm store as one folder', async () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'scope-tree-pnpm-'));
     try {

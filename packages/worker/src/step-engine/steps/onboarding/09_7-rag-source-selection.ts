@@ -14,7 +14,11 @@ import {
   tagManagedKnowledgeNodes,
   trimGlobSlashes,
 } from '@haive/shared/knowledge-paths';
-import { agentToolingDirsInTree, computeSeedExcludeGlobs } from './_scope-seed.js';
+import {
+  agentToolingDirsInTree,
+  computeSeedExcludeGlobs,
+  HAIVE_STATE_DIRS,
+} from './_scope-seed.js';
 import {
   collectAllPaths,
   collectDefaults,
@@ -125,9 +129,14 @@ export async function detectRagSourceSelection(
   // `repoRaw`: that IS a saved answer to THIS question, and overriding it would
   // undo a deliberate re-tick on every re-onboarding.
   const agentDirs = agentToolingDirsInTree(treePaths);
-  const defaultExcludeGlobs = repoRaw ?? [
-    ...new Set([...(Array.isArray(miningExclude) ? miningExclude : seedExclude), ...agentDirs]),
+  const inherited = repoRaw ?? [
+    ...(Array.isArray(miningExclude) ? miningExclude : seedExclude),
+    ...agentDirs,
   ];
+  // Haive's state folders join even a saved scope: RAG never indexes `.haive-data`, so a tick
+  // there chose nothing.
+  const stateDirs = HAIVE_STATE_DIRS.filter((dir) => treePaths.includes(dir));
+  const defaultExcludeGlobs = [...new Set([...inherited, ...stateDirs])];
 
   const totalCodeFiles = sumFileCount(tree);
   await ctx.emitProgress(

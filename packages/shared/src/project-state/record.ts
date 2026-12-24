@@ -3,6 +3,10 @@ import { z } from 'zod';
 /** Repository-relative directory holding the record, one file per merge unit. */
 export const PROJECT_STATE_DIR = '.haive-data/state';
 
+/** Repository-relative directory holding the record writer's private undo journal: one folder per
+ *  write that changes the record, kept afterwards. */
+export const PROJECT_STATE_JOURNAL_DIR = '.haive-data/.state-writes';
+
 /** The record format this release reads and writes. A record written by a newer one is refused. */
 export const PROJECT_STATE_FORMAT = 1;
 

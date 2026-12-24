@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { Database } from '@haive/database';
 import type { TreeNode } from '@haive/shared';
-import { AGENT_TOOLING_DIRS } from './_scope-seed.js';
+import { AGENT_TOOLING_DIRS, HAIVE_STATE_DIRS } from './_scope-seed.js';
 import { ROOT_FILES_SCOPE } from '@haive/shared/scope-tree';
 import { stripManagedKnowledgeGlobs } from '@haive/shared/knowledge-paths';
 import { loadPreviousStepOutput } from './_helpers.js';
@@ -173,10 +173,11 @@ export async function loadMiningScopeExcludeGlobs(db: Database, taskId: string):
   const base = Array.isArray(globs)
     ? stripManagedKnowledgeGlobs(globs)
     : await loadScopeExcludeGlobs(db, taskId);
-  return withAgentToolingDirs(base);
+  return withUnminedDirs(base);
 }
 
-/** Add the agent-tooling dirs, whether or not they existed when the scope was chosen.
+/** Add the agent-tooling dirs and Haive's state folders, whether or not they existed when the
+ *  scope was chosen.
  *
  *  `computeSeedExcludeGlobs` filters every seed through the directory tree, so a tooling
  *  dir that does not exist yet cannot be seeded — and 06_7 runs BEFORE 07-generate-files
@@ -191,8 +192,8 @@ export async function loadMiningScopeExcludeGlobs(db: Database, taskId: string):
  *  structural rule about what mining means, not a scope preference the user expressed.
  *  Consumers anchor on a whole path segment, so naming a dir the repo does not have is
  *  inert. */
-function withAgentToolingDirs(globs: string[]): string[] {
-  return [...new Set([...globs, ...AGENT_TOOLING_DIRS])];
+function withUnminedDirs(globs: string[]): string[] {
+  return [...new Set([...globs, ...AGENT_TOOLING_DIRS, ...HAIVE_STATE_DIRS])];
 }
 
 /** Resolve the repository id behind a task (null when the task has none, or on a

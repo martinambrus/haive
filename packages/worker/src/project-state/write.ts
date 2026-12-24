@@ -36,6 +36,7 @@ import {
 } from '@haive/shared/fs-safe';
 import {
   PROJECT_STATE_DIR,
+  PROJECT_STATE_JOURNAL_DIR,
   PROJECT_STATE_LIMITS,
   type ProjectStateLimits,
   RENDER_UNIT,
@@ -1170,7 +1171,7 @@ const hashFiles = (files: ReadonlyMap<string, string>): string =>
     ? 'absent'
     : projectStateHash(new Map([...files].map(([rel, text]) => [rel, gitBlobId(text)])));
 
-const JOURNAL_STAGE_PREFIX = '.haive-data/.state-writes/';
+const JOURNAL_STAGE_PREFIX = `${PROJECT_STATE_JOURNAL_DIR}/`;
 function journalOperation(
   intent: WriteIntent,
   rel: string,

@@ -1,6 +1,7 @@
 import { CLI_PROVIDER_LIST, FRAMEWORK_PATTERNS } from '@haive/shared';
 import { NO_RECURSE_DIRS } from '@haive/shared/scope-tree';
 import { trimGlobSlashes } from '@haive/shared/knowledge-paths';
+import { PROJECT_STATE_DIR, PROJECT_STATE_JOURNAL_DIR } from '@haive/shared/project-state';
 
 /** Directory prefixes Composer manages as third-party installs (Drupal core,
  *  contrib modules/themes, libraries, drush contrib). Derived from
@@ -91,6 +92,11 @@ export const AGENT_TOOLING_DIRS: ReadonlySet<string> = new Set<string>([
   ...EXTERNAL_AGENT_TOOLING_DIRS,
 ]);
 
+/** Haive's own folders under `.haive-data/`: the project-state record and the journal of the
+ *  writes to it. Neither is project knowledge, and RAG never indexes `.haive-data`, so the scope
+ *  pickers start them unticked and mining never reads them. */
+export const HAIVE_STATE_DIRS: readonly string[] = [PROJECT_STATE_DIR, PROJECT_STATE_JOURNAL_DIR];
+
 /** Every path in `treePaths` whose own directory name is an agent-tooling dir.
  *  Matched by NAME anywhere in the tree — unlike the other seeds, which are
  *  exact paths — so a monorepo package's own `.claude` is caught as well as the
@@ -126,7 +132,8 @@ export interface SeedSources {
  *   - Composer `installer-paths` (the one ecosystem whose vendored code lives
  *     beside custom code and needs the manifest to disambiguate),
  *   - the AI-agent tooling dirs (`.claude`, `.codex`, `.gemini`, ... — see
- *     AGENT_TOOLING_DIRS), matched by directory name at any depth.
+ *     AGENT_TOOLING_DIRS), matched by directory name at any depth,
+ *   - Haive's own state folders (HAIVE_STATE_DIRS).
  *
  *  Filtered to entries that correspond to a real directory node in `treePaths`, so
  *  a pattern that doesn't match this repo's actual layout (e.g. top-level
@@ -159,6 +166,7 @@ export function computeSeedExcludeGlobs(sources: SeedSources): string[] {
     candidates.add(metadataBase ? `${metadataBase}/${d}` : d);
   }
   for (const d of agentToolingDirsInTree(treePaths)) candidates.add(d);
+  for (const d of HAIVE_STATE_DIRS) candidates.add(d);
 
   const out: string[] = [];
   for (const c of candidates) {
