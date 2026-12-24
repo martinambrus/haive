@@ -1338,3 +1338,36 @@ describe('every learning and skill stays listed past 60', () => {
     expect(ops.map((o) => o.skillId)).toEqual(['l-499']);
   });
 });
+
+describe('a verification with a check that did not run', () => {
+  const detected = (verifyPassed: boolean, verifyNotRun: string[]) =>
+    ({
+      taskTitle: 'Task',
+      taskDescription: '',
+      filesTouched: [],
+      verifyPassed,
+      verifyNotRun,
+      existingSkills: [],
+      existingLearnings: [],
+      existingGlobalArticles: [],
+      otherGlobalArticleTitles: [],
+      otherGlobalArticleDescriptions: [],
+      omittedGlobalArticleCount: 0,
+      isBugFix: false,
+      historyDigest: { complexity: 'simple', sections: [], text: '' },
+    }) as never;
+  const form = (d: never) => phase8LearningStep.form!({} as never, d, null)!.description ?? '';
+  const prompt = (d: never) => phase8LearningStep.llm!.buildPrompt({ detected: d, formValues: {} });
+
+  it('reads incomplete, never passed', () => {
+    const d = detected(true, ['lint was killed']);
+    expect(form(d)).toContain('Verification: incomplete (not run: lint was killed)');
+    expect(prompt(d)).toContain('Verification passed: incomplete (not run: lint was killed)');
+  });
+
+  it('keeps passed and did-not-pass as they were', () => {
+    expect(form(detected(true, []))).toContain('Verification: passed');
+    expect(prompt(detected(true, []))).toContain('Verification passed: true');
+    expect(form(detected(false, ['x']))).toContain('Verification: did not pass (not run: x)');
+  });
+});

@@ -85,7 +85,7 @@ async function hasWorkspaceFile(workspace: string, rel: string): Promise<boolean
   return (await lstatNoFollow(anchor, `${prefix}${rel}`))?.kind === 'file';
 }
 
-async function detectPackageManager(workspace: string): Promise<PackageManager> {
+export async function detectPackageManager(workspace: string): Promise<PackageManager> {
   if (await hasWorkspaceFile(workspace, 'pnpm-lock.yaml')) return 'pnpm';
   if (await hasWorkspaceFile(workspace, 'bun.lockb')) return 'bun';
   if (await hasWorkspaceFile(workspace, 'yarn.lock')) return 'yarn';
@@ -148,7 +148,7 @@ function buildSuggestedCommand(
   return '';
 }
 
-function buildInstallCommand(
+export function buildInstallCommand(
   pm: PackageManager,
   fw: FrameworkFiles,
   hasPackageJson: boolean,

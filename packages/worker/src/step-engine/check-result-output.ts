@@ -124,6 +124,7 @@ export function canonicalCheckResult(
   // The canonical apply writes this host stub only when a detected command was
   // not selected. Runner/environment failures carry their own output and note.
   const declined = names.some((n) => d[n] != null && record(o[n]).output === VERIFY_SKIPPED_OUTPUT);
+  const notRun = checks.some((c) => c.ran === false && !!c.note);
   return {
     ...o,
     declinedConfigs: Array.isArray(d.declinedConfigs)
@@ -140,7 +141,7 @@ export function canonicalCheckResult(
           ? declined
             ? 'declined'
             : 'not-run'
-          : o.passed === true
+          : o.passed === true && !notRun
             ? 'passed'
             : 'incomplete'),
   };

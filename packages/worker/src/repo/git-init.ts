@@ -15,8 +15,12 @@ export const CLAUDE_LOCAL_SETTINGS_EXCLUDE = '**/.claude/settings.local.json';
 
 const GIT_EXCLUDE_ENTRIES = [GIT_EXCLUDE_MARKER, CLAUDE_LOCAL_SETTINGS_EXCLUDE];
 
-/** Append each missing entry of `GIT_EXCLUDE_ENTRIES` to `.git/info/exclude`. Idempotent. */
-export async function ensureGitExcludeEntry(repoPath: string): Promise<void> {
+/** Append each missing entry of `GIT_EXCLUDE_ENTRIES` and `extra` to `.git/info/exclude`.
+ *  Idempotent. */
+export async function ensureGitExcludeEntry(
+  repoPath: string,
+  extra: readonly string[] = [],
+): Promise<void> {
   // One descriptor for the read and the write, and every component of `.git/info/exclude` is walked
   // without being followed. That matters here even though `.git` is not repository CONTENT: a repo
   // can ship a `.git` that is a gitfile or a link, and this now refuses loudly instead of writing
@@ -28,7 +32,7 @@ export async function ensureGitExcludeEntry(repoPath: string): Promise<void> {
     (current) => {
       const content = current ?? '';
       const present = new Set(content.split('\n').map((line) => line.trim()));
-      const missing = GIT_EXCLUDE_ENTRIES.filter((entry) => !present.has(entry));
+      const missing = [...GIT_EXCLUDE_ENTRIES, ...extra].filter((entry) => !present.has(entry));
       if (missing.length === 0) return null;
       const suffix = content.length > 0 && !content.endsWith('\n') ? '\n' : '';
       return `${content}${suffix}${missing.map((entry) => `${entry}\n`).join('')}`;

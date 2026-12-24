@@ -3796,7 +3796,7 @@
     "symbol": "testManagementStep.apply.stepId",
     "context": "recordCheckRun",
     "value": "08b-test-management",
-    "count": 2,
+    "count": 3,
     "reason": "Canonical check producer identity, declared data contract or host-owned iteration/replay/command policy in testManagementStep.apply.stepId; data roles grant no routing authority."
   },
   {

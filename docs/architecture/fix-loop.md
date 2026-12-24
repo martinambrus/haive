@@ -178,6 +178,21 @@ directory 08b never looked in; browser provisioning still follows 08b's detectio
 as off, never as a missing runner, so it raises no "Tooling below the root" row, and every
 root-only notice ends by pointing at the Tooling page. `06-run-config` shows the declared commands.
 
+**A check that could not run is NOT RUN, never failed and never passed.** A task worktree starts
+without `node_modules`, so a Node check stopped at a missing binary and opened a fix round
+(MEASURED: `turbo` not found, exit 254). `_node-deps.ts` installs once before the checks when the
+workspace has a `package.json`, a lockfile and no `node_modules` or `.pnp.cjs`, for a package
+script or declared command in 08 and an npm, npx, pnpm, yarn or bun run in 08b, through the slot's
+own runner, limits and egress. It leaves the committed tree as it was: root manifests and lockfiles
+are restored, and `node_modules` and `.pnpm-store` go into `.git/info/exclude`, since every commit
+stages with `git add -A`. It takes the package manager's default store, so a later agent's
+`pnpm add` finds the store `node_modules` was linked from. When it fails, its `node_modules` is
+removed and each check that needed it is NOT RUN with the same note, so no round is spent. A worker
+restart during the install leaves a partial `node_modules`, which reads as installed. A check whose
+process was killed (exit 137, usually out of memory) is NOT RUN on both runners, except a DDEV run
+that used its whole time budget, where the kill is the deadline's own; a host timeout is exit 1 and
+stays a failure. Canonical verify output with such a check reads `incomplete`, not `passed`.
+
 `repositories.checks_in_implementation` is a per-repository opt-in, default off (HC-P1 measured
 form). At fresh dispatch, 07's initial and fix prompts include 08's resolved commands only for
 non-DDEV integration-worktree invocations, including DAG-mode 07 FIX passes in the worktree

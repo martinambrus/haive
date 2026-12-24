@@ -59,12 +59,16 @@ describe('08b: the directory the pre-flight probe moves the runner into', () => 
   });
 
   /** The step's own detect() for a repository whose playwright project sits in `ROOT`. */
-  async function detect(ddev = true): Promise<void> {
+  async function detect(ddev = true, uninstalled = false): Promise<void> {
     vi.spyOn(configService, 'getBoolean').mockImplementation(
       async (key: string) => key === CONFIG_KEYS.TEST_PREFLIGHT_ENABLED,
     );
     const dir = await mkdtemp(path.join(tmpdir(), 'haive-08b-preflight-'));
     dirs.push(dir);
+    if (uninstalled) {
+      await writeFile(path.join(dir, 'package.json'), '{}');
+      await writeFile(path.join(dir, 'pnpm-lock.yaml'), '');
+    }
     await mkdir(path.join(dir, 'test-playwright'));
     if (ddev) {
       await mkdir(path.join(dir, '.ddev'));
@@ -113,6 +117,11 @@ describe('08b: the directory the pre-flight probe moves the runner into', () => 
       'test',
       '--list',
     ]);
+  });
+
+  it('does not probe while the Node dependencies are not installed', async () => {
+    await detect(true, true);
+    expect(m.ddevExec).not.toHaveBeenCalled();
   });
 
   it('starts no sandbox and waits for no slot when the probe would run on the host side', async () => {

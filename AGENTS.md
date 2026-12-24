@@ -217,7 +217,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Fix loop](docs/architecture/fix-loop.md): `loop_back` rounds, DAG-mode fix rounds, failures no
   agent can repair, a long diagnosis kept by both ends, a repeat from the same check, guidance
   outside the fence. `_fix-loop.ts`,
-  `_test-env-guard.ts`, `_fix-attempts.ts`, `loadPriorFixContext`, `excerptDiagnosis`, `loadSameCheckRepeat`.
+  `_node-deps.ts`, `_test-env-guard.ts`, `_fix-attempts.ts`, `loadPriorFixContext`,
+  `excerptDiagnosis`, `loadSameCheckRepeat`.
 - [Step summaries](docs/architecture/step-summaries.md): the "What the agent did" panel,
   remembered and per-task CLI choices. `_step-summary.ts`, `task_step_cli_choices`.
 - [Staged agent bodies](docs/architecture/staged-agent-bodies.md): document bodies written to
