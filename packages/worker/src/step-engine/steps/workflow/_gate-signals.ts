@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { schema } from '@haive/database';
 import {
+  GATE_OBSERVED_EVENT,
   GATE_REASON_MAX_CHARS,
   GATE_SIGNAL_NAMES,
   GATE_SIGNALS,
@@ -18,7 +19,6 @@ import {
   type VerificationFreshness,
 } from './_verification-stamps.js';
 
-export const GATE_OBSERVED_EVENT = 'verification.gate_observed';
 export const OBSERVED_MAX_PATHS = 100;
 
 export interface StandingSignal {

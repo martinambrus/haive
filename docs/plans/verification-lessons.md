@@ -338,9 +338,11 @@ Topics: `docs/architecture/workflow-commits.md`, `docs/architecture/statistics.m
 **Modes as built** (2026-12-23): check tamper and stale checks each have an admin setting `off`
 (default), `observe` or `enforce`, read by gate 2 at the decision. Observe writes one hidden
 `verification.gate_observed` event per decision; enforce needs a written reason to approve, which the
-stamp records as `acceptedBlocks`. Counting the events in the statistics is not built, and no mode is
-on: D5 stays open. Gate 1 and gate 3, the gate 2 a gate 3 insight cycle skips, and `quick_bugfix`
-(no gate 2) are not gated. Topic: `docs/architecture/workflow-commits.md`.
+stamp records as `acceptedBlocks`. `GET /m/statistics/quality` counts the window's observe events per
+signal and lists the newest, and the Quality tab shows them (2026-12-24,
+`docs/architecture/statistics.md`). No mode is on: D5 stays open. Gate 1 and gate 3, the gate 2 a gate 3
+insight cycle skips, and `quick_bugfix` (no gate 2) are not gated. Topic:
+`docs/architecture/workflow-commits.md`.
 
 ### P4. Flaky tests: a rerun to classify, and an explicit rule
 

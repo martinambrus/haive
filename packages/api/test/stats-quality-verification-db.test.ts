@@ -95,7 +95,16 @@ const rows = (by: Record<(typeof CHECKS)[number], number[]>) =>
     return { check, counts: { passed, failed, not_run, accepted_risk, stale, none } as Counts };
   });
 
+const day = (d: number) => new Date(Date.UTC(2026, 10, d, 10));
+const observed = (...signals: string[]) => ({
+  version: 1,
+  stepId: '09-gate-2-verify-approval',
+  round: 0,
+  signals: signals.map((signal) => ({ signal, paths: ['secret/path.ts'] })),
+});
+
 interface Body {
+  gateObserved: unknown;
   verification: {
     stamped: number;
     unstamped: number;
@@ -111,6 +120,9 @@ describe.skipIf(!url)('GET /m/statistics/quality verification on migrated Postgr
   const adminId = randomUUID();
   const r1 = randomUUID();
   const r2 = randomUUID();
+  const g1 = randomUUID();
+  const g2 = randomUUID();
+  const g3 = randomUUID();
 
   interface Gate {
     stepId?: string;
@@ -180,6 +192,42 @@ describe.skipIf(!url)('GET /m/statistics/quality verification on migrated Postgr
     await task(u1, r1, ALL_PASSED, [{ status: 'failed' }]);
     await task(u1, r1, ALL_PASSED, [{ stepId: '09-other' }]);
     await task(u2, r1, ALL_FAILED, [{}]);
+
+    // Tasks with observe events only: no gate 3 row, so none enters the verification figures.
+    await db.insert(schema.tasks).values(
+      (
+        [
+          [g1, u1, r1, 'observed one'],
+          [g2, u1, r2, 'observed two'],
+          [g3, u2, r1, 'observed three'],
+        ] as const
+      ).map(([id, userId, repositoryId, title]) => ({
+        id,
+        userId,
+        repositoryId,
+        type: 'workflow' as const,
+        title,
+      })),
+    );
+    const event = (
+      taskId: string,
+      createdAt: Date,
+      payload: Record<string, unknown>,
+      eventType = 'verification.gate_observed',
+    ) => ({ taskId, createdAt, payload, eventType });
+    await db
+      .insert(schema.taskEvents)
+      .values([
+        event(g1, day(6), observed('checkTamper', 'staleCheck')),
+        event(g1, day(7), observed('staleCheck')),
+        event(g1, day(10), observed('staleCheck')),
+        event(g2, FROM, observed('checkTamper')),
+        event(g2, TO, observed('staleCheck')),
+        event(g2, new Date(FROM.getTime() - 1000), observed('staleCheck')),
+        event(g2, day(8), { ...observed('staleCheck'), version: 2 }),
+        event(g2, day(8), observed('staleCheck'), 'verification.check_tamper'),
+        event(g3, day(9), observed('staleCheck')),
+      ]);
   }
 
   function appFor(userId: string, role: 'user' | 'admin') {
@@ -210,6 +258,42 @@ describe.skipIf(!url)('GET /m/statistics/quality verification on migrated Postgr
     const text = await res.text();
     return { status: res.status, text };
   }
+
+  async function gateObserved(
+    params?: Record<string, string>,
+    who?: { userId?: string; role?: 'user' | 'admin' },
+  ) {
+    const res = await get(params, who);
+    expect(res.status, res.text).toBe(200);
+    return (JSON.parse(res.text) as Body).gateObserved;
+  }
+
+  const summary = (
+    decisions: number,
+    tamper: [number, number],
+    stale: [number, number],
+    latest: unknown[],
+  ) => ({
+    decisions,
+    skipped: 1,
+    signals: [
+      { signal: 'checkTamper', decisions: tamper[0], tasks: tamper[1] },
+      { signal: 'staleCheck', decisions: stale[0], tasks: stale[1] },
+    ],
+    latest,
+  });
+  const entry = (taskId: string, title: string, createdAt: Date, ...signals: string[]) => ({
+    taskId,
+    title,
+    createdAt: createdAt.toISOString(),
+    signals,
+  });
+  const own = () => [
+    entry(g1, 'observed one', day(10), 'staleCheck'),
+    entry(g1, 'observed one', day(7), 'staleCheck'),
+    entry(g1, 'observed one', day(6), 'checkTamper', 'staleCheck'),
+    entry(g2, 'observed two', FROM, 'checkTamper'),
+  ];
 
   async function verification(
     params?: Record<string, string>,
@@ -254,5 +338,33 @@ describe.skipIf(!url)('GET /m/statistics/quality verification on migrated Postgr
     const narrowed = await verification({ repositoryId: r2 });
     expect(narrowed).toMatchObject({ stamped: 1, unstamped: 1 });
     expect(narrowed.checks[0]!.counts).toMatchObject({ passed: 0, failed: 1 });
+  });
+
+  it('counts the observed signals of the window, newest first', async () => {
+    expect(await gateObserved()).toEqual(summary(4, [2, 2], [3, 1], own()));
+  });
+
+  it('adds other users observed signals only for an admin with allUsers', async () => {
+    const [newest, ...rest] = own();
+    expect(await gateObserved({ allUsers: 'true' }, { userId: adminId, role: 'admin' })).toEqual(
+      summary(
+        5,
+        [2, 2],
+        [4, 2],
+        [newest, entry(g3, 'observed three', day(9), 'staleCheck'), ...rest],
+      ),
+    );
+  });
+
+  it('narrows the observed signals to a repository', async () => {
+    expect(await gateObserved({ repositoryId: r2 })).toEqual(
+      summary(1, [1, 1], [0, 0], [own()[3]]),
+    );
+  });
+
+  it('ignores a provider filter for observed signals', async () => {
+    expect(await gateObserved({ cliProviderId: randomUUID() })).toEqual(
+      summary(4, [2, 2], [3, 1], own()),
+    );
   });
 });
