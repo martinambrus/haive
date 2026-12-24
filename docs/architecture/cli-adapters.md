@@ -471,7 +471,7 @@ refused whatever it does, provider `cliArgs` included; the refusal names the fla
 attached value. Naming the unsafe spellings cannot be complete, which is why they are not the test.
 It also refuses every other source of the same value: a second `--model`, `--fallback-model` or
 `--allowedTools`, any codex `-c` key outside Haive's own short list (`features.multi_agent_v2`,
-`skills.bundled.enabled`, the auto-compact key), `--enable`, `--disable`, `--profile`, `--oss`,
+`skills.bundled.enabled`, `project_doc_max_bytes`, the auto-compact key), `--enable`, `--disable`, `--profile`, `--oss`,
 `--local-provider`, `--sandbox` and `--search`; model, effort, endpoint, config-home, MCP or tool-set
 env names (`ANTHROPIC_MODEL` and every other `ANTHROPIC_` or `CLAUDE_CODE_` name containing `MODEL`,
 `ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_EXTRA_BODY`, `OPENAI_BASE_URL`, `CODEX_HOME`,

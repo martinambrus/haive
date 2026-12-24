@@ -291,6 +291,7 @@ const RULES: Record<PolicyTransport, TransportRules> = {
 const CODEX_OWNED_CONFIG: Readonly<Record<string, RegExp>> = {
   'features.multi_agent_v2': /^false$/,
   'skills.bundled.enabled': /^false$/,
+  project_doc_max_bytes: /^\d+$/,
   ...(CODEX_AUTO_COMPACT.kind === 'config-arg' ? { [CODEX_AUTO_COMPACT.key]: /^\d+$/ } : {}),
 };
 

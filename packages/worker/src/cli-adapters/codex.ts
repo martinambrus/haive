@@ -51,6 +51,11 @@ const CODEX_MULTI_AGENT_OFF: readonly string[] = ['-c', 'features.multi_agent_v2
  *  verified on every offered build (0.149.1-0.155.1), exec and app-server alike. */
 const CODEX_BUNDLED_SKILLS_OFF: readonly string[] = ['-c', 'skills.bundled.enabled=false'];
 
+/** Codex cuts AGENTS.md at 32 KiB by default, mid-file and without a warning, and Haive's own regions
+ *  sit after the repository's text, so they were the part lost. MEASURED on 0.179.0 with `codex debug
+ *  prompt-input` and a 45,104-byte file: the end is missing by default and present with this. */
+const CODEX_PROJECT_DOC_LIMIT: readonly string[] = ['-c', 'project_doc_max_bytes=131072'];
+
 /** Native web denial, spelled with the key this build recognizes (see transport-policy.ts). */
 const CODEX_WEB_DENIED: readonly string[] = [
   '-c',
@@ -64,6 +69,7 @@ const CODEX_APP_SERVER_ARGS: readonly string[] = [
   'app-server',
   ...CODEX_MULTI_AGENT_OFF,
   ...CODEX_BUNDLED_SKILLS_OFF,
+  ...CODEX_PROJECT_DOC_LIMIT,
 ];
 
 export class CodexAdapter extends BaseCliAdapter {
@@ -190,6 +196,7 @@ export class CodexAdapter extends BaseCliAdapter {
       '--dangerously-bypass-approvals-and-sandbox',
       ...CODEX_MULTI_AGENT_OFF,
       ...CODEX_BUNDLED_SKILLS_OFF,
+      ...CODEX_PROJECT_DOC_LIMIT,
       ...reasoningArgs,
       ...webArgs,
       ...this.autoCompactArgs(provider),
