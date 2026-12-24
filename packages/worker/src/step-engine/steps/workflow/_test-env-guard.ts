@@ -23,8 +23,9 @@ import type { TestFramework } from './08b-test-management.js';
 export interface TestEnvBlocker {
   /** What is wrong with the environment, in the words shown to a human. */
   reason: string;
-  /** The command that repairs it, bare — the caller prefixes its own invocation. */
-  repair: string;
+  /** The command that repairs it, bare — the caller prefixes its own invocation. Absent when
+   *  there is none. */
+  repair?: string;
 }
 
 /**
@@ -58,6 +59,20 @@ const PLAYWRIGHT_BLOCKERS: ReadonlyArray<{ marker: RegExp; reason: string; repai
 ];
 
 /**
+ * VOLATILE: only wording tells a web server that could not start from a failing test, since
+ * Playwright exits 1 for both. Measured on 1.66 (`WebServerPlugin`): an `Error: ` line naming the
+ * `config.webServer` or `projects[<name>].webServer` label, thrown before any test loads.
+ * `config.webServer.command cannot be empty` is a config defect, hence no word after the label.
+ * Test output is uncapped, hence the bounded gaps: an unbounded one is quadratic on one long line.
+ */
+const PLAYWRIGHT_WEB_SERVER_ERROR =
+  /^Error: [^\n]{0,500}?(?:\bconfig|\bprojects\[[^\]\n]{0,100}\])\.webServer(?!\.?\w)[^\n]*$/m;
+/** A summary line means tests did load, so the failure is theirs. */
+const PLAYWRIGHT_SUMMARY = /^ {2}\d+ (?:passed|failed|flaky|skipped|did not run)\b/m;
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1B\[[0-9;?]*[A-Za-z]/g;
+
+/**
  * Why the environment could not run these tests, or null when the failure is not one we
  * can name — in which case the caller keeps whatever it did before.
  *
@@ -74,6 +89,13 @@ export function classifyTestEnvFailure(
     if (blocker.marker.test(output)) {
       return { reason: blocker.reason, repair: blocker.repair };
     }
+  }
+  const plain = output.replace(ANSI_RE, '').replace(/\r/g, '');
+  const webServer = PLAYWRIGHT_WEB_SERVER_ERROR.exec(plain);
+  if (webServer && !PLAYWRIGHT_SUMMARY.test(plain)) {
+    return {
+      reason: `the Playwright web server could not start, so no test ran (${webServer[0].trim()})`,
+    };
   }
   return null;
 }

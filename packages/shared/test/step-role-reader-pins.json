@@ -3793,11 +3793,11 @@
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/08b-test-management.ts",
-    "symbol": "testManagementStep.apply.stepId",
+    "symbol": "runSelectiveTests.stepId",
     "context": "recordCheckRun",
     "value": "08b-test-management",
-    "count": 3,
-    "reason": "Canonical check producer identity, declared data contract or host-owned iteration/replay/command policy in testManagementStep.apply.stepId; data roles grant no routing authority."
+    "count": 1,
+    "reason": "Canonical check producer identity, declared data contract or host-owned iteration/replay/command policy in runSelectiveTests.stepId; data roles grant no routing authority."
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/08b-test-management.ts",

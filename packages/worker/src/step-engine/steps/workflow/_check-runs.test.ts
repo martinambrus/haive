@@ -270,6 +270,28 @@ it('verify classifies environment stops before recording not_run', async () => {
   );
   expect(s.rows()[0]?.outcome).toBe('not_run');
 });
+it.each([
+  ['Error: Process from config.webServer exited early.', 'not_run'],
+  ['Error: Process from config.webServer exited early.\n  1 failed', 'failed'],
+  ['Error: config.webServer.command cannot be empty', 'failed'],
+])('verify records %j as %s', async (output, outcome) => {
+  const s = fixture();
+  m.exec.mockResolvedValue({ ran: true, exitCode: 1, output });
+  await phase5VerifyStep.apply(
+    s.ctx,
+    verifyArgs({
+      detected: {
+        workspacePath: '/wt',
+        ddevMode: false,
+        test: cmd,
+        lint: null,
+        typecheck: null,
+        testFramework: 'playwright',
+      },
+    }),
+  );
+  expect(s.rows()[0]?.outcome).toBe(outcome);
+});
 const selectiveArgs = (iteration = 0) => ({
   detected: {
     workspacePath: '/wt',
