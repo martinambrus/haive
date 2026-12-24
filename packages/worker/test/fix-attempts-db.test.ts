@@ -311,6 +311,81 @@ describe.skipIf(!url)('fix attempt journal', () => {
     expect(newest[0]?.score).toBeDefined();
   });
 
+  it('scores an attempt on a later round that brought no new attempt', async () => {
+    const { ctx } = await seed(1);
+    await recordAttempt(ctx, {
+      fix_attempt: {
+        ...claim.fix_attempt,
+        targets: ['peer-reviewer', 'security-code-reviewer', 'chaos-creator'].map((id) => ({
+          kind: 'reviewer',
+          id,
+          path: 'src/a.ts',
+        })),
+      },
+    });
+    const review = async (round: number, findings: unknown[]) => {
+      const [step] = await db
+        .insert(schema.taskSteps)
+        .values({
+          taskId: ctx.taskId,
+          stepId: '08c-code-review',
+          stepIndex: 8,
+          title: 'Review',
+          round,
+          status: 'done',
+          output: { reviewed: true, reviewIncomplete: false },
+        })
+        .returning();
+      await db.insert(schema.taskStepAgentMinings).values([
+        {
+          taskStepId: step!.id,
+          agentId: 'peer-reviewer',
+          agentTitle: 'Peer',
+          status: 'done',
+          output: { verdict: 'REQUEST_CHANGES', findings },
+        },
+        {
+          taskStepId: step!.id,
+          agentId: 'security-code-reviewer',
+          agentTitle: 'Security',
+          status: 'done',
+          output: { verdict: 'SECURE', findings: [] },
+        },
+      ]);
+    };
+    const raised = [{ severity: 'high', path: 'src/a.ts', issue: 'still stale', fix: 'reset' }];
+    await review(2, raised);
+    await db.update(schema.tasks).set({ currentRound: 2 }).where(eq(schema.tasks.id, ctx.taskId));
+    const results = async () =>
+      (await loadAttemptPreview(db, ctx.taskId))[0]!.score!.targets.map((t) => t.result);
+    expect(await results()).toEqual(['re_raised', 'not_re_raised', 'not_checked']);
+    // The next attempt starts round 3, so what round 3 reviews is not about the first one.
+    await recordAttempt({ ...ctx, round: 3 }, claim);
+    await finalizeAttempts(db, ctx.taskId, 3);
+    expect(await results()).toEqual(['re_raised', 'not_re_raised', 'not_checked']);
+  });
+
+  it('does not score an attempt on the round of the next one', async () => {
+    const { ctx } = await seed(1);
+    await recordAttempt(ctx, claim);
+    await recordAttempt({ ...ctx, round: 2 }, claim);
+    await db.insert(schema.taskSteps).values({
+      taskId: ctx.taskId,
+      stepId: '08b-test-management',
+      stepIndex: 8,
+      title: 'Tests',
+      round: 2,
+      status: 'done',
+      output: { testsPassed: true },
+    });
+    await finalizeAttempts(db, ctx.taskId, 2);
+    const scored = await loadAttempts(db, ctx.taskId);
+    expect(scored.map((a) => a.score!.targets[1]!.result)).toEqual([
+      'not_checked',
+      'not_re_raised',
+    ]);
+  });
+
   it('records 07 replies, including absent/malformed blocks, without failing apply', async () => {
     for (const raw of [null, { summary: 'ok', fix_attempt: { targets: 'bad' } }]) {
       const { ctx } = await seed();
