@@ -9,7 +9,11 @@ import { reconcileTaskBudget } from '@haive/shared/stats-server';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { cleanupTaskScratchWorkspace } from '../repo/scratch-workspace.js';
 import { listSandboxesForInvocation } from '../sandbox/sandbox-kill.js';
-import { enqueueCliInvocation, readQueuedInvocationIds } from './cli-invocation-jobs.js';
+import {
+  enqueueCliInvocation,
+  invocationHeld,
+  readQueuedInvocationIds,
+} from './cli-invocation-jobs.js';
 
 const log = logger.child({ module: 'step-summary-redrive' });
 export const SUMMARY_REDRIVE_MAX = 3;
@@ -54,6 +58,7 @@ function startedSummary(cutoff: Date) {
 
 /** Recover unstarted recaps. The normal handler still owns execution and completion.
  * A started recap whose queue job and sandbox are both gone is ended, never re-dispatched;
+ * a run this process's handler is still on is neither ended nor re-dispatched;
  * the returned count is of re-dispatches only.
  * Claim/count under the invocation lock, then enqueue outside the transaction. An uncertain
  * add keeps its counted attempt and cooldown: Redis may already have accepted that job id.
@@ -75,8 +80,9 @@ export async function redriveStepSummaries(
   if (!candidates.length && !started.length) return 0;
   const queued = await deps.queuedInvocationIds();
   if (queued === null) return 0;
+  const owed = (id: string) => queued.has(id) || invocationHeld(id);
   for (const row of started) {
-    if (queued.has(row.id)) continue;
+    if (owed(row.id)) continue;
     try {
       const sandboxes = await deps.invocationSandboxes(row.id);
       if (sandboxes === null || sandboxes.length > 0) continue;
@@ -98,7 +104,7 @@ export async function redriveStepSummaries(
   }
   let redriven = 0;
   for (const candidate of candidates) {
-    if (queued.has(candidate.id)) continue;
+    if (owed(candidate.id)) continue;
     try {
       // Same gate as pickup: recompute usage if the latch has not been written yet.
       // It runs before taking any invocation lock and fails closed on unreadable usage.

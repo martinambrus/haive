@@ -153,6 +153,7 @@ import {
 } from '../../sandbox/task-auth-volume.js';
 import { whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
+import { whileInvocationHeld } from '../cli-invocation-jobs.js';
 
 /** The auth volume a provider row owns. Both users here (the pre-login chown and sign-out)
  *  must agree with what a task actually mounts, so they resolve it through the same shared
@@ -278,8 +279,10 @@ export async function handleCliExecJob(
 ): Promise<ExecutionOutcome | void> {
   const house: { scoring?: Promise<void> } = {};
   try {
-    return await whileTaskRunnersBusy(payload.taskId, () =>
-      runCliExecJob(db, payload, deps, house, budgetJob),
+    return await whileInvocationHeld(payload.invocationId, () =>
+      whileTaskRunnersBusy(payload.taskId, () =>
+        runCliExecJob(db, payload, deps, house, budgetJob),
+      ),
     );
   } finally {
     // Every invocation can be the last holder of task scratch, including a scan or a

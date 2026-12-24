@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
     options: { invocationId?: string; taskId?: string };
   }[],
   sandboxStdout: '',
+  preparation: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock('@haive/shared/stats-server', async (original) => {
   const real = await original<typeof import('@haive/shared/stats-server')>();
@@ -83,7 +84,13 @@ vi.mock('../src/queues/cli-stream-publisher.js', async (original) => ({
   publishCliExit: async () => {},
   wrapStreamCallback: (_id: unknown, _stream: unknown, inner?: (chunk: string) => void) => inner,
 }));
-vi.mock('../src/secrets/user-git-identity.js', () => ({ resolveGitEnv: async () => ({}) }));
+// Runs after the handler's start compare-and-swap and before it creates a sandbox.
+vi.mock('../src/secrets/user-git-identity.js', () => ({
+  resolveGitEnv: async () => {
+    await h.preparation?.();
+    return {};
+  },
+}));
 vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
   ...(await original<object>()),
   syncRefreshedAuthToUserVolumes: async () => null,
@@ -227,6 +234,7 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     h.afterReconcile = undefined;
     h.sandboxRuns.length = 0;
     h.sandboxStdout = '';
+    h.preparation = undefined;
   });
   afterAll(async () => {
     if (db) {
@@ -806,19 +814,28 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     expect((await run(inv.id))!.endedAt).toBeNull();
   });
 
+  const codexReply = (text: string) =>
+    [
+      { type: 'item.completed', item: { type: 'agent_message', text } },
+      { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+    ]
+      .map((event) => `${JSON.stringify(event)}\n`)
+      .join('');
+  /** A payload as a worker gets it: through the queue's JSON. */
+  const queuedPayload = (): CliExecJobPayload => JSON.parse(JSON.stringify(h.adds[0]!.payload));
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  };
+
   it('S25: a recovered payload writes the step summary through the real job handler', async () => {
     const { handleCliExecJob } = await import('../src/queues/cli-exec/handlers.js');
     const { task, step, inv } = await seed();
     expect(await sweep()).toBe(1);
     const recap = 'The fixture step replied.';
-    h.sandboxStdout = [
-      { type: 'item.completed', item: { type: 'agent_message', text: recap } },
-      { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
-    ]
-      .map((event) => `${JSON.stringify(event)}\n`)
-      .join('');
-    // As a worker gets it: through the queue's JSON.
-    await handleCliExecJob(db, JSON.parse(JSON.stringify(h.adds[0]!.payload)));
+    h.sandboxStdout = codexReply(recap);
+    await handleCliExecJob(db, queuedPayload());
     const done = await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, step.id) });
     expect(done!.summary).toBe(recap);
     const ended = (await run(inv.id))!;
@@ -828,5 +845,97 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     const [{ spec, options }] = h.sandboxRuns as [(typeof h.sandboxRuns)[number]];
     expect(options).toMatchObject({ invocationId: inv.id, taskId: task.id });
     expect(`${spec.stdinPrompt ?? ''} ${spec.args.join(' ')}`).toContain(inv.prompt);
+  });
+
+  it('S26: keeps a started summary this worker is still preparing though Redis lost its job', async () => {
+    const { handleCliExecJob } = await import('../src/queues/cli-exec/handlers.js');
+    const { createUnlessSuperseded } = await import('../src/sandbox/cli-sandbox-fence.js');
+    const { task, step, inv } = await seed();
+    expect(await sweep()).toBe(1);
+    h.sandboxStdout = codexReply('Prepared past the sweep.');
+    const [preparing, resume] = [gate(), gate()];
+    h.preparation = async () => {
+      preparing.open();
+      await resume.opened;
+    };
+    const running = handleCliExecJob(db, queuedPayload());
+    try {
+      await preparing.opened;
+      // Redis lost the job, and preparation (an image build) has outlasted the sweep's age limit.
+      h.jobs.clear();
+      await db
+        .update(schema.cliInvocations)
+        .set({ startedAt: old() })
+        .where(eq(schema.cliInvocations.id, inv.id));
+      expect(await sweep()).toBe(0);
+      // The create the handler makes once it is prepared.
+      const create = async () => 'created';
+      expect(
+        await createUnlessSuperseded(db, { taskId: task.id, invocationId: inv.id }, create),
+      ).toBe('created');
+      expect((await run(inv.id))!.endedAt).toBeNull();
+    } finally {
+      resume.open();
+      await running;
+    }
+    const done = await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, step.id) });
+    expect(done!.summary).toBe('Prepared past the sweep.');
+    expect((await run(inv.id))!.exitCode).toBe(0);
+  });
+
+  it('S27: does not re-dispatch an unstarted summary this worker holds though Redis lost its job', async () => {
+    const { handleCliExecJob } = await import('../src/queues/cli-exec/handlers.js');
+    const { withRunnersFenced } = await import('../src/sandbox/runner-activity.js');
+    const { task, step, inv } = await seed();
+    expect(await sweep()).toBe(1);
+    h.sandboxStdout = codexReply('Ran once.');
+    let running: ReturnType<typeof handleCliExecJob> | undefined;
+    // A runner reap decision parks the handler before it reads the row, so before its start.
+    await withRunnersFenced(task.id, async () => {
+      running = handleCliExecJob(db, queuedPayload());
+      h.jobs.clear();
+      expect(await recovery.redriveStepSummaries(db, undefined, { staleMs, retryDelayMs: 0 })).toBe(
+        0,
+      );
+      expect((await run(inv.id))!.startedAt).toBeNull();
+    });
+    await running;
+    expect(h.adds).toHaveLength(1);
+    expect(h.sandboxRuns).toHaveLength(1);
+    const done = await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, step.id) });
+    expect(done!.summary).toBe('Ran once.');
+  });
+
+  it('S28: ends the row a real handler left started by throwing before its execution', async () => {
+    const { handleCliExecJob } = await import('../src/queues/cli-exec/handlers.js');
+    const { inv } = await seed();
+    expect(await sweep()).toBe(1);
+    h.preparation = async () => {
+      throw new Error('git identity unreadable');
+    };
+    await expect(handleCliExecJob(db, queuedPayload())).rejects.toThrow('git identity unreadable');
+    // As once both attempts are spent: no job, the row started and unended, the hold released.
+    h.jobs.clear();
+    expect((await run(inv.id))!.endedAt).toBeNull();
+    await db
+      .update(schema.cliInvocations)
+      .set({ startedAt: old() })
+      .where(eq(schema.cliInvocations.id, inv.id));
+    expect(await sweep()).toBe(0);
+    expect((await run(inv.id))!.errorMessage).toBe(LOST);
+  });
+
+  it('S29: stays held until the last of two overlapping passes ends', async () => {
+    const jobs = await import('../src/queues/cli-invocation-jobs.js');
+    const passes = [gate(), gate()].map((pass) => ({
+      ...pass,
+      done: jobs.whileInvocationHeld('overlap', () => pass.opened),
+    }));
+    for (const [index, pass] of passes.entries()) {
+      expect(jobs.invocationHeld('overlap'), `before pass ${index} ends`).toBe(true);
+      pass.open();
+      await pass.done;
+    }
+    expect(jobs.invocationHeld('overlap')).toBe(false);
   });
 });

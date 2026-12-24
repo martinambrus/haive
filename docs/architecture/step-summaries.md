@@ -102,6 +102,9 @@ sweep and boot's `reconcileUnenqueuedStepSummaries` both call `redriveStepSummar
 (`queues/step-summary-redrive.ts`). Only unlinked, unstarted, unended, unsuperseded
 summary rows are re-dispatched, after five minutes in the ordinary sweep. A live cli-exec job
 in any unfinished state retains its turn; an unreadable queue leaves all rows alone.
+So does a run this worker's handler is still on (`invocationHeld`): Redis can lose its job
+while it prepares, an image build included, and it has no sandbox yet. Like the step
+sweep's hold, this relies on the single worker per install.
 The task budget admission check recomputes usage before recovery, and a latched hold
 retains the row without consuming an attempt until Resume (terminal exemptions match
 pickup). Step-linked recovery is unchanged.
@@ -121,10 +124,10 @@ A worker death between the claim and enqueue spends that claim and waits for the
 both attempts, and a spent stall limit or a flushed Redis loses a job the same way. The row
 would then stay in flight for good: it keeps the task's scratch workspace and auth-volume
 copies and counts in the fair-priority backlog. The same pass ends it with exit -1 once no
-unfinished cli-exec job names it, no CLI sandbox carries its `haive.invocation.id` label and
-it started more than five minutes ago (at boot, any time ago), then retries scratch cleanup.
-A queue or docker read that fails leaves it alone. The boot auth-volume reaper removes the
-auth copies once the row has ended.
+unfinished cli-exec job names it, no handler of this worker holds it, no CLI sandbox carries
+its `haive.invocation.id` label and it started more than five minutes ago (at boot, any time
+ago), then retries scratch cleanup. A queue or docker read that fails leaves it alone. The
+boot auth-volume reaper removes the auth copies once the row has ended.
 
 Recovery rebuilds only the CLI command from the stored effective prompt, provider and
 effort, using that provider's current configuration. It does not choose another provider
