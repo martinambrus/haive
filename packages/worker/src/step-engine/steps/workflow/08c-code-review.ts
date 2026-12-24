@@ -49,6 +49,7 @@ import {
 import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
 import {
   taskChangeFingerprint,
+  hasTaskWorktree,
   givenRuleIds,
   namesGivenRule,
   parseRuleConflicts,
@@ -1803,7 +1804,9 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     );
 
     // Independent of the observation store: this remains the House rules gate input.
-    const fingerprint = peer !== null && peerInvocationId ? await taskChangeFingerprint(ctx) : null;
+    const attempted = peer !== null && Boolean(peerInvocationId);
+    const fingerprint = attempted ? await taskChangeFingerprint(ctx) : null;
+    const unread = attempted && fingerprint === null && (await hasTaskWorktree(ctx));
     return {
       reviewed: true,
       peer: peerOut,
@@ -1818,6 +1821,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       recurringNote,
       ...(peer === null ? {} : { ruleConflicts: peer.ruleConflicts, peerInvocationId }),
       ...(fingerprint === null ? {} : { changeFingerprint: fingerprint }),
+      ...(unread ? { changeFingerprintUnread: true as const } : {}),
     };
   },
 };

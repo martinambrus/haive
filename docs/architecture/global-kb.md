@@ -504,7 +504,9 @@ both checks'; without one it is 07b's row. Gate 3 reads 07b alone.
 a sha256 over the change set and each changed file's bytes (read whole through fs-safe, 1 MiB at a
 time): the 07b validator (a fixer pass carries it) and 08c's peer, taken when 08c completes. A change
 of more than 20,000 files or 512 MiB has no fingerprint (`FINGERPRINT_LIMITS`), and a task cancel
-stops the read. Gate 2, and gate 3 when no gate 2
+stops the read. A check whose worktree gives none stores `changeFingerprintUnread`, and its row is
+PARTIAL: "the check's change fingerprint could not be verified". A task with no worktree has nothing
+to read and stores neither. Gate 2, and gate 3 when no gate 2
 ran, recompute it from the task worktree. When it differs from the last check's and rules were in
 play (entries, or `filesRulesUnmatched`, since a later write may be the first to match a rule), the
 row is PARTIAL and holds Approve: "the change was modified after the last house-rules check". That

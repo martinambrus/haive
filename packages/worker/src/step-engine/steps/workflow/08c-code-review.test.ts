@@ -3297,6 +3297,7 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       const out = await applyReview(w.ctx, [peerResult(peerText([finding()])), securityResult()]);
       expect(out.changeFingerprint).toMatch(DIGEST);
       expect(out.changeFingerprint).toBe(await changeFingerprint(dir, 'main'));
+      expect('changeFingerprintUnread' in out).toBe(false);
     });
 
     it('recomputes the completion fingerprint through recovery and explicit Retry', async () => {
@@ -3342,20 +3343,23 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
       const dir = await checkout();
       const out = await applyReview(worldOf(dir).ctx, results());
       expect('changeFingerprint' in out).toBe(false);
+      expect('changeFingerprintUnread' in out).toBe(false);
     });
 
     it.each([
-      ['a task with no worktree', undefined],
+      ['a task with no worktree', undefined, false],
       [
         'a worktree that is not a checkout',
         { worktreePath: '/nonexistent/hr6-worktree', baseBranch: 'main' },
+        true,
       ],
-    ])('stores none, and does not fail the review, for %s', async (_name, setup) => {
+    ])('stores none, and does not fail the review, for %s', async (_name, setup, unread) => {
       const { ctx } = world({}, setup);
       const out = await applyReview(ctx, [peerResult(peerText([])), securityResult()]);
       expect(out.reviewed).toBe(true);
       expect(out.peerInvocationId).toBe(PEER_INVOCATION);
       expect('changeFingerprint' in out).toBe(false);
+      expect(out.changeFingerprintUnread === true).toBe(unread);
     });
   });
 });

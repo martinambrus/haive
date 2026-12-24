@@ -39,7 +39,8 @@ export interface GateHouseRules {
   mode: HouseRulesStamp['mode'];
   /** No host stamp could be tied to this alternate producer's row. */
   unverifiedInvocation?: true;
-  /** Alternate outputs cannot attest the host's change fingerprint. */
+  /** Alternate outputs cannot attest the host's change fingerprint, and a check may have failed to
+   *  read it. */
   fingerprintUnverified?: true;
   reason?: HouseRulesStamp['reason'];
   errorClass?: HouseRulesStamp['errorClass'];
@@ -238,7 +239,13 @@ const checkWith = (
   const inPlay = stamp.entries.length > 0 || (stamp.filesRulesUnmatched ?? 0) > 0;
   return {
     rules: inPlay
-      ? { ...rules, inPlay, ...(!canonical ? { fingerprintUnverified: true as const } : {}) }
+      ? {
+          ...rules,
+          inPlay,
+          ...(!canonical || output.changeFingerprintUnread === true
+            ? { fingerprintUnverified: true as const }
+            : {}),
+        }
       : rules,
     fingerprint:
       canonical && typeof output.changeFingerprint === 'string' && output.changeFingerprint !== ''
@@ -364,6 +371,13 @@ function mergeChecks(validation: GateHouseRules, review: GateHouseRules): GateHo
     conflicts: [...validation.conflicts, ...review.conflicts],
     ...(coverage === undefined ? {} : { changedFilesCoverage: coverage }),
   };
+}
+
+/** Whether 01-worktree-setup made a worktree: with none there is no change a check can fingerprint. */
+export async function hasTaskWorktree(ctx: Pick<StepContext, 'db' | 'taskId'>): Promise<boolean> {
+  const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+  const made = (setup?.output ?? {}) as { worktreePath?: unknown };
+  return typeof made.worktreePath === 'string';
 }
 
 /** The fingerprint a check stores and a gate compares, of the worktree 01-worktree-setup made. */
