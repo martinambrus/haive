@@ -1592,6 +1592,19 @@ Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCom
 
 Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Deployed 2026-12-23; the Tooling switch (on, reload, off) and the Quality card work in a browser. Still owed: a real gate 3 commit writes the stamp. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
+### T883 · FNF[checks-env-followups] · leftovers from the T878 and T879 build
+
+status: open · kind: fix bundle · found: T878/T879 driver (2026-12-24) · priority: P4
+
+The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/NIGHT-1224/checks-env/ledger.md`. The ones worth doing first:
+
+- A DDEV project without `.env` and without installed packages now spends two agent passes before it parks, because the 08b preflight is skipped (narrow, NEW with T878).
+- Only the workspace root is installed, not a nested project with its own lockfile. PRE-EXISTING.
+- A worker restart during the install leaves a partial `node_modules` that reads as installed.
+- Gate 2 still pre-selects approve when the 08b tests did not run. PRE-EXISTING.
+- 08b is skipped when the root has neither a test config nor a test script. PRE-EXISTING.
+- `packages/worker/test/benchmark-observation-child.test.ts` ~:119 and ~:134 take 16 s of a 20 s limit and time out under load. PRE-EXISTING.
+
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
 status: open · kind: fix · found: T876 statistics driver (2026-12-23) · priority: P4
@@ -1616,7 +1629,7 @@ Measured live, dev build, a completed task with 182 step cards, 30 s each, 15 po
 
 ### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
 
-status: taken 2026-12-24 (branch `fix/checks-need-installed-deps`, T879 stacked) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: built 2026-12-24 (branch `fix/tests-per-package-runner`, stacked on T878; its PR opens after #1606) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. `08b-test-management` detects a framework only by a config file at the workspace root (`scanTestInfra`), and `primary` is the first one found. In a monorepo with a root `playwright.config.ts` and one `vitest.config.ts` per package, it finds `playwright` and `pkg-script`, so every changed unit test is handed to `npx playwright test`. Measured on T822: round 0 could not collect the Vitest files; in round 5 the related test was a real browser test whose `webServer` needs Docker, which a sandbox does not have. The run died with `Process from config.webServer was not able to start`, the tester agent said so on each of its 5 passes, and the step then opened an implementation round.
 
@@ -1624,7 +1637,7 @@ Two separate fixes: (1) pick the runner per changed test file from the nearest p
 
 ### T878 · fix · A Node workspace without installed dependencies fails verification as a code defect
 
-status: taken 2026-12-24 (branch `fix/checks-need-installed-deps`, T879 stacked) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: in review 2026-12-24 (#1606, branch `fix/checks-need-installed-deps`) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. A workflow task's worktree starts without `node_modules`. Only two things ever install there: `01a-app-boot` when the person keeps the app running (`installCommand`, ~:477), or an agent that happens to do it. With the app not started, `08-phase-5-verify` ran the declared test command and the detected type check, both stopped at `Command "turbo" not found` (pnpm: "node_modules missing"), and the step opened a fix round as if the code were wrong. The run cost one validation pass and one fix round.
 
