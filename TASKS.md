@@ -2066,7 +2066,7 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 
 ### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+3)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:04Z · (fixing item 3 and the refuter seats with T848 in one PR; the upgrade-offer design to be parked) · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:44Z · (in review as PR 1662 with T848: item 3 and both seat listings fixed; the upgrade-offer design item parked: recording what 06_5 offered needs a design; owner rule 2026-11-14; three new items below) · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
 
 Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor (the persona's positional "closing severity note" reference) was fixed in #1459 (f50c2b56a), which made the reference non-positional.
 
@@ -2081,9 +2081,15 @@ Found 2026-12-24 (T847 driver and PR #1640 review), all PRE-EXISTING:
 - 08c's refuter seats are listed even when refuting is off or fewer refuter lenses are configured (`types.ts` ~:219, `08c-code-review.ts` ~:1648). Low; same fix shape.
 - design: a repository that recorded its agent choice before a preset existed is never offered that preset at upgrade (`buildAgentTemplateItem.applies` keeps to `acceptedAgentIds`), so the simplicity and test-quality presets reach new onboardings only. Offering newly introduced presets apart from ones the user declined needs a record of which presets existed at the choice.
 
+Added 2026-12-25 (T848/T847 driver, PR 1662), PRE-EXISTING, low; paths under `worker/src/step-engine/steps/workflow/`:
+
+- `05-phase-0b5-spec-quality.ts` ~:783: the re-review omits `dimensionScopeLines`, so a narrowed dimension set binds only the first pass.
+- `08c-code-review.ts` ~:1705, `08d-adversarial-qa.ts` ~:1183, ~:1280: the single generic refuter or verifier (fewer than 3 lenses) has no seat, so no CLI picker.
+- `08d-adversarial-qa.ts` ~:937: 08d is skipped at QA level none or unset, yet the upcoming list offers its verifier seats (pinned by `api/test/upcoming-cli-steps.test.ts` ~:172, #1641).
+
 ### T848 · FNF[ECC-P1C]: pre-report gate leftovers (+3)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:04Z · (fixing all three, with T847 in one PR) · kind: fix · found: ECC P1.3 reviews (PR #1459, 2026-12-16) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:44Z · (in review as PR 1662 with T847: all three fixed; 07b's doc round now also blocks on an undisclosed data-exposing weakness and a misleading omission) · kind: fix · found: ECC P1.3 reviews (PR #1459, 2026-12-16) · priority: P4
 
 Found by the ECC P1.3 reviews (pre-report gate in the 07b, 08c and 08d reviewer prompts, `steps/_pre-report-gate.ts`).
 
