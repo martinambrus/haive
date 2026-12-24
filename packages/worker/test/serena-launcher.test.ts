@@ -5,6 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+import { SERENA_MCP_OFF_MARKER } from '../src/sandbox/serena-mcp-pin.js';
+
+const ONE_FILE_PYTHON = `import os
+from solidlsp.ls import SolidLanguageServer as S
+walk = S.request_full_symbol_tree
+def one_file(self, within_relative_path=None):
+    if not within_relative_path or os.path.isdir(os.path.join(self.repository_root_path, within_relative_path)):
+        raise ValueError("relative_path must name one file. To find a definition by name, search the text first (rag_search or grep), then pass that file.")
+    return walk(self, within_relative_path)
+S.request_full_symbol_tree = one_file
+from serena.cli import top_level
+top_level()`;
 
 const asset = (name: string) => fileURLToPath(new URL(`../sandbox-image/${name}`, import.meta.url));
 
@@ -36,7 +48,7 @@ async function withLauncher(
       await copyFile(asset(`${name}.json`), join(root, 'config', `${name}.json`));
     await writeFile(
       join(root, 'venv', 'bin', 'python'),
-      `#!/bin/sh\nif [ "$4" = start-mcp-server ]; then env > '${record}.env'; printf '%s\\n' "$@" > '${record}.argv'; exit 0; fi\nexec python3 "$@"\n`,
+      `#!/bin/sh\nif [ "$4" = start-mcp-server ]; then env > '${record}.env'; printf '%s\\0' "$@" > '${record}.argv'; exit 0; fi\nexec python3 "$@"\n`,
       { mode: 0o755 },
     );
     await run({
@@ -57,7 +69,7 @@ async function withLauncher(
             .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
         );
         home = env.SERENA_HOME;
-        return { argv: (await readFile(`${record}.argv`, 'utf8')).split('\n').slice(0, -1), env };
+        return { argv: (await readFile(`${record}.argv`, 'utf8')).split('\0').slice(0, -1), env };
       },
     });
   } finally {
@@ -94,7 +106,7 @@ it('writes a private SERENA_HOME and starts the server read-only, leaving the pr
     expect(argv).toEqual([
       '-I',
       '-c',
-      'from serena.cli import top_level; top_level()',
+      ONE_FILE_PYTHON,
       'start-mcp-server',
       '--project',
       project,
@@ -129,6 +141,24 @@ it('refuses a repository root and starts once the worktree directory is gone', a
     await rm(join(project, '.haive', 'worktrees'), { recursive: true });
     expect(start().status).toBe(0);
     expect(await recorded()).not.toBeNull();
+  });
+});
+
+it('refuses a run whose navigation is turned off', async () => {
+  await withLauncher(async ({ root, start, recorded }) => {
+    const launcher = join(root, 'bin', 'haive-serena');
+    const script = await readFile(launcher, 'utf8');
+    expect(script).toContain(SERENA_MCP_OFF_MARKER);
+    const marker = join(root, 'serena-off');
+    await writeFile(launcher, script.replaceAll(SERENA_MCP_OFF_MARKER, marker));
+    await writeFile(marker, '');
+    const refused = start();
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('navigation turned off');
+    expect(await recorded()).toBeNull();
+
+    await rm(marker);
+    expect(start().status).toBe(0);
   });
 });
 

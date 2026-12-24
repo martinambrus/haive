@@ -7,6 +7,8 @@ export {
   formatCliHeader,
   quoteArg,
 } from './invocation-format.js';
+import type { McpResolution } from './resolvers.js';
+import { recordNavigationEvent, serenaOffFiles } from '../../sandbox/serena-navigation.js';
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
@@ -521,7 +523,7 @@ export async function executeByKind(
       // belongs to the step now running. Skipping costs the recap nothing and saves a helper
       // container and an MCP boot per summarised step.
       const toolProfile = payload.toolProfile;
-      const mcp =
+      const mcp: McpResolution =
         providerRow && payload.purpose !== 'step_summary'
           ? await resolveMcpExtraFiles(
               db,
@@ -541,7 +543,13 @@ export async function executeByKind(
               workspaceKind,
               providerRow,
             )
-          : { files: [], extraArgs: [] };
+          : {
+              files:
+                payload.purpose === 'step_summary' && providerRow
+                  ? serenaOffFiles(providerRow.name as CliProviderName)
+                  : [],
+              extraArgs: [],
+            };
       // Pre-warm the shared npm cache for the MCP servers that are fetched from npm.
       // chrome-devtools-mcp's cold fetch (MEASURED 111-146s) outran the agent's ~50s
       // wait for its tools, so 08a silently fell back to static analysis while still
@@ -611,6 +619,17 @@ export async function executeByKind(
           payload.softTimeout === true,
           appReach,
           payload.invocationId ? makeSteerableClearer(db, payload.invocationId) : undefined,
+          {
+            onMcpStartFailed:
+              providerRow && mcp.serenaDeclared
+                ? (server) => {
+                    if (server !== 'haive-serena') return;
+                    void recordNavigationEvent(db, payload.taskId, 'navigation.start_failed', {
+                      provider: providerRow.name as CliProviderName,
+                    });
+                  }
+                : undefined,
+          },
         );
       } finally {
         // Also covers the codex app-server fallback's recursive executeCliSpec, which runs INSIDE
@@ -692,10 +711,13 @@ export async function executeCliSpec(
    *  back to `codex exec` in this invocation — so the caller can stop the row claiming it. Trailing
    *  and optional for the same reason as `appReach`. */
   onSteeringUnavailable?: () => Promise<void>,
-  options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> = {},
+  options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> & {
+    onMcpStartFailed?: (server: string) => void;
+  } = {},
 ): Promise<ExecutionOutcome> {
+  const { onMcpStartFailed, ...prepared } = options;
   return executePreparedInvocation({
-    ...options,
+    ...prepared,
     spec,
     invocationId,
     limits: { timeoutMs, softTimeout },
@@ -795,6 +817,7 @@ export async function executeCliSpec(
       },
       steerable: (value) => publishCliSteerable(invocationId, value),
       steeringUnavailable: onSteeringUnavailable,
+      mcpStartFailed: onMcpStartFailed,
     },
   });
 }

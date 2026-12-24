@@ -306,6 +306,7 @@ export interface CodexAppServerSessionOptions {
   /** The server refused a steer. Logged and left unconsumed; never a transport verdict, because a
    *  steer that races the turn's completion is refused with the same -32600 as a missing method. */
   onSteerRejected?: (steerId: string, detail: string) => void;
+  onMcpStartupFailed?(server: string): void;
   /** The tool-usage tally exec-core owns for this invocation, fed every completed item of our
    *  turn. Defaults to a private one with no workdir for callers that never persist it. */
   toolUsage?: ToolUsageTally;
@@ -519,6 +520,11 @@ export function createCodexAppServerSession(
             ? turn.error.message
             : null;
         opts.onTurnCompleted?.();
+        return;
+      }
+      case 'mcpServer/startupStatus/updated': {
+        if (params.status === 'failed' && typeof params.name === 'string')
+          opts.onMcpStartupFailed?.(params.name);
         return;
       }
       default:

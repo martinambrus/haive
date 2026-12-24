@@ -1,8 +1,8 @@
 # Serena LSP bridge for CLIs without LSP
 
-> **2026-12-24: PHP only.** P0 and P1 shipped (#1452 `d3c27c1e6`), and P1 now builds a PHP-only
-> layer with a launcher. No agent sees it until P2 declares the server. P3 is dropped. Codex
-> navigation worked in the P0 spike; agy is undriven and Gemini needs login.
+> **2026-12-24: PHP only.** P0 and P1 shipped (#1452 `d3c27c1e6`); P1 builds a PHP-only layer
+> with a launcher and P2 (T877) declares the server for worktree runs. No prompt names it yet (P4).
+> P3 is dropped. Codex navigation worked in the P0 spike; agy is undriven and Gemini needs login.
 > The original source survey was read on `main` `4b814ff5f` on 2026-11-27; the spike baseline is
 > `52405ba9a`.
 
@@ -115,7 +115,7 @@ Record results in this file under P0 results.
 ### P1 pinned install layer (shipped #1452; PHP only since 2026-12-24)
 
 What it builds, the launcher, the five tools and the measured memory:
-[Sandbox](../architecture/sandbox.md#optional-serena-mcp-install-layer-p1).
+[Sandbox](../architecture/sandbox.md#optional-serena-mcp-server-codex-gemini-antigravity).
 
 - The layer is built for codex, gemini and antigravity when the repository selects PHP. Claude
   plugin CLIs and Amp carry none.
@@ -123,22 +123,18 @@ What it builds, the launcher, the five tools and the measured memory:
   project, ignores a committed `.serena/` and refuses a repository root.
 - `maxMemory` is 1536 MiB, measured on trees of 11.6k and 26.5k PHP files. It bounds intelephense
   only: a path-less `find_symbol` grew the Serena process to 1 and 2 GiB and took 40 to 68 s the
-  first time.
+  first time, so the launcher now refuses it.
 
-### P2 declare the server
+### P2 declare the server (T877 part 2)
 
-- Declare `haive-serena` only when all of these hold: the CLI is codex, gemini or antigravity; the
-  invocation is a full-profile worktree one; the repository selects PHP; the image is a built
-  environment image with the recipe label; and a probe on the image finds `install.sha256`, the
-  launcher and `/usr/local/bin/intelephense` (a musl base fails here, so this is the glibc check).
-  A miss records a task event when the repository selects PHP.
-- Render it through the existing codex TOML, gemini JSON and agy paths in `buildMcpConfigForCli`.
-- Settle first: capacity. A path-scoped session peaked at 556 MiB (11.6k files) and 1,103 MiB
-  (26.5k), one path-less search at 1,729 and 3,313 MiB; with a 1,736 MiB agent the last exceeds a
-  4,096 MiB container cap, and codex's default 60 s tool timeout is below the 68 s first search.
-  See [Runtime and agent capacity](../architecture/runtime-capacity.md).
-- Verify: per-CLI config snapshot tests. A live run on each of codex, gemini and agy lists the five
-  tools.
+- `haive-serena` is declared as [Sandbox](../architecture/sandbox.md#optional-serena-mcp-server-codex-gemini-antigravity)
+  describes: the CLI is codex, gemini or antigravity, the run is a worktree one that is not
+  `rag_only` or `none`, the repository selects PHP and a real start of the server in the run's image
+  passes. A miss records a task event when the repository selects PHP.
+- It goes through the existing codex TOML, gemini JSON and agy paths in `buildMcpConfigForCli`.
+- Capacity: the launcher refuses a symbol call without a file, so no CLI timeout, container limit or
+  `AGENT_WEIGHT_MB` changed. See [Runtime and agent capacity](../architecture/runtime-capacity.md).
+- Open: a live run on each of codex, gemini and agy lists the five tools.
 
 ### P3 capability flag split: dropped
 
@@ -150,17 +146,17 @@ plugin", and a persisted strict schema keeps the name (`shared/src/project-state
 - The retrieval guidance names Claude's LSP operations generically
   (`step-engine/steps/_retrieval-guidance.ts`, `RETRIEVAL_GUIDANCE_WITH_LSP`). Add a Serena state that
   names the five tools only when they can be there (PHP only; an empty answer is not absence; use
-  grep for vendor and gitignored code), and ask for `relative_path` on searches. See
+  grep for vendor and gitignored code), and say every symbol call needs a file. See
   [Retrieval protocol](../architecture/retrieval-protocol.md).
 - Probing Serena in `01b1-verify-composed-lsp` and `lsp/final-verification.ts` is not planned:
-  contract 2 is claude only, and the P2 per-launch probe is the readiness check.
+  contract 2 is claude only, and the P2 probe is the readiness check.
 - Verify: unit tests for the prompt variant per bridge. One real codex task uses a Serena tool, as
   seen in its tool usage.
 
 ## Rollback
 
 Each phase is additive and gated:
-- P1 adds an image layer that no server spec uses until P2.
+- P1 adds an image layer.
 - P2's server spec is gated on the image label and the probe, so removing the spec (or the layer)
   brings back today's behaviour without a data change. Clearing the PHP selection also does it, and
   that turns off Claude's PHP LSP in new environment builds too.

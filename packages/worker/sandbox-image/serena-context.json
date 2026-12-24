@@ -2,5 +2,10 @@
   "description": "Haive read-only navigation",
   "prompt": "",
   "single_project": false,
-  "structured_tool_output": false
+  "structured_tool_output": false,
+  "tool_description_overrides": {
+    "find_symbol": "Finds classes, methods and functions by name path pattern inside ONE PHP file. relative_path is required and must name a file: an empty value or a directory is refused. To find a definition by name, search the text first (rag_search or grep), then pass that file. From a usage, find_declaration finds the definition anywhere in the repository. A name path is a path in a file's symbol tree, e.g. MyClass/my_method: a simple name matches any symbol with that name, Class/method matches that suffix, a leading / needs the full path and [i] picks one overload. Set depth above 0 to include children.",
+    "find_referencing_symbols": "Finds references to the symbol at name_path anywhere in the repository, with a short code snippet for each. relative_path is required and must be the file that defines the symbol: an empty value or a directory is refused.",
+    "find_declaration": "Finds the definition of a symbol from one occurrence of it, anywhere in the repository. relative_path must name the file that holds the occurrence (an empty value or a directory is refused, with containing_symbol_name_path too). regex needs exactly one group that matches the symbol, e.g. obj\\.(process)\\( , with enough context to match once (Python syntax, MULTILINE and DOTALL)."
+  }
 }

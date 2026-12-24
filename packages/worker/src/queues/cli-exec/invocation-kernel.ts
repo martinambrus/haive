@@ -219,6 +219,7 @@ async function executeKernelBody(
         onTurnCompleted: finishInput,
         onTurnSent: sinks.turnSent,
         onTurnAccepted: sinks.turnAccepted,
+        onMcpStartupFailed: sinks.mcpStartFailed,
         onModel: sinks.model,
         onSteerConsumed: (steerId) => {
           cleanBuf.markConsumed(steerId);

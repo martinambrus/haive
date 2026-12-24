@@ -61,7 +61,7 @@ const NOT_A_RESOURCE = [
   // resource namespace; their task UUID supplies the isolation.
   /haive-(?:task|rag|mcp|chrome-mcp-proxy|price-sync|runtime-tools|worker|data|ide-ensure|api-|access-|migrated-|import-|pre-migrate|pre-rename)/,
   // An MCP server name, and the files beside its script: a CLI and the stats module read them.
-  /haive-(?:custom|integrations)\b/,
+  /haive-(?:custom|integrations|serena)\b/,
   // The advisory lock key admission and a state write meet on: scoped to the install's own Postgres.
   /haive-new-work-fence\b/,
   // Versioned context-backup format tag, never a Docker/Postgres resource name.

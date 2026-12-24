@@ -30,6 +30,7 @@ on:
       - 'packages/worker/src/sandbox/image-composer.ts'
       - 'packages/worker/src/sandbox/git-mcp-pin.ts'
       - 'packages/worker/src/sandbox/serena-mcp-pin.ts'
+      - 'packages/worker/src/sandbox/serena-navigation.ts'
       - 'packages/worker/scripts/check-cli-arch.ts'
       - 'packages/worker/scripts/check-serena-launcher.ts'
       - 'install/**'
