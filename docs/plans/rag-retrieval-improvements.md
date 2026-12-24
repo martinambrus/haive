@@ -2,8 +2,8 @@
 
 > **Partially implemented; reviewed 2026-11-12 at `3426c8c34`.** P0 was an untracked historical
 > eval; P1 chunk corrections, own-file budgets, the dense-search settings and accent-insensitive
-> lexical configuration have since shipped. P2(b) and P2(c) were measured on 2026-11-28 and neither
-> wins (T144/T147; not shipped), while index-space
+> lexical configuration have since shipped. P2(b) and P2(c) were measured on 2026-11-28 and P2(a) on
+> 2026-12-24, and none wins (T144/T147; not shipped); P2(d) is not pursued. Index-space
 > work (T149) remains parked; P3 has two local GPU measurements below, neither recommended to ship, and P4 remains conditional. The committed shared-source eval below supplies a reproducible baseline; ranking
 > changes still require held-out comparisons, including negative and overview results. The original status was stale. Seven external
 > sources are reviewed so far. The findings were measured read-only on the dev install on
@@ -587,7 +587,8 @@ new retrieval/store measurements or provider runs were made for this follow-up.
 
 Each sits behind a config key, off until P0 says on, so the rollback is the key.
 
-- **(a)** The query instruction, for F7.
+- **(a) Measured 2026-12-24: no win, not shipped.** The query instruction, for F7. The gain on the
+  tuning questions does not hold on the held-out ones (MEASURED (a) below).
 - **(b) Measured 2026-11-28: no win, not shipped.** An IDF-weighted ranker over the query's rare
   prose terms, for F6, with its candidates capped like `identifierCandidates`: an uncapped ranker
   rewrites the page (AGENTS.md, identifier search). Capped, it still changes most pages and lowers
@@ -597,7 +598,9 @@ Each sits behind a config key, off until P0 says on, so the rollback is the key.
   does for global entries. It needs the SQL pool widened past `top_k` so that collapsing does not
   shrink the page. S3 found retrieved look-alikes harder on a reader than random text. Copies
   rarely reach a page, so the change has little to do (MEASURED (c) below).
-- **(d)** Ranked-list truncation, for S3: end a page at a relative score cliff instead of filling
+- **(d) Not pursued (2026-12-24).** Both P3 measurements below illustrate a cut at the largest score
+  gap, and each loses held-out recall (-0.278 and -0.069, both intervals below zero). Historical
+  design: ranked-list truncation, for S3: end a page at a relative score cliff instead of filling
   `top_k` whenever candidates clear the absolute floors, which today almost never cut a page of 12
   or fewer (F10). The cut needs an absolute signal: `rrf` depends only on ranks, so today it is
   taken on dense similarity, and on a reranker's validated score scale once P3 lands (S5). P0 measures the
@@ -615,6 +618,41 @@ candidate expansion/deduplication/reranking; removing reserved KB/learning slots
 experiment. Dedupe retains all source locations and chooses deterministically without merging
 semantically different bodies that merely normalize alike. A score cliff uses a documented score
 scale and a minimum useful page; low RRF alone is not a calibrated relevance probability.
+
+**MEASURED (a) (2026-12-24): no win; do not ship.** Committed fixture, `qwen3-embedding:4b`, one
+scratch store for every arm. Only the text given to the embedder changed (`Instruct: {task}`, a
+newline, `Query:{query}`); lexical and identifier search kept the raw query. The rules were written
+down before measuring: tuning MRR@8 picks the arm, held-out decides, and shipping needs a held-out
+MRR or recall interval above zero. The raw arm reproduced the committed baseline query for query.
+
+- **B**, the model card's default: "Given a web search query, retrieve relevant passages that answer
+  the query".
+- **C (selected)**: "Given a question about a codebase, retrieve the source code that answers it".
+
+| arm | tuning recall@8 | tuning MRR@8 | held-out recall@8 | held-out MRR@8 (wins / losses) |
+|---|---|---|---|---|
+| B | +0.028 [+0.000, +0.069] | +0.029 [+0.002, +0.061] | +0.028 [-0.042, +0.097] | +0.030 [-0.012, +0.073] (13 / 8) |
+| C | +0.069 [+0.014, +0.125] | +0.035 [+0.006, +0.070] | +0.014 [-0.042, +0.069] | +0.001 [-0.034, +0.035] (8 / 11) |
+
+C's held-out recall@5 delta is -0.069 [-0.153, +0.000]. B was not selected, and its held-out
+intervals include zero as well.
+
+C does separate questions without an answer better: held-out AUROC 0.845 to 1.000, false positives 5
+to 0 of 9 (Wilson 95% upper bound 0.299). Nine questions are few and nothing in production reads that
+signal, so it is a lead for a "nothing relevant found" notice, to be measured on more questions, not
+a reason to ship. One embedder and one TypeScript corpus were measured.
+
+Compact per-query records of both arms are committed as `query-instruction/web-search.json` (B) and
+`query-instruction/code.json` (C) beside the baseline, which is the raw arm. This recomputes the table:
+
+```bash
+pnpm --filter @haive/worker exec tsx scripts/rag-eval-compare.ts \
+  test/fixtures/rag-eval/baseline-hybrid.json test/fixtures/rag-eval/query-instruction/code.json
+```
+
+To repeat a run, follow the reproduction steps below with one change in the scratch copy of
+`rag-eval.ts`: its `embedQueryOrNull(text, {` call gets `Instruct: ${task}\nQuery:${text}` instead of
+`text`. The recorded settings do not name the instruction, so the file names do.
 
 **MEASURED (b) (2026-11-28): no arm wins; do not ship.** Candidate: a fourth RRF input at full
 weight on the hybrid branch only (the lexical-only branch is untouched). It took the stemmed query
