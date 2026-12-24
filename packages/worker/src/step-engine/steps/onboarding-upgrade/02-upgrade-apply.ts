@@ -1443,7 +1443,9 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             continue;
           }
           if (entry.templateKind !== CLI_RULES_TEMPLATE_KIND) deletedPaths.push(rel);
-          else if (removal.outcome === 'removed') writtenPaths.push(rel);
+          // The file stays without its region, so the commit stages the file, also when the region
+          // is gone because an earlier attempt of this step took it (`earlier` is its record).
+          else if (removal.outcome === 'removed' || earlier !== null) writtenPaths.push(rel);
           if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
           if (removal.outcome === 'removed') {
             const id = recorded ?? (await recordRemoval(removal.content));

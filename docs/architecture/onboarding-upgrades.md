@@ -144,7 +144,10 @@ whose only gap is a missing import still gets the upgrade banner. A rules file l
 AGENTS.md is reported apart (`linkedRulesFiles`) and never offers an upgrade, since the restore
 refuses to write through a link, and a repository root the api cannot read claims nothing.
 `03-upgrade-commit` stages the paths 02 reports writing (`writtenPaths`) and removing (`deletedPaths`),
-because a workflow task checks out HEAD: a refreshed block left uncommitted never reaches one. It
+because a workflow task checks out HEAD: a refreshed block left uncommitted never reaches one. A
+rules region 02 takes out counts as written, since the file stays: 02 lists it also on a retry that
+finds the region gone and holds the earlier attempt's removal record, because
+`agentsRulesVerdict` sees only a region still on disk. It
 also stages each stub 02 left holding the import whose HEAD copy lacks the line
 (`headLacksImport`), and a `CLAUDE.md -> AGENTS.md` link 02 left alone. It stages AGENTS.md itself when
 its cli-rules region on disk is missing from HEAD or differs from HEAD's (`agentsRulesVerdict`):
