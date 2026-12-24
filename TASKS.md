@@ -2324,6 +2324,8 @@ status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: T66
 
 Parked 2026-12-17 (premise check on the dev data, read-only counts): item 10, no Gemini invocation on this install (providers with token usage: claude-code, codex, ollama, muse, grok, amp, openrouter), and the extractor (`usage-extract.ts` ~:150) drops `tokens.tool`, whose billing semantics need a recorded Gemini run to settle; item 11, 0 invocations with a deleted provider and a recorded cost above 0 (the 423 deleted-provider rows with a snapshot are all `source = 'none'`), and legacy deleted-provider rows already price at 0 in `realCostRowSql`; item 12 is display-only for legacy rows (3,179 rows with no snapshot and no reported cost; every snapshot row carries `costUsd`), a one-line change to `cost.ts` ~:307 (`not pricedCostRowSql()`) when the next change touches the provider cards. Items 1-9 are older lows, PRE-EXISTING. Resume on a recorded Gemini run with tool tokens, a provider deletion that hides a priced cost, or the next provider-card change.
 
+2026-12-24: item 8 is done (every token and time total is `double precision`, also with totals past 2.1 billion). Item 11 measured: runs of a deleted provider hide no money, all their stored costs are 0; about 4% of the tokens are missing from the provider cards, all from before 2026-08-24.
+
 ### T800 · FNF[T144] · RAG ranking ties order nondeterministically; the eval fixture cannot measure duplication
 
 status: open for items 3 and 4 (items 1, 2, 5 MERGED 2026-12-24 as #1609 `65955e04a`, installed 2026-12-24) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
