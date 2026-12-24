@@ -37,7 +37,7 @@ export function StackedShareBar({
   const total = shown.reduce((n, s) => n + s.value, 0);
 
   if (total <= 0) {
-    return <div className={cn('text-sm text-neutral-500', className)}>{emptyMessage}</div>;
+    return <div className={cn('text-sm text-neutral-400', className)}>{emptyMessage}</div>;
   }
 
   const share = (value: number) => (value / total) * 100;
@@ -70,7 +70,7 @@ export function StackedShareBar({
               />
               <span className="text-neutral-400">{s.label}</span>
               <span className="font-mono text-neutral-200">{formatValue(s.value)}</span>
-              <span className="font-mono text-neutral-500">{share(s.value).toFixed(1)}%</span>
+              <span className="font-mono text-neutral-400">{share(s.value).toFixed(1)}%</span>
             </div>
           ))}
         </div>

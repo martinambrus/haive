@@ -38,14 +38,14 @@ export function StatTile({
   delta,
   moreIsBetter = true,
   tone = 'text-neutral-100',
-  hintTone = 'text-neutral-600',
+  hintTone = 'text-neutral-400',
   underSampledNote,
   className,
 }: StatTileProps) {
   return (
     <div className={cn('flex flex-col gap-0.5', className)}>
       <div className="flex items-baseline gap-2">
-        <p className="text-[10px] uppercase tracking-wider text-neutral-500">{label}</p>
+        <p className="text-[10px] uppercase tracking-wider text-neutral-400">{label}</p>
         {underSampledNote ? (
           <span className="text-[10px] text-amber-400" title="Too few observations to trend">
             {underSampledNote}

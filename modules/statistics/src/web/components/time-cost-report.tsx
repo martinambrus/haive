@@ -121,7 +121,7 @@ export function TimeCostReport({
       <div className="min-w-0 rounded-lg border border-neutral-800 p-4">
         <h2 className="mb-3 text-sm font-medium text-neutral-200">Workflow work by category</h2>
         <StackedShareBar
-          className="text-neutral-400 [&_.text-neutral-500]:text-neutral-400"
+          className="text-neutral-400"
           segments={TIME_CATEGORIES.map((c) => ({
             key: c,
             label: LABELS[c],

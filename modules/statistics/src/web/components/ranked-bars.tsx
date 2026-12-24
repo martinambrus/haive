@@ -48,7 +48,7 @@ export function RankedBars({
   className?: string;
 }) {
   if (rows.length === 0) {
-    return <p className={cn('text-sm text-neutral-500', className)}>{emptyMessage}</p>;
+    return <p className={cn('text-sm text-neutral-400', className)}>{emptyMessage}</p>;
   }
 
   const ordered = order === 'value' ? [...rows].sort((a, b) => b.value - a.value) : rows;
@@ -67,7 +67,7 @@ export function RankedBars({
       {shown.map((row, i) => (
         <div key={row.key} className="flex items-center gap-3 rounded-md py-1.5">
           {showRank && (
-            <span className="w-4 shrink-0 text-right font-mono text-[10px] text-neutral-600">
+            <span className="w-4 shrink-0 text-right font-mono text-[10px] text-neutral-400">
               {i + 1}
             </span>
           )}
@@ -76,7 +76,7 @@ export function RankedBars({
               <span className="truncate text-xs text-neutral-300">{row.label ?? row.key}</span>
               <span className="shrink-0 font-mono text-xs tabular-nums text-neutral-200">
                 {formatValue(row.value)}
-                {row.hint ? <span className="ml-1 text-neutral-500">{row.hint}</span> : null}
+                {row.hint ? <span className="ml-1 text-neutral-400">{row.hint}</span> : null}
               </span>
             </div>
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-neutral-800">
@@ -94,7 +94,7 @@ export function RankedBars({
       {/* The cap is stated, never silent. A truncated ranking presented as a complete one is
           the same failure the review scope's COVERAGE notice exists to prevent. */}
       {hidden > 0 && (
-        <p className="pt-1 text-[11px] text-neutral-500">
+        <p className="pt-1 text-[11px] text-neutral-400">
           {elisionNote ? elisionNote(hidden) : `+${hidden.toLocaleString()} more not shown`}
         </p>
       )}

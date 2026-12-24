@@ -42,7 +42,7 @@ export function deltaToneClass(
   delta: StatsDelta | null | undefined,
   moreIsBetter: boolean,
 ): string {
-  if (!delta || delta.direction === 'flat') return 'text-neutral-500';
+  if (!delta || delta.direction === 'flat') return 'text-neutral-400';
   const good = delta.direction === 'up' ? moreIsBetter : !moreIsBetter;
   return good ? 'text-emerald-400' : 'text-amber-400';
 }
