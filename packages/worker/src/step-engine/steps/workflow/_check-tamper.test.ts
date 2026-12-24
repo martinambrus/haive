@@ -818,6 +818,17 @@ it('unchanged and lowered declaration retries do not flag; a raised one does onc
   expect(retriesIn('tests/a.test.ts', at(1), at(2))).toMatchObject([{ setting: '2' }]);
 });
 
+it('a retry of 0 turns retries off, so the declaration and package.json rules skip it', () => {
+  for (const text of [
+    "it('x', { retry: 0 }, f);",
+    "test('x', { retry: { count: 0 } }, f);",
+    'test.describe.configure({ retries: 0 });',
+  ]) {
+    expect(retriesIn('tests/a.test.ts', '', text)).toEqual([]);
+  }
+  expect(retriesIn('package.json', '{}', '{"mocha":{"retries":0}}')).toEqual([]);
+});
+
 it('the Cypress object form stays with the runMode rule', () => {
   const flags = retriesIn(
     'cypress/e2e/a.cy.ts',

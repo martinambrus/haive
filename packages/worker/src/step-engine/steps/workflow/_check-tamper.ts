@@ -226,10 +226,11 @@ const isRunnerSetup = (file: string) =>
     file,
   );
 // A `retry` key is a test setting only as a declaration's second argument or in describe.configure.
-const TEST_OPTION_RETRIES = api(
-  'test declaration retry',
-  'retries',
-  /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`)\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g,
+const TEST_OPTION_RETRY =
+  /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`)\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
+// A literal 0 turns retries off, so it is never an added or raised retry.
+const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', (text) =>
+  [...text.matchAll(TEST_OPTION_RETRY)].filter((m) => m[1]!.trim() !== '0'),
 );
 const COVERAGE_APIS = [
   api(
@@ -348,7 +349,7 @@ export function scanCheckFile(
           for (const key of ['retries', 'retry']) {
             const was = count(a[block]?.[key]),
               value = count(b[block]?.[key]);
-            if (Number.isFinite(value) && !(value <= was))
+            if (Number.isFinite(value) && value !== 0 && !(value <= was))
               add('retries', `package.json ${block}.${key}`, 1, String(value));
           }
       }

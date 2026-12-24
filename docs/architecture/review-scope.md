@@ -322,7 +322,8 @@ an application's own retry option does not flag; call-style APIs (`jest.retryTim
 `retry` or `retries` key also counts where it sets a test: the options object that is a
 declaration's second argument (`it('name', { retry: 2 }, fn)`, Vitest's `{ count }` form
 included) and `describe.configure({ retries })`. In `package.json`, the `retries` and `retry` keys
-of the `jest` and `mocha` blocks are compared too. A
+of the `jest` and `mocha` blocks are compared too. A literal `0` in any of these turns retries off
+and is not reported. A
 `vite.config.*` is test evidence (captured and scanned) but not a check-defining file, so a plugin
 edit does not flag. Every source test the classifier knows, Cypress `*.cy.*` files included, is test
 evidence as well. P6's own row, notice, counters and patch budget see the legacy test-evidence
