@@ -1315,7 +1315,9 @@ The unused task-level `PATCH /tasks/:id/cli-provider` route is retired. Change a
 
 `StalledTaskSweeper.sweep` runs `expireFixTestImages` before any task re-drive or bundle
 reconcile. Its own catch logs a warning and allows other work to continue; failures in
-later steps cannot starve expiry. Each tick clears bytea from at most 100 live
+later steps cannot starve expiry. Every awaited pass after it is caught on its own too: a throw logs a
+warning with the pass name (`pass`), counts as 0, and the remaining passes run in the same tick.
+Each tick clears bytea from at most 100 live
 `fix_test_blobs` rows older than 30 days, using the partial live-created-at index and
 stamping `expired_at`, while keeping task/hash/size metadata and immutable event refs.
 Admission can expire older content earlier to make room under task/install caps.
