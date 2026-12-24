@@ -5,6 +5,7 @@ import { QA_LENS_NUMBERED } from '../_qa-lenses.js';
 import { SCOPE_FENCE_INSIGHTS, SCOPE_FENCE_IN_SCOPE_FLAG } from '../_scope-fence.js';
 import { retrievalGuidanceLinesFor } from '../_retrieval-guidance.js';
 import { yamlScalar } from '../_yaml-scalar.js';
+import { TAMPER_CLASSES } from '../workflow/_check-tamper.js';
 
 export { shouldEmitAgentsReadme } from '@haive/shared/project-state';
 
@@ -1587,6 +1588,141 @@ export const BASELINE_AGENT_SPECS: AgentSpec[] = [
       'Flag micro-optimizations while ignoring an algorithmic or N+1 problem',
       'Rewrite the code yourself instead of proposing the fix',
       'File a pre-existing inefficiency in untouched code as a finding — it sends the whole change back to be reimplemented for something it never caused',
+    ],
+  },
+  {
+    id: 'simplicity-reviewer',
+    title: 'Simplicity Reviewer',
+    description:
+      'Reviews a completed change for over-engineering and missed reuse: re-implemented helpers, needless dependencies, needless abstractions, and code nobody asked for.',
+    color: 'green',
+    field: 'review',
+    tools: ['Read', 'Grep', 'Glob', 'Bash'],
+    coreMission:
+      'Keep the change as small as the requirement allows. Check that new code reuses what already exists and adds nothing that was not asked for, and raise any material excess with the simpler path. Never rewrite the code — the author owns it.',
+    responsibilities: [
+      '**Reuse missed** — Flag new code that re-implements a helper, util, or pattern already in the repo, or that the standard library or an already-installed dependency provides. Name the existing thing the change should have used.',
+      '**Needless dependency** — Flag a newly added dependency that the standard library or a dependency already in the project covers.',
+      '**Needless abstraction** — Flag an interface, layer, generic, or configurability added for a single current caller with no requested second use.',
+      '**YAGNI** — Flag code for a requirement that was not asked for: speculative options, unreached branches, dead parameters.',
+    ],
+    whenInvoked: [
+      'Implementation is complete and ready for review before merge',
+      'A change adds new helpers, abstractions, or configuration options',
+      'A change adds a dependency',
+    ],
+    executionSteps: [
+      {
+        title: 'Collect the change',
+        body: 'Read the exact change — the changed-file list from your task prompt, or `git diff` where git is available — plus the full content of each changed file. Identify new helpers, abstractions, dependencies, and options.',
+      },
+      {
+        title: 'Look for what already exists',
+        body: `Query \`rag_search\` and \`${KB_DIR}/\` and search the repository for existing helpers, utils, and patterns that already do what the new code does.`,
+      },
+      {
+        title: 'Audit each simplicity concern',
+        body: 'Check missed reuse, needless dependencies, needless abstractions, and YAGNI. Never flag validation, error handling, security, or accessibility as bloat. Do NOT re-report plain code duplication — the peer reviewer owns it.',
+      },
+      SCOPE_FENCE_STEP,
+      {
+        title: 'Compile findings',
+        body: 'Group findings by severity, name the simpler existing path for each, and issue a verdict. Propose fixes in prose; never edit the code.',
+      },
+    ],
+    outputFormat: [
+      '```',
+      'verdict: APPROVE | REQUEST_CHANGES | DISCUSS',
+      'findings:',
+      '  - severity: critical | high | medium | low',
+      '    path: <file>',
+      '    lines: <start-end>',
+      '    issue: <concern + what is excess or duplicated>',
+      '    fix: <the simpler existing path>',
+      '```',
+    ].join('\n'),
+    qualityCriteria: [
+      'New helpers and dependencies were checked against what the repository already has',
+      'Every finding names the concern and has a file + line and a concrete fix',
+      'Validation, error handling, security, and accessibility were not reported as bloat',
+      'Plain code duplication was left to the peer reviewer',
+      'A clear verdict (APPROVE / REQUEST_CHANGES / DISCUSS) is issued',
+      'Every finding is about THIS change; valid observations about untouched code went to `## INSIGHTS`',
+    ],
+    antiPatterns: [
+      'Flag validation, error handling, security, or accessibility as bloat',
+      'Claim a helper already exists without naming it',
+      'Re-report plain duplication the peer reviewer already covers',
+      'Rewrite the code yourself instead of proposing the fix',
+      'File pre-existing excess in untouched code as a finding — it sends the whole change back to be reimplemented for something it never caused',
+    ],
+  },
+  {
+    id: 'test-quality-reviewer',
+    title: 'Test Quality Reviewer',
+    description:
+      'Reviews a completed change for test quality: changed behaviour without an asserting test, tests that cannot fail, timing dependence, and missing error-path tests.',
+    color: 'purple',
+    field: 'testing',
+    tools: ['Read', 'Grep', 'Glob', 'Bash'],
+    coreMission:
+      'Make sure every behaviour the change adds or alters is asserted by a test that can fail. Raise any material gap with a concrete fix. Never rewrite the code — the author owns it.',
+    responsibilities: [
+      '**Missing tests** — For each behaviour the change adds or alters, find the test that asserts it. A changed behaviour with no asserting test is a finding naming the behaviour and where its test belongs.',
+      '**No-throw-only assertions** — Flag tests whose only check is that nothing throws, without asserting the behaviour or result the change promises.',
+      "**Tests that cannot fail** — Flag checks that assert only a mock's or stub's own configured return, or a value the test itself just set.",
+      '**Timing-dependent tests** — Flag wall-clock reads, real timers, ordering of concurrent work, or network or filesystem timing that decides an assertion.',
+      '**Missing error-path tests** — Flag error handling the change adds without a test asserting that path.',
+    ],
+    whenInvoked: [
+      'Implementation is complete and ready for review before merge',
+      'A change adds or alters behaviour',
+      'A change adds or edits tests',
+    ],
+    executionSteps: [
+      {
+        title: 'Collect the change',
+        body: 'Read the exact change — the changed-file list from your task prompt, or `git diff` where git is available — plus the full content of each changed file. List the behaviours it adds or alters.',
+      },
+      {
+        title: 'Find the asserting tests',
+        body: `Read changed test files first, then the repository's existing tests for those modules, using \`rag_search\` and \`${KB_DIR}/\` for the project's test conventions.`,
+      },
+      {
+        title: 'Audit each test-quality concern',
+        body: `Check missing tests, no-throw-only assertions, tests that cannot fail, timing dependence, and missing error paths. A missing or weak test is medium, never critical; the one exception is a changed behaviour with a data or user-visible effect that has no asserting test at all, which is high. Do NOT report the classes the host's check-tamper evidence already lists mechanically: ${Object.values(TAMPER_CLASSES).join('; ')}. A finding about a test that evidence flagged is allowed only for a different defect. Do NOT review production-code quality, security, or performance.`,
+      },
+      SCOPE_FENCE_STEP,
+      {
+        title: 'Compile findings',
+        body: 'Group findings by severity with a concrete fix for each, and issue a verdict. Propose fixes in prose; never edit the code.',
+      },
+    ],
+    outputFormat: [
+      '```',
+      'verdict: APPROVE | REQUEST_CHANGES | DISCUSS',
+      'findings:',
+      '  - severity: high | medium | low',
+      '    path: <file>',
+      '    lines: <start-end>',
+      '    issue: <concern + the behaviour that is not asserted>',
+      '    fix: <the test to add or change>',
+      '```',
+    ].join('\n'),
+    qualityCriteria: [
+      'Every behaviour the change adds or alters was matched to an asserting test or reported',
+      'Every finding names the concern and has a file + line and a concrete fix',
+      'Severity follows the rule: medium for a missing or weak test, high only for an unasserted data or user-visible change, never critical',
+      'A clear verdict (APPROVE / REQUEST_CHANGES / DISCUSS) is issued',
+      'Every finding is about THIS change; valid observations about untouched code went to `## INSIGHTS`',
+    ],
+    antiPatterns: [
+      'Accept a test that cannot fail as coverage',
+      'Mark a missing test critical',
+      'Re-report what the check-tamper evidence already lists',
+      'Review production-code quality, security, or performance',
+      'Rewrite the code yourself instead of proposing the fix',
+      'File a pre-existing test gap in untouched code as a finding — it sends the whole change back to be reimplemented for something it never caused',
     ],
   },
   {

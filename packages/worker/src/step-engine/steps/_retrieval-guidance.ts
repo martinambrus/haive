@@ -306,8 +306,8 @@ export interface PromptCliCapabilities extends RetrievalAxes {
   agentFileFormat: 'markdown' | 'toml' | null;
   /** This invocation is agent-ISOLATED: exec will mask every agent directory, so the file the
    *  pointer names will not be there. The positive arm pastes the body instead — or falls back to
-   *  the embedded protocol when none was read, which is the COMMON case for two ids that have no
-   *  onboarding template (`simplicity-reviewer`, `knowledge-curator`). */
+   *  the embedded protocol when none was read, which is the COMMON case for an id that has no
+   *  onboarding template (`knowledge-curator`). */
   isolated?: boolean;
   /** Persona bodies read at dispatch from the selected provider's own agents directory, keyed by
    *  marker id. Only consulted under `isolated`. */

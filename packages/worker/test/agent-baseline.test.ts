@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentSpecSchema } from '@haive/shared';
+import { agentSpecSchema, REVIEW_LENS_SEAT_IDS } from '@haive/shared';
 import {
   BASELINE_AGENT_SPECS,
   buildAgentFileForTarget,
@@ -65,6 +65,18 @@ describe('ported baseline agents', () => {
         result.success,
         `${id} failed schema: ${result.success ? '' : JSON.stringify(result.error.issues)}`,
       ).toBe(true);
+    }
+  });
+
+  it('every code-review lens has a baseline def and a valid spec', () => {
+    for (const id of REVIEW_LENS_SEAT_IDS) {
+      expect(
+        BASELINE_AGENT_DEFS.some((d) => d.id === id),
+        `${id} has no def`,
+      ).toBe(true);
+      const spec = BASELINE_AGENT_SPECS.find((s) => s.id === id);
+      expect(spec, `${id} has no spec`).toBeDefined();
+      expect(agentSpecSchema.safeParse(spec).success, `${id} failed schema`).toBe(true);
     }
   });
 

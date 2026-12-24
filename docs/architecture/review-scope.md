@@ -264,7 +264,9 @@ standard's cost is unchanged.
 The api's seat pickers and the task list's usage strip list a lens only where the task's stored
 level dispatches it: `codeReviewSeatRuns` (`@haive/shared`), which 08c also dispatches by. The
 level is null, read as none, until it is set, mostly by 06-run-config, so no lens is listed before
-that; with no task every seat is listed.
+that; with no task every seat is listed. Each lens has an onboarding preset and agent spec, and a
+repository's `.claude/agents/<lens>.md` takes precedence over the persona in 08c, so a change to a
+persona changes its spec too.
 
 When on, P6's begin and finish capture every writing pass, first authors included: a step whose
 LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix

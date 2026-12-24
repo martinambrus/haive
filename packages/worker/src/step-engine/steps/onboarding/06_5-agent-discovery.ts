@@ -156,6 +156,16 @@ export const BASELINE_AGENT_DEFS: { id: string; label: string; hint: string }[] 
     hint: 'N+1 queries, indexes, hot-path blocking IO, concurrency, payload size',
   },
   {
+    id: 'simplicity-reviewer',
+    label: 'Simplicity reviewer',
+    hint: 'missed reuse, needless dependencies and abstractions, YAGNI',
+  },
+  {
+    id: 'test-quality-reviewer',
+    label: 'Test quality reviewer',
+    hint: 'missing or weak tests, tests that cannot fail, timing dependence',
+  },
+  {
     id: 'pattern-replicator',
     label: 'Pattern replicator',
     hint: 'extracts an existing pattern so new code matches it ("implement X like Y")',
