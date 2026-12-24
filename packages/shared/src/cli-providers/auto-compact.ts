@@ -1,3 +1,5 @@
+import { isCliVersionBelow } from './install-metadata.js';
+
 /** The per-run lever an adapter actually implements. Null means no verified lever. */
 export type AutoCompactLever =
   | { kind: 'env'; name: string }
@@ -8,6 +10,12 @@ export const GROK_AUTO_COMPACT: AutoCompactLever = {
   kind: 'env-percent',
   name: 'GROK_AUTO_COMPACT_THRESHOLD_PERCENT',
 };
+
+export const GROK_AUTO_COMPACT_VERIFIED_VERSION = '1.0.94';
+
+export function isBelowGrokAutoCompactVerified(version: string): boolean {
+  return isCliVersionBelow(version, GROK_AUTO_COMPACT_VERIFIED_VERSION);
+}
 
 export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
   kind: 'env',

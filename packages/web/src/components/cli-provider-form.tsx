@@ -29,6 +29,8 @@ import {
 } from '@/lib/api-client';
 import {
   configArgValue,
+  GROK_AUTO_COMPACT_VERIFIED_VERSION,
+  isBelowGrokAutoCompactVerified,
   normalizeCliArgsArray,
   resolveModelContextWindow,
 } from '@haive/shared/auto-compact';
@@ -1243,6 +1245,16 @@ export function CliProviderForm({
               />
             </div>
           )}
+          {compactLever.kind === 'env-percent' &&
+            (compactValue != null || compactConflict) &&
+            state.cliVersion &&
+            isBelowGrokAutoCompactVerified(state.cliVersion) && (
+              <div className="mt-1 text-xs text-amber-400">
+                <InlineMarkdown
+                  body={`This grok version (${state.cliVersion}) is older than ${GROK_AUTO_COMPACT_VERIFIED_VERSION}, the one the threshold was verified with. It may ignore the setting, and the context badge would still assume it.`}
+                />
+              </div>
+            )}
         </div>
       )}
 

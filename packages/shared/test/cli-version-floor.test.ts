@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isRunnableCliVersion } from '../src/cli-providers/install-metadata.js';
+import { isCliVersionBelow, isRunnableCliVersion } from '../src/cli-providers/install-metadata.js';
 
 // Each floor is the first build that can run Haive's command line at all — MEASURED per build
 // with Haive's argv (install-metadata.ts says what each older build dies on).
@@ -27,5 +27,15 @@ describe('isRunnableCliVersion', () => {
     expect(isRunnableCliVersion('claude-code', '2.1.41')).toBe(true);
     expect(isRunnableCliVersion('amp', '0.0.1789300838-gde32db')).toBe(true);
     expect(isRunnableCliVersion('grok', 'latest')).toBe(true);
+  });
+});
+
+describe('isCliVersionBelow', () => {
+  it('is true only for a version parsed as older than the floor', () => {
+    expect(isCliVersionBelow('1.0.93', '1.0.94')).toBe(true);
+    expect(isCliVersionBelow('1.0.94', '1.0.94')).toBe(false);
+    expect(isCliVersionBelow('1.0.112', '1.0.94')).toBe(false);
+    expect(isCliVersionBelow('latest', '1.0.94')).toBe(false);
+    expect(isCliVersionBelow('1.0.93', 'latest')).toBe(false);
   });
 });

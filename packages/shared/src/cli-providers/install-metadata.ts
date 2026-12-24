@@ -215,11 +215,16 @@ function versionTriple(version: string): [number, number, number] | null {
 export function isRunnableCliVersion(name: CliProviderName, version: string): boolean {
   const floor = CLI_INSTALL_METADATA[name]?.minRunnableVersion;
   if (!floor) return true;
+  return !isCliVersionBelow(version, floor);
+}
+
+/** False when either side does not parse as X.Y.Z. */
+export function isCliVersionBelow(version: string, floor: string): boolean {
   const v = versionTriple(version);
   const f = versionTriple(floor);
-  if (!v || !f) return true;
+  if (!v || !f) return false;
   for (let i = 0; i < 3; i++) {
-    if (v[i] !== f[i]) return v[i]! > f[i]!;
+    if (v[i] !== f[i]) return v[i]! < f[i]!;
   }
-  return true;
+  return false;
 }

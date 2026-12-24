@@ -3,8 +3,10 @@ export {
   CLAUDE_FAMILY_AUTO_COMPACT,
   CODEX_AUTO_COMPACT,
   GROK_AUTO_COMPACT,
+  GROK_AUTO_COMPACT_VERIFIED_VERSION,
   codexAutoCompactCeiling,
   configArgValue,
+  isBelowGrokAutoCompactVerified,
   observedCompactionTokens,
   type AutoCompactLever,
 } from './auto-compact.js';
