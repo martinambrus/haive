@@ -417,12 +417,14 @@ export async function loadVerificationFreshness(
       state:
         p.changeFingerprint === null || now === null
           ? 'unknown'
-          : now === p.changeFingerprint
-            ? p.preWork?.changeFingerprint != null &&
-              p.preWork.changeFingerprint !== p.changeFingerprint
-              ? 'changed_during_check'
-              : 'fresh'
-            : 'stale',
+          : now !== p.changeFingerprint
+            ? 'stale'
+            : p.phase === 'completed' && p.preWork?.changeFingerprint == null
+              ? 'unknown'
+              : p.preWork?.changeFingerprint != null &&
+                  p.preWork.changeFingerprint !== p.changeFingerprint
+                ? 'changed_during_check'
+                : 'fresh',
       laterWriters: rows
         .filter(
           (r) =>
@@ -462,7 +464,7 @@ export function verificationFreshnessRows(
               : 'STALE SINCE CHECK',
       detail:
         r.state === 'unknown'
-          ? 'The tree could not be compared; freshness is unknown.'
+          ? 'The tree could not be compared, or no read of it before the check exists; freshness is unknown.'
           : r.state === 'changed_during_check'
             ? 'The tree changed during the check and still matches its completion tree. No writer is attributed. Informational only; the gate decision is unchanged.'
             : [

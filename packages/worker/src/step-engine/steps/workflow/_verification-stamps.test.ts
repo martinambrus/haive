@@ -625,7 +625,7 @@ describe('verification tree stamps (observe only)', () => {
     },
   );
 
-  it('an invocation with no pre-work stamp still measures completion', async () => {
+  it('an invocation with no pre-work stamp measures completion and reads unknown', async () => {
     const f = fixture();
     await synthetic('08c-code-review', 'review', { reviewed: true }).apply(f.ctx, {
       detected: {},
@@ -637,8 +637,22 @@ describe('verification tree stamps (observe only)', () => {
       .update(schema.taskSteps)
       .set({ status: 'done' })
       .where(eq(schema.taskSteps.id, rowId));
-    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe('fresh');
+    const rows = await loadVerificationFreshness(f.ctx, async () => 'tree-A');
+    expect(rows[0]?.state).toBe('unknown');
+    expect(verificationFreshnessRows(rows)[0]?.detail).toBe(
+      'The tree could not be compared, or no read of it before the check exists; freshness is unknown.',
+    );
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-B'))[0]?.state).toBe('stale');
     expect(m.fingerprint).toHaveBeenCalledTimes(1);
+  });
+
+  it('a verify check whose pre-work read failed reads unknown, not fresh', async () => {
+    const f = fixture('08-phase-5-verify');
+    m.fingerprint.mockRejectedValueOnce(new Error('read failed'));
+    await complete(f, synthetic('08-phase-5-verify', 'verify', { test: clean }), 'verify');
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe(
+      'unknown',
+    );
   });
 
   it('D5: pins the production statement bound and accepts a small injected bound', async () => {

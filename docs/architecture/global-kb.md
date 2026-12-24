@@ -522,8 +522,9 @@ old stamp until the re-run completes. A row is **stale** when the tree moved aft
 any later step flagged `editsCodeOrTests` that finished after the read), **changed during the check**
 when the read and completion trees differ but the tree still matches the completion (a check's own
 artifacts land here; no writer is guessed), and **unknown** when the completion or the current
-fingerprint is null. A missing pre-work read only drops the "changed during the check" signal: the row
-is then judged on the completion alone (T816). An unchanged result adds no row, nor does a check that
+fingerprint is null, or when the tree still matches a completion that has no pre-work read (the read
+failed, or a re-run reused earlier agents' results): no check reads fresh without both. A tree that
+moved after completion reads stale either way. An unchanged result adds no row, nor does a check that
 finished before the deploy (it has no stamp). Gate 3 also compares with the tree
 recorded at gate 2's decision (`recordGate2Tree`), and gate 3's submit records its own tree as data
 only (`recordGate3Tree`). Nothing blocks or changes a decision unless an admin sets the stale-check signal to `enforce`
