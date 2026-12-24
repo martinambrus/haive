@@ -530,6 +530,14 @@ describe('verification tree stamps (observe only)', () => {
     expect(g.rows(schema.taskEvents)).toEqual([]);
   });
 
+  it('reads back the stamp of a check outside any list of ids', async () => {
+    const f = fixture('99-synthetic-check');
+    await complete(f, synthetic('99-synthetic-check', 'review', { reviewed: true }));
+    expect(await loadVerificationFreshness(f.ctx, async () => 'tree-B')).toEqual([
+      expect.objectContaining({ stepId: '99-synthetic-check', state: 'stale' }),
+    ]);
+  });
+
   it('C5: Retry clears output but a new generation stamp clears staleness', async () => {
     const f = fixture();
     const step = synthetic('08c-code-review', 'review', { reviewed: true });

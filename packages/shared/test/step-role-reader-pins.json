@@ -4704,54 +4704,6 @@
     "reason": "Shared physical fix-loop routing identity used by both guarded composition and the worker; never a data-role producer selection."
   },
   {
-    "file": "packages/worker/src/step-engine/steps/workflow/_verification-stamps.ts",
-    "symbol": "CHECKS",
-    "context": "ArrayLiteralExpression",
-    "value": "08-phase-5-verify",
-    "count": 1,
-    "reason": "Physical identity of the six built-in checks that stamp themselves (stampVerificationStep wraps each step definition); validates stamps they wrote, never a data read. A replacement producer is not wrapped, writes no stamp and shows no gate row (observe only)."
-  },
-  {
-    "file": "packages/worker/src/step-engine/steps/workflow/_verification-stamps.ts",
-    "symbol": "CHECKS",
-    "context": "ArrayLiteralExpression",
-    "value": "08b-test-management",
-    "count": 1,
-    "reason": "Physical identity of the six built-in checks that stamp themselves (stampVerificationStep wraps each step definition); validates stamps they wrote, never a data read. A replacement producer is not wrapped, writes no stamp and shows no gate row (observe only)."
-  },
-  {
-    "file": "packages/worker/src/step-engine/steps/workflow/_verification-stamps.ts",
-    "symbol": "CHECKS",
-    "context": "ArrayLiteralExpression",
-    "value": "08c-code-review",
-    "count": 1,
-    "reason": "Physical identity of the six built-in checks that stamp themselves (stampVerificationStep wraps each step definition); validates stamps they wrote, never a data read. A replacement producer is not wrapped, writes no stamp and shows no gate row (observe only)."
-  },
-  {
-    "file": "packages/worker/src/step-engine/steps/workflow/_verification-stamps.ts",
-    "symbol": "CHECKS",
-    "context": "ArrayLiteralExpression",
-    "value": "08c2-code-audit",
-    "count": 1,
-    "reason": "Physical identity of the six built-in checks that stamp themselves (stampVerificationStep wraps each step definition); validates stamps they wrote, never a data read. A replacement producer is not wrapped, writes no stamp and shows no gate row (observe only)."
-  },
-  {
-    "file": "packages/worker/src/step-engine/steps/workflow/_verification-stamps.ts",
-    "symbol": "CHECKS",
-    "context": "ArrayLiteralExpression",
-    "value": "08d-adversarial-qa",
-    "count": 1,
-    "reason": "Physical identity of the six built-in checks that stamp themselves (stampVerificationStep wraps each step definition); validates stamps they wrote, never a data read. A replacement producer is not wrapped, writes no stamp and shows no gate row (observe only)."
-  },
-  {
-    "file": "packages/worker/src/step-engine/steps/workflow/_verification-stamps.ts",
-    "symbol": "CHECKS",
-    "context": "ArrayLiteralExpression",
-    "value": "08a-browser-verify",
-    "count": 1,
-    "reason": "Physical identity of the six built-in checks that stamp themselves (stampVerificationStep wraps each step definition); validates stamps they wrote, never a data read. A replacement producer is not wrapped, writes no stamp and shows no gate row (observe only)."
-  },
-  {
     "file": "packages/worker/src/step-engine/task-claims.ts",
     "symbol": "recordSprintClaim.spec",
     "context": "loadPreviousStepOutput",

@@ -516,7 +516,7 @@ ms per fingerprint on a 90-file change. A capped file list is attributed to the 
 passes only), 08b, 08c, 08c2 and 08d each write hidden `verification.tree` task events
 (`_verification-stamps.ts`): a read stamp before the check's own work and, only when the check ran, a
 completed stamp with `changeFingerprint` at completion. Events, not step output, since a reset clears
-output. Gates 2 and 3 read the current tree once per detect and compare it with each check's latest
+output. A stamp counts when its own step row matches it, so a newly wrapped check needs no second list. Gates 2 and 3 read the current tree once per detect and compare it with each check's latest
 completed stamp for the current round and the step's current rerun generation, so a Retry hides the
 old stamp until the re-run completes. A row is **stale** when the tree moved after completion (naming
 any later step flagged `editsCodeOrTests` that finished after the read), **changed during the check**

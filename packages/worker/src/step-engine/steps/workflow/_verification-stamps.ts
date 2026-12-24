@@ -33,14 +33,6 @@ export interface VerificationFreshness {
   /** Later writers are timeline context, not proof that one caused the difference. */
   laterWriters: string[];
 }
-const CHECKS = [
-  '08-phase-5-verify',
-  '08b-test-management',
-  '08c-code-review',
-  '08c2-code-audit',
-  '08d-adversarial-qa',
-  '08a-browser-verify',
-];
 const GATE2 = '09-gate-2-verify-approval';
 const GATE3 = '10-gate-3-commit';
 const warn = (ctx: StepContext, err: unknown) =>
@@ -153,7 +145,6 @@ function parse(value: unknown): Stamp | null {
   if (!value || typeof value !== 'object') return null;
   const p = value as Stamp;
   return p.version === 1 &&
-    (CHECKS.includes(p.stepId) || p.stepId === GATE2 || p.stepId === GATE3) &&
     ['read', 'completed', 'decision', 'submit'].includes(p.phase) &&
     Number.isInteger(p.round) &&
     Number.isInteger(p.rerunGeneration) &&
