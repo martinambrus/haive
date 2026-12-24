@@ -1245,6 +1245,83 @@ describe.skipIf(!url)('every writer of the Claude usage connection covers the lo
       },
     );
 
+    const onlyRows = (keys: Key[]) =>
+      db.delete(schema.cliProviders).where(inArray(schema.cliProviders.id, idsOf(keys)));
+    const dropTokens = (keys: Key[]) =>
+      db
+        .delete(schema.cliProviderSecrets)
+        .where(
+          and(
+            inArray(schema.cliProviderSecrets.providerId, idsOf(keys)),
+            eq(schema.cliProviderSecrets.secretName, TOKEN),
+          ),
+        );
+    const connection = async (id: string) => ({
+      grant: await usageCopies([id]),
+      snapshot: await snapshotRows([id]),
+    });
+    const expectKept = async (id: string, change: object) => {
+      const before = await connection(id);
+      expect(before.grant).toHaveLength(1);
+      expect(before.snapshot).toHaveLength(1);
+      expect((await call('PATCH', `/${id}`, change)).status).toBe(200);
+      expect(await connection(id)).toEqual(before);
+      await expectNoUsageEvents();
+      expect(h.poll).not.toHaveBeenCalled();
+    };
+
+    it('a lone shared row that turns isolation on keeps its grant and usage snapshot', async () => {
+      await onlyRows(['B', 'C', 'H']);
+      await expectKept(rows.A.id, { isolateAuth: true });
+    });
+
+    it('a lone isolated row that turns isolation off into a set with no grant and no login keeps them', async () => {
+      await dropGrants(SET);
+      await dropTokens(SET);
+      await expectKept(rows.D.id, { isolateAuth: false });
+    });
+
+    it('a lone row that switches auth mode, and back, keeps its grant and usage snapshot', async () => {
+      await onlyRows(['B', 'C', 'H', 'E']);
+      await expectKept(rows.A.id, { authMode: 'api_key' });
+      await expectKept(rows.A.id, { authMode: 'subscription' });
+    });
+
+    const expectLeft = async (id: string) => {
+      const left = await usageEvents(DELETE_ACTION);
+      expect(left.map((e) => [e.targetId, e.metadata])).toEqual([
+        [id, { source: 'leave', secretName: USAGE }],
+      ]);
+      expectSpies(left);
+    };
+
+    it('a lone row that moves into a scope holding a grant drops its own', async () => {
+      await onlyRows(['B', 'C', 'H']);
+      expect((await call('PATCH', `/${rows.A.id}`, { authMode: 'api_key' })).status).toBe(200);
+      expect(await usageCopies([rows.A.id])).toEqual([]);
+      expect(await snapshotRows([rows.A.id])).toEqual([]);
+      await expectLeft(rows.A.id);
+    });
+
+    it('a lone row joining a set with a grant and no login drops its own, then takes the set grant', async () => {
+      await dropTokens(SET);
+      const from = await ageHolders('newest');
+      expect((await call('PATCH', `/${rows.D.id}`, { isolateAuth: false })).status).toBe(200);
+      await expectSeeded(rows.D.id, from, 5);
+      await expectLeft(rows.D.id);
+    });
+
+    it('a lone row joining a set with a login and no grant drops its own and takes the login', async () => {
+      await dropGrants(SET);
+      expect((await call('PATCH', `/${rows.D.id}`, { isolateAuth: false })).status).toBe(200);
+      expect(await usageCopies([rows.D.id])).toEqual([]);
+      expect(await snapshotRows([rows.D.id])).toEqual([]);
+      expect([await plain(rows.A.id, TOKEN), await plain(rows.B.id, TOKEN)]).toContain(
+        await plain(rows.D.id, TOKEN),
+      );
+      await expectLeft(rows.D.id);
+    });
+
     it('a settings save that joins and types the login token still takes the grant from the set', async () => {
       const from = await ageHolders('newest');
       const token = rnd();

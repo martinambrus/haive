@@ -92,6 +92,7 @@ import {
 import {
   deleteUsageGrantFromSet,
   dropLeaverUsageGrant,
+  leaverGrantCannotClash,
   isUsageGrantSecret,
   isUsageGrantValue,
   seedUsageGrantJoiner,
@@ -948,7 +949,8 @@ cliProviderRoutes.patch('/:id', async (c) => {
     afterSave.authMode === 'subscription' &&
     !afterSave.isolateAuth &&
     cliAuthScope(afterSave) !== cliAuthScope(existing);
-  // A row that moves to another login scope drops its own usage grant and snapshot.
+  // A row that moves to another login scope drops its own usage grant and snapshot, unless
+  // nothing could clash and it keeps its own login.
   const leavesScope =
     existing.name === 'claude-code' && cliAuthScope(afterSave) !== cliAuthScope(existing);
   let usageSeeded = false;
@@ -1038,25 +1040,18 @@ cliProviderRoutes.patch('/:id', async (c) => {
       }
       if (secretEvent) await insertAuditEvent(tx, secretEvent);
       await assertHeld();
-      // The leave comes before the seed: a row that moves into another set replaces its own grant.
-      const leaveEvents = leavesScope
-        ? await dropLeaverUsageGrant(tx, { userId, leaverId: id, assertHeld })
-        : [];
-      setEvents = leaveEvents;
+      let loginEvents: AuditEvent[] = [];
       let loginSeeded: typeof schema.cliProviders.$inferSelect | undefined;
       if (spreadsToken) {
-        setEvents = [
-          ...leaveEvents,
-          ...(await writeLoginTokenToSet(tx, {
-            userId,
-            viaId: id,
-            members,
-            source: 'environment',
-            value: split!.secrets.CLAUDE_CODE_OAUTH_TOKEN!,
-            masterKek: await secretsService.getMasterKek(),
-            assertHeld,
-          })),
-        ];
+        loginEvents = await writeLoginTokenToSet(tx, {
+          userId,
+          viaId: id,
+          members,
+          source: 'environment',
+          value: split!.secrets.CLAUDE_CODE_OAUTH_TOKEN!,
+          masterKek: await secretsService.getMasterKek(),
+          assertHeld,
+        });
       } else if (joinsSet) {
         const seeded = await seedJoinerFromSet(tx, {
           userId,
@@ -1064,9 +1059,19 @@ cliProviderRoutes.patch('/:id', async (c) => {
           members,
           assertHeld,
         });
-        setEvents = [...leaveEvents, ...seeded.events];
+        loginEvents = seeded.events;
         loginSeeded = seeded.row;
       }
+      // Decided after the login seed (a row that took another login drops its grant) and before the
+      // grant seed: a row that moves into another set replaces its own grant.
+      const dropsGrant =
+        leavesScope &&
+        (!!loginSeeded ||
+          !(await leaverGrantCannotClash(tx, { leaverId: id, left: existing, joined: afterSave })));
+      const leaveEvents = dropsGrant
+        ? await dropLeaverUsageGrant(tx, { userId, leaverId: id, assertHeld })
+        : [];
+      setEvents = [...leaveEvents, ...loginEvents];
       if (joinsSet) {
         const grant = await seedUsageGrantJoiner(tx, { userId, joinerId: id, members, assertHeld });
         setEvents = [...setEvents, ...grant];
