@@ -284,27 +284,29 @@ truncations have counts; interrupted or bounded path inventories state that furt
 counts are unknown. An entry past the entry cap is counted and never previewed, so it spends no
 replacement work and counts no truncation. Malformed, unreadable and oversized sources are partial, never clean.
 
-| Partial reason           | Meaning                                                                                                                                        |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `malformed`              | Invalid JSON or UTF-8; source not parsed.                                                                                                      |
-| `oversized`              | File or aggregate byte limit exceeded; source not parsed.                                                                                      |
-| `unreadable`             | Source could not be read safely.                                                                                                               |
-| `unsupported-shape`      | Unsupported settings shapes; recognizable siblings retained.                                                                                   |
-| `depth`                  | JSON depth limit exceeded; source not parsed.                                                                                                  |
-| `hold-unavailable`       | Imported-MCP comparison unavailable; all declarations shown.                                                                                   |
-| `inventory-unavailable`  | Tracked-file inventory unavailable.                                                                                                            |
-| `inventory-limited`      | Inventory interrupted or bounded; further omissions unknown.                                                                                   |
-| `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources with captured env values of at least eight characters withheld. |
+| Partial reason           | Meaning                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`              | Invalid JSON or UTF-8; source not parsed.                                                                                                               |
+| `oversized`              | File or aggregate byte limit exceeded; source not parsed.                                                                                               |
+| `unreadable`             | Source could not be read safely.                                                                                                                        |
+| `unsupported-shape`      | Unsupported settings shapes; recognizable siblings retained.                                                                                            |
+| `depth`                  | JSON depth limit exceeded; source not parsed.                                                                                                           |
+| `hold-unavailable`       | Imported-MCP comparison unavailable; all declarations shown.                                                                                            |
+| `inventory-unavailable`  | Tracked-file inventory unavailable.                                                                                                                     |
+| `inventory-limited`      | Inventory interrupted or bounded; further omissions unknown.                                                                                            |
+| `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources of a CLI with captured env values of at least eight characters withheld. |
 
-Env values stay transient and are never inventoried as values. Commands, args and permission entries
-first merge overlapping or adjacent occurrences of captured env values of at least eight
+Env values stay transient and are never inventoried as values. They are unioned per CLI over every
+parsed source (`.cursor/mcp.json` is Cursor, a path under `.gemini/` is Gemini, the rest are
+Claude), so a preview in one file is replaced for a value set in another. Commands, args and
+permission entries first merge overlapping or adjacent occurrences of captured env values of at least eight
 characters in the raw text and replace each merged interval with `[env value]`, then pass
 through `redactCredentialText` before truncation.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one
 value's scan. Exhaustion discards unfinished replacement results and uses `[withheld]`,
 including for later previews from other sources with eligible env values. Finished previews
-and sources without eligible values are unaffected. The partial reason survives stored-report
+and CLIs without eligible values are unaffected. The partial reason survives stored-report
 replay and appears in the form's partial notes.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
 Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,

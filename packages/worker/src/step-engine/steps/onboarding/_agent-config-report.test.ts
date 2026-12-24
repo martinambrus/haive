@@ -311,8 +311,9 @@ describe('agent config report', () => {
             mcpServers: { demo: { command: 'echo', args: ['later'], env: { COPY: values[0] } } },
           }),
           input('.claude/settings.local.json', {
-            permissions: { allow: ['Bash(echo unaffected)'] },
+            permissions: { allow: ['Bash(echo local)'] },
           }),
+          input('.cursor/mcp.json', { mcpServers: { cursor: { command: 'echo unaffected' } } }),
         ],
         undefined,
         { maxEnvReplacementWork: budget },
@@ -333,9 +334,9 @@ describe('agent config report', () => {
       command: '[withheld]',
       args: '[withheld]',
     });
-    expect(JSON.parse(entries(report, 'permissions')[0]!.detail).allow).toBe(
-      'Bash(echo unaffected)',
-    );
+    // The local file holds no env value of its own; it shares the Claude ones.
+    expect(JSON.parse(entries(report, 'permissions')[0]!.detail).allow).toBe('[withheld]');
+    expect(JSON.parse(entries(report, 'mcp')[1]!.detail).command).toBe('echo unaffected');
     expect(report.partial).toBe(true);
     expect(report.notes).toContainEqual(
       expect.objectContaining({ reason: 'env-replacement-budget' }),
@@ -712,5 +713,25 @@ describe('agent config report', () => {
       maxPreviewChars: 100,
     });
     expect(roomy.truncatedPreviews).toBe(0);
+  });
+
+  it('T842 replaces an env value across the sources of one CLI only', () => {
+    const claude = randomBytes(16).toString('hex');
+    const gemini = randomBytes(16).toString('hex');
+    const hooks = (command: string) => ({
+      Stop: [{ hooks: [{ type: 'command', command }] }],
+    });
+    const report = extractAgentConfigReport([
+      input('.claude/settings.local.json', { hooks: hooks(`echo ${claude} ${gemini}`) }),
+      input('.gemini/settings.local.json', { hooks: hooks(`echo ${gemini} ${claude}`) }),
+      input('.mcp.json', { mcpServers: { demo: { command: 'node', args: [claude] } } }),
+      input('.claude/settings.json', { env: { COPY: claude } }),
+      input('nested/.gemini/settings.json', { env: { COPY: gemini } }),
+    ]);
+    expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail).command)).toEqual([
+      `echo [env value] ${gemini}`,
+      `echo [env value] ${claude}`,
+    ]);
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).args).toBe('[env value]');
   });
 });

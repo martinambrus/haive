@@ -118,6 +118,11 @@ function boundedJson(bytes: Buffer, limits: Limits): Record<string, unknown> {
   }
   return raw;
 }
+// Which CLI reads a config source; env values are shared across one CLI's sources.
+function cliOf(path: string): 'claude' | 'cursor' | 'gemini' {
+  if (path === '.cursor/mcp.json') return 'cursor';
+  return /(?:^|\/)\.gemini\//.test(path) ? 'gemini' : 'claude';
+}
 /** Env values stay transient, including hook-local and MCP env. Never serialize this set. */
 function envValues(raw: Record<string, unknown>): string[] {
   const values = new Set<string>();
@@ -308,6 +313,18 @@ export function extractAgentConfigReport(
   const held = pendingDefinitions(mirror, limits);
   if (held === null) note(report, 'hold-unavailable');
   let totalBytes = 0;
+  const fallbackSafe = sanitizer(report, limits, []);
+  // Parse every source before emitting any: a preview must see the env values of its whole CLI.
+  const sources: Array<{
+    input: ToolingInput;
+    kind: Kind | 'claude' | 'gemini';
+    raw?: Record<string, unknown>;
+  }> = [];
+  const cliValues = {
+    claude: new Set<string>(),
+    cursor: new Set<string>(),
+    gemini: new Set<string>(),
+  };
   for (const input of inputs) {
     const kind = candidate(input.path);
     if (!kind) continue;
@@ -317,12 +334,8 @@ export function extractAgentConfigReport(
       continue;
     }
     report.files++;
-    const fallbackSafe = sanitizer(report, limits, []);
     if (kind === 'rules' || kind === 'notParsed') {
-      if (report.entries.length >= limits.maxEntries) {
-        report.omittedEntries++;
-        report.partial = true;
-      } else report.entries.push({ kind, source: fallbackSafe(input.path), detail: '' });
+      sources.push({ input, kind });
       continue;
     }
     if (input.bytes === null) {
@@ -348,7 +361,19 @@ export function extractAgentConfigReport(
       );
       continue;
     }
-    const values = envValues(raw);
+    for (const value of envValues(raw)) cliValues[cliOf(input.path)].add(value);
+    sources.push({ input, kind, raw });
+  }
+  for (const { input, kind, raw } of sources) {
+    if (!raw) {
+      if (report.entries.length >= limits.maxEntries) {
+        report.omittedEntries++;
+        report.partial = true;
+      } else
+        report.entries.push({ kind: kind as Kind, source: fallbackSafe(input.path), detail: '' });
+      continue;
+    }
+    const values = [...cliValues[cliOf(input.path)]];
     const sanitize = sanitizer(report, limits, values, false, envBudget);
     const replaceEnv = envReplacer(values, envBudget);
     const source = sanitize(input.path);
@@ -718,7 +743,7 @@ const NOTE_TEXT: Record<Reason, string> = {
   'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
   'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
   'env-replacement-budget':
-    'Environment-value replacement work limit reached; unfinished previews from sources with captured env values are withheld.',
+    'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values are withheld.',
 };
 export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
   const report = sanitizeAgentConfigReport(detected);
