@@ -1878,21 +1878,21 @@ status: PARTLY BUILT in T867 PR 2 (#1515, 2026-12-18): `createDockerPort` report
 
 - (T867 PR 3 driver, 2026-12-19) `observation-child.ts` ~:25-47 `readFirstLine` (~:34, ~:41) drops the bytes after the first newline in a chunk, so a run frame written back to back with the config line would be lost. PRE-EXISTING, latent (the controller sends only after `ready`). Fix: keep the remainder for the run phase, or document the one-line-per-phase contract with a test.
 
-### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+8)
+### T863 · FNF[bench-s3-f-followups] · protected verification and native plan leftovers (T836 S3 PR F) (+11)
 
-status: open · kind: fix bundle · found: T836 S3 PR F driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s3/f/ledger.md`) · priority: P3
+status: open · kind: fix bundle · found: T836 S3 PR F driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s3/f/ledger.md`) · priority: P3 · 2026-12-24 #1642 (`9b87ea59a`, Sonnet driver, ledger `.claude/tmp/codex-run/NIGHT-1224/t863/ledger.md`): verification is wired now (`contestant-composition.ts`, `verify-canary.ts`); fixed the lint of `%`/leading-dash candidate files plus the shared `isVerifiablePath` rule, a JUnit case outside the mount, lint of the unit's `lintExtensions` (was `.php` only; all 70 stored lint checks passed, `VERIFIER_BUILD` stays v1), the branded `Verification`, and reason `record_schema`; already fixed earlier: `rejectedLint` cap (`0960ee6ef`) and the report quota (`670fd78ef`); measured: the vendor tree is 1,993 entries vs the 8,192 limit; the wiring requirements are honoured. Open: the items not marked DONE below
 
 All in benchmark code no production run composes yet. NEW = added by PR F, nothing earlier regressed.
 
-- `verify-run.ts` ~:45-49 `lintPathSafe` refuses `%` and a leading `-` in candidate-named lint files, so such a candidate file is never linted. NEW. Fix: allow both for candidate-named files (argv already ends options).
-- `verify-report.ts` ~:114-116: one testcase `file` outside the mount root makes the whole report malformed. NEW.
-- `verify-plan.ts` ~:85 `checkPath` is not exported and `verify-run.ts` ~:45 re-implements the rule. NEW.
+- DONE (#1642): `verify-run.ts` ~:45-49 `lintPathSafe` refuses `%` and a leading `-` in candidate-named lint files, so such a candidate file is never linted. NEW. Fix: allow both for candidate-named files (argv already ends options).
+- DONE (#1642): `verify-report.ts` ~:114-116: one testcase `file` outside the mount root makes the whole report malformed. NEW.
+- DONE (#1642): `verify-plan.ts` ~:85 `checkPath` is not exported and `verify-run.ts` ~:45 re-implements the rule. NEW.
 - `verify-plan.ts` ~:185-188: an `expect` id is not checked against its suite target (fails safe as `unavailable`). NEW.
-- `protected-verify.ts` ~:180-185, :337: `rejectedLint` ids are uncapped in evidence. NEW, low.
-- `verify-run.ts` ~:313: reason `record_too_large` also names a schema-invalid record. NEW.
-- `grade.ts` ~:9-11: `Verification` is a structural union, so any object shaped `{status: 'ok'}` is accepted as verified. NEW. Fix: brand the type so only `runProtectedVerification`/`assembleRecorded` produce it.
+- DONE (`0960ee6ef`): `protected-verify.ts` ~:180-185, :337: `rejectedLint` ids are uncapped in evidence. NEW, low.
+- DONE (#1642): `verify-run.ts` ~:313: reason `record_too_large` also names a schema-invalid record. NEW.
+- DONE (#1642): `grade.ts` ~:9-11: `Verification` is a structural union, so any object shaped `{status: 'ok'}` is accepted as verified. NEW. Fix: brand the type so only `runProtectedVerification`/`assembleRecorded` produce it.
 - `protected-verify.ts`: lint covers `.php` only versus the key's `lintExtensions`; `actualFiles` must list existing files; `hiddenInstalled` is constant true; no supervisor deadline if the port ignores `timeoutMs`; real-Docker kill and failure paths untested. NEW, documented in benchmarks.md.
-- The `/report` bind has only a per-file fsize ulimit, no total quota. NEW. Fix: a tmpfs report dir plus `docker cp`.
+- DONE (`670fd78ef`): The `/report` bind has only a per-file fsize ulimit, no total quota. NEW. Fix: a tmpfs report dir plus `docker cp`.
 - PRE-EXISTING related: `mutation.ts` ~:23, :92 `TREE_JSON_LIMITS` allows 8,192 entries, so a larger vendor tree makes `treeHash` throw `limit`, and composer symlinks refuse `unsafe_tree`.
 - PRE-EXISTING related: `applyAgentPatch` silently drops unresolvable ops; `plan-verify.ts` counts `dropped > 0` as rejected.
 - `grade-inputs.ts` `assembleRecordedResult`: the final `bounded(result)` uses the grader's default limits, not `used.maxRecordBytes`, so a custom record limit above 512 KiB is still refused as `schema`. NEW, latent (no caller raises it).
@@ -1906,6 +1906,9 @@ Design positions recorded by PR F for S3 capture (T836), not fixes: a candidate 
 - (T864 driver) Opt-in `test/benchmark-protected-verify-docker.test.ts` does not exercise `reference` (the canary). NEW coverage gap.
 - (T864 driver) FakeDocker is duplicated in `test/benchmark-protected-verify.test.ts` ~:84 and `test/support/benchmark-verify-kit.ts` ~:101. NEW duplication; merge into the kit.
 - (T864 driver) When the apply port and verifier writer are built (`runProtectedVerification` ~:458 and `buildVerifierRecord` `grade.ts` ~:59 have no src caller): serialize `VerifierRecord.invalid` (the tombstone) and the `verifier.evidence` member, keep both scratches when `canary.retainScratch`, and materialize the reference from the same plan. Requirement for the wiring PR.
+- (T863 driver, 2026-12-24) Nothing checks that the key's `requiredTests`, `primaryTests` and `lintPaths` appear in the verification plan: a mismatch fails every candidate while `verify-canary` still passes (`modules/benchmarks/src/graders/implementation.ts` ~:56-73, `packages/worker/src/benchmark/verification-source.ts`). PRE-EXISTING. Fix: a key/plan cross-check at authoring.
+- (T863 driver) A bare-file id reads `passed` when an inherited or trait test declared in another file inside the mount fails (`verify-report.ts` `outcomesFor` ~:252). PRE-EXISTING.
+- (T863 driver) A `path::name` id for an inherited or trait method never matches, because the report names the parent's file (same function); `verify-canary` catches it at authoring. PRE-EXISTING.
 
 ### T864 · design (owner decided) · benchmark: a candidate's own fault grades as failed, with a health canary
 
