@@ -3,6 +3,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { renderMermaid } from '@/components/markdown/mermaid-loader';
 
+/** How far the pointer moves, in px, before a press on the graph is a drag. */
+const DRAG_START_PX = 4;
+
 /**
  * The impact graph: a mermaid flowchart with pan, zoom and click-through.
  *
@@ -33,7 +36,8 @@ export function PlanGraph({
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
+  const dragging = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,12 +145,30 @@ export function PlanGraph({
         ref={viewportRef}
         className="h-[360px] cursor-grab overscroll-contain active:cursor-grabbing"
         onPointerDown={(e) => {
-          drag.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
-          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = {
+            x: e.clientX - pan.x,
+            y: e.clientY - pan.y,
+            startX: e.clientX,
+            startY: e.clientY,
+          };
+          dragging.current = false;
         }}
         onPointerMove={(e) => {
-          if (!drag.current) return;
-          setPan({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+          const from = drag.current;
+          if (!from) return;
+          if (!dragging.current) {
+            // Released outside the canvas, which had not captured the pointer yet.
+            if (e.buttons === 0) {
+              drag.current = null;
+              return;
+            }
+            if (Math.hypot(e.clientX - from.startX, e.clientY - from.startY) < DRAG_START_PX)
+              return;
+            // Not on press: a captured pointer sends its click here, never to the node under it.
+            dragging.current = true;
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }
+          setPan({ x: e.clientX - from.x, y: e.clientY - from.y });
         }}
         onPointerUp={() => {
           drag.current = null;
