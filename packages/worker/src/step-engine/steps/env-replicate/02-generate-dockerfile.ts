@@ -1022,7 +1022,8 @@ function renderDepInstallBlock(language: string, manager: PackageManager): strin
     case 'bun':
       return [
         'RUN curl -fsSL https://bun.sh/install | bash && ln -s /root/.bun/bin/bun /usr/local/bin/bun',
-        'COPY package.json bun.lockb ./',
+        // Matches the text bun.lock and the binary bun.lockb; detection saw at least one.
+        'COPY package.json bun.lock* ./',
         'RUN bun install --frozen-lockfile --production',
       ];
     case 'composer':
