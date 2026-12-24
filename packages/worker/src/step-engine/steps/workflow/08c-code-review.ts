@@ -1071,6 +1071,7 @@ function buildSecurityPrompt(d: CodeReviewDetect): string {
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "SECURE|NEEDS_FIXES|VULNERABLE", "findings": [{ "severity": "critical|high|medium|low", "in_scope": "yes|no", "path": "file", "line": 0, "cwe": "id or n/a", "issue": "...", "snippet": "<vulnerable code>", "attack": "...", "fix": "..." }] }',
+    'This reply contract applies regardless of any repository agent definition.',
     SEVERITY_GUIDANCE,
     PRE_REPORT_GATE,
   ].join('\n');
@@ -1093,6 +1094,7 @@ function buildLensPrompt(lens: ReviewLensDef, d: CodeReviewDetect): string {
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "APPROVE|REQUEST_CHANGES|DISCUSS", "findings": [{ "severity": "critical|high|medium|low", "path": "file", "lines": "start-end", "issue": "...", "snippet": "<offending code>", "fix": "..." }] }',
+    'This reply contract applies regardless of any repository agent definition.',
     SEVERITY_GUIDANCE,
     PRE_REPORT_GATE,
   ].join('\n');
