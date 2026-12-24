@@ -939,7 +939,9 @@ function resolveSummaryFailure(run: LatestSummaryRun | null): StepSummaryFailure
  *  fold in the step's summary pass via `summary_for_step_id` ("what did this step cost").
  *  RAG counts use a separate grouped read with the panel's time-window attribution,
  *  shared by both task detail and the steps endpoint without extra browser requests. */
-export async function enrichStepsWithCliStats<T extends { id: string }>(
+export async function enrichStepsWithCliStats<
+  T extends { id: string; contextTokens?: number | null },
+>(
   db: ReturnType<typeof getDb>,
   taskId: string,
   steps: T[],
@@ -953,6 +955,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
     throughput: ThroughputSummary;
     summaryError: StepSummaryFailure | null;
     compactedAtTokens: number | null;
+    contextWindowEstimated: boolean;
   })[]
 > {
   if (steps.length === 0) return [];
@@ -992,6 +995,10 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
         and ${schema.cliInvocations.compaction} is not null
         and (${tu} ->> 'autoCompactWindow') is null
         and (${tu} ->> 'autoCompactPercent') is null
+      )`,
+      percentRuns: sql<CliTokenUsage[] | null>`json_agg(${tu}) filter (
+        where ${ownInvocation} and ${schema.cliInvocations.mode} <> 'agent_mining'
+        and (${tu} ->> 'autoCompactPercent') is not null
       )`,
       inputTokens: tokenSumSql(tu, 'inputTokens'),
       outputTokens: outputTokensSumSql(tu),
@@ -1035,6 +1042,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
       throughput: ThroughputSummary;
       summaryError: StepSummaryFailure | null;
       compactedAtTokens: number | null;
+      percentRuns: CliTokenUsage[];
     }
   >();
   for (const row of rows) {
@@ -1068,6 +1076,7 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
       ),
       summaryError: resolveSummaryFailure(row.latestSummaryRun),
       compactedAtTokens: observedCompactionTokens(row.compactions),
+      percentRuns: row.percentRuns ?? [],
     });
   }
   return steps.map((s) => {
@@ -1082,6 +1091,11 @@ export async function enrichStepsWithCliStats<T extends { id: string }>(
       throughput: stat?.throughput ?? summarizeThroughput([]),
       summaryError: stat?.summaryError ?? null,
       compactedAtTokens: stat?.compactedAtTokens ?? null,
+      contextWindowEstimated:
+        s.contextTokens != null &&
+        (stat?.percentRuns ?? []).some(
+          (u) => u.peakPromptTokens === s.contextTokens && !((u.contextWindow ?? 0) > 0),
+        ),
     };
   });
 }

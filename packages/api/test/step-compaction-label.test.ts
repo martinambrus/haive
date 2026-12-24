@@ -44,7 +44,9 @@ function setup() {
       }
       return proxy.select(
         Object.fromEntries(
-          Object.entries(fields).filter(([key]) => ['stepId', 'compactions'].includes(key)),
+          Object.entries(fields).filter(([key]) =>
+            ['stepId', 'compactions', 'percentRuns'].includes(key),
+          ),
         ) as never,
       );
     },
@@ -59,6 +61,8 @@ function setup() {
       summary?: string;
       mode?: string;
       superseded?: boolean;
+      peak?: number;
+      contextWindow?: number;
     } = {},
   ) => {
     store.prepare('insert into cli_invocations values (?, ?, ?, null, ?, ?, ?, ?)').run(
@@ -71,10 +75,17 @@ function setup() {
       JSON.stringify({
         ...(opts.window === undefined ? {} : { autoCompactWindow: opts.window }),
         ...(opts.percent === undefined ? {} : { autoCompactPercent: opts.percent }),
+        ...(opts.peak === undefined ? {} : { peakPromptTokens: opts.peak }),
+        ...(opts.contextWindow === undefined ? {} : { contextWindow: opts.contextWindow }),
       }),
     );
   };
-  return { store, insert, stats: () => enrichStepsWithCliStats(db, 'task', [{ id: 'step' }]) };
+  return {
+    store,
+    insert,
+    stats: (contextTokens?: number | null) =>
+      enrichStepsWithCliStats(db, 'task', [{ id: 'step', contextTokens }]),
+  };
 }
 
 describe('compaction beside the context gauge', () => {
@@ -114,4 +125,41 @@ it('suppresses observed default compaction when percentage was recorded', async 
   } finally {
     store.close();
   }
+});
+
+describe('estimated context window flag', () => {
+  type Insert = ReturnType<typeof setup>['insert'];
+  const estimated = async (seed: (insert: Insert) => void, contextTokens: number | null = 500) => {
+    const { store, insert, stats } = setup();
+    try {
+      seed(insert);
+      return (await stats(contextTokens))[0]?.contextWindowEstimated;
+    } finally {
+      store.close();
+    }
+  };
+  it('is set for the peak run that has a percentage and no window', async () => {
+    expect(await estimated((i) => i(1, { percent: 80, peak: 500 }))).toBe(true);
+  });
+  it('is clear with a recorded window, without percent, or off the peak run', async () => {
+    expect(await estimated((i) => i(1, { percent: 80, peak: 500, contextWindow: 256000 }))).toBe(
+      false,
+    );
+    expect(await estimated((i) => i(1, { peak: 500 }))).toBe(false);
+    expect(
+      await estimated((i) => {
+        i(1, { percent: 80, peak: 100 });
+        i(1, { peak: 500 });
+      }),
+    ).toBe(false);
+    expect(await estimated((i) => i(1, { percent: 80 }), null)).toBe(false);
+  });
+  it('ignores mining and superseded runs', async () => {
+    expect(
+      await estimated((i) => {
+        i(1, { percent: 80, peak: 500, mode: 'agent_mining' });
+        i(1, { percent: 80, peak: 500, superseded: true });
+      }),
+    ).toBe(false);
+  });
 });

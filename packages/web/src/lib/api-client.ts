@@ -1123,6 +1123,7 @@ export interface TaskStep {
   contextWindowSize: number | null;
   /** Observed pre-compaction prompt size on a run without a recorded configured window. */
   compactedAtTokens?: number | null;
+  contextWindowEstimated?: boolean;
   /** Surface B audit trail: subscription-allowance USED% (0-100) frozen at step
    *  completion from the step provider's usage snapshot (UI shows remaining =
    *  100 - used). Null on deterministic steps / when usage tracking isn't connected. */
