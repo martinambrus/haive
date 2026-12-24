@@ -1592,6 +1592,12 @@ Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCom
 
 Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Deployed 2026-12-23; the Tooling switch (on, reload, off) and the Quality card work in a browser. Still owed: a real gate 3 commit writes the stamp. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
+### T884 · fix · The installer gives up when GitHub's API refuses one request
+
+status: taken 2026-12-24 (branch `fix/installer-release-lookup`) · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
+
+`install/install.sh` ~:205 and `install/install.ps1` ~:197 ask the anonymous GitHub API for the latest release once, hide the reason of a failure and stop with "Check your network". The API allows 60 anonymous requests an hour per address, so a shared runner or a large office can use them up. That the two CI failures were this limit is likely, not proven: the log holds no reason. Fix: fall back to the redirect of `github.com/<repo>/releases/latest`, which does not go through the API, and name the limit in the message. `next` has no such page and keeps the API.
+
 ### T883 · FNF[checks-env-followups] · leftovers from the T878 and T879 build
 
 status: open · kind: fix bundle · found: T878/T879 driver (2026-12-24) · priority: P4
