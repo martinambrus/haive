@@ -21,6 +21,10 @@ import { fixCoderPrompt } from '../../dag-executor.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { buildFixLoopEscalationSchema } from './_fix-loop.js';
 
+it('lets a whole reviewer be claimed without a path', () => {
+  expect(ATTEMPT_INSTRUCTION).toContain('whole reviewer');
+});
+
 it('tells the agent the id of every reviewer it can name', () => {
   for (const id of ['security-code-reviewer', 'peer-reviewer', 'validator', 'code-auditor'])
     expect(ATTEMPT_INSTRUCTION).toContain(id);

@@ -121,7 +121,7 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
 
 export const ATTEMPT_INSTRUCTION = [
   'Keep the normal result JSON first, exactly as requested. After it, end your reply with this separate small attempt block:',
-  '<fix_attempt>{ "rootCause": "R1 (use just the known id), or new: why this happens", "change": "One or two sentences describing your change", "targets": [{ "kind": "check|reviewer", "id": "exact source step id or reviewer id", "path": "workspace-relative path, or empty for a whole check" }] }</fix_attempt>',
+  '<fix_attempt>{ "rootCause": "R1 (use just the known id), or new: why this happens", "change": "One or two sentences describing your change", "targets": [{ "kind": "check|reviewer", "id": "exact source step id or reviewer id", "path": "workspace-relative path, or empty for a whole check or a whole reviewer" }] }</fix_attempt>',
   'A check id is the id of the step that sent the work back, such as 08-phase-5-verify. A reviewer id is security-code-reviewer for findings under "Security", peer-reviewer under "Peer review", validator for 07b-phase-4-validate, code-auditor for "Code audit (broad)", and for any other reviewer its title in lower case with hyphens, such as operational-reviewer. A target with any other id cannot be scored.',
   'Use an earlier root-cause id only when it describes this cause. These are predictions; the host observes the outcomes.',
 ].join('\n');
