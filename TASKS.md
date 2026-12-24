@@ -2278,7 +2278,7 @@ Parked 2026-12-17 (premise check on the dev data, read-only counts): item 10, no
 
 ### T800 · FNF[T144] · RAG ranking ties order nondeterministically; the eval fixture cannot measure duplication
 
-status: in review 2026-12-24 (items 1, 2, 5: #1609, branch `fix/rag-stable-tie-order`; items 3 and 4 stay open) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
+status: open for items 3 and 4 (items 1, 2, 5 MERGED 2026-12-24 as #1609 `65955e04a`, installed with the next batch) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
 
 1. `packages/shared/src/rag/search.ts` ~:438 numbers identifier rows with `, id` as a tie-break, but the cutting `ORDER BY ... LIMIT` (~:451) has none, so among tied scores at the cap the kept set may not match the assigned rank. PRE-EXISTING.
 2. `search.ts` ~:660 (hybrid, `LIMIT $8`), ~:750 and ~:782 (lexical branches): `ORDER BY rrf DESC` has no tie-break, so equal-rrf rows order nondeterministically between runs. PRE-EXISTING.
