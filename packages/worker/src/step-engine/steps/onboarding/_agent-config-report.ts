@@ -349,9 +349,12 @@ export function extractAgentConfigReport(
       continue;
     }
     const values = envValues(raw);
-    const safe = sanitizer(report, limits, values, false, envBudget);
+    const sanitize = sanitizer(report, limits, values, false, envBudget);
     const replaceEnv = envReplacer(values, envBudget);
-    const source = safe(input.path);
+    const source = sanitize(input.path);
+    // An entry the cap drops spends no replacement work and counts no truncation.
+    const full = () => report.entries.length >= limits.maxEntries;
+    const safe = (value: string) => (full() ? '' : sanitize(value));
     const add = (entryKind: Kind, detail: Record<string, string | number>) => {
       if (report.entries.length >= limits.maxEntries) {
         report.omittedEntries++;
@@ -464,7 +467,7 @@ export function extractAgentConfigReport(
             (!Array.isArray(args) || args.some((a) => typeof a !== 'string'))
           )
             unsupported();
-          else if (Array.isArray(args)) {
+          else if (Array.isArray(args) && !full()) {
             const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
             // Also as one argv line, so a flag and its value in separate args are read as a pair.
             const argv = replaceEnv.replace([detail.command ?? '', ...args].join(' '));

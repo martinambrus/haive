@@ -281,7 +281,8 @@ bytes, depth 64 and 512 retained entries, plus 256 source files, 2,048 character
 character operations per report (`maxEnvReplacementWork`). Individual previews are
 redacted before truncation and get a trusted truncation marker. File/entry omissions and preview
 truncations have counts; interrupted or bounded path inventories state that further omitted
-counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
+counts are unknown. An entry past the entry cap is counted and never previewed, so it spends no
+replacement work and counts no truncation. Malformed, unreadable and oversized sources are partial, never clean.
 
 | Partial reason           | Meaning                                                                                                                                        |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -686,4 +686,31 @@ describe('agent config report', () => {
       for (const value of [first, second]) expect(JSON.stringify(sink)).not.toContain(value);
     expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
   });
+
+  it('T842 sanitizes no preview for an entry the full cap drops', () => {
+    const value = randomBytes(16).toString('hex');
+    const huge = 'x'.repeat(5000);
+    const inputs = [
+      input('.claude/settings.json', {
+        env: { COPY: value },
+        permissions: { allow: ['a', huge] },
+      }),
+      input('.gemini/settings.json', {
+        env: { COPY: value },
+        hooks: 5,
+        mcpServers: { demo: { command: 'echo', args: [huge] } },
+      }),
+    ];
+    const tight = extractAgentConfigReport(inputs, undefined, {
+      maxEntries: 2,
+      maxEnvReplacementWork: 1000,
+    });
+    expect(tight.notes).toEqual([{ source: '.gemini/settings.json', reason: 'unsupported-shape' }]);
+    expect(tight.omittedEntries).toBe(3);
+    const roomy = extractAgentConfigReport(inputs, undefined, {
+      maxEntries: 2,
+      maxPreviewChars: 100,
+    });
+    expect(roomy.truncatedPreviews).toBe(0);
+  });
 });
