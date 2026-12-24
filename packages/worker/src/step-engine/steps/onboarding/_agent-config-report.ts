@@ -249,6 +249,21 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
+// A URL inside an argument keeps only its HTTP(S) origin: path, query and userinfo can carry a token.
+const ARG_URL = /(?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/(?:\[env value\]|\S)*/gi;
+// Already just scheme and authority. A replayed preview can hold `[env value]` there, which does not parse.
+const BARE_ORIGIN =
+  /^https?:\/\/(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$/i;
+function originsOnly(value: string): string {
+  return value.replace(ARG_URL, (url) => {
+    if (BARE_ORIGIN.test(url)) return url;
+    if (endpointPreview(url) === WITHHELD) return WITHHELD;
+    const start = url.indexOf('://') + 3;
+    const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
+    // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
+    return url.slice(0, start) + authority.slice(authority.lastIndexOf('@') + 1);
+  });
+}
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
   if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
   if (object(mirror) && mirror.tooling != null && !object(mirror.tooling)) return null;
@@ -460,9 +475,10 @@ export function extractAgentConfigReport(
               detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {
+              // Display only: the checks above keep reading the raw strings.
               const [command, argumentsPreview] = replaceEnv.parts([
-                String(detail.command ?? ''),
-                args.join('\n'),
+                originsOnly(String(detail.command ?? '')),
+                args.map(originsOnly).join('\n'),
               ]);
               if (detail.command !== undefined) detail.command = command!;
               detail.args = argumentsPreview!;
@@ -475,7 +491,12 @@ export function extractAgentConfigReport(
                 executionReplaced && (field === 'command' || field === 'args')
                   ? fallbackSafe
                   : safe;
-              detail[field] = previewSafe(detail[field]);
+              // The args path already cut its URLs, before env replacement.
+              detail[field] = previewSafe(
+                field === 'command' && !executionReplaced
+                  ? originsOnly(detail[field])
+                  : detail[field],
+              );
             }
           add('mcp', detail);
           env(definition.env, { scope: 'mcp', name: detail.name! });
@@ -656,9 +677,16 @@ export function sanitizeAgentConfigReport(
             )
               fields[key] = value;
             else note(out, 'unsupported-shape');
-          } else if (typeof value === 'string')
-            fields[key] = safe(key === 'url' ? endpointPreview(value) : value);
-          else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
+          } else if (typeof value === 'string') {
+            let shown = key === 'url' ? endpointPreview(value) : value;
+            // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
+            if (entry.kind === 'mcp' && (key === 'command' || key === 'args'))
+              shown = shown
+                .split(/(\\u(?:000[9a-d]|202[89]))/)
+                .map((part, i) => (i % 2 ? part : originsOnly(part)))
+                .join('');
+            fields[key] = safe(shown);
+          } else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
         }
         detail = JSON.stringify(fields);
       } catch {
