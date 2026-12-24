@@ -657,6 +657,12 @@ export default function RepoToolingPage() {
                     ) : (
                       <span className="text-xs text-neutral-400">(not pinnable)</span>
                     )}
+                    {opt.value === 'intelephense-extended' && (
+                      <InlineMarkdown
+                        className="basis-full text-xs text-neutral-400"
+                        body="Also gives Codex, Gemini and Antigravity read-only PHP navigation."
+                      />
+                    )}
                   </div>
                 );
               })}

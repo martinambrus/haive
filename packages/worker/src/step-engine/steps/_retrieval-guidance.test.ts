@@ -8,8 +8,10 @@ import {
   buildRetrievalGuidance,
   retrievalGuidanceLines,
   retrievalGuidanceLinesFor,
+  SERENA_SWAPS,
   type RetrievalAxes,
 } from './_retrieval-guidance.js';
+import { SERENA_MCP_TOOLS } from '../../sandbox/serena-mcp-pin.js';
 
 describe('agentGuidanceIds', () => {
   it('reads every marker id once, in code-unit order, and nothing from prose', () => {
@@ -327,6 +329,57 @@ describe('adaptRetrievalProtocol', () => {
   it('leaves surrounding prose alone', () => {
     const prompt = 'The task may legitimately discuss LSP and rag_search architecture.';
     expect(adaptRetrievalProtocol(prompt, { supportsLsp: false, ragWired: false })).toBe(prompt);
+  });
+});
+
+describe('haive-serena guidance', () => {
+  const LINES = [
+    '   If your tool list has the haive-serena tools (read-only, PHP only), ground PHP code with them too:',
+    '   `get_symbols_overview`, `find_symbol`, `find_declaration`, `find_referencing_symbols` and',
+    '   `get_diagnostics_for_file`. Each call names ONE file: find it with grep first, then `find_declaration`',
+    '   and `find_referencing_symbols` follow a symbol across the repository. They do not answer for vendor/',
+    '   or gitignored code, so grep there; an empty answer is not proof of absence.',
+  ];
+  const NO_LSP = [
+    { supportsLsp: false, ragWired: true },
+    { supportsLsp: false, ragWired: false },
+  ];
+
+  it('renders each no-LSP arm with the lines before item 3', () => {
+    expect(SERENA_SWAPS).toHaveLength(NO_LSP.length);
+    NO_LSP.forEach((axes, i) => {
+      const arm = buildRetrievalGuidance(axes);
+      const at = arm.findIndex((line) => line.startsWith('3. '));
+      const [plain, serena] = SERENA_SWAPS[i]!;
+      expect(plain).toBe(arm.join('\n'));
+      expect(serena).toBe([...arm.slice(0, at), ...LINES, ...arm.slice(at)].join('\n'));
+      expect(serena.split('\n')).not.toContain('');
+    });
+  });
+
+  it('names exactly the tools the server offers', () => {
+    for (const [plain, serena] of SERENA_SWAPS) {
+      const added = serena.split('\n').filter((line) => !plain.split('\n').includes(line));
+      const names = added.join('\n').matchAll(/`([^`]+)`/g);
+      expect([...new Set([...names].map((m) => m[1]))].sort()).toEqual(
+        [...SERENA_MCP_TOOLS].sort(),
+      );
+    }
+  });
+
+  it('leaves the LSP arms untouched', () => {
+    for (const axes of AXES.filter((a) => a.supportsLsp)) {
+      const arm = buildRetrievalGuidance(axes).join('\n');
+      for (const [plain] of SERENA_SWAPS) expect(arm).not.toContain(plain);
+    }
+  });
+
+  it.each(AXES)('turns a stored rendering back for %o', (axes) => {
+    for (const [, serena] of SERENA_SWAPS) {
+      expect(adaptRetrievalProtocol(`before\n${serena}\nafter`, axes)).toBe(
+        `before\n${buildRetrievalGuidance(axes).join('\n')}\nafter`,
+      );
+    }
   });
 });
 

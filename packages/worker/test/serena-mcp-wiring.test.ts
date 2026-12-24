@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
+import { ONBOARDING_TOOLING_SCHEMA_VERSION } from '@haive/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
 import type { DockerRunner } from '../src/sandbox/docker-runner.js';
@@ -17,7 +19,15 @@ const db = {
         type: 'workflow',
       }),
     },
-    repositories: { findFirst: async () => ({ lspServers: ['php'] }) },
+    repositories: {
+      findFirst: async () => ({
+        lspServers: ['php'],
+        onboardingTooling: {
+          schemaVersion: ONBOARDING_TOOLING_SCHEMA_VERSION,
+          tooling: { ragMode: 'internal' },
+        },
+      }),
+    },
     envTemplates: { findFirst: async () => undefined },
     taskSteps: { findFirst: async () => undefined },
     taskEvents: { findMany: async () => [] },
@@ -32,6 +42,7 @@ const db = {
 } as unknown as Database;
 
 beforeEach(() => {
+  vi.stubEnv('CONFIG_ENCRYPTION_KEY', randomBytes(32).toString('hex'));
   vi.spyOn(configService, 'getNumber').mockImplementation(async (_key, fallback) => fallback!);
   vi.spyOn(configService, 'getBoolean').mockImplementation(async (_key, fallback) => fallback!);
 });
@@ -82,6 +93,14 @@ describe('haive-serena in resolveMcpExtraFiles', () => {
     const { mcp, servers } = await resolve('antigravity', false);
     expect(servers).not.toHaveProperty('haive-serena');
     expect(mcp.serenaDeclared).toBeUndefined();
+  });
+
+  it.each([
+    [true, '1'],
+    [false, '0'],
+  ])('tells haive-rag whether navigation exists, layer=%s', async (label, expected) => {
+    const { servers } = await resolve('antigravity', label);
+    expect(servers['haive-rag']).toMatchObject({ env: { HAIVE_LSP_AVAILABLE: expected } });
   });
 
   it('leaves claude unchanged', async () => {
