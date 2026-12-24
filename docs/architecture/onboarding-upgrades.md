@@ -186,7 +186,8 @@ refresh never reached (a symlink it refused) is not staged, and a mirror that fa
 the plan was empty removes nothing. A path that names git data is left out of the plan, whether a step recorded it or HEAD lists it, because git rejects an alias spelling such as `.GIT./x` as an invalid path and fails the whole `add`, and adds nothing for `.git/x`; a quarantine move with such a source or target is left out whole (`repoRel` in `_stage-paths.ts` returns none for it). A quarantine target under `<agents>-legacy/` is staged only when its source is in HEAD, together with
 the source's deletion: an agent git never tracked is the person's file, and its move is theirs to
 commit. A removal is staged with `git rm --cached --ignore-unmatch` from a record, and only while the
-path is still absent from disk, never with `add -u <dir>`. The legacy knowledge
+path is still absent from disk, never with `add -u <dir>`. Both also add the removals an onboarding
+reset recorded, which no step of the task did ([Onboarding reset](onboarding-reset.md)). The legacy knowledge
 move (`.claude/knowledge_base` and `.claude/learnings` into `.haive-data/`, done by 08's `detect`) has
 no record, so a Retry of 08 cannot lose it: 12 reads it from git and the disk. A file tracked in HEAD
 under a legacy directory and gone from disk has its deletion staged, and so is the file now at
