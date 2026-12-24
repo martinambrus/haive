@@ -25,6 +25,21 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe('database snapshot', () => {
+  it('is created owner-only, with the path an argument rather than script text', async () => {
+    builderExec.mockResolvedValue({ stdout: '' });
+    await withOneShotOwner('haive', () => snapshotVolume('pg', '/snapshots', 'pg.tgz'));
+    const argv: string[] = builderExec.mock.calls.find((call) => call[1][0] === 'run')![1];
+    expect(argv.slice(argv.indexOf('alpine:3') + 1)).toEqual([
+      'sh',
+      '-c',
+      'umask 077 && exec tar czf "$1" -C /from .',
+      'sh',
+      '/to/pg.tgz',
+    ]);
+  });
+});
+
 describe('one-shot ownership after an updater dies', () => {
   const install = 'haive.install';
   const attempt = 'org.haive.updater.attempt';

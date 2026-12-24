@@ -384,6 +384,44 @@ describe('bundle preflight', () => {
     expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(value);
     expect(JSON.stringify(vi.mocked(journal.startRun).mock.calls)).not.toContain(value);
   });
+  it('ends with a summary on stderr naming the new mail login, never its password', async () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(run.readEnvVar).mockImplementation(async (_file, key) =>
+      key === 'HAIVE_INSTALL_DIR_HOST' ? '/home/op/haive' : '1.0.0',
+    );
+    expect(await main()).toBe(0);
+    expect(stderr).toHaveBeenCalledOnce();
+    const summary = String(stderr.mock.calls[0]![0]);
+    expect(summary).toContain('Upgrade complete: 1.0.0 -> 9.9.9.');
+    expect(summary).toContain('new .env keys (MAILPIT_UI_PASSWORD)');
+    expect(summary).toContain(
+      'The mail UI now needs a login: user haive, password is MAILPIT_UI_PASSWORD in /home/op/haive/.env',
+    );
+    const value = (await readFile(join(dir, '.env'), 'utf8')).match(
+      /^MAILPIT_UI_PASSWORD=(.+)$/m,
+    )![1]!;
+    expect(summary).not.toContain(value);
+    // Stdout stays one JSON object per line.
+    for (const [line] of vi.mocked(console.log).mock.calls) JSON.parse(String(line));
+  });
+  it('says nothing about a mail login when the key was already there', async () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await writeFile(
+      join(dir, '.env'),
+      `${env}MAILPIT_UI_PASSWORD=${randomBytes(24).toString('hex')}\n`,
+    );
+    expect(await main()).toBe(0);
+    expect(String(stderr.mock.calls[0]![0])).not.toContain('mail UI');
+  });
+  it('summarizes a rolled-back upgrade', async () => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(run.phaseVerify).mockResolvedValue(false);
+    vi.spyOn(run, 'rollback').mockResolvedValue(undefined);
+    expect(await main()).toBe(5);
+    expect(String(stderr.mock.calls[0]![0])).toContain(
+      'did not complete and was rolled back: this install runs 1.0.0',
+    );
+  });
   it.each(['http', 'https-downgrade'])(
     'bundle refuses an insecure manifest transport even with override: %s',
     async (transport) => {
