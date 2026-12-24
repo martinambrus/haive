@@ -1598,7 +1598,7 @@ Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per
 
 ### T887 · fix · Fix attempts are scored on the wrong round, so almost all read "not checked"
 
-status: in review 2026-12-24 (#1618) · kind: fix · found: night run 2026-12-24, from stored scores · priority: P3
+status: done 2026-12-24 (#1618, installed) · kind: fix · found: night run 2026-12-24, from stored scores · priority: P3
 
 22 of 23 stored reviewer targets were `not_checked`. When 08b changes a test it opens a round without step 07, and the reviews of the fix run there, while the score read only the attempt's own round (`_fix-attempts.ts`). Agents also wrote the heading they saw ("Security") instead of the reviewer id. Owed after the install: read the scores of the next real fix rounds.
 
@@ -2088,6 +2088,8 @@ status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 2
 Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
 
 Added 2026-12-22 (T873 driver, #1585), PRE-EXISTING, low: wall-time assertions against `docs/architecture/testing.md` in `packages/shared/test/normalize-content.test.ts` ~:38, `trim-glob-slashes.test.ts` ~:64, `logger-error-paths.test.ts` ~:82, `project-state-codec.test.ts` ~:156 and `packages/shared/src/project-state/settings.test.ts` ~:293. They take 0 to 22 ms against 1 to 2 s bounds, so they are unlikely to fail. Fix: bound CPU time or count work, as #1585 did for the redaction scan.
+
+Added 2026-12-24, PRE-EXISTING: `packages/worker/test/benchmark-enforcement.test.ts` ~:124 runs 23 measurements in one test under its own 10 s limit, half the worker default, and timed out in two loaded full runs (about 2 s alone). After a timeout it can write into the output of the next test. Fix: one test per field at the default limit.
 
 ### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+62)
 
