@@ -1307,7 +1307,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:16Z · last: 
 
 ### T825 · FNF[VL-P1] · check-tamper observation: leftovers after P1 (+13)
 
-status: open (VL-P1 landed #1441 2026-12-15) · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:21Z · last: 2026-12-24T22:21Z · (fixing items 3-5, 7, 10-13; 1, 2, 6, 8, 9 to be parked) · VL-P1 landed #1441 2026-12-15 · kind: fnf · found: VL-P1 reviews 2-3 (2026-12-14) · priority: P4
 
 1. `wouldRequireAcceptance` ignores a pass's omitted flags, and sibling DAG worktrees share high-water identities for the same path and marker (`_check-tamper.ts` ~:408). Matters only for enforce (plan D5). REGRESSION (P1-added).
 2. On mode, P6's taint and `protectedChanged` logic sees P1's wider path class (`_fix-test-store.ts` ~:536), so a masked P1-added path stops later content retention for the whole task. Accepted in fix round 2; REGRESSION, rare.
