@@ -12,9 +12,10 @@ export interface OnboardingResetRemoval {
   oid: string;
 }
 
-const MAX_ENTRIES = 10_000;
-const MAX_PATH_BYTES = 512 * 1024;
-const PATHSPEC_CHUNK_BYTES = 64 * 1024;
+/** Bounds on the record, so a reset cannot store, or hand git, an unbounded list. */
+export const RESET_REMOVAL_LIMITS = { entries: 10_000, pathBytes: 512 * 1024 } as const;
+/** The most bytes of pathspecs one git argv holds. */
+export const PATHSPEC_CHUNK_BYTES = 64 * 1024;
 const BLOB_MODES = new Set(['100644', '100755', '120000']);
 
 /** A path as it may be recorded and named to git, or null. The rule of `repoRel` in the worker's
@@ -53,6 +54,7 @@ export function mergeResetRemovals(
   stored: unknown,
   fresh: readonly OnboardingResetRemoval[],
   moved: readonly string[],
+  limits: { entries: number; pathBytes: number } = RESET_REMOVAL_LIMITS,
 ): { entries: OnboardingResetRemoval[]; omitted: number } {
   const byPath = new Map<string, string>();
   for (const { path, oid } of [...readResetRemovals(stored), ...fresh]) byPath.set(path, oid);
@@ -64,7 +66,7 @@ export function mergeResetRemovals(
   let bytes = 0;
   for (const [path, oid] of all) {
     bytes += Buffer.byteLength(path);
-    if (entries.length >= MAX_ENTRIES || bytes > MAX_PATH_BYTES) break;
+    if (entries.length >= limits.entries || bytes > limits.pathBytes) break;
     entries.push({ path, oid });
   }
   return { entries, omitted: all.length - entries.length };

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PATHSPEC_CHUNK_BYTES,
+  RESET_REMOVAL_LIMITS,
   literalPathspecChunks,
   mergeResetRemovals,
   parseHeadBlobs,
@@ -70,24 +72,24 @@ describe('merging a reset into the record', () => {
     expect(merged.entries).toEqual([entry('dirt')]);
   });
 
-  it('caps the entry count', () => {
-    const fresh = Array.from({ length: 10_002 }, (_, i) => ({
-      path: `f${String(i).padStart(5, '0')}`,
-      oid: OID,
-    }));
-    const merged = mergeResetRemovals(null, [...fresh].reverse(), []);
+  it('caps the entry count, keeping the first paths in order', () => {
+    const fresh = ['d', 'b', 'a', 'c'].map((path) => ({ path, oid: OID }));
+    const merged = mergeResetRemovals(null, fresh, [], { entries: 2, pathBytes: 100 });
+    expect(merged.entries.map((e) => e.path)).toEqual(['a', 'b']);
     expect(merged.omitted).toBe(2);
-    expect(merged.entries).toEqual(fresh.slice(0, 10_000));
   });
 
-  it('caps the path bytes', () => {
-    const fresh = Array.from({ length: 600 }, (_, i) => ({
-      path: `${String(i).padStart(4, '0')}${'x'.repeat(1020)}`,
-      oid: OID,
-    }));
-    const merged = mergeResetRemovals(null, fresh, []);
-    expect(merged.entries).toHaveLength(512);
-    expect(merged.omitted).toBe(88);
+  it('caps the path bytes, not the characters', () => {
+    const fresh = ['aaaa', 'éé', 'zzzz'].map((path) => ({ path, oid: OID }));
+    const merged = mergeResetRemovals(null, fresh, [], { entries: 100, pathBytes: 11 });
+    // In order: aaaa (4 bytes), zzzz (4), éé (4). The third would reach 12.
+    expect(merged.entries.map((e) => e.path)).toEqual(['aaaa', 'zzzz']);
+    expect(merged.omitted).toBe(1);
+  });
+
+  it('has these production limits', () => {
+    expect(RESET_REMOVAL_LIMITS).toEqual({ entries: 10_000, pathBytes: 524_288 });
+    expect(PATHSPEC_CHUNK_BYTES).toBe(65_536);
   });
 });
 
