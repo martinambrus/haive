@@ -34,7 +34,7 @@ async function invocationSelect(): Promise<Record<string, SQL>> {
   return selected.find((fields) => 'identityKnown' in fields)!;
 }
 
-it('counts as reported only the runs that named a model', async () => {
+it('counts as comparable only the runs whose requested and served models are both known', async () => {
   const fields = await invocationSelect();
   const render = (field: SQL) => new PgDialect().sqlToQuery(field).sql;
   expect(render(fields.identityKnown!)).toContain(`->> 'match' in ('exact', 'differs')`);

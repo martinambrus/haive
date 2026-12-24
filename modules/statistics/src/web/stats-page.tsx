@@ -1936,7 +1936,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 <StatTile
                   label="Model mismatch"
                   value={formatCount(reliability.invocations.identityDiffers)}
-                  hint={`of ${formatCount(reliability.invocations.identityKnown)} reported`}
+                  hint={`of ${formatCount(reliability.invocations.identityKnown)} comparable`}
                 />
               </div>
 
