@@ -2057,7 +2057,7 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 
 ### T858 · FNF[T852] · Step-summary recovery leftovers (+6)
 
-status: open · kind: fix · found: T852 review (2026-12-17) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T21:52Z · last: 2026-12-24T21:52Z · (owner allowed lows on this PC 2026-12-24; items 1-5 and 7) · kind: fix · found: T852 review (2026-12-17) · priority: P4
 
 Items left by T852 (the sweep that re-dispatches unstarted summary invocations whose job is gone):
 
