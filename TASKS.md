@@ -1486,7 +1486,7 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
-status: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · priority: P4
+status: [parked: diminishing returns] 2026-12-24 (open members: one bounded extra reopen after a crash redelivery of an auto-submitted gate 3, which the person resubmits, and a cosmetic log line; triaged by TASKS_02; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · priority: P4
 
 - `worker/src/step-engine/step-runner.ts:4367` and `:4851`: the runner mutates the schema `form()` returns (`fields.unshift` of notice fields), so a step returning a shared constant form keeps notice fields across calls. It broke a zero-field runner control until the test built a fresh schema; production exposure unverified. PRE-EXISTING. Fix: copy before injecting.
 - `step-runner.ts:4435` (T817): `autoSubmitted` lives only in the job pass, so a crash-redelivered auto-submitted gate 3 can reopen once instead of committing. REGRESSION, bounded to one reopen. Fix if it shows: persist the flag with the row's form values.
@@ -2415,7 +2415,7 @@ Parked 2026-12-17 (premise check on the dev data, read-only counts): item 10, no
 
 ### T800 · FNF[T144] · RAG ranking ties order nondeterministically; the eval fixture cannot measure duplication
 
-status: open for items 3 and 4 (items 1, 2, 5 MERGED 2026-12-24 as #1609 `65955e04a`, installed 2026-12-24) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
+status: [parked: diminishing returns] 2026-12-24 (open members: the eval fixture cannot measure duplication (measurement tooling, not a defect) and a follow-up that applies only if collapse is revived; triaged by TASKS_02; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open for items 3 and 4 (items 1, 2, 5 MERGED 2026-12-24 as #1609 `65955e04a`, installed 2026-12-24) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
 
 1. `packages/shared/src/rag/search.ts` ~:438 numbers identifier rows with `, id` as a tie-break, but the cutting `ORDER BY ... LIMIT` (~:451) has none, so among tied scores at the cap the kept set may not match the assigned rank. PRE-EXISTING.
 2. `search.ts` ~:660 (hybrid, `LIMIT $8`), ~:750 and ~:782 (lexical branches): `ORDER BY rrf DESC` has no tie-break, so equal-rrf rows order nondeterministically between runs. PRE-EXISTING.
