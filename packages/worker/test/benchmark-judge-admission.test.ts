@@ -1,4 +1,5 @@
 import { CohortRefusal } from '../src/benchmark/cohort.js';
+import { ArtifactRefusal, type ArtifactStore } from '../src/benchmark/artifacts.js';
 import { ChildLaunchError } from '../src/benchmark/isolated-runtime.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -705,6 +706,16 @@ describe('refusals before any spend', () => {
     const artifacts = await openArtifacts({ blobBytes: 100 });
     const w = await world(undefined, { artifacts });
     expect(await run(w)).toMatchObject({ code: 'prompt_refused', detail: 'too_large' });
+    refusedBeforeSpend(w);
+  });
+  it('a prompt the secret scan refuses names the rule', async () => {
+    const artifacts = {
+      putBlob: async () => {
+        throw new ArtifactRefusal('secret', undefined, { rule: 'provider key', line: 1 });
+      },
+    } as unknown as ArtifactStore;
+    const w = await world(undefined, { artifacts });
+    expect(await run(w)).toMatchObject({ code: 'prompt_refused', detail: 'secret_provider_key' });
     refusedBeforeSpend(w);
   });
   it('a preflight refusal leaves no reservation and no spend', async () => {

@@ -1380,8 +1380,11 @@ The order is:
 Finalized calibration and candidate rows are reused on resume with no send. A reserved but unsent row is sent once.
 The result event then reports the combined head (status `graded`).
 
-A chain refusal keeps the pending native grade and its ref in the event and adds a refusal line (code, plus `detail` for
-a runtime refusal). A judge-port construction failure closes the whole runtime: later finalized slots print their events as `unavailable`
+A chain refusal keeps the pending native grade and its ref in the event and adds a refusal line: code, plus a closed
+`detail` naming the cause where one exists (a runtime or judge admission code; for `unqualified` the observation's
+exclusions or outcome, or the gate failure codes; `secret_<rule>` when the secret scan refuses the judge prompt, which is
+stored nowhere).
+A judge-port construction failure closes the whole runtime: later finalized slots print their events as `unavailable`
 with that refusal and no grading; refused, in-flight and lost-claim entries keep their own lines.
 
 An abort stops new judge sends. A calibration slot finalized unsent by the abort is never re-sent, so that experiment

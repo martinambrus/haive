@@ -1,5 +1,6 @@
 import './support/benchmark-enforcement-fake.js';
 import { randomBytes } from 'node:crypto';
+import { sha256 } from '@haive/module-benchmarks/pack-codec';
 import { describe, expect, it, vi } from 'vitest';
 import { setupJudgedChain, world } from './support/benchmark-bench-judged-chain-fixture.js';
 import { ReplayRefusal } from '../src/benchmark/replay.js';
@@ -28,7 +29,12 @@ describe('bench run terminal judged refusals', () => {
       const result = await w.invoke();
       expect(result.code).toBe(3);
       expect(result.lines).toContainEqual(
-        expect.objectContaining({ result: 'refused', code: 'proof_refused', cleanupCode }),
+        expect.objectContaining({
+          result: 'refused',
+          code: 'proof_refused',
+          detail: 'store_unreachable',
+          cleanupCode,
+        }),
       );
       expect(w.judge.execute).not.toHaveBeenCalled();
     },
@@ -84,9 +90,35 @@ describe('bench run terminal judged refusals', () => {
     });
     const result = await w.invoke();
     expect(result.code).toBe(3);
-    expect(result.lines).toContainEqual(expect.objectContaining({ code: 'unqualified' }));
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({ code: 'unqualified', detail: 'failed' }),
+    );
     expect(w.judge.execute).toHaveBeenCalledOnce();
     expect([...w.judges.rows.values()].every((r) => r.kind === 'calibration')).toBe(true);
+  });
+  it('names the exclusion that stopped a calibration observation', async () => {
+    const w = await world();
+    const execute = vi.mocked(w.judge.execute).getMockImplementation()!;
+    vi.mocked(w.judge.execute).mockImplementation(async (req, opts) => {
+      const evidence = await execute(req, opts);
+      evidence.isolation!.delivered = { promptSha256: sha256('another prompt') };
+      return evidence;
+    });
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({ code: 'unqualified', detail: 'prompt_mismatch' }),
+    );
+  });
+  it('names the preflight refusal of a calibration call', async () => {
+    const w = await world();
+    vi.mocked(w.judge.preflight).mockResolvedValue({ ok: false, code: 'runtime_mismatch' });
+    const result = await w.invoke();
+    expect(result.code).toBe(3);
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({ code: 'preflight_refused', detail: 'runtime_mismatch' }),
+    );
+    expect(w.judge.execute).not.toHaveBeenCalled();
   });
   it.each([
     'corpus_invalid',

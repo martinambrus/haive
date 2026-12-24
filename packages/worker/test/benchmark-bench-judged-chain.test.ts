@@ -216,7 +216,9 @@ describe('bench run judged chain', () => {
     });
     const result = await w.invoke();
     expect(result.code).toBe(3);
-    expect(result.lines).toContainEqual(expect.objectContaining({ code: 'unqualified' }));
+    expect(result.lines).toContainEqual(
+      expect.objectContaining({ code: 'unqualified', detail: 'wrong_enum,order_flip' }),
+    );
     expect([...w.judges.rows.values()].every((r) => r.kind === 'calibration')).toBe(true);
     expect(w.judge.execute).toHaveBeenCalledTimes(14);
     expect(result.events.every((e) => e.gradeState === 'not_run' && e.gradeRef !== null)).toBe(
