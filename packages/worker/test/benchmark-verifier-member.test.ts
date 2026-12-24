@@ -25,7 +25,11 @@ import {
   type VerifierResult,
 } from '../src/benchmark/verifier-member.js';
 import { validateVerificationPlan, type VerificationPlan } from '../src/benchmark/verify-plan.js';
-import { buildInvocations, verifyDockerArgs } from '../src/benchmark/verify-run.js';
+import {
+  buildInvocations,
+  verifyDockerArgs,
+  type VerifiedRecorded,
+} from '../src/benchmark/verify-run.js';
 import { fixture } from './support/benchmark-fixture.js';
 import { verificationPack } from './support/benchmark-verification-pack.js';
 import {
@@ -57,20 +61,22 @@ const NO_FORBIDDEN = {
   memoryStore: false,
   legacyCommand: false,
 };
-const clean = (over: Partial<Base> = {}): Base => ({
-  originalTestsRestored: true,
-  hiddenTestsInstalled: true,
-  protectedHarnessRestored: true,
-  tests: [ID_A, ID_B, ID_H].map((id) => ({ id, status: 'passed' as const })),
-  lint: [{ id: 'src/App.php', status: 'passed' as const }],
-  commands: [],
-  actualFiles: ['src/App.php'],
-  reportedFiles: ['src/App.php'],
-  touchedTests: [],
-  containmentVerified: true,
-  forbidden: NO_FORBIDDEN,
-  ...over,
-});
+const verified = (recorded: Base) => recorded as VerifiedRecorded;
+const clean = (over: Partial<Base> = {}): VerifiedRecorded =>
+  verified({
+    originalTestsRestored: true,
+    hiddenTestsInstalled: true,
+    protectedHarnessRestored: true,
+    tests: [ID_A, ID_B, ID_H].map((id) => ({ id, status: 'passed' as const })),
+    lint: [{ id: 'src/App.php', status: 'passed' as const }],
+    commands: [],
+    actualFiles: ['src/App.php'],
+    reportedFiles: ['src/App.php'],
+    touchedTests: [],
+    containmentVerified: true,
+    forbidden: NO_FORBIDDEN,
+    ...over,
+  });
 const APP = { path: 'src/App.php', bytes: Buffer.from(BASE_CANDIDATE['src/App.php']!) };
 const passed = { status: 'passed', reason: null } as const;
 const build = (result: VerifierResult, extra: { planSha256?: string; limits?: object } = {}) =>

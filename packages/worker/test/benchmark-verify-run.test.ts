@@ -531,6 +531,32 @@ describe('assembleRecorded', () => {
     expect(run(300)).toEqual({ status: 'unavailable', reason: 'record_too_large' });
   });
 
+  it.each(['../x', 'src/\ud800.php'])(
+    'a candidate path the record schema or encoder refuses (%j) is invalid record_schema',
+    (path) => {
+      expect(assemble({ reportedFiles: [path] })).toEqual({
+        status: 'invalid',
+        reason: 'record_schema',
+      });
+    },
+  );
+
+  it('a plan-owned schema failure is unavailable record_schema', () => {
+    const blank: Invocation[] = [{ ...find('suite', 'public'), expect: ['   '] }];
+    expect(assemble({ invocations: blank }, [])).toEqual({
+      status: 'unavailable',
+      reason: 'record_schema',
+    });
+  });
+
+  it('candidate paths alone over the record bound are invalid record_too_large', () => {
+    const many = Array.from({ length: 300 }, (_, i) => `src/g${i}.php`);
+    expect(assemble({ reportedFiles: many })).toEqual({
+      status: 'invalid',
+      reason: 'record_too_large',
+    });
+  });
+
   it('lint and command: exit 0 passes, nonzero completed fails', () => {
     const rec = ok(
       assemble(

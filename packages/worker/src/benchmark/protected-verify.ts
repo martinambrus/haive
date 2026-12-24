@@ -1,6 +1,5 @@
 import { logger } from '@haive/shared';
 import { lstatNoFollow, readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
-import type { RecordedResult } from '@haive/module-benchmarks/graders';
 import type { LimitOverrides } from '@haive/module-benchmarks/pack-codec';
 import type { Materialized } from './protected-materialize.js';
 import { snapshotTree } from './mutation.js';
@@ -27,6 +26,7 @@ import {
   verifyDockerArgs,
   type Invocation,
   type InvocationResult,
+  type VerifiedRecorded,
 } from './verify-run.js';
 import { isLintedFile } from './verification-paths.js';
 
@@ -87,7 +87,7 @@ export type ProtectedVerifyEvidence = {
 export type ProtectedVerifyResult =
   | {
       status: 'ok';
-      recorded: Omit<RecordedResult, 'changedFiles'>;
+      recorded: VerifiedRecorded;
       evidence: ProtectedVerifyEvidence;
       /** Outcomes recorded `failed` because the candidate's own run faulted after a passing canary. */
       candidateFaults?: number;
