@@ -707,4 +707,18 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
       h.realQueue = undefined;
     }
   });
+
+  it('S23: recaps turned off for the task supersede the unstarted summary without an attempt', async () => {
+    const { task, inv } = await seed({}, { summaryLlmEnabled: false });
+    const dir = await scratch.ensureTaskScratchWorkspace(owner, task.id);
+    expect(await sweep()).toBe(0);
+    const ended = (await run(inv.id))!;
+    expect(ended.endedAt).not.toBeNull();
+    expect(ended.supersededAt).not.toBeNull();
+    expect(ended.exitCode).toBe(-1);
+    expect(ended.errorMessage).toBe('Step summaries were turned off for this task before recovery');
+    expect(h.adds).toEqual([]);
+    expect(await db.select().from(schema.taskEvents)).toEqual([]);
+    await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });

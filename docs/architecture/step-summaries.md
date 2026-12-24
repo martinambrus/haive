@@ -128,7 +128,9 @@ auth copies once the row has ended.
 
 Recovery rebuilds only the CLI command from the stored effective prompt, provider and
 effort, using that provider's current configuration. It does not choose another provider
-or append guidance to the prompt again. Normal dispatch and recovery share
+or append guidance to the prompt again. A task whose recaps were turned off
+(`tasks.summary_llm_enabled`) is not re-dispatched: its row is ended and superseded, so
+the step card reports no failed recap. Normal dispatch and recovery share
 `queues/cli-invocation-jobs.ts` for enqueue options, including the current backlog/vote
 priority and fair-scheduling switch. That module also owns the live-job reader and its
 MEASURED BullMQ state rationale. The recap keeps its no-MCP/tool-disable preference,

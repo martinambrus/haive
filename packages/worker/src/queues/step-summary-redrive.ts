@@ -143,7 +143,10 @@ export async function redriveStepSummaries(
           !step.endedAt ||
           step.endedAt.getTime() > row.createdAt.getTime();
         const refusedTask = task.status === 'failed' || (!terminal && task.deadAt);
+        // The user's "recaps off" switch. Superseded as well as ended: not a failed recap to show.
+        const turnedOff = task.summaryLlmEnabled === false;
         if (
+          turnedOff ||
           attempts.length >= (opts.maxAttempts ?? SUMMARY_REDRIVE_MAX) ||
           staleStep ||
           refusedTask
@@ -152,12 +155,15 @@ export async function redriveStepSummaries(
             .update(inv)
             .set({
               endedAt: new Date(),
+              ...(turnedOff ? { supersededAt: new Date() } : {}),
               exitCode: -1,
-              errorMessage: staleStep
-                ? 'Step summary target was replaced before recovery'
-                : refusedTask
-                  ? 'Step summary task no longer permits execution'
-                  : 'Step summary re-dispatch limit reached before the invocation could start',
+              errorMessage: turnedOff
+                ? 'Step summaries were turned off for this task before recovery'
+                : staleStep
+                  ? 'Step summary target was replaced before recovery'
+                  : refusedTask
+                    ? 'Step summary task no longer permits execution'
+                    : 'Step summary re-dispatch limit reached before the invocation could start',
             })
             .where(and(eq(inv.id, row.id), unstartedSummary()));
           return { ended: true as const, taskId: row.taskId };
