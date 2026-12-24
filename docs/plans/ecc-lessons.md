@@ -613,6 +613,11 @@ binary attributes, effective secret-path policy and scratch-index cleanup.
    reply shapes cannot bypass it. Gate 2 renders the incomplete finding only, so its form schema
    and parked forms need no back-fill. **Measure:** missing dimensions per peer pass from stored
    outputs over the next review passes.
+   **Measured 2026-12-24:** all 10 stored peer passes with `peer.checks` since the deploy carry the
+   14 dimensions (101 pass, 4 finding, 35 not applicable), so 0 missing dimensions per peer pass.
+   F2's and F4's measures still have no input at the standard level: 3 standard passes since
+   2026-12-16, none refuting, 0 of 13 findings blocking (baseline before: 334 passes, 234 refuting,
+   4.36 panels per refuting pass, 306 of 1368 blocking findings refuted).
 5. **Criteria lines (F6).** Implemented 2026-12-16. Developer Experience gains "a comment's
    factual claim matches the code it describes". Stability gains "no fallback that turns an error into a valid-looking empty value
    (empty list, null, default object) unless the spec asks for it". Type invariants become an
