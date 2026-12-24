@@ -1515,9 +1515,10 @@ The composed build copies these application-owned assets through `writeSerenaMcp
 path-based filesystem calls read trusted image assets and copy them into the worker's own
 temporary build directory, never a repository. `fs-ratchet.json` records those two calls. The core
 identity excludes root-level `serena-*` assets and `install-serena-mcp.sh`: additions and bumps
-change only eligible composed images. The worker Dockerfile still copies the whole context,
-so these files remain available for runtime composition. Core files and pinned build args
-still change the core identity and per-provider tags.
+change only eligible composed images. A core file must therefore never be named like that:
+`sandbox-core-image.test.ts` fails when the core Dockerfile copies a file the identity skips. The
+worker Dockerfile still copies the whole context, so these files remain available for runtime
+composition. Core files and pinned build args still change the core identity and per-provider tags.
 
 Pins and fixed image paths:
 
