@@ -509,7 +509,8 @@ export const promptGuidanceStep = {
 
       // Already steering this step. Record the recurrence per stored row and move on -- the user
       // was not asked about it, so neither a keep nor a tombstone can be read from the form. The
-      // outcome is recomputed from the database, never read from the cached detect output.
+      // outcome is recomputed from the database, never read from the cached detect output; the
+      // counts take the outcome the record holds, which on a retry is the one first recorded.
       if (c.disposition === 'active') {
         const report = reports.get(c.fingerprint);
         const rows = (await loadActiveRows(ctx, repositoryId, c.fingerprint)).sort((a, b) =>
@@ -522,7 +523,7 @@ export const promptGuidanceStep = {
             row.id,
             report?.invocationId ?? null,
           );
-          await recordGuidanceRecurrence(ctx.db, {
+          const outcome = await recordGuidanceRecurrence(ctx.db, {
             taskId: ctx.taskId,
             taskStepId: ctx.taskStepId,
             item: { id: row.id, stepId: row.stepId },
@@ -530,8 +531,8 @@ export const promptGuidanceStep = {
             reportedBy: report?.stepId ?? c.sourceStep,
             attempt: { round: ctx.round ?? 0, generation: ctx.rerunGeneration ?? 0 },
           });
-          if (classification.outcome === 're_raised_after_injection') reRaisedAfterInjection += 1;
-          else if (classification.outcome === 'injection_unrecorded') injectionUnrecorded += 1;
+          if (outcome === 're_raised_after_injection') reRaisedAfterInjection += 1;
+          else if (outcome === 'injection_unrecorded') injectionUnrecorded += 1;
           else observedNotInjected += 1;
         }
         recurred += 1;
