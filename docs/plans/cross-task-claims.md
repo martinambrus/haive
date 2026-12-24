@@ -3,7 +3,9 @@
 > Status: slice 1 shipped 2026-12-13 in #1432 (read-only claims, overlap events, task-page panel, kill switch
 > `CROSS_TASK_CLAIMS_ENABLED`, migration `0259`; topic file `docs/architecture/cross-task-claims.md`). Slice 2
 > shipped 2026-12-22 (8 PRs, the last #1581; resume repair #1590) behind `CROSS_TASK_PARK_ENABLED` (default off) and was
-> tested live on 2026-12-23; its build order and settled defaults are under Slices. Slices 3 to 5 not started. Planned 2026-12-07 against `main` at `bac4fc700`.
+> tested live on 2026-12-23; its build order and settled defaults are under Slices. Slice 3: the "already changed by
+> another task" block is built; the new-overlap flags follow. Slices 4 and 5 not started. Planned 2026-12-07 against
+> `main` at `bac4fc700`.
 >
 > Owner decisions (2026-12-07, brainstormed in one session):
 > - Response to an overlap is the **partial park** (DAG issues that collide wait, the rest run).

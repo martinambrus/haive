@@ -55,6 +55,7 @@ import { CONFIG_KEYS, configService } from './config/config.service.js';
 import {
   boundClaimPaths,
   claimOverlap,
+  isClaimHotspot,
   MAX_TASK_CLAIM_FILES,
   TASK_CLAIM_TERMINAL_STATUSES,
   type TaskClaimView,
@@ -472,6 +473,59 @@ export async function readTaskClaims(
       },
     ];
   });
+}
+
+/** What one later claim changed, as the holder's agent may see it. No ids, and a title only for the
+ * reader's own task. */
+export interface WaiterChange {
+  title?: string;
+  files: string[];
+  truncated: boolean;
+}
+
+/** Changes by claims made after this task's, waiters that touched a file it claims first. */
+export async function readWaiterChanges(
+  db: Database,
+  taskId: string,
+  maxFiles = MAX_TASK_CLAIM_FILES,
+): Promise<WaiterChange[]> {
+  if (!(await claimsEnabled())) return [];
+  const task = await db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { repositoryId: true, type: true, userId: true },
+  });
+  if (!task?.repositoryId || task.type !== 'workflow') return [];
+  const claims = await liveClaims(db, task.repositoryId, maxFiles);
+  const id = canonicalUuid(taskId);
+  const index = claims.findIndex((claim) => claim.taskId === id);
+  const self = claims[index];
+  if (!self) return [];
+  const repo = await db.query.repositories.findFirst({
+    where: eq(schema.repositories.id, task.repositoryId),
+    columns: { claimHotspots: true },
+  });
+  const mine = new Set([...self.expectedFiles, ...self.actualFiles]);
+  return claims
+    .slice(index + 1)
+    .flatMap((waiter) => {
+      const files = waiter.actualFiles.filter(
+        (file) => !isClaimHotspot(file, repo?.claimHotspots ?? []),
+      );
+      if (!files.length) return [];
+      const shared = files.filter((file) => mine.has(file));
+      return [
+        {
+          shared: shared.length > 0,
+          change: {
+            ...(waiter.userId === task.userId ? { title: waiter.title } : {}),
+            files: [...shared, ...files.filter((file) => !mine.has(file))],
+            truncated: waiter.actualFilesTruncated,
+          },
+        },
+      ];
+    })
+    .sort((a, b) => Number(b.shared) - Number(a.shared))
+    .map((entry) => entry.change);
 }
 
 export { enqueueClaimParkPoll } from './task-claim-park.js';

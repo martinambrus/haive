@@ -3,7 +3,8 @@
 Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check and hotspots,
 read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (default off, switched on
 the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
-("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slices 3 to 5 (holder awareness, facts, requests) are not built.
+("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slice 3
+tells a holder what later tasks changed ("Holder awareness"). Slices 4 and 5 (facts, requests) are not built.
 
 ## The claim
 
@@ -17,8 +18,9 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
 - **Components:** the `affectedComponents.named` ids of `04-phase-0b-pre-planning`, spelled
   through `canonicalUuid`. A non-array list, a null element or a non-string id is skipped; the
   other ids are kept and the claim is still written.
-- **Actual files:** `refreshClaimActualFiles` runs after every DAG level checkpoint, at the end of
-  `07` and at `10`. It reads the host git through the held worktree descriptor
+- **Actual files:** `refreshClaimActualFiles` runs after every DAG level or partial batch is merged
+  (a level left open by a park included), at the end of `07` and at `10`. It reads the host git
+  through the held worktree descriptor
   (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>` (the base comes from
   `loadTaskBaseBranch`, the latest worktree-setup round, as every other base reader; a task whose
   latest round was skipped, so it works in the repository root, has no fork point and keeps
@@ -393,6 +395,30 @@ the same condition as partial mode (claims and parking on, a `verified` admissio
   they refuse an empty change set. It reads the change at each step, so work a later step writes (`08b`'s tests, an
   applied `08e` insight) is reviewed, and a change that cannot be read is not skipped. Gate 2 is the only human
   check of a task that skips them all.
+
+## Holder awareness
+
+Slice 3. A holder never parks, but a waiter that already ran its free issues has changed files, so the
+prompts that implement or fix a task's code list them under "Already changed by another task"
+(`readWaiterChanges`, `@haive/shared/task-claims`; `claimChangesBlock` and `loadClaimChangesBlock`,
+`worker/src/step-engine/steps/workflow/_claim-changes.ts`).
+
+- **Who:** live claims made after this task's (priority order), parking on or off; only the claims kill
+  switch gates it. Earlier claims are not listed: a later task parks for them.
+- **What:** their actual files (the git diff against the task's fork), hotspots removed, files this task's
+  claim also lists first. At most 5 tasks of 30 files each and 8 KiB of paths, with notes for what was left
+  out. A name that could break a prompt line is left out and counted.
+- **Visibility:** the same user's task by its title; another user's as "Another user's task", paths only.
+  Never an id, owner, spec or commit text. The list is fenced and the instructions stay outside the fence
+  ([Prompt containment](prompt-containment.md)). They ask the agent to do its task and keep its edit to a
+  listed file small, never to refuse work.
+- **Where:** `07` (implement and fix pass), DAG coders and review fix coders, and the `07b` and `08a`
+  fixers. Testers, reviewers, `07a`, `08b`, `08e`, merge resolvers and the Retry with AI repair agent do
+  not get it.
+- **When:** read before each dispatch (`llm.prepare`, or once per DAG dispatch pass) and held in memory,
+  so `detect_output` never stores another task's paths. `07` skips the read without `rerunGeneration`,
+  which benchmark preparation's context lacks.
+- A failed read gives an empty block and never fails a step.
 
 ## Rollback
 

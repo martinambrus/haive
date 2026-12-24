@@ -43,6 +43,7 @@ import {
   type ImplementationFileSet,
 } from './_impl-changes.js';
 import { loadTaskMeta } from './_task-meta.js';
+import { loadClaimChangesBlock } from './_claim-changes.js';
 import {
   ROOT_CAUSE_LINES,
   excerptDiagnosis,
@@ -103,6 +104,9 @@ const REPORT_CAP = 8_000;
 // The loop then stops and surfaces to the human at gate-2 instead of burning more
 // rounds or routing back to implement. Tunable.
 const CHURN_FILE_THRESHOLD = 3;
+
+/** The fixer's claim context, held outside detect_output. */
+const claimChanges = new WeakMap<object, string>();
 
 function roleForIteration(iteration: number): string {
   return iteration % 2 === 0 ? ROLE_VALIDATOR : ROLE_FIXER;
@@ -811,6 +815,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       // Replayed detect output may predate this field, including a pending fixer pass.
       d.dependencyPolicy ??= await loadReviewDependencyPolicy(ctx, d);
       await hydrateTaskBrief(ctx, d);
+      claimChanges.set(d, await loadClaimChangesBlock(ctx.db, ctx.taskId));
       if (!d.browserTesting) return;
       try {
         const runtime = await ensureAppServing(ctx);
@@ -903,6 +908,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
         const issueLists = priorValidatorIssueLists(previousIterations);
         const issues = repairable(issueLists[issueLists.length - 1] ?? []);
         const earlier = repairable(issueLists[issueLists.length - 2] ?? []);
+        const taken = claimChanges.get(d);
         return [
           'A validation agent reviewed the implementation in the workspace:',
           d.sandboxWorktreePath,
@@ -949,6 +955,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
           // before it is told to go read. Joined into one element so the block's blank lines
           // survive however this array is assembled.
           REPO_IS_DATA_ACTING_LINES.join('\n'),
+          ...(taken ? ['', taken] : []),
           '',
           ...SEARCH_LADDER,
           ...(d.browserTesting

@@ -137,6 +137,7 @@ import { taskSecretMaskPolicy } from '../queues/cli-exec/secret-mask.js';
 import { overrideOr, overrideOrLearned, escalatedTimeoutMs } from './dispatch-timeout.js';
 import type { DagCoderContext, StepContext, StepDefinition } from './step-definition.js';
 import { loadPlanImpactContext, planImpactBlock } from './steps/workflow/_plan-impact.js';
+import { loadClaimChangesBlock } from './steps/workflow/_claim-changes.js';
 import {
   mergeSimilarSites,
   sanitizeSimilarSites,
@@ -363,10 +364,12 @@ function coderContext(
   condensed: boolean,
   planImpact: string,
   taskBrief: string,
+  claimChanges: string,
 ): DagCoderContext {
   return {
     taskBrief,
     planImpact,
+    claimChanges,
     issueKey: issue.issueKey,
     title: issue.title,
     description: issue.description ?? '',
@@ -1276,6 +1279,7 @@ export function fixCoderPrompt(
   reviewIssues: unknown[],
   spec: string,
   previousReviewFiles: string[] = [],
+  claimChanges = '',
 ): string {
   const files = (issue.filesModified ?? []) as string[];
   return [
@@ -1311,6 +1315,7 @@ export function fixCoderPrompt(
       previousReviewFiles,
     ),
     ...specLines(issue, spec),
+    claimChanges ? `\n${claimChanges}` : '',
     '',
     'If you come across the same code or the same defect in a place this issue does not ask you to change,',
     'leave it unchanged and list it under "similar_sites" instead, so the person reviewing the change can decide.',
@@ -1735,6 +1740,7 @@ export async function ingestReviewRun(
         storedVerdict.success ? storedVerdict.data.issues : [],
         spec,
         await previousReviewFiles(ra.db, issue, issue.innerIteration),
+        await loadClaimChangesBlock(ra.db, ra.taskId),
       ),
       ['tool_use', 'file_write'],
       consume,
@@ -1938,7 +1944,13 @@ export async function ingestReviewRun(
       issue,
       'coder',
       newIter,
-      fixCoderPrompt(issue, verdict.issues, spec, await previousReviewFiles(ra.db, issue, newIter)),
+      fixCoderPrompt(
+        issue,
+        verdict.issues,
+        spec,
+        await previousReviewFiles(ra.db, issue, newIter),
+        await loadClaimChangesBlock(ra.db, ra.taskId),
+      ),
       ['tool_use', 'file_write'],
     );
     if (!ok) await setResolution(ra.db, issue, 'failed_unrecoverable');
@@ -2655,6 +2667,8 @@ export async function ingestAdvisor(
       issue,
       [{ retry_context: out.retry_context ?? '', findings: issue.reviewerVerdict }],
       (await issueSpecText(ea.specView, issue)).text,
+      [],
+      await loadClaimChangesBlock(ea.db, ea.taskId),
     ),
     ['tool_use', 'file_write'],
     // Put the issue into the state whose ingest can READ this run, before the job can start.
@@ -2707,6 +2721,8 @@ async function redispatchFixCoder(
       issue,
       [{ retry_context: typeof note === 'string' ? note : '', findings: issue.reviewerVerdict }],
       (await issueSpecText(ra.specView, issue)).text,
+      [],
+      await loadClaimChangesBlock(ra.db, ra.taskId),
     ),
     ['tool_use', 'file_write'],
     async (id, db) => {
@@ -3424,6 +3440,7 @@ export async function resolveDagPhase(
       // says exactly that, and asks for a small edit plus `concerns` rather than a
       // refusal; see the arm's note in `_plan-impact.ts`.
       const planImpact = planImpactBlock(await loadPlanImpactContext(ctx), { role: 'dag-coder' });
+      const claimChanges = await loadClaimChangesBlock(db, ctx.taskId);
       const meta = await loadTaskMeta(db, ctx.taskId);
       const taskBrief = briefFromTaskMeta(meta.title, meta.description);
       // Once per dispatch pass too: what the task has attached, after the same expansion every
@@ -3446,7 +3463,14 @@ export async function resolveDagPhase(
               ctx.taskId,
               attachmentsNotice +
                 spec.buildCoderPrompt(
-                  coderContext(issue, issueSpec.text, issueSpec.condensed, planImpact, taskBrief),
+                  coderContext(
+                    issue,
+                    issueSpec.text,
+                    issueSpec.condensed,
+                    planImpact,
+                    taskBrief,
+                    claimChanges,
+                  ),
                   upstreamDebt,
                 ),
             ),
@@ -4067,8 +4091,9 @@ export async function resolveDagPhase(
       .set({ debtAggregate: agg, updatedAt: new Date() })
       .where(eq(schema.taskDagPlans.id, plan.id));
 
+    // Also after a partial batch: its work is in the tree while the level stays open.
+    await refreshClaimActualFiles(ctx);
     if (checkpointed) {
-      await refreshClaimActualFiles(ctx);
       ctx.logger.info({ level: curLevel.level, planId: plan.id }, 'dag level checkpointed');
     }
   }

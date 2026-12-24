@@ -26,6 +26,7 @@ import { briefFromTaskMeta, hydrateTaskBrief, resolveSpecView } from './_spec-ar
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { loadTaskMeta } from './_task-meta.js';
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
+import { loadClaimChangesBlock } from './_claim-changes.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { sanitizeSimilarSites, type SimilarSite } from './_similar-sites.js';
 import {
@@ -261,6 +262,9 @@ export function salvageImplementOutput(raw: unknown): {
   };
 }
 
+/** Read before each dispatch and held here, so no peer's path reaches detect_output. */
+const claimChanges = new WeakMap<object, string>();
+
 function repeatBlockLines(repeat: SameCheckRepeat): string[] {
   return [
     ...(repeat.personMarked
@@ -475,6 +479,12 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
       }
       // Set before any early return below: every path from here lets the dispatch happen.
       d.implementationStarted = true;
+      claimChanges.delete(d);
+      // As in readSingleClaimOutcome: only a runner pass has a generation, and a frozen
+      // benchmark preparation would meet a read its pack never recorded.
+      if (ctx.rerunGeneration != null) {
+        claimChanges.set(d, await loadClaimChangesBlock(ctx.db, ctx.taskId));
+      }
       await hydrateTaskBrief(ctx, d);
       const checks = await implementationChecks(ctx, Boolean(d.fixContext));
       d.implCheckLines = checks.lines;
@@ -502,6 +512,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
     buildPrompt: (args) => {
       const detected = args.detected as ImplementDetect;
       const values = args.formValues as { instructions?: string };
+      const taken = claimChanges.get(detected);
       // Shared guidance + output contract used by both the original and fix passes.
       const common = [
         // Before the search instruction: the rule about what an agent reads has to arrive
@@ -532,6 +543,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
         ...ddevConfigGuidanceLines(detected.spec),
         ...(detected.implCheckLines ?? []),
         ...(detected.planImpact ? ['', detected.planImpact] : []),
+        ...(taken ? ['', taken] : []),
       ];
 
       // When the repo does browser testing, a chrome-devtools MCP is wired to the

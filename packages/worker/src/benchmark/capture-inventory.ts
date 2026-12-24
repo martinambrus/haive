@@ -40,6 +40,7 @@ export const CAPTURE_SOURCE_INVENTORY: readonly string[] = [
   'packages/worker/src/step-engine/steps/workflow/07-phase-2-implement.ts',
   'packages/worker/src/step-engine/steps/workflow/08c-code-review.ts',
   'packages/worker/src/step-engine/steps/workflow/_agent-json.ts',
+  'packages/worker/src/step-engine/steps/workflow/_claim-changes.ts',
   'packages/worker/src/step-engine/steps/workflow/_dependency-policy.ts',
   'packages/worker/src/step-engine/steps/workflow/_fix-loop.ts',
   'packages/worker/src/step-engine/steps/workflow/_gate-house-rules.ts',

@@ -10,7 +10,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { configService, logger } from '@haive/shared';
-import { repairSprintClaimBeforeImplementation } from './task-claims.js';
+import { refreshClaimActualFiles, repairSprintClaimBeforeImplementation } from './task-claims.js';
 import { resolveDagPhase, resolveEscalationPhase } from './dag-executor.js';
 import { resolveTaskDispatch } from '../orchestrator/dispatcher.js';
 import { gitRun } from '../repo/git-exec.js';
@@ -27,6 +27,11 @@ import {
 vi.mock('./task-claims.js', async (original) => ({
   ...(await original<typeof import('./task-claims.js')>()),
   refreshClaimActualFiles: vi.fn(),
+}));
+const waiterChanges = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  readWaiterChanges: async () => waiterChanges.list,
 }));
 vi.mock('./claim-drop-evidence.js', () => ({ readSuppliedClaimDrops: vi.fn() }));
 
@@ -508,6 +513,17 @@ describe('partial DAG claim batches', () => {
     expect(h.plan.executionBatch.settledIssueIds).toEqual([]);
     expect(h.enqueued).toHaveLength(1);
   });
+  it('gives a dispatched coder the files a later task already changed', async () => {
+    waiterChanges.list = [{ files: ['src/taken.ts'], truncated: false }];
+    const h = fixture([issue('A', { outcome: 'pending' })]);
+    h.stepDef.dagExecute.buildCoderPrompt = (i: Row) => `${i.issueKey}\n${i.claimChanges ?? ''}`;
+    try {
+      expect(await h.run()).toMatchObject({ result: { status: 'waiting_cli' } });
+      expect(JSON.stringify(vi.mocked(resolveTaskDispatch).mock.calls)).toContain('src/taken.ts');
+    } finally {
+      waiterChanges.list = [];
+    }
+  });
   it('D3 keeps the per-level cancellation check in the level executor', async () => {
     const h = fixture([issue('A'), issue('B', { level: 1 })]);
     h.ctx.throwIfCancelled = () => {
@@ -632,6 +648,16 @@ describe('partial DAG claim batches', () => {
       expect(h.plan.replannerInvocations).toBe(0);
       expect(h.plan.executionBatch).toBeTruthy();
     });
+  it('refreshes actual files after a partial batch merges and the level stays open', async () => {
+    const h = fixture([issue('A', pending), issue('B', { resolution: null })]);
+    deferred(h, 'A');
+    forbidDeferredTrees();
+    vi.mocked(refreshClaimActualFiles).mockClear();
+    expect(await h.run()).toMatchObject({ result: { status: 'claim_blocked' } });
+    expect(h.rows[1]!.mergeStatus).toBe('clean');
+    expect(h.checkpoints).toEqual([]);
+    expect(refreshClaimActualFiles).toHaveBeenCalledTimes(1);
+  });
   it.each(['proceeded', 'bypassed', 'released'])(
     '%s unblocks the issue without advice',
     async (state) => {
