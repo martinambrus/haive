@@ -8,6 +8,28 @@ import { Dialog } from '@/components/dialog';
 import { claimParkBanner } from '@/lib/step-banners';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
+/** The Activity row for a file both tasks changed. The payload is untrusted. */
+export function ClaimNewOverlapNote({ payload }: { payload: unknown }) {
+  const other = (payload as { otherTask?: { id?: unknown; title?: unknown } | null } | null)
+    ?.otherTask;
+  return (
+    <p className="text-sm text-neutral-300">
+      Both this task and{' '}
+      {typeof other?.id === 'string' && typeof other.title === 'string' ? (
+        <Link
+          href={`/tasks/${encodeURIComponent(other.id)}`}
+          className="text-sky-400 underline break-words"
+        >
+          {other.title}
+        </Link>
+      ) : (
+        'another task'
+      )}{' '}
+      changed these files. Whichever lands second may have to resolve a conflict.
+    </p>
+  );
+}
+
 /** Owner snapshot and exact-park Proceed action. Failed reads leave the task usable. */
 export function TaskClaims({
   taskId,

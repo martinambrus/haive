@@ -4,7 +4,8 @@ Slice 1 of [the plan](../plans/cross-task-claims.md): claims, the overlap check 
 read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (default off, switched on
 the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
 ("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slice 3
-tells a holder what later tasks changed ("Holder awareness"). Slices 4 and 5 (facts, requests) are not built.
+tells a holder what later tasks changed and flags new shared files ("Holder awareness"). Slices 4 and 5
+(facts, requests) are not built.
 
 ## The claim
 
@@ -419,6 +420,19 @@ prompts that implement or fix a task's code list them under "Already changed by 
   so `detect_output` never stores another task's paths. `07` skips the read without `rerunGeneration`,
   which benchmark preparation's context lacks.
 - A failed read gives an empty block and never fails a step.
+
+**New overlap flags.** After an actual-files write (`refreshTaskClaim`), files this write added to the
+task's list that another live claim's actual list already holds (hotspots ignored, either direction) write
+one `task.claim_new_overlap` event on each of the two tasks (`recordNewOverlaps`); nothing parks.
+
+- **Payload:** `{ version: 1, files }`, plus `otherTask: { id, title }` only when both tasks have the same
+  user. Another user's task is never named. The event id hashes (event, task, other task, files), so a replay
+  and a repeated identical set add nothing.
+- **Shown:** on the Activity tab, unlike `task.claim_overlap_observed`, with a link to the other task for
+  the same user (`ClaimNewOverlapNote`).
+- **Actual files only:** a file that a claim only predicted is flagged once both tasks have changed it. A
+  flag comes only with the write that first adds the file to a list, so a peer that was not live then (failed,
+  later retried) is not flagged for files already listed.
 
 ## Rollback
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TaskClaims } from './task-claims';
+import { ClaimNewOverlapNote, TaskClaims } from './task-claims';
 import { createRenderer, findAll, textOf } from '../../../test/render-tree';
 vi.mock('react', async (original) => ({
   ...(await original<typeof import('react')>()),
@@ -137,4 +137,32 @@ it('links same-user work and removes the panel on the next disabled poll', async
   await vi.advanceTimersByTimeAsync(30_000);
   await view.flush();
   expect(textOf(view.tree())).toBe('');
+});
+
+it('links the same-user task a new overlap names', async () => {
+  const view = createRenderer(() => (
+    <ClaimNewOverlapNote
+      payload={{ version: 1, files: ['a.ts'], otherTask: { id: otherTaskId, title: 'Parser' } }}
+    />
+  ));
+  await view.flush();
+  const links = findAll(view.tree(), (host) => host.tag === 'a');
+  expect(links).toHaveLength(1);
+  expect(links[0]!.props.href).toBe(`/tasks/${otherTaskId}`);
+  expect(textOf(links[0]!)).toBe('Parser');
+  expect(textOf(view.tree())).toContain('Both this task and ');
+  expect(textOf(view.tree())).toContain('may have to resolve a conflict.');
+});
+
+it.each([
+  { version: 1, files: ['a.ts'] },
+  { otherTask: { id: 7, title: 'Parser' } },
+  { otherTask: null },
+  null,
+])('names no task for a foreign or malformed new-overlap payload: %j', async (payload) => {
+  const view = createRenderer(() => <ClaimNewOverlapNote payload={payload} />);
+  await view.flush();
+  expect(findAll(view.tree(), (host) => host.tag === 'a')).toEqual([]);
+  expect(textOf(view.tree())).toContain('another task');
+  expect(textOf(view.tree())).not.toContain('Parser');
 });

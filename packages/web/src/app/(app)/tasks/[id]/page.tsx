@@ -24,6 +24,7 @@ import type { FormSchema } from '@haive/shared';
 // barrel — the barrel pulls server-only utils (ioredis -> dns) that break the
 // browser bundle. timing.ts has no imports, so this subpath is browser-safe.
 import { computeStepContribution, computeTaskTiming } from '@haive/shared/timing';
+import { CLAIM_NEW_OVERLAP_EVENT } from '@haive/shared/task-claim-paths';
 import { TaskTestsTimeCell } from '@/components/task-tests-time-cell';
 import {
   api,
@@ -163,7 +164,7 @@ import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { TaskLeftMergeBanner } from '@/components/task-left-merge-banner';
 import { PersistedDetails } from '@/components/persisted-details';
 import { SlotWaitBadge } from '@/components/slot-wait-badge';
-import { TaskClaims } from '@/components/tasks/task-claims';
+import { ClaimNewOverlapNote, TaskClaims } from '@/components/tasks/task-claims';
 import { TaskIntegrations } from '@/components/integrations/task-integrations';
 import { TaskToolUsagePanel } from '@/components/task-tool-usage-table';
 import {
@@ -2721,6 +2722,9 @@ export default function TaskDetailPage() {
                     Review repository tooling for this context
                   </Link>
                 )}
+              {ev.eventType === CLAIM_NEW_OVERLAP_EVENT && (
+                <ClaimNewOverlapNote payload={ev.payload} />
+              )}
               {ev.payload && (
                 <pre className="overflow-auto rounded bg-neutral-950 p-2 text-[11px] text-neutral-400">
                   {JSON.stringify(ev.payload, null, 2)}
