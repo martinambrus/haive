@@ -317,12 +317,8 @@ describe('08 verify: dependencies before the checks', () => {
     await yarnRepo();
     sandbox({ exitCode: 1 });
     const { out } = await verify({ test: pm('test') });
-    expect(installs()[0]![1].argv).toEqual([
-      'env',
-      'YARN_ENABLE_GLOBAL_CACHE=false',
-      'yarn',
-      'install',
-    ]);
+    expect(installs()[0]![1].argv).toEqual(['yarn', 'install']);
+    expect(installs()[0]![1].env).toEqual({ YARN_ENABLE_GLOBAL_CACHE: 'false' });
     expect(out.test.note).toContain('(yarn install, exit 1)');
   });
 

@@ -29,6 +29,8 @@ export interface SlotCommand {
   kind: 'host' | 'ddev';
   label: string;
   argv: string[];
+  /** Extra environment, applied to a host run only. */
+  env?: Record<string, string>;
   /** Set when the repository declared this command; `label` is then the declared text. */
   source?: 'declared';
 }
@@ -124,6 +126,7 @@ export async function execSlot(
     (onLine) =>
       runStepCommandInSandbox(ctx, {
         argv: [...cmd.argv, ...extraArgs],
+        ...(cmd.env ? { env: cmd.env } : {}),
         timeoutMs: SLOT_TIMEOUT_MS,
         onWait: (busy, cap) => onLine(`waiting for an agent slot (${busy} of ${cap} busy)`),
       }),
@@ -258,10 +261,10 @@ export async function installNodeDeps(
   // No --store-dir: a later `pnpm add` or `pnpm install` by an agent must find the same store.
   const words = label.split(' ');
   // Yarn PnP's global cache is under HOME, which is gone with the host install's container.
-  const hostWords = pm === 'yarn' ? ['env', 'YARN_ENABLE_GLOBAL_CACHE=false', ...words] : words;
+  const env = kind === 'host' && pm === 'yarn' ? { YARN_ENABLE_GLOBAL_CACHE: 'false' } : undefined;
   const argv =
     kind === 'host'
-      ? hostWords
+      ? words
       : pm === 'npm'
         ? ['exec', ...words]
         : ['exec', 'sh', '-c', DDEV_PM_GUARD, 'sh', ...words];
@@ -285,7 +288,7 @@ export async function installNodeDeps(
   }
   let installed = false;
   try {
-    const run = await execSlot({ kind, label, argv }, ctx, handle);
+    const run = await execSlot({ kind, label, argv, ...(env ? { env } : {}) }, ctx, handle);
     installed = run.ran && run.exitCode === 0;
     if (installed) return null;
     const how = run.ran || run.exitCode === KILLED_EXIT ? `exit ${run.exitCode}` : run.note!;
