@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -80,12 +80,15 @@ async function put(root: string, files: Record<string, string>): Promise<void> {
   }
 }
 
-/** An onboarded repository root. With `withGit`, everything here is committed; `KB_UNTRACKED` is
- *  written after the commit, so git never tracked it. */
-async function repoRoot(withGit = true): Promise<string> {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'reset-removals-'));
-  dirs.push(root);
-  await put(root, {
+const tempRoot = () => mkdtemp(path.join(os.tmpdir(), 'reset-removals-'));
+
+/** An onboarded repository root, built once and copied per test: everything here is committed but
+ *  `KB_UNTRACKED`, which git never tracked. */
+let template: string;
+
+beforeAll(async () => {
+  template = await tempRoot();
+  await put(template, {
     'README.md': 'readme\n',
     'GEMINI.md': '@AGENTS.md\n',
     'CLAUDE.md': '# My own notes\n\n@AGENTS.md\n',
@@ -97,15 +100,25 @@ async function repoRoot(withGit = true): Promise<string> {
     [RENDER]: '{"framework":null}\n',
     [SETTINGS]: '{ "theme": "mine" }\n',
   });
-  if (withGit) {
-    await git(root, ['init', '-q', '-b', 'main']);
-    await git(root, ['config', 'user.email', 't@example.com']);
-    await git(root, ['config', 'user.name', 'T']);
-    await git(root, ['config', 'gc.auto', '0']);
-    await git(root, ['add', '-A']);
-    await git(root, ['commit', '-q', '-m', 'seed']);
-  }
-  await put(root, { [KB_UNTRACKED]: 'never committed\n' });
+  await git(template, ['init', '-q', '-b', 'main']);
+  await git(template, ['config', 'user.email', 't@example.com']);
+  await git(template, ['config', 'user.name', 'T']);
+  await git(template, ['config', 'gc.auto', '0']);
+  await git(template, ['add', '-A']);
+  await git(template, ['commit', '-q', '-m', 'seed']);
+  await put(template, { [KB_UNTRACKED]: 'never committed\n' });
+});
+
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
+
+/** A copy of the template. Without `withGit` it has no repository. */
+async function repoRoot(withGit = true): Promise<string> {
+  const root = await tempRoot();
+  dirs.push(root);
+  await cp(template, root, { recursive: true });
+  if (!withGit) await rm(path.join(root, '.git'), { recursive: true });
   return root;
 }
 

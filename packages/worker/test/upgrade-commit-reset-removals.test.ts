@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { getTableColumns } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { resolveGitEnv } from '../src/secrets/user-git-identity.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { upgradeCommitStep } from '../src/step-engine/steps/onboarding-upgrade/03-upgrade-commit.js';
@@ -47,17 +47,32 @@ async function put(repo: string, rel: string, text: string): Promise<void> {
   await writeFile(path.join(repo, rel), text);
 }
 
-async function seeded(names: string[]): Promise<string> {
-  const repo = await mkdtemp(path.join(tmpdir(), 'upgrade-commit-removals-'));
+const SKILLS = ['old', 'dropped', 'changed', 'person', 'blocked'];
+const tempRepo = () => mkdtemp(path.join(tmpdir(), 'upgrade-commit-removals-'));
+
+/** Built once and copied per test: a repository with every skill committed. */
+let template: string;
+
+beforeAll(async () => {
+  template = await tempRepo();
+  await git(template, ['init', '-q', '-b', 'main']);
+  await git(template, ['config', 'user.email', 't@example.com']);
+  await git(template, ['config', 'user.name', 'T']);
+  await git(template, ['config', 'gc.auto', '0']);
+  await put(template, 'README.md', 'r\n');
+  for (const name of SKILLS) await put(template, skill(name), `${name} v1\n`);
+  await git(template, ['add', '-A']);
+  await git(template, ['commit', '-q', '-m', 'seed']);
+});
+
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
+
+async function seeded(): Promise<string> {
+  const repo = await tempRepo();
   dirs.push(repo);
-  await git(repo, ['init', '-q', '-b', 'main']);
-  await git(repo, ['config', 'user.email', 't@example.com']);
-  await git(repo, ['config', 'user.name', 'T']);
-  await git(repo, ['config', 'gc.auto', '0']);
-  await put(repo, 'README.md', 'r\n');
-  for (const name of names) await put(repo, skill(name), `${name} v1\n`);
-  await git(repo, ['add', '-A']);
-  await git(repo, ['commit', '-q', '-m', 'seed']);
+  await cp(template, repo, { recursive: true });
   return repo;
 }
 
@@ -127,7 +142,7 @@ const headFiles = async (repo: string): Promise<string[]> =>
 
 describe('03 commits the deletions a reset left', () => {
   it('stages them beside what 02 wrote and deleted, then clears the record', async () => {
-    const repo = await seeded(['old', 'dropped', 'changed', 'person']);
+    const repo = await seeded();
     const record = [await removal(repo, 'old'), await removal(repo, 'changed')];
     for (const name of ['old', 'dropped', 'changed', 'person']) {
       await rm(path.join(repo, skill(name)));
@@ -156,7 +171,7 @@ describe('03 commits the deletions a reset left', () => {
   });
 
   it('commits them when 02 wrote and deleted nothing', async () => {
-    const repo = await seeded(['old']);
+    const repo = await seeded();
     const record = [await removal(repo, 'old')];
     await rm(path.join(repo, skill('old')));
     const fake = setup(record, { writtenPaths: [], deletedPaths: [] });
@@ -169,7 +184,7 @@ describe('03 commits the deletions a reset left', () => {
   });
 
   it('keeps recording a file it could not check', async () => {
-    const repo = await seeded(['old', 'blocked']);
+    const repo = await seeded();
     const record = [await removal(repo, 'old'), await removal(repo, 'blocked')];
     await rm(path.join(repo, skill('old')));
     await rm(path.join(repo, '.claude/skills/blocked'), { recursive: true });
@@ -183,7 +198,7 @@ describe('03 commits the deletions a reset left', () => {
   });
 
   it('refuses to commit when HEAD moved after the record was checked', async () => {
-    const repo = await seeded(['old']);
+    const repo = await seeded();
     const record = [await removal(repo, 'old')];
     await rm(path.join(repo, skill('old')));
     const fake = setup(record, { writtenPaths: [], deletedPaths: [] });
@@ -201,7 +216,7 @@ describe('03 commits the deletions a reset left', () => {
   });
 
   it('leaves HEAD and the record alone when the person declines the commit', async () => {
-    const repo = await seeded(['old']);
+    const repo = await seeded();
     const record = [await removal(repo, 'old')];
     await rm(path.join(repo, skill('old')));
     const fake = setup(record, { writtenPaths: [], deletedPaths: [] });
