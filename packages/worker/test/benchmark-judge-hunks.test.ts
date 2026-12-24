@@ -14,6 +14,7 @@ import {
   assertJudgeEvidence,
   type JudgeEvidenceLimits,
 } from '../src/benchmark/judge-evidence-authoring.js';
+import { MAX_EDIT_DISTANCE, MAX_SNAKE_STEPS, unifiedDiff } from '../src/benchmark/diff-hunks.js';
 import { VERIFIER_BUILD } from '../src/benchmark/verifier-member.js';
 import type { VerifiedRecorded } from '../src/benchmark/verify-run.js';
 import { cleanAuthoring, sealedPack } from './support/benchmark-authoring-kit.js';
@@ -298,25 +299,34 @@ describe('unified diff entries', () => {
     expect(parseDiff(entry.text).hunks).toHaveLength(hunks);
   });
 
-  const short = Array.from({ length: 5000 }, (_, i) => `k${i}`);
+  // The fallback past the search bound, proved at an injected bound (testing.md: limits are injectable).
+  it('pins the production search bounds', () => {
+    expect(MAX_EDIT_DISTANCE).toBe(4096);
+    expect(MAX_SNAKE_STEPS).toBe(64 * 1024 * 1024);
+  });
+  const short = Array.from({ length: 12 }, (_, i) => `k${i}`);
   const ends = ['first', 'last'];
+  const bounds = { maxEditDistance: 4 };
   it.each([
     ['an added file', null, doc(short)],
     ['an insertion', doc(ends), doc([ends[0]!, ...short, ends[1]!])],
     ['a removal', doc([ends[0]!, ...short, ends[1]!]), doc(ends)],
-  ])('%s of 5000 lines is not truncated', (_name, base, result) => {
-    const entry = only(input({ base, bytes: result }));
-    expect(entry.truncated).toBeUndefined();
-    expect(applyDiff(base ?? '', entry.text)).toBe(result);
+  ])('%s past the edit-distance bound keeps every line', (_name, base, result) => {
+    const text = unifiedDiff('f', base, result, bounds);
+    expect(changedCount(text)).toBe(short.length);
+    expect(applyDiff(base ?? '', text)).toBe(result);
   });
 
-  it('keeps the text of a mixed edit past the search bound', () => {
-    const lines = short.slice(0, 1000);
+  it('keeps the text of a mixed edit whose search stops at the bound', () => {
+    const lines = short.slice(0, 8);
     const next = change(lines, 2);
-    next.splice(lines.length - 2, 0, ...short);
-    const entry = only(input({ base: doc(lines), bytes: doc(next) }));
-    expect(entry.truncated).toBeUndefined();
-    expect(applyDiff(doc(lines), entry.text)).toBe(doc(next));
+    next.splice(lines.length - 2, 0, 'x1', 'x2', 'x3');
+    const text = unifiedDiff('f', doc(lines), doc(next), bounds);
+    expect(applyDiff(doc(lines), text)).toBe(doc(next));
+    // Past the bound the changed middle is listed whole, not minimally.
+    expect(changedCount(text)).toBeGreaterThan(
+      changedCount(unifiedDiff('f', doc(lines), doc(next))),
+    );
   });
 });
 
