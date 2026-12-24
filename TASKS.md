@@ -1594,7 +1594,7 @@ Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per
 
 ### T884 · fix · The installer gives up when GitHub's API refuses one request
 
-status: taken 2026-12-24 (branch `fix/installer-release-lookup`) · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
+status: open · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
 
 `install/install.sh` ~:205 and `install/install.ps1` ~:197 ask the anonymous GitHub API for the latest release once, hide the reason of a failure and stop with "Check your network". The API allows 60 anonymous requests an hour per address, so a shared runner or a large office can use them up. That the two CI failures were this limit is likely, not proven: the log holds no reason. Fix: fall back to the redirect of `github.com/<repo>/releases/latest`, which does not go through the API, and name the limit in the message. `next` has no such page and keeps the API.
 
