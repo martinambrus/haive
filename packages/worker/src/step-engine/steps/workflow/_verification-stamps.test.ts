@@ -444,7 +444,9 @@ describe('verification tree stamps (observe only)', () => {
     const expected = { committed: false, commitSha: null, message: 'commit skipped' };
     m.fingerprint.mockResolvedValue('tree-at-submit');
     expect(await gate3CommitStep.apply(f.ctx, args)).toEqual(expected);
-    expect(f.rows(schema.taskEvents)).toEqual([
+    expect(
+      f.rows(schema.taskEvents).filter((r) => r.eventType !== 'change_size.delivered'),
+    ).toEqual([
       expect.objectContaining({
         payload: expect.objectContaining({
           stepId: '10-gate-3-commit',

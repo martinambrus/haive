@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
   readFileNoFollow,
@@ -12,7 +12,7 @@ import {
 } from '@haive/shared/fs-safe';
 import type { ChangeSizeSet, FileTexts, ChangeSizeCounter } from '@haive/shared/change-size';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
-import { gitExec } from '../../../repo/git-exec.js';
+import { gitExec, gitRun } from '../../../repo/git-exec.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { collectImplementationFiles } from './_impl-changes.js';
 
@@ -21,6 +21,7 @@ export const CHANGE_SIZE_HOST_LIMITS = {
   maxFiles: 100,
   gitTimeoutMs: 10_000,
 } as const;
+export const DELIVERED_SIZE_DEADLINE_MS = 30_000;
 export type MeasurementOptions = Partial<{ [K in keyof typeof CHANGE_SIZE_HOST_LIMITS]: number }>;
 
 export interface SizeMeasurement {
@@ -85,7 +86,7 @@ export async function measureImplementationSize(
   ctx: StepContext,
   worktreePath: string,
   baseCommit?: string,
-  options: MeasurementOptions = {},
+  options: MeasurementOptions & { headCommit?: string } = {},
 ): Promise<SizeMeasurement> {
   const limits = { ...CHANGE_SIZE_HOST_LIMITS, ...options };
   try {
@@ -100,12 +101,16 @@ export async function measureImplementationSize(
       const git = async (args: string[], maxBuffer = CHANGE_SIZE_LIMITS.maxBytes + 1) =>
         (await gitExec(args, { cwd, signal: ctx.signal, timeout: limits.gitTimeoutMs, maxBuffer }))
           .stdout;
-      const set = await collectImplementationFiles(ctx, worktreePath, {
-        signal: ctx.signal,
-        gitCwd: cwd,
-      });
+      const { headCommit } = options;
+      // A commit pair names its own files; the collector describes the working tree.
+      const set = headCommit
+        ? undefined
+        : await collectImplementationFiles(ctx, worktreePath, {
+            signal: ctx.signal,
+            gitCwd: cwd,
+          });
       ctx.throwIfCancelled();
-      if (set.scanError || set.truncated)
+      if (set && (set.scanError || set.truncated))
         return unknownSize(
           'Implementation scope could not be measured completely.',
           !!set.scanError,
@@ -114,7 +119,9 @@ export async function measureImplementationSize(
         const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
         const baseBranch = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
         if (!baseBranch) return unknownSize('Task base is unavailable.');
-        baseCommit = (await git(['merge-base', '--end-of-options', 'HEAD', baseBranch])).trim();
+        baseCommit = (
+          await git(['merge-base', '--end-of-options', headCommit ?? 'HEAD', baseBranch])
+        ).trim();
       }
       if (!validOid(baseCommit)) return unknownSize('Task base is unavailable.');
       // The review collector omits uncommitted deletions hidden by rename detection.
@@ -126,14 +133,14 @@ export async function measureImplementationSize(
         '--name-only',
         '-z',
         '--no-renames',
-        baseCommit,
+        ...(headCommit ? ['--ignore-submodules=none', baseCommit, headCommit] : [baseCommit]),
         '--',
       ]);
       const files: FileTexts[] = [];
       const identities: unknown[] = [];
       let bytes = 0;
       const paths = new Map<string, boolean>();
-      for (const path of [...set.files, ...changed.split('\0').filter(Boolean)]) {
+      for (const path of [...(set?.files ?? []), ...changed.split('\0').filter(Boolean)]) {
         try {
           paths.set(toSafeRel(path), true);
         } catch (err) {
@@ -144,7 +151,26 @@ export async function measureImplementationSize(
       }
       if (paths.size > limits.maxFiles)
         return unknownSize('Implementation scope could not be measured completely.');
-      const nestedPaths = new Set(Object.keys(set.nestedRepositories ?? {}).map(toSafeRel));
+      const nestedPaths = new Set(Object.keys(set?.nestedRepositories ?? {}).map(toSafeRel));
+      /** Empty when the commit has no such path; null when it is not a readable file. */
+      const readBlob = async (commit: string, path: string): Promise<Buffer | null> => {
+        const entry = await git(
+          ['ls-tree', '-l', '-z', commit, '--', `:(literal)${path}`],
+          64 * 1024,
+        );
+        if (!entry) return Buffer.alloc(0);
+        const match = /^(100644|100755) blob ([a-f0-9]+)\s+(\d+)\t/.exec(entry);
+        if (!match || Number(match[3]) > CHANGE_SIZE_LIMITS.maxBytes) return null;
+        // gitExec returns strings; latin1 preserves each byte for strict UTF-8 validation.
+        const data = await gitExec(['cat-file', 'blob', match[2]!], {
+          cwd,
+          signal: ctx.signal,
+          timeout: limits.gitTimeoutMs,
+          maxBuffer: CHANGE_SIZE_LIMITS.maxBytes + 1,
+          encoding: 'latin1',
+        });
+        return Buffer.from(data.stdout, 'latin1');
+      };
       for (const [path, safe] of paths) {
         ctx.throwIfCancelled();
         if (!safe) {
@@ -162,32 +188,18 @@ export async function measureImplementationSize(
         let base: string | null = null,
           head: Uint8Array | null = null;
         try {
-          const entry = await git(
-            ['ls-tree', '-l', '-z', baseCommit, '--', `:(literal)${path}`],
-            64 * 1024,
-          );
-          if (!entry) base = '';
+          const before = await readBlob(baseCommit, path);
+          base = before && decodeUtf8Strict(before);
+          if (headCommit) head = await readBlob(headCommit, path);
           else {
-            const match = /^(100644|100755) blob ([a-f0-9]+)\s+(\d+)\t/.exec(entry);
-            if (match && Number(match[3]) <= CHANGE_SIZE_LIMITS.maxBytes) {
-              // gitExec returns strings; latin1 preserves each byte for strict UTF-8 validation.
-              const data = await gitExec(['cat-file', 'blob', match[2]!], {
-                cwd,
-                signal: ctx.signal,
-                timeout: limits.gitTimeoutMs,
-                maxBuffer: CHANGE_SIZE_LIMITS.maxBytes + 1,
-                encoding: 'latin1',
-              });
-              base = decodeUtf8Strict(Buffer.from(data.stdout, 'latin1'));
-            }
+            const read = await readFileNoFollow(ctx.repoPath, `${prefix}/${path}`, {
+              strict: true,
+              maxBytes: CHANGE_SIZE_LIMITS.maxBytes,
+            });
+            head = read && !read.truncated ? read.data : null;
+            // Strict reads return null only for confirmed missing entries, including deletions.
+            if (read === null) head = new Uint8Array();
           }
-          const read = await readFileNoFollow(ctx.repoPath, `${prefix}/${path}`, {
-            strict: true,
-            maxBytes: CHANGE_SIZE_LIMITS.maxBytes,
-          });
-          head = read && !read.truncated ? read.data : null;
-          // Strict reads return null only for confirmed missing entries, including deletions.
-          if (read === null) head = new Uint8Array();
         } catch (error) {
           if (error instanceof TaskCancelledError) throw error;
           ctx.throwIfCancelled();
@@ -308,5 +320,126 @@ export async function recordChangeSize(
       'Change-size measurement could not be retained; continuing with unknown size',
     );
     return unknownSize('Measurement could not be retained.');
+  }
+}
+
+/** The diff is never split between models: every started run of the task's steps is listed,
+ * superseded and failed ones too, since Retry does not revert what they wrote. */
+async function deliveredWriters(ctx: StepContext) {
+  const rows = await ctx.db
+    .select({
+      stepId: schema.taskSteps.stepId,
+      provider: schema.cliProviders.name,
+      identity: schema.cliInvocations.modelIdentity,
+      supersededAt: schema.cliInvocations.supersededAt,
+    })
+    .from(schema.cliInvocations)
+    .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
+    .leftJoin(schema.cliProviders, eq(schema.cliInvocations.cliProviderId, schema.cliProviders.id))
+    .where(
+      and(eq(schema.cliInvocations.taskId, ctx.taskId), isNotNull(schema.cliInvocations.startedAt)),
+    );
+  const writers = new Map<string, Record<string, unknown> & { count: number }>();
+  for (const row of rows) {
+    const writer = {
+      stepId: row.stepId,
+      provider: row.provider,
+      requested: row.identity?.requested ?? null,
+      served: row.identity?.served ?? null,
+      superseded: row.supersededAt !== null,
+    };
+    const key = JSON.stringify(writer);
+    const seen = writers.get(key);
+    if (seen) seen.count++;
+    else writers.set(key, { ...writer, count: 1 });
+  }
+  return [...writers.values()];
+}
+
+/** Stops waiting at the deadline; the work itself runs on and its late failure is dropped. */
+function inTime<T>(work: PromiseLike<T>, deadline: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const expire = () => reject(new Error('Delivered change size exceeded its time limit.'));
+    // Subscribing first also starts a lazy query after the deadline, so its row can still land.
+    work.then(resolve, reject);
+    if (deadline.aborted) expire();
+    else deadline.addEventListener('abort', expire, { once: true });
+  });
+}
+
+/** Appends one row per finished gate 3 pass: the final diff from the fork point, and who ran.
+ * Recording only, so nothing but a task cancel reaches the caller. */
+export async function recordDeliveredSize(
+  ctx: StepContext,
+  worktreePath: string,
+  committed: boolean,
+  deadline: AbortSignal = AbortSignal.timeout(DELIVERED_SIZE_DEADLINE_MS),
+): Promise<void> {
+  const failed = (err: unknown, message: string) => {
+    if (err instanceof TaskCancelledError) throw err;
+    ctx.throwIfCancelled();
+    ctx.logger.warn({ err }, message);
+  };
+  try {
+    const ready = await availableCounter(ctx);
+    let headSha: string | null = null;
+    let measurement: SizeMeasurement;
+    try {
+      const signal = AbortSignal.any([ctx.signal, deadline]);
+      const git = async (args: string[]) => {
+        const result = await gitRun(worktreePath, args, undefined, { signal });
+        if (result.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+        return result.stdout;
+      };
+      headSha = (await git(['rev-parse', '--verify', 'HEAD'])).trim();
+      // A commit staged the whole tree; without one, only a clean tree is what HEAD holds.
+      if (!committed && (await git(['--no-optional-locks', 'status', '--porcelain', '-uall']))) {
+        measurement = unknownSize('commit skipped');
+      } else {
+        measurement = await inTime(
+          measureImplementationSize({ ...ctx, signal }, worktreePath, undefined, {
+            headCommit: headSha,
+          }),
+          deadline,
+        );
+        const files = measurement.result?.files ?? [];
+        if (measurement.state === 'measured' && measurement.baseCommit === headSha)
+          measurement = unknownSize('no committed change');
+        else if (files.length > 0 && files.every((file) => !file.size))
+          measurement = unknownSize('No changed file could be measured.');
+      }
+    } catch (err) {
+      failed(err, 'Delivered change size could not be measured');
+      measurement = unknownSize();
+    }
+    ctx.throwIfCancelled();
+    if (deadline.aborted) measurement = unknownSize('Measurement exceeded its time limit.');
+    let writers: Awaited<ReturnType<typeof deliveredWriters>> | null = null;
+    try {
+      writers = await inTime(deliveredWriters(ctx), deadline);
+    } catch (err) {
+      failed(err, 'Delivered change size writers could not be read');
+    }
+    ctx.throwIfCancelled();
+    const insert = ctx.db.insert(schema.taskEvents).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'change_size.delivered',
+      payload: {
+        ...(ready
+          ? {
+              counterVersion: ready.module.CHANGE_SIZE_VERSION,
+              ...ready.module.CHANGE_SIZE_DEPENDENCIES,
+            }
+          : {}),
+        headSha,
+        committed,
+        measurement,
+        writers,
+      },
+    });
+    await inTime(insert, deadline);
+  } catch (err) {
+    failed(err, 'Delivered change size could not be recorded');
   }
 }

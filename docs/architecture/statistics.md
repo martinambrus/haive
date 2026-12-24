@@ -563,3 +563,14 @@ The form-wait reducer (`shared/src/stats/time-cost.ts`) also treats it as a rese
 open waits across the handoff instead of pairing them with a later attempt. Step Work and
 agent time still come from stored timing and invocation spans, independently of the event.
 Insight revises remain outside the implementation fix cap and never write `fix_loop.started`.
+
+## Delivered change size
+
+Gate 3 appends a `change_size.delivered` task event when it finishes a pass as committed, "commit
+skipped" or "nothing to commit" (`recordDeliveredSize`, `_change-size.ts`); no chart reads it yet. It
+covers the diff from the task base's fork point to HEAD, so rounds do not add up and a reader takes the
+task's latest row, where `unknown` does not revive an older size. `writers` lists the task's started
+step runs, superseded and failed ones included; the diff is not split between them, and a null served
+model stays null. It does not cover per-round or per-issue sizes, hand edits (counted as the models'
+work), changes after gate 3, reverts, tasks from before it, or commits a reused branch already held.
+Unparseable files are counted in `nullFiles`, and a missing row is unknown.

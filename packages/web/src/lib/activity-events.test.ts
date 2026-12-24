@@ -62,3 +62,13 @@ it('keeps PR merge bookkeeping available only through the events API', () => {
   expect(activityEvents(events)).toEqual([events[2]]);
   expect(events).toHaveLength(3);
 });
+
+it('keeps change size measurements in the API, out of Activity', () => {
+  expect(
+    activityEvents([
+      { eventType: 'change_size.measured' },
+      { eventType: 'change_size.delivered' },
+      { eventType: 'task.started' },
+    ]),
+  ).toEqual([{ eventType: 'task.started' }]);
+});
