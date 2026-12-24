@@ -8,6 +8,7 @@ import {
   scanStagedCredentials,
   previewStagedCredentials,
   stagedCredentialsRow,
+  stagedCredentialsWarning,
   STAGED_SCAN_LIMITS,
 } from './_staged-credentials.js';
 import { gitRun, GIT_MAX_BUFFER } from '../../../repo/git-exec.js';
@@ -285,6 +286,35 @@ describe('staged scan resource and data boundaries', () => {
     expect(body).not.toContain('undefined');
   });
 
+  it('stops probing binary records at the cap, discloses the rest and still scans text files', async () => {
+    const value = secret();
+    const listing =
+      Array.from({ length: 5 }, (_, i) => `-\t-\ta${i}.bin\0`).join('') + '1\t0\tz.ts\0';
+    const run = vi.fn<typeof gitRun>(async (_cwd, args) => {
+      if (args.includes('--numstat')) return ok(listing);
+      if (args.at(-1)?.endsWith('.bin')) return ok('\0');
+      return ok(`@@ -0,0 +1 @@\n+password = "${value}"\n`);
+    });
+    const data = await scanStagedCredentials('/task', { run, limits: { maxBinaryProbes: 2 } });
+    expect(run.mock.calls.filter(([, args]) => args.at(-1)?.endsWith('.bin'))).toHaveLength(2);
+    expect(data.hits).toEqual([{ file: 'z.ts', line: 1, kind: 'credential assignment' }]);
+    expect(data.incomplete).toEqual(['binary', 'binary probe limit']);
+    expect(data.unprobed).toBe(3);
+    const line = '3 files git reported as binary were not probed.';
+    expect(stagedCredentialsRow(data)?.body).toContain(line);
+    expect(stagedCredentialsRow(data)?.body).toContain('2 binary probes');
+    expect(stagedCredentialsWarning(data)).toContain(line);
+  });
+
+  it('omits the unprobed count and the absent probe limit of an older scan', async () => {
+    const data = await scanStagedCredentials('/task', { run: runner('\0', '-\t-\ta.bin\0') });
+    expect(data).not.toHaveProperty('unprobed');
+    const { maxBinaryProbes: _absent, ...limits } = data.limits;
+    const body = stagedCredentialsRow({ ...data, limits: limits as typeof data.limits })!.body;
+    expect(body).not.toContain('binary probes');
+    expect(body).not.toContain('undefined');
+  });
+
   it('pins production limits', () => {
     expect(STAGED_SCAN_LIMITS).toEqual({
       maxFiles: 500,
@@ -293,6 +323,7 @@ describe('staged scan resource and data boundaries', () => {
       totalBytes: 8 * 1024 * 1024,
       inventoryBytes: 2 * 1024 * 1024,
       binaryProbeBytes: 64 * 1024,
+      maxBinaryProbes: 200,
       timeoutMs: 20_000,
     });
   });
@@ -406,6 +437,28 @@ describe('staged preview Git semantics', () => {
       for (const file of [...files, 'z_secret.ts'])
         await rm(path.join(repo, file), { force: true });
       await git(['reset', '-q', 'HEAD']);
+    }
+  });
+
+  it('spends no binary probe on a deleted binary', async () => {
+    const value = secret();
+    const start = await git(['rev-parse', 'HEAD']);
+    const files = ['d_one.bin', 'd_two.bin'];
+    const payload = randomBytes(1024);
+    payload[0] = 0;
+    for (const file of files) await writeFileNoFollow(repo, file, payload);
+    try {
+      await git(['add', '-A']);
+      await git(['commit', '-qm', 'binaries to delete']);
+      for (const file of files) await rm(path.join(repo, file));
+      await writeFileNoFollow(repo, 'z_added.ts', `password = "${value}"\n`);
+      await git(['add', '-A']);
+      const scan = await scanStagedCredentials(repo, { limits: { maxBinaryProbes: 1 } });
+      expect(scan.hits).toEqual([{ file: 'z_added.ts', line: 1, kind: 'credential assignment' }]);
+      expect(scan.incomplete).toEqual([]);
+      expect(scan).not.toHaveProperty('unprobed');
+    } finally {
+      await git(['reset', '-q', '--hard', start]);
     }
   });
 
