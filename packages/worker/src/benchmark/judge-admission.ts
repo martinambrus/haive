@@ -407,7 +407,13 @@ export async function runJudgeObservation(
   try {
     artifactRef = await deps.artifacts.putBlob(Buffer.from(built.prompt, 'utf8'));
   } catch (e) {
-    if (e instanceof ArtifactRefusal) return refused('prompt_refused', { detail: e.code });
+    // The prompt is stored nowhere, so this detail is all that names a secret scan's rule.
+    if (e instanceof ArtifactRefusal)
+      return refused('prompt_refused', {
+        detail: e.secretRefusal
+          ? `secret_${e.secretRefusal.rule.replaceAll(' ', '_').toLowerCase()}`
+          : e.code,
+      });
     throw e;
   }
   let manifest;
