@@ -1665,7 +1665,7 @@ Design accepted 2026-12-24, three PRs: (1) the image layer for PHP only with its
 
 Measured with PR 1 (2026-12-24, one run per case, container peak in MiB, intelephense capped at 1536): Drupal 11.5.1 (11.6k PHP files) 556 with a path on every call and 1,729 with one symbol search without a path; Magento 2.4.9 (26.5k files) 1,103 and 3,313. That first search without a path takes 40 to 68 s.
 
-Settled for PR 2 (2026-12-24, being built on `feat/serena-declare`):
+Settled for PR 2 (2026-12-24, built on `feat/serena-declare`, PR opens once #1610 is merged):
 
 - Serena's launcher refuses a symbol call that names no single file. All such calls reach one method that reads the whole project. No container limit, admission weight or CLI timeout changes.
 - Each sandbox image is probed once with a real start of the server, and a failed probe means the server is not declared. A start that fails during a run shows up only for the codex app-server; `codex exec`, gemini and agy report nothing usable.
@@ -2169,7 +2169,7 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: open for item 3 (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed with the next batch) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: open for item 3 (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed 2026-12-24; check on a real form with choices owed) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
@@ -2284,7 +2284,7 @@ Parked 2026-12-17 (premise check on the dev data, read-only counts): item 10, no
 
 ### T800 · FNF[T144] · RAG ranking ties order nondeterministically; the eval fixture cannot measure duplication
 
-status: open for items 3 and 4 (items 1, 2, 5 MERGED 2026-12-24 as #1609 `65955e04a`, installed with the next batch) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
+status: open for items 3 and 4 (items 1, 2, 5 MERGED 2026-12-24 as #1609 `65955e04a`, installed 2026-12-24) · kind: fix · found: T144/T147 driver 2026-11-28 · priority: P4
 
 1. `packages/shared/src/rag/search.ts` ~:438 numbers identifier rows with `, id` as a tie-break, but the cutting `ORDER BY ... LIMIT` (~:451) has none, so among tied scores at the cap the kept set may not match the assigned rank. PRE-EXISTING.
 2. `search.ts` ~:660 (hybrid, `LIMIT $8`), ~:750 and ~:782 (lexical branches): `ORDER BY rrf DESC` has no tie-break, so equal-rrf rows order nondeterministically between runs. PRE-EXISTING.
@@ -3960,7 +3960,7 @@ From the T431 review (2026-10-30). PRE-EXISTING, minor, consequence unmeasured. 
 
 ### T444 · FNF[agent-rules-size-cap] [design] · the repository rules override may be 64 KiB, but codex reads only the first 32 KiB of AGENTS.md
 
-status: done 2026-12-24 (#1605 merged; live check with a real codex run owed from 2026-12-27) · priority: P4
+status: done 2026-12-24 (#1605 merged and installed; live check with a real codex run owed from 2026-12-27) · priority: P4
 From the T119 review (2026-10-30). Minor. shared project-state limits.ts ~:12 `MAX_AGENT_RULES_BYTES` is 64 KiB, while codex reads only the first 32 KiB of AGENTS.md (the reason AGENTS.md itself is kept under 32 KiB), so a large override silently truncates what codex sees, and the rest of the file after the block with it. Decide: a 24-32 KiB cap, or a size hint on the Tooling editor.
 
 Measured 2026-12-23: onboarding a private copy of Haive grew its AGENTS.md from 32,332 to 45,626 bytes. The project-info, cli-rules and rtk-ref regions are appended after the repository's own text, so they lie almost entirely past the 32 KiB codex reads. The case is not only a large override: any repository whose own AGENTS.md is near the cap loses Haive's rules on codex. Decide also where the regions go (before the repository's text, or a warning at onboarding).
