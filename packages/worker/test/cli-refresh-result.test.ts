@@ -4,6 +4,8 @@ import { CLI_PROVIDER_LIST, configService } from '@haive/shared';
 import * as versionFetcher from '../src/cli-versions/fetcher.js';
 import { refreshAllCliVersions, refreshAllToolVersions } from '../src/cli-versions/refresh.js';
 import { refreshOpenRouterModels } from '../src/cli-versions/openrouter-models.js';
+import { refreshBrowserVersions } from '../src/cli-versions/browser-versions.js';
+import { refreshRubyVersions } from '../src/cli-versions/ruby-versions.js';
 import * as ollama from '../src/cli-versions/ollama-model-prices.js';
 import { refreshModelPrices } from '../src/cli-versions/model-prices.js';
 import { createFakeDb } from '@haive/database/testing';
@@ -386,3 +388,27 @@ it.each(['cli', 'tools', 'catalog'] as const)(
     }
   },
 );
+
+it.each([
+  ['browser', refreshBrowserVersions],
+  ['ruby', refreshRubyVersions],
+] as const)('logs a failed %s error-record write', async (_source, refresh) => {
+  const fake = createFakeDb({
+    browserVersionCache: schema.browserVersionCache,
+    runtimeVersionCache: schema.runtimeVersionCache,
+  });
+  const storeError = new Error('store unavailable');
+  const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('feed unavailable'));
+  fake.hooks.beforeInsert = () => {
+    throw storeError;
+  };
+  try {
+    expect((await refresh(fake.db as unknown as Database)).ok).toBe(false);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ err: storeError }),
+      expect.any(String),
+    );
+  } finally {
+    network.mockRestore();
+  }
+});
