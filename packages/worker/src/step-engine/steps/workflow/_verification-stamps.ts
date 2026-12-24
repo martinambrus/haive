@@ -21,9 +21,12 @@ interface Stamp extends TreeRead {
   rerunGeneration: number;
   iteration: number;
   decision?: 'approve' | 'reject';
+  /** What the gate-3 submit that wrote a `submit` stamp did. */
+  apply?: Gate3Apply;
   /** Tree before this check's work; changeFingerprint above is its completion tree. */
   preWork?: TreeRead;
 }
+export type Gate3Apply = 'commit' | 'refused' | 'skip' | 'picks' | 'approval_required';
 export interface VerificationFreshness {
   stepId: string;
   state: 'fresh' | 'stale' | 'unknown' | 'changed_during_check';
@@ -43,10 +46,13 @@ function rethrowCancel(err: unknown): void {
   if (err instanceof TaskCancelledError) throw err;
 }
 
-async function readTree(ctx: StepContext): Promise<TreeRead> {
+async function readTree(
+  ctx: StepContext,
+  currentFingerprint: () => Promise<string | null> = () => taskChangeFingerprint(ctx),
+): Promise<TreeRead> {
   const readAt = new Date().toISOString();
   try {
-    return { changeFingerprint: await taskChangeFingerprint(ctx), readAt };
+    return { changeFingerprint: await currentFingerprint(), readAt };
   } catch (err) {
     rethrowCancel(err);
     warn(ctx, err);
@@ -338,8 +344,14 @@ export async function recordGate2Tree(
 }
 
 /** Submission observation only; never used to reopen, block or change a gate row. */
-export async function recordGate3Tree(ctx: StepContext): Promise<void> {
-  await record(ctx, stamp(ctx, GATE3, 0, 'submit', await readTree(ctx)));
+export async function recordGate3Tree(
+  ctx: StepContext,
+  apply: Gate3Apply,
+  currentFingerprint?: () => Promise<string | null>,
+): Promise<void> {
+  const read = await readTree(ctx, currentFingerprint);
+  ctx.throwIfCancelled(); // a Stop during the read must not go on to stage
+  await record(ctx, { ...stamp(ctx, GATE3, 0, 'submit', read), apply });
 }
 
 /** Latest result per check in this round and its current Retry generation. Step output is

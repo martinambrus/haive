@@ -12,6 +12,7 @@ import { loadTamperHistory } from './_check-tamper-store.js';
 import {
   loadVerificationFreshness,
   recordGate3Tree,
+  type Gate3Apply,
   verificationFreshnessRows,
   type VerificationFreshness,
 } from './_verification-stamps.js';
@@ -46,7 +47,7 @@ import { appendVerificationTrailer } from '../../verification-trailer.js';
 import { readGateSignalMode, type FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import { TaskCancelledError } from '../../step-definition.js';
+import { ReopenStepFormError, TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { resolveDiffBase } from './_impl-changes.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -716,9 +717,17 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
   },
 
   async apply(ctx, args): Promise<CommitGateApply> {
-    await recordGate3Tree(ctx);
+    // One read of the change per submit, shared by the submit and verification stamps.
+    let fingerprint: Promise<string | null> | undefined;
+    const currentFingerprint = () =>
+      (fingerprint ??= taskChangeFingerprint(ctx).catch((err: unknown) => {
+        fingerprint = undefined;
+        throw err;
+      }));
+    const stampSubmit = (kind: Gate3Apply) => recordGate3Tree(ctx, kind, currentFingerprint);
     await refreshClaimActualFiles(ctx);
-    if (await pendingInsightApproval(ctx.db, ctx.taskId))
+    if (await pendingInsightApproval(ctx.db, ctx.taskId)) {
+      await stampSubmit('approval_required');
       return {
         committed: false,
         commitSha: null,
@@ -726,6 +735,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           'Verification failed during insight checks. A new gate-2 approval is required before committing.',
         approvalRequired: true,
       };
+    }
     const summary = args.detected.insightSummary?.totals.identities
       ? {
           insightSummary: args.detected.insightSummary,
@@ -750,6 +760,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         selectedInsights: offered.map((i) => i.id),
       });
       const intent = await ensureInsightIntent(ctx, selected, 'gate3');
+      await stampSubmit('picks');
       return {
         ...summary,
         committed: false,
@@ -772,10 +783,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       commitMessage?: string;
     };
     if (!values.commit) {
+      await stampSubmit('skip');
       await recordDeliveredSize(ctx, args.detected.workspacePath, false);
       return { ...summary, committed: false, commitSha: null, message: 'commit skipped' };
     }
     if (!args.detected.hasGit) {
+      await stampSubmit('skip');
       return { ...summary, committed: false, commitSha: null, message: 'no git repo' };
     }
     const workspace = args.detected.workspacePath;
@@ -797,10 +810,17 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     if (orphans.length) throw new Error(unregisteredGitlinksMessage(orphans));
     // Skipped: a park from before the tree was recorded (legacy), one whose tree was unreadable at
     // form time (unknown), and a form the runner filled itself (unattended, nobody to re-ask).
-    if (!args.autoSubmitted && args.detected.tree?.fingerprint != null)
-      await assertGate3TreeUnchanged(workspace, args.detected.tree, () => ctx.throwIfCancelled());
+    if (!args.autoSubmitted && args.detected.tree?.fingerprint != null) {
+      try {
+        await assertGate3TreeUnchanged(workspace, args.detected.tree, () => ctx.throwIfCancelled());
+      } catch (err) {
+        if (err instanceof ReopenStepFormError) await stampSubmit('refused');
+        throw err;
+      }
+    }
+    await stampSubmit('commit');
     // Both read before staging: the stamp's freshness compares the tree about to be committed.
-    const verificationStamp = await loadVerificationStamp(ctx);
+    const verificationStamp = await loadVerificationStamp(ctx, currentFingerprint);
     if (await loadVerificationTrailerEnabled(ctx))
       message = appendVerificationTrailer(message, verificationStamp);
     const add = await gitRun(workspace, stageAllArgs(excludedRepositories));

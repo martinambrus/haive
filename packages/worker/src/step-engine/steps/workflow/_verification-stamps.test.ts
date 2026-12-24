@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,11 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { stepRegistry } from '../../registry.js';
 import { schema } from '@haive/database';
 import { TaskCancelledError } from '@haive/shared/step';
-import type { StepContext, StepDefinition } from '../../step-definition.js';
+import {
+  ReopenStepFormError,
+  type StepContext,
+  type StepDefinition,
+} from '../../step-definition.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import {
@@ -21,6 +25,8 @@ import {
   VERIFICATION_TREE_EVENT,
   VERIFICATION_STAMP_WRITE_TIMEOUT_MS,
 } from './_verification-stamps.js';
+import { readGate3Tree } from './_gate3-tree.js';
+import * as insightPages from './_insight-page.js';
 
 const m = vi.hoisted(() => ({ fingerprint: vi.fn(), command: vi.fn() }));
 vi.mock('./_gate-house-rules.js', async (original) => ({
@@ -140,6 +146,8 @@ function fixture(stepId = '08c-code-review') {
     taskEvents: schema.taskEvents,
     taskStepAgentMinings: schema.taskStepAgentMinings,
     taskDagIssues: schema.taskDagIssues,
+    users: schema.users,
+    repositories: schema.repositories,
   });
   fake.insert(schema.tasks, {
     id: taskId,
@@ -252,6 +260,10 @@ function gate3Form(freshness?: unknown) {
     } as never,
   )!;
 }
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
 beforeEach(() => {
   m.fingerprint.mockReset().mockResolvedValue('tree-A');
   m.command.mockReset().mockResolvedValue({ ran: true, exitCode: 0, output: 'passed' });
@@ -497,6 +509,7 @@ describe('verification tree stamps (observe only)', () => {
         payload: expect.objectContaining({
           stepId: '10-gate-3-commit',
           phase: 'submit',
+          apply: 'skip',
           changeFingerprint: 'tree-at-submit',
         }),
       }),
@@ -516,6 +529,108 @@ describe('verification tree stamps (observe only)', () => {
     } as never;
     expect(await gate3CommitStep.apply(f.ctx, args)).toEqual(expected);
     expect(f.ctx.logger.warn).toHaveBeenCalled();
+  });
+
+  describe('gate 3 submit stamp', () => {
+    const submits = (f: ReturnType<typeof fixture>) =>
+      f
+        .rows(schema.taskEvents)
+        .map((e) => e.payload as { phase?: string; apply?: string; changeFingerprint?: unknown })
+        .filter((p) => p.phase === 'submit');
+    /** A gate-3 row with a stored check stamp, and a repository holding one uncommitted edit. */
+    async function submitting() {
+      const f = fixture('08c-code-review');
+      await complete(f, synthetic('08c-code-review', 'review', { reviewed: true }));
+      await f.db
+        .update(schema.tasks)
+        .set({ currentStepId: '10-gate-3-commit' })
+        .where(eq(schema.tasks.id, taskId));
+      const gate = '00000000-0000-4000-8000-000000000004';
+      await f.db.insert(schema.taskSteps).values({
+        id: gate,
+        taskId,
+        stepId: '10-gate-3-commit',
+        title: 'Commit',
+        round: 0,
+        rerunGeneration: 0,
+        status: 'running',
+      });
+      f.ctx.taskStepId = gate;
+      const dir = await mkdtemp(path.join(tmpdir(), 'haive-submit-stamp-'));
+      dirs.push(dir);
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: dir, stdio: 'pipe', encoding: 'utf8' });
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 'test@test.local');
+      git('config', 'user.name', 'Test');
+      await writeFile(path.join(dir, 'a.ts'), 'base');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'base');
+      await writeFile(path.join(dir, 'a.ts'), 'implementation');
+      const submit = (formValues: Record<string, unknown>, tree?: unknown) =>
+        gate3CommitStep.apply(f.ctx, {
+          detected: { hasGit: true, workspacePath: dir, tree },
+          formValues,
+          iteration: 0,
+          previousIterations: [],
+        } as never);
+      m.fingerprint.mockClear();
+      return { f, dir, git, submit };
+    }
+    const commit = { commit: true, commitMessage: 'feat: x' };
+
+    it('writes nothing and reads nothing on a page flip', async () => {
+      const { f, submit } = await submitting();
+      const flip = vi
+        .spyOn(insightPages, 'changeInsightPage')
+        .mockRejectedValueOnce(new Error('page flipped'));
+      await expect(submit({ commit: false })).rejects.toThrow('page flipped');
+      flip.mockRestore();
+      expect(submits(f)).toEqual([]);
+      expect(m.fingerprint).not.toHaveBeenCalled();
+    });
+
+    it('reads the tree once for a commit, marked commit', async () => {
+      const { f, submit } = await submitting();
+      expect((await submit(commit)).committed).toBe(true);
+      expect(submits(f)).toEqual([expect.objectContaining({ apply: 'commit' })]);
+      expect(m.fingerprint).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks a submit the tree re-check refuses', async () => {
+      const { f, dir, submit } = await submitting();
+      const tree = await readGate3Tree(dir, null);
+      await writeFile(path.join(dir, 'a.ts'), 'edited while parked');
+      await expect(submit(commit, tree)).rejects.toBeInstanceOf(ReopenStepFormError);
+      expect(submits(f)).toEqual([expect.objectContaining({ apply: 'refused' })]);
+    });
+
+    it.each([
+      ['commits', commit, true],
+      ['skips', { commit: false }, false],
+    ])('a failing tree read still %s and stores null', async (_name, values, committed) => {
+      const { f, submit } = await submitting();
+      m.fingerprint.mockRejectedValue(new Error('read failed'));
+      expect((await submit(values)).committed).toBe(committed);
+      expect(submits(f)).toEqual([expect.objectContaining({ changeFingerprint: null })]);
+    });
+
+    it('stops before staging when cancelled during the read', async () => {
+      const { f, git, submit } = await submitting();
+      let cancelled = false;
+      f.ctx.throwIfCancelled = () => {
+        if (cancelled) throw new TaskCancelledError();
+      };
+      m.fingerprint.mockImplementation(async () => {
+        cancelled = true;
+        return 'tree-A';
+      });
+      const head = git('rev-parse', 'HEAD');
+      await expect(submit(commit)).rejects.toBeInstanceOf(TaskCancelledError);
+      expect(submits(f)).toEqual([]);
+      expect(git('diff', '--cached', '--name-only')).toBe('');
+      expect(git('rev-parse', 'HEAD')).toBe(head);
+    });
   });
 
   it('C3: an unchanged tree adds no gate copy; an empty history does not read the tree', async () => {

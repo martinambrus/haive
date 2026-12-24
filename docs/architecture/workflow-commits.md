@@ -301,8 +301,11 @@ detect cannot read either, it stores `fingerprint: null` and the next submit pro
 
 Limits: what neither fingerprint reads (mode-only edits, a symlink target, what a nested repository
 holds), past the budget what follows a file's first 8 MiB, the window between the re-check and
-`git add`, and one more full change read per gate-3 detect and per submit. `recordGate3Tree` still writes its observation stamp
-at the start of every apply, a refused submit included.
+`git add`, and one more full change read per gate-3 detect and per submit. A submit writes one observation stamp
+(`recordGate3Tree`) whose `apply` says what it did: `commit` (it went on to stage, whether or not a
+commit landed), `refused` (this re-check), `skip`, `picks` or `approval_required`. A page flip,
+and a submit that fails any other check, write none. The stamp and the trailer share one read of the
+change.
 
 ## Sensitive-path attention at the gates
 

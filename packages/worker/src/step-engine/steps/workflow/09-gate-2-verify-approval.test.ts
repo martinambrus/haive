@@ -2376,7 +2376,7 @@ describe('gate-2 verification results read from 08', () => {
       '/repos/u/r/.haive/worktrees/t',
       'main',
       undefined,
-      { signal: ctx.signal },
+      { signal: (ctx as { signal?: AbortSignal }).signal },
     );
   });
 
