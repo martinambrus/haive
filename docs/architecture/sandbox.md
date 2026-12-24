@@ -1480,7 +1480,9 @@ The image layer installs the assets; `resolveMcpExtraFiles` declares the server 
 worktree runs (below), and only a declared run's prompt names it. `serena-mcp-pin.ts` adds the layer
 to a composed image when its provider is catalogued, MCP-capable and lacks native/plugin LSP
 support (today codex, gemini and antigravity), the task owner's provider of that name is enabled,
-and the repository's current `lspServers` selection holds PHP (`intelephense`).
+and the repository's current `lspServers` selection holds PHP (`intelephense`). The environment
+image is a separate matter: `01-declare-deps` installs no language server for a task CLI without a
+Claude LSP plugin, and says so in the step's warning when the repository selected some.
 `resolveSandboxImageComposition` reads ownership, enabled state and repository selection for both
 ensure and peek. The CLIs with a Claude LSP plugin (claude-code, zai, ollama, muse, grok,
 openrouter) and Amp carry no Serena bytes. The existing contract-2 Claude provider restriction

@@ -88,6 +88,8 @@ function buildFake(s: Scenario, storedDeps: Record<string, unknown> | null) {
           repositories: schema.repositories,
           envTemplates: schema.envTemplates,
           cliProviders: schema.cliProviders,
+          // The row apply runs on: a dropped repository selection is noted there.
+          taskSteps: schema.taskSteps,
         }
       : {
           tasks: schema.tasks,
@@ -115,13 +117,12 @@ function buildFake(s: Scenario, storedDeps: Record<string, unknown> | null) {
     envTemplateId: storedDeps ? TEMPLATE : null,
   };
   fake.insert(schema.tasks, task);
-  if (!s.legacyTables)
-    fake.insert(schema.taskSteps, {
-      id: uuid(99),
-      taskId: TASK,
-      stepId: '01-declare-deps',
-      status: 'running',
-    });
+  fake.insert(schema.taskSteps, {
+    id: uuid(99),
+    taskId: TASK,
+    stepId: '01-declare-deps',
+    status: 'running',
+  });
   fake.insert(schema.repositories, {
     id: REPO,
     lspServers: s.repoLsp === undefined ? ['intelephense-extended'] : s.repoLsp,

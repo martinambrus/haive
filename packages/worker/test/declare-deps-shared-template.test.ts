@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { schema, type Database } from '@haive/database';
 import { declareDepsStep } from '../src/step-engine/steps/env-replicate/01-declare-deps.js';
 import type {
@@ -21,7 +23,11 @@ interface Harness {
 function makeHarness(
   existing: { id: string; baseImage: string; declaredDeps: Record<string, unknown> } | null,
   sharingTaskIds: string[],
+  repo: { lspServers?: string[] | null; providerName?: string } = {},
 ): Harness {
+  const providers = repo.providerName
+    ? [{ id: 'p-1', name: repo.providerName, enabled: true, createdAt: new Date(0) }]
+    : [];
   const updated: Record<string, unknown>[] = [];
   const inserted: Record<string, unknown>[] = [];
   const db = {
@@ -41,17 +47,25 @@ function makeHarness(
       from: (table: unknown) => ({
         where: () => ({
           limit: async () => [
-            { lspServerVersions: null, chromeDevtoolsMcpVersion: null, lspServers: null },
+            {
+              lspServerVersions: null,
+              chromeDevtoolsMcpVersion: null,
+              lspServers: repo.lspServers ?? null,
+            },
           ],
           then: (resolve: (rows: { id: string }[]) => unknown) =>
-            resolve(table === schema.cliProviders ? [] : sharingTaskIds.map((id) => ({ id }))),
+            resolve(
+              table === schema.cliProviders ? providers : sharingTaskIds.map((id) => ({ id })),
+            ),
         }),
       }),
     }),
     update: () => ({
       set: (v: Record<string, unknown>) => ({
-        where: async () => {
+        where: () => {
           updated.push(v);
+          // appendStepWarning reads the row back.
+          return Object.assign(Promise.resolve(), { returning: async () => [v] });
         },
       }),
     }),
@@ -194,5 +208,49 @@ describe('01-declare-deps apply on a shared env template', () => {
     const out = await run(h);
     expect(out.envTemplateId).toBe('tpl-shared');
     expect(h.inserted).toEqual([]);
+  });
+});
+
+describe('01-declare-deps apply drops the repository language-server selection', () => {
+  const warnings = (h: Harness) =>
+    h.updated
+      .filter((v) => 'warningMessage' in v)
+      .map((v) => new PgDialect().sqlToQuery(v.warningMessage as SQL).params.join(' '));
+
+  async function declare(providerName: string, lspServers: string[] | null) {
+    const h = makeHarness(null, [], { providerName, lspServers });
+    await run(h);
+    return { h, deps: h.inserted[0]!.declaredDeps as { lspServers: string[] } };
+  }
+
+  it('says so when the task CLI has no Claude plugin', async () => {
+    const { h, deps } = await declare('codex', ['intelephense', 'vtsls']);
+    expect(deps.lspServers).toEqual([]);
+    expect(warnings(h)).toHaveLength(1);
+    expect(warnings(h)[0]).toContain('intelephense, vtsls');
+    expect(warnings(h)[0]).toContain('Codex');
+    expect(warnings(h)[0]).toContain('not installed in the environment image');
+    expect(warnings(h)[0]).toContain('Serena');
+  });
+
+  it.each([
+    ['codex', ['vtsls']],
+    ['amp', ['intelephense']],
+  ] as const)('does not promise PHP navigation to %s with %j', async (name, servers) => {
+    const { h } = await declare(name, [...servers]);
+    expect(warnings(h)).toHaveLength(1);
+    expect(warnings(h)[0]).not.toContain('Serena');
+  });
+
+  it('is silent when the CLI installs the selection', async () => {
+    // vtsls, not PHP: a PHP-only selection would go on to the composed-LSP adoption decision.
+    const { h, deps } = await declare('claude-code', ['vtsls']);
+    expect(deps.lspServers).toEqual(['vtsls']);
+    expect(warnings(h)).toEqual([]);
+  });
+
+  it.each([null, []])('is silent when the repository selected nothing (%j)', async (servers) => {
+    const { h } = await declare('codex', servers);
+    expect(warnings(h)).toEqual([]);
   });
 });
