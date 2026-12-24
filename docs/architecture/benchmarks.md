@@ -2145,8 +2145,10 @@ bytes or a restore key, never a candidate-owned file. `VERIFY_LIMITS` bounds fil
 suites, expected ids (256, the grader's array bound), lint paths (64), commands and argv. `verify-report.ts` reads a JUnit
 subset strictly (`parseJunit`): UTF-8 only, no DTD, processing instruction or custom entity, bounded size, depth and case
 count, a `testcase` only as a direct child of a `testsuite` and a `testsuite` only at the root or under another suite,
-its `file` inside the mount root. `outcomesFor` reports a
-missing, skipped or duplicated expected test as such, never as passed.
+its `file` inside the mount root, or a well-formed absolute path outside it (an inherited or trait test method), which
+is kept without a file and marked `outside`. `outcomesFor` reports a missing, skipped or duplicated expected test as
+such, never as passed; an outside case matches no `file::name` id, and the worst status of the outside cases also applies
+to every bare-file id of that suite that has a case of its own (exact for a single-file target).
 
 `protected-materialize.ts` copies a stopped candidate into four fresh private roots (`candidate`, `grading`, `report`,
 `dropped`) under a scratch parent through `@haive/shared/fs-safe`. Every read and check precedes the first write: the

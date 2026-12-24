@@ -11,7 +11,13 @@ export class ReportInvalid extends Error {
 }
 
 export type JunitStatus = 'passed' | 'failed' | 'skipped';
-export type JunitCase = { file: string | null; name: string; status: JunitStatus };
+export type JunitCase = {
+  file: string | null;
+  name: string;
+  status: JunitStatus;
+  /** The case's file lies outside the mount, as an inherited or trait test method's can. */
+  outside?: true;
+};
 export type JunitOptions = {
   mountRoot: string;
   maxBytes?: number;
@@ -111,13 +117,15 @@ function readAttrs(
   }
 }
 
-function relativeFile(file: string, mountRoot: string): string {
-  const root = mountRoot.replace(/\/+$/, '') + '/';
-  if (!file.startsWith(root)) return fail('malformed');
-  const rel = file.slice(root.length);
+/** The path under the mount, or null for a well-formed absolute path outside it. */
+function relativeFile(file: string, mountRoot: string): string | null {
+  const mount = mountRoot.replace(/\/+$/, '');
+  const inside = file.startsWith(`${mount}/`);
+  if (!inside && (!file.startsWith('/') || file === mount)) return fail('malformed');
+  const rel = file.slice(inside ? mount.length + 1 : 1);
   if (rel.split('/').some((part) => part === '' || part === '.' || part === '..'))
     return fail('malformed');
-  return rel;
+  return inside ? rel : null;
 }
 
 function statusOf(children: readonly string[]): JunitStatus {
@@ -218,10 +226,12 @@ export function parseJunit(xml: string, opts: JunitOptions): JunitCase[] {
       if (name === undefined) fail('malformed');
       if (cases.length >= maxCases) fail('limit');
       const file = frame.attrs.get('file');
+      const rel = file === undefined ? null : relativeFile(file, opts.mountRoot);
       cases.push({
-        file: file === undefined ? null : relativeFile(file, opts.mountRoot),
+        file: rel,
         name: name!,
         status: statusOf(frame.children),
+        ...(file !== undefined && rel === null ? { outside: true as const } : {}),
       });
       for (const outer of stack) outer.cases += 1;
     } else if (frame.name === 'testsuite' || frame.name === 'testsuites') {
@@ -246,6 +256,7 @@ export function outcomesFor(
   const tests: TestOutcome[] = [];
   const missing: string[] = [];
   const duplicated: string[] = [];
+  const outside = cases.filter((c) => c.outside);
   for (const id of expected) {
     const at = id.indexOf('::');
     if (at < 0) {
@@ -254,7 +265,8 @@ export function outcomesFor(
       else
         tests.push({
           id,
-          status: inFile.reduce<JunitStatus>(
+          // An inherited or trait method may be this file's own: its failure fails the file.
+          status: [...inFile, ...outside].reduce<JunitStatus>(
             (worst, c) => (RANK[c.status] > RANK[worst] ? c.status : worst),
             'passed',
           ),

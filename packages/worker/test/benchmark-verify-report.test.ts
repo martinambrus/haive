@@ -247,9 +247,10 @@ describe('completeness and files', () => {
     expect(code(doc(suite(tc('a'), ' tests="x"')))).toBe('malformed');
   });
   it.each([
-    ['outside the mount', '/other/tests/FooTest.php'],
     ['the mount itself', ROOT],
-    ['a sibling prefix', '/candidate2/tests/FooTest.php'],
+    ['a parent segment outside the mount', '/other/../tests/FooTest.php'],
+    ['a dot segment outside the mount', '/other/./FooTest.php'],
+    ['an empty segment outside the mount', '/other//FooTest.php'],
     ['a parent segment', `${ROOT}/tests/../../etc/passwd`],
     ['a dot segment', `${ROOT}/./tests/FooTest.php`],
     ['an empty segment', `${ROOT}//tests/FooTest.php`],
@@ -261,6 +262,40 @@ describe('completeness and files', () => {
     const xml = doc(suite(tc('a', '', `${ROOT}/tests/..x/FooTest.php`), ' tests="1"'));
     expect(code(xml)).toBe('passed');
     expect(parse(xml, { mountRoot: `${ROOT}/` })[0]!.file).toBe('tests/..x/FooTest.php');
+  });
+});
+
+describe('a testcase file outside the mount', () => {
+  const parent = '/candidate/vendor/x/AbstractTest.php';
+  const report = (body: string) =>
+    parseJunit(
+      doc(
+        suite(
+          tc('own', '', '/grading/hidden/BarTest.php') + tc('inherited', body, parent),
+          ' tests="2"',
+        ),
+      ),
+      { mountRoot: '/grading' },
+    );
+  const wholeFile = (body: string) =>
+    outcomesFor(['hidden/BarTest.php'], report(body)).tests.map((t) => t.status);
+
+  it('keeps the report, with the case marked outside and without a file', () => {
+    expect(report('')[1]).toEqual({
+      file: null,
+      outside: true,
+      name: 'inherited',
+      status: 'passed',
+    });
+  });
+  it('a failed outside case fails a bare-file id; a passed one leaves it passed', () => {
+    expect(wholeFile('<failure/>')).toEqual(['failed']);
+    expect(wholeFile('')).toEqual(['passed']);
+  });
+  it('a bare-file id with no case of its own stays missing', () => {
+    expect(outcomesFor(['hidden/Other.php'], report('<failure/>')).missing).toEqual([
+      'hidden/Other.php',
+    ]);
   });
 });
 
