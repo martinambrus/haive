@@ -242,6 +242,12 @@ export async function snapshotTree(
   }
 }
 
+/** Added or modified files of `result`; a mode-only change is modified and needs its blob too. */
+export function changedFiles(base: CandidateTree, result: CandidateTree): CandidateFile[] {
+  const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));
+  return result.files.filter((f) => baseByPath.get(f.path) !== `${f.sha256}:${f.mode}`);
+}
+
 /** The bytes of every snapshot file by hash, re-verified against the snapshot while reading. */
 export async function readTreeBlobs(
   anchor: string,

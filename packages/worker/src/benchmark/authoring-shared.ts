@@ -47,6 +47,8 @@ export const AUTHORING_REFUSAL_CODES = [
   'uuid_not_shown',
   'root_not_target',
   'controls_changed',
+  'judge_evidence_truncated',
+  'judge_evidence_unavailable',
 ] as const;
 export type AuthoringRefusalCode = (typeof AUTHORING_REFUSAL_CODES)[number];
 
@@ -54,7 +56,7 @@ export type AuthoringRefusalCode = (typeof AUTHORING_REFUSAL_CODES)[number];
 export class AuthoringRefusal extends Error {
   constructor(
     readonly code: AuthoringRefusalCode,
-    readonly detail?: VerificationInvalidDetail,
+    readonly detail?: VerificationInvalidDetail | { unit: string; cause: string },
   ) {
     super(`Authoring refused: ${code}`);
     this.name = 'AuthoringRefusal';
