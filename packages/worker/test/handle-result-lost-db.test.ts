@@ -472,6 +472,28 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     }
   });
 
+  it('parks escalation without the attempt row when its preview read fails', async () => {
+    const c = await open(ROUND_CAP_ROW);
+    await seedAttempt(c);
+    await db.execute(sql`alter table review_findings rename to review_findings_gone`);
+    try {
+      await hand(ROUND_CAP_ROW, c);
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.requested');
+      expect(await eventTypes(c.taskId)).toContain('fix_loop.escalated');
+      expect((await rowOf(c.row.id))?.status).toBe('waiting_form');
+      expect(
+        (await db.query.tasks.findFirst({ where: eq(schema.tasks.id, c.taskId) }))?.status,
+      ).toBe('waiting_user');
+      expect(
+        formSchemaSchema
+          .parse((await rowOf(c.row.id))?.formSchema)
+          .statusSummary?.map((row) => row.label) ?? [],
+      ).not.toContain('Fix attempts');
+    } finally {
+      await db.execute(sql`alter table review_findings_gone rename to review_findings`);
+    }
+  });
+
   const setRow = (c: Case, set: Partial<StepInsert>) =>
     db
       .update(schema.taskSteps)
