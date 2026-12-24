@@ -83,7 +83,9 @@ existing guidance, including lens-specific rules; 07b sends critical/high to the
 agent and treats medium/low as advisory, reserving critical/high for behaviour,
 data-loss or security impact, or an unmet spec requirement (the documentation
 protocol instead reserves them for a claim a reader would act on that the tree does
-not support); 08d blocks on critical/high and treats medium/low as advisory,
+not support, an undisclosed weakness that could expose data, credentials or access, or
+an omission without which a reader would act wrongly or get stuck, and its Step 4 and
+coverage rows carry the same two rules); 08d blocks on critical/high and treats medium/low as advisory,
 reserving critical/high for an attack that succeeds, shown against the running app
 where one is available, with a data, security or user-visible effect. Verification still removes `not_reproduced` findings from 08d's blocking set;
 untestable findings remain blocking.
