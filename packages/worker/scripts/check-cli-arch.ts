@@ -32,6 +32,7 @@ import {
 } from '../src/sandbox/serena-mcp-pin.js';
 import { writeGitMcpContext } from '../src/sandbox/git-mcp-pin.js';
 import { buildProviderInstallLines } from '../src/cli-versions/codegen.js';
+import { checkSerenaLauncher } from './check-serena-launcher.js';
 
 /**
  * CLIs known not to ship a build for an architecture, with the reason.
@@ -44,6 +45,8 @@ import { buildProviderInstallLines } from '../src/cli-versions/codegen.js';
 const DECLARED_UNAVAILABLE: Partial<Record<CliProviderName, Partial<Record<string, string>>>> = {};
 
 type Verdict = 'ok' | 'failed' | 'declared' | 'piggyback' | 'unsupported';
+let launcherChecked = false;
+
 interface Result {
   name: CliProviderName;
   verdict: Verdict;
@@ -83,7 +86,7 @@ function buildBase(): void {
   console.log('    base image ready');
 }
 
-function checkProvider(name: CliProviderName): Result {
+async function checkProvider(name: CliProviderName): Promise<Result> {
   const meta = CLI_INSTALL_METADATA[name];
   const kind = meta.install.kind;
 
@@ -99,7 +102,7 @@ function checkProvider(name: CliProviderName): Result {
   const composition = composeSandboxImage({
     envTemplateDockerfile: null,
     provider: { name, cliVersion: null, sandboxDockerfileExtra: null },
-    serenaLspServers: serenaMcpProviderEligible(name) ? ['typescript', 'php'] : [],
+    serenaLspServers: serenaMcpProviderEligible(name) ? ['php'] : [],
   });
 
   const dir = mkdtempSync(join(tmpdir(), `haive-arch-${name}-`));
@@ -134,6 +137,17 @@ function checkProvider(name: CliProviderName): Result {
         if (!keep) run('docker', ['rmi', '-f', tag]);
         return { name, verdict: 'failed', detail: `Serena: ${lastMeaningfulLine(serena.out)}` };
       }
+      // Every Serena image bakes the same launcher, so one image answers for all of them.
+      if (!launcherChecked) {
+        launcherChecked = true;
+        try {
+          await checkSerenaLauncher(tag);
+        } catch (err) {
+          if (!keep) run('docker', ['rmi', '-f', tag]);
+          const reason = err instanceof Error ? err.message : String(err);
+          return { name, verdict: 'failed', detail: `Serena launcher: ${reason.slice(0, 200)}` };
+        }
+      }
     }
 
     // Building proves it installed; running proves the binary is for THIS architecture. An
@@ -164,7 +178,7 @@ buildBase();
 const results: Result[] = [];
 for (const name of names) {
   process.stdout.write(`\n==> ${name} … `);
-  const r = checkProvider(name);
+  const r = await checkProvider(name);
   results.push(r);
   console.log(r.verdict.toUpperCase());
   if (r.detail) console.log(`    ${r.detail}`);

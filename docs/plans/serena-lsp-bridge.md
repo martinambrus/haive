@@ -1,13 +1,10 @@
 # Serena LSP bridge for CLIs without LSP
 
-> **Re-verified 2026-12-20: P0 and P1 shipped.** #1452 `d3c27c1e6`. P2 MCP wiring waits for the capacity and CLI acceptance gates.
->
-> **P0 complete; P1 built, PR pending** 2026-12-15: round two passes check 1 with Serena
-> v2.1.0's `typescript` adapter and baked typescript-language-server; the vtsls adapter fails.
-> Codex navigation works; agy is undriven and Gemini needs login. See P0 results below.
-> P1 installs assets only, with an untrusted managed TypeScript tree; P2 wiring remains deferred.
-> The original source survey was read on
-> `main` `4b814ff5f` on 2026-11-27; the spike baseline is `52405ba9a`.
+> **2026-12-24: PHP only.** P0 and P1 shipped (#1452 `d3c27c1e6`), and P1 now builds a PHP-only
+> layer with a launcher. No agent sees it until P2 declares the server. P3 is dropped. Codex
+> navigation worked in the P0 spike; agy is undriven and Gemini needs login.
+> The original source survey was read on `main` `4b814ff5f` on 2026-11-27; the spike baseline is
+> `52405ba9a`.
 
 ## Context
 
@@ -62,10 +59,16 @@ cclsp details, kept in case of fallback:
 
 ## Decision
 
-P0 round two passes check 1 through the `typescript` adapter. P1 can proceed only by baking
-typescript-language-server and its pinned TypeScript alongside the existing servers, with the
-other gates recorded below. This documents the spike verdict; it does not deliver or approve
-Haive implementation. The fallback below was not tested.
+Accepted 2026-12-24 after a memory gate on real trees: PHP only. A TypeScript server on the Haive
+repository peaked at 4,934 MiB and died at the 4,472 MiB per-container cap of the measured 24 GB
+host, so there is no TypeScript server. The other accepted choices:
+
+1. Opt-in is the repository's Tooling `lspServers` selection, so a repository gets Serena only after
+   someone selects PHP.
+2. P2 reaches only worktree steps with a built environment image. Root steps would index every
+   `.haive/worktrees` copy.
+3. P3 is dropped.
+4. Five tools instead of P0's ten.
 
 Use Serena, in read-only mode, as the LSP bridge for codex, gemini and antigravity. The deciding
 factor is maintenance: the bridge sits in every run of those CLIs, and Serena is the only candidate
@@ -109,73 +112,59 @@ TypeScript repo and one PHP repo, driven by codex and gemini. Pass all of:
 
 Record results in this file under P0 results.
 
-### P1 pinned install layer — built, PR pending (2026-12-15)
+### P1 pinned install layer (shipped #1452; PHP only since 2026-12-24)
 
-Owner decision: bake the managed TypeScript tree and keep every task project untrusted.
-Implementation and P2 state-directory handoff: [Sandbox](../architecture/sandbox.md#optional-serena-mcp-install-layer-p1).
+What it builds, the launcher, the five tools and the measured memory:
+[Sandbox](../architecture/sandbox.md#optional-serena-mcp-install-layer-p1).
 
-- Bake `typescript-language-server@4.3.3` with `typescript@5.7.3` at a fixed readable path,
-  selecting Serena's `typescript` adapter and setting `ls_path` to that executable. Today
-  `packages/worker/src/sandbox/lsp-layer.ts:83` bakes vtsls, not typescript-language-server.
-  P1 adds the latter for Serena; the Claude plugin path keeps vtsls. Resolve the adapter's
-  trusted-project/managed-tsdk requirement before applying this to owner repositories.
-- Add `serena-mcp-pin.ts` beside `git-mcp-pin.ts`, built the same way: a hashed requirements
-  lock and install script under `sandbox-image/`, a venv at a versioned `/opt` path, an image
-  label, and a test that the version constant equals the lock.
-- Install only when the repo has LSP servers selected and a non-LSP, MCP-capable CLI is enabled,
-  so Claude-only installs carry no extra weight. Check `docs/architecture/sandbox.md` for how
-  layers join the composed image tag.
-- Verify: image build test, label present, no network fetch on server start.
+- The layer is built for codex, gemini and antigravity when the repository selects PHP. Claude
+  plugin CLIs and Amp carry none.
+- `bin/haive-serena <project-dir>` starts a read-only PHP server that writes nothing into the
+  project, ignores a committed `.serena/` and refuses a repository root.
+- `maxMemory` is 1536 MiB, measured on trees of 11.6k and 26.5k PHP files. It bounds intelephense
+  only: a path-less `find_symbol` grew the Serena process to 1 and 2 GiB and took 40 to 68 s the
+  first time.
 
-### P2 MCP wiring
+### P2 declare the server
 
-- Acceptance gate: measure the agent plus Serena and selected servers on representative repos,
-  then recalibrate the admission weight and cgroup limit before enabling the bridge. The current
-  2048 MiB weight is below the additive estimates 1736 + 385.5 = 2121.5 MiB (TS) and
-  1736 + 568.1 = 2304.1 MiB (TS+PHP). These use the measured agent peak and tiny-fixture server
-  container medians; they are not a combined peak measurement. See
-  [Runtime and agent capacity](../architecture/runtime-capacity.md) and P1's measurements in
-  [Sandbox](../architecture/sandbox.md#optional-serena-mcp-install-layer-p1).
-
-- Declare the server in `buildDefaultMcpServers` only when all of these hold: the image carries
-  the recipe label, glibc compatibility and a matching versioned install stamp (Alpine skips
-  installation), the CLI has `supportsMcp` and no Claude plugin bridge, and the task has configured
-  LSP languages (`worker/src/lsp/configured-lsp.ts`).
+- Declare `haive-serena` only when all of these hold: the CLI is codex, gemini or antigravity; the
+  invocation is a full-profile worktree one; the repository selects PHP; the image is a built
+  environment image with the recipe label; and a probe on the image finds `install.sha256`, the
+  launcher and `/usr/local/bin/intelephense` (a musl base fails here, so this is the glibc check).
+  A miss records a task event when the repository selects PHP.
 - Render it through the existing codex TOML, gemini JSON and agy paths in `buildMcpConfigForCli`.
-- Verify: per-CLI config snapshot tests. A live run on each of codex, gemini and agy lists the
-  read-only tools.
+- Settle first: capacity. A path-scoped session peaked at 556 MiB (11.6k files) and 1,103 MiB
+  (26.5k), one path-less search at 1,729 and 3,313 MiB; with a 1,736 MiB agent the last exceeds a
+  4,096 MiB container cap, and codex's default 60 s tool timeout is below the 68 s first search.
+  See [Runtime and agent capacity](../architecture/runtime-capacity.md).
+- Verify: per-CLI config snapshot tests. A live run on each of codex, gemini and agy lists the five
+  tools.
 
-### P3 capability flag split
+### P3 capability flag split: dropped
 
-- `supportsLsp` currently means two things. One is "the model has LSP tools". The other is
-  Claude-plugin-specific behaviour: the dispatcher's agent-persona path gate
-  (`orchestrator/dispatcher.ts`, the `!adapter.supportsLsp` check near the markdown
-  `projectAgentsDir` test) and `buildPluginInstallCommands`.
-- Do not flip the boolean for codex, gemini or agy. Replace it with a bridge kind, for example
-  `lspBridge: 'claude-plugin' | 'serena-mcp' | null`. Then update every reader by its caller
-  contract: the catalog, the adapters, the dispatcher, `configured-lsp.ts`, the web provider UI,
-  and the catalog tests.
-- Verify: grep finds no remaining `supportsLsp` reader. Existing LSP tests stay green.
+`serenaMcpProviderEligible` already names the bridge kind, most `supportsLsp` readers mean "Claude
+plugin", and a persisted strict schema keeps the name (`shared/src/project-state/render-context.ts`).
 
-### P4 prompts and verification
+### P4 prompts
 
 - The retrieval guidance names Claude's LSP operations generically
-  (`step-engine/steps/_retrieval-guidance.ts`, `RETRIEVAL_GUIDANCE_WITH_LSP`). Add a Serena variant
-  that names Serena's tool names as recorded in P0, so no prompt names a tool the CLI lacks
-  (`docs/architecture/retrieval-protocol.md`).
-- Extend the LSP readiness and verification path (`lspDispatchState`, `01b1-verify-composed-lsp`,
-  `worker/src/lsp/final-verification.ts`) to probe the Serena bridge, not the plugin.
-- Verify: unit tests for the prompt variant per bridge. One real codex task uses an LSP tool, as
+  (`step-engine/steps/_retrieval-guidance.ts`, `RETRIEVAL_GUIDANCE_WITH_LSP`). Add a Serena state that
+  names the five tools only when they can be there (PHP only; an empty answer is not absence; use
+  grep for vendor and gitignored code), and ask for `relative_path` on searches. See
+  [Retrieval protocol](../architecture/retrieval-protocol.md).
+- Probing Serena in `01b1-verify-composed-lsp` and `lsp/final-verification.ts` is not planned:
+  contract 2 is claude only, and the P2 per-launch probe is the readiness check.
+- Verify: unit tests for the prompt variant per bridge. One real codex task uses a Serena tool, as
   seen in its tool usage.
 
 ## Rollback
 
 Each phase is additive and gated:
 - P1 adds an image layer that no server spec uses until P2.
-- P2's server spec is gated on the image label, so removing the spec (or the layer) brings back
-  today's behaviour without a data change.
-- P3 is a type-level rename and stays reversible while no persisted data holds the new field. Keep
-  it in code only, not in a DB column.
+- P2's server spec is gated on the image label and the probe, so removing the spec (or the layer)
+  brings back today's behaviour without a data change. Clearing the PHP selection also does it, and
+  that turns off Claude's PHP LSP in new environment builds too.
+- P4 is prompt and UI text only.
 
 No migration is planned. If one becomes necessary, write its rollback first.
 

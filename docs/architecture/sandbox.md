@@ -1476,14 +1476,23 @@ from the shipped default/operator build environment, never a repository pin.
 ## Optional Serena MCP install layer (P1)
 
 P1 installs assets only; no default MCP server, CLI configuration, capability flag, prompt or
-readiness rule uses Serena yet. `serena-mcp-pin.ts` adds the layer to a composed image when its
-provider is catalogued, MCP-capable and lacks native/plugin LSP support, the task owner's provider
-of that name is enabled, and the repository's current `lspServers` selection is nonempty.
+readiness rule uses Serena yet, so no agent sees a difference. `serena-mcp-pin.ts` adds the layer
+to a composed image when its provider is catalogued, MCP-capable and lacks native/plugin LSP
+support (today codex, gemini and antigravity), the task owner's provider of that name is enabled,
+and the repository's current `lspServers` selection holds PHP (`intelephense`).
 `resolveSandboxImageComposition` reads ownership, enabled state and repository selection for both
-ensure and peek. Claude-family and Amp compositions carry no Serena bytes. The existing contract-2
-Claude provider restriction remains in force; Serena does not make Codex eligible for contract 2.
-Legacy environment-owned server installation stays as it was. With no linked ready environment,
-composition still falls back as before; P1 adds nothing to core/provider images.
+ensure and peek. The CLIs with a Claude LSP plugin (claude-code, zai, ollama, muse, grok,
+openrouter) and Amp carry no Serena bytes. The existing contract-2 Claude provider restriction
+remains in force; Serena does not make Codex eligible for contract 2. Legacy environment-owned
+server installation stays as it was. With no linked ready environment, composition still falls
+back as before; P1 adds nothing to core/provider images.
+
+**PHP only.** A selection without PHP, TypeScript alone included, gets no layer. In the memory gate
+of 2026-12-24 a TypeScript server on the Haive repository peaked at 4,934 MiB, and under the
+4,472 MiB per-container cap of that 24 GB host it died at the cap (the cap is 4,096 MiB on a 16 GB
+host). The other accepted choices: the repository's Tooling `lspServers` selection is the opt-in;
+P2 will reach only worktree steps with a built environment image; `supportsLsp` is not split into
+`lspBridge` (P3 dropped); five tools instead of ten.
 
 The layer carries `LABEL haive.serena-mcp="2.1.0"` and `haive.serena-mcp.libc="glibc"`.
 The labels name the requested recipe and its libc requirement, not proof of installation.
@@ -1493,10 +1502,11 @@ before downloads or tree creation; the PHP fallback is also skipped. The shared 
 may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found that locked
 psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing `cc`.
 P2 must check glibc compatibility AND the versioned tree's `install.sha256` before declaring a
-server; a label alone cannot certify this optional installation. Its ordered context digest covers the installer,
-both Python locks, the npm manifest/lock and five JSON configuration files, so any of them changes the composed tag.
+server; a label alone cannot certify this optional installation. Its ordered context digest covers
+the installer, both Python locks, the launcher and five JSON configuration files, so any of them
+changes the composed tag.
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
-new path-based filesystem calls read trusted image assets and copy them into the worker's own
+path-based filesystem calls read trusted image assets and copy them into the worker's own
 temporary build directory, never a repository. `fs-ratchet.json` records those two calls. The core
 identity excludes root-level `serena-*` assets and `install-serena-mcp.sh`: additions and bumps
 change only eligible composed images. The worker Dockerfile still copies the whole context,
@@ -1514,19 +1524,20 @@ Pins and fixed image paths:
   `serena-mcp-build-requirements.txt` bootstraps their hashed wheels before the full lock is
   installed with `--require-hashes --no-build-isolation`. proxy-tools needs a source
   build; no isolated build is allowed to resolve an unpinned backend.
-- The managed TypeScript tree is
-  `/opt/haive-serena-2.1.0/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3/`:
-  **typescript-language-server 4.3.3** and **TypeScript 5.7.3**, installed with an explicit npm
-  prefix, committed npm integrity lock, `npm ci --ignore-scripts` and temporary npm cache. `node_modules/.bin/typescript-language-server` is the baked
-  `ls_path`. The installer checks both versions and removes its temporary cache. This is
-  independent of the existing vtsls/global TypeScript used by Claude plugins.
 - PHP uses `/usr/local/bin/intelephense`, sharing the environment/plugin path's binary and its
   selected version. Only a missing executable gets the measured **intelephense 1.18.5** fallback;
   the layer never replaces an existing binary. Its fallback uses `--ignore-scripts` and a temporary
-  cache removed in that same RUN. P1's live PHP check uses 1.18.5. Other preexisting
-  versions retain their owner's selection and require their own bridge acceptance before P2.
-- `config/serena-config.json` and `config/serena-project.json` hold the measured exclusions,
-  `read_only: true`, an empty initial prompt, dashboard/GUI/browser off and no trusted projects.
+  cache removed in that same RUN. The live checks use 1.18.5. Other preexisting versions retain
+  their owner's selection and require their own bridge acceptance before P2.
+- `config/serena-config.json` and `config/serena-project.json` hold `language_servers: [php]`,
+  `read_only: true`, an empty initial prompt, dashboard/GUI/browser off, no trusted projects and
+  the exclusions that leave five tools: `get_symbols_overview`, `find_symbol`,
+  `find_referencing_symbols`, `find_declaration` and `get_diagnostics_for_file`. `read_file`,
+  `list_dir`, `find_file` and `search_for_pattern` duplicate the CLI's own tools, and the
+  intelephense adapter declares no support for `find_implementations`. The PHP settings are
+  `ls_path`, `file_filter` (`.inc`, `.module`, `.install`, `.theme`, `.profile`; without it the
+  symbol tools do not see a Drupal module) and `maxMemory: 1536`, intelephense's Node old-space cap
+  in MiB.
   `config/serena-context.json`, `config/serena-mode.json` and `config/serena-system-prompt.json`
   have empty prompts, including both instruction-template overrides. JSON is accepted as YAML.
   The image sets `SERENA_USAGE_REPORTING=false`. Files are root-owned and readable, without
@@ -1534,94 +1545,64 @@ Pins and fixed image paths:
   repository URL, exact commit and archive pointer; the installed distribution retains its other
   upstream license files too.
 
-**A task repository is never trusted.** `trusted_project_path_patterns` is always `[]`; no task
-path is an input to the layer. The pinned upstream `typescript_language_server.py`
-`_get_install_dir` selects `ts-lsp-5.7.3-4.3.3` from the two explicit version settings.
-`_get_pinned_tsdk_path` then appends `node_modules/typescript/lib`, and
-`_create_tsserver_initialization_options` refuses an untrusted project unless that directory
-exists. With it present the adapter supplies `tsserver.path`, so workspace TypeScript cannot win
-selection. Do not solve a missing tree by trusting a project or by dropping the pin.
+**Launcher.** `bin/haive-serena <project-dir>` (`sandbox-image/serena-launch.sh`) starts a server.
+It refuses a repository root (a directory holding `.haive/worktrees`), whose index would take in
+every task's worktree. Each run gets a private `mktemp -d` home under `/tmp` (never an inherited
+`TMPDIR`) as `SERENA_HOME` and `TMPDIR`, holding the config copied with
+`project_serena_folder_location` pointed into the home, the project template and the empty
+system-prompt override; usage reporting is off. intelephense keeps its index state under the
+user's `~/.config/intelephense`. The external project folder exists BEFORE the server starts
+because Serena falls back to the repository's own `.serena` when the configured folder is missing;
+without it the server writes `.serena/.gitignore` and `.serena/cache` into the project. So a
+committed `.serena/project.yml` is ignored and nothing is created in the project. The server is the
+isolated interpreter (`python -I -c 'from serena.cli import top_level; top_level()'`) on stdio with
+the dashboard and GUI off. **A task repository is never trusted:** `trusted_project_path_patterns`
+is `[]` and no task path goes into the layer.
 
-**P2 handoff:** precreate a private writable Serena home and project-state directory outside the
-repository for each invocation, before the server starts. Copy the baked config into that home,
-set `SERENA_HOME` to it, and replace the template's `project_serena_folder_location` with that
-invocation's external project-state path. Install the project template there with the explicit
-selected supported adapters; it currently defaults to TypeScript. Precreate
-`$SERENA_HOME/language_servers/static/`, then link its `TypeScriptLanguageServer` entry to the
-corresponding baked directory above. Link only that entry: PHP and other adapters need their own
-writable resource directories. Copy the empty system-prompt override into
-`$SERENA_HOME/prompt_templates/system_prompt.yml`. Keep the trust list empty and reporting off,
-and use the isolated interpreter (`python -I -c 'from serena.cli import top_level; top_level()'`).
-The external project directory and `project.yml` must exist: Serena otherwise falls back to a
-repository `.serena` directory when one exists. No P1 code creates invocation state or declares a
-server. The architecture script now selects TS+PHP for eligible providers, copies the explicit
-Serena context and imports the isolated package offline as node on the native arm64 CI runner.
-No local arm64 runtime measurement was made. P2 still needs per-CLI acceptance, language mapping, representative indexing checks and
-capacity recalibration. The measured 1736 MiB agent peak plus the tiny-fixture container medians
-already gives **1736 + 385.5 = 2121.5 MiB (TS)** and **1736 + 568.1 = 2304.1 MiB (TS+PHP)**,
-above the current **2048 MiB** agent planning weight. This additive estimate is not a measured
-combined peak, and summed process RSS double-counts shared pages; it still makes capacity a
-P2 acceptance gate: measure combined representative workloads and recalibrate admission weights
-and cgroup limits before wiring the server. See [Runtime and agent capacity](runtime-capacity.md).
+**What it does not answer.** Under `vendor/` and gitignored paths an explicit path is an error, an
+unscoped `find_symbol` returns `[]` with no error, and references into them are dropped. An empty
+answer is therefore not proof of absence.
 
-P1 acceptance (2026-12-15) built the generated Dockerfile on the existing local core image,
-with probe-only strace installed through provider extras. The successful final tag
-`haive-t835-probe:4` was run as node (uid 1000), with `--network none`, read-only root/fixture
-mounts, a private `/tmp` tmpfs, empty npm cache and no trusted project. Initialize returned empty
-instructions. The exact tools/list was:
+**Memory** (2026-12-24, one run per row, `--network none`, 6 GiB limit, container `memory.peak`;
+the last two columns are the two processes' peak RSS, all in MiB):
 
-```text
-read_file list_dir find_file search_for_pattern get_symbols_overview find_symbol
-find_referencing_symbols find_implementations find_declaration get_diagnostics_for_file
-```
+| tree                            | `maxMemory` | calls                          | peak  | intelephense | Serena |
+| ------------------------------- | ----------- | ------------------------------ | ----- | ------------ | ------ |
+| Drupal core 11.5.1, 11.6k files | 1536        | with a path-less `find_symbol` | 1,729 | 674          | 1,024  |
+| Drupal core 11.5.1              | none        | with a path-less `find_symbol` | 2,249 | 1,171        | 1,025  |
+| Magento 2.4.9, 26.5k files      | 1536        | with a path-less `find_symbol` | 3,313 | 966          | 2,063  |
+| Magento 2.4.9                   | none        | with a path-less `find_symbol` | 3,762 | 1,416        | 2,063  |
+| Drupal core 11.5.1              | 1536        | path-scoped only               | 556   | 464          | 134    |
+| Magento 2.4.9                   | 1536        | path-scoped only               | 1,103 | 900          | 200    |
 
-The first TS reference query found both the import and construction in `src/main.ts` for
-`FriendlyGreeter` in `src/greeter.ts`; PHP found its class and construction in `src/main.php`.
-The trace recorded the baked TypeScript 5.7.3 tsserver, zero installer executions and zero INET
-connect attempts. Startup logged that the project was untrusted and tsserver was pinned to the
-managed tree through the private home link. Both fixture repositories kept empty git status.
-N=3 fresh-session snapshot medians: TS **385.5 MiB container / 533.4 MiB summed server RSS**;
-TS+PHP **568.1 / 761.9 MiB**. RSS counts shared pages repeatedly, and these tiny fixtures are not
-production peaks. Raw build logs, JSON-RPC, trace, per-process RSS, inspect/config records and
-cleanup are at `.claude/tmp/codex-run/T835/build/evidence/` in the main checkout, untracked and
-measuring-machine only; `final/` holds the final runtime results. All probe containers and both
-successful probe images (`:3` and `:4`) were removed, and the original core ID stayed unchanged.
-The preliminary `:3` RAM collector missed tsserver processes launched through the private link;
-its RSS values are discarded. The final collector includes them. Failed build attempts `:1` and
-`:2` never produced tagged images.
+- `maxMemory: 1536` stays. With and without it the answers had the same size on both trees, and
+  it saved 520 and 449 MiB. With 64 MiB the calls that read the index fail with a Node heap error
+  and none hangs, so a tree that outgrows the cap loses tool calls, not the agent run. But
+  `get_diagnostics_for_file` then answers `{}`, as for a clean file.
+- The cap bounds intelephense only. A path-less `find_symbol` asks for every file's symbols and
+  Serena keeps them, so its process grows to 1 and 2 GiB; the first such call took 40 to 68 s,
+  and codex allows a tool 60 s by default.
+- Beside an agent that peaks at 1,736 MiB, the Magento tree with one path-less search adds up to
+  5,049 MiB, above a 4,096 MiB container cap; path-scoped use adds up to 2,839 MiB, above the
+  2,048 MiB agent planning weight. These are sums, not measured combined peaks. P2 must settle
+  this before it declares the server. See [Runtime and agent capacity](runtime-capacity.md).
 
-Fix-round env-base acceptance (amd64, 2026-12-15) built on an unmodified Step 02-generated
-Ubuntu 24.04 environment with no declared runtimes, exercising NodeSource and Ubuntu's dash.
-It also built on Alpine 3.23 with a precreated node user: the final composed image logs the
-glibc skip, has no Serena install stamp or fallback Intelephense, and still runs Codex 0.167.2
-offline as node. Without that user the existing provider recipe needs shadow's `groupadd` /
-`useradd`, a separate pre-existing Alpine limitation. The first Ubuntu attempt hit an apt mirror
-hash mismatch; the unchanged retry passed. Native arm64 CI now composes and imports Serena;
-this local round measured amd64 only.
+The arm64 architecture job (`scripts/check-cli-arch.ts`) composes each eligible provider with PHP,
+imports the isolated package offline as node and runs `scripts/check-serena-launcher.ts` on one of
+those images: `tools/list` is exactly the five tools beside a hostile committed
+`.serena/project.yml`, a Drupal symbol is found, nothing changes in the project and a repository
+root is refused. No arm64 run was made locally.
 
-The TS+PHP selection adds **532,436,699 bytes / 507.8 MiB uncompressed** to the composed image
-on that Ubuntu base (`docker image inspect` Size: 3,041,788,755 with Serena versus 2,509,352,056
-without it). Both builds use Codex 0.167.2 and identical probe-only strace extras. This is the
-whole selection delta, including prerequisites and layer overhead. `du -sk` reports 273,296 KiB
-for the Serena tree (including its Python and TypeScript) and 147,328 KiB for the fallback
-Intelephense tree. Build logs, inspect/history output, size JSON and cleanup are under
-`.claude/tmp/codex-run/T835/fix-1/evidence/` in the main checkout, untracked and machine-local.
-
-The fix-round offline canary used byte-identical copies of the shipped global config AND
-project template: no folder-location or `ignore_all_files_in_gitignore` override. It precreated
-`/tmp/haive-serena-projects/ts/.serena/project.yml`, exactly where the shipped placeholder resolves,
-plus a private home and the managed-tree link. With the fixture untrusted, workspace
-`node_modules/typescript/lib/tsserver.js`, `tsserverlibrary.js` and `.bin/tsserver` all carry
-marker-writing canaries. MCP initialize has empty instructions, tools/list returns exactly the
-ten tools above, and TS symbol and cross-file reference queries succeed. Both running tsserver
-paths resolve to the baked tree and both markers stay absent. Explicitly executing the canaries
-afterward creates both markers, proving detection works. The trace has zero installer executions
-and zero INET connect attempts; fixture git status is empty. `canary-{setup,result}.json`,
-`canary.jsonl` and `canary.strace` preserve the evidence in the fix-round directory above.
-A separate TS+PHP MCP run finds the PHP class and its cross-file construction using Intelephense
-1.18.5 installed with scripts disabled (`php-no-scripts-*`, version read from package metadata).
-All five probe tags and all probe containers were removed; `cleanup.json` records that the
-pre-existing core image ID stayed unchanged.
+Acceptance (2026-12-24, amd64) built the composed codex image with a PHP selection on the existing
+local core and ran it as node with no network. Beyond the checks above it answered symbol
+overviews and searches for `.php`, `.module`, `.install`, `.inc`, `.theme` and `.profile` files,
+cross-file references, `find_declaration` and diagnostics for a syntax error; a hostile prompt in
+the committed `.serena/` never appeared. The same checks fail with a launcher that does not create
+the external project folder, and with a config without `file_filter`. Dropping the TypeScript tree
+makes the Serena tree 248,476 KiB (273,300 before) and the composed image 28.8 MiB smaller. Scripts
+and raw results are under `.claude/tmp/codex-run/PAR-1223/serena/pr1/` in the main checkout,
+untracked and machine-local; probe containers and images were removed and the core image ID stayed
+unchanged.
 
 To bump: choose and record an upstream commit/release, read its trust/path contract again,
 update `SERENA_MCP_VERSION`, both locks, script toolchain pins/checks and configuration paths.
@@ -1653,11 +1634,11 @@ constraints when intentionally changing a transitive pin; leaving them unchanged
 package versions and registry hashes. These `.in`/constraints files are regeneration inputs,
 not installed assets, and their `serena-` prefix also keeps them outside the core identity.
 Record the resulting toolchain pins;
-never add a build-time resolver outside these locks. Review the TypeScript pair and exact managed
-directory together. Run the Serena controls and existing composer controls, then build the generated
-Dockerfile on a throwaway tag and probe as node with no egress, empty npm cache and read-only fixtures.
-Check the exact ten-tool list, definitions and cross-file references, baked tsserver execution,
-zero installer/INET attempts, clean git status and N=3 resident measurements; remove probe resources.
+never add a build-time resolver outside these locks. Run the Serena controls and existing composer
+controls, then build the generated Dockerfile on a throwaway tag, run
+`scripts/check-serena-launcher.ts` on it and probe it as node with no egress: the exact five tools,
+definitions and cross-file references, zero installer and network attempts, an unchanged project
+tree and the memory figures above; remove probe resources.
 `test/fixtures/pre-serena-outputs.json` stores SHA-256 outputs for the fixed Claude
 selections, captured from the reviewed origin/main fixtures. Intentional changes to runtime tools,
 provider codegen or Claude recipes must regenerate and review these expected outputs; never

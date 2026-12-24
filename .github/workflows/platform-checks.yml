@@ -31,6 +31,7 @@ on:
       - 'packages/worker/src/sandbox/git-mcp-pin.ts'
       - 'packages/worker/src/sandbox/serena-mcp-pin.ts'
       - 'packages/worker/scripts/check-cli-arch.ts'
+      - 'packages/worker/scripts/check-serena-launcher.ts'
       - 'install/**'
       - 'scripts/test/install-channel.test.mjs'
       - '.github/workflows/platform-checks.yml'

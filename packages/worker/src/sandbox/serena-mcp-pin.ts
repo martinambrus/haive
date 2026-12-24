@@ -9,14 +9,14 @@ import { sandboxImageContextDir } from './sandbox-image-context.js';
 export const SERENA_MCP_VERSION = '2.1.0';
 export const SERENA_MCP_ROOT = `/opt/haive-serena-${SERENA_MCP_VERSION}`;
 export const SERENA_MCP_PYTHON = `${SERENA_MCP_ROOT}/venv/bin/python`;
+export const SERENA_MCP_LAUNCHER = `${SERENA_MCP_ROOT}/bin/haive-serena`;
 export const SERENA_MCP_IMAGE_LABEL = 'haive.serena-mcp';
 
 const CONTEXT_FILES = [
   'serena-mcp-requirements.txt',
   'serena-mcp-build-requirements.txt',
   'install-serena-mcp.sh',
-  'serena-typescript-package.json',
-  'serena-typescript-package-lock.json',
+  'serena-launch.sh',
   'serena-config.json',
   'serena-project.json',
   'serena-context.json',
@@ -37,7 +37,8 @@ export function buildSerenaMcpLayer(
   servers?: readonly string[] | null,
 ): string {
   if (!serenaMcpProviderEligible(name) || !servers?.length) return '';
-  const selection = normalizeLspSelection(servers);
+  // The baked server is PHP only, so a selection without intelephense gets no layer.
+  if (!normalizeLspSelection(servers).some(({ server }) => server === 'intelephense')) return '';
   const dir = sandboxImageContextDir();
   const hash = createHash('sha256');
   for (const file of CONTEXT_FILES) {
@@ -49,11 +50,9 @@ export function buildSerenaMcpLayer(
   const lines = [`# haive-serena-mcp-context: sha256:${hash.digest('hex')}`, buildLspNodeSetup()];
   // Reuse the environment/plugin path's server, including its selected version. Only a missing
   // binary gets the measured fallback pin; never replace the Claude path's installed server.
-  if (selection.some(({ server }) => server === 'intelephense')) {
-    lines.push(
-      'RUN if getconf GNU_LIBC_VERSION >/dev/null 2>&1 && [ ! -x /usr/local/bin/intelephense ]; then set -eu; cache="$(mktemp -d)"; trap \'rm -rf "$cache"\' EXIT; npm_config_cache="$cache" npm_config_engine_strict=true npm install -g --prefix /usr/local --ignore-scripts --no-audit --no-fund intelephense@1.18.5; fi',
-    );
-  }
+  lines.push(
+    'RUN if getconf GNU_LIBC_VERSION >/dev/null 2>&1 && [ ! -x /usr/local/bin/intelephense ]; then set -eu; cache="$(mktemp -d)"; trap \'rm -rf "$cache"\' EXIT; npm_config_cache="$cache" npm_config_engine_strict=true npm install -g --prefix /usr/local --ignore-scripts --no-audit --no-fund intelephense@1.18.5; fi',
+  );
   lines.push(
     `COPY ${CONTEXT_FILES.join(' ')} /tmp/haive-serena-mcp/`,
     'RUN sh /tmp/haive-serena-mcp/install-serena-mcp.sh && rm -rf /tmp/haive-serena-mcp',

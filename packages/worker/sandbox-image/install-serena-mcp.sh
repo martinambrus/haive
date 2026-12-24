@@ -30,7 +30,7 @@ esac
 root="/opt/haive-serena-$version"
 # Everything that decides the tree: the hashed lock, and the script that carries the uv and
 # CPython pins.
-stamp="$(cat "$lock" "$here/serena-mcp-build-requirements.txt" "$0" "$here"/serena-*.json | sha256sum | cut -d' ' -f1)"
+stamp="$(cat "$lock" "$here/serena-mcp-build-requirements.txt" "$0" "$here"/serena-*.json "$here/serena-launch.sh" | sha256sum | cut -d' ' -f1)"
 
 if [ "$(cat "$root/install.sha256" 2>/dev/null || true)" = "$stamp" ]; then
   exit 0
@@ -79,16 +79,9 @@ export UV_PYTHON_INSTALL_DIR="$root/python" UV_PYTHON_PREFERENCE=only-managed UV
 "$uv" pip install --python "$root/venv/bin/python" --no-build-isolation --require-hashes --only-binary serena-agent --compile-bytecode -r "$lock"
 "$root/venv/bin/python" -I -c 'from importlib.metadata import version; assert version("serena-agent") == "2.1.0"; import serena.cli'
 
-# SolidLSP computes this exact versioned directory for an untrusted TypeScript project.
-# P2 links private SERENA_HOME/language_servers/static/TypeScriptLanguageServer to the
-# corresponding baked directory before starting; other servers keep private writable state.
-ts_tree="$root/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3"
-mkdir -p "$ts_tree"
-cp "$here/serena-typescript-package.json" "$ts_tree/package.json"
-cp "$here/serena-typescript-package-lock.json" "$ts_tree/package-lock.json"
-npm_config_engine_strict=true npm_config_cache="$tools/npm-cache" npm ci --prefix "$ts_tree" --ignore-scripts --no-audit --no-fund
-"$ts_tree/node_modules/.bin/typescript-language-server" --version
-"$root/venv/bin/python" -I -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); assert json.loads((p/"node_modules/typescript/package.json").read_text())["version"] == "5.7.3"' "$ts_tree"
+mkdir -p "$root/bin"
+cp "$here/serena-launch.sh" "$root/bin/haive-serena"
+chmod 0755 "$root/bin/haive-serena"
 
 mkdir -p "$root/config" "$root/notices"
 for name in serena-config serena-project serena-context serena-mode serena-system-prompt; do
