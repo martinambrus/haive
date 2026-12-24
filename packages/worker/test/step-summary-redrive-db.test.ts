@@ -25,6 +25,70 @@ const h = vi.hoisted(() => ({
   refuse: false,
   beforeRead: undefined as (() => Promise<void>) | undefined,
   sandboxes: undefined as ((invocationId: string) => Promise<string[] | null>) | undefined,
+  afterReconcile: undefined as ((held: boolean) => Promise<void>) | undefined,
+  sandboxRuns: [] as {
+    spec: { args: string[]; stdinPrompt?: string };
+    options: { invocationId?: string; taskId?: string };
+  }[],
+  sandboxStdout: '',
+}));
+vi.mock('@haive/shared/stats-server', async (original) => {
+  const real = await original<typeof import('@haive/shared/stats-server')>();
+  return {
+    ...real,
+    reconcileTaskBudget: async (...args: Parameters<typeof real.reconcileTaskBudget>) => {
+      const held = await real.reconcileTaskBudget(...args);
+      await h.afterReconcile?.(held);
+      return held;
+    },
+  };
+});
+// The edges of the real job handler: docker, the Redis stream, git identity and auth sync.
+vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
+  ...(await original<object>()),
+  runInSandbox: async (
+    spec: { args: string[]; stdinPrompt?: string; onStdoutChunk?: (chunk: string) => void },
+    options: { invocationId?: string; taskId?: string },
+  ) => {
+    h.sandboxRuns.push({ spec, options });
+    spec.onStdoutChunk?.(h.sandboxStdout);
+    return {
+      exitCode: 0,
+      stdout: h.sandboxStdout,
+      stderr: '',
+      durationMs: 1,
+      timedOut: false,
+      resolvedCommand: 'codex',
+      wrapperId: null,
+    };
+  },
+}));
+vi.mock('../src/queues/cli-exec/resolvers.js', async (original) => ({
+  ...(await original<object>()),
+  loadProviderRuntimeConfig: async () => ({
+    wrapperContent: null,
+    sandboxImage: null,
+    networkPolicy: null,
+    egressDomains: [],
+  }),
+  resolveAuthMounts: async () => [],
+}));
+vi.mock('../src/queues/cli-exec/app-reach.js', async (original) => ({
+  ...(await original<object>()),
+  resolveAppReach: async () => null,
+}));
+vi.mock('../src/queues/cli-stream-publisher.js', async (original) => ({
+  ...(await original<object>()),
+  publishCliChunk: async () => {},
+  publishCliExit: async () => {},
+  wrapStreamCallback: (_id: unknown, _stream: unknown, inner?: (chunk: string) => void) => inner,
+}));
+vi.mock('../src/secrets/user-git-identity.js', () => ({ resolveGitEnv: async () => ({}) }));
+vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
+  ...(await original<object>()),
+  syncRefreshedAuthToUserVolumes: async () => null,
+  findTaskAuthVolumes: async () => [],
+  cleanupTaskAuthVolumes: async () => ({ removed: [], failed: [] }),
 }));
 vi.mock('../src/queues/cli-exec/_shared.js', async (original) => ({
   ...(await original<object>()),
@@ -160,6 +224,9 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     h.refuse = false;
     h.beforeRead = undefined;
     h.sandboxes = undefined;
+    h.afterReconcile = undefined;
+    h.sandboxRuns.length = 0;
+    h.sandboxStdout = '';
   });
   afterAll(async () => {
     if (db) {
@@ -720,5 +787,46 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     expect(h.adds).toEqual([]);
     expect(await db.select().from(schema.taskEvents)).toEqual([]);
     await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('S24: a budget latch written after the pre-claim check still holds the summary', async () => {
+    const { task, inv } = await seed({}, { status: 'running' });
+    const checks: boolean[] = [];
+    h.afterReconcile = async (held) => {
+      checks.push(held);
+      await db
+        .update(schema.tasks)
+        .set({ budgetParkedAt: new Date() })
+        .where(eq(schema.tasks.id, task.id));
+    };
+    expect(await sweep()).toBe(0);
+    expect(checks).toEqual([false]);
+    expect(h.adds).toEqual([]);
+    expect(await db.select().from(schema.taskEvents)).toEqual([]);
+    expect((await run(inv.id))!.endedAt).toBeNull();
+  });
+
+  it('S25: a recovered payload writes the step summary through the real job handler', async () => {
+    const { handleCliExecJob } = await import('../src/queues/cli-exec/handlers.js');
+    const { task, step, inv } = await seed();
+    expect(await sweep()).toBe(1);
+    const recap = 'The fixture step replied.';
+    h.sandboxStdout = [
+      { type: 'item.completed', item: { type: 'agent_message', text: recap } },
+      { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+    ]
+      .map((event) => `${JSON.stringify(event)}\n`)
+      .join('');
+    // As a worker gets it: through the queue's JSON.
+    await handleCliExecJob(db, JSON.parse(JSON.stringify(h.adds[0]!.payload)));
+    const done = await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, step.id) });
+    expect(done!.summary).toBe(recap);
+    const ended = (await run(inv.id))!;
+    expect(ended.endedAt).not.toBeNull();
+    expect(ended.exitCode).toBe(0);
+    expect(h.sandboxRuns).toHaveLength(1);
+    const [{ spec, options }] = h.sandboxRuns as [(typeof h.sandboxRuns)[number]];
+    expect(options).toMatchObject({ invocationId: inv.id, taskId: task.id });
+    expect(`${spec.stdinPrompt ?? ''} ${spec.args.join(' ')}`).toContain(inv.prompt);
   });
 });
