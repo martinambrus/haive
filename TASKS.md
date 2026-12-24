@@ -1679,7 +1679,7 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: in review 2026-12-24 (PR 1 of 3 MERGED as #1610 `3b9909460`, installed together with PR 2; PR 2 of 3: #1613, branch `feat/serena-declare`, its one review finding is corrected) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: in review 2026-12-24 (PR 1 of 3 MERGED as #1610 `3b9909460` and PR 2 as #1613 `0b0535f83`, neither installed yet; PR 3 of 3: #1619, branch `feat/serena-guidance`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
@@ -1700,6 +1700,8 @@ Found, not fixed (PRE-EXISTING):
 - `sandbox/mcp-config.ts` ~:527 writes only `timeout`, while agy documents `timeoutSeconds`, so the browser tool limit probably does not reach agy. Not run.
 - `cli-executor/codex-app-server.ts` ~:524 drops the start failure of every MCP server; PR 2 reads it for Serena only.
 - Third party, note only: once intelephense runs out of memory, Serena 2.1.0's `get_diagnostics_for_file` answers `{}`, the same as for a clean file.
+
+PR 3 adds the prompt lines when the run starts, not at dispatch as the design had it, because only the start knows whether the server is declared. Owed after the install: a live agy run on a PHP repository with an environment image, codex from 2026-12-27, and gemini after a login.
 
 ### T874 · design · New scoring points for the three triage benchmark units
 
@@ -1891,7 +1893,7 @@ Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories (+1)
 
-status: in review 2026-12-24 (#1616) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
+status: done 2026-12-24 (#1616 merged, not installed yet) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
 
