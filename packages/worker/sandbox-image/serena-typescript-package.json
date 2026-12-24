@@ -1,9 +1,0 @@
-{
-  "name": "haive-serena-typescript",
-  "private": true,
-  "version": "1.0.0",
-  "dependencies": {
-    "typescript": "5.7.3",
-    "typescript-language-server": "4.3.3"
-  }
-}

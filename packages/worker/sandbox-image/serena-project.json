@@ -1,6 +1,6 @@
 {
   "project_name": "haive-navigation",
-  "language_servers": ["typescript"],
+  "language_servers": ["php"],
   "read_only": true,
   "excluded_tools": [
     "activate_project",
@@ -9,6 +9,8 @@
     "delete_memory",
     "edit_memory",
     "execute_shell_command",
+    "find_file",
+    "find_implementations",
     "get_current_config",
     "get_diagnostics_for_symbol",
     "initial_instructions",
@@ -28,11 +30,13 @@
     "jet_brains_run_inspections",
     "jet_brains_safe_delete",
     "jet_brains_type_hierarchy",
+    "list_dir",
     "list_memories",
     "list_queryable_projects",
     "onboarding",
     "open_dashboard",
     "query_project",
+    "read_file",
     "read_memory",
     "remove_project",
     "rename_memory",
@@ -43,6 +47,7 @@
     "replace_symbol_body",
     "restart_language_server",
     "safe_delete_symbol",
+    "search_for_pattern",
     "serena_info",
     "serena_repl",
     "write_memory"

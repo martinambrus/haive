@@ -204,6 +204,7 @@ describe('sandboxCoreIdentity', () => {
         'serena-config.json',
         'serena-mcp-requirements.txt',
         'install-serena-mcp.sh',
+        'serena-launch.sh',
       ])
         await writeFile(join(dir, name), 'first');
       expect(sandboxCoreIdentity()).toBe(identity);

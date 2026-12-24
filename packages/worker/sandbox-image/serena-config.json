@@ -17,6 +17,8 @@
     "delete_memory",
     "edit_memory",
     "execute_shell_command",
+    "find_file",
+    "find_implementations",
     "get_current_config",
     "get_diagnostics_for_symbol",
     "initial_instructions",
@@ -36,11 +38,13 @@
     "jet_brains_run_inspections",
     "jet_brains_safe_delete",
     "jet_brains_type_hierarchy",
+    "list_dir",
     "list_memories",
     "list_queryable_projects",
     "onboarding",
     "open_dashboard",
     "query_project",
+    "read_file",
     "read_memory",
     "remove_project",
     "rename_memory",
@@ -51,18 +55,16 @@
     "replace_symbol_body",
     "restart_language_server",
     "safe_delete_symbol",
+    "search_for_pattern",
     "serena_info",
     "serena_repl",
     "write_memory"
   ],
   "ls_specific_settings": {
-    "typescript": {
-      "ls_path": "/opt/haive-serena-2.1.0/language_servers/static/TypeScriptLanguageServer/ts-lsp-5.7.3-4.3.3/node_modules/.bin/typescript-language-server",
-      "typescript_version": "5.7.3",
-      "typescript_language_server_version": "4.3.3"
-    },
     "php": {
-      "ls_path": "/usr/local/bin/intelephense"
+      "ls_path": "/usr/local/bin/intelephense",
+      "file_filter": [".inc", ".module", ".install", ".theme", ".profile"],
+      "maxMemory": 1536
     }
   },
   "projects": []
