@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveChildEntry } from '../src/benchmark/child-entry.js';
 import {
   CHILD_ENV_KEYS,
@@ -20,6 +21,38 @@ const LIVE = `live_${hex(3)}`;
 const DEFAULT_ID = 'haive';
 const home = mkdtempSync(join(tmpdir(), 'bench-child-test-'));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+/**
+ * A store that refuses every login at once. A port nobody listens on is retried by the
+ * driver until the connect timeout `openSqlRunner` sets (15 s), which put C9 and C10 at 16 s
+ * of their 20 s limit; a server error ends the attempt on its first answer.
+ */
+const refusingStore = createServer((socket) => {
+  socket.once('data', (first: Buffer) => {
+    // An SSL request gets "no SSL" and the startup message next; any other first message is
+    // the startup message itself.
+    if (first.length === 8 && first.readInt32BE(4) === 80877103) {
+      socket.write('N');
+      socket.once('data', () => refuseLogin(socket));
+    } else refuseLogin(socket);
+  });
+  socket.on('error', () => undefined);
+});
+let logins = 0;
+function refuseLogin(socket: Socket): void {
+  logins += 1;
+  const fields = Buffer.from('SFATAL\0VFATAL\0C28P01\0Mpassword authentication failed\0\0');
+  const head = Buffer.alloc(5);
+  head.write('E');
+  head.writeInt32BE(fields.length + 4, 1);
+  socket.end(Buffer.concat([head, fields]));
+}
+let storePort = 0;
+beforeAll(async () => {
+  await new Promise<void>((resolve) => refusingStore.listen(0, '127.0.0.1', resolve));
+  storePort = (refusingStore.address() as AddressInfo).port;
+});
+afterAll(() => new Promise<void>((resolve) => refusingStore.close(() => resolve())));
 
 const config = (over: Partial<ChildLaunchConfig> = {}): ChildLaunchConfig => ({
   observation: '00000000-0000-4000-8000-000000000000',
@@ -39,7 +72,7 @@ const baseEnv = (): Record<string, string> => ({
   LANG: 'C.UTF-8',
   HOME: home,
   HAIVE_INSTALL_ID: BENCH,
-  DATABASE_URL: `postgres://u${hex(3)}:${hex()}@127.0.0.1:1/bench_core_${hex(10)}?connect_timeout=2`,
+  DATABASE_URL: `postgres://u${hex(3)}:${hex()}@127.0.0.1:${storePort}/bench_core_${hex(10)}`,
   REDIS_URL: `redis://:${hex()}@127.0.0.1:1/0`,
 });
 
@@ -123,8 +156,11 @@ describe('observation child preflight', () => {
     expect(early.exitCode).toBe(CHILD_REFUSED_EXIT_CODE);
     expect(early.frame?.code).toBe('install_invalid');
 
-    // Everything valid, a store nobody listens on: the verification stage is reached.
+    // Everything valid, a store that refuses the login: the verification stage is reached.
+    const before = logins;
     const late = await runChild(baseEnv());
+    // One dial: a terminal error is not retried (docs/architecture/testing.md).
+    expect(logins).toBe(before + 1);
     expect(late.lines).toHaveLength(1);
     expect(late.frame?.kind).toBe(CHILD_REFUSED_KIND);
     expect(late.frame?.code).toBe('child_failed');
