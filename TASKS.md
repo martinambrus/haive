@@ -2169,7 +2169,7 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: in review 2026-12-24 (items 1 and 2: #1611, branch `fix/form-group-names`; item 3 open) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: open for item 3 (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed with the next batch) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
