@@ -4067,8 +4067,9 @@ export async function resolveDagPhase(
       .set({ debtAggregate: agg, updatedAt: new Date() })
       .where(eq(schema.taskDagPlans.id, plan.id));
 
+    // Also after a partial batch: its work is in the tree while the level stays open.
+    await refreshClaimActualFiles(ctx);
     if (checkpointed) {
-      await refreshClaimActualFiles(ctx);
       ctx.logger.info({ level: curLevel.level, planId: plan.id }, 'dag level checkpointed');
     }
   }

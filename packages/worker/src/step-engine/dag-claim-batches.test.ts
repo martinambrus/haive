@@ -10,7 +10,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { configService, logger } from '@haive/shared';
-import { repairSprintClaimBeforeImplementation } from './task-claims.js';
+import { refreshClaimActualFiles, repairSprintClaimBeforeImplementation } from './task-claims.js';
 import { resolveDagPhase, resolveEscalationPhase } from './dag-executor.js';
 import { resolveTaskDispatch } from '../orchestrator/dispatcher.js';
 import { gitRun } from '../repo/git-exec.js';
@@ -632,6 +632,16 @@ describe('partial DAG claim batches', () => {
       expect(h.plan.replannerInvocations).toBe(0);
       expect(h.plan.executionBatch).toBeTruthy();
     });
+  it('refreshes actual files after a partial batch merges and the level stays open', async () => {
+    const h = fixture([issue('A', pending), issue('B', { resolution: null })]);
+    deferred(h, 'A');
+    forbidDeferredTrees();
+    vi.mocked(refreshClaimActualFiles).mockClear();
+    expect(await h.run()).toMatchObject({ result: { status: 'claim_blocked' } });
+    expect(h.rows[1]!.mergeStatus).toBe('clean');
+    expect(h.checkpoints).toEqual([]);
+    expect(refreshClaimActualFiles).toHaveBeenCalledTimes(1);
+  });
   it.each(['proceeded', 'bypassed', 'released'])(
     '%s unblocks the issue without advice',
     async (state) => {

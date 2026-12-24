@@ -17,8 +17,9 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
 - **Components:** the `affectedComponents.named` ids of `04-phase-0b-pre-planning`, spelled
   through `canonicalUuid`. A non-array list, a null element or a non-string id is skipped; the
   other ids are kept and the claim is still written.
-- **Actual files:** `refreshClaimActualFiles` runs after every DAG level checkpoint, at the end of
-  `07` and at `10`. It reads the host git through the held worktree descriptor
+- **Actual files:** `refreshClaimActualFiles` runs after every DAG level or partial batch is merged
+  (a level left open by a park included), at the end of `07` and at `10`. It reads the host git
+  through the held worktree descriptor
   (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>` (the base comes from
   `loadTaskBaseBranch`, the latest worktree-setup round, as every other base reader; a task whose
   latest round was skipped, so it works in the repository root, has no fork point and keeps
