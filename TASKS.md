@@ -2031,7 +2031,7 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 
 ### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+3)
 
-status: open · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:04Z · (fixing item 3 and the refuter seats with T848 in one PR; the upgrade-offer design to be parked) · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
 
 Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor (the persona's positional "closing severity note" reference) was fixed in #1459 (f50c2b56a), which made the reference non-positional.
 
@@ -2048,7 +2048,7 @@ Found 2026-12-24 (T847 driver and PR #1640 review), all PRE-EXISTING:
 
 ### T848 · FNF[ECC-P1C]: pre-report gate leftovers (+3)
 
-status: open · kind: fix · found: ECC P1.3 reviews (PR #1459, 2026-12-16) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:04Z · (fixing all three, with T847 in one PR) · kind: fix · found: ECC P1.3 reviews (PR #1459, 2026-12-16) · priority: P4
 
 Found by the ECC P1.3 reviews (pre-report gate in the 07b, 08c and 08d reviewer prompts, `steps/_pre-report-gate.ts`).
 
