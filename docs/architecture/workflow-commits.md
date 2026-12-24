@@ -404,9 +404,9 @@ Checks: `tests`, `lint`, `typecheck` and `smoke` (08), `test_management` (08b), 
 - `stale`: a passed or failed result whose `verification.tree` completion fingerprint differs from the
   tree being committed, cannot be compared (a task with no worktree has none, nor does a change
   past the fingerprint's limits) or has no pre-work read beside it. With no such event,
-  the row is from an earlier round or the tree changed since the gate 2 decision. Validation writes no
-  tree event and relies on the validation recheck rounds, so a change by a step that triggers none (08b
-  writing tests) is not detected. "Changed during the check" with an unchanged completion tree counts
+  the row is from an earlier round or the tree changed since the gate 2 decision. Validation is stamped
+  at its validator passes, so a change after the last one reads stale, the fixes of a fixer pass that
+  ended the loop included. "Changed during the check" with an unchanged completion tree counts
   as fresh.
 
 A repository can opt in to a commit trailer (Tooling page, "Commit verification";

@@ -512,8 +512,8 @@ covers 08e's writes and quick_bugfix's 08b; a leftover untracked file trips it t
 ms per fingerprint on a 90-file change. A capped file list is attributed to the check it was given to
 ("the validator" or "the code review").
 
-**Every verify and review result is stamped with the tree it read.** 08, 08a (tester
-passes only), 08b, 08c, 08c2 and 08d each write hidden `verification.tree` task events
+**Every verify and review result is stamped with the tree it read.** 07b (validator passes only),
+08, 08a (tester passes only), 08b, 08c, 08c2 and 08d each write hidden `verification.tree` task events
 (`_verification-stamps.ts`): a read stamp before the check's own work and, only when the check ran, a
 completed stamp with `changeFingerprint` at completion. Events, not step output, since a reset clears
 output. A stamp counts when its own step row matches it, so a newly wrapped check needs no second list. Gates 2 and 3 read the current tree once per detect and compare it with each check's latest
@@ -533,7 +533,7 @@ only (`recordGate3Tree`). Nothing blocks or changes a decision unless an admin s
 `form()`, so a gate parked before the deploy renders and submits unchanged. Each write is its own
 short transaction (`VERIFICATION_STAMP_WRITE_TIMEOUT_MS`) fenced like `guardClaimWrite` (step row
 `FOR NO KEY UPDATE`, task owner, current step, round, epoch, not dead); a refused or failed write
-only warns. 08c's House rules fingerprint above never depends on these stamps. Limits: the rows are
+only warns. The House rules fingerprints above never depend on these stamps. Limits: the rows are
 computed at detect and frozen in the parked form, so an edit made while a gate waits shows only
 after a re-detect (T817); a change past the fingerprint's limits reads unknown.
 

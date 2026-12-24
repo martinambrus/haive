@@ -8,7 +8,7 @@ import { taskChangeFingerprint } from './_gate-house-rules.js';
 
 export const VERIFICATION_TREE_EVENT = 'verification.tree';
 export const VERIFICATION_STAMP_WRITE_TIMEOUT_MS = 5_000;
-type Kind = 'verify' | 'tests' | 'review' | 'audit' | 'qa' | 'browser';
+type Kind = 'verify' | 'tests' | 'review' | 'audit' | 'qa' | 'browser' | 'validation';
 interface TreeRead {
   changeFingerprint: string | null;
   readAt: string;
@@ -241,10 +241,12 @@ function ran(kind: Kind, output: unknown): boolean {
       return o.ran === true;
     case 'browser':
       return o.ran === true && o.skipped !== true && o.source === 'tester';
+    case 'validation':
+      return o.source === 'validator';
   }
 }
 
-/** Bind the six built-in check steps at their existing execution seams. Readers capture just
+/** Bind the built-in check steps at their existing execution seams. Readers capture just
  * before dispatch, deterministic checks just before apply. A tester/fixer loop stamps only
  * tester results; its next tester captures the tree after the fixer. No routing hook changes. */
 export function stampVerificationStep<D, O>(
@@ -255,7 +257,7 @@ export function stampVerificationStep<D, O>(
   const stepId = definition.metadata.id;
   return Object.assign(target, {
     ...definition,
-    ...(definition.llm && (kind === 'audit' || kind === 'browser')
+    ...(definition.llm && (kind === 'audit' || kind === 'browser' || kind === 'validation')
       ? {
           llm: {
             ...definition.llm,
@@ -264,7 +266,8 @@ export function stampVerificationStep<D, O>(
               if (prepared === false) return false;
               let iteration = args.iteration ?? 0;
               // The runner's prepare call omits iteration; the row is its durable loop cursor.
-              if (kind === 'browser' && args.iteration === undefined) {
+              const loops = kind === 'browser' || kind === 'validation';
+              if (loops && args.iteration === undefined) {
                 try {
                   const row = await args.ctx.db.query.taskSteps.findFirst({
                     where: eq(schema.taskSteps.id, args.ctx.taskStepId),
@@ -276,7 +279,7 @@ export function stampVerificationStep<D, O>(
                   return;
                 }
               }
-              if (kind === 'browser' && iteration % 2 !== 0) return;
+              if (loops && iteration % 2 !== 0) return;
               await beginRead(args.ctx, stepId, iteration);
             },
           },
@@ -304,9 +307,11 @@ export function stampVerificationStep<D, O>(
       )
         return output;
       const preWork = read ?? (await priorRead(ctx, stepId, iteration)) ?? unknownRead();
-      // 08c already measured completion for its House rules output, independently of stamps.
+      // 08c and 07b already measured completion for their House rules output, independently of stamps.
+      const measured = output as { peerInvocationId?: unknown; validatorInvocationId?: unknown };
       const completion =
-        kind === 'review' && (output as { peerInvocationId?: unknown }).peerInvocationId
+        (kind === 'review' && measured.peerInvocationId) ||
+        (kind === 'validation' && measured.validatorInvocationId)
           ? {
               changeFingerprint:
                 (output as { changeFingerprint?: string }).changeFingerprint ?? null,

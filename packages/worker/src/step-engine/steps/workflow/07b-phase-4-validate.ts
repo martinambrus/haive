@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { CHECK_RESULT_ROLES, VALIDATION_OUTPUT_CONTRACT } from '@haive/shared/step-outputs';
 import {
@@ -1242,3 +1243,5 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
     };
   },
 };
+
+stampVerificationStep(phase4ValidateStep, 'validation');

@@ -54,6 +54,7 @@ import { codeReviewStep } from './08c-code-review.js';
 import { codeAuditStep } from './08c2-code-audit.js';
 import { adversarialQaStep } from './08d-adversarial-qa.js';
 import { browserVerifyStep } from './08a-browser-verify.js';
+import { phase4ValidateStep } from './07b-phase-4-validate.js';
 import { validateFormValues } from '@haive/shared';
 const realSteps = [
   phase5VerifyStep,
@@ -62,6 +63,7 @@ const realSteps = [
   codeAuditStep,
   adversarialQaStep,
   browserVerifyStep,
+  phase4ValidateStep,
 ] as StepDefinition[];
 const files = { files: ['a.ts'], total: 1, truncated: false };
 const realArgs = [
@@ -106,6 +108,17 @@ const realArgs = [
     agentMiningResults: [{ agentId: 'adversary', status: 'done', output: { findings: [] } }],
   },
   { detected: { available: true, mode: 'mcp' }, llmOutput: null },
+  {
+    detected: {
+      worktreePath: '/unused',
+      sandboxWorktreePath: '/unused',
+      implementationFiles: files,
+      dependencyPolicy: { drupal: false, drupalRoots: [], ownedPaths: [] },
+      browserTesting: false,
+    },
+    llmOutput: { verdict: 'VALID', summary: 'fine', issues: [], dimensions: [] },
+    llmInvocationId: '00000000-0000-4000-8000-000000000020',
+  },
 ];
 const taskId = '00000000-0000-4000-8000-000000000001';
 const rowId = '00000000-0000-4000-8000-000000000002';
@@ -117,6 +130,7 @@ const cases = [
   ['08c2-code-audit', 'audit', { audited: true }],
   ['08d-adversarial-qa', 'qa', { ran: true }],
   ['08a-browser-verify', 'browser', { ran: true, skipped: false, source: 'tester' }],
+  ['07b-phase-4-validate', 'validation', { source: 'validator' }],
 ] as const;
 
 function fixture(stepId = '08c-code-review') {
@@ -125,6 +139,7 @@ function fixture(stepId = '08c-code-review') {
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     taskStepAgentMinings: schema.taskStepAgentMinings,
+    taskDagIssues: schema.taskDagIssues,
   });
   fake.insert(schema.tasks, {
     id: taskId,
@@ -256,14 +271,14 @@ describe('verification tree stamps (observe only)', () => {
           formValues: {},
           llmOutput: null,
         });
-      } else if (kind === 'audit' || kind === 'browser') {
+      } else if (kind === 'audit' || kind === 'browser' || kind === 'validation') {
         await realSteps[i]!.llm!.prepare!({
           ctx: f.ctx,
           detected: { ...realArgs[i]!.detected, spec: 'Spec' },
           formValues: {},
         } as never);
       }
-      if (kind === 'audit' || kind === 'browser' || kind === 'qa') {
+      if (kind === 'audit' || kind === 'browser' || kind === 'qa' || kind === 'validation') {
         expect(
           f
             .rows(schema.taskEvents)
@@ -311,6 +326,36 @@ describe('verification tree stamps (observe only)', () => {
     await browserVerifyStep.llm!.prepare!({
       ctx: f.ctx,
       detected: { ...realArgs[5]!.detected, spec: 'Spec' },
+      formValues: {},
+    } as never);
+    expect(f.rows(schema.taskEvents)).toEqual([]);
+    expect(m.fingerprint).not.toHaveBeenCalled();
+  });
+
+  it('07b: the fixer pass, an unparseable reply and an odd prepare attest nothing', async () => {
+    const f = fixture('07b-phase-4-validate');
+    const completed = () =>
+      f
+        .rows(schema.taskEvents)
+        .filter((e) => (e.payload as { phase: string }).phase === 'completed');
+    for (const patch of [{ iteration: 1 }, { llmOutput: 'not a verdict' }]) {
+      await phase4ValidateStep.apply(f.ctx, {
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+        ...realArgs[6],
+        ...patch,
+      } as never);
+      expect(completed()).toEqual([]);
+    }
+    await f.db
+      .update(schema.taskSteps)
+      .set({ iterationCount: 1 })
+      .where(eq(schema.taskSteps.id, rowId));
+    m.fingerprint.mockClear();
+    await phase4ValidateStep.llm!.prepare!({
+      ctx: f.ctx,
+      detected: { ...realArgs[6]!.detected },
       formValues: {},
     } as never);
     expect(f.rows(schema.taskEvents)).toEqual([]);
