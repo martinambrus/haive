@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   unreadable: false,
   refuse: false,
   beforeRead: undefined as (() => Promise<void>) | undefined,
+  sandboxes: undefined as ((invocationId: string) => Promise<string[] | null>) | undefined,
 }));
 vi.mock('../src/queues/cli-exec/_shared.js', async (original) => ({
   ...(await original<object>()),
@@ -48,6 +49,8 @@ vi.mock('../src/queues/cli-exec/_shared.js', async (original) => ({
 vi.mock('../src/sandbox/sandbox-kill.js', async (original) => ({
   ...(await original<object>()),
   listCliSandboxesForTask: async () => [],
+  listSandboxesForInvocation: async (invocationId: string) =>
+    h.sandboxes ? h.sandboxes(invocationId) : [],
 }));
 vi.mock('../src/repo/scratch-workspace.js', async (original) => {
   const real = await original<typeof import('../src/repo/scratch-workspace.js')>();
@@ -156,6 +159,7 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
     h.unreadable = false;
     h.refuse = false;
     h.beforeRead = undefined;
+    h.sandboxes = undefined;
   });
   afterAll(async () => {
     if (db) {
@@ -198,7 +202,7 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
       const { step, inv } = await seed();
       const patch =
         state === 'started'
-          ? { startedAt: old() }
+          ? { startedAt: new Date() }
           : state === 'ended'
             ? { endedAt: old() }
             : state === 'superseded'
@@ -590,4 +594,117 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
       await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
     },
   );
+
+  const LOST = 'Step summary run lost its queue job after it started';
+
+  it.each(['sweep', 'boot'] as const)(
+    'S20: the %s ends a started summary whose job and sandbox are gone, once',
+    async (via) => {
+      const { task, inv } = await seed({ startedAt: old() });
+      const dir = await scratch.ensureTaskScratchWorkspace(owner, task.id);
+      const recover = async () => {
+        if (via === 'boot') await boot(db);
+        else expect(await sweep()).toBe(0);
+      };
+      await recover();
+      const ended = (await run(inv.id))!;
+      expect(ended.endedAt).not.toBeNull();
+      expect(ended.exitCode).toBe(-1);
+      expect(ended.errorMessage).toBe(LOST);
+      expect(ended.supersededAt).toBeNull();
+      await expect(access(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+      await recover();
+      expect(await run(inv.id)).toEqual(ended);
+      expect(scratch.cleanupTaskScratchWorkspace).toHaveBeenCalledTimes(1);
+      expect(h.adds).toEqual([]);
+      expect(await db.select().from(schema.taskEvents)).toEqual([]);
+    },
+  );
+
+  it.each([
+    'queued',
+    'queue-unreadable',
+    'sandbox-listed',
+    'listing-unknown',
+    'recent',
+    'step-linked',
+    'restarted',
+  ] as const)('S21: leaves a started summary alone when %s', async (state) => {
+    const { step, inv } = await seed({ startedAt: state === 'recent' ? new Date() : old() });
+    if (state === 'step-linked')
+      await db
+        .update(schema.cliInvocations)
+        .set({ taskStepId: step.id })
+        .where(eq(schema.cliInvocations.id, inv.id));
+    if (state === 'queued')
+      h.jobs.set('original', { data: { invocationId: inv.id } as CliExecJobPayload });
+    if (state === 'queue-unreadable') h.unreadable = true;
+    if (state === 'sandbox-listed') h.sandboxes = async () => ['c0ffee'];
+    if (state === 'listing-unknown') h.sandboxes = async () => null;
+    if (state === 'restarted')
+      h.sandboxes = async () => {
+        await db
+          .update(schema.cliInvocations)
+          .set({ startedAt: new Date() })
+          .where(eq(schema.cliInvocations.id, inv.id));
+        return [];
+      };
+    expect(await sweep()).toBe(0);
+    const after = (await run(inv.id))!;
+    expect(after.endedAt).toBeNull();
+    expect(after.exitCode).toBeNull();
+    expect(after.errorMessage).toBeNull();
+    expect(scratch.cleanupTaskScratchWorkspace).not.toHaveBeenCalled();
+    expect(h.adds).toEqual([]);
+  });
+
+  it('S22: ends a summary whose real BullMQ job failed for good after it started', async () => {
+    if (!redisUrl)
+      throw new Error('STEP_SUMMARY_REDRIVE_TEST_REDIS_URL is required with the gated database');
+    const { inv } = await seed();
+    const connection = createBullRedisConnection(redisUrl);
+    const queueName = `summary-redrive-${randomUUID()}`;
+    const queue = new Queue(queueName, { connection } as QueueOptions);
+    const workerConnection = createBullRedisConnection(redisUrl);
+    let worker: Worker<unknown, never> | undefined;
+    h.realQueue = queue;
+    try {
+      await queue.add(
+        CLI_EXEC_JOB_NAMES.INVOKE,
+        { invocationId: inv.id },
+        { jobId: 'original', attempts: 2 },
+      );
+      worker = new Worker(
+        queueName,
+        async () => {
+          await db
+            .update(schema.cliInvocations)
+            .set({ startedAt: old() })
+            .where(eq(schema.cliInvocations.id, inv.id));
+          throw new Error('threw after invocation start');
+        },
+        { connection: workerConnection } as WorkerOptions,
+      );
+      await once(worker, 'failed');
+      await once(worker, 'failed');
+      await worker.close();
+      worker = undefined;
+      expect(await (await queue.getJob('original'))!.getState()).toBe('failed');
+      expect(await sweep()).toBe(0);
+      const ended = (await run(inv.id))!;
+      expect(ended.exitCode).toBe(-1);
+      expect(ended.errorMessage).toBe(LOST);
+      expect(await queue.getJobCounts('waiting', 'prioritized')).toMatchObject({
+        waiting: 0,
+        prioritized: 0,
+      });
+    } finally {
+      await worker?.close();
+      await queue.obliterate({ force: true });
+      await queue.close();
+      await connection.quit();
+      await workerConnection.quit();
+      h.realQueue = undefined;
+    }
+  });
 });

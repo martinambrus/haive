@@ -25,16 +25,13 @@ function runDocker(args: string[], timeoutMs: number): Promise<string> {
   });
 }
 
-/** A task's cli sandboxes that are running or about to: the runner creates, connects networks, then
+/** Sandboxes that are running or about to: the runner creates, connects networks, then
  *  starts, and `docker ps` alone lists only running ones. */
-function cliSandboxListArgs(taskId: string): string[] {
+function sandboxListArgs(filters: string[]): string[] {
   return [
     'ps',
     '-aq',
-    '--filter',
-    `label=haive.task.id=${taskId}`,
-    '--filter',
-    `name=^${containerPrefix(CONTAINER_FAMILY.cli)}`,
+    ...filters.flatMap((filter) => ['--filter', filter]),
     '--filter',
     'status=created',
     '--filter',
@@ -42,6 +39,14 @@ function cliSandboxListArgs(taskId: string): string[] {
     '--filter',
     'status=restarting',
   ];
+}
+
+/** A task's cli sandboxes, never its DDEV runtime or app runner. */
+function cliSandboxListArgs(taskId: string): string[] {
+  return sandboxListArgs([
+    `label=haive.task.id=${taskId}`,
+    `name=^${containerPrefix(CONTAINER_FAMILY.cli)}`,
+  ]);
 }
 
 /** Force-remove the per-task cli-exec sandbox containers (named `haive-cli-…`,
@@ -66,9 +71,18 @@ export async function killCliSandboxesForTask(taskId: string): Promise<number> {
 /** The cli sandboxes still running for a task, or null when docker could not say (a listing that
  *  fails, exits non-zero or times out is not an empty one). */
 export async function listCliSandboxesForTask(taskId: string): Promise<string[] | null> {
+  return listSandboxes(cliSandboxListArgs(taskId));
+}
+
+/** The sandboxes still running for one cli invocation, with the same null contract. */
+export async function listSandboxesForInvocation(invocationId: string): Promise<string[] | null> {
+  return listSandboxes(sandboxListArgs([`label=haive.invocation.id=${invocationId}`]));
+}
+
+function listSandboxes(args: string[]): Promise<string[] | null> {
   return new Promise<string[] | null>((resolve) => {
     let stdout = '';
-    const child = spawn('docker', cliSandboxListArgs(taskId));
+    const child = spawn('docker', args);
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       resolve(null);
