@@ -1089,14 +1089,29 @@ fi
 # An image can declare a volume compose mounts nothing on (Postgres: /var/lib/postgresql), and
 # Docker then creates an unnamed one. Only a container says whose it is, so they are listed while
 # the containers still exist. Not `down -v`: that also takes the shared, globally named volumes.
+# A listing that fails is not an empty one: `down` would then remove the containers that name
+# these volumes, and the closing check would never see them. So stop before anything is removed.
+discovery_failed() {
+  echo "Could not list the containers of the Haive install '${ID}' ($1), so nothing was removed." >&2
+  echo "Check that Docker is answering, then run this again." >&2
+  exit 1
+}
 ANONYMOUS_VOLUMES=""
 if [ "$PURGE" -eq 1 ]; then
-  for c in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null) \
-           $(docker ps -aq --filter "name=^${ID}-" 2>/dev/null); do
-    for v in $(docker inspect "$c" --format '{{range .Mounts}}{{println .Name}}{{end}}' 2>/dev/null \
-                 | grep -xE '[0-9a-f]{64}'); do
-      ANONYMOUS_VOLUMES="$ANONYMOUS_VOLUMES $v"
-    done
+  by_project=$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null) \
+    || discovery_failed "docker ps by compose project"
+  by_name=$(docker ps -aq --filter "name=^${ID}-" 2>/dev/null) || discovery_failed "docker ps by name"
+  for c in $by_project $by_name; do
+    if mounts=$(docker inspect "$c" --format '{{range .Mounts}}{{println .Name}}{{end}}' 2>/dev/null); then
+      for v in $(printf '%s\n' "$mounts" | grep -xE '[0-9a-f]{64}'); do
+        ANONYMOUS_VOLUMES="$ANONYMOUS_VOLUMES $v"
+      done
+      continue
+    fi
+    # A container that ended between the listing and here (a task sandbox run with --rm) is not a
+    # failure; one that still exists, or a daemon that stopped answering, is.
+    still=$(docker ps -aq --filter "id=$c" 2>/dev/null) || discovery_failed "docker inspect $c"
+    [ -z "$still" ] || discovery_failed "docker inspect $c"
   done
 fi
 

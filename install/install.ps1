@@ -923,13 +923,32 @@ if (-not $Yes) {
 # An image can declare a volume compose mounts nothing on (Postgres: /var/lib/postgresql), and
 # Docker then creates an unnamed one. Only a container says whose it is, so they are listed while
 # the containers still exist. Not `down -v`: that also takes the shared, globally named volumes.
+# A listing that fails is not an empty one: `down` would then remove the containers that name
+# these volumes, and the closing check would never see them. So stop before anything is removed.
+function Stop-Discovery([string]$What) {
+  Write-Host "Could not list the containers of the Haive install '$id' ($What), so nothing was removed."
+  Write-Host "Check that Docker is answering, then run this again."
+  exit 1
+}
+function Split-Lines([string]$Text) { @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 $anonymousVolumes = @()
 if ($Purge) {
-  $mine = @(Native-Lines docker @('ps', '-aq', '--filter', "label=com.docker.compose.project=$project")) +
-          @(Native-Lines docker @('ps', '-aq', '--filter', "name=^$id-"))
+  $mine = @()
+  foreach ($filter in @("label=com.docker.compose.project=$project", "name=^$id-")) {
+    $r = Invoke-Native docker @('ps', '-aq', '--filter', $filter) -Capture
+    if ($r.ExitCode -ne 0) { Stop-Discovery "docker ps --filter $filter" }
+    $mine += Split-Lines $r.Output
+  }
   foreach ($c in @($mine | Sort-Object -Unique)) {
-    $anonymousVolumes += @(Native-Lines docker @('inspect', $c, '--format', '{{range .Mounts}}{{println .Name}}{{end}}') |
-      Where-Object { $_ -cmatch '^[0-9a-f]{64}$' })
+    $r = Invoke-Native docker @('inspect', $c, '--format', '{{range .Mounts}}{{println .Name}}{{end}}') -Capture
+    if ($r.ExitCode -eq 0) {
+      $anonymousVolumes += @(Split-Lines $r.Output | Where-Object { $_ -cmatch '^[0-9a-f]{64}$' })
+      continue
+    }
+    # A container that ended between the listing and here (a task sandbox run with --rm) is not a
+    # failure; one that still exists, or a daemon that stopped answering, is.
+    $still = Invoke-Native docker @('ps', '-aq', '--filter', "id=$c") -Capture
+    if ($still.ExitCode -ne 0 -or (Split-Lines $still.Output).Count -gt 0) { Stop-Discovery "docker inspect $c" }
   }
 }
 

@@ -56,6 +56,12 @@ if [ -n "$STUB_DAEMON_DOWN" ] || [ -e "$S/dead" ]; then
   exit 1
 fi
 [ "$*" = "$STUB_DIES_AFTER" ] && : > "$S/dead"
+# One failed call, then Docker answers again (STUB_FAILS_ONCE is that call's exact argv).
+if [ "$*" = "$STUB_FAILS_ONCE" ] && [ ! -e "$S/failed-once" ]; then
+  : > "$S/failed-once"
+  echo "Error response from daemon: try again" >&2
+  exit 1
+fi
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 gone() { grep -qxF -- "$1 $2" "$S/removed" 2>/dev/null; }
 drop() { echo "$1 $2" >> "$S/removed"; }
@@ -81,6 +87,9 @@ case "$1" in
         volume=*) if has "$STUB_VOLUMES_HELD" "\${a#volume=}"; then for h in $STUB_HOLDERS; do echo "$h"; done; fi ;;
         label=com.docker.compose.project=*)
           if [ "\${a#label=com.docker.compose.project=}" = "$STUB_PROJECT" ]; then live container "$STUB_PROJECT_CONTAINERS" ""; fi ;;
+        id=*)
+          c=\${a#id=}
+          if has "$STUB_CONTAINERS" "$c" && ! has "$STUB_ENDED" "$c" && ! gone container "$c"; then echo "$c"; fi ;;
       esac
     done ;;
   rm)
@@ -312,6 +321,35 @@ describe('the uninstall.ps1 that install.ps1 writes', { skip: SKIP }, () => {
       const kept = run(['-Yes'], WITH_ANONYMOUS);
       assert.equal(kept.out.status, 0, kept.out.stdout + kept.out.stderr);
       assert.ok(!kept.removed.includes(`volume ${ANONYMOUS}`), kept.removed.join('\n'));
+    });
+
+    it('-Purge: a container listing that fails stops it before anything is removed', () => {
+      const { out, calls, removed } = run(['-Purge', '-Yes'], {
+        ...WITH_ANONYMOUS,
+        STUB_FAILS_ONCE: `ps -aq --filter label=com.docker.compose.project=${ID}`,
+      });
+      assert.notEqual(out.status, 0, out.stdout + out.stderr);
+      assert.match(out.stdout + out.stderr, /Could not list the containers/);
+      assert.ok(!calls.some((c) => / down\b/.test(c)), calls.join('\n'));
+      assert.deepEqual(removed, []);
+    });
+
+    it('-Purge: a container it cannot read stops it; one that has ended does not', () => {
+      const mounts = (c) => `inspect ${c} --format {{range .Mounts}}{{println .Name}}{{end}}`;
+      const unread = run(['-Purge', '-Yes'], {
+        ...WITH_ANONYMOUS,
+        STUB_FAILS_ONCE: mounts(PROJECT_CONTAINERS[0]),
+      });
+      assert.notEqual(unread.out.status, 0, unread.out.stdout + unread.out.stderr);
+      assert.match(unread.out.stdout + unread.out.stderr, /Could not list the containers/);
+      assert.deepEqual(unread.removed, []);
+      const ended = run(['-Purge', '-Yes'], {
+        ...WITH_ANONYMOUS,
+        STUB_FAILS_ONCE: mounts(STRAY),
+        STUB_ENDED: STRAY,
+      });
+      assert.equal(ended.out.status, 0, ended.out.stdout + ended.out.stderr);
+      assert.ok(ended.removed.includes(`volume ${ANONYMOUS}`), ended.removed.join('\n'));
     });
 
     it('-Purge: an unnamed volume it cannot remove is offered', () => {
