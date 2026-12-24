@@ -1655,7 +1655,7 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: in review 2026-12-24 (PR 1 of 3: #1610, branch `feat/serena-php-layer`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: in review 2026-12-24 (PR 1 of 3 MERGED as #1610 `3b9909460`, installed together with PR 2; PR 2 of 3: #1613, branch `feat/serena-declare`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
@@ -1665,7 +1665,7 @@ Design accepted 2026-12-24, three PRs: (1) the image layer for PHP only with its
 
 Measured with PR 1 (2026-12-24, one run per case, container peak in MiB, intelephense capped at 1536): Drupal 11.5.1 (11.6k PHP files) 556 with a path on every call and 1,729 with one symbol search without a path; Magento 2.4.9 (26.5k files) 1,103 and 3,313. That first search without a path takes 40 to 68 s.
 
-Settled for PR 2 (2026-12-24, built on `feat/serena-declare`, PR opens once #1610 is merged):
+Settled for PR 2 (2026-12-24, built, #1613):
 
 - Serena's launcher refuses a symbol call that names no single file. All such calls reach one method that reads the whole project. No container limit, admission weight or CLI timeout changes.
 - Each sandbox image is probed once with a real start of the server, and a failed probe means the server is not declared. A start that fails during a run shows up only for the codex app-server; `codex exec`, gemini and agy report nothing usable.
@@ -2169,7 +2169,7 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: open for item 3 (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed 2026-12-24; check on a real form with choices owed) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: item 3 in review 2026-12-24 (#1612; it also names each folder checkbox and arrow of the tree) (items 1 and 2 MERGED 2026-12-24 as #1611 `082da79b8`, installed 2026-12-24; check on a real form with choices owed) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
