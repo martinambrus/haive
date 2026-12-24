@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { safeErrorMessage } from '@haive/shared/logger';
@@ -16,8 +16,9 @@ export interface ResetRemovalPlan {
   remove: string[];
   /** The entries that could not be judged, which stay recorded. */
   keep: OnboardingResetRemoval[];
-  /** There is a record to rewrite once the commit path succeeds. */
-  pending: boolean;
+  /** The column as the check read it, null without a record. It is rewritten only while it still
+   *  holds this. */
+  stored: OnboardingResetRemoval[] | null;
   /** The commit `remove` was compared with, set when it names anything: a commit that removes them
    *  must be made on this one. */
   head?: string;
@@ -37,12 +38,12 @@ export async function resetRemovalsToStage(
     .from(schema.repositories)
     .where(eq(schema.repositories.id, repositoryId))
     .limit(1);
-  const pending = row?.removals != null;
+  const stored = row?.removals ?? null;
 
   const gone: OnboardingResetRemoval[] = [];
   const keep: OnboardingResetRemoval[] = [];
   let cause = '';
-  for (const entry of readResetRemovals(row?.removals)) {
+  for (const entry of readResetRemovals(stored)) {
     try {
       if ((await lstatNoFollow(repoPath, entry.path, { strict: true })) === null) gone.push(entry);
     } catch (err) {
@@ -56,7 +57,7 @@ export async function resetRemovalsToStage(
     );
   }
 
-  if (gone.length === 0) return { remove: [], keep, pending };
+  if (gone.length === 0) return { remove: [], keep, stored };
 
   const gitEnv = { GIT_CEILING_DIRECTORIES: path.dirname(repoPath) };
   const commit = await gitRun(repoPath, ['rev-parse', '-q', '--verify', 'HEAD^{commit}'], gitEnv);
@@ -64,7 +65,7 @@ export async function resetRemovalsToStage(
     throw new Error('could not read HEAD for the onboarding reset: git gave no answer');
   }
   // No HEAD, or no repository: nothing can be compared yet.
-  if (commit.code !== 0) return { remove: [], keep: [...keep, ...gone], pending };
+  if (commit.code !== 0) return { remove: [], keep: [...keep, ...gone], stored };
   const head = commit.stdout.trim();
   const tracked = new Map<string, string>();
   for (const chunk of literalPathspecChunks(gone.map((e) => e.path))) {
@@ -72,7 +73,7 @@ export async function resetRemovalsToStage(
     if (gitGaveNoAnswer(tree)) {
       throw new Error('could not list the files the onboarding reset removed: git gave no answer');
     }
-    if (tree.code !== 0) return { remove: [], keep: [...keep, ...gone], pending };
+    if (tree.code !== 0) return { remove: [], keep: [...keep, ...gone], stored };
     for (const [rel, oid] of parseHeadBlobs(tree.stdout)) tracked.set(rel, oid);
   }
   const candidates = gone.filter((e) => tracked.get(e.path) === e.oid);
@@ -85,7 +86,7 @@ export async function resetRemovalsToStage(
     if (gitGaveNoAnswer(index)) {
       throw new Error('could not read the index for the onboarding reset: git gave no answer');
     }
-    if (index.code !== 0) return { remove: [], keep: [...keep, ...candidates], pending };
+    if (index.code !== 0) return { remove: [], keep: [...keep, ...candidates], stored };
     for (const record of index.stdout.split('\0')) {
       const tab = record.indexOf('\t');
       if (tab < 0) continue;
@@ -101,22 +102,36 @@ export async function resetRemovalsToStage(
     );
   }
   const remove = [...oids.keys()].filter((rel) => !staged.has(rel));
-  return remove.length > 0 ? { remove, keep, pending, head } : { remove, keep, pending };
+  return remove.length > 0 ? { remove, keep, stored, head } : { remove, keep, stored };
 }
 
-/** Cut the record down to `keep`. The commit has already landed, so a failure is only a warning. */
+/** Cut the record down to `keep`, but only while the column still holds what the check read: a
+ *  cancelled task's step can still be running when a new reset stores a new record. The commit has
+ *  already landed, so a failure is only a warning. */
 export async function forgetResetRemovals(
   db: Database,
   repositoryId: string,
-  keep: OnboardingResetRemoval[],
+  { stored, keep }: ResetRemovalPlan,
   warnings: string[],
   logger: StepContext['logger'],
 ): Promise<void> {
+  if (stored === null) return;
   try {
-    await db
+    const written = await db
       .update(schema.repositories)
       .set({ onboardingResetRemovals: keep.length > 0 ? keep : null })
-      .where(eq(schema.repositories.id, repositoryId));
+      .where(
+        and(
+          eq(schema.repositories.id, repositoryId),
+          eq(schema.repositories.onboardingResetRemovals, stored),
+        ),
+      )
+      .returning({ id: schema.repositories.id });
+    if (written.length === 0) {
+      warnings.push(
+        'the record of files removed by the onboarding reset changed while this step ran, so it was left for the next commit',
+      );
+    }
   } catch (err) {
     warnings.push(
       `the record of files removed by the onboarding reset was not cleared: ${safeErrorMessage(err)}`,

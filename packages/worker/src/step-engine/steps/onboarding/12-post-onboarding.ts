@@ -145,7 +145,7 @@ async function resolveStagePlan(
   }
   const reset: ResetRemovalPlan = repositoryId
     ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
-    : { remove: [], keep: [], pending: false };
+    : { remove: [], keep: [], stored: null };
   if (reset.remove.length > 0) {
     ctx.logger.info(
       { count: reset.remove.length },
@@ -967,8 +967,8 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const { reset } = plan;
     const forgetResetRecord = async (): Promise<void> => {
       const repositoryId = taskRow[0]?.repositoryId;
-      if (reset.pending && repositoryId) {
-        await forgetResetRemovals(ctx.db, repositoryId, reset.keep, warnings, ctx.logger);
+      if (repositoryId) {
+        await forgetResetRemovals(ctx.db, repositoryId, reset, warnings, ctx.logger);
       }
     };
     const existingPaths: string[] = [];

@@ -266,7 +266,8 @@ A file the quarantine MOVED is never recorded, and one an earlier reset recorded
 later reset moves it: it is the person's, and HEAD keeps it. `12-post-onboarding` and
 `03-upgrade-commit` add to their removals each recorded path that is still gone from disk, whose
 HEAD blob is still that one, and whose index entry holds no other content, and clear the column once
-their commit path succeeds; with no commit asked for they leave it. A path written again or restored
+their commit path succeeds, unless a new reset has rewritten it since they read it; with no commit
+asked for they leave it. A path written again or restored
 is therefore not removed, neither is one committed since with other content, and one with other
 content staged is left to the person, with a warning. The commit that removes them is made only if
 HEAD is still the commit they were compared with. A path that cannot be checked (a file or a link

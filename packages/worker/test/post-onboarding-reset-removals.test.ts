@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { getTableColumns } from 'drizzle-orm';
+import { eq, getTableColumns } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -176,6 +177,27 @@ describe('12 commits the deletions a reset left', () => {
 
     expect(await git(repo, ['show', `HEAD:${skill('old')}`])).toBe('committed since the check\n');
     expect(stored(fake)).toEqual(record);
+  });
+
+  it('leaves a record another reset stored while the commit was made', async () => {
+    const repo = await seeded(['old']);
+    const record = [await removal(repo, 'old')];
+    await rm(path.join(repo, skill('old')));
+    const fake = setup(record);
+    const newer = [...record, { path: skill('later'), oid: randomBytes(20).toString('hex') }];
+    beforeCommit(async () => {
+      // As a new reset would, through the database: `rows()` hands out copies.
+      await fake.db
+        .update(schema.repositories)
+        .set({ onboardingResetRemovals: newer })
+        .where(eq(schema.repositories.id, REPO));
+    });
+
+    const out = await apply(repo, fake);
+
+    expect(await headFiles(repo)).not.toContain(skill('old'));
+    expect(stored(fake)).toEqual(newer);
+    expect(out.warnings.join('\n')).toContain('changed while this step ran');
   });
 
   it('leaves HEAD and the record alone when the person declines the commit', async () => {

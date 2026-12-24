@@ -352,7 +352,7 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
     const repositoryId = task?.repositoryId ?? null;
     const reset: ResetRemovalPlan = repositoryId
       ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
-      : { remove: [], keep: [], pending: false };
+      : { remove: [], keep: [], stored: null };
     for (const rel of reset.remove) {
       if (!removedPaths.includes(rel)) removedPaths.push(rel);
     }
@@ -363,8 +363,8 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
       );
     }
     const forgetResetRecord = async (): Promise<void> => {
-      if (reset.pending && repositoryId) {
-        await forgetResetRemovals(ctx.db, repositoryId, reset.keep, warnings, ctx.logger);
+      if (repositoryId) {
+        await forgetResetRemovals(ctx.db, repositoryId, reset, warnings, ctx.logger);
       }
     };
     if (existingPaths.length === 0 && removedPaths.length === 0) {
