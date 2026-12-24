@@ -11,6 +11,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import { DEFAULT_INSTALL_ID } from '@haive/shared/naming';
 import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
 import {
   BROKER_REFUSAL_CODES,
@@ -58,7 +59,9 @@ export interface BrokerOptions {
 export type BrokerOutcome =
   | { ok: true; carried: boolean; generation: number }
   | { ok: false; reason: BlockReason; retained: string[] };
-type BlockReason = 'writer_alive' | 'carry_unverified' | 'cleanup_unverified';
+const BLOCK_REASONS = ['writer_alive', 'carry_unverified', 'cleanup_unverified'] as const;
+type BlockReason = (typeof BLOCK_REASONS)[number];
+const LIST_TIMEOUT_MS = 15_000;
 
 interface Spec {
   mode: BrokerAuthMode;
@@ -244,7 +247,14 @@ export class CredentialBroker {
       ? entry.source !== undefined && names.length === 0
       : !entry.source && names.every((n) => spec.env?.includes(n));
     if (!shapeOk) throw new BrokerRefusal('registry_invalid');
+    if (this.#liveAuthVolume(entry.source?.volume)) throw new BrokerRefusal('registry_invalid');
     return spec;
+  }
+
+  /** A volume of the live install's CLI logins: never copied from or carried into. */
+  #liveAuthVolume(volume: string | undefined): boolean {
+    const live = [DEFAULT_INSTALL_ID, this.opts.liveInstallId];
+    return live.some((id) => volume?.startsWith(`${id}_cli_auth_`));
   }
 
   async #acquire(req: AcquireRequest): Promise<Lease> {
@@ -323,9 +333,9 @@ export class CredentialBroker {
     );
   }
 
-  async recover(ref: string): Promise<BrokerOutcome> {
+  async recover(ref: string, holders?: ReadonlySet<string>): Promise<BrokerOutcome> {
     if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
-    return this.#serial(ref, () => this.#settle(ref));
+    return this.#serial(ref, () => this.#settle(ref, undefined, holders));
   }
 
   /** A journal write refuses when another lease took the lock, so a stale settle cannot overwrite the newer journal. */
@@ -372,8 +382,10 @@ export class CredentialBroker {
     const run = this.#chain.then(async () => {
       const reg = await this.#registry();
       if (!reg.entries[ref]) throw new BrokerRefusal('ref_unknown');
+      const before = JSON.stringify(reg);
       fn(reg.entries[ref]);
-      await putJson(this.opts.registryDir, 'registry.json', reg);
+      if (JSON.stringify(reg) !== before)
+        await putJson(this.opts.registryDir, 'registry.json', reg);
     });
     this.#chain = run.catch(() => undefined);
     return run;
@@ -438,18 +450,39 @@ export class CredentialBroker {
     return { ok: false, reason, retained };
   }
 
+  /** Undefined when the listing proves nothing. Mounting a missing volume would recreate it empty and unlabelled. */
+  async #volumeExists(name: string): Promise<boolean | undefined> {
+    const r = await this.opts
+      .docker(['volume', 'ls', '--filter', `name=${name}`, '--format', '{{.Name}}'], {
+        timeoutMs: LIST_TIMEOUT_MS,
+      })
+      .catch(() => undefined);
+    if (!r || r.exitCode !== 0 || r.timedOut) return undefined;
+    return r.stdout.split('\n').includes(name);
+  }
+
   /** The one path for finish and recover: prove no writer, carry a newer credential, then clear what was proven. */
-  async #settle(ref: string, leaseId?: string): Promise<BrokerOutcome> {
+  async #settle(
+    ref: string,
+    leaseId?: string,
+    holders?: ReadonlySet<string>,
+  ): Promise<BrokerOutcome> {
     const entry = (await this.#registry()).entries[ref];
     if (!entry) throw new BrokerRefusal('ref_unknown');
     let lock = await readJson(this.#locks, `${ref}.lock`, lockSchema);
     if (!lock) {
       if (leaseId !== undefined) throw new BrokerRefusal('lease_mismatch');
       await removeNoFollow(this.#locks, `${ref}.lock`);
+      if (entry.state === 'blocked') {
+        const reason = BLOCK_REASONS.find((r) => r === entry.blocked?.reason);
+        return { ok: false, reason: reason ?? 'cleanup_unverified', retained: [] };
+      }
       return { ok: true, carried: false, generation: entry.source?.generation ?? 0 };
     }
     if (leaseId !== undefined && lock.leaseId !== leaseId)
       throw new BrokerRefusal('lease_mismatch');
+    if (leaseId === undefined && holders && !holders.has(lock.observationId))
+      throw new BrokerRefusal('lock_held');
     const saved = (await readJson(this.#locks, `${ref}.journal.json`, journalSchema)) ?? [];
     const journal = this.#restoreJournal(ref, lock.leaseId, saved);
     const homes = saved
@@ -465,6 +498,9 @@ export class CredentialBroker {
       if (entry.source.volume !== src.volume || entry.source.generation !== src.generation) {
         return this.#block(ref, lock, 'carry_unverified', homes);
       }
+      // A lock written before the live-volume refusal may still name a live login: never mount it.
+      if (this.#liveAuthVolume(src.volume))
+        return this.#block(ref, lock, 'carry_unverified', homes);
       const h = this.#helper(journal, lock.leaseId);
       const fp = await runHelper(h, scripts.fingerprint(spec.file), { src: src.volume });
       const now = fp.stdout.trim();
@@ -475,7 +511,13 @@ export class CredentialBroker {
       } else if (now !== lock.preFp) {
         carried = true;
       }
-      if (!carried) {
+      let present = false;
+      if (!carried && homes[0] !== undefined) {
+        const listed = await this.#volumeExists(homes[0]);
+        if (listed === undefined) return this.#block(ref, lock, 'carry_unverified', homes);
+        present = listed;
+      }
+      if (present) {
         const r = await runHelper(h, scripts.carry(spec.file, this.#newId()), {
           src: homes[0],
           dst: src.volume,

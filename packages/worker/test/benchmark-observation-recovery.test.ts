@@ -569,12 +569,17 @@ describe('many runs', () => {
 
 describe('credential recovery', () => {
   const ref = 'cred_abcdef12';
-  const run = async (broker: unknown, accountRef: string | null = ref) => {
+  const run = async (
+    broker: unknown,
+    accountRef: string | null = ref,
+    observationIds?: string[],
+  ) => {
     const w = ids();
     return recoverExperimentResources(
       input(w, tempDir('bench-recover-'), new FakeEgressDocker().port, {
         ...(accountRef === null ? {} : { accountRef }),
         broker: broker as RecoveryInput['broker'],
+        ...(observationIds === undefined ? {} : { observationIds }),
       }),
     );
   };
@@ -587,6 +592,13 @@ describe('credential recovery', () => {
       complete: true,
       credential: { ref, status: 'recovered' },
     });
+  });
+
+  it('hands the broker the observations that may hold the lock', async () => {
+    const holders = [randomUUID(), randomUUID()];
+    const broker = { recover: vi.fn(async () => ({ ok: true, carried: false, generation: 1 })) };
+    await run(broker, ref, holders);
+    expect(broker.recover).toHaveBeenCalledWith(ref, new Set(holders));
   });
 
   it('unverified with the broker reason when it is not ok', async () => {

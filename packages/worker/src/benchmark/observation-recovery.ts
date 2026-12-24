@@ -42,6 +42,8 @@ export interface ResourceRecovery {
 export interface RecoveryRequest {
   experimentId: string;
   runIds: string[];
+  /** Every run and judge observation id of this experiment: a credential lock held by any other observation is not its to clear. */
+  observationIds?: string[];
   scopesParent: string;
   accountRef?: string;
   registryDir?: string;
@@ -52,7 +54,7 @@ export interface RecoveryRequest {
 export interface RecoveryInput extends RecoveryRequest {
   docker: DockerPort;
   liveInstallId: string;
-  broker?: { recover(ref: string): Promise<BrokerOutcome> };
+  broker?: { recover(ref: string, holders?: ReadonlySet<string>): Promise<BrokerOutcome> };
   limits?: {
     commandTimeoutMs?: number;
     scopeMs?: number;
@@ -142,11 +144,13 @@ async function recoverCredential(
   input: RecoveryInput,
   ref: string,
 ): Promise<NonNullable<ResourceRecovery['credential']>> {
-  const { broker } = input;
+  const { broker, observationIds } = input;
   if (!broker) return { ref, status: 'failed', code: 'credentials_unwired' };
   try {
     const outcome = await withinDeadline(input.limits?.scopeMs ?? RECOVERY_SCOPE_MS, () =>
-      broker.recover(ref),
+      observationIds === undefined
+        ? broker.recover(ref)
+        : broker.recover(ref, new Set(observationIds)),
     );
     return outcome.ok
       ? { ref, status: 'recovered' }
@@ -296,9 +300,10 @@ export async function recoverProductionResources(
       ? {}
       : {
           broker: {
-            recover: (ref: string) =>
+            recover: (ref: string, holders?: ReadonlySet<string>) =>
               new CredentialBroker({ registryDir, docker, liveInstallId, helperImageId }).recover(
                 ref,
+                holders,
               ),
           },
         }),

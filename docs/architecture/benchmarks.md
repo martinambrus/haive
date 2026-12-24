@@ -911,7 +911,9 @@ create and fails closed; the id is recorded after. Journal writes run one at a t
 the snapshot taken when it runs, so the last write always carries every entry. `cleanupJournalled` handles containers, then
 networks, then volumes: it lists by exact id (by exact name when a crash left no id), refuses a
 resource whose labels are not the observation's and removes only the id it listed. Absence is a
-successful empty listing; anything else is `unverified`. It never throws and never touches a decoy.
+successful empty listing; anything else is `unverified`. It never throws and never touches a decoy. A recovered scope
+(`recoverObservationScope`) also settles again each `removed` entry that never had a docker id, since its create may have
+landed after that proof.
 `withObservationScope` (`observation-scope.ts`) wraps one observation: a 0700 scratch directory
 `obs-<20 hex>` created with no-follow calls and claimed by an exclusive create of a `.claim` file
 inside it (of two concurrent scopes for one observation, exactly one runs; the other throws and
@@ -1081,7 +1083,9 @@ deliberately leaky variant with the same scan.
 Credential broker (`credential-broker.ts`, `credential-broker-volume.ts`). A controller-owned registry
 directory (`registry.json`, `secrets/<ref>.json`, `locks/`) maps an opaque `credentialRef` to a CLI, an
 auth mode, a routing hash, the env names or the one credential file the CLI needs and, for a file, a
-source volume with a generation. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
+source volume with a generation; a source volume in the live CLI auth family (`haive_cli_auth_` or
+`<live install id>_cli_auth_`) is refused `registry_invalid`, and a finish or recover whose lock (written by an older
+install) names one blocks `carry_unverified` without mounting it. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
 and the caller's routing hash and compares each for equality (`ref_unknown`, `observation_mismatch`,
 `cli_mismatch`, `auth_mode_mismatch`, `routing_mismatch`). It creates the lock exclusively (a lock left
 by a crash is never cleared by age or pid: `lock_held` until `recover`), creates the observation's own
@@ -1100,10 +1104,12 @@ file back when its content differs and the registered copy is not strictly newer
 whole seconds, so a same-second rewrite with other content still carries; a temp file in the same
 directory and a rename; never the
 home, sessions or history), bumps the registry generation once however often it runs, and removes the
-journalled homes. A home with no credential file is released with nothing to carry; an empty, linked or
+journalled homes. A home with no credential file, or whose volume an exact listing no longer finds (it is never mounted
+then; a listing that fails is `carry_unverified`), is released with nothing to carry; an empty, linked or
 non-regular home file, a non-regular source path and anything unproven (`writer_alive`,
 `carry_unverified`, `cleanup_unverified`) block the entry and keep the home and the lock until
-`recover`. The saved journal is reloaded through `ResourceJournal.restore` and every name must be one
+`recover`; a `recover` of a blocked entry whose lock file is gone reports the blocked reason, never success. The registry
+file is rewritten only when an entry changes. The saved journal is reloaded through `ResourceJournal.restore` and every name must be one
 the broker generates, and the lock's and registry's lease and observation ids are shape-checked, so a
 tampered file cannot name a bind path or a foreign resource (`registry_invalid`, before any docker
 call). The lease keeps
@@ -1714,7 +1720,7 @@ and stopped with it, so a given-up call makes no further call. A scope that coul
 carries codes and counts only (23 runs print in under 200 characters). `productionDockerPort` is requested on the first docker call
 only, so a recovery with no scope on disk never needs docker; a refused selection is reported as the refusal's code on an
 `unverified` scope. The credential: `broker.recover(ref)` runs only when a ref is given and a broker is injected, under the
-same deadline. Since PR 5b production builds the real broker for a given ref; `--account-ref`, `--registry-dir <abs dir>` and
+same deadline; with `observationIds` in the request (the experiment's run and judge observation ids) the broker refuses a lock held by any other observation (`lock_held`) before any docker call or write. Since PR 5b production builds the real broker for a given ref; `--account-ref`, `--registry-dir <abs dir>` and
 `--helper-image <sha256 id>` come together or not at all. The ref is a flag because nothing recoverable stores it.
 Worst case for one recovery is the number of scopes found on disk times 135 s; scopes the crash never created cost nothing.
 

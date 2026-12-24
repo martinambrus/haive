@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
@@ -167,7 +167,8 @@ class FakeDocker {
       if (args[1] === 'ls') {
         const want = filter.replace(/^name=/, '');
         const v = this.vols.get(want);
-        return res(0, v ? row(want, want, v.labels) : '');
+        const nameOnly = args[args.indexOf('--format') + 1] === '{{.Name}}';
+        return res(0, v ? (nameOnly ? want : row(want, want, v.labels)) : '');
       }
       if (args[1] === 'rm') {
         this.vols.delete(name);
@@ -925,10 +926,107 @@ describe('T6 an unproven outcome keeps the token and blocks the ref', () => {
     expect(w.fake.data(source, 'auth.json')).toBe(v2);
   });
 
+  it('recover leaves a lock held by an observation that is not one of the holders', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    const lease = await w.broker.acquire(req);
+    const lock = await readLock(w, ref);
+    const journal = await readFile(join(w.dir, 'locks', `${ref}.journal.json`), 'utf8');
+    const registry = await readFile(join(w.dir, 'registry.json'), 'utf8');
+    const before = w.fake.calls.length;
+    expect(await codeOf(w.broker.recover(ref, new Set([randomUUID()])))).toBe('lock_held');
+    expect(w.fake.calls.length).toBe(before);
+    expect(await readLock(w, ref)).toEqual(lock);
+    expect(await readFile(join(w.dir, 'locks', `${ref}.journal.json`), 'utf8')).toBe(journal);
+    expect(await readFile(join(w.dir, 'registry.json'), 'utf8')).toBe(registry);
+    expect(w.fake.vols.has(lease.ownedVolumes[0]!)).toBe(true);
+    expect((await w.broker.recover(ref, new Set([req.observationId]))).ok).toBe(true);
+    expect(await lockFiles(w)).toEqual([]);
+  });
+
   it('recover with no lock is a no-op', async () => {
     const w = await world();
     const { ref } = await codexRef(w, hex(8));
     expect(await w.broker.recover(ref)).toEqual({ ok: true, carried: false, generation: 0 });
+  });
+
+  it('recover with no lock reports a blocked entry and leaves it blocked', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    const lease = await w.broker.acquire(req);
+    w.fake.conts.push({
+      id: hex(32),
+      name: 'survivor',
+      labels: {},
+      volumes: [lease.ownedVolumes[0]!],
+    });
+    expect(await w.broker.finish(lease)).toMatchObject({ ok: false, reason: 'writer_alive' });
+    await rm(join(w.dir, 'locks', `${ref}.lock`));
+    expect(await w.broker.recover(ref)).toEqual({
+      ok: false,
+      reason: 'writer_alive',
+      retained: [],
+    });
+    expect(await entryOf(w, ref)).toMatchObject({ state: 'blocked' });
+  });
+
+  it('a clean finish of an env ref leaves the registry file alone', async () => {
+    const w = await world();
+    const { req } = await addRef(w, {
+      cli: 'claude-code',
+      authMode: 'subscription',
+      secrets: { [N.claude]: hex(16) },
+    });
+    const registry = join(w.dir, 'registry.json');
+    const before = (await lstat(registry)).ino;
+    expect((await w.broker.finish(await w.broker.acquire(req))).ok).toBe(true);
+    expect((await lstat(registry)).ino).toBe(before);
+  });
+
+  it('recover after a failed acquire never mounts a home that is already gone', async () => {
+    let removed = false;
+    let failed = false;
+    const w = await world((port) => async (args, opts) => {
+      if (removed && !failed && args[0] === 'volume' && args[1] === 'ls') {
+        failed = true;
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      }
+      const out = await port(args, opts);
+      if (args[0] === 'volume' && args[1] === 'rm') removed = true;
+      return out;
+    });
+    const { ref, req, source } = await codexRef(w, hex(8));
+    w.fake.exits.copyin = 1;
+    expect(await codeOf(w.broker.acquire(req))).toBe('helper_failed');
+    expect(failed).toBe(true);
+    expect(await readLock(w, ref)).toMatchObject({ state: 'blocked' });
+    const home = w.fake.helpers[0]!.dst!;
+    expect(w.fake.vols.has(home)).toBe(false);
+    const before = w.fake.helpers.length;
+    expect(await w.broker.recover(ref)).toEqual({ ok: true, carried: false, generation: 0 });
+    expect(w.fake.helpers.slice(before).filter((h) => h.src === home || h.dst === home)).toEqual(
+      [],
+    );
+    expect(await lockFiles(w)).toEqual([]);
+    expect(w.fake.vols.has(source)).toBe(true);
+  });
+
+  it('a home listing that fails before the carry blocks the entry and mounts no home', async () => {
+    let fail = false;
+    const w = await world(
+      (port) => async (args, opts) =>
+        fail && args[0] === 'volume' && args[1] === 'ls'
+          ? { exitCode: 1, stdout: '', stderr: '', timedOut: false }
+          : port(args, opts),
+    );
+    const { ref, req } = await codexRef(w, hex(8));
+    const home = (await w.broker.acquire(req)).ownedVolumes[0]!;
+    const before = w.fake.helpers.length;
+    fail = true;
+    expect(await w.broker.recover(ref)).toMatchObject({ ok: false, reason: 'carry_unverified' });
+    expect(w.fake.helpers.slice(before).filter((h) => h.src === home || h.dst === home)).toEqual(
+      [],
+    );
   });
 
   // An unreadable state file is not an absent one: recover must fail closed and keep both files.
@@ -1426,7 +1524,7 @@ describe('D3 journal and name validation at settle', () => {
     for (const n of names) expect(onDisk).toContain(n);
   });
 
-  it.each(['/', '../x', '-v', '.hidden', 'a/b'])(
+  it.each(['/', '../x', '-v', '.hidden', 'a/b', 'haive_cli_auth_x', `${LIVE}_cli_auth_x`])(
     'a registry source volume named %s is refused before any docker call',
     async (volume) => {
       const w = await world();
@@ -1435,6 +1533,26 @@ describe('D3 journal and name validation at settle', () => {
       expect(w.fake.calls).toEqual([]);
     },
   );
+
+  it('recover of a lock written before the live-volume refusal never mounts that live login', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    await w.broker.acquire(req);
+    // State left by an older install: the registry and the lock both name a live login volume.
+    const live = `haive_cli_auth_${hex(4)}`;
+    w.fake.seed(live, { 'auth.json': hex(8) });
+    w.reg.entries[ref]!.source = { volume: live, generation: 0 };
+    await flushReg(w);
+    const lock = await readLock(w, ref);
+    await writeFile(
+      join(w.dir, 'locks', `${ref}.lock`),
+      JSON.stringify({ ...lock, source: { ...(lock.source as object), volume: live } }),
+      { mode: 0o600 },
+    );
+    const before = w.fake.calls.length;
+    expect(await w.broker.recover(ref)).toMatchObject({ ok: false, reason: 'carry_unverified' });
+    expect(JSON.stringify(w.fake.calls.slice(before))).not.toContain(live);
+  });
 
   it.each(['/', '/etc', '..', '../x', '-v', '.hidden', 'a/b', ''])(
     'runHelper refuses the mount name %j before docker',

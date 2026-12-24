@@ -319,12 +319,19 @@ interface Row {
  * Remove every journalled resource by its exact id (volumes: exact name), one docker command at a
  * time. Only a successful, parsed listing proves anything: every other outcome is unknown and the
  * entry stays `unverified`. With `limits.role` only the entries of that role are settled, the rest
- * are neither listed nor touched. Never throws.
+ * are neither listed nor touched. With `limits.removedWithoutId` an entry already `removed` that never
+ * had a docker id is settled again, since its create may have landed after that proof. Never throws.
  */
 export async function cleanupJournalled(
   journal: ResourceJournal,
   docker: DockerPort,
-  limits: { commandTimeoutMs?: number; totalMs?: number; now?: () => number; role?: string } = {},
+  limits: {
+    commandTimeoutMs?: number;
+    totalMs?: number;
+    now?: () => number;
+    role?: string;
+    removedWithoutId?: boolean;
+  } = {},
 ): Promise<CleanupReport> {
   const now = limits.now ?? (() => performance.now());
   const startedAt = now();
@@ -416,7 +423,7 @@ export async function cleanupJournalled(
         .filter(
           (x) =>
             x.kind === kind &&
-            x.status !== 'removed' &&
+            (x.status !== 'removed' || (limits.removedWithoutId === true && x.id === undefined)) &&
             (limits.role === undefined || x.role === limits.role),
         )) {
         const { status, id } = await settle(e);
