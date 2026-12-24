@@ -316,6 +316,31 @@ slot count alone does not prove capacity. Drop the extra reservation when the in
 including cancellation and worker recovery. These are gates on either D3/D5 transport, not a
 reason to execute project commands in the host worker.
 
+**Live pair on a real task (2026-12-24).** One real task (Bun in 08's package-manager detector,
+a T883 leftover) ran twice on a private onboarded copy of Haive: Sonnet 5.6 at medium on
+claude-code, quick-bugfix path, the same answer at every form and the same declared test and
+typecheck commands (lint off). Only `checks_in_implementation` differed. Both runs kept their
+branch and merged nothing, and the setting was restored afterwards.
+
+| | Off (A) | On (B) |
+|---|---|---|
+| 07 cost, tokens, turns | $0.360, 580k, 8 | $0.401, 812k, 11 |
+| 07 shell calls | 7 | 12 |
+| Cost from 07 to gate 3 (07, 07b, gate 3) | $0.815 | $0.912 |
+| 07 start to gate 3 | 374 s | 400 s |
+| 08 first pass | passed | passed |
+| Fix rounds | 0 | 0 |
+| Diff | 2 files, +84/-4 | 3 files, +97/-3 (one more test file) |
+
+A's transcript shows only its own targeted vitest runs; B's shows the declared build, test and
+typecheck commands, so the setting did change what 07 ran. Whole-task cost (A $1.33, B $1.10) is
+not comparable: A's first three calls wrote the prompt cache cold and B's read it warm.
+
+Reading: on a task the implementer gets right without checks, the setting costs about 12% more
+from 07 on and saves nothing, because 08 had no failure to prevent. One easy pair cannot show the
+benefit P0 measured; that needs a task whose first 08 pass fails with the setting off. The default
+stays off until such a pair has run.
+
 ### P2. Config-name mismatch check (parked)
 
 The article's one failure that a cheap deterministic check catches before any test is env-var
@@ -344,6 +369,8 @@ for it must not rely on the framework's error wording.
 - **Owner, 2026-12-16 — D4:** DAG coders are left to the final gate for now.
 - **Owner, 2026-12-16:** ship the measured form first; D3, D5, DDEV support and Haive-run
   classification remain planned.
+- **Owner, 2026-12-24:** switch the setting on for the next real task that fits, compare cost and
+  result with it off, then decide the default. First pair recorded under P1.
 
 ## Relation to other plans
 
