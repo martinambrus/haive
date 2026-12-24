@@ -76,7 +76,7 @@ afterEach(async () => {
   await rm(ws, { recursive: true, force: true });
 });
 
-const isInstall = (o: { argv: string[] }) => o.argv[1] === 'install';
+const isInstall = (o: { argv: string[] }) => o.argv.at(-1) === 'install';
 const installs = () => m.run.mock.calls.filter((c) => isInstall(c[1]));
 /** The sandbox: an install creates node_modules and exits as told, a check exits 0. */
 function sandbox(
@@ -306,6 +306,73 @@ describe('08 verify: dependencies before the checks', () => {
     expect(await file('package-lock.json')).toBe('{}');
     expect(await exists('pnpm-workspace.yaml')).toBe(false);
     expect(await exists('node_modules')).toBe(exitCode === 0);
+  });
+
+  const yarnRepo = async () => {
+    await rm(path.join(ws, 'pnpm-lock.yaml'));
+    await put('yarn.lock', '');
+  };
+
+  it('keeps a Yarn host install inside the workspace, under the same label', async () => {
+    await yarnRepo();
+    sandbox({ exitCode: 1 });
+    const { out } = await verify({ test: pm('test') });
+    expect(installs()[0]![1].argv).toEqual([
+      'env',
+      'YARN_ENABLE_GLOBAL_CACHE=false',
+      'yarn',
+      'install',
+    ]);
+    expect(out.test.note).toContain('(yarn install, exit 1)');
+  });
+
+  it('keeps the Yarn artefacts out of git', async () => {
+    await yarnRepo();
+    await mkdir(path.join(ws, '.git'));
+    sandbox();
+    await verify(ALL());
+    const excluded = (await file('.git/info/exclude')).split('\n');
+    expect(excluded).toEqual(
+      expect.arrayContaining([
+        '.yarn/cache',
+        '.yarn/unplugged',
+        '.yarn/install-state.gz',
+        '.pnp.cjs',
+        '.pnp.loader.mjs',
+      ]),
+    );
+  });
+
+  it.each([0, 1])('keeps the PnP loaders only of an install exiting %d', async (exitCode) => {
+    await yarnRepo();
+    const loaders = ['.pnp.cjs', '.pnp.js', '.pnp.loader.mjs'];
+    sandbox({
+      exitCode,
+      write: async () => {
+        for (const name of loaders) await put(name, 'new');
+      },
+    });
+    await verify(ALL());
+    for (const name of loaders) expect(await exists(name)).toBe(exitCode === 0);
+  });
+
+  it('never removes a loader that was there before a failed install', async () => {
+    await yarnRepo();
+    await put('.pnp.loader.mjs', 'committed');
+    sandbox({ exitCode: 1 });
+    await verify(ALL());
+    expect(await file('.pnp.loader.mjs')).toBe('committed');
+  });
+
+  it.each([
+    ['bun.lock', 'bun'],
+    ['npm-shrinkwrap.json', 'npm'],
+  ])('installs for a %s lockfile with %s', async (lockfile, tool) => {
+    await rm(path.join(ws, 'pnpm-lock.yaml'));
+    await put(lockfile, '{}');
+    sandbox();
+    await verify(ALL());
+    expect(installs().map((c) => c[1].argv)).toEqual([[tool, 'install']]);
   });
 
   it('leaves an entry that is not a regular file alone', async () => {

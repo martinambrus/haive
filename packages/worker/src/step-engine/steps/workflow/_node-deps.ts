@@ -175,6 +175,14 @@ const TREE_FILES = [
 ];
 const MAX_TREE_FILE_BYTES = 64 * 1024 * 1024;
 const OUTPUT_TAIL = 1500;
+const PNP_LOADERS = ['.pnp.cjs', '.pnp.js', '.pnp.loader.mjs'];
+const YARN_EXCLUDES = [
+  '.yarn/cache',
+  '.yarn/unplugged',
+  '.yarn/install-state.gz',
+  '.pnp.cjs',
+  '.pnp.loader.mjs',
+];
 
 /** The package manager whose install the workspace still needs, or null. */
 export async function missingNodeDeps(workspace: string) {
@@ -249,9 +257,11 @@ export async function installNodeDeps(
   const label = buildInstallCommand(pm, noFramework, true);
   // No --store-dir: a later `pnpm add` or `pnpm install` by an agent must find the same store.
   const words = label.split(' ');
+  // Yarn PnP's global cache is under HOME, which is gone with the host install's container.
+  const hostWords = pm === 'yarn' ? ['env', 'YARN_ENABLE_GLOBAL_CACHE=false', ...words] : words;
   const argv =
     kind === 'host'
-      ? words
+      ? hostWords
       : pm === 'npm'
         ? ['exec', ...words]
         : ['exec', 'sh', '-c', DDEV_PM_GUARD, 'sh', ...words];
@@ -259,13 +269,19 @@ export async function installNodeDeps(
   const { anchor, prefix } = workspaceAnchor(workspace);
   // Commits stage with `git add -A`, and the commit gate refuses untracked node_modules.
   if ((await lstatNoFollow(anchor, '.git'))?.kind === 'directory') {
-    await ensureGitExcludeEntry(anchor, ['node_modules', '.pnpm-store']).catch((err) => {
+    const excludes = ['node_modules', '.pnpm-store', ...(pm === 'yarn' ? YARN_EXCLUDES : [])];
+    await ensureGitExcludeEntry(anchor, excludes).catch((err) => {
       ctx.logger.warn({ err }, 'could not exclude the installed dependencies from git');
     });
   }
   const before: [string, Snapshot][] = [];
   for (const name of TREE_FILES) {
     before.push([`${prefix}${name}`, await snapshotFile(anchor, `${prefix}${name}`)]);
+  }
+  const newLoaders: string[] = [];
+  for (const name of PNP_LOADERS) {
+    const rel = `${prefix}${name}`;
+    if ((await lstatNoFollow(anchor, rel, { strict: true })) === null) newLoaders.push(rel);
   }
   let installed = false;
   try {
@@ -284,7 +300,10 @@ export async function installNodeDeps(
     };
   } finally {
     for (const [rel, snapshot] of before) await restoreFile(anchor, rel, snapshot);
-    // A partial node_modules would read as installed on the next pass.
-    if (!installed) await removeNoFollow(anchor, `${prefix}node_modules`, { recursive: true });
+    // A partial node_modules or PnP loader would read as installed on the next pass.
+    if (!installed) {
+      await removeNoFollow(anchor, `${prefix}node_modules`, { recursive: true });
+      for (const rel of newLoaders) await removeNoFollow(anchor, rel);
+    }
   }
 }
