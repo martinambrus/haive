@@ -1284,7 +1284,7 @@ status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 revie
 
 ### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR3 (+18)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:16Z · last: 2026-12-24T22:16Z · (fixing items 11, 1-4, 7, 10, 12, 14-16; triaging the rest) · PR #1445 landed 2026-12-15 · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:16Z · last: 2026-12-24T23:40Z · (in review as PR 1661: items 1-4, 7, 10, 11, 12, 14-16 fixed, gemini agent runs now get a private copy of their CLI home; 5, 6, 8, 9, 13, 17, 18 parked as diminishing returns; T907 filed) · PR #1445 landed 2026-12-15 · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
 1. Refusal diagnostics: an invisible repository root fails closed with the generic `lookup failure` text, and `safeErrorDetails` keeps only name and code (`queues/cli-exec/claude-project-settings.ts` ~:105-113, :172-175); it warns once per refused dispatch with no dedupe (a mining fan-out logs once per agent). Fix: a distinct `root-invisible` kind and a per-task dedupe.
 2. No test asserts which image reaches the RTK guard: exec-core and 01b tests run with a null image, so dropping the argument at `exec-core.ts` ~:1739 or `01b-install-plugins.ts` ~:309 passes; the 01b test never gives the task a repository.
@@ -1813,6 +1813,20 @@ status: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) �
 
 1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
 2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
+
+### T907 · FNF[private-auth-copies] · Agent-writable CLI homes persist between runs of a task (claude family, codex, antigravity)
+
+status: open 2026-12-25 · kind: security hardening · found: T828 driver (TASKS_02, PR 1661) · priority: P2
+
+T828 item 11 (PR 1661) gave gemini agent containers a private, per-run copy of their task auth volume (read-only volume plus a seeded tmpfs; `privateCopy` in `worker/src/sandbox/sandbox-runner.ts`), so nothing an agent writes under the CLI home survives a run. The other CLIs still mount their task volume writable, so what one run writes there is loaded by the next run of the same task. PRE-EXISTING.
+
+1. Claude family: `~/.claude` stays agent-writable and user settings load; the PR1 denies cover the file tools only (`docs/architecture/sandbox-masking.md` ~:65, `shared/src/tooling/project-tooling.ts` ~:982). Not proven end to end.
+2. codex and antigravity task volumes are mounted writable (`worker/src/sandbox/task-auth-volume.ts` ~:1136).
+3. Login terminals mount the permanent auth volumes writable (`worker/src/terminal/terminal-container.ts` ~:291). User-driven, low.
+
+Fix direction: extend `usesPrivateAuthCopy` per CLI, keeping each CLI's token refresh (claude and codex rotate refresh tokens, so a refreshed token must be written back to the volume deliberately, not lost with the tmpfs). Related third-party risk from T828: if Google ever rotated refresh tokens, discarding a gemini run's copy would strand an OAuth login (`task-auth-volume.ts` ~:126; gemini is API-key only today).
+
+4. Related first-party, low: a `repositoryId` change can send one tooling-consent request with the previous CLI family (`web/src/components/repository-tooling-consent.tsx` ~:44). Read, not run.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
