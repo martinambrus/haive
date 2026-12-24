@@ -8,6 +8,7 @@ import {
   recordAttempt,
   observeAttempts,
   loadAttempts,
+  attemptsRow,
   finalizeAttempts,
   withAttemptOwner,
   loadAttemptPreview,
@@ -309,6 +310,48 @@ describe.skipIf(!url)('fix attempt journal', () => {
     expect(newest).toHaveLength(1);
     expect(newest[0]?.round).toBe(2);
     expect(newest[0]?.score).toBeDefined();
+  });
+
+  it('stores only the unpredicted targets an entry shows and renders the full count', async () => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, { fix_attempt: { ...claim.fix_attempt, targets: [] } });
+    const [step] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: ctx.taskId,
+        stepId: '08c-code-review',
+        stepIndex: 8,
+        title: 'Review',
+        round: 1,
+        status: 'done',
+        output: { reviewed: true, reviewIncomplete: false },
+      })
+      .returning();
+    await db.insert(schema.taskStepAgentMinings).values({
+      taskStepId: step!.id,
+      agentId: 'peer-reviewer',
+      agentTitle: 'Peer',
+      status: 'done',
+      output: {
+        verdict: 'REQUEST_CHANGES',
+        findings: Array.from({ length: 7 }, (_, i) => ({
+          severity: 'high',
+          path: `src/f${i}.ts`,
+          issue: `defect ${i}`,
+        })),
+      },
+    });
+    await finalizeAttempts(db, ctx.taskId, 1);
+    const [event] = await db
+      .select()
+      .from(schema.taskEvents)
+      .where(
+        and(eq(schema.taskEvents.taskId, ctx.taskId), eq(schema.taskEvents.eventType, SCORE_EVENT)),
+      );
+    const score = event!.payload!.score as { unpredicted: unknown[]; unpredictedOmitted?: number };
+    expect(score.unpredicted).toHaveLength(3);
+    expect(score.unpredictedOmitted).toBe(4);
+    expect(attemptsRow(await loadAttempts(db, ctx.taskId))!.body).toContain('+4 more');
   });
 
   it('scores an attempt on a later round that brought no new attempt', async () => {

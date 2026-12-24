@@ -11,6 +11,10 @@ import { recurrenceKey, splitLocation } from './_review-findings.js';
 
 export const ATTEMPT_EVENT = 'fix_loop.attempt';
 export const SCORE_EVENT = 'fix_loop.attempt_scored';
+/** Targets one entry shows, and unpredicted ones a stored score keeps. */
+export const ENTRY_TARGET_LIMIT = 3;
+const TARGET_ID_LIMIT = 128;
+const TARGET_PATH_LIMIT = 1024;
 export interface Target {
   kind: 'reviewer' | 'check';
   id: string;
@@ -38,6 +42,7 @@ export interface Attempt extends Claim {
 export interface Score {
   targets: (Target & { result: TargetResult })[];
   unpredicted: Target[];
+  unpredictedOmitted?: number;
 }
 export interface Observations {
   raised: Target[];
@@ -93,8 +98,8 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
         typeof t.id !== 'string' ||
         !t.id.trim() ||
         typeof t.path !== 'string' ||
-        t.id.length > 128 ||
-        t.path.length > 1024
+        t.id.length > TARGET_ID_LIMIT ||
+        t.path.length > TARGET_PATH_LIMIT
       )
         continue;
       targets.push({
@@ -143,6 +148,20 @@ export function scoreAttempt(attempt: Attempt, obs: Observations): Score {
             : 'not_checked',
     })),
     unpredicted: unique(observed).filter((t) => !attempt.targets.some((p) => matches(p, t))),
+  };
+}
+
+/** The score as stored: unpredicted findings are unbounded, so only those an entry shows are kept. */
+function boundedScore(score: Score): Score {
+  const omitted = score.unpredicted.length - ENTRY_TARGET_LIMIT;
+  return {
+    targets: score.targets,
+    unpredicted: score.unpredicted.slice(0, ENTRY_TARGET_LIMIT).map((t) => ({
+      ...t,
+      id: t.id.slice(0, TARGET_ID_LIMIT),
+      path: t.path.slice(0, TARGET_PATH_LIMIT),
+    })),
+    ...(omitted > 0 ? { unpredictedOmitted: omitted } : {}),
   };
 }
 
@@ -233,13 +252,15 @@ function targetList(
   unpredicted: boolean,
   limit: number,
   chars: number,
+  omitted = 0,
 ): string {
   const shown = targets.slice(0, limit).map((t) => {
     const scope = t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer';
     const short = (v: string) => (v.length > chars ? v.slice(0, chars) + '…' : v);
     return `${unpredicted ? 'unpredicted ' : ''}${t.kind} ${short(t.id)} (${short(scope)}): ${t.result ?? 'raised'}`;
   });
-  if (targets.length > shown.length) shown.push(`+${targets.length - shown.length} more`);
+  const more = targets.length - shown.length + omitted;
+  if (more > 0) shown.push(`+${more} more`);
   return shown.join('; ');
 }
 
@@ -252,7 +273,7 @@ function attemptLine(a: Attempt, targetLimit: number, targetChars: number): stri
     `Round ${a.round}${a.issueId ? ` / issue ${a.issueId} / pass ${a.iteration}` : ''} | ${a.rootCauseId ?? a.state} | ${a.rootCause} | ${a.change} | ` +
     [
       targetList(score.targets, false, targetLimit, targetChars),
-      targetList(score.unpredicted, true, targetLimit, targetChars),
+      targetList(score.unpredicted, true, targetLimit, targetChars, score.unpredictedOmitted),
     ]
       .filter(Boolean)
       .join('; ')
@@ -264,7 +285,7 @@ export function attemptsPrompt(
   {
     entryChars = 400,
     blockChars = 4000,
-    targetLimit = 3,
+    targetLimit = ENTRY_TARGET_LIMIT,
     targetChars = 96,
     issueId,
   }: {
@@ -316,7 +337,7 @@ export function attemptsRow(
   {
     entryLimit = ATTEMPT_ROW_ENTRY_LIMIT,
     entryChars = 400,
-    targetLimit = 3,
+    targetLimit = ENTRY_TARGET_LIMIT,
     targetChars = 96,
   }: {
     entryLimit?: number;
@@ -353,7 +374,7 @@ export function attemptsRow(
             a.score ?? scoreAttempt(a, { raised: [], completed: [], returningChecks: [] });
           const targets = [
             targetList(score.targets, false, targetLimit, targetChars),
-            targetList(score.unpredicted, true, targetLimit, targetChars),
+            targetList(score.unpredicted, true, targetLimit, targetChars, score.unpredictedOmitted),
           ]
             .filter(Boolean)
             .join('; ');
@@ -783,7 +804,7 @@ export async function finalizeAttempts(
           version: 1,
           startEventId: a.startEventId ?? null,
           key: a.key,
-          score: scoreAttempt(a, obs),
+          score: boundedScore(scoreAttempt(a, obs)),
         },
       })
       .onConflictDoNothing();

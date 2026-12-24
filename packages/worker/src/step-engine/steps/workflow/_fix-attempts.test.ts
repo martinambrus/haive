@@ -200,6 +200,14 @@ describe('host scoring', () => {
     expect(validated({ listed: 3, total: 3, scanFailed: true })).toEqual([]);
     expect(validated({ total: 3 }).map((t) => t.id)).toEqual(['07b-phase-4-validate', 'validator']);
   });
+  it('states every unpredicted target a stored bounded score left out', () => {
+    const unpredicted = ['a', 'b', 'c'].map((n) => ({ ...target, path: `${n}.ts` }));
+    const a: Attempt = { ...attempt(), score: { targets: [], unpredicted, unpredictedOmitted: 4 } };
+    for (const text of [attemptsPrompt([a]), attemptsRow([a])!.body!]) {
+      expect(text).toContain('c.ts): raised');
+      expect(text).toContain('+4 more');
+    }
+  });
   it('a replacement producer without a physical review row proves no absence', () => {
     const completed = completedTargets(
       [{ stepId: 'module:replacement', status: 'done', output: { reviewed: true } }],
