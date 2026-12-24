@@ -2261,7 +2261,7 @@ status: DONE 2026-12-18 (item 1 #1502 `049e39f8a`: Playwright 1.66.0, not 1.66.1
 
 ### T806 · FNF[SIM-P0] · learned-guidance held record: identity, fan-out and recorder gaps (+7)
 
-status: open (items 1-4 done 2026-12-17 #1487, `7669c7a32`, worker deployed; items 5-7 open) · kind: fix · found: SIM-P0 reviews and PR #1426 (2026-12-13) · priority: P3
+status: open (items 1-4 done 2026-12-17 #1487, `7669c7a32`, worker deployed; item 6 done 2026-12-24, #1637 `98af4a676`, worker deployed 15:00Z: `recordGuidanceRecurrence` returns the outcome its record holds, the stored event's on a replay, and 11e buckets on it, control failed on the old code; item 7 [parked: diminishing returns 2026-12-24] (recording the cli at injection time needs the provider before the prompt is built, `step-runner.ts` ~:1202 vs ~:1216, and the dispatcher's fallback can still change it; documented as approximate; resume on a measured mislabel); item 4 (test pin) parked with it; item 5 design) · kind: fix · found: SIM-P0 reviews and PR #1426 (2026-12-13) · priority: P3
 
 SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/src/step-engine/guidance-events.ts` / `guidance-context.ts` unless named:
 
