@@ -2256,7 +2256,7 @@ SIM P0 shipped in #1426 (fe6a41e6a, migration 0257). Open items, all in `worker/
 
 ### T805 · FNF[T804] · held-descriptor git: argv order pinned only on root plus git 2.56
 
-status: open · kind: test · found: T804 review (2026-12-13) · priority: P4
+status: in review 2026-12-24 (item 1: #1620) · kind: test · found: T804 review (2026-12-13) · priority: P4
 
 1. `--git-dir=.` before `--bare` in `worker/src/repo/git-tool.ts` ~:20 is pinned only by the real-git test (`worker/test/tool-spawn.test.ts` ~:64), which can fail only as root on git 2.56+; on a non-root host or git 2.54 dropping or swapping the flags passes every test. Add an argv-level assertion. PRE-EXISTING (no argv test existed).
 2. CLOSED 2026-12-13, not pursued (owner skipped the upstream report). Was: git 2.56 `setup.c` ~:1143 plus `repository.c` ~:252 canonicalize the implicit worktree twice, so an unprivileged process handed a directory descriptor behind a private parent fails with EACCES where 2.54 did not. Candidate git mailing-list report; evidence in the session's T804 strace logs.
@@ -2858,10 +2858,12 @@ Left from #1231 reviews (lows, parked under the owner rule):
 
 ### T691 · Owner's `gpt-5.5` codex provider rows fail with model_not_found; transport pin regex too broad
 
-status: open (item 1 DONE 2026-11-16 on the owner's decision: the four rows now pass `--model gpt-5.6-sol`, edited through the provider API; labels checked 2026-12-18: every codex row already reads 5.6 or Astra, nothing renamed) · kind: fix · found: message-threads measurement 2026-11-16 (#1230) · priority: P3
+status: done 2026-12-24 (item 1 DONE 2026-11-16 on the owner's decision: the four rows now pass `--model gpt-5.6-sol`, edited through the provider API; labels checked 2026-12-18: every codex row already reads 5.6 or Astra, nothing renamed) · kind: fix · found: message-threads measurement 2026-11-16 (#1230) · priority: P3
 
 1. The four dev-install codex rows labelled "OpenAI Codex 5.5 Low/Med/High/xhigh" pass `--model gpt-5.5`, which codex 0.152.0 refuses on a ChatGPT-account login: `400 invalid_request_error` "The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account." (`model_not_found`). Any task step dispatched to them fails at the first turn. These are owner rows: the owner decides whether to repoint them (e.g. to `gpt-5.6-sol`) or disable them; never edit them on the owner's behalf.
 2. Low: `packages/worker/test/adapter-transport.test.ts` ~:23-25 matches any codex override containing `transport`, so a legitimate future `-c mcp_servers.<name>.transport=...` would trip it with a misleading "must not override its incremental transport" message. Narrow it to the model-provider transport keys (e.g. `model_providers\.[^=]*transport`) when touched.
+
+2026-12-24: item 2 dropped. No adapter passes an MCP `transport` setting to Codex, so the broad check has nothing to reject wrongly; narrow it if one ever does.
 
 ### T690 · codex CLI version list never refreshes (full npm document times out)
 
