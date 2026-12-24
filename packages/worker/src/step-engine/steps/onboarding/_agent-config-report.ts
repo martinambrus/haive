@@ -621,7 +621,17 @@ export async function scanAgentConfigReport(
       const kind = candidate(path);
       if (!kind) continue;
       // Path-only entries are never read, so an outside index must not name one the root lacks.
-      if (external && (await lstatNoFollow(repoPath, path)) === null) continue;
+      // A path the root refuses (a link in it) is not absent: the report stays partial, with no
+      // name, since that name came from the outside index.
+      if (external) {
+        try {
+          if ((await lstatNoFollow(repoPath, path, { strict: true })) === null) continue;
+        } catch {
+          if (!failures.some((f) => f.source === ''))
+            failures.push({ source: '', reason: 'unreadable' });
+          continue;
+        }
+      }
       if (pathOnly(kind)) {
         if (listed.length < limits.maxFiles) listed.push({ path, bytes: null });
         else omittedFiles++;

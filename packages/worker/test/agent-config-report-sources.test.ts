@@ -177,6 +177,29 @@ describe('tracked agent config inventory', () => {
     }
   });
 
+  it('T842 keeps partial coverage for a path the root of a gitfile repository refuses', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'haive-agent-gitfile-link-'));
+    const outer = join(fixture, 'outer');
+    const repo = join(fixture, 'root');
+    try {
+      await mkdir(join(outer, '.claude'), { recursive: true });
+      await writeFile(join(outer, '.claude/settings.json'), '{}');
+      execFileSync('git', ['init', '-q', outer]);
+      execFileSync('git', ['-C', outer, 'add', '--force', '.']);
+      await mkdir(join(repo, 'held'), { recursive: true });
+      await writeFile(join(repo, 'held/settings.json'), '{"env":{"HELD_SETTING":"x"}}');
+      await symlink('held', join(repo, '.claude'));
+      await writeFile(join(repo, '.git'), `gitdir: ${join(outer, '.git')}\n`);
+      const report = await scanAgentConfigReport(repo);
+      expect(report.partial).toBe(true);
+      expect(report.notes).toContainEqual({ source: '', reason: 'unreadable' });
+      expect(report.entries).toEqual([]);
+      expect(JSON.stringify(report)).not.toMatch(/HELD_SETTING|settings\.json/);
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('C2 inventories tracked settings/MCP/rules and unsupported formats without reading ordinary or untracked files', async () => {
     const report = await scanAgentConfigReport(root);
     expect(report.partial).toBe(false);
