@@ -492,6 +492,20 @@ describe('verification tree stamps (observe only)', () => {
     expect(verificationFreshnessRows(rows)[0]).toMatchObject({ statusLabel: 'UNKNOWN' });
   });
 
+  it('C4b: a failed gate fingerprint read is unknown, and throws under allRounds', async () => {
+    const f = fixture();
+    await complete(f, synthetic('08c-code-review', 'review', { reviewed: true }));
+    const read = async (): Promise<string | null> => {
+      throw new Error('db down');
+    };
+    expect(await loadVerificationFreshness(f.ctx, read)).toEqual([
+      expect.objectContaining({ state: 'unknown' }),
+    ]);
+    await expect(loadVerificationFreshness(f.ctx, read, { allRounds: true })).rejects.toThrow(
+      'db down',
+    );
+  });
+
   it('C5: Retry clears output but a new generation stamp clears staleness', async () => {
     const f = fixture();
     const step = synthetic('08c-code-review', 'review', { reviewed: true });

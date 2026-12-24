@@ -395,6 +395,9 @@ export async function loadVerificationFreshness(
     try {
       now = await currentFingerprint();
     } catch (err) {
+      // A tree that cannot be read answers null; a throw is a failed read, which a decision
+      // must not take as "nothing stands".
+      if (allRounds) throw err;
       warn(ctx, err);
       now = null;
     }
