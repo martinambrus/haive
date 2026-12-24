@@ -324,6 +324,11 @@ export const repositories = pgTable(
     checksInImplementation: boolean('checks_in_implementation').notNull().default(false),
     /** Opt-in `Haive-Verification` commit trailer. LAST for migration parity. */
     verificationTrailerEnabled: boolean('verification_trailer_enabled').notNull().default(false),
+    /** Tracked files an onboarding reset removed, with their HEAD blob ids, for the next
+     *  onboarding or upgrade commit to stage. LAST for migration parity. */
+    onboardingResetRemovals: jsonb('onboarding_reset_removals').$type<
+      { path: string; oid: string }[] | null
+    >(),
   },
   (table) => [
     index('repositories_user_id_idx').on(table.userId),

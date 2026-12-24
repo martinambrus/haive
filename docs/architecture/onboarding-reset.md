@@ -258,6 +258,31 @@ counts toward the floor below that refuses a walk which touched nothing. A claim
 it is still taken by its path, and so is everything in a directory the reset removes whole: a save
 into one of those at that moment can still be lost.
 
+**The reset never commits, so it records what it took back that HEAD still holds, and the next
+commit takes it out of HEAD.** `repositories.onboarding_reset_removals` (0266) is a list of
+`{ path, oid }`: every file the walk removed, the directories taken whole and the rules files it
+deletes included, that is a blob in HEAD, with that blob's id, read before the closing transaction.
+A file the quarantine MOVED is never recorded, and one an earlier reset recorded is dropped when a
+later reset moves it: it is the person's, and HEAD keeps it. `12-post-onboarding` and
+`03-upgrade-commit` add to their removals each recorded path that is still gone from disk, whose
+HEAD blob is still that one, and whose index entry holds no other content, and clear the column once
+their commit path succeeds, unless a new reset has rewritten it since they read it; with no commit
+asked for they leave it. A path written again or restored
+is therefore not removed, neither is one committed since with other content, and one with other
+content staged is left to the person, with a warning. The commit that removes them is made only if
+HEAD is still the commit they were compared with. A path that cannot be checked (a file or a link
+where its directory was) stays recorded and is checked again at the next commit. The record goes by
+path and content, so a file given the same content again and then deleted by hand is staged as
+removed too. The id is HEAD's, not the removed bytes': a tracked file whose copy on disk already
+differed from HEAD when the reset removed it still leaves HEAD, where history keeps it. A second
+reset before any commit unions with what is stored, the newer id winning, bounded at
+10,000 entries and 512 KiB of paths (the rest are logged and stay in HEAD). A repository with no git
+or no commit records nothing, and neither does a HEAD that cannot be read, which never fails the
+reset. A reset run before the column existed recorded nothing, so a repository left in that state
+needs its deletions committed by hand. This closes a regression from af823e260: 12 and 03 used to add
+whole directories, which staged the reset's deletions with them, and staging only recorded paths left
+HEAD holding the old files, so a task worktree showed an agent the old skills beside the new ones.
+
 Two consequences are refusals, and only two. A SECOND onboarding task on a repo that has a live
 one is a 409 at `POST /tasks` — two runs write the same `.claude/` files, the same KB and the
 same scope list, so it is a corruption path rather than a queue. Everything else stays the

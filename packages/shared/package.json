@@ -183,6 +183,10 @@
       "types": "./dist/composed-lsp-provider-lock.d.ts",
       "import": "./dist/composed-lsp-provider-lock.js"
     },
+    "./onboarding-reset-removals": {
+      "types": "./dist/onboarding-reset-removals.d.ts",
+      "import": "./dist/onboarding-reset-removals.js"
+    },
     "./onboarding-admission": {
       "types": "./dist/onboarding-admission.d.ts",
       "import": "./dist/onboarding-admission.js"

@@ -41,7 +41,7 @@ const RECORD_PATHSPECS = [
 
 /** The hardened read of `gitRead` (routes/plan.ts), with the output left as git wrote it: the
  *  first status record can start with a space, and a trimmed read would shift it. */
-async function gitRaw(
+export async function gitRaw(
   cwd: string,
   args: string[],
 ): Promise<{ ok: boolean; stdout: Buffer; code: number | null }> {

@@ -56,6 +56,11 @@ import {
   stagedChanges,
 } from './_stage-paths.js';
 import {
+  forgetResetRemovals,
+  resetRemovalsToStage,
+  type ResetRemovalPlan,
+} from './_reset-removals.js';
+import {
   cliRulesRegionRecord,
   dropIgnoredRulesFiles,
   loadCliRulesRenderHashes,
@@ -107,13 +112,15 @@ const FIXED_STAGE_PATHS = ['.claude/mcp_settings.json'];
 const EXTRA_RULES_STAGE_PATHS = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
 
 /** The paths this commit may touch: what the task's own step outputs and artifact rows record,
- *  plus `ownFiles`, the files this step wrote. Never a directory. */
+ *  plus `ownFiles`, the files this step wrote, and what an onboarding reset removed. Never a
+ *  directory. */
 async function resolveStagePlan(
   ctx: StepContext,
   repositoryId: string | null,
   ownFiles: readonly string[],
   ownRemoved: readonly string[],
-): Promise<{ add: string[]; remove: string[] }> {
+  warnings: string[],
+): Promise<{ add: string[]; remove: string[]; reset: ResetRemovalPlan }> {
   const recorded = await collectOnboardingStagePaths(ctx.repoPath, ctx.db, ctx.taskId);
   const add = new Set<string>([
     ...FIXED_STAGE_PATHS,
@@ -136,7 +143,17 @@ async function resolveStagePlan(
       );
     for (const r of artifactRows) add.add(r.diskPath);
   }
-  return { add: [...add], remove: [...recorded.remove, ...ownRemoved] };
+  const reset: ResetRemovalPlan = repositoryId
+    ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
+    : { remove: [], keep: [], stored: null };
+  if (reset.remove.length > 0) {
+    ctx.logger.info(
+      { count: reset.remove.length },
+      'post-onboarding: staging files an onboarding reset removed',
+    );
+  }
+  const remove = [...new Set([...recorded.remove, ...ownRemoved, ...reset.remove])];
+  return { add: [...add], remove, reset };
 }
 
 /** Used only when neither the repo's bound credential nor the user carries an identity,
@@ -945,7 +962,15 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       taskRow[0]?.repositoryId ?? null,
       ownFiles,
       ownRemoved,
+      warnings,
     );
+    const { reset } = plan;
+    const forgetResetRecord = async (): Promise<void> => {
+      const repositoryId = taskRow[0]?.repositoryId;
+      if (repositoryId) {
+        await forgetResetRemovals(ctx.db, repositoryId, reset, warnings, ctx.logger);
+      }
+    };
     const existingPaths: string[] = [];
     for (const rel of plan.add) {
       if (leftAsIs.has(rel)) continue;
@@ -1016,19 +1041,23 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       } else {
         // Any other commit is built in a private index, so what the person staged stays theirs.
         const plan = { add: keep, remove: removedPaths };
-        staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings);
+        staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings, undefined, {
+          expectedHead: reset.head,
+        });
       }
       stagedPaths.push(...staged);
 
       if (staged.length === 0) {
         warnings.push('no changes to commit (files already committed or identical)');
         ctx.logger.info('post-onboarding: nothing staged after git add');
+        await forgetResetRecord();
         return result();
       }
 
       const { stdout } = await gitExec(['rev-parse', 'HEAD'], { cwd: ctx.repoPath });
       commitSha = stdout.trim();
       commitPerformed = true;
+      await forgetResetRecord();
       // Hand the push choices to 13-onboarding-push, only now that the commit landed.
       // pushToOrigin is offered on the form only when detect saw a pushable origin.
       if (values.pushToOrigin === true) {

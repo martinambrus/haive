@@ -126,9 +126,11 @@ import {
   trimGlobSlashes,
   tagManagedKnowledgeNodes,
 } from '@haive/shared/knowledge-paths';
+import { mergeResetRemovals } from '@haive/shared/onboarding-reset-removals';
 import { markProjectStateDirty } from '@haive/shared/project-state-outbox';
 import { logger, type RepoRagCleanupPayload, type RepoResourceCleanupPayload } from '@haive/shared';
 import { getDb, withFreshDatabase } from '../db.js';
+import { collectResetRemovals } from '../lib/onboarding-reset-removals.js';
 import { relinkGit, gitFailureText, verifyRelinkCheckout } from '../lib/relink-git.js';
 import {
   markRemoteIntent,
@@ -348,6 +350,7 @@ repoRoutes.get('/', async (c) => {
       agentRulesOverride: false,
       onboardingTooling: false,
       onboardingEnvironment: false,
+      onboardingResetRemovals: false,
       // An internal repair token; nothing a client sends or reads.
       remoteRelinkIntent: false,
       projectToolingConsent: false,
@@ -633,6 +636,7 @@ repoRoutes.post('/', requireNewWorkAllowed, async (c) => {
     agentRulesOverride: _rules,
     onboardingTooling: _tooling,
     onboardingEnvironment: _environment,
+    onboardingResetRemovals: _removals,
     projectToolingConsent: _consent,
     ...rest
   } = repo;
@@ -914,6 +918,7 @@ repoRoutes.post('/upload/:id/complete', requireNewWorkAllowed, async (c) => {
     agentRulesOverride: _rules,
     onboardingTooling: _tooling,
     onboardingEnvironment: _environment,
+    onboardingResetRemovals: _removals,
     projectToolingConsent: _consent,
     ...rest
   } = repo;
@@ -956,6 +961,7 @@ repoRoutes.get('/:id', async (c) => {
       agentRulesOverride: false,
       onboardingTooling: false,
       onboardingEnvironment: false,
+      onboardingResetRemovals: false,
       // An internal repair token; nothing a client sends or reads.
       remoteRelinkIntent: false,
       projectToolingConsent: false,
@@ -1114,6 +1120,7 @@ repoRoutes.patch('/:id/exclusions', async (c) => {
     agentRulesOverride: _rules,
     onboardingTooling: _tooling,
     onboardingEnvironment: _environment,
+    onboardingResetRemovals: _removals,
     projectToolingConsent: _consent,
     remoteRelinkIntent: _intent,
     ...rest
@@ -3426,7 +3433,7 @@ async function runOnboardingArtifactReset(
   const checkoutBranch = await observeCheckoutBranchForReset(id, userId);
   const repoRow = await db.query.repositories.findFirst({
     where: and(eq(schema.repositories.id, id), eq(schema.repositories.userId, userId)),
-    columns: { onboardingResetAt: true, renderContext: true },
+    columns: { onboardingResetAt: true, renderContext: true, onboardingResetRemovals: true },
   });
   const root = await resolveRepoRoot(db, userId, id);
 
@@ -3536,6 +3543,21 @@ async function runOnboardingArtifactReset(
     },
   );
 
+  // The reset does not commit, so the next onboarding or upgrade commit stages what it removed.
+  // Rules files a strip emptied are in `removed` only. A quarantined file moved, so it is dropped.
+  const freshRemovals = await collectResetRemovals(root, [...vacatedPaths, ...removed]);
+  const resetRemovals = mergeResetRemovals(
+    repoRow?.onboardingResetRemovals,
+    freshRemovals,
+    quarantined.map((q) => q.from),
+  );
+  if (resetRemovals.omitted > 0) {
+    logger.warn(
+      { repositoryId: id, omitted: resetRemovals.omitted },
+      'onboarding reset removed more files than can be recorded; the rest are left for a person to commit',
+    );
+  }
+
   // Rows that name deleted files must not stay live: they feed the upgrade planner and the
   // rollback. `applicableTemplateIds` is left alone — the next apply overwrites it, and the epoch
   // stamped below makes the banner read "not onboarded" until an onboarding finishes again.
@@ -3583,6 +3605,7 @@ async function runOnboardingArtifactReset(
         onboardedAt: null,
         renderContext: null,
         onboardingResetAt: resetStartedAt,
+        onboardingResetRemovals: resetRemovals.entries.length ? resetRemovals.entries : null,
         updatedAt: new Date(),
       })
       .where(and(eq(schema.repositories.id, id), eq(schema.repositories.userId, userId)));
