@@ -22,6 +22,14 @@ import { hydrateNoSpecBrief, resolveApprovedSpec } from './_spec-artifact.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ensureAppServing, withDdevProgress } from './_app-runtime.js';
 import {
+  argvNeedsNode,
+  installNodeDeps,
+  isDeadlineKill,
+  KILLED_EXIT,
+  killedNote,
+  missingNodeDeps,
+} from './_node-deps.js';
+import {
   runnerHandleForTask,
   ddevExec,
   ddevProjectServing,
@@ -638,6 +646,8 @@ async function runTestPreflight(
     root,
   });
   if (!collect) return null;
+  // Without its dependencies the probe fails whatever the environment is like.
+  if ((await missingNodeDeps(d.workspacePath)) !== null) return null;
   // A sandbox run waits for an agent slot, which detect() must never do.
   if (collect.kind === 'host') return null;
   if (collect.kind === 'ddev') {
@@ -1070,107 +1080,144 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
           () => 'not_run',
         );
       } else {
-        // The DDEV web image carries neither the browser binaries nor the libraries they
-        // link against, and nothing in the sandbox can add them. Idempotent, so it runs
-        // before every pass rather than being guessed at once; a failure is left to the
-        // classifier below to NAME rather than raised, since a browser we could not install
-        // is precisely the gap that classifier reports.
-        let provisionNote: string | null = null;
-        if (cmd.kind === 'ddev' && d.primary === 'playwright') {
-          await ctx.emitProgress('Preparing the browser runtime in the DDEV environment…');
-          const provisioned = await ensureDdevPlaywrightBrowsers(
-            runnerHandleForTask(ctx.taskId, d.repoSubpath!),
-            primaryFrameworkRoot(d) ?? '',
-          );
-          if (provisioned.attempted && !provisioned.ok) provisionNote = provisioned.note;
-          // A run abandoned by a worker restart keeps running inside the container and, under
-          // the html reporter, ends by serving its report forever — mutating the app under
-          // whatever runs next. The runner is per task and only this step starts tests in it,
-          // so anything alive here is a leftover.
-          await killStalePlaywrightRuns(runnerHandleForTask(ctx.taskId, d.repoSubpath!));
-        }
-
-        await recordCheckRun(
-          ctx,
-          { stepId: '08b-test-management', slot: 'test', iteration: args.iteration },
-          async () => {
-            // A selective run is still minutes of silence — one spec file can hold ~50 browser
-            // tests — and a fixed "Running related tests…" line is indistinguishable from a stuck
-            // task. withDdevProgress is the same live status every long DDEV op already uses: the
-            // runner's latest line plus an elapsed counter that ticks through silent phases. Its
-            // name says ddev but its contract is just `emitProgress`, so the host branch gets the
-            // counter too, and the wait for an agent slot is the line it gives.
-            const run = await withDdevProgress(
+        const depsFailure = argvNeedsNode(cmd.args)
+          ? await installNodeDeps(
               ctx,
-              cmd.kind === 'ddev' ? 'Running related tests in DDEV' : 'Running related tests',
-              (onLine) => runTestCommand(ctx, d, cmd, 600_000, onLine),
-              { initialLine: cmd.args.join(' ') },
+              d.workspacePath,
+              cmd.kind,
+              cmd.kind === 'ddev' ? runnerHandleForTask(ctx.taskId, d.repoSubpath!) : null,
+            )
+          : null;
+        if (depsFailure) {
+          testRun = {
+            ran: false,
+            passed: false,
+            command: `${cmd.kind === 'ddev' ? 'ddev ' : ''}${cmd.args.join(' ')}`,
+            output: depsFailure.output,
+          };
+          testsPassed = null;
+          degradedNote =
+            `The related tests could not be run: ${depsFailure.note}. They were written but never ` +
+            `executed, and the suite is NOT known to be green.\n\n${depsFailure.block}`;
+          await recordCheckRun(
+            ctx,
+            { stepId: '08b-test-management', slot: 'test', iteration: args.iteration },
+            async () => testRun,
+            () => 'not_run',
+          );
+        } else {
+          // The DDEV web image carries neither the browser binaries nor the libraries they
+          // link against, and nothing in the sandbox can add them. Idempotent, so it runs
+          // before every pass rather than being guessed at once; a failure is left to the
+          // classifier below to NAME rather than raised, since a browser we could not install
+          // is precisely the gap that classifier reports.
+          let provisionNote: string | null = null;
+          if (cmd.kind === 'ddev' && d.primary === 'playwright') {
+            await ctx.emitProgress('Preparing the browser runtime in the DDEV environment…');
+            const provisioned = await ensureDdevPlaywrightBrowsers(
+              runnerHandleForTask(ctx.taskId, d.repoSubpath!),
+              primaryFrameworkRoot(d) ?? '',
             );
-            const notRun = run.notRun !== undefined;
-            testRun = {
-              ran: !notRun,
-              passed: !notRun && run.exitCode === 0,
-              command: run.command,
-              output: run.output,
-            };
-            testsPassed = notRun ? null : testRun.passed;
-            if (notRun) {
-              degradedNote =
-                `The related tests could not be run (${run.notRun}). They were written but never ` +
-                `executed, and the suite is NOT known to be green.`;
-            }
+            if (provisioned.attempted && !provisioned.ok) provisionNote = provisioned.note;
+            // A run abandoned by a worker restart keeps running inside the container and, under
+            // the html reporter, ends by serving its report forever — mutating the app under
+            // whatever runs next. The runner is per task and only this step starts tests in it,
+            // so anything alive here is a leftover.
+            await killStalePlaywrightRuns(runnerHandleForTask(ctx.taskId, d.repoSubpath!));
+          }
 
-            // An environment that cannot run a browser is not a test defect, and no fix pass can
-            // repair it from inside the sandbox — the CLI is given ddev_status/logs/restart and no
-            // `ddev exec`. Read from the RUN's own output, because the enumerate guard below cannot
-            // see this class at all: `--list` skips globalSetup, so a container with no browser
-            // binaries lists every test and exits 0. Applies from pass 0, unlike that guard — a
-            // browser missing from the container is never something the tester's own pass caused.
-            const blocked =
-              notRun || testRun.passed ? null : classifyTestEnvFailure(d.primary, run.output);
-            if (blocked) {
-              testRun = { ...testRun, ran: false };
-              testsPassed = null;
-              degradedNote =
-                `The related tests could not be run: ${blocked.reason}. They were written but never ` +
-                `executed, and the suite is NOT known to be green. No fix pass can repair this from ` +
-                `inside the sandbox.\n\nRun: ${testRun.command}\n\nRepair with:\n` +
-                `${repairInvocation(d, blocked.repair)}\n\n${run.output}` +
-                (provisionNote
-                  ? `\n\nProvisioning it automatically also failed:\n${provisionNote}`
-                  : '');
-            }
+          await recordCheckRun(
+            ctx,
+            { stepId: '08b-test-management', slot: 'test', iteration: args.iteration },
+            async () => {
+              // A selective run is still minutes of silence — one spec file can hold ~50 browser
+              // tests — and a fixed "Running related tests…" line is indistinguishable from a stuck
+              // task. withDdevProgress is the same live status every long DDEV op already uses: the
+              // runner's latest line plus an elapsed counter that ticks through silent phases. Its
+              // name says ddev but its contract is just `emitProgress`, so the host branch gets the
+              // counter too, and the wait for an agent slot is the line it gives.
+              const startedAt = performance.now();
+              const run = await withDdevProgress(
+                ctx,
+                cmd.kind === 'ddev' ? 'Running related tests in DDEV' : 'Running related tests',
+                (onLine) => runTestCommand(ctx, d, cmd, 600_000, onLine),
+                { initialLine: cmd.args.join(' ') },
+              );
+              const elapsedMs = performance.now() - startedAt;
+              const killed =
+                run.notRun === undefined &&
+                run.exitCode === KILLED_EXIT &&
+                !(cmd.kind === 'ddev' && isDeadlineKill(elapsedMs));
+              const notRun = run.notRun !== undefined || killed;
+              testRun = {
+                ran: !notRun,
+                passed: !notRun && run.exitCode === 0,
+                command: run.command,
+                output: run.output,
+              };
+              testsPassed = notRun ? null : testRun.passed;
+              if (killed) {
+                degradedNote =
+                  `${killedNote(run.command)}. The related tests were written, and the suite is ` +
+                  `NOT known to be green.`;
+              } else if (notRun) {
+                degradedNote =
+                  `The related tests could not be run (${run.notRun}). They were written but never ` +
+                  `executed, and the suite is NOT known to be green.`;
+              }
 
-            // A failed run is only worth a fix agent if the runner actually ran something. Ask it to
-            // ENUMERATE the same files: a non-zero exit there means it could enumerate NONE of them
-            // — a harness it cannot load, or files the tester reported but never wrote — and no fix
-            // pass can act on that. Skipped when the run passed, so the green path costs nothing.
-            //
-            // From the FIRST fix pass onward, never from the tester's own pass: a spec the tester
-            // just wrote with a syntax error also enumerates as nothing, and that IS the fixer's to
-            // repair. Giving it one pass keeps that repair while capping the failure this exists for
-            // — the observed task spent 5 passes and a whole round back through implementation on a
-            // playwright install its command never reached.
-            const collect =
-              blocked || notRun || testRun.passed || args.iteration === 0
-                ? null
-                : buildCollectCommand(d.primary, targets, buildOpts);
-            if (collect) {
-              const listed = await runTestCommand(ctx, d, collect, COLLECT_TIMEOUT_MS);
-              if (listed.notRun === undefined && listed.exitCode !== 0) {
+              // An environment that cannot run a browser is not a test defect, and no fix pass can
+              // repair it from inside the sandbox — the CLI is given ddev_status/logs/restart and no
+              // `ddev exec`. Read from the RUN's own output, because the enumerate guard below cannot
+              // see this class at all: `--list` skips globalSetup, so a container with no browser
+              // binaries lists every test and exits 0. Applies from pass 0, unlike that guard — a
+              // browser missing from the container is never something the tester's own pass caused.
+              const blocked =
+                notRun || testRun.passed ? null : classifyTestEnvFailure(d.primary, run.output);
+              if (blocked) {
                 testRun = { ...testRun, ran: false };
                 testsPassed = null;
                 degradedNote =
-                  `The ${d.primary} runner could not enumerate any of the tests this step wrote, so ` +
-                  `none of them were executed and further fix passes were stood down. The suite is ` +
-                  `NOT known to be green.\n\nRun: ${testRun.command}\nEnumerate: ${listed.command}` +
-                  `\n\n${listed.output}`;
+                  `The related tests could not be run: ${blocked.reason}. They were written but never ` +
+                  `executed, and the suite is NOT known to be green. No fix pass can repair this from ` +
+                  `inside the sandbox.\n\nRun: ${testRun.command}\n\nRepair with:\n` +
+                  `${repairInvocation(d, blocked.repair)}\n\n${run.output}` +
+                  (provisionNote
+                    ? `\n\nProvisioning it automatically also failed:\n${provisionNote}`
+                    : '');
               }
-            }
-            return { testRun, testsPassed, degradedNote };
-          },
-          (r) => (!r.testRun.ran ? 'not_run' : r.testRun.passed ? 'passed' : 'failed'),
-        );
+
+              // A failed run is only worth a fix agent if the runner actually ran something. Ask it to
+              // ENUMERATE the same files: a non-zero exit there means it could enumerate NONE of them
+              // — a harness it cannot load, or files the tester reported but never wrote — and no fix
+              // pass can act on that. Skipped when the run passed, so the green path costs nothing.
+              //
+              // From the FIRST fix pass onward, never from the tester's own pass: a spec the tester
+              // just wrote with a syntax error also enumerates as nothing, and that IS the fixer's to
+              // repair. Giving it one pass keeps that repair while capping the failure this exists for
+              // — the observed task spent 5 passes and a whole round back through implementation on a
+              // playwright install its command never reached.
+              const collect =
+                blocked || notRun || testRun.passed || args.iteration === 0
+                  ? null
+                  : buildCollectCommand(d.primary, targets, buildOpts);
+              if (collect) {
+                const listed = await runTestCommand(ctx, d, collect, COLLECT_TIMEOUT_MS);
+                if (listed.notRun === undefined && listed.exitCode !== 0) {
+                  testRun = { ...testRun, ran: false };
+                  testsPassed = null;
+                  degradedNote =
+                    `The ${d.primary} runner could not enumerate any of the tests this step wrote, so ` +
+                    `none of them were executed and further fix passes were stood down. The suite is ` +
+                    `NOT known to be green.\n\nRun: ${testRun.command}\nEnumerate: ${listed.command}` +
+                    `\n\n${listed.output}`;
+                }
+              }
+              return { testRun, testsPassed, degradedNote };
+            },
+            (r) => (!r.testRun.ran ? 'not_run' : r.testRun.passed ? 'passed' : 'failed'),
+          );
+        }
       }
 
       if (dropped.size > 0) {

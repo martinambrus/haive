@@ -27,20 +27,25 @@ import { hasDdevConfig, loadDeclaredVerifyCommands, resolveDdevWorkspace } from 
 import {
   DDEV_PROJECT_MOUNT,
   ddevExec,
-  ddevRunnerLife,
   type DdevRunnerHandle,
-  type RunnerLife,
 } from '../../../sandbox/ddev-runner.js';
+import {
+  DDEV_PM_GUARD,
+  execSlot,
+  installNodeDeps,
+  SLOT_TIMEOUT_MS,
+  slotNeedsNode,
+  type SlotCommand,
+  type SlotRun,
+} from './_node-deps.js';
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
-import { runStepCommandInSandbox } from '../../../sandbox/step-command.js';
-import { ensureAppServing, withDdevProgress, type ServingRuntime } from './_app-runtime.js';
+import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
   ensureDdevPlaywrightBrowsers,
   killStalePlaywrightRuns,
 } from '../../../sandbox/ddev-playwright.js';
-import { checkOutputExcerpt } from './_fix-loop.js';
 import { codeBlock } from './_plan-ops.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { recordCheckRun } from './_check-runs.js';
@@ -65,17 +70,6 @@ import {
 // (where the toolchain lives), else in the task's sandbox. The 3-checkbox form is unchanged.
 
 type PackageManager = 'pnpm' | 'npm' | 'yarn' | 'none';
-
-/** A resolved command for one verify slot. `host` runs in the task's sandbox, in the
- *  workspace; `ddev` runs via ddevExec inside the runner (argv is the ddev
- *  subcommand, without the leading `ddev`). null = nothing detected for the slot. */
-export interface SlotCommand {
-  kind: 'host' | 'ddev';
-  label: string;
-  argv: string[];
-  /** Set when the repository declared this command; `label` is then the declared text. */
-  source?: 'declared';
-}
 
 export type VerifySlotName = 'test' | 'lint' | 'typecheck';
 
@@ -238,21 +232,6 @@ export function withToolingHint(sentence: string): string {
 export function declinedConfigsSentence(declined: string[] | undefined): string {
   if (!declined || declined.length === 0) return '';
   return `Searched: the repository root. Found one level below it and not used: ${declined.join(', ')}. Verify runs only the project's own root tooling.`;
-}
-
-/** Exit of the guard below; DDEV ships npm but pnpm and yarn only with `corepack_enable: true`. */
-const PM_MISSING_EXIT = 199;
-
-/** `ddev exec` re-parses its words in the container, so `$` is escaped once more than quotes. */
-const DDEV_PM_GUARD = shellQuote(
-  `command -v "\\$1" >/dev/null 2>&1 || exit ${PM_MISSING_EXIT}; exec "\\$@"`,
-);
-
-/** The guard run in its place: it prints `marker` before its exit, so a script's own 199 never reads as a missing tool. */
-function markedPmGuard(marker: string): string {
-  return shellQuote(
-    `command -v "\\$1" >/dev/null 2>&1 || { echo ${marker}; exit ${PM_MISSING_EXIT}; }; exec "\\$@"`,
-  );
 }
 
 /** A package-script slot a detect from before DDEV routing persisted as `host` is re-resolved, so
@@ -531,97 +510,11 @@ async function findDeclinedConfigs(workspace: string): Promise<string[]> {
   return found.sort();
 }
 
-interface SlotRun {
-  ran: boolean;
-  exitCode: number;
-  output: string;
-  /** Why a command did not run. */
-  note?: string;
-  /** The whole output, for a classifier; never stored. */
-  raw: string;
-}
-
 /** A shell reports a missing command as 127. */
 const NOT_FOUND_EXIT = 127;
 
 /** A shell reports a command it found but could not execute as 126. */
 const NOT_EXECUTABLE_EXIT = 126;
-
-const SLOT_TIMEOUT_MS = 600_000;
-
-/** Whether the runner went away or started again during a run; unknown either side says no. */
-function runnerLost(before: RunnerLife, after: RunnerLife): boolean {
-  if (after === null) return false;
-  if (after.state !== 'up') return true;
-  return before !== null && before.state === 'up' && before.startedAt !== after.startedAt;
-}
-
-async function execSlot(
-  cmd: SlotCommand,
-  ctx: StepContext,
-  handle: DdevRunnerHandle | null,
-  extraArgs: string[] = [],
-): Promise<SlotRun> {
-  if (cmd.kind === 'ddev') {
-    if (!handle)
-      return {
-        ran: false,
-        exitCode: 1,
-        output: 'DDEV runner unavailable — skipped',
-        raw: 'DDEV runner unavailable — skipped',
-      };
-    // A full suite is minutes of silence, and a fixed status line is indistinguishable from a
-    // stuck task. Same live status every long DDEV op already uses: latest line + an elapsed
-    // counter that ticks through silent phases.
-    const guardAt = cmd.argv.indexOf(DDEV_PM_GUARD);
-    const marker = `pm-missing-${randomBytes(8).toString('hex')}`;
-    const argv = cmd.argv.map((word, i) => (i === guardAt ? markedPmGuard(marker) : word));
-    const before = await ddevRunnerLife(handle);
-    const res = await withDdevProgress(
-      ctx,
-      `Running ${cmd.label}`,
-      (onLine) =>
-        ddevExec(handle, [...argv, ...extraArgs].join(' '), {
-          timeoutMs: SLOT_TIMEOUT_MS,
-          onLine,
-        }),
-      { initialLine: cmd.argv.join(' ') },
-    );
-    // A runner lost mid-run (Docker restart, OOM, an external rm) is no failure an agent can fix.
-    if (res.exitCode !== 0 && runnerLost(before, await ddevRunnerLife(handle))) {
-      const note = `the DDEV runner stopped during ${cmd.label} — not run`;
-      return { ran: false, note, exitCode: res.exitCode, output: note, raw: res.output };
-    }
-    if (guardAt >= 0 && res.exitCode === PM_MISSING_EXIT && res.output.includes(marker)) {
-      const note = `${cmd.argv[guardAt + 2]} is not available in the DDEV web container (set corepack_enable: true in .ddev/config.yaml)`;
-      return { ran: false, note, exitCode: res.exitCode, output: note, raw: res.output };
-    }
-    return {
-      ran: true,
-      exitCode: res.exitCode,
-      output: checkOutputExcerpt(res.output),
-      raw: res.output,
-    };
-  }
-  const res = await withDdevProgress(
-    ctx,
-    `Running ${cmd.label}`,
-    (onLine) =>
-      runStepCommandInSandbox(ctx, {
-        argv: [...cmd.argv, ...extraArgs],
-        timeoutMs: SLOT_TIMEOUT_MS,
-        onWait: (busy, cap) => onLine(`waiting for an agent slot (${busy} of ${cap} busy)`),
-      }),
-    { initialLine: cmd.argv.join(' ') },
-  );
-  if (!res.ran) return { ran: false, exitCode: 1, output: res.note, raw: res.note, note: res.note };
-  return {
-    ran: true,
-    exitCode: res.exitCode,
-    output: checkOutputExcerpt(res.output),
-    raw: res.output,
-  };
-}
 
 const PROGRAM_WORD = /^[A-Za-z0-9._/+-]+$/;
 
@@ -1082,6 +975,28 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     }
     const ddevHandle = runtime?.mode === 'ddev' ? runtime.handle : null;
 
+    const needsNode = (
+      [
+        [values.runTest, testCmd],
+        [values.runLint, lintCmd],
+        [values.runLint, phpLintCmd],
+        [values.runTypecheck, typeCmd],
+      ] as const
+    ).find(([selected, cmd]) => selected && cmd && slotNeedsNode(cmd))?.[1];
+    const depsFailure = needsNode
+      ? await installNodeDeps(ctx, workspacePath, needsNode.kind, ddevHandle)
+      : null;
+    const blocked = (cmd: SlotCommand): CheckResult | null =>
+      depsFailure && slotNeedsNode(cmd)
+        ? {
+            ran: false,
+            passed: false,
+            command: cmd.label,
+            output: depsFailure.output,
+            note: depsFailure.note,
+          }
+        : null;
+
     // The DDEV web image ships no browser runtime, and a full suite is exactly where that
     // surfaces on a repo whose root `test` script drives one. 08b provisions before its own
     // selective run, but only when it HAS a run to make — a change touching no test file
@@ -1090,6 +1005,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       values.runTest &&
       testCmd &&
       testCmd.kind === 'ddev' &&
+      !blocked(testCmd) &&
       ddevHandle &&
       testFramework === 'playwright'
     ) {
@@ -1117,6 +1033,8 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     const test =
       values.runTest && testCmd
         ? await recorded('test', async () => {
+            const stopped = blocked(testCmd);
+            if (stopped) return stopped;
             const testRun = await runSlotRaw('test', testCmd, ctx, ddevHandle);
             const check = testRun.check;
             testEnvBlocker =
@@ -1132,16 +1050,25 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
         : skippedResult();
     const lint =
       values.runLint && lintCmd
-        ? await recorded('lint', () => runLint(lintCmd, ctx, workspacePath, ddevHandle))
+        ? await recorded(
+            'lint',
+            async () => blocked(lintCmd) ?? runLint(lintCmd, ctx, workspacePath, ddevHandle),
+          )
         : skippedResult();
     const phpLint = phpLintCmd
       ? values.runLint
-        ? await recorded('php_lint', () => runLint(phpLintCmd, ctx, workspacePath, ddevHandle))
+        ? await recorded(
+            'php_lint',
+            async () => blocked(phpLintCmd) ?? runLint(phpLintCmd, ctx, workspacePath, ddevHandle),
+          )
         : skippedResult()
       : undefined;
     const typecheck =
       values.runTypecheck && typeCmd
-        ? await recorded('typecheck', () => runSlot('typecheck', typeCmd, ctx, ddevHandle))
+        ? await recorded(
+            'typecheck',
+            async () => blocked(typeCmd) ?? runSlot('typecheck', typeCmd, ctx, ddevHandle),
+          )
         : skippedResult();
 
     const passed =
@@ -1222,17 +1149,19 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       (args.detected.lint === null && !off.includes('lint')) ||
       (args.detected.typecheck === null && !off.includes('typecheck'));
     const slotNotes = [
-      test.note,
-      lint.note,
-      phpLint?.note,
-      typecheck.note,
+      ...new Set([test.note, lint.note, phpLint?.note, typecheck.note]),
       anyRan && slotUndetected
         ? withToolingHint(declinedConfigsSentence(args.detected.declinedConfigs))
         : '',
     ]
       .filter(Boolean)
       .join('\n');
-    const degradedNote = buildVerifyDegradedNote(testEnvBlocker, unverified, slotNotes);
+    const degradedNote = [
+      depsFailure?.block,
+      buildVerifyDegradedNote(testEnvBlocker, unverified, slotNotes),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     return {
       test,
       lint,

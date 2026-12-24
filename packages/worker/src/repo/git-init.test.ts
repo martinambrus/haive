@@ -76,6 +76,15 @@ describe('ensureGitExcludeEntry', () => {
     expect(lines).toHaveLength(1);
   });
 
+  it('appends the extra entries once', async () => {
+    const repo = await tmp('gi-extra-');
+    await initGitWorkspace(repo, 'main');
+    const before = await excludeFile(repo);
+    await ensureGitExcludeEntry(repo, ['node_modules', '.pnpm-store']);
+    await ensureGitExcludeEntry(repo, ['node_modules', '.pnpm-store']);
+    expect(await excludeFile(repo)).toBe(`${before}node_modules\n.pnpm-store\n`);
+  });
+
   it('keeps pre-existing entries', async () => {
     const repo = await tmp('gi-keep-');
     await initGitWorkspace(repo, 'main');

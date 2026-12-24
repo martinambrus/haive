@@ -131,6 +131,18 @@ beforeEach(() => {
 });
 
 describe('runStepCommandInSandbox', () => {
+  it('passes extra env to the run, with the app-reach values winning', async () => {
+    ran(0);
+    await runStepCommandInSandbox(ctx(), {
+      argv: ['yarn', 'install'],
+      timeoutMs: 1,
+      env: { YARN_ENABLE_GLOBAL_CACHE: 'false' },
+    });
+    const spec = runInSandbox.mock.calls[0]![0] as { args: string[]; env: Record<string, string> };
+    expect(spec.env.YARN_ENABLE_GLOBAL_CACHE).toBe('false');
+    expect(spec.args.slice(-2)).toEqual(['yarn', 'install']);
+  });
+
   it('sizes its lease by the published pool cap, not a fresh read', async () => {
     ran(0);
     await runStepCommandInSandbox(ctx(), { argv: ['pnpm', 'test'], timeoutMs: 1 });

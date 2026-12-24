@@ -512,6 +512,11 @@ function slugify(input: string): string {
     .slice(0, 48);
 }
 
+/** 08 passes when nothing that ran failed, which is not a pass while a check did not run. */
+function verificationVerdict(passed: boolean, notRun: string[] | undefined): string | null {
+  return passed ? (notRun?.length ? 'incomplete' : 'passed') : null;
+}
+
 export function parseLearningOutput(
   raw: unknown,
   counts?: LearningAdmissionCounts,
@@ -612,7 +617,7 @@ function stubLearning(detect: LearningDetect): LearningEntry[] {
       `Files touched: ${detect.filesTouched.length}`,
       detect.filesTouched.map((f) => `- ${f}`).join('\n') || '- (none)',
       '',
-      `Verification: ${detect.verifyPassed ? 'passed' : 'did not pass'}${notRunSuffix(detect.verifyNotRun)}`,
+      `Verification: ${verificationVerdict(detect.verifyPassed, detect.verifyNotRun) ?? 'did not pass'}${notRunSuffix(detect.verifyNotRun)}`,
       detect.commitSha
         ? `Commit: ${detect.commitSha}`
         : detect.committed === true
@@ -1533,7 +1538,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         `Task description: ${detected.taskDescription || '(none)'}`,
         `Feature/area: ${detected.feature ?? '(unspecified)'}`,
         `Implementation summary: ${detected.implementSummary || '(none)'}`,
-        `Verification passed: ${detected.verifyPassed}${notRunSuffix(detected.verifyNotRun)}`,
+        `Verification passed: ${detected.verifyPassed && detected.verifyNotRun?.length ? 'incomplete' : detected.verifyPassed}${notRunSuffix(detected.verifyNotRun)}`,
         `Commit sha: ${detected.commitSha ?? (detected.committed === true ? 'unavailable (commit recorded)' : detected.committed === false ? '(none)' : 'unavailable (commit outcome not recorded)')}`,
         `Files touched: ${detected.filesTouched.join(', ') || '(none)'}`,
         '',
@@ -1716,7 +1721,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       title: 'Phase 8: Learning capture',
       description: [
         `Task: ${detected.taskTitle || '(untitled)'}`,
-        `Verification: ${detected.verifyPassed ? 'passed' : 'did not pass'}${notRunSuffix(detected.verifyNotRun)}`,
+        `Verification: ${verificationVerdict(detected.verifyPassed, detected.verifyNotRun) ?? 'did not pass'}${notRunSuffix(detected.verifyNotRun)}`,
         parsed?.length === 0
           ? hasRawLearningEntries(llmOutput)
             ? 'Drafted learnings did not meet the grounding bar.'

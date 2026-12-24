@@ -382,8 +382,9 @@ Checks: `tests`, `lint`, `typecheck` and `smoke` (08), `test_management` (08b), 
 
 - `none`: the run has no row for the check, no command was detected for the slot, or the runtime was
   not probed.
-- `not_run`: the row is not done; the slot is turned off, unticked or stopped by its environment; no
-  slot ran; or the result is skipped, manual, unreviewed, incomplete or covers only part of the change.
+- `not_run`: the row is not done; the slot is turned off, unticked, stopped by its environment or a
+  failed dependency install, or killed; no slot ran; or the result is skipped, manual, unreviewed,
+  incomplete or covers only part of the change.
 - `passed` / `failed`: the check completed. Validation follows gate 2's predicate, so `VALID` with
   advisory issues or a `FAIL` dimension reads passed although its role adapter says incomplete. An
   advisory review verdict or an unrefuted upstream finding reads failed.

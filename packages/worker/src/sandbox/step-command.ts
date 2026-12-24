@@ -47,6 +47,8 @@ export interface StepCommandOptions {
   cwdRel?: string;
   timeoutMs: number;
   onWait?: (busy: number, cap: number) => void;
+  /** Extra environment for the command; the app-reach values still win. */
+  env?: Record<string, string>;
 }
 
 export type StepCommandResult =
@@ -131,7 +133,7 @@ export async function runStepCommandInSandbox(
     const runSpec: Parameters<typeof runInSandbox>[0] = {
       command: 'sh',
       args: ['-c', `${NPM_CACHE_SEED_PRELUDE}${preamble}`, 'sh', ...options.argv],
-      env: { ...NPM_CACHE_ENV, ...appReach.env },
+      env: { ...NPM_CACHE_ENV, ...options.env, ...appReach.env },
       timeoutMs: options.timeoutMs,
       signal: ctx.signal,
     };
