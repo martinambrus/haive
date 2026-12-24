@@ -3925,10 +3925,12 @@ From the T431 review (2026-10-30). PRE-EXISTING, minor, consequence unmeasured. 
 
 ### T444 · FNF[agent-rules-size-cap] [design] · the repository rules override may be 64 KiB, but codex reads only the first 32 KiB of AGENTS.md
 
-status: open · resumed 2026-12-23: the resume condition is met (measured below) · priority: P4
+status: in review 2026-12-24 (#1605, branch `fix/codex-instruction-size`) · priority: P4
 From the T119 review (2026-10-30). Minor. shared project-state limits.ts ~:12 `MAX_AGENT_RULES_BYTES` is 64 KiB, while codex reads only the first 32 KiB of AGENTS.md (the reason AGENTS.md itself is kept under 32 KiB), so a large override silently truncates what codex sees, and the rest of the file after the block with it. Decide: a 24-32 KiB cap, or a size hint on the Tooling editor.
 
 Measured 2026-12-23: onboarding a private copy of Haive grew its AGENTS.md from 32,332 to 45,626 bytes. The project-info, cli-rules and rtk-ref regions are appended after the repository's own text, so they lie almost entirely past the 32 KiB codex reads. The case is not only a large override: any repository whose own AGENTS.md is near the cap loses Haive's rules on codex. Decide also where the regions go (before the repository's text, or a warning at onboarding).
+
+Chosen 2026-12-24: neither a cap nor a warning. Codex documents the limit as a setting, so every codex run Haive starts carries `-c project_doc_max_bytes=131072`. Measured offline on codex 0.179.0 (`codex debug prompt-input`, a 45,104-byte file): the end is cut by default and present with the override. A codex started by hand still reads 32 KiB.
 
 ### T450 · FNF[install-ownership-of-runners] · the runtime-runner reaper removes runners this install's database does not know, volumes included
 
