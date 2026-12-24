@@ -1779,6 +1779,14 @@ status: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) �
 2. Same file ~:388: the config and call retry rules report `retries: 0` or `jest.retryTimes(0)` as added retries (the T825 declaration rule skips a literal 0; these older rules do not). PRE-EXISTING.
 3. `worker/test/09-gate-2-verify-approval.test.ts` ~:1335: the mock database has no `select`, so passing runs log warnings. PRE-EXISTING, low.
 
+### T902 · FNF[stale-fingerprint-scope] · stale-check fingerprints: what they still cannot see, and `unknown` under enforce
+
+status: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
+
+1. `worker/src/step-engine/steps/workflow/_validation-snapshot.ts` ~:75 reads only the first 8 MiB plus the size, so a same-size edit past that re-runs no 07c/07b (T816 made the stamp fingerprint read whole files; this reader was left). PRE-EXISTING.
+2. `worker/src/orchestrator/house-rules-dispatch.ts` ~:181 and `_gate3-tree.ts` ~:109: mode bits, symlink targets and nested repository contents are not read, so a `chmod` or a retargeted link reads fresh. PRE-EXISTING.
+3. `_gate-signals.ts` ~:37: under `enforce`, only `stale` needs a reason, so `unknown` passes without one; T816's size limits (20,000 files, 512 MiB) add a way to reach `unknown`. PRE-EXISTING rule; decide whether `unknown` should need a reason too (read `docs/architecture/workflow-commits.md`, gate signal modes, first).
+
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:18Z · (in review as PR 1652: 06_7, 09_7, 01g and 11b1 start both state folders unticked; the stage folder is kept by design, filed as T899) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
@@ -2173,7 +2181,7 @@ Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src
 
 ### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+12)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:06Z · last: 2026-12-24T22:06Z · (fixing items 1-3, 6, 8-12, triaging the rest) · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:06Z · last: 2026-12-24T23:02Z · (in review as PR 1655: items 1, 2, 3 (apply side), 6, 8-11 fixed; 12 dropped (fixed by #1633); 4, 5, 7 parked as diminishing returns; T902 filed) · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
 
 1. `worker/src/orchestrator/house-rules-dispatch.ts:83-85` `changeFingerprint` hashes at most an 8 MiB prefix plus the file size, so a same-size tail edit of a large file is invisible to every stamp and to the House rules row (pinned by `worker/test/house-rules-dispatch.test.ts:295`). PRE-EXISTING. Fix: classify a truncated read as unknown, or stream the whole file into the hash.
 2. Same function (`:73-91`): no cancellation signal (git calls up to 30 s each), no total byte or file-count cap, files read serially. PRE-EXISTING. Fix: thread `ctx.signal`, cap totals and return unknown past the cap.
