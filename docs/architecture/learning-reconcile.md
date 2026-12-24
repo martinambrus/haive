@@ -41,7 +41,8 @@ transcript is copied into the event. The task and step ids occupy their existing
   separates unknown updates becoming inserts from unknown deletes dropped by the planner.
   `planned` counts the resulting operations, including deterministic fallback entries
   when `source = stub`; fallback entries are never counted as agent proposals.
-- `learnings.human` separates inline clears (`removed`), body changes (`edited`, ignoring
+- `learnings.human` separates inline clears and planned removals the reviewer
+  unticked (`removed`), body changes (`edited`, ignoring
   trailing newlines) and the surviving ops excluded by the writeFiles checkbox
   (`excluded`). `approved` counts the final enabled ops by kind. Edited and excluded may
   overlap. `reviewed = false` means apply failed before staged review completed, or the

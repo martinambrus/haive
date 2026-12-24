@@ -70,6 +70,27 @@ Review the drafts below. Edit any file inline in the changes view — what you l
         "type": "checkbox",
       },
       {
+        "defaults": [
+          "gone",
+          "missing",
+        ],
+        "id": "removeLearnings",
+        "label": "Learnings to remove; untick one to keep it",
+        "options": [
+          {
+            "description": ".haive-data/learnings/gone.md",
+            "label": "gone",
+            "value": "gone",
+          },
+          {
+            "description": ".haive-data/learnings/missing.md",
+            "label": "missing",
+            "value": "missing",
+          },
+        ],
+        "type": "multi-select",
+      },
+      {
         "default": true,
         "id": "writeInvestigation",
         "label": "Write the bug investigation to .haive-data/knowledge_base/investigations/",
