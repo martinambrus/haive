@@ -136,6 +136,11 @@ note, never as a failing check: no fix round can install a linter or speed one u
 shows such a check as a NOT RUN row with its note and does not pre-select Approve, and the learning
 step names it beside "passed": 08's own verdict counts only what ran. Only the clock tells a DDEV
 kill from an exit 1, so the step times the flagged run rather than reading its exit.
+Tests 08b wrote or changed that have no verdict get the same NOT RUN row and do not pre-select
+Approve either, whether its run found nothing runnable, did not start or finish, or was turned off
+on 08b's form. The canonical status reads `not-run` for them and for a pass that wrote no test
+alike (`test/canonical-check-result-contract.test.ts` pins it), so gate 2 tells them apart by the
+written count; a skip or a pass that wrote no test keeps its INFO row and the default.
 Any DDEV slot that fails because its runner went away reads as NOT RUN the same way, since no agent
 can bring the runner back: `execSlot` reads the runner's lifecycle before the run and again after a
 non-zero exit (`ddevRunnerLife`), and a runner now gone or stopped, or one whose `StartedAt` moved (a

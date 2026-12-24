@@ -689,6 +689,34 @@ describe('gate-2 status summary', () => {
     });
   });
 
+  describe('tests 08b wrote that did not run', () => {
+    it('shows a NOT RUN warning and does not default to approve', () => {
+      const line =
+        'Test management (manage): created 1, updated 0, deleted 0; related tests NOT RUN (see step 08b for why)';
+      const d = baseDetect({ testManagement: { line, testsPassed: null, notRun: true } });
+
+      expect(row(d, 'Test management')).toEqual({
+        label: 'Test management',
+        status: 'warn',
+        statusLabel: 'NOT RUN',
+        detail: 'created 1, updated 0, deleted 0; related tests NOT RUN (see step 08b for why)',
+      });
+      expect(decisionDefault(d)).toBe('reject');
+    });
+
+    it('keeps an INFO row and the approve default when 08b wrote no test', () => {
+      const d = baseDetect({
+        testManagement: {
+          line: 'Test management (skip): created 0, updated 0, deleted 0; tests not run',
+          testsPassed: null,
+        },
+      });
+
+      expect(row(d, 'Test management')).toMatchObject({ status: 'info', statusLabel: 'INFO' });
+      expect(decisionDefault(d)).toBe('approve');
+    });
+  });
+
   describe('a second lint runner', () => {
     const phpLintRan = { ran: true, passed: true, output: '' };
     const withPhpLint = (phpLint: Record<string, unknown>) =>
@@ -2901,6 +2929,8 @@ describe('check-result role compatibility bytes', () => {
     'verify not run',
     'verify declined',
     'test management skipped',
+    'test management not run',
+    'test management changed no test',
     'skipped verify row',
     'skipped management row',
     'verify discovery disclosures',
@@ -2963,6 +2993,15 @@ describe('check-result role compatibility bytes', () => {
           testsPassed: null,
           testsCreated: [],
         });
+      if (name === 'test management not run')
+        Object.assign(stored[ids[1]!]!.output, {
+          testsPassed: null,
+          testRun: { ran: false, passed: false, command: 'vitest run a.test.ts', output: 'Killed' },
+          degradedNote:
+            'vitest run a.test.ts was killed (exit 137, usually out of memory) — not run',
+        });
+      if (name === 'test management changed no test')
+        Object.assign(stored[ids[1]!]!.output, { testsCreated: [], testsPassed: null });
       if (name === 'skipped verify row')
         Object.assign(stored[ids[2]!]!, { status: 'skipped', output: null });
       if (name === 'skipped management row')
@@ -3022,6 +3061,18 @@ describe('check-result role compatibility bytes', () => {
         db: { query: { tasks: { findFirst: async () => ({ type }) } } },
       } as never;
       const detected = await gate2VerifyApprovalStep.detect!(ctx);
+      if (name === 'test management not run') {
+        expect(detected.testManagement).toMatchObject({ testsPassed: null, notRun: true });
+        expect(
+          gate2VerifyApprovalStep.form!(ctx, detected)!.fields.find((f) => f.id === 'decision') as {
+            default?: string;
+          },
+        ).toMatchObject({ default: 'reject' });
+      }
+      if (name === 'test management changed no test') {
+        expect(detected.testManagement).toMatchObject({ testsPassed: null });
+        expect(detected.testManagement).not.toHaveProperty('notRun');
+      }
       const baseline = JSON.stringify({
         detected,
         form: gate2VerifyApprovalStep.form!(ctx, detected),
