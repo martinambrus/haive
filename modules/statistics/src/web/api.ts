@@ -2,6 +2,7 @@ import type { HostApi } from '@haive/web-kit/host';
 import type { CostDisplay } from '@haive/web-kit/format-cost';
 import type {
   FilesReadReport,
+  GateObservedSummary,
   VerificationSummary,
   buildTimeCostReport,
 } from '@haive/shared/stats';
@@ -341,6 +342,7 @@ export interface StatsQuality {
   /** Why an `open` finding is not evidence a defect still stands. Rendered verbatim. */
   caveat: string;
   verification: VerificationSummary;
+  gateObserved: GateObservedSummary;
 }
 
 export interface StatsEstimates {

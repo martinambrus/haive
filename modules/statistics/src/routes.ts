@@ -19,6 +19,7 @@ import { computeTaskTiming } from '@haive/shared/timing';
 import {
   buildEstimationAccuracy,
   ESTIMATE_RECORDED_EVENT,
+  GATE_OBSERVED_EVENT,
   recordedEstimateHours,
 } from '@haive/shared';
 import {
@@ -38,6 +39,7 @@ import {
   sampledRatio,
   normalizeTokens,
   sumNormalizedTokens,
+  summarizeGateObserved,
   summarizeThroughput,
   summarizeVerificationStamps,
   TASK_CLASSES,
@@ -1881,6 +1883,24 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         ),
       );
 
+    const observed = await db
+      .select({
+        taskId: schema.taskEvents.taskId,
+        title: schema.tasks.title,
+        createdAt: schema.taskEvents.createdAt,
+        payload: schema.taskEvents.payload,
+      })
+      .from(schema.taskEvents)
+      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskEvents.taskId))
+      .where(
+        and(
+          ...scope,
+          eq(schema.taskEvents.eventType, GATE_OBSERVED_EVENT),
+          gte(schema.taskEvents.createdAt, from),
+          lt(schema.taskEvents.createdAt, to),
+        ),
+      );
+
     const findings = Number(totals?.findings) || 0;
     const asCounts = (rows: Array<{ key: string | null; n: number }>) =>
       rows
@@ -1908,6 +1928,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         refutedRatio: sampledRatio(Number(r.refuted) || 0, Number(r.n) || 0),
       })),
       verification: summarizeVerificationStamps(committed.map((row) => row.stamp)),
+      gateObserved: summarizeGateObserved(observed),
       // Stated on the response rather than left for the reader to infer, because absence of a
       // finding is the one thing this table cannot be read as.
       caveat:

@@ -425,6 +425,29 @@ Tests: `packages/api/test/stats-quality-verification-db.test.ts` (gated `STATS_V
 `packages/web/test/statistics-quality-verification.test.tsx` and
 `packages/shared/src/stats/verification.test.ts`.
 
+## Observed gate signals
+
+`GET /m/statistics/quality` also returns `gateObserved`, what gate 2's observe mode recorded
+(`summarizeGateObserved`, `@haive/shared/stats`), and the Quality tab shows it in its own card, also
+when the window has no review findings. It is there so false positives are reviewed before a signal is
+set to enforce. How the events are written: [Workflow commits](workflow-commits.md).
+
+The population is `verification.gate_observed` events (`GATE_OBSERVED_EVENT`, `@haive/shared`) whose
+task is in the caller's scope and whose `created_at` is in `[from, to)`. Like the findings, it ignores
+the provider facet. Each event is an approval where at least one signal set to observe stood, so these
+count the approvals that enforce would have asked a reason for. They are not a rate: an approval where nothing stood
+writes no event, and an empty card can mean either that or that no signal was set to observe.
+`decisions` counts events; each signal (`GATE_SIGNAL_NAMES` order) counts the events it stood in and
+the distinct tasks behind them; `latest` lists the ten newest events by task and signal, without the
+paths or check names the event holds.
+
+The payload is untrusted jsonb: an unknown version, a malformed value or a signal the registry does not
+hold is counted nowhere and adds one to `skipped`, which the card states.
+
+Tests: the `gateObserved` cases in `packages/api/test/stats-quality-verification-db.test.ts` (gated
+`STATS_VERIFICATION_TEST_URL`) and `packages/web/test/statistics-quality-verification.test.tsx`, and
+`packages/shared/src/stats/gate-observed.test.ts`.
+
 ## Plan-page attention
 
 `GET /m/statistics/summary` reports `time.planActiveMs` separately from the completed-task

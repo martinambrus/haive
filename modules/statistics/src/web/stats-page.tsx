@@ -52,6 +52,7 @@ import { StackedShareBar } from './components/stacked-share-bar.js';
 import { RankedBars, InlineBar } from './components/ranked-bars.js';
 import { FilesReadSection } from './components/files-read-section.js';
 import { CommitVerification } from './components/commit-verification.js';
+import { GateObserved } from './components/gate-observed.js';
 import { CHART_COLORS, TOKEN_COLORS } from './components/palette.js';
 import {
   formatAgentHours,
@@ -2095,6 +2096,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       )}
 
       {tab === 'quality' && quality && <CommitVerification verification={quality.verification} />}
+      {tab === 'quality' && quality && <GateObserved gateObserved={quality.gateObserved} />}
 
       {tab === 'estimates' && (
         <Card>
