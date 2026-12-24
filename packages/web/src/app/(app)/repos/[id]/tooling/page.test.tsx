@@ -1339,3 +1339,60 @@ describe('verification trailer switch', () => {
     expect(lastBody()).toMatchObject({ verificationTrailerEnabled: !value });
   });
 });
+
+// A stored NULL on these follows Haive's default (every review dimension, later ones too, and
+// each task's declared LSP servers), so a save must not pin today's value unless it changed.
+describe('Save tooling and the fields that follow a default (T882)', () => {
+  const DEFAULT_FOLLOWING = ['reviewDimensions', 'lspServers', 'lspServerVersions'];
+  const sentDefaults = () =>
+    Object.keys(lastBody()).filter((key) => DEFAULT_FOLLOWING.includes(key));
+  const mountWithDefaults = () =>
+    mount({
+      reviewDimensions: ['security', 'correctness'],
+      reviewDimensionOptions: [
+        { value: 'security', label: 'Security', hint: '' },
+        { value: 'correctness', label: 'Correctness', hint: '' },
+      ],
+      lspServers: ['typescript'],
+      lspServerVersions: { typescript: '5.1.0' },
+      lspOptions: [
+        { value: 'typescript', label: 'TypeScript', pinnable: true, versions: ['5.1.0'] },
+      ],
+    });
+
+  it('sends none of them when they are left untouched', async () => {
+    const view = await mountWithDefaults();
+    view.tick('checksInImplementation', true);
+    await view.press('Save tooling');
+    expect(lastBody()).toMatchObject({ checksInImplementation: true });
+    expect(sentDefaults()).toStrictEqual([]);
+  });
+
+  it('sends the review dimensions alone once one is unticked', async () => {
+    const view = await mountWithDefaults();
+    view.tick('dimension-correctness', false);
+    await view.press('Save tooling');
+    expect(sentDefaults()).toStrictEqual(['reviewDimensions']);
+    expect(lastBody().reviewDimensions).toStrictEqual(['security']);
+  });
+
+  it('compares with what was last saved, not with what was loaded', async () => {
+    const view = await mountWithDefaults();
+    view.tick('dimension-correctness', false);
+    await view.press('Save tooling');
+    await view.press('Save tooling');
+    expect(sentDefaults()).toStrictEqual([]);
+    view.tick('dimension-correctness', true);
+    await view.press('Save tooling');
+    expect(sentDefaults()).toStrictEqual(['reviewDimensions']);
+    expect(lastBody().reviewDimensions).toStrictEqual(['security', 'correctness']);
+  });
+
+  it('sends the LSP servers and their pins once a server is unticked', async () => {
+    const view = await mountWithDefaults();
+    view.tick('lsp-typescript', false);
+    await view.press('Save tooling');
+    expect(sentDefaults()).toStrictEqual(['lspServers', 'lspServerVersions']);
+    expect(lastBody()).toMatchObject({ lspServers: [], lspServerVersions: {} });
+  });
+});
