@@ -27,6 +27,7 @@ import {
   assembleRecordedResult,
   type ChangedFileInput,
   type GradeInputLimits,
+  isDeletion,
 } from './grade-inputs.js';
 import type { VerifiedRecorded } from './verify-run.js';
 import type { JudgedReplayRequest, ReplayGradeInput, ReplayGraded } from './replay.js';
@@ -92,7 +93,7 @@ export function buildVerifierRecord(input: {
   if (verification.status === 'invalid') return invalidRecord(verification.reason);
   if (verification.status !== 'ok') return { status: 'unavailable', reason: verification.reason };
   const actual = new Set(verification.recorded.actualFiles);
-  if (files.some((f) => !actual.has(f.path)))
+  if (files.some((f) => !isDeletion(f) && !actual.has(f.path)))
     return { status: 'unavailable', reason: 'file_not_actual' };
   const assembled = assembleRecordedResult(verification.recorded, files, input.limits);
   if (!assembled.ok) {

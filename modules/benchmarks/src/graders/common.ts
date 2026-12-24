@@ -108,6 +108,8 @@ export const recordedResultSchema = z.strictObject({
         path: pathSchema,
         text: z.string(),
         truncated: z.boolean().optional(),
+        deleted: z.literal(true).optional(),
+        baseUnavailable: z.literal(true).optional(),
       }),
     )
     .optional(),

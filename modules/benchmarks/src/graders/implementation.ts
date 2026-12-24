@@ -47,7 +47,7 @@ export function gradeImplementation(
     changedFiles.length > used.maxChangedFiles ||
     changedFiles.some((f) => [...f.text].length > used.maxChangedFileChars) ||
     new Set(changedFiles.map((f) => f.path)).size !== changedFiles.length ||
-    changedFiles.some((f) => !r.actualFiles.includes(f.path))
+    changedFiles.some((f) => !f.deleted && !r.actualFiles.includes(f.path))
   )
     return invalid(key, unitId, [], options);
   const tests = new Map(r.tests.map((t) => [t.id, t.status]));
@@ -131,10 +131,12 @@ export function gradeImplementation(
       ? [{ field: '$trusted.fileTextStatus', text: 'No trusted file text was supplied' }]
       : []),
   ];
+  // Without an original the change itself cannot be told, so no judged item is scorable.
+  const missingBase = changedFiles.some((f) => f.baseUnavailable);
   const unavailableReasons = Object.fromEntries(
     unit.criteria
-      .filter((c) => c.judged && !c.penalty && !hasTrustedText)
-      .map((c) => [c.id, 'missing_trusted_file_text']),
+      .filter((c) => c.judged && (missingBase || (!c.penalty && !hasTrustedText)))
+      .map((c) => [c.id, missingBase ? 'missing_base_text' : 'missing_trusted_file_text']),
   );
   const excerpts = Object.fromEntries(unit.criteria.map((c) => [c.id, fields]));
   return result(key, unitId, matched, checks, {

@@ -77,6 +77,11 @@ export function renderBenchmarkReport(report: BenchmarkReport, json: boolean): s
       `Recorded effort ${JSON.stringify(c.actualEffort)}; coverage ${c.actualEffortCoverage.known}/${c.actualEffortCoverage.observations}; served-model coverage ${c.servedModelCoverage.known}/${c.servedModelCoverage.observations}`,
       `Score ${fmt(c.mean)}; eligible ${c.n}/${c.planned}; interval ${c.interval ? `[${fmt(c.interval.lower)}, ${fmt(c.interval.upper)}]` : `unavailable: ${c.intervalReasons.join(', ')}`}`,
       `Excluded ${JSON.stringify(c.excluded)}; outcomes ${JSON.stringify(c.outcomes)}`,
+      ...(c.planDrift.length
+        ? [
+            `Plan-drift regrades, not verified under the corrected plan and left out of the numbers above ${JSON.stringify(c.planDrift)}`,
+          ]
+        : []),
       `Contributing grades ${JSON.stringify(c.contributors)}`,
       `Grade heads ${JSON.stringify(c.gradeHeads)}`,
       `Structural ${JSON.stringify(c.structural)}`,

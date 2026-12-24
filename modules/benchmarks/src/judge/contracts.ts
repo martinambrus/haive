@@ -5,7 +5,7 @@ import { hashSchema } from '../contracts.js';
 import { criterionSchema, MAX_JUDGE_EXCERPT_CHARS } from '../graders/common.js';
 import { canonicalJson, JsonLimitError, parseStrictJson } from '../pack-codec.js';
 
-export const JUDGE_PROTOCOL_VERSION = 's5c-protocol-v2';
+export const JUDGE_PROTOCOL_VERSION = 's5c-protocol-v4';
 export const JUDGE_LIMITS = Object.freeze({
   maxItems: 128,
   maxContextChars: 4096,

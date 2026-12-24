@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { calculateReport } from '@haive/module-benchmarks/report';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { renderBenchmarkReport } from '../src/benchmark/report.js';
 import { reportFixture, replaceReportPlan, supersede } from './support/benchmark-report-fixture.js';
 
 function scores(f: ReturnType<typeof reportFixture>, experimentId: string, values: number[]) {
@@ -157,4 +158,136 @@ describe('report mutation controls', () => {
       });
     },
   );
+});
+
+describe('plan-drift regrades', () => {
+  const runPlanSha256 = sha256('run-plan');
+  const keyPlanSha256 = sha256('key-plan');
+  const drift = { mode: 'regrade', runPlanSha256, keyPlanSha256 };
+  const flag = (
+    grade: ReturnType<typeof reportFixture>['snapshot']['grades'][number],
+    planDrift: Record<string, string | null> = drift,
+  ) => {
+    grade.breakdown = {
+      ...grade.breakdown,
+      coverage: { ...grade.breakdown.coverage, planDrift },
+    };
+  };
+  const gradesOf = (f: ReturnType<typeof reportFixture>, experimentId: string) =>
+    f.snapshot.runs
+      .filter((r) => r.experimentId === experimentId)
+      .map((r) => f.snapshot.grades.find((g) => g.runId === r.id)!);
+  const cellOf = (report: ReturnType<typeof calculateReport>, experimentId: string) =>
+    report.cells.find((c) => c.experimentId === experimentId)!;
+
+  it('keeps a flagged grade out of the numbers and lists it', () => {
+    const f = reportFixture();
+    scores(f, f.a.exp.id, [100, 100]);
+    expect(cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id).allK.perfectGrades).toBe(true);
+    const grade = gradesOf(f, f.a.exp.id)[0]!;
+    flag(grade);
+    const cell = cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id);
+    expect(cell).toMatchObject({ n: 1, mean: 100, allK: { perfectGrades: false } });
+    expect(cell.excluded).toEqual({
+      missing: 0,
+      pending: 0,
+      unavailable: 0,
+      unresolved: 0,
+      excluded: 0,
+      plan_drift: 1,
+    });
+    expect(cell.contributors.map((c) => c.runId)).not.toContain(grade.runId);
+    expect(cell.planDrift).toEqual([
+      {
+        runId: grade.runId,
+        status: 'graded',
+        score: 100,
+        graderVersion: grade.graderVersion,
+        keyHash: grade.keyHash,
+        replayIdentity: grade.replayIdentity,
+        runPlanSha256,
+        keyPlanSha256,
+      },
+    ]);
+    expect(cell.gradeHeads.find((g) => g.runId === grade.runId)!.eligibility).toBe('plan_drift');
+    expect(cell.structural.grades).toBe(2);
+  });
+  it('lists a flagged regrade of an excluded run but counts it as excluded', () => {
+    const f = reportFixture();
+    const grade = gradesOf(f, f.a.exp.id)[0]!;
+    f.snapshot.runs.find((r) => r.id === grade.runId)!.outcome = 'failed';
+    flag(grade);
+    const cell = cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id);
+    expect(cell.excluded).toMatchObject({ excluded: 1, plan_drift: 0 });
+    expect(cell.planDrift).toMatchObject([{ runId: grade.runId, runPlanSha256, keyPlanSha256 }]);
+  });
+  it('changes the mean, keys on presence and nulls hashes that are not 64-hex', () => {
+    const f = reportFixture();
+    flag(gradesOf(f, f.a.exp.id)[0]!, { runPlanSha256: 'not-a-hash', keyPlanSha256: null });
+    const cell = cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id);
+    expect(cell).toMatchObject({ n: 1, mean: 80 });
+    expect(cell.planDrift).toMatchObject([{ runPlanSha256: null, keyPlanSha256: null }]);
+  });
+  it('does not score a flagged invalid_output zero', () => {
+    const f = reportFixture();
+    const grade = gradesOf(f, f.a.exp.id)[0]!;
+    grade.status = 'invalid_output';
+    grade.score = 0;
+    flag(grade);
+    expect(cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id)).toMatchObject({
+      n: 1,
+      mean: 80,
+      excluded: { plan_drift: 1 },
+    });
+  });
+  it('turns a flagged pilot grade into insufficient variance evidence', () => {
+    const f = reportFixture();
+    flag(gradesOf(f, f.pilot.exp.id)[0]!);
+    const report = calculateReport(f.spec, f.snapshot);
+    expect(report.pilot).toMatchObject({ status: 'insufficient variance evidence', n: 3 });
+    expect(cellOf(report, f.pilot.exp.id).excluded).toMatchObject({ plan_drift: 1 });
+  });
+  it('leaves out and lists a flagged historical grade', () => {
+    const f = reportFixture();
+    const old = gradesOf(f, f.a.exp.id)[0]!;
+    f.snapshot.grades.push(supersede(old, 90));
+    flag(old);
+    expect(cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id)).toMatchObject({
+      n: 2,
+      mean: 85,
+      planDrift: [],
+    });
+    f.spec.historicalGrades = [
+      {
+        runId: old.runId,
+        graderVersion: old.graderVersion,
+        keyHash: old.keyHash,
+        replayIdentity: old.replayIdentity,
+      },
+    ];
+    const cell = cellOf(calculateReport(f.spec, f.snapshot), f.a.exp.id);
+    expect(cell).toMatchObject({ n: 1, mean: 80, excluded: { plan_drift: 1 } });
+    expect(cell.planDrift).toMatchObject([
+      { runId: old.runId, replayIdentity: old.replayIdentity },
+    ]);
+  });
+  it('adds a text row only for a cell with flagged grades', () => {
+    const f = reportFixture();
+    const row = 'not verified under the corrected plan';
+    expect(renderBenchmarkReport(calculateReport(f.spec, f.snapshot), false)).not.toContain(row);
+    const grade = gradesOf(f, f.a.exp.id)[0]!;
+    flag(grade);
+    const rows = renderBenchmarkReport(calculateReport(f.spec, f.snapshot), false)
+      .split('\n')
+      .filter((line) => line.includes(row));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(grade.runId);
+  });
+  it('reports an empty list and a zero count without flags', () => {
+    const f = reportFixture();
+    for (const cell of calculateReport(f.spec, f.snapshot).cells) {
+      expect(cell.planDrift).toEqual([]);
+      expect(cell.excluded).toMatchObject({ plan_drift: 0 });
+    }
+  });
 });

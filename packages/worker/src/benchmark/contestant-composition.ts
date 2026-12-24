@@ -13,10 +13,13 @@ import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { reportedFilesOf } from './implementation-answer.js';
 import {
   changedFiles,
+  deletedPaths,
   MutationRefusal,
   readTreeBlobs,
   snapshotTree,
+  underViolation,
   type CandidateFile,
+  type CandidateTree,
 } from './mutation.js';
 import { decodeLexicalCorpus, readLexicalSnapshot } from './payloads.js';
 import {
@@ -175,10 +178,12 @@ async function verifyCandidate(input: {
   scope: FinishScope;
   repoPath: string;
   answer: string;
+  preRun: CandidateTree;
+  result: CandidateTree;
   changed: readonly CandidateFile[];
   blobs: ReadonlyMap<string, Buffer>;
 }): Promise<VerifierMembers> {
-  const { state, deps, scope, repoPath, changed, blobs } = input;
+  const { state, deps, scope, repoPath, preRun, changed, blobs } = input;
   const { source, lintExtensions } = state;
   const bounded = await scope.bounded(async (signal): Promise<VerifierMembers> => {
     await ensureDirNoFollow(scope.scopeDir, 'verify', { mode: 0o700 });
@@ -206,14 +211,38 @@ async function verifyCandidate(input: {
       }
       held.push(candidate);
 
+      // The base is restored once: for the reference, and for the originals the diffs start from.
+      const before = new Map(preRun.files.map((f) => [f.path, f]));
+      const modified = changed.flatMap((f) =>
+        underViolation(preRun, f.path) ? [] : (before.get(f.path) ?? []),
+      );
+      let restore: Awaited<ReturnType<ReplayDeps['restoreBase']>> | undefined;
+      if (source.reference || modified.length > 0) {
+        try {
+          restore = await (deps.restoreBase ?? restoreBaseFromPack)(
+            state.pack,
+            state.unitId,
+            scratchParent,
+          );
+          held.push(restore);
+        } catch (err) {
+          if (source.reference) throw err;
+        }
+      }
+      // Read before the reference overlay is written into the restored tree.
+      const originals = new Map<string, Buffer>();
+      if (restore)
+        for (const file of modified) {
+          try {
+            const read = await readTreeBlobs(restore.anchor, [file]);
+            originals.set(file.path, read.get(file.sha256)!);
+          } catch {
+            // This file alone is recorded without its original.
+          }
+        }
+
       let reference: Materialized | undefined;
-      if (source.reference) {
-        const restore = await (deps.restoreBase ?? restoreBaseFromPack)(
-          state.pack,
-          state.unitId,
-          scratchParent,
-        );
-        held.push(restore);
+      if (source.reference && restore) {
         for (const [rel, text] of Object.entries(source.reference.overlay))
           await writeFileNoFollow(restore.anchor, rel, text, { createParents: true });
         reference = await materializeVerification({
@@ -226,7 +255,7 @@ async function verifyCandidate(input: {
         held.push(reference);
       }
 
-      const result = await runProtectedVerification({
+      const verdict = await runProtectedVerification({
         materialized: candidate,
         ...(reference ? { reference } : {}),
         vendorAnchor: deps.vendorDir,
@@ -239,15 +268,22 @@ async function verifyCandidate(input: {
         signal,
         limits: { cleanup: { role: VERIFY_ROLE } },
       });
-      retain = result.evidence.retainScratch || result.evidence.canary?.retainScratch === true;
+      retain = verdict.evidence.retainScratch || verdict.evidence.canary?.retainScratch === true;
       return buildVerifierMembers({
-        result,
-        files: changed.map((f) => {
-          const bytes = blobs.get(f.sha256);
-          return bytes === undefined
-            ? { path: f.path, bytes: null, unreadable: true as const }
-            : { path: f.path, bytes };
-        }),
+        result: verdict,
+        files: [
+          ...changed.map((f) => {
+            const bytes = blobs.get(f.sha256);
+            if (bytes === undefined)
+              return { path: f.path, bytes: null, unreadable: true as const };
+            const base =
+              underViolation(preRun, f.path) || (before.has(f.path) && !originals.has(f.path))
+                ? undefined
+                : (originals.get(f.path) ?? null);
+            return { path: f.path, bytes, ...(base === undefined ? {} : { base }) };
+          }),
+          ...deletedPaths(preRun, input.result).map((path) => ({ path, bytes: null })),
+        ],
         planSha256: candidate.planSha256,
       });
     } finally {
@@ -410,7 +446,12 @@ export function createContestant(
       if (!req.run) refuse('run_missing');
       if (base !== null) {
         // An unreadable candidate costs the candidate members, never the answer.
-        let read: { changed: CandidateFile[]; blobs: Map<string, Buffer> } | null = null;
+        let read: {
+          preRun: CandidateTree;
+          result: CandidateTree;
+          changed: CandidateFile[];
+          blobs: Map<string, Buffer>;
+        } | null = null;
         // A tree past the snapshot limits is the candidate's own doing, never the harness's.
         let limited = false;
         try {
@@ -419,7 +460,7 @@ export function createContestant(
           const changed = changedFiles(base, result);
           const blobs = await readTreeBlobs(repoPath, changed);
           done.candidate = { base, result, blobs };
-          read = { changed, blobs };
+          read = { preRun: base, result, changed, blobs };
         } catch (err) {
           read = null;
           limited = err instanceof MutationRefusal && err.code === 'limit';

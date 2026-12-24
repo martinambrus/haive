@@ -15,7 +15,13 @@ import type { ProtectedVerifyResult } from '../src/benchmark/protected-verify.js
 type Verification = ReturnType<typeof assembleRecorded>;
 type Base = Omit<RecordedResult, 'changedFiles'>;
 const enc = (s: string) => new TextEncoder().encode(s);
-const file = (path: string, text: string): ChangedFileInput => ({ path, bytes: enc(text) });
+const file = (path: string, text: string): ChangedFileInput => ({
+  path,
+  bytes: enc(text),
+  base: null,
+});
+/** What the record holds up to the first character of an added one-line file. */
+const addedHead = (path: string) => `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+`;
 const noForbidden = {
   marker: false,
   workaround: false,
@@ -136,23 +142,24 @@ describe('buildVerifierRecord, pure controls', () => {
   });
   it('sorts entries, flags binary and oversize as truncated, deterministically', () => {
     const input = [
-      { path: 'src/b.php', bytes: new Uint8Array([0, 1, 2]) },
+      { path: 'src/b.php', bytes: new Uint8Array([0, 1, 2]), base: null },
       file('src/a.php', 'x'.repeat(50)),
     ];
+    const cap = addedHead('src/a.php').length + 10;
     const a = buildVerifierRecord({
       verification: ok(),
       files: input,
-      limits: { maxFileBytes: 10 },
+      limits: { maxFileBytes: cap },
     });
     const b = buildVerifierRecord({
       verification: ok(),
       files: [...input].reverse(),
-      limits: { maxFileBytes: 10 },
+      limits: { maxFileBytes: cap },
     });
     expect(a).toEqual(b);
     if (a.status !== 'recorded') throw new Error('expected recorded');
     expect(a.recorded.changedFiles).toEqual([
-      { path: 'src/a.php', text: 'x'.repeat(10), truncated: true },
+      { path: 'src/a.php', text: addedHead('src/a.php') + 'x'.repeat(10), truncated: true },
       { path: 'src/b.php', text: '', truncated: true },
     ]);
   });

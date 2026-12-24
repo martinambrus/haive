@@ -42,8 +42,8 @@ describe('shared runtime-cohort derivation', () => {
     });
     const planned = await buildRuntimePlan(s.pack, s.input, s.runtime, s.vendorDir);
     expect({ planHash: planned.planHash, cohortHash: planned.plan.cohortHash }).toEqual({
-      planHash: '16121087fd5cbbd52913452653499ae9b0d3f75997cdcda70a66b98b6a3a24d6',
-      cohortHash: 'c93efeb185c27b3d2d50c4e66765ccbbf902d64549d586cd590e5c6291e0b5dd',
+      planHash: 'ffedf11fe2358c6a3cac3742e72d33b91cb834b7d7692ea6b06049910e8fcd0a',
+      cohortHash: '821c0b4bda3db3b49631465f86f8599417f6626d544245174aad68a50ceec077',
     });
     // Only the evidence cap moved these: the previous cap, stated, still gives the previous hashes.
     const capped: any = structuredClone(s.runtime);
@@ -51,8 +51,8 @@ describe('shared runtime-cohort derivation', () => {
     capped.judgingPolicy.graderOptions = { maxExcerptChars: 16384 };
     const before = await buildRuntimePlan(s.pack, s.input, capped, s.vendorDir);
     expect({ planHash: before.planHash, cohortHash: before.plan.cohortHash }).toEqual({
-      planHash: '6cde0367a624745b9e40111ef1474baea713f7c5967c358ac6da2f869f2a3ea6',
-      cohortHash: 'b70eaa1417cdd566f4b8929f7973484a341df15972233a27b34e40f0a8b02332',
+      planHash: '12d6180f48e3ed85d828369a54a80940fb1afa6406a784ba597f67f364e92136',
+      cohortHash: '511b77d24c1f4c72ebe7bc5f5a69f0e14f983c1a755c39f1e91c354d5727c679',
     });
     const derived = await deriveRuntimeCohort(
       s.pack,

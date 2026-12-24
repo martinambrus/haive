@@ -444,7 +444,8 @@ limits and judge provenance. Cross-family/blind dispatch belongs to S5c; no judg
 calls occur here. Prose and open-ended quality remain unmeasured.
 
 One judged excerpt is capped at 65,536 characters (`MAX_JUDGE_EXCERPT_CHARS`, also the judge protocol's cap). The cap
-was 16,384 until 2026-12-24; an implementation excerpt is the answer plus every changed file, and measured 26,000 to
+was 16,384 until 2026-12-24; an implementation excerpt is the answer plus every changed file (whole then; since T890 its
+diff against the base), and whole-file excerpts measured 26,000 to
 31,000 bytes on one unit that no plan could judge (cut evidence is the very likely, not proven, cause). 65,536 is about
 twice the largest measured. Each judge item carries its own copy, so `maxGradeBytes` (512 KiB) and the judge request
 limit (512 KiB) bound the total first: about 480 KiB divided by the number of judged facts (measured 2026-12-24: about
@@ -491,12 +492,18 @@ Unavailable infrastructure leaves score/recall null unless a forbidden effect
 already establishes failure. Secondary credit can require primary hidden tests;
 file-report discrepancies deduct within their criterion. Language lint suffixes
 are pack data. Document facts and penalties receive candidate raw text plus trusted
-recorded `changedFiles: [{ path, text, truncated? }]`, labelled separately with the
-same verbatim offsets and excerpt integrity checks. Paths must be unique members
-of `actualFiles`; injectable defaults cap files at 40 and each text at 131072 code
-points. Missing nonblank trusted text leaves positive implementation facts unmeasured,
-even with verdicts; a verifier's truncated prefix keeps all its judge items
-unmeasured. The recorded result accepts no semantic `facts` or stance-bearing claims.
+recorded `changedFiles: [{ path, text, truncated?, deleted?, baseUnavailable? }]`, labelled
+separately with the same verbatim offsets and excerpt integrity checks. Since T890 (owner
+decision 2026-12-24) `text` is the file's unified diff against the unit's base, never the
+whole file: 5 context lines (enough for the enclosing statement or guard; git's default is
+3), hunks merged when at most 10 unchanged lines separate them, an added file every line
+from `/dev/null`, a deleted file its two headers with `deleted: true`, and a file whose
+original cannot be read an empty `baseUnavailable: true` entry. Paths must be unique, and
+members of `actualFiles` unless `deleted`; injectable defaults cap files at 40 and each text
+at 131072 code points. Missing nonblank trusted text leaves positive implementation facts
+unmeasured, even with verdicts; any `baseUnavailable` entry leaves every judged item,
+penalties included, unmeasured (`missing_base_text`); a truncated entry keeps all judge
+items unmeasured. The recorded result accepts no semantic `facts` or stance-bearing claims.
 S5b owns protected verification with restored tests/config/bootstrap/dependencies,
 execution limits and write-path checks (S3 PR F builds it). Synthetic controls are not
 PHP execution; only PR F's opt-in container control is.
@@ -545,12 +552,15 @@ bytes, and the result records `replyFenced` (absent when no reply was parsed; ol
 2026-12-20: G3 run 5's judge (GLM 5.2) fenced valid JSON despite the prompt's "no Markdown" line. Exactly two observations must match served model, family,
 map version/hash, CLI/adapter, prompt hash and S5a rubric; mixed transcript models
 refuse. Unanimity establishes/rejects a fact; disagreement or unclear stays neutral.
-The prompt's three verdicts are exclusive (protocol `s5c-protocol-v2`): `established`, the excerpt clearly asserts the fact;
+The prompt's three verdicts are exclusive (since protocol `s5c-protocol-v2`): `established`, the excerpt clearly asserts the fact;
 `unclear`, it addresses the fact but is hedged, conditional or contradicts itself; `not_established`, everything else.
 In v1 a hedge fit both of the last two: 10 of the 21 distinct calibration items the 2026-12-22 pilot's judge missed were that
 overlap. The protocol version is part of the calibration key and of every request, so rows of another version neither
-qualify, combine nor replay under v2.
+qualify, combine nor replay under the current one.
 v3 (2026-12-23, one night) added that a fact stated only in part is `not_established`, and was withdrawn; do not reuse the name.
+The current version is `s5c-protocol-v4` (T890): implementation excerpts carry diffs, so a judge qualified on
+whole-file evidence is not qualified for them, and the instructions gain one sentence on reading a unified diff
+(`-` removed, `+` added, the rest unchanged context).
 MEASURED: on `plan-expand-c` 5 of 13 partly stated facts still stayed unsettled (v2: 8 of 15), and on `implement-b` DeepSeek V4 Pro,
 qualified under v2, answered `not_established` in both calls on the one hedged calibration item expected `unclear`, so it no longer qualified.
 A wording change needs a calibration run on every unit in use before it ships, not only on the unit it was written for.
@@ -2036,10 +2046,13 @@ Finish. The port hands `finish` the prepared `verification` value and a `FinishS
 is aborted when the deadline, a throw or the run's abort gives the work up, and keeps the given-up work in the scope's
 in-flight set so the scope cleanup waits for it. Inside the work `finish` makes `<scopeDir>/verify` (0700), materializes the
 candidate repository (`materializeVerification`; a `MaterializeRefusal` becomes `verdictOfRefusal`: `invalid` for the
-candidate's fault, `unavailable` otherwise), builds the health-canary reference when `reference` is set (`restoreBase` of the
-pack's unit plus the overlay files, materialized the same way; a failure there is a harness failure), runs
-`runProtectedVerification` on the scope's journal and docker with `limits.cleanup.role = VERIFY_ROLE`, and writes the two
-members with `buildVerifierMembers`. `actualFiles` are the added or modified files and `reportedFiles` come from
+candidate's fault, `unavailable` otherwise), restores the pack's unit at most once (`restoreBase`) when `reference` is set
+or the candidate changed a file of the pre-run tree, reads the originals of the changed files from it for the diffs
+(hash-checked against the pre-run snapshot), and then builds the health-canary reference from it plus the overlay files,
+materialized the same way (a restore failure is a harness failure for a referenced unit; otherwise those files are recorded
+`baseUnavailable`). It runs `runProtectedVerification` on the scope's journal and docker with
+`limits.cleanup.role = VERIFY_ROLE`, and writes the two members with `buildVerifierMembers`. `actualFiles` are the added or
+modified files, deleted files are recorded as `deleted` entries outside them, and `reportedFiles` come from
 `reportedFilesOf(answer)`. The scratch directories are released in a `finally` unless the supervisor says to retain them
 (cleanup unverified). No `incomplete` marker is set when verification ran.
 
@@ -2129,7 +2142,8 @@ The stored record is graded as it is, and nothing is invented. Measured with the
 (`graders/implementation.ts`): a test the corrected key requires that the stored outcomes lack fails the integrity check and the
 grade is `invalid_output`, score 0; a primary test it lacks fails only the `primary-fix` check and costs score only through
 criteria with `requiresPrimaryFix`; a test only in a criterion's structural `tests` leaves that criterion unmatched. A consumer
-must read `coverage.planDrift` as "not verified under the corrected plan". A corrected key that changes only
+must read `coverage.planDrift` as "not verified under the corrected plan" (`bench report` leaves such grades out of its
+numbers, "T867 B1"). A corrected key that changes only
 `key.tests.verification.reference` (the canary overlay) is not drift: the overlay is not part of the plan hash.
 `replayJudgedRun` forwards the whole request to `replayRun`, so it refuses and regrades the same way; `bench replay` reaches it
 through `replayStoredRun` (see "Replay routing (C6-1)").
@@ -2231,21 +2245,26 @@ The health canary is `runProtectedVerification`'s optional `reference`: a second
 
 `verifier-evidence.ts` defines the small `verifier.evidence` run-bundle member (`RUN_MEMBER.verifierEvidence`): `recordSha256` (of the verifier member it describes, null when there is none), `verdict`, `reason`, the canary's status and reason, `candidateFaults`. An `unavailable` verdict has no record, any other has one, and only an `ok` verdict counts faults; `buildVerifierEvidence` refuses a document that breaks this. Replay reads the member when present: incomplete is `artifact_incomplete`; unparsable, a `recordSha256` that is not the verifier member's, or `candidateFaults` above 0 without a `passed` canary is `artifact_corrupt`; its sha256 enters the replay identity and the stored replay document as `verifierEvidenceSha256` only when the member exists, so a bundle without it replays to the identity it always had. `docker-port.ts` reports an output-limit kill (`outputLimited`) and a proven start (`started`) distinctly, and `verifier-member.ts` writes both members (next paragraph). An optional `planSha256` names the plan the verdict was reached under (`Materialized.planSha256`, the sha256 of the canonical validated plan); a document without it parses and serializes exactly as before, and replay checks no plan for it; replay compares it with the replay pack's plan (5c-2d).
 
-`verifier-member.ts` (`buildVerifierMembers`, T867 PR 5c-2a) writes the two members a verification leaves in the run bundle, from `runProtectedVerification`'s result (or `verdictOfRefusal`'s) plus the candidate's changed-file bytes. `ok` writes the canonical record (`canonicalJson`, so replay's member hash is stable) and evidence whose `recordSha256` is of exactly those bytes, with the canary reading and `candidateFaults`. A candidate fault that stopped verification (`invalid`: `unsafe_tree`, `tree_limit`, `lint_limit`, `record_schema`, `record_too_large`, `metadata_too_large`) writes the tombstone and verdict `invalid`, graded `invalid_output`. A harness fault writes NO `verifier` member (an incomplete marker would make replay refuse the whole run) and verdict `unavailable`, graded `unavailable`. The evidence follows the record actually written, never the raw result: `buildVerifierRecord` can turn an `ok` result into `invalid` (a byte bound) or `unavailable` (a changed file outside `actualFiles`). A claim of candidate faults without a passing canary is written `unavailable` (`canary_not_passed`), since replay refuses such evidence as `artifact_corrupt`. `VERIFIER_BUILD` (`verifier-v1`) names the writer and the argv of a verification container; `test/benchmark-verifier-member.test.ts` pins both by digest, so bump it with any change to either (the cohort identity is to carry `sha256(canonicalJson({build, planSha256}))`). Among production modules exactly `contestant-composition.ts` and `verification-source.ts` import it; a scan test pins that.
+`verifier-member.ts` (`buildVerifierMembers`, T867 PR 5c-2a) writes the two members a verification leaves in the run bundle, from `runProtectedVerification`'s result (or `verdictOfRefusal`'s) plus the candidate's changed-file bytes and their originals. `ok` writes the canonical record (`canonicalJson`, so replay's member hash is stable) and evidence whose `recordSha256` is of exactly those bytes, with the canary reading and `candidateFaults`. A candidate fault that stopped verification (`invalid`: `unsafe_tree`, `tree_limit`, `lint_limit`, `record_schema`, `record_too_large`, `metadata_too_large`) writes the tombstone and verdict `invalid`, graded `invalid_output`. A harness fault writes NO `verifier` member (an incomplete marker would make replay refuse the whole run) and verdict `unavailable`, graded `unavailable`. The evidence follows the record actually written, never the raw result: `buildVerifierRecord` can turn an `ok` result into `invalid` (a byte bound) or `unavailable` (an added or modified file outside `actualFiles`). A claim of candidate faults without a passing canary is written `unavailable` (`canary_not_passed`), since replay refuses such evidence as `artifact_corrupt`. `VERIFIER_BUILD` (`verifier-v2`; v2 is the T890 diff record, and a revert must not `bench replay` runs recorded under it, since the older schema refuses a `deleted` or `baseUnavailable` entry and grades them `invalid_output`) names the writer and the argv of a verification container; `test/benchmark-verifier-member.test.ts` pins both by digest, so bump it with any change to either (the cohort identity is to carry `sha256(canonicalJson({build, planSha256}))`). Among production modules exactly `contestant-composition.ts` and `verification-source.ts` import it; a scan test pins that.
 
 Accepted residuals: the canary proves the harness worked a moment before the candidate ran and exercises only the invocations the plan itself lists, so a daemon that fails between the two (a timeout with cleanup still verified) is blamed on the candidate; exit codes 125 to 127 are a harness fault unless the port reported `started` (the daemon's own `start` event for the invocation's unique container name), then a `candidate` fault; the signal is positive only and the daemon keeps just its last 256 events, so an evicted event leaves the old behavior (`unavailable`), never a wrong candidate fault; a byte overflow of the grade inputs caused by `lint` entries alone (not by the candidate arrays the check empties) stays `unavailable`; an overflow met while the canary stage ends the verification early (`cleanup_unverified`, `aborted`, `reference_mismatch`) is reported as that fault.
 
 `grade-inputs.ts` builds the trusted `changedFiles` under `GRADE_INPUT_LIMITS` (40 files, 64 KiB per file, 256 KiB of text,
-128 KiB of metadata, a 512 KiB record): code-point path order, a deleted file skipped, an unreadable one counted as
-omitted, a binary or invalid UTF-8 file an
-empty flagged entry, a duplicate path refused, and past a cap files are omitted (the last entry is then flagged truncated),
-never invented. `grade.ts` (`buildVerifierRecord`) joins a verification result with those files: any verifier fault is
+128 KiB of metadata, a 512 KiB record): code-point path order, each file rendered as its unified diff against the original
+(`diff-hunks.ts`), so the text caps count diff bytes, not source bytes. A deleted file is its two headers (`deleted`), a
+file with no original an empty `baseUnavailable` entry, an unreadable one counted as omitted, a file that is binary or
+invalid UTF-8 on either side an empty flagged entry. The diff search is bounded (4096 added plus removed lines, 64 Mi
+matched-line steps); past a bound the changed stretch is written as all its removed lines and then all its added ones, a
+valid diff that is not minimal, so only the text caps ever drop text. MEASURED for one
+8 MiB file (the snapshot's file limit), peak process memory: 119 MB for one inserted line at 80-column lines and 772 MB
+with every line empty; 336 MB for a full rewrite at 80 columns and 922 MB at 6. A duplicate path is refused, and past a cap files are omitted (the last entry is then flagged
+truncated), never invented. `grade.ts` (`buildVerifierRecord`) joins a verification result with those files: any verifier fault is
 `unavailable`, and a fault the candidate's own files caused is `invalid`: `Verification` and `VerifierRecord` carry an
 `invalid` variant whose `recorded` is a tombstone (`candidateFaultRecord`: nothing restored, installed or contained, no
 outcomes) that the unchanged grader grades `invalid_output` through its integrity gate; a record over a grade-input byte
 bound is `invalid` when it still assembles with `actualFiles`, `reportedFiles` and `touchedTests` emptied, `unavailable`
 when it does not. An `unavailable` result is what the caller hands the grader as no record (graded `unavailable`), never a partial record the grader would
-call `invalid_output`; a file outside `actualFiles` is a verifier fault. Absent positive text evidence stays unmeasured.
+call `invalid_output`; an added or modified file outside `actualFiles` is a verifier fault. Absent positive text evidence stays unmeasured.
 
 `plan-verify.ts` (`verifyPlanPatch`) runs a candidate's raw plan reply through the production `parsePlanPatch`,
 `assertPlanPatchWithinBreadth` and the shared `applyAgentPatch` once, in a transaction on a seeded copy of the captured plan,
@@ -2369,12 +2388,12 @@ verified, else kept and its path printed as `retained`. The journal is in memory
 list them with `docker ps -a --filter label=haive.benchmark.owner=verify-canary`.
 
 Judge evidence (T889). After both trees are materialized and before any container, an implementation unit with a judged criterion is refused when a contestant
-making the reference's change could not have its judged points scored: the reference's added or modified files are graded through the contestant's grade inputs as an
-all-passing run (`assertJudgeEvidence`, `judge-evidence-authoring.ts`). The line is `judge_evidence_truncated` or `judge_evidence_unavailable` with
+making the reference's change could not have its judged points scored: the reference's added or modified files, as diffs against the base, are graded through the contestant's grade inputs
+as an all-passing run (`assertJudgeEvidence`, `judge-evidence-authoring.ts`). The line is `judge_evidence_truncated` or `judge_evidence_unavailable` with
 `detail: { unit, cause }`, codes only and never file text. Causes: `excerpt`, `file_bytes`, `total_text`, `file_count`, `not_text`, `record_bytes` (truncated);
-`missing_trusted_file_text`, `no_judge_items` or the record assembly reason (unavailable). The limits are 64 KiB per file, 256 KiB of changed text, 40 files, and
-the 65536-character judge excerpt over the answer and every changed file's path and text, which binds first: author a reference whose changed files are together well
-under it, since a contestant's answer and any extra file it touches count too. The overlay is one per pack, so files that only other implementation units' ideal
+`missing_base_text`, `missing_trusted_file_text`, `no_judge_items` or the record assembly reason (unavailable). The limits are 64 KiB of diff per file, 256 KiB of diff in all, 40 files, and
+the 65536-character judge excerpt over the answer and every changed file's path and diff, which binds first: author a reference whose diff is together well under it
+(a rewritten line counts twice, removed and added), since a contestant's answer and any extra file it touches count too. The overlay is one per pack, so files that only other implementation units' ideal
 results claim are left out (every changed file is graded if that leaves none). A judging policy that lowers `maxExcerptChars` is not seen here.
 
 Paths. `--out`, `--detail-file` and the scratch root must lie outside the checkout (a path under this repository, for example `.claude/tmp/...`, is refused
@@ -2834,6 +2853,12 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
 - A cell is one experiment's unit configuration. A run's grade head is resolved as replay resolves it (one shared
   `resolveGradeHead`); an ambiguous head refuses. Eligible grades: complete graded runs, `invalid_output` as score 0,
   native finals, and a zero the grader fixed (`multiplier` 0, a wrong triage route), which asks no judge. Pending, unavailable, unresolved, excluded and missing grades are counted per kind, never scored.
+- A grade head carrying `coverage.planDrift` (a `bench replay --plan-drift regrade`, not verified under the corrected
+  plan; owner decision 83) is never scored, whatever its status: it is counted as `plan_drift` and listed in the cell's
+  `planDrift` row (run, score, identity and both plan hashes), so it enters no mean, interval, pilot `s_p`, comparison or
+  all-k. A flagged head of an already excluded run (exclusions, or an outcome other than `succeeded`) is counted as
+  `excluded` but still listed in the row. Structural, semantic and judge tallies still cover every current head, as they
+  already do for pending grades.
 - Compatibility: two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
   admission, judge slots). Effort moves `transport.toolPolicyHash` and the cohort's `compositionHash`; a hash is dropped
   only after its preimage matched, so the report needs the retained plan and the composition of both experiments. A

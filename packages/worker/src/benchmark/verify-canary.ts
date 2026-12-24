@@ -16,7 +16,7 @@ import { AuthoringRefusal, newPathParts } from './authoring-shared.js';
 import { imagePresent, vendorMatches } from './contestant-composition.js';
 import { productionDockerPort } from './docker-context.js';
 import { assertJudgeEvidence } from './judge-evidence-authoring.js';
-import { changedFiles, readTreeBlobs, snapshotTree } from './mutation.js';
+import { changedFiles, readTreeBlobs, snapshotTree, underViolation } from './mutation.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import { materializeVerification, type Materialized } from './protected-materialize.js';
 import {
@@ -199,15 +199,23 @@ export async function runVerifyCanary(input: VerifyCanaryInput): Promise<CanaryR
     });
     held.push(reference);
     // After both materializations, so a tree past the snapshot limits keeps its named refusal.
-    const changed = changedFiles(
-      await snapshotTree(base.anchor),
-      await snapshotTree(restore.anchor),
-    );
+    const before = await snapshotTree(base.anchor);
+    const changed = changedFiles(before, await snapshotTree(restore.anchor));
     const blobs = await readTreeBlobs(restore.anchor, changed);
+    const beforeByPath = new Map(before.files.map((f) => [f.path, f]));
+    const originals = await readTreeBlobs(
+      base.anchor,
+      changed.flatMap((f) => beforeByPath.get(f.path) ?? []),
+    );
     assertJudgeEvidence(
       key,
       input.unitId,
-      changed.map((f) => ({ path: f.path, bytes: blobs.get(f.sha256)! })),
+      changed.map((f) => {
+        const file = { path: f.path, bytes: blobs.get(f.sha256)! };
+        if (underViolation(before, f.path)) return file;
+        const original = beforeByPath.get(f.path);
+        return { ...file, base: original ? originals.get(original.sha256)! : null };
+      }),
     );
 
     const journal = new ResourceJournal(
