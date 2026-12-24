@@ -313,6 +313,10 @@ including for later previews from other sources with eligible env values. Finish
 and CLIs without eligible values are unaffected. The partial reason survives stored-report
 replay and appears in the form's partial notes.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
+MCP command/args also match each env value in its URL-cut form (at least eight characters), so an
+env URL repeated there does not show its host.
+When the cut removes shell syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the origin is
+followed by `[withheld]`.
 Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,
 matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an
 unknown opaque or encoded credential can evade recognition. There is no reveal or secret hash.

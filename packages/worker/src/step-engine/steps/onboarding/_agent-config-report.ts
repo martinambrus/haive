@@ -273,7 +273,12 @@ function originsOnly(value: string): string {
     const start = url.indexOf('://') + 3;
     const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
     // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
-    return url.slice(0, start) + authority.slice(authority.lastIndexOf('@') + 1);
+    const at = authority.lastIndexOf('@') + 1;
+    const origin = url.slice(0, start) + authority.slice(at);
+    // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
+    // The space keeps a replay on the origin.
+    const removed = authority.slice(0, at) + url.slice(start + authority.length);
+    return /[|;<>`]|&&|\$\(/.test(removed) ? `${origin} ${WITHHELD}` : origin;
   });
 }
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
@@ -387,6 +392,12 @@ export function extractAgentConfigReport(
     const values = [...cliValues[cliOf(input.path)]];
     const sanitize = sanitizer(report, limits, values, false, envBudget);
     const replaceEnv = envReplacer(values, envBudget);
+    // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
+    // cut. Match that form too, or its host shows.
+    const cuts = values
+      .map(originsOnly)
+      .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
+    const replaceExecution = envReplacer([...values, ...cuts], envBudget);
     const source = sanitize(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
@@ -515,7 +526,7 @@ export function extractAgentConfigReport(
               detail.args = WITHHELD;
             } else {
               // Display only: the checks above keep reading the raw strings.
-              const [command, argumentsPreview] = replaceEnv.parts([
+              const [command, argumentsPreview] = replaceExecution.parts([
                 originsOnly(String(detail.command ?? '')),
                 args.map(originsOnly).join('\n'),
               ]);
@@ -533,7 +544,9 @@ export function extractAgentConfigReport(
               // The args path already cut its URLs, before env replacement.
               detail[field] = previewSafe(
                 field === 'command' && !executionReplaced
-                  ? originsOnly(detail[field])
+                  ? full()
+                    ? ''
+                    : replaceExecution.replace(originsOnly(detail[field]))
                   : detail[field],
               );
             }

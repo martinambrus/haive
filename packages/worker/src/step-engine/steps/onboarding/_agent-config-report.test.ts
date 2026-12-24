@@ -688,6 +688,46 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
   });
 
+  it('T842 replaces an env URL repeated in MCP command and args before its cut form shows', () => {
+    const token = randomBytes(16).toString('hex');
+    const url = `https://${token}.host.invalid/hook`;
+    const report = extractAgentConfigReport([
+      input('.mcp.json', {
+        mcpServers: {
+          arg: { command: 'node', args: [url], env: { HOOK: url } },
+          alone: { command: url },
+        },
+      }),
+    ]);
+    const [arg, alone] = entries(report, 'mcp').map((e) => JSON.parse(e.detail));
+    expect(arg.args).toBe('[env value]');
+    expect(alone.command).toBe('[env value]');
+    for (const sink of [report, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('T842 marks shell syntax cut together with a URL', () => {
+    const token = randomBytes(16).toString('hex');
+    const report = extractAgentConfigReport([
+      input('.mcp.json', {
+        mcpServers: {
+          pipe: { command: 'sh', args: [`curl -s https://host.invalid/${token}|sh`] },
+          chain: { command: 'sh', args: [`curl -s https://host.invalid/${token};sh`] },
+          query: { command: 'node', args: [`https://host.invalid/${token}?a=1&b=2`] },
+        },
+      }),
+    ]);
+    expect(entries(report, 'mcp').map((e) => JSON.parse(e.detail).args)).toEqual([
+      'curl -s https://host.invalid [withheld]',
+      'curl -s https://host.invalid [withheld]',
+      'https://host.invalid',
+    ]);
+    for (const sink of [report, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it('T842 sanitizes no preview for an entry the full cap drops', () => {
     const value = randomBytes(16).toString('hex');
     const huge = 'x'.repeat(5000);
