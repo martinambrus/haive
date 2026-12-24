@@ -12,12 +12,15 @@ import {
 } from '@haive/shared';
 import { RTK_BLOCK_FILES, RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { eq } from 'drizzle-orm';
+import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import type { StepDefinition } from '../../step-definition.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { initGitWorkspace } from '../../../repo/git-init.js';
 import { gitWorkspaceStatus, requireUsableGit } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { forgetResetRemovals, resetRemovalsToStage } from '../onboarding/_reset-removals.js';
 import { commitRecorded, stageNamed, stagedChanges } from '../onboarding/_stage-paths.js';
 import {
   RULES_IMPORT_LINE,
@@ -337,6 +340,29 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
       );
       if (gone) removedPaths.push(rel);
     }
+    const [task] = await ctx.db
+      .select({ repositoryId: schema.tasks.repositoryId })
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, ctx.taskId))
+      .limit(1);
+    const repositoryId = task?.repositoryId ?? null;
+    const reset = repositoryId
+      ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
+      : { remove: [], keep: [], pending: false };
+    for (const rel of reset.remove) {
+      if (!removedPaths.includes(rel)) removedPaths.push(rel);
+    }
+    if (reset.remove.length > 0) {
+      ctx.logger.info(
+        { count: reset.remove.length },
+        'upgrade-commit: staging files an onboarding reset removed',
+      );
+    }
+    const forgetResetRecord = async (): Promise<void> => {
+      if (reset.pending && repositoryId) {
+        await forgetResetRemovals(ctx.db, repositoryId, reset.keep, warnings, ctx.logger);
+      }
+    };
     if (existingPaths.length === 0 && removedPaths.length === 0) {
       warnings.push('no upgrade files found to stage');
       return { commitPerformed, commitSha, stagedPaths, warnings };
@@ -404,12 +430,14 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
 
       if (staged.length === 0) {
         warnings.push('no changes to commit (files already committed or identical)');
+        await forgetResetRecord();
         return { commitPerformed, commitSha, stagedPaths, warnings };
       }
 
       const { stdout } = await gitExec(['rev-parse', 'HEAD'], { cwd: ctx.repoPath });
       commitSha = stdout.trim();
       commitPerformed = true;
+      await forgetResetRecord();
     } catch (err) {
       const message = safeErrorMessage(err);
       ctx.logger.warn({ err }, 'upgrade-commit failed');
