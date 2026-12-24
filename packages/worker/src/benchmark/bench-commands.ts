@@ -1429,10 +1429,12 @@ async function recover(ctx: Ctx): Promise<number> {
       ...new Set([accountRef, judgeAccountRef].filter((ref): ref is string => ref !== undefined)),
     ];
     let complete = true;
+    const observationIds = [...(await listRunIds(store, experimentId)), ...judgeIds];
     for (const [index, ref] of (refs.length > 0 ? refs : [undefined]).entries()) {
       const report = await deps.recoverResources({
         experimentId,
-        runIds: index === 0 ? [...(await listRunIds(store, experimentId)), ...judgeIds] : [],
+        runIds: index === 0 ? observationIds : [],
+        observationIds,
         scopesParent: path.join(artifacts.root, 'scopes'),
         ...(index === 0 ? { probeRoot: artifacts.root } : {}),
         ...(ref === undefined ? {} : { accountRef: ref, registryDir, helperImageId }),

@@ -73,6 +73,8 @@ async function world() {
   return { w, store, root, broker, requests, docker, recoverResources, bench };
 }
 
+const held = (x: Awaited<ReturnType<typeof world>>) => new Set(x.w.store.rows.keys());
+
 describe('bench recover judges', () => {
   it('settles only stamped judges unknown and recovers every judge scope by exact observation id', async () => {
     const x = await world();
@@ -124,7 +126,10 @@ describe('bench recover judges', () => {
     expect(result.code).toBe(0);
     expect(result.lines.slice(1).map((line) => line.role)).toEqual(['contestant', 'judge']);
     expect(result.lines[0]!.judges).not.toHaveProperty('credential');
-    expect(x.broker.recover.mock.calls).toEqual([['contestant'], ['judge']]);
+    expect(x.broker.recover.mock.calls).toEqual([
+      ['contestant', held(x)],
+      ['judge', held(x)],
+    ]);
     expect(x.requests[1]!.runIds).toEqual([]);
   });
 
@@ -178,7 +183,10 @@ describe('bench recover judges', () => {
       helper,
     ]);
     expect(result.code).toBe(3);
-    expect(x.broker.recover.mock.calls).toEqual([['contestant'], ['judge']]);
+    expect(x.broker.recover.mock.calls).toEqual([
+      ['contestant', held(x)],
+      ['judge', held(x)],
+    ]);
     expect(result.lines[2]).toMatchObject({
       result: 'resources',
       role: 'judge',
@@ -216,7 +224,7 @@ describe('bench recover judges', () => {
     expect(result.lines[0]).toMatchObject({
       judges: { credential: { status: 'not_recovered', code: 'judge_account_ref_missing' } },
     });
-    expect(x.broker.recover.mock.calls).toEqual([['contestant']]);
+    expect(x.broker.recover.mock.calls).toEqual([['contestant', held(x)]]);
   });
 
   it('reports the missing judge ref when resource recovery is unavailable', async () => {
@@ -245,7 +253,7 @@ describe('bench recover judges', () => {
       problems: [],
       credential: { ref: 'judge', status: 'recovered' },
     });
-    expect(x.broker.recover.mock.calls).toEqual([['judge']]);
+    expect(x.broker.recover.mock.calls).toEqual([['judge', held(x)]]);
     x.broker.recover.mockClear();
     const shared = await x.bench([
       '--account-ref',
@@ -256,7 +264,7 @@ describe('bench recover judges', () => {
     ]);
     expect(shared.code).toBe(0);
     expect(shared.lines.slice(1).map((line) => line.role)).toEqual(['contestant']);
-    expect(x.broker.recover.mock.calls).toEqual([['shared']]);
+    expect(x.broker.recover.mock.calls).toEqual([['shared', held(x)]]);
   });
 
   it('refuses an unrecoverable judge ref before opening the store or writing', async () => {
