@@ -1754,7 +1754,7 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 ### T896 · FNF[upgrade-rules-removal] · An upgrade that removes a whole rules file Haive created leaves it in HEAD
 
-status: open 2026-12-24 · kind: fix · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:10Z · last: 2026-12-24T22:10Z · (reproduce, then fix) · filed 2026-12-24 · kind: fix · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P3
 
 `onboarding-upgrade/02-upgrade-apply.ts` ~:1445-1446 lists a rules file it removes whole (one Haive created) in `writtenPaths`, not `deletedPaths`, so `03-upgrade-commit` never stages the deletion and HEAD keeps the file: the same symptom as T892 (task worktrees show the old file). PRE-EXISTING (also before af823e260). Fix direction: list it in `deletedPaths` as well; 03 already re-checks that a removal is gone from disk before staging it. Needs a red-first control with a real git fixture.
 
