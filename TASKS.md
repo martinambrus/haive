@@ -1624,7 +1624,7 @@ The graph captures the pointer on every press, so the browser sends the click to
 
 ### T884 · fix · The installer gives up when GitHub's API refuses one request
 
-status: in review 2026-12-24 (#1624, branch `fix/t884-installer-latest`; also stops `next` on an empty release list under Windows PowerShell 5.1) · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
+status: done 2026-12-24 (#1624 `288a1ad60`; also stops `next` on an empty release list under Windows PowerShell 5.1; ships with the next release, nothing to install) · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
 
 `install/install.sh` ~:205 and `install/install.ps1` ~:197 ask the anonymous GitHub API for the latest release once, hide the reason of a failure and stop with "Check your network". The API allows 60 anonymous requests an hour per address, so a shared runner or a large office can use them up. That the two CI failures were this limit is likely, not proven: the log holds no reason. Fix: fall back to the redirect of `github.com/<repo>/releases/latest`, which does not go through the API, and name the limit in the message. `next` has no such page and keeps the API.
 
@@ -1646,13 +1646,13 @@ The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/N
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
-status: open · kind: fix · found: T876 statistics driver (2026-12-23) · priority: P4
+status: in review 2026-12-24 (#1626, branch `fix/t881-stats-contrast`; 85 classes to neutral-400 and a source test pinning the floor; Greptile 5/5 after one P2, a colour override left as a no-op) · kind: fix · found: T876 statistics driver (2026-12-23) · priority: P4
 
 PRE-EXISTING. Labels, hints and empty states of the statistics page use neutral-500, 600 or 700, below the neutral-400 floor `docs/architecture/statistics.md` states for its files-read card: 69 lines of `modules/statistics/src/web/stats-page.tsx`, `components/stat-tile.tsx` ~:45,60 and `components/ranked-bars.tsx` ~:51,70,79,97. Fix direction: raise text to neutral-400 in the two shared components first, then the page; leave borders and backgrounds alone; check every tab in a browser.
 
 ### T882 · FNF[tooling-save-pins-defaults] · saving any repository tooling setting pins today's defaults
 
-status: open · kind: fix · found: T876 live check (2026-12-23) · priority: P4
+status: in review 2026-12-24 (#1628, branch `fix/t882-tooling-save-defaults`; Save sends the three fields only when changed; Greptile 5/5) · kind: fix · found: T876 live check (2026-12-23) · priority: P4
 
 PRE-EXISTING. Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:405-440), so one save of any setting turns `review_dimensions`, `lsp_servers` and `lsp_server_versions` from NULL into today's defaults. NULL means all review dimensions, so such a repository never picks up one added later. Fix direction: send only fields the person changed.
 
@@ -1668,7 +1668,7 @@ Measured live, dev build, a completed task with 182 step cards, 30 s each, 15 po
 
 ### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
 
-status: in review 2026-12-24 (#1625, branch `fix/tests-per-package-runner`, rebased onto #1606; review 1 fixed: a types-only runner import, wall-time assertions) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: done 2026-12-24 (#1625 `a2e733fab`, deployed 11:34Z; review 1 fixed: a types-only runner import, wall-time assertions) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. `08b-test-management` detects a framework only by a config file at the workspace root (`scanTestInfra`), and `primary` is the first one found. In a monorepo with a root `playwright.config.ts` and one `vitest.config.ts` per package, it finds `playwright` and `pkg-script`, so every changed unit test is handed to `npx playwright test`. Measured on T822: round 0 could not collect the Vitest files; in round 5 the related test was a real browser test whose `webServer` needs Docker, which a sandbox does not have. The run died with `Process from config.webServer was not able to start`, the tester agent said so on each of its 5 passes, and the step then opened an implementation round.
 
@@ -2082,7 +2082,7 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+6)
 
-status: open for items 2 and 3 (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
+status: open for items 2, 3, 6 and the wall-time entry; items 4, 5 and the 2026-12-24 enforcement entry in review 2026-12-24 (#1629, branch `fix/t815-flaky-tests`) (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
 `packages/shared/test/egress-guard.test.ts:1310` ("is cancelled once when the deadline falls, and the call fails as request-timeout") measured `elapsed = Date.now() - startedAt` as -265 ms and failed `toBeGreaterThanOrEqual(250)`: the wall clock stepped back (a WSL clock correction). It passed on origin/main and on an isolated rerun. The file has 10 `Date.now() - ` measurements. Fix: measure elapsed with `performance.now()` (monotonic) across the file.
 
@@ -2616,7 +2616,7 @@ status: done 2026-11-26, #1346 (e8a0fa2d4, deployed with `pnpm docker libs`); ow
 
 ### T721 · The Claude usage grant reaches sandbox environments
 
-status: open (items 2, 3, 5 and 14; item 4 done 2026-12-24; item 5 in review #1623; item 1 done #1281; items 6-9 done by #1300, 9cc4e4382, deployed 2026-11-21 04:30Z; items 10-13 done by #1504, dc26e1f3a, deployed 2026-12-18 09:37Z) · kind: security · found: login-set design (T720) 2026-11-19 · priority: P3 (was P1 until #1281)
+status: open (items 2, 3 and 14; item 4 done 2026-12-24; item 5 done 2026-12-24, #1623 `0e92d3287`, deployed 11:22Z, no claude-code API-key row on the dev install so the tests carry it; item 1 done #1281; items 6-9 done by #1300, 9cc4e4382, deployed 2026-11-21 04:30Z; items 10-13 done by #1504, dc26e1f3a, deployed 2026-12-18 09:37Z) · kind: security · found: login-set design (T720) 2026-11-19 · priority: P3 (was P1 until #1281)
 
 `resolveProviderSecrets` returns every secret of a provider row (`worker/src/secrets/provider-secrets.ts:5-22`). The run path merges them into the container environment (`worker/src/queues/cli-exec/handlers.ts` ~:350-354, `exec-core.ts:732`, `sandbox/docker-runner.ts:474-475`), and so do the probe, the terminal and the image checks. A claude-code row with a usage connection therefore hands `CLAUDE_USAGE_OAUTH`, an OAuth refresh token whose scope includes `org:create_api_key` (`shared/src/cli-providers/claude-oauth.ts:35`), to every sandbox run, where repository code can read it. Only the worker's usage poller needs it. PRE-EXISTING. Live proof on the dev install 2026-11-19, names only: before the fix the env resolver returned `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_USAGE_OAUTH` for the run row; after it, `CLAUDE_CODE_OAUTH_TOKEN` alone, and the poller's by-name read still returned the grant.
 
