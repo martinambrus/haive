@@ -16,6 +16,7 @@ import Link from 'next/link';
 import { startTaskWithAttachmentConfirmation } from '@/lib/start-task';
 import { ragUsageStyle } from '@/lib/rag-usage';
 import { showsToolUsage } from '@/lib/call-log-cells';
+import { keepEqual, keepUnchangedRows } from '@/lib/keep-unchanged';
 import { useParams } from 'next/navigation';
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormSchema } from '@haive/shared';
@@ -870,6 +871,16 @@ export default function TaskDetailPage() {
     stepId: string;
     message: string;
   } | null>(null);
+  // What the step cards call. Refilled on every render; see stepCardPropsEqual.
+  const cardActionsRef = useRef<{
+    submitStep: typeof submitStep;
+    runStepAction: typeof runStepAction;
+    retryStepById: (stepId: string) => Promise<void>;
+    stopActiveCli: typeof stopActiveCli;
+    openCliLoginForStep: typeof openCliLoginForStep;
+    changeStepProvider: typeof changeStepProvider;
+    toggleAutoContinue: typeof toggleAutoContinue;
+  } | null>(null);
   const stepsContainerRef = useRef<HTMLDivElement>(null);
   // Composite "what we last scrolled for" = `${activeStepId}|head|term`. Tracks
   // both the active step AND whether its terminal had appeared, so the scroll
@@ -948,9 +959,16 @@ export default function TaskDetailPage() {
       if (!current()) return;
       scope.applied = request;
       setDerivedWarnings(data.warnings);
-      setTask({ ...data.task, budget: data.budget ?? null });
+      setTask((prev) => ({
+        ...data.task,
+        cliProviderRestrictions: keepEqual(
+          prev?.cliProviderRestrictions,
+          data.task.cliProviderRestrictions,
+        ),
+        budget: data.budget ?? null,
+      }));
       setTestChecks(data.testChecks);
-      setSteps(data.steps);
+      setSteps((prev) => keepUnchangedRows(prev, data.steps));
       setDeadSteps(data.dead?.steps ?? []);
       setStop(data.stop ?? null);
       setUpcomingCliSteps(data.upcomingCliSteps ?? []);
@@ -1767,6 +1785,19 @@ export default function TaskDetailPage() {
     }
   }
 
+  cardActionsRef.current = {
+    submitStep,
+    runStepAction,
+    retryStepById: async (stepId) => {
+      const target = steps.find((s) => s.stepId === stepId);
+      if (target) await runStepAction(target, 'retry');
+    },
+    stopActiveCli,
+    openCliLoginForStep,
+    changeStepProvider,
+    toggleAutoContinue,
+  };
+
   // Takeover only when there is nothing to show. A refresh that fails while the
   // task is on screen is not a load failure: swapping the page for a red box
   // would tear down the step cards and their live terminals over a hiccup that
@@ -2407,7 +2438,8 @@ export default function TaskDetailPage() {
         />
       )}
 
-      {tab === 'steps' && (
+      {/* The card actions act on the route's task, so another task's cards must not stay up. */}
+      {tab === 'steps' && task.id === id && (
         <div ref={stepsContainerRef} className="flex flex-col gap-3">
           {steps.length === 0 && !taskFinished && (
             <div className="text-sm text-neutral-500">{noStepsMessage(task)}</div>
@@ -2467,22 +2499,21 @@ export default function TaskDetailPage() {
                     }
                     submitting={submitting === step.stepId}
                     submitError={submitErrorFor(submitError, step.stepId)}
-                    onSubmit={(values) => submitStep(step, values)}
+                    onSubmit={(values) => cardActionsRef.current!.submitStep(step, values)}
                     actionBusy={stepActionBusy === step.stepId}
                     actionError={
                       stepActionError?.stepId === step.stepId ? stepActionError.message : null
                     }
-                    onAction={(action, opts) => runStepAction(step, action, opts)}
-                    onRetryStep={async (sid) => {
-                      const target = steps.find((s) => s.stepId === sid);
-                      if (target) await runStepAction(target, 'retry');
-                    }}
+                    onAction={(action, opts) =>
+                      cardActionsRef.current!.runStepAction(step, action, opts)
+                    }
+                    onRetryStep={(sid) => cardActionsRef.current!.retryStepById(sid)}
                     canStop={taskCanStop(task, {
                       stepRunning: step.status === 'running' || step.status === 'waiting_cli',
                       currentStepStatus: step.id === pointedStep?.id ? step.status : null,
                     })}
-                    onStop={() => void stopActiveCli()}
-                    onCliLogin={() => openCliLoginForStep(step)}
+                    onStop={() => void cardActionsRef.current!.stopActiveCli()}
+                    onCliLogin={() => cardActionsRef.current!.openCliLoginForStep(step)}
                     providers={providers}
                     providerRestrictions={task.cliProviderRestrictions}
                     taskCliProviderId={task.cliProviderId ?? null}
@@ -2492,7 +2523,7 @@ export default function TaskDetailPage() {
                       stepProviderError?.stepId === step.stepId ? stepProviderError.message : null
                     }
                     onChangeCli={(cliProviderId, role, effortLevel, remember) =>
-                      changeStepProvider(
+                      cardActionsRef.current!.changeStepProvider(
                         step.stepId,
                         cliProviderId,
                         role,
@@ -2504,7 +2535,7 @@ export default function TaskDetailPage() {
                     autoContinue={task.autoContinue}
                     autoContinueBusy={autoContinueBusy}
                     showAutoContinue={step.id === currentStep?.id}
-                    onToggleAutoContinue={() => void toggleAutoContinue()}
+                    onToggleAutoContinue={() => void cardActionsRef.current!.toggleAutoContinue()}
                   />
                 </div>
               );
@@ -4663,15 +4694,11 @@ function StepCardImpl({
   );
 }
 
-// StepCard's handler props (onSubmit/onAction/…) are inline arrows recreated on
-// every TaskDetailPage render, so a default React.memo never bails. They are pure
-// derivations of the data props, and the 2s status poll re-renders every card with
-// fresh handlers anyway — so the equality check safely skips them and compares only
-// the data props. Net effect: the 1s user-active timer tick at the page root stops
-// re-rendering all N step cards; only the active card (whose userActiveDisplayMs
-// changes each second) re-renders. (Verified: the handlers close over only id/api/
-// reload/setters/steps — none over the sub-2s timer state — so a skipped handler is
-// never staler than the 2s poll that refreshes them.)
+// StepCard's handler props are inline arrows, new on every TaskDetailPage render, so the
+// comparator skips them. A card whose data does not change keeps the handlers of its last
+// render for as long as that lasts. So a handler may capture only the card's own `step`
+// (a compared prop) and must reach everything else through cardActionsRef: a page function
+// or a list such as `steps` named in the arrow itself would be read as it was back then.
 const STEP_CARD_FN_PROPS = new Set<keyof StepCardProps>([
   'onSubmit',
   'onAction',
