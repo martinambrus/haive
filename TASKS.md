@@ -1725,6 +1725,14 @@ Found, not fixed (PRE-EXISTING):
 
 PR 3 adds the prompt lines when the run starts, not at dispatch as the design had it, because only the start knows whether the server is declared. Owed after the install: a live agy run on a PHP repository with an environment image, codex from 2026-12-27, and gemini after a login.
 
+### T889 · design · A benchmark unit can be authored whose judged points the judge can never score
+
+status: open 2026-12-24 · kind: design (benchmark authoring check) · found: T865 driver (2026-12-24, ledger `.claude/tmp/codex-run/NIGHT-1224/t865/ledger.md`), measured by the session on stored grade results (counts only) · priority: P2 (before the 12-27 units are authored)
+
+The implementation grader marks every judge item `truncated` when any changed file was cut (`modules/benchmarks/src/graders/implementation.ts` ~:147 `sourceTruncated`, fed by `packages/worker/src/benchmark/grade-inputs.ts` ~:7-13: 64 KiB per file, 256 KiB of changed text, 40 files), and `buildJudgePrompt` refuses the whole prompt `truncated` when any item is (`modules/benchmarks/src/judge/prompt.ts` ~:204). It fails safe (no score, never a wrong one), but nothing catches it at authoring. Measured: on `php-reference-gemini-v2`, all 10 implement-a runs of 2026-12-23 had their only judged item truncated, so that unit's judged points were never scorable; implement-b's 14 runs never were. A unit whose natural fix edits a large file therefore loses its judged points for every contestant, and a model that writes larger changes loses them where another keeps them, which skews a comparison.
+
+Fix direction (recommended): an authoring-time refusal. Grade the unit's reference solution through the same grade inputs and refuse the unit (`judge_evidence_truncated` or `judge_evidence_unavailable`) when any judged item would be truncated or unavailable, next to the existing verify-canary check; and state the limits in the 12-27 authoring brief. Alternative (a mechanism change, needs its own design): give the judge the changed hunks with context instead of whole files, so a large file no longer truncates. Raising the byte limits alone only moves the edge.
+
 ### T874 · design · New scoring points for the three triage benchmark units
 
 status: open 2026-12-22 · kind: design (benchmark key content) · found: T867 pilot, blind agy check 2026-12-22 · priority: P3 · owner set the triage units aside (decision 52)
