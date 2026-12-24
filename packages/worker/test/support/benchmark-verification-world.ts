@@ -43,7 +43,7 @@ import { example, provider } from './benchmark-capture-example.js';
 import { makeCohort, makePack } from './benchmark-bench-support.js';
 import { FakeEgressDocker } from './benchmark-egress-fake-docker.js';
 import { BASE_CANDIDATE, FakeDocker, GRADING_KEY, made, php, tmp } from './benchmark-verify-kit.js';
-import { vendorWithPlan, verificationPack } from './benchmark-verification-pack.js';
+import { vendorWithPlan, verificationPack, withGradingKey } from './benchmark-verification-pack.js';
 
 const hex = (n = 16) => randomBytes(n).toString('hex');
 
@@ -231,11 +231,13 @@ export async function verificationWorld(opts: WorldOptions = {}) {
     },
     objects: ex.ref.objects,
   } as unknown as Pack;
-  const pack = verificationPack(base, {
-    plan,
-    reference: opts.reference ? { overlay: { 'src/App.php': REF_APP } } : null,
-    ...opts.pack,
-  });
+  const pack = withGradingKey(
+    verificationPack(base, {
+      plan,
+      reference: opts.reference ? { overlay: { 'src/App.php': REF_APP } } : null,
+      ...opts.pack,
+    }),
+  );
 
   const secret = hex(24);
   const events: string[] = [];

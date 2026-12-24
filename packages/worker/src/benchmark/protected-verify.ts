@@ -28,6 +28,7 @@ import {
   type Invocation,
   type InvocationResult,
 } from './verify-run.js';
+import { isLintedFile } from './verification-paths.js';
 
 const log = logger.child({ module: 'benchmark-protected-verify' });
 
@@ -99,8 +100,8 @@ export type ProtectedVerifyResult =
  * the first container and the grading tree is a read-only bind under uid 65534; the grading and
  * vendor trees are not re-hashed after the run. `actualFiles` must list files that exist in the
  * candidate tree (a deleted file listed there is linted from a missing path and recorded failed);
- * the supervisor lints `.php` files only, so a key whose lint extensions differ needs them
- * plumbed through (not built).
+ * the supervisor lints `.php` files and those ending in `lintExtensions`, the same list the
+ * materializations were given.
  *
  * Contract: `journal` must be dedicated to this verification unless `limits.cleanup.role` is
  * `VERIFY_ROLE`: `cleanupJournalled` settles EVERY journalled container, network and volume, and a
@@ -120,6 +121,7 @@ export type ProtectedVerifyInput = {
   plan: VerificationPlan;
   actualFiles: string[];
   reportedFiles: string[];
+  lintExtensions?: readonly string[];
   docker: DockerPort;
   journal: ResourceJournal;
   signal?: AbortSignal;
@@ -240,7 +242,7 @@ async function runPlan(
   let rejectedLint: string[];
   try {
     const { safe, unsafe } = splitLintPaths(
-      target.actualFiles.filter((file) => file.endsWith('.php')),
+      target.actualFiles.filter((file) => isLintedFile(file, input.lintExtensions)),
     );
     rejectedLint = unsafe;
     invocations = buildInvocations(input.plan, safe, new Set(materialized.droppedFiles), maxLint);

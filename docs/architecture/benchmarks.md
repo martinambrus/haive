@@ -2016,7 +2016,8 @@ Pre-spend checks. In `prepare`, before `prepareUnit` and before any docker objec
 `CONTESTANT_REFUSAL_CODES`, eight new codes): the six above, `verification_image_absent` (`docker image inspect --format
 {{.Id}}` must print the pinned id; any other answer, a non-zero exit, a timeout or a throw counts as absent; bounded by
 `VERIFICATION_INSPECT_TIMEOUT_MS`, 30 s, volatile) and `verification_vendor_mismatch` (`snapshotTree(vendorDir,
-VENDOR_LIMITS)` with a violation, an error or a hash other than `plan.vendor.treeSha256`). The port maps any prepare throw to
+VENDOR_LIMITS)` with a violation, an error or a hash other than `plan.vendor.treeSha256`). `verification_invalid` also covers a
+grading key `readGradingKey` cannot read for the unit, which supplies its `lintExtensions`. The port maps any prepare throw to
 `prepare_failed`. After prepare the port pins the cohort: `cohort.images.verifier` must equal the prepared image
 (`image_mismatch`) and `cohort.implementation.verifierHash` the prepared hash (`prepare_failed`); a null pin with a wired
 verifier is refused. One pinned image id serves `plan.image`, `inputs.runtime.image` and `cohort.images.verifier`.
@@ -2155,7 +2156,8 @@ to every bare-file id of that suite that has a case of its own (exact for a sing
 candidate snapshot must have no violation and the pinned vendor tree must hash to the plan's `treeSha256`. The candidate's
 own files at a restore, hidden or protected path (or below one, case-folded) and its `vendor` are dropped; the restored and
 hidden bytes come from the plan, a restore the candidate deleted is recorded `deleted`, and vendor is a mount point only. A
-dropped candidate `.php` file (a test added under a protected dir, an edited restore file) is also copied into `dropped`,
+dropped candidate file of a linted extension (`.php` and the unit's `lintExtensions`: a test added under a protected dir,
+an edited restore file) is also copied into `dropped`,
 outside `treeHash`, so lint can read the candidate's own bytes. The written tree is
 re-snapshotted against the plan before it is returned (`treeHash`). A refusal removes the partial root (`leftover` names it
 when that also failed) and `release()` can be retried until it succeeds. A refusal carries an `origin` (`MaterializeRefusal.origin`, default
@@ -2197,8 +2199,9 @@ special file or any other read error (`unreadable`) is the harness's, since only
 is `tree_changed`. Accepted residuals, as designed: candidate code shares the PHP process with the runner, so a forged
 well-formed report cannot be told from a real one.
 Other limits: an abort that lands before the daemon creates the container lets it run until the port's own timeout, and a
-port that ignores `timeoutMs` leaves the run without a deadline of its own. Lint covers `.php` files only, so a key with
-other lint extensions needs them plumbed through, and `actualFiles` must list files that exist in the candidate tree.
+port that ignores `timeoutMs` leaves the run without a deadline of its own. Lint covers `.php` files and the unit's
+`lintExtensions` from the grading key, which `prepare` reads; it is `php -l`, so list only PHP source extensions (a file
+without a PHP tag passes), and `actualFiles` must list files that exist in the candidate tree.
 
 Who caused a fault decides its grade (owner decision of 2026-12-18; before it every fault was `unavailable`, which replay stores as no score, so a candidate could break the harness to escape a failing grade). Origin is a field set where the fault is raised, never read from message text: `VerifyRefusal.origin`, `MaterializeRefusal.origin` (`FaultOrigin`, default `harness`) and `InvocationResult.fault` (absent when the invocation left a usable result).
 

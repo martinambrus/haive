@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CacheTtl } from '@haive/shared';
 import { visitCredentials } from '@haive/shared/credential-scan';
 import type { Pack } from '@haive/module-benchmarks/contracts';
+import { readGradingKey, unitOf } from '@haive/module-benchmarks/graders';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import type { TransportPolicy } from '../cli-adapters/transport-policy.js';
 import { CAPTURE_RAG_MODE, ragMcpWired } from '../sandbox/rag-mode.js';
@@ -109,6 +110,8 @@ export interface PreparedVerificationState extends PreparedVerification {
   source: VerificationSource;
   pack: Pack;
   unitId: string;
+  /** The grading unit's own lint extensions; nothing else of the key is kept. */
+  lintExtensions: readonly string[];
 }
 
 export async function imagePresent(docker: DockerPort, image: string): Promise<boolean> {
@@ -170,7 +173,7 @@ async function verifyCandidate(input: {
   blobs: ReadonlyMap<string, Buffer>;
 }): Promise<VerifierMembers> {
   const { state, deps, scope, repoPath, changed, blobs } = input;
-  const { source } = state;
+  const { source, lintExtensions } = state;
   const bounded = await scope.bounded(async (signal): Promise<VerifierMembers> => {
     await ensureDirNoFollow(scope.scopeDir, 'verify', { mode: 0o700 });
     const scratchParent = path.join(scope.scopeDir, 'verify');
@@ -184,6 +187,7 @@ async function verifyCandidate(input: {
           vendorAnchor: deps.vendorDir,
           plan: source.plan,
           scratchParent,
+          lintExtensions,
         });
       } catch (err) {
         if (err instanceof MaterializeRefusal)
@@ -211,6 +215,7 @@ async function verifyCandidate(input: {
           vendorAnchor: deps.vendorDir,
           plan: source.plan,
           scratchParent,
+          lintExtensions,
         });
         held.push(reference);
       }
@@ -222,6 +227,7 @@ async function verifyCandidate(input: {
         plan: source.plan,
         actualFiles: changed.map((f) => f.path),
         reportedFiles: reportedFilesOf(input.answer),
+        lintExtensions,
         docker: scope.docker,
         journal: scope.journal,
         signal,
@@ -294,12 +300,19 @@ export function createContestant(
           refuse('verification_image_absent');
         if (!(await vendorMatches(deps.verification.vendorDir, source.plan.vendor.treeSha256)))
           refuse('verification_vendor_mismatch');
+        let lintExtensions: string[];
+        try {
+          lintExtensions = unitOf(readGradingKey(pack), snapshot.unitId).lintExtensions ?? [];
+        } catch {
+          return refuse('verification_invalid');
+        }
         verification = {
           image: source.image,
           verifierHash: source.verifierHash,
           source,
           pack,
           unitId: snapshot.unitId,
+          lintExtensions,
         };
       }
 

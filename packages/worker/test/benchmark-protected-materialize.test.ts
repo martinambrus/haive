@@ -614,6 +614,15 @@ describe('protected materialization: dropped candidate files keep their bytes fo
     expect(await modeOf(path.join(got.dropped, 'tests'))).toBe(0o755);
   });
 
+  it('copies a dropped file of an extra lint extension only when it is asked for', async () => {
+    const spec = { ...CANDIDATE, 'tests/helper.inc': ADDED };
+    const without = await run(await fixture(spec));
+    expect(without.droppedFiles).not.toContain('tests/helper.inc');
+    const got = await run(await fixture(spec), { lintExtensions: ['.inc'] });
+    expect(got.droppedFiles).toContain('tests/helper.inc');
+    expect(await read(got.dropped, 'tests/helper.inc')).toBe(ADDED);
+  });
+
   it('copies no dropped .txt, candidate vendor file or .git entry', async () => {
     const fx = await fixture(dirtySpec());
     const got = await run(fx);
