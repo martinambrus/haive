@@ -256,6 +256,7 @@ async function computeUnregisteredGitlinks(
     return added.filter((p) => !registered.has(p));
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);
+    await removeNoFollow(os.tmpdir(), `${name}.lock`).catch(() => false);
   }
 }
 

@@ -272,6 +272,24 @@ describe('unregisteredGitlinks', () => {
     expect(await git(repo, ['ls-files', '-s'])).toBe(index);
   });
 
+  it('removes the scratch index lock a failed add leaves behind', async () => {
+    const repo = await outer();
+    await nestedRepo(repo, 'nested');
+    const scratch = await mkdtemp(path.join(tmpdir(), 'gitlink-lock-'));
+    cleanups.push(() => rm(scratch, { recursive: true, force: true }));
+    const fake = await failGit(['add'], { lockIndex: true });
+    cleanups.push(fake.restore);
+    const saved = process.env.TMPDIR;
+    try {
+      process.env.TMPDIR = scratch;
+      await expect(find(repo)).rejects.toThrow(/git add/);
+      expect(await readdir(scratch)).toEqual([]);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  });
+
   it('accepts an empty outer repository before its first commit', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'gitlink-unborn-'));
     cleanups.push(() => removeNoFollow(tmpdir(), path.basename(dir), { recursive: true }));
