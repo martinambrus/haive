@@ -119,7 +119,32 @@ const publicSecretChanges = {
     ],
   ],
 };
+// The uninstaller's `--purge` of unnamed volumes, covered by the uninstall-*.test.mjs files.
+function withoutAnonymousVolumes(text) {
+  const additions = [
+    /^# An image can declare[\s\S]*?(?=^# `down` first)/m,
+    /^  for v in \$ANONYMOUS_VOLUMES; do\n.*\n  done\n|^  foreach \(\$v in \$anonymousVolumes\).*\n/m,
+    /^  case " \$ANONYMOUS_VOLUMES ".*\n| \+ \$anonymousVolumes(?= \})/m,
+  ];
+  for (const addition of additions) {
+    assert.match(text, addition);
+    text = text.replace(addition, '');
+  }
+  return text;
+}
 function approvedPublicSecrets(lang, text) {
+  if (lang === 'sh') {
+    // `version` asks this install's own port.
+    const old = '  version) curl -fsS http://localhost:${HAIVE_API_PORT:-3001}/version; echo ;;\n';
+    const fixed = `  version)
+    # This install's port, not the shell's: a second install on the machine would ask the first.
+    # Read, not sourced: a path with a space in .env is not valid shell.
+    port=$(sed -n 's/^HAIVE_API_PORT=[^0-9#]*\\([0-9]*\\).*/\\1/p' .env | head -1)
+    curl -fsS "http://localhost:\${port:-3001}/version"; echo ;;
+`;
+    assert.ok(text.includes(old), 'baseline contains the version command');
+    text = text.replace(old, () => fixed);
+  }
   for (const [before, after] of publicSecretChanges[lang]) {
     assert.ok(text.includes(before), `baseline contains ${before}`);
     text = text.replace(before, after);
@@ -871,6 +896,28 @@ command() (
           for (const value of forbidden) assert.ok(!argv.includes(value), value);
           if (missingKey)
             assert.ok(readFileSync(join(f.root, 'updater-env'), 'utf8').endsWith('\n\n'));
+        } finally {
+          f.clean();
+        }
+      });
+    }
+  }
+  if (lang === 'sh') {
+    for (const publicInstall of [true, false]) {
+      check(`version asks this install's port, not the shell's (public=${publicInstall})`, () => {
+        const f = fixture(lang, { publicInstall });
+        try {
+          assert.equal(f.install().status, 0);
+          const envPath = join(f.dir, '.env');
+          writeFileSync(
+            envPath,
+            readFileSync(envPath, 'utf8').replace(/^HAIVE_API_PORT=.*$/m, 'HAIVE_API_PORT=4517'),
+          );
+          f.env.HAIVE_API_PORT = '3001';
+          const result = f.invoke(join(f.dir, 'haive'), ['version']);
+          assert.equal(result.status, 0, result.stdout + result.stderr);
+          const asked = readFileSync(join(f.root, 'network-calls'), 'utf8').trim().split('\n');
+          assert.match(asked.at(-1), /http:\/\/localhost:4517\/version$/);
         } finally {
           f.clean();
         }
@@ -1974,6 +2021,7 @@ command() (
               .replace('|recover-admin --email <addr> [--user-id <id>] [--force]', ''),
           );
         }
+        if (name === names[2]) actual = Buffer.from(withoutAnonymousVolumes(actual.toString()));
         assert.deepEqual(actual, expected[name], name);
       }
       assert.equal(f.invoke(join(f.dir, names[1]), upgradeArgs).status, 0);

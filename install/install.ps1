@@ -920,6 +920,38 @@ if (-not $Yes) {
   if ($reply -ne $id) { Write-Host "aborted."; exit 1 }
 }
 
+# An image can declare a volume compose mounts nothing on (Postgres: /var/lib/postgresql), and
+# Docker then creates an unnamed one. Only a container says whose it is, so they are listed while
+# the containers still exist. Not `down -v`: that also takes the shared, globally named volumes.
+# A listing that fails is not an empty one: `down` would then remove the containers that name
+# these volumes, and the closing check would never see them. So stop before anything is removed.
+function Stop-Discovery([string]$What) {
+  Write-Host "Could not list the containers of the Haive install '$id' ($What), so nothing was removed."
+  Write-Host "Check that Docker is answering, then run this again."
+  exit 1
+}
+function Split-Lines([string]$Text) { @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+$anonymousVolumes = @()
+if ($Purge) {
+  $mine = @()
+  foreach ($filter in @("label=com.docker.compose.project=$project", "name=^$id-")) {
+    $r = Invoke-Native docker @('ps', '-aq', '--filter', $filter) -Capture
+    if ($r.ExitCode -ne 0) { Stop-Discovery "docker ps --filter $filter" }
+    $mine += Split-Lines $r.Output
+  }
+  foreach ($c in @($mine | Sort-Object -Unique)) {
+    $r = Invoke-Native docker @('inspect', $c, '--format', '{{range .Mounts}}{{println .Name}}{{end}}') -Capture
+    if ($r.ExitCode -eq 0) {
+      $anonymousVolumes += @(Split-Lines $r.Output | Where-Object { $_ -cmatch '^[0-9a-f]{64}$' })
+      continue
+    }
+    # A container that ended between the listing and here (a task sandbox run with --rm) is not a
+    # failure; one that still exists, or a daemon that stopped answering, is.
+    $still = Invoke-Native docker @('ps', '-aq', '--filter', "id=$c") -Capture
+    if ($still.ExitCode -ne 0 -or (Split-Lines $still.Output).Count -gt 0) { Stop-Discovery "docker inspect $c" }
+  }
+}
+
 # `down` first, so compose STOPS its own services rather than having them killed underneath it.
 # The work volumes survive a default uninstall and a worker can be mid-write to one of them.
 $down = Invoke-Native docker @('compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.run.yml', 'down') -Capture
@@ -971,6 +1003,7 @@ if ($Purge) {
   $runtime = @(Native-Lines docker @('volume', 'ls', '-q', '--filter', "name=^${id}_cli_auth_")) +
              @(Native-Lines docker @('volume', 'ls', '-q', '--filter', "name=^${id}_ide_"))
   foreach ($v in $runtime) { Remove-DockerVolume $v }
+  foreach ($v in $anonymousVolumes) { Remove-DockerVolume $v }
   foreach ($repo in $imageRepos) {
     foreach ($img in (Native-Lines docker @('images', '-q', $repo) | Select-Object -Unique)) {
       if ((Invoke-Native docker @('rmi', '-f', $img)).ExitCode -eq 0) { Write-Host "  removed image $repo" }
@@ -1008,7 +1041,7 @@ $leftContainers = @(@(Get-Listing @('ps', '-a', '--filter', "name=^$id-", '--for
                     Sort-Object -Unique)
 $leftNetworks = @(Get-Listing @('network', 'ls', '--filter', "name=^$id-", '--format', '{{.Name}}'))
 $owned = @($runtimeVolumes | ForEach-Object { "${project}_$_" })
-if ($Purge) { $owned += @($workVolumes | ForEach-Object { "${id}_$_" }) }
+if ($Purge) { $owned += @($workVolumes | ForEach-Object { "${id}_$_" }) + $anonymousVolumes }
 $leftVolumes = @(Get-Listing @('volume', 'ls', '-q') | Where-Object {
   ($owned -ccontains $_) -or ($Purge -and (($_ -clike "${id}_cli_auth_*") -or ($_ -clike "${id}_ide_*")))
 })

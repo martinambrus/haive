@@ -171,6 +171,10 @@ to the install directory. A crash before this metadata write has changed no inst
 The backup contains local edits accepted through `--replace-modified-bundle`, byte for byte.
 No database migration is needed for this JSONB metadata.
 
+The updater's stdout is one JSON object per line. The closing summary for a person (versions, what
+changed, the snapshot path, a new mail UI login) is written to stderr, and names keys and paths,
+never values. The snapshot tarball holds the whole database and is created mode 0600, owned by root.
+
 Verification writes target image pins, swaps the bundle, writes `HAIVE_VERSION`, then starts the
 stack and checks its reported version and migration head. Each replacement uses an exclusive temp
 file, copies the replaced file's owner/group and mode (or the install directory's owner/group and

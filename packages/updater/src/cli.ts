@@ -98,6 +98,65 @@ function emit(event: string, fields: Record<string, unknown> = {}): void {
   console.log(JSON.stringify({ t: new Date().toISOString(), event, ...fields }));
 }
 
+/** The closing lines for the person who ran the upgrade. On stderr: stdout stays one JSON object
+ *  per line. Names and paths only, never a value from `.env`. */
+async function summarize(
+  ctx: UpgradeContext,
+  outcome: 'done' | 'rolled-back',
+  envAdded: string[] = [],
+  snapshot?: string,
+): Promise<void> {
+  // Printed after the outcome is settled, so nothing here may turn a finished run into a failed one.
+  try {
+    await writeSummary(ctx, outcome, envAdded, snapshot);
+  } catch {
+    // The JSON lines above already carry the outcome.
+  }
+}
+
+async function writeSummary(
+  ctx: UpgradeContext,
+  outcome: 'done' | 'rolled-back',
+  envAdded: string[],
+  snapshot: string | undefined,
+): Promise<void> {
+  const { fromVersion: from, target } = ctx;
+  if (outcome === 'rolled-back') {
+    console.error(
+      `\nUpgrade to ${target.version} did not complete and was rolled back: this install runs ${from}.\n` +
+        'The reason is in the lines above. Run the upgrade again once it is dealt with.',
+    );
+    return;
+  }
+  const changed = [
+    'images',
+    'database',
+    ...(ctx.bundle ? ['compose files'] : []),
+    ...(envAdded.length ? [`new .env keys (${envAdded.join(', ')})`] : []),
+  ];
+  const lines = [
+    `\nUpgrade complete: ${from} -> ${target.version}.`,
+    `Updated: ${changed.join(', ')}.`,
+  ];
+  if (snapshot)
+    lines.push(`Database snapshot from before the upgrade: ${snapshot} (readable by root only).`);
+  if (envAdded.includes('MAILPIT_UI_PASSWORD')) {
+    // The host path, since /install means nothing outside this container. A summary never fails
+    // a finished upgrade, so an unreadable key only loses the directory.
+    let hostDir: string | null = null;
+    try {
+      hostDir = await readEnvVar(ctx.envFile, 'HAIVE_INSTALL_DIR_HOST');
+    } catch {
+      hostDir = null;
+    }
+    const envPath = hostDir ? `${hostDir}/.env` : "the install directory's .env";
+    lines.push(
+      `The mail UI now needs a login: user haive, password is MAILPIT_UI_PASSWORD in ${envPath}`,
+    );
+  }
+  console.error(lines.join('\n'));
+}
+
 export function resolveChannel(requested: string | undefined, installed: string): string {
   const channel = installed || 'public';
   if (!CHANNEL_PATTERN.test(channel)) throw new Error('invalid install channel');
@@ -478,6 +537,13 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         };
         if (decideResume(live.phase).action === 'reverse') await withStackLeaseRecovery(recover);
         else await recover();
+        const { envAdded: added, snapshot } = live.metadata;
+        await summarize(
+          ctx,
+          decideResume(live.phase).action === 'reverse' ? 'rolled-back' : 'done',
+          Array.isArray(added) ? added.map(String) : [],
+          typeof snapshot === 'string' ? snapshot : undefined,
+        );
       } catch (err) {
         await withStackLeaseRecovery(assertStackLease);
         if (
@@ -646,6 +712,12 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     };
 
     let verifyFailed = false;
+    let snapshot: string | undefined;
+    const undoAndSummarize = async (reason: string) => {
+      const result = await undo(ctx, reason);
+      if (result === EXIT.rolledBack) await summarize(ctx, 'rolled-back');
+      return result;
+    };
     try {
       await assertStackLease();
       await recordBundleBackup(ctx);
@@ -658,6 +730,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         const file = await phaseSnapshot(ctx);
         await assertStackLease();
         await recordSnapshot(ctx, file);
+        snapshot = join(snapshotDir, file);
       } else {
         report('snapshot-skipped', { reason: 'no --postgres-volume given' });
       }
@@ -675,7 +748,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       report('error', { message });
       // Anything that throws before commit is reversible by construction; say so and undo it
       // rather than leaving the install held.
-      const result = await undo(ctx, message);
+      const result = await undoAndSummarize(message);
       if (isLeaseUnproven(err) && result === EXIT.rolledBack) {
         report('refused', { refusal: err.refusal, message: err.message });
         return EXIT.refused;
@@ -683,13 +756,14 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       return result;
     }
     if (verifyFailed) {
-      return await undo(ctx, 'the new containers never reported the target version');
+      return await undoAndSummarize('the new containers never reported the target version');
     }
     // Past the point of no return (`decideResume`): the run stays at `commit`, and the next run
     // resumes it forward rather than restoring old images onto data already changed.
     try {
       await assertStackLease();
       await phaseCommit(ctx);
+      await summarize(ctx, 'done', envAdded, snapshot);
       return EXIT.ok;
     } catch (err) {
       await withStackLeaseRecovery(assertStackLease);

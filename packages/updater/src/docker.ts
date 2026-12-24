@@ -333,7 +333,8 @@ function assertSafeFilename(name: string): void {
 /** Copy a named volume into a tarball, with the writer container mounting it read-only.
  *  Used for the pre-migration snapshot, with Postgres stopped.
  *
- *  No `sh -c`: tar is invoked directly, so nothing here reaches a shell at all. */
+ *  The tarball holds the whole database, so it is created 0600: tar takes no mode, and only a
+ *  shell can set the umask. The script is constant and the path is its argument, never its text. */
 export async function snapshotVolume(
   volume: string,
   outDir: string,
@@ -349,12 +350,11 @@ export async function snapshotVolume(
     '-v',
     `${outDir}:/to`,
     'alpine:3',
-    'tar',
-    'czf',
+    'sh',
+    '-c',
+    'umask 077 && exec tar czf "$1" -C /from .',
+    'sh',
     `/to/${outFile}`,
-    '-C',
-    '/from',
-    '.',
   ]);
 }
 
