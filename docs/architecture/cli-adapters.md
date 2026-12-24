@@ -258,6 +258,14 @@ message reaches the Connect HTTP 400 and the usage poller's warn log, so callers
 throws a fixed `claude oauth: invalid token response`, because the parser's SyntaxError quotes
 the body.
 
+The Claude usage connection asks for `org:create_api_key user:profile user:inference`
+(`buildClaudeAuthorizeUrl`), while the usage endpoint enforces only `user:profile`.
+`CONFIG_KEYS.CLAUDE_USAGE_PROFILE_SCOPE_ONLY` (default off, Admin > Cost) makes `usage-auth/start`
+request `user:profile` alone. It changes a new authorization only: a refresh sends no scope, so an
+earlier grant keeps its scopes until the usage connection is made again, and `usage-auth/complete`
+still refuses a grant without `user:profile`. Whether the vendor's authorize page accepts that scope
+alone has not been tried live (2026-12-24).
+
 Grok task admission shares that scope lock. A possibly consumed refresh grant or missing login
 throws the existing `CliLoginRequiredError` with `grok_login_required`, flips auth health to
 `unknown` and reaches the inline login affordance. Completed interactive volume-login audits,

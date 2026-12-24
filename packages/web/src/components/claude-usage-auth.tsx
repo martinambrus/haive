@@ -140,7 +140,7 @@ export function ClaudeUsageAuth({
         <CardTitle>Usage tracking</CardTitle>
         <CardDescription>
           {canAuthorize
-            ? "Authorize a usage-scoped (user:profile) token so the task header can show your Claude 5-hour and weekly subscription windows. This is separate from the login used to run Claude, which can't read usage. The token auto-refreshes; revoke anytime."
+            ? "Authorize a token Haive uses only to read usage, so the task header can show your Claude 5-hour and weekly subscription windows. This is separate from the login used to run Claude, which can't read usage. The token auto-refreshes; revoke anytime."
             : 'Subscription usage polling is disabled for API-key authentication. You can disconnect a legacy usage token.'}
         </CardDescription>
       </CardHeader>

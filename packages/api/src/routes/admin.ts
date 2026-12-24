@@ -1219,6 +1219,25 @@ adminRoutes.put('/config/usage-window', async (c) => {
   return c.json({ enabled });
 });
 
+const claudeUsageProfileScopeOnlySchema = z.object({ enabled: z.boolean() });
+
+adminRoutes.get('/config/claude-usage-profile-scope-only', async (c) => {
+  const enabled = await configService.getBoolean(
+    CONFIG_KEYS.CLAUDE_USAGE_PROFILE_SCOPE_ONLY,
+    false,
+  );
+  return c.json({ enabled });
+});
+
+adminRoutes.put('/config/claude-usage-profile-scope-only', async (c) => {
+  const { enabled } = claudeUsageProfileScopeOnlySchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'claude-usage-profile-scope-only', {
+    enabled: [CONFIG_KEYS.CLAUDE_USAGE_PROFILE_SCOPE_ONLY, enabled, false],
+  });
+  log.info({ enabled }, 'claude usage profile-scope-only switch updated');
+  return c.json({ enabled });
+});
+
 const usageAlertSchema = z.object({
   enabled: z.boolean(),
   // REMAINING percent, not consumed. 1..50: at 0 the alert could never fire, and past

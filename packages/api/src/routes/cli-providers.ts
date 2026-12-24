@@ -23,6 +23,8 @@ import {
   CLI_PROVIDER_CATALOG,
   CLI_PROVIDER_LIST,
   cliProviderNameSchema,
+  CONFIG_KEYS,
+  configService,
   createCliProviderRequestSchema,
   DEFAULT_AGENT_RULES,
   inheritsDefaultRules,
@@ -1639,6 +1641,10 @@ cliProviderRoutes.post('/:providerId/usage-auth/start', async (c) => {
       'usage_auth_subscription_required',
     );
   }
+  const usageScopeOnly = await configService.getBoolean(
+    CONFIG_KEYS.CLAUDE_USAGE_PROFILE_SCOPE_ONLY,
+    false,
+  );
   const { verifier, challenge, state } = createClaudePkceChallenge();
   await getRedis().set(
     usageAuthStateKey(userId, providerId),
@@ -1646,7 +1652,7 @@ cliProviderRoutes.post('/:providerId/usage-auth/start', async (c) => {
     'EX',
     USAGE_AUTH_STATE_TTL_S,
   );
-  return c.json({ authorizeUrl: buildClaudeAuthorizeUrl(challenge, state) });
+  return c.json({ authorizeUrl: buildClaudeAuthorizeUrl(challenge, state, usageScopeOnly) });
 });
 
 cliProviderRoutes.post('/:providerId/usage-auth/complete', async (c) => {

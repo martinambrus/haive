@@ -778,7 +778,7 @@ export default function CliProvidersPage() {
                                 disabled: usageState?.busy === true,
                                 onClick: () => handleStartUsage(p),
                                 title:
-                                  "Authorize a usage-scoped token so the task header can show Claude's 5h/weekly windows",
+                                  "Authorize a usage token so the task header can show Claude's 5h/weekly windows",
                               },
                             upgradeLatest
                               ? {
