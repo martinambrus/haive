@@ -6,6 +6,7 @@ import {
   RESOURCE_LIMITS,
 } from '@haive/shared/fs-safe';
 import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../../../repo/git-exec.js';
+import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -192,34 +193,43 @@ export async function loadDependencyPolicy(
   } | null;
   const baseBranch = worktree?.baseBranch;
   const gitCwd = options.gitCwd ?? workspace;
-  const base = baseBranch
-    ? await gitRun(gitCwd, ['--no-optional-locks', 'merge-base', 'HEAD', baseBranch], undefined, {
-        signal: options.signal,
-      })
-    : await gitRun(gitCwd, ['--no-optional-locks', 'rev-parse', '--verify', 'HEAD'], undefined, {
-        signal: options.signal,
-      });
-  preserveResourceError(base, options.propagateResourceErrors);
-  if (base.code !== 0) {
+  const onResult = (result: GitRunResult): void =>
+    preserveResourceError(result, options.propagateResourceErrors);
+  let baseline: string | null = null;
+  if (baseBranch) {
+    baseline = await resolveForkPoint(gitCwd, baseBranch, { signal: options.signal, onResult });
+  } else {
+    // The task's own commits can be in HEAD, so it grants no ownership.
+    const head = await gitRun(
+      gitCwd,
+      ['--no-optional-locks', 'rev-parse', '--verify', 'HEAD'],
+      undefined,
+      { signal: options.signal },
+    );
+    onResult(head);
+    if (head.code === 0) baseline = head.stdout.trim();
+  }
+  if (baseline === null) {
     throw new Error('Cannot establish the repository baseline for dependency ownership.');
   }
   const withheldPaths = [OWNERSHIP_POLICY_PATH, 'composer.json'].filter((p) =>
     options.denyContent?.(p),
   );
-  const ownership = withheldPaths.includes(OWNERSHIP_POLICY_PATH)
-    ? null
-    : await readBaseline(
-        gitCwd,
-        `${base.stdout.trim()}:${OWNERSHIP_POLICY_PATH}`,
-        false,
-        options.signal,
-        options.propagateResourceErrors,
-      );
+  const ownership =
+    !baseBranch || withheldPaths.includes(OWNERSHIP_POLICY_PATH)
+      ? null
+      : await readBaseline(
+          gitCwd,
+          `${baseline}:${OWNERSHIP_POLICY_PATH}`,
+          false,
+          options.signal,
+          options.propagateResourceErrors,
+        );
   const baselineComposer = withheldPaths.includes('composer.json')
     ? null
     : await readBaseline(
         gitCwd,
-        `${base.stdout.trim()}:composer.json`,
+        `${baseline}:composer.json`,
         false,
         options.signal,
         options.propagateResourceErrors,
@@ -268,7 +278,7 @@ export async function loadDependencyPolicy(
     }
     const baselineDrupal7 = await readBaseline(
       gitCwd,
-      `${base.stdout.trim()}:${marker}`,
+      `${baseline}:${marker}`,
       true,
       options.signal,
       options.propagateResourceErrors,
@@ -288,7 +298,7 @@ export async function loadDependencyPolicy(
   drupal ||= drupal7;
   return {
     ...(withheldPaths.length ? { withheldPaths } : {}),
-    baselineRef: base.stdout.trim(),
+    baselineRef: baseline,
     workspaceRoots: [workspace, worktree?.sandboxWorktreePath, ctx.sandboxWorkdir]
       .filter((root): root is string => !!root)
       .map((root) => root.replace(/\/$/, '')),
@@ -360,7 +370,8 @@ export async function assertDependencyCommitSafe(
       `Refusing to commit changed upstream source: ${[...new Set(denied)].join(', ')}. ` +
         'Report infrastructure defects to the user. For a reproduced third-party module blocker, ' +
         'commit a package-manager-applied patch and restore the upstream source before committing. ' +
-        `Declare genuinely project-owned packages in ${OWNERSHIP_POLICY_PATH} on the base branch.`,
+        `Declare genuinely project-owned packages in ${OWNERSHIP_POLICY_PATH} on the base branch. ` +
+        'A task with no recorded base branch owns none.',
     );
   }
 }

@@ -18,7 +18,7 @@ vi.mock('../src/repo/git-exec.js', () => ({
   gitGaveNoAnswer: () => false,
 }));
 vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
-  loadPreviousStepOutput: vi.fn(async () => null),
+  loadPreviousStepOutput: vi.fn(async () => ({ output: { baseBranch: 'main' } })),
 }));
 
 const ctx = { db: {}, taskId: 'task' } as StepContext;

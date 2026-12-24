@@ -4,15 +4,16 @@
  * A reviewer's persona is a repository file, and the change under review is written in the same
  * repository: an implementer that rewrites `.claude/agents/peer-reviewer.md` would steer the review
  * of its own diff. So these seats take the persona from the fork point, by object id, the way
- * `_dependency-policy.ts` reads ownership. Nothing here reads the working tree, and nothing falls
- * back to it: a fork point that cannot be established, a persona that is absent there, a link, an
- * oversize file or a masked path all mean "no persona", and the prompt keeps its embedded protocol.
+ * `_dependency-policy.ts` reads ownership (it resolves through `resolveForkPoint`). Nothing here
+ * reads the working tree, and nothing falls back to it: a fork point that cannot be established, a
+ * persona that is absent there, a link, an oversize file or a masked path all mean "no persona",
+ * and the prompt keeps its embedded protocol.
  */
 import { logger } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
 import { PERSONA_ID_PATTERN_SOURCE } from '@haive/shared/modularity';
 import { readGitBlobs } from '../repo/git-blobs.js';
-import { gitRun } from '../repo/git-exec.js';
+import { gitRun, type GitRunResult } from '../repo/git-exec.js';
 import {
   secretMaskDeniesPath,
   type SecretMaskPolicy,
@@ -29,20 +30,22 @@ const LS_TREE_RECORD =
 const REGULAR_FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 
 /** The commit the task branched from: `git merge-base HEAD <baseBranch>` in the invocation's tree,
- *  as `_dependency-policy.ts` and the review diff compute it. Null when the name is not one git
- *  accepts as a branch (it reaches argv) or git has no answer. Never falls back to HEAD, which is the
- *  change under review. */
+ *  as the review diff computes it; `_dependency-policy.ts` resolves through this function. Null
+ *  when the name is not one git accepts as a branch (it reaches argv) or git has no answer. Never
+ *  falls back to HEAD, which is the change under review. */
 export async function resolveForkPoint(
   workerTree: string,
   baseBranch: string,
+  io: { signal?: AbortSignal; onResult?: (result: GitRunResult) => void } = {},
 ): Promise<string | null> {
   if (!isBranchName(baseBranch)) return null;
-  const result = await gitRun(workerTree, [
-    '--no-optional-locks',
-    'merge-base',
-    'HEAD',
-    baseBranch,
-  ]);
+  const result = await gitRun(
+    workerTree,
+    ['--no-optional-locks', 'merge-base', 'HEAD', baseBranch],
+    undefined,
+    { signal: io.signal },
+  );
+  io.onResult?.(result);
   const commit = result.stdout.trim();
   return result.code === 0 && OBJECT_ID.test(commit) ? commit : null;
 }

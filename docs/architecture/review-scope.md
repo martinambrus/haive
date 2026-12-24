@@ -12,8 +12,11 @@ not claim unrelated project directories such as top-level `modules/`.
 An operator can declare exact maintained package directories in
 `.haive-data/dependency-ownership.json` (`{"ownedPaths":["web/modules/contrib/company_module"]}`)
 on the task's base branch. The policy is read from the fork point; an agent's working-copy or
-task-branch declaration cannot claim ownership. Core cannot be exempted. Other framework
-layouts remain governed by the prompt rules; this classifier is not a sandbox write filter.
+task-branch declaration cannot claim ownership. A recorded base branch that git resolves no fork
+point from fails the load, so the commit guard refuses. A task with no recorded base branch gets no
+ownership at all: `HEAD`, which can hold the task's own commits, is then read only for the framework
+evidence (which only adds protection) and as the guard's diff base. Core cannot be exempted. Other
+framework layouts remain governed by the prompt rules; this classifier is not a sandbox write filter.
 
 07b and 08c assign upstream classification on the host, independently of the reviewer's
 `in_scope` claim. Upstream findings remain visible, marked for a user decision at gate 2.

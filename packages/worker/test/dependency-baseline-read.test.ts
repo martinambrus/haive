@@ -8,7 +8,7 @@ vi.mock('../src/repo/git-exec.js', async (original) => ({
   gitRun: vi.fn(),
 }));
 vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
-  loadPreviousStepOutput: async () => null,
+  loadPreviousStepOutput: async () => ({ output: { baseBranch: 'main' } }),
 }));
 vi.mock('@haive/shared/fs-safe', () => ({
   readTextNoFollow: async () => '{}',
@@ -25,7 +25,7 @@ const success = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 beforeEach(() => {
   vi.mocked(gitRun).mockImplementation(async (_cwd, raw) => {
     const args = sub(raw);
-    if (args[0] === 'rev-parse' && args.at(-1) === 'HEAD') return success(base);
+    if (args[0] === 'merge-base') return success(base);
     if (args[0] === 'rev-parse') {
       return args.at(-1)?.endsWith('bootstrap.inc')
         ? { code: 1, stdout: '', stderr: '' }
@@ -83,7 +83,7 @@ it('accepts positively absent optional baseline files', async () => {
   vi.mocked(gitRun).mockImplementation(async (...args) =>
     sub(args[1])[0] === 'show' || sub(args[1])[0] === 'cat-file'
       ? { code: 128, stdout: '', stderr: '' }
-      : sub(args[1])[0] === 'rev-parse' && args[1].at(-1) !== 'HEAD'
+      : sub(args[1])[0] === 'rev-parse'
         ? { code: 1, stdout: '', stderr: '' }
         : normal(...args),
   );

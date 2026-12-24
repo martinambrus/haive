@@ -38,8 +38,8 @@ async function register(repo: string, name: string) {
   );
 }
 
-async function commit(repo: string) {
-  const ctx = gateContext(repo);
+async function commit(repo: string, baseBranch?: string) {
+  const ctx = gateContext(repo, baseBranch);
   const detected = await gate3CommitStep.detect!(ctx);
   return gate3CommitStep.apply(ctx, {
     detected,
@@ -167,12 +167,12 @@ describe('gate 3 nested repository controls', () => {
         await git(repo, ['commit', '-q', '-m', 'operator ownership']);
       }
       if (owned) {
-        await expect(commit(repo)).rejects.toThrow(`"${nested}"`);
+        await expect(commit(repo, 'main')).rejects.toThrow(`"${nested}"`);
         await register(repo, nested);
-        expect((await commit(repo)).committed).toBe(true);
+        expect((await commit(repo, 'main')).committed).toBe(true);
         expect(await git(repo, ['ls-tree', 'HEAD', '--', nested])).toMatch(/^160000 commit /);
       } else {
-        await expect(commit(repo)).rejects.toThrow(`changed upstream source: ${nested}/.`);
+        await expect(commit(repo, 'main')).rejects.toThrow(`changed upstream source: ${nested}/.`);
       }
     },
   );
