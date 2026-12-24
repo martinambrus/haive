@@ -116,6 +116,8 @@ vi.mock('../src/queues/cli-exec/run-superseded.js', async (original) => ({
 }));
 
 const { executeByKind } = await import('../src/queues/cli-exec/exec-core.js');
+const { adaptRetrievalProtocol, retrievalGuidanceLines, SERENA_SWAPS } =
+  await import('../src/step-engine/steps/_retrieval-guidance.js');
 const { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } =
   await import('../src/sandbox/npm-cache.js');
 
@@ -746,6 +748,37 @@ it.each([true, false])(
             : [],
         ),
       );
+    } finally {
+      provider.name = 'claude-code';
+    }
+  },
+);
+
+it.each([true, false])(
+  'adds the haive-serena guidance only for a run that declared it, declared=%s',
+  async (declared) => {
+    provider.name = 'codex';
+    stubs.invocation = {
+      repoMount: { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH },
+      hasWorktree: true,
+      hasRepo: true,
+    };
+    stubs.mcp.mockResolvedValueOnce({
+      files: [],
+      extraArgs: [],
+      ...(declared ? { serenaDeclared: true as const } : {}),
+    });
+    const axes = { supportsLsp: false, ragWired: true };
+    const prompt = `Task\n${adaptRetrievalProtocol(retrievalGuidanceLines().join('\n'), axes)}\nEnd`;
+    try {
+      const payload = {
+        ...payloadFor('cli'),
+        spec: { command: 'codex', args: ['exec', prompt], env: {} },
+      };
+      await executeByKind(db, payload, {} as never, {});
+      const [spec] = stubs.runInSandbox.mock.calls[0]!;
+      const want = declared ? prompt.replace(SERENA_SWAPS[0]![0], SERENA_SWAPS[0]![1]) : prompt;
+      expect(spec.args).toEqual(['exec', want]);
     } finally {
       provider.name = 'claude-code';
     }

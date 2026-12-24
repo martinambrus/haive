@@ -48,3 +48,15 @@ renderer change, not a body-only one: bump `AGENT_RENDERER_VERSION`, which
 item 5). A custom-bundle agent's hash covers its parsed spec and the renderer version, not the
 rendered body, so an installed one keeps the previous block until the version moves; the bump also
 re-offers every installed built-in agent.
+
+A run that declares `haive-serena` (codex, gemini or antigravity; the gate is in
+[Sandbox](sandbox.md#optional-serena-mcp-server-codex-gemini-antigravity)) also gets lines naming
+the server's five tools, at the end of the grounding item of the two no-LSP arms. They are added at
+LAUNCH, not at dispatch: only `resolveMcpExtraFiles` knows whether the server is declared, because
+it probes the run's image, so `exec-core` rewrites the spec and the stored `cli_invocations.prompt`
+when it reports `serenaDeclared` (`queues/cli-exec/serena-guidance.ts`, from `SERENA_SWAPS`). A run
+without the server keeps its prompt byte for byte. The lines say "if your tool list has", since a
+declared server can still fail to start. `adaptRetrievalProtocol` replaces a stored rendering that
+carries them with the arm the new run earns, so a prompt dispatched again does not take them into a
+run that may not get the server. Agent files render without them, so they need no renderer bump.
+Sub-agent runs declare the server and get no lines; no step builds one today.

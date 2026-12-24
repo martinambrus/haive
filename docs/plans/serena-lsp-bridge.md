@@ -1,7 +1,8 @@
 # Serena LSP bridge for CLIs without LSP
 
 > **2026-12-24: PHP only.** P0 and P1 shipped (#1452 `d3c27c1e6`); P1 builds a PHP-only layer
-> with a launcher and P2 (T877) declares the server for worktree runs. No prompt names it yet (P4).
+> with a launcher, P2 (T877) declares the server for worktree runs and P4 names its tools in the
+> prompt of a run that declares it.
 > P3 is dropped. Codex navigation worked in the P0 spike; agy is undriven and Gemini needs login.
 > The original source survey was read on `main` `4b814ff5f` on 2026-11-27; the spike baseline is
 > `52405ba9a`.
@@ -143,15 +144,12 @@ plugin", and a persisted strict schema keeps the name (`shared/src/project-state
 
 ### P4 prompts
 
-- The retrieval guidance names Claude's LSP operations generically
-  (`step-engine/steps/_retrieval-guidance.ts`, `RETRIEVAL_GUIDANCE_WITH_LSP`). Add a Serena state that
-  names the five tools only when they can be there (PHP only; an empty answer is not absence; use
-  grep for vendor and gitignored code), and say every symbol call needs a file. See
-  [Retrieval protocol](../architecture/retrieval-protocol.md).
+- Shipped: a declared run gets the five tools named in its retrieval block, added at launch
+  (`queues/cli-exec/serena-guidance.ts`) instead of by a dispatch axis, because only the launch
+  knows the server is there. See [Retrieval protocol](../architecture/retrieval-protocol.md).
 - Probing Serena in `01b1-verify-composed-lsp` and `lsp/final-verification.ts` is not planned:
   contract 2 is claude only, and the P2 probe is the readiness check.
-- Verify: unit tests for the prompt variant per bridge. One real codex task uses a Serena tool, as
-  seen in its tool usage.
+- Open: one real codex task uses a Serena tool, as seen in its tool usage.
 
 ## Rollback
 

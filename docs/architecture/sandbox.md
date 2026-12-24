@@ -1476,7 +1476,7 @@ from the shipped default/operator build environment, never a repository pin.
 ## Optional Serena MCP server (codex, gemini, antigravity)
 
 The image layer installs the assets; `resolveMcpExtraFiles` declares the server for a task's
-worktree runs (below). No prompt names it yet. `serena-mcp-pin.ts` adds the layer
+worktree runs (below), and only a declared run's prompt names it. `serena-mcp-pin.ts` adds the layer
 to a composed image when its provider is catalogued, MCP-capable and lacks native/plugin LSP
 support (today codex, gemini and antigravity), the task owner's provider of that name is enabled,
 and the repository's current `lspServers` selection holds PHP (`intelephense`).
@@ -1577,6 +1577,10 @@ success or a definite failure (exit 3, 126 or 127) is kept per image id; a timeo
 is asked again on the next run, and every miss fails closed. A task on a repository that selects PHP
 gets one `navigation.skipped` event per provider and reason (`no_environment_image`, `no_layer`,
 `probe_failed`).
+
+A declared run also gets the tool names added to its retrieval block at launch (see
+[Retrieval protocol](retrieval-protocol.md)), and its `haive-rag` server is told that LSP is
+available (`HAIVE_LSP_AVAILABLE=1`), so that server's tool text says `LSP + grep`.
 
 A server declared earlier leaves the CLI's task volume on the next run that resolves MCP and fails
 the gate, through the same marker-driven merge as every Haive server. A `step_summary` run skips

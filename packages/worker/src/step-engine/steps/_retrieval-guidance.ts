@@ -132,6 +132,23 @@ function retrievalVariants(): [string[], string[], string[], string[]] {
   ];
 }
 
+const SERENA_GUIDANCE = [
+  '   If your tool list has the haive-serena tools (read-only, PHP only), ground PHP code with them too:',
+  '   `get_symbols_overview`, `find_symbol`, `find_declaration`, `find_referencing_symbols` and',
+  '   `get_diagnostics_for_file`. Each call names ONE file: find it with grep first, then `find_declaration`',
+  '   and `find_referencing_symbols` follow a symbol across the repository. They do not answer for vendor/',
+  '   or gitignored code, so grep there; an empty answer is not proof of absence.',
+] as const;
+
+/** `[plain, serena]` renderings of the two no-LSP arms; the lines end the grounding item. */
+export const SERENA_SWAPS: ReadonlyArray<readonly [plain: string, serena: string]> = [
+  [...RETRIEVAL_GUIDANCE_WITHOUT_LSP],
+  retrievalGuidanceWithoutRag(false),
+].map((arm) => {
+  const at = arm.findIndex((line) => line.startsWith('3. '));
+  return [arm.join('\n'), [...arm.slice(0, at), ...SERENA_GUIDANCE, ...arm.slice(at)].join('\n')];
+});
+
 function variantIndex({ supportsLsp, ragWired }: RetrievalAxes): 0 | 1 | 2 | 3 {
   return ((supportsLsp ? 0 : 2) + (ragWired ? 0 : 1)) as 0 | 1 | 2 | 3;
 }
@@ -350,9 +367,11 @@ const PRE_COLD_START_CANONICAL = RETRIEVAL_GUIDANCE_WITH_LSP.filter(
  * Everything else remains byte-for-byte unchanged. */
 export function adaptRetrievalProtocol(prompt: string, axes: RetrievalAxes): string {
   const index = variantIndex(axes);
-  if (index === 0) return prompt;
   const target = retrievalVariants()[index].join('\n');
-  let adapted = prompt
+  // A stored prompt dispatched again must not keep the lines: its new run may not get the server.
+  const plain = SERENA_SWAPS.reduce((text, [, serena]) => text.replaceAll(serena, target), prompt);
+  if (index === 0) return plain;
+  let adapted = plain
     .replaceAll(retrievalVariants()[0].join('\n'), target)
     .replaceAll(PRE_COLD_START_CANONICAL, target);
   for (const [source, variants] of PROMPT_VARIANT_TABLE) {

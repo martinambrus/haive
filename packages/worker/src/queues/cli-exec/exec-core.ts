@@ -12,6 +12,7 @@ import { recordNavigationEvent, serenaOffFiles } from '../../sandbox/serena-navi
 import { protectGeminiProjectSettings } from './gemini-project-settings.js';
 import { isClaudeFamilySpec, protectClaudeProjectSettings } from './claude-project-settings.js';
 import { recheckInvocationToolchain } from './toolchain-audit.js';
+import { addSerenaGuidance } from './serena-guidance.js';
 import {
   createPrepareBound,
   PreparationStopped,
@@ -596,10 +597,13 @@ export async function executeByKind(
         ? createStepStatusUpdater(db, payload.taskStepId, payload.invocationId)
         : undefined;
       try {
+        const spec = mcp.serenaDeclared
+          ? await addSerenaGuidance(db, payload.spec as CliCommandSpec, payload.invocationId)
+          : (payload.spec as CliCommandSpec);
         // `return await`, not `return`: a bare return would settle the finally BEFORE the
         // invocation completes, and the cleanup would remove a mount stub mid-run.
         return await executeCliSpec(
-          payload.spec as CliCommandSpec,
+          spec,
           deps,
           payload.timeoutMs,
           secrets,

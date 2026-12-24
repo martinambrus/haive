@@ -427,21 +427,32 @@ export async function resolveMcpExtraFiles(
   const integrationsFiles =
     run && !ragOnly ? await resolveIntegrationsFiles(db, taskId, run) : null;
 
+  const serenaDeclared = await resolveSerenaNavigation(db, {
+    taskId,
+    providerName,
+    sandboxImage,
+    ragOnly,
+    hasWorktree,
+    runner,
+  });
+  const serena = serenaDeclared ? { serenaDeclared: true as const } : {};
+
   const ragLspAvailable =
-    workspaceKind !== 'snapshot' &&
-    cliAdapterRegistry.has(providerName) &&
-    cliAdapterRegistry.get(providerName).supportsLsp &&
-    (await hasReadyLspBridge(
-      db,
-      taskId,
-      selectedProvider
-        ? {
-            providerId: selectedProvider.id,
-            providerHash: lspProviderIdentity(selectedProvider),
-            imageId: sandboxImage,
-          }
-        : undefined,
-    ));
+    serenaDeclared ||
+    (workspaceKind !== 'snapshot' &&
+      cliAdapterRegistry.has(providerName) &&
+      cliAdapterRegistry.get(providerName).supportsLsp &&
+      (await hasReadyLspBridge(
+        db,
+        taskId,
+        selectedProvider
+          ? {
+              providerId: selectedProvider.id,
+              providerHash: lspProviderIdentity(selectedProvider),
+              imageId: sandboxImage,
+            }
+          : undefined,
+      )));
 
   // When chrome-devtools is on AND the task's runner has a live headed browser
   // (interactive/mcp testing), connect the agent to THAT visible browser instead
@@ -469,16 +480,6 @@ export async function resolveMcpExtraFiles(
       { image: sandboxImage },
       'sandbox image carries no baked git MCP server, so it is not declared',
     );
-  const serenaDeclared = await resolveSerenaNavigation(db, {
-    taskId,
-    providerName,
-    sandboxImage,
-    ragOnly,
-    hasWorktree,
-    runner,
-  });
-  const serena = serenaDeclared ? { serenaDeclared: true as const } : {};
-
   const servers = buildDefaultMcpServers({
     repoPath: sandboxWorkdir,
     // No git server on a worktree, where git cannot work for two independent reasons.
