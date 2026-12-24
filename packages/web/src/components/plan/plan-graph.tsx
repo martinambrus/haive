@@ -3,6 +3,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { renderMermaid } from '@/components/markdown/mermaid-loader';
 
+/** How far the pointer moves, in px, before a press on the graph is a drag. */
+const DRAG_START_PX = 4;
+
+/** The plan node a rendered element belongs to, from the server's `pnode<32 hex>` token. */
+function planNodeId(target: EventTarget | null): string | null {
+  const id = target instanceof Element ? target.closest('g[id*="pnode"]')?.id : undefined;
+  const hex = /pnode([0-9a-f]{32})/i.exec(id ?? '')?.[1];
+  return hex ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-') : null;
+}
+
 /**
  * The impact graph: a mermaid flowchart with pan, zoom and click-through.
  *
@@ -12,8 +22,8 @@ import { renderMermaid } from '@/components/markdown/mermaid-loader';
  *
  * Pan/zoom is a CSS transform on a wrapper, not an SVG viewBox rewrite: mermaid
  * owns the SVG it produced, and re-writing its attributes fights whatever it
- * does on the next render. Click-through attaches listeners to the rendered
- * `[id^="flowchart-"]` groups after render — mermaid's `click` directive would
+ * does on the next render. Click-through is one handler on the canvas that
+ * looks up the pressed group — mermaid's `click` directive would
  * need securityLevel 'loose', which is never acceptable for an LLM-authored
  * diagram.
  */
@@ -33,7 +43,8 @@ export function PlanGraph({
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
+  const press = useRef<{ target: EventTarget; moved: boolean } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,8 +61,8 @@ export function PlanGraph({
     };
   }, [source, renderId]);
 
-  // Click-through. Re-attached on every render because the SVG is replaced
-  // wholesale.
+  // Marks the groups that open a node. Re-applied on every render because the SVG
+  // is replaced wholesale.
   //
   // The uuid is recovered from `pnode<32 hex>` — the token the SERVER put in the
   // diagram source — and NOT from mermaid's surrounding decoration. Mermaid
@@ -62,20 +73,9 @@ export function PlanGraph({
   // anything around it.
   useEffect(() => {
     if (!svg || !onNodeClick || !hostRef.current) return;
-    const host = hostRef.current;
-    const groups = host.querySelectorAll<SVGGElement>('g[id*="pnode"]');
-    const cleanups: (() => void)[] = [];
-    for (const g of groups) {
-      const match = /pnode([0-9a-f]{32})/i.exec(g.id);
-      if (!match) continue;
-      const hex = match[1]!;
-      const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-      const handler = (): void => onNodeClick(uuid);
-      g.style.cursor = 'pointer';
-      g.addEventListener('click', handler);
-      cleanups.push(() => g.removeEventListener('click', handler));
+    for (const g of hostRef.current.querySelectorAll<SVGGElement>('g[id*="pnode"]')) {
+      if (planNodeId(g)) g.style.cursor = 'pointer';
     }
-    return () => cleanups.forEach((fn) => fn());
   }, [svg, onNodeClick]);
 
   // Wheel-to-zoom as a NATIVE listener with `passive: false`, not React's
@@ -141,15 +141,38 @@ export function PlanGraph({
         ref={viewportRef}
         className="h-[360px] cursor-grab overscroll-contain active:cursor-grabbing"
         onPointerDown={(e) => {
-          drag.current = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+          drag.current = {
+            x: e.clientX - pan.x,
+            y: e.clientY - pan.y,
+            startX: e.clientX,
+            startY: e.clientY,
+          };
+          press.current = { target: e.target, moved: false };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
-          if (!drag.current) return;
-          setPan({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+          const from = drag.current;
+          if (!from || !press.current) return;
+          const distance = Math.hypot(e.clientX - from.startX, e.clientY - from.startY);
+          if (!press.current.moved && distance < DRAG_START_PX) return;
+          press.current.moved = true;
+          setPan({ x: e.clientX - from.x, y: e.clientY - from.y });
         }}
         onPointerUp={() => {
           drag.current = null;
+        }}
+        // A touch or pen press the browser takes over ends without an up or a click.
+        onPointerCancel={() => {
+          drag.current = null;
+          press.current = null;
+        }}
+        // The captured pointer sends its click here, so the node is the one pressed.
+        onClick={(e) => {
+          const pressed = press.current;
+          press.current = null;
+          if (pressed?.moved) return;
+          const id = planNodeId(pressed?.target ?? e.target);
+          if (id) onNodeClick?.(id);
         }}
       >
         <div
