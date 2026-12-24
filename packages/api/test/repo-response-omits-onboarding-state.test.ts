@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, getTableColumns } from 'drizzle-orm';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -47,6 +47,8 @@ const MARKERS = [
   'ragConnectionString',
 ];
 const KEYS = ['onboardingTooling', 'onboardingEnvironment'] as const;
+/** `onboarding_reset_removals` is the worker's to read; its paths reach no repository response. */
+const REMOVAL_PATH_MARKER = 'fixture-reset-removal-path';
 
 const TOOLING = {
   schemaVersion: 1,
@@ -102,6 +104,9 @@ beforeEach(() => {
     remoteUrl: 'https://example.test/repo.git',
     onboardingTooling: TOOLING,
     onboardingEnvironment: ENVIRONMENT,
+    ...('onboardingResetRemovals' in getTableColumns(schema.repositories)
+      ? { onboardingResetRemovals: [{ path: REMOVAL_PATH_MARKER, oid: '0'.repeat(40) }] }
+      : {}),
   });
   fetched = [];
   h.db = {
@@ -140,6 +145,8 @@ function expectOmitted(text: string, repository: Record<string, unknown>) {
   expect(typeof repository.id).toBe('string');
   for (const marker of MARKERS) expect(text).not.toContain(marker);
   for (const key of KEYS) expect(repository).not.toHaveProperty(key);
+  expect(text).not.toContain(REMOVAL_PATH_MARKER);
+  expect(repository).not.toHaveProperty('onboardingResetRemovals');
 }
 
 function expectStoredAsItWas() {
