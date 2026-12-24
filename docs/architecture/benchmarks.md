@@ -2419,10 +2419,10 @@ febd19bf.... Rollback: revert the commits; no pack, row or image changes.
 Worker files `benchmark/judge-exec.ts`, `judge-manifest.ts`, `judge-evidence.ts` and
 `judge-admission.ts` implement the controller side of one judge observation. They start no
 process, open no store of their own and make no model call: the single CLI call goes through a
-`JudgePort`, the seam where S3's observation runtime plugs in. **The port is not wired in
-production.** C3 shipped the controller, its contracts and a fake controller; the production port
-(`createJudgePort`, over the per-observation egress gateway of T867 PR 4) is "T867 PR 7", built by
-nothing until the G3 command composes it. The runtime composes
+`JudgePort`, the seam where S3's observation runtime plugs in. C3 shipped the controller, its
+contracts and a fake controller; the production port (`createJudgePort`, over the per-observation
+egress gateway of T867 PR 4) is composed by `production-judge-port.ts` since G3-4 (#1542) and
+opened by `bench run` (see the production `JudgePort` section below). The runtime composes
 `executePreparedInvocation` with `createSandboxSpawner(..., resources)`, one credential lease per
 repeat, and a `CredentialBroker` built with the observation's own identity.
 
@@ -2523,7 +2523,7 @@ because the claude binary refuses `--dangerously-skip-permissions` as root) show
 exposes no tool and no MCP server before any authentication; it never pulls or builds and removes
 its labelled containers by exact id.
 
-**Open after C3.** The port is not wired (no egress gateway yet); there is no judge journal; the
+**Open after C3.** (The port is wired since G3-4, #1542.) There is no judge journal; the
 identity rules have not been checked against a live authenticated transcript; manifest spans are
 copied from the retained items and compared on rebuild, not re-derived from the excerpt bytes.
 
