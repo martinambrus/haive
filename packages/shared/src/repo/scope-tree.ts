@@ -20,6 +20,8 @@ export const NO_RECURSE_DIRS: ReadonlySet<string> = new Set([
   // Internal worktrees are full copies of this repository and are never RAG
   // sources. Keep the directory visible without walking any task's copies.
   '.haive',
+  // Haive's write journal (`.haive-data/.state-writes`): its folders are never cleaned up.
+  '.state-writes',
   'vendor',
   '__pycache__',
   '.next',
