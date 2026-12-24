@@ -116,6 +116,7 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
 export const ATTEMPT_INSTRUCTION = [
   'Keep the normal result JSON first, exactly as requested. After it, end your reply with this separate small attempt block:',
   '<fix_attempt>{ "rootCause": "R1 (use just the known id), or new: why this happens", "change": "One or two sentences describing your change", "targets": [{ "kind": "check|reviewer", "id": "exact source step id or reviewer id", "path": "workspace-relative path, or empty for a whole check" }] }</fix_attempt>',
+  'A check id is the id of the step that sent the work back, such as 08-phase-5-verify. A reviewer id is security-code-reviewer for findings under "Security", peer-reviewer under "Peer review", validator for 07b-phase-4-validate, code-auditor for "Code audit (broad)", and for any other reviewer its title in lower case with hyphens, such as operational-reviewer. A target with any other id cannot be scored.',
   'Use an earlier root-cause id only when it describes this cause. These are predictions; the host observes the outcomes.',
 ].join('\n');
 
@@ -725,6 +726,31 @@ async function observations(
   };
 }
 
+/** What the host saw of an attempt: its own round, then every round up to `last` that brought no
+ *  new attempt. 08b repairing the tests forks such a round, and the review of the fix runs there. */
+async function attemptObservations(
+  db: Database | DbTx,
+  taskId: string,
+  attempt: Attempt,
+  all: Attempt[],
+  last: number,
+  seen: Map<number, Promise<Observations>>,
+  returningCheck?: string,
+): Promise<Observations> {
+  const later = all.map((a) => a.round).filter((round) => round > attempt.round);
+  const end = Math.max(attempt.round, Math.min(last, ...later.map((round) => round - 1)));
+  const merged: Observations = { raised: [], completed: [], returningChecks: [] };
+  for (let round = attempt.round; round <= end; round++) {
+    if (!seen.has(round))
+      seen.set(round, observations(db, taskId, round, round === last ? returningCheck : undefined));
+    const one = await seen.get(round)!;
+    merged.raised.push(...one.raised);
+    merged.completed.push(...one.completed);
+    merged.returningChecks.push(...one.returningChecks);
+  }
+  return merged;
+}
+
 /** Called inside the boundary's existing owned transaction. First final score wins forever. */
 export async function finalizeAttempts(
   db: Database | DbTx,
@@ -734,13 +760,12 @@ export async function finalizeAttempts(
   dag?: { issueId: string; iteration: number; observations: Observations },
   { readLimit = ATTEMPT_READ_LIMIT }: { readLimit?: number } = {},
 ): Promise<void> {
-  const attempts = (
-    await loadAttempts(
-      db,
-      taskId,
-      dag ? { preferredIssueId: dag.issueId, limit: readLimit } : { limit: readLimit },
-    )
-  ).filter(
+  const all = await loadAttempts(
+    db,
+    taskId,
+    dag ? { preferredIssueId: dag.issueId, limit: readLimit } : { limit: readLimit },
+  );
+  const attempts = all.filter(
     (a) =>
       !a.score &&
       (dag
@@ -750,12 +775,9 @@ export async function finalizeAttempts(
   if (!attempts.length) return;
   const rounds = new Map<number, Promise<Observations>>();
   for (const a of attempts) {
-    if (!dag && !rounds.has(a.round))
-      rounds.set(
-        a.round,
-        observations(db, taskId, a.round, a.round === round ? returningCheck : undefined),
-      );
-    const obs = dag?.observations ?? (await rounds.get(a.round)!);
+    const obs =
+      dag?.observations ??
+      (await attemptObservations(db, taskId, a, all, round, rounds, returningCheck));
     await db
       .insert(schema.taskEvents)
       .values({
@@ -776,11 +798,18 @@ export async function finalizeAttempts(
 /** Live preview at a gate; only check boundaries persist a score. A parked old schema needs no new input. */
 export async function loadAttemptPreview(db: Database | DbTx, taskId: string): Promise<Attempt[]> {
   const attempts = await loadAttempts(db, taskId);
+  if (attempts.every((a) => a.score || a.issueId)) return attempts;
+  const task = await db.query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { currentRound: true },
+  });
   const rounds = new Map<number, Promise<Observations>>();
   for (const a of attempts) {
     if (a.score || a.issueId) continue;
-    if (!rounds.has(a.round)) rounds.set(a.round, observations(db, taskId, a.round));
-    a.score = scoreAttempt(a, await rounds.get(a.round)!);
+    a.score = scoreAttempt(
+      a,
+      await attemptObservations(db, taskId, a, attempts, task?.currentRound ?? a.round, rounds),
+    );
   }
   return attempts;
 }

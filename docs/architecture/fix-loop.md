@@ -414,6 +414,11 @@ and a review or audit step replaced by a task type (no physical row). Targets ra
 `raised`. When a seat's findings insert was lost, its parsed output supplies the raised paths, so a lost write never reads
 as cleared. Nothing here is an agent's claim taken as fact: outcomes come from rows the host wrote.
 
+An attempt is scored on its own round and on every later round up to the next attempt (`attemptObservations`). When 08b
+changes a test it opens a round that 07 does not run in, so the reviews of the fix run there; reading the attempt's own
+round alone left 22 of 23 stored reviewer targets `not_checked` (measured 2026-12-24). The other cause was the name: the
+diagnosis heads its findings "Security" and "Peer review", so the instruction says which reviewer id each one is.
+
 The next fix round's prompt gets an "Attempts so far" block beside the prior-round diagnoses, not inside them, with the
 agent-written text fenced as data: at most 4,000 characters, 400 per entry, three targets per entry with a "+k more" count,
 oldest entries dropped first under one omission line and the newest always kept; a DAG coder sees its own issue's attempts
