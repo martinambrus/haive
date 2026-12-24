@@ -784,7 +784,7 @@ In `martinambrus/haive-module-translator`; all NEW with the delete and reconcile
 
 ### T727 · Translator consent reserves no allowance for the rendered files
 
-status: taken 2026-12-24 (owner decision 81: a new render replaces the previous rendered file of the same document; only the latest is kept and counted; consent unchanged. Building in the translator module repository) · kind: design · found: translator assembly milestone (module PR #7) · priority: P4
+status: done 2026-12-24 (module PR #52 `335b65c81`, installed 11:56Z; owner decision 81: a new render replaces the previous rendered file of the same document; only the latest is kept and counted; consent unchanged. Publication already replaced a volume's files; the bug was room: staging charged the old and new files at once, so a re-render near the allowance was refused. Staging now charges only the growth, the final publication discards a superseded book's unpublished stages, a 404 download names a likely replacement. Documented limit: a re-render interrupted and never retried keeps one uncounted copy per book volume until a Retry, the task's purge or a later consent's final publication. Merged on a Sonnet review and local checks, the module repository having no reviewer or Actions. Leftovers T888) · kind: design · found: translator assembly milestone (module PR #7) · priority: P4
 
 In `martinambrus/haive-module-translator`, PRE-EXISTING design. Consent reserves allowance for model calls only, so the render step can fail on the allowance after the translation was paid for; each render of changed text stores another artifact, and the operator extension raises calls only. The same question as T718 (c) for review decisions: decide whether consent reserves byte headroom for later phases, or whether rendered files are exempt or replace the previous render.
 
@@ -1602,6 +1602,17 @@ Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCom
 
 Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Deployed 2026-12-23; the Tooling switch (on, reload, off) and the Quality card work in a browser. Still owed: a real gate 3 commit writes the stamp. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
+### T888 · FNF[translator-rerender] · translator re-render leftovers after T727 (module PR #52)
+
+status: open · kind: fix bundle · repo: haive-module-translator · found: T727 driver and its Sonnet review (2026-12-24) · priority: P4
+
+All PRE-EXISTING; line numbers at module commit `335b65c`.
+
+1. Two renders of one book volume at once: with the same input the loser fails "Staged volume parts failed verification" (`src/db/artifacts.ts` ~:303/:320); with different inputs it can hit a raw unique-constraint error at ~:295. One correct render remains and no hold leaks.
+2. A crash after a replacement publishes but before its hold is released (~:299, ~:334) leaves that space held until a later replacement. From reading the code, not run.
+3. Each re-render leaves about 2361 bytes of history rows that are never pruned; the 16 MiB reserve (`src/protocol/storage.ts` ~:145) absorbs them.
+4. No test interrupts a re-render; the crash-point tests (`test/book-volumes-db.test.mjs` ~:105, ~:402) interrupt first renders only.
+
 ### T887 · fix · Fix attempts are scored on the wrong round, so almost all read "not checked"
 
 status: done 2026-12-24 (#1618, installed) · kind: fix · found: night run 2026-12-24, from stored scores · priority: P3
@@ -1630,7 +1641,7 @@ status: done 2026-12-24 (#1624 `288a1ad60`; also stops `next` on an empty releas
 
 ### T883 · FNF[checks-env-followups] · leftovers from the T878 and T879 build
 
-status: open · kind: fix bundle · found: T878/T879 driver (2026-12-24) · priority: P4
+status: open; the Bun item in review 2026-12-24 (#1631, branch `fix/t883-bun-verify`, from the cadence comparison's run B, plus onboarding's `bun.lock`); the out-of-memory item in review 2026-12-24 (#1632, branch `fix/t883-heap-abort-not-run`: exit 134 is NOT RUN like 137) · kind: fix bundle · found: T878/T879 driver (2026-12-24) · priority: P4
 
 The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/NIGHT-1224/checks-env/ledger.md`. The ones worth doing first:
 
@@ -1643,16 +1654,17 @@ The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/N
 - `packages/worker/test/benchmark-observation-child.test.ts` ~:119 and ~:134 take 16 s of a 20 s limit and time out under load. PRE-EXISTING.
 - `08-phase-5-verify.ts` `detectPackageManager` (~:378) and `ddevSlot` (~:242) know no Bun, so a Bun repository is checked with `npm run`; 01a and `_node-deps` know it. PRE-EXISTING. Used as the task of the harness cadence comparison on the private copy (2026-12-24); the better run's change can come here.
 - Where Yarn PnP keeps its cache under DDEV is unverified (T878 covered the host install). PRE-EXISTING.
+- (2026-12-24, found with #1631) env-replicate `01-declare-deps.ts` `detectNodePackageManager` (~:1709) knows only `bun.lockb`, and `02-generate-dockerfile.ts` (~:1025) copies `bun.lockb` by name, so a repository with only Bun's default text lockfile `bun.lock` is replicated as npm; both must change together. PRE-EXISTING.
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
-status: in review 2026-12-24 (#1626, branch `fix/t881-stats-contrast`; 85 classes to neutral-400 and a source test pinning the floor; Greptile 5/5 after one P2, a colour override left as a no-op) · kind: fix · found: T876 statistics driver (2026-12-23) · priority: P4
+status: done 2026-12-24 (#1626 `f5911c431`, installed 11:40Z with `pnpm docker libs`; 85 classes to neutral-400 and a source test pinning the floor; Greptile 5/5 after one P2, a colour override left as a no-op; all nine statistics tabs checked in the browser: no darker grey text, no errors) · kind: fix · found: T876 statistics driver (2026-12-23) · priority: P4
 
 PRE-EXISTING. Labels, hints and empty states of the statistics page use neutral-500, 600 or 700, below the neutral-400 floor `docs/architecture/statistics.md` states for its files-read card: 69 lines of `modules/statistics/src/web/stats-page.tsx`, `components/stat-tile.tsx` ~:45,60 and `components/ranked-bars.tsx` ~:51,70,79,97. Fix direction: raise text to neutral-400 in the two shared components first, then the page; leave borders and backgrounds alone; check every tab in a browser.
 
 ### T882 · FNF[tooling-save-pins-defaults] · saving any repository tooling setting pins today's defaults
 
-status: in review 2026-12-24 (#1628, branch `fix/t882-tooling-save-defaults`; Save sends the three fields only when changed; Greptile 5/5) · kind: fix · found: T876 live check (2026-12-23) · priority: P4
+status: done 2026-12-24 (#1628 `e78f1b7c5`, installed 12:15Z by pull; Save sends the three fields only when changed; Greptile 5/5; one unrelated two-install smoke failure passed on re-run; browser check on the private copy: a save left review_dimensions, lsp_servers and lsp_server_versions NULL) · kind: fix · found: T876 live check (2026-12-23) · priority: P4
 
 PRE-EXISTING. Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/tooling/page.tsx` ~:405-440), so one save of any setting turns `review_dimensions`, `lsp_servers` and `lsp_server_versions` from NULL into today's defaults. NULL means all review dimensions, so such a repository never picks up one added later. Fix direction: send only fields the person changed.
 
@@ -2082,7 +2094,7 @@ status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · pri
 
 ### T815 · Flaky tests: egress guard timing reads the wall clock (+6)
 
-status: open for items 2, 3, 6 and the wall-time entry; items 4, 5 and the 2026-12-24 enforcement entry in review 2026-12-24 (#1629, branch `fix/t815-flaky-tests`) (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
+status: open for items 2, 3, 6 and the wall-time entry; items 4, 5 and the 2026-12-24 enforcement entry done 2026-12-24 (#1629 `36a8f0e62`, tests only; a whole worker-suite run showed the old enforcement loop's timeout also failing the two tests after it, on `process.arch`, while the timed-out loop kept running) (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
 `packages/shared/test/egress-guard.test.ts:1310` ("is cancelled once when the deadline falls, and the call fails as request-timeout") measured `elapsed = Date.now() - startedAt` as -265 ms and failed `toBeGreaterThanOrEqual(250)`: the wall clock stepped back (a WSL clock correction). It passed on origin/main and on an isolated rerun. The file has 10 `Date.now() - ` measurements. Fix: measure elapsed with `performance.now()` (monotonic) across the file.
 
