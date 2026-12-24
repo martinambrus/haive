@@ -213,14 +213,29 @@ describe('08b: the runner is picked per changed test file', () => {
     expect(calls()).toEqual([['a', cmd]]);
   });
 
-  // The file is repository-written and the worker is shared: a slow match stops every task.
+  it.each([
+    [
+      "import { type Page } from '@playwright/test';\nimport { it } from 'vitest';\n",
+      'npx vitest run x.spec.ts',
+    ],
+    ["import { type Page, test } from '@playwright/test';\n", 'npx playwright test x.spec.ts'],
+  ])('passes over an import of types only where both are declared: %j', async (source, cmd) => {
+    await put('a/package.json', pkg('vitest run'));
+    await put('a/vitest.config.ts');
+    await put('a/playwright.config.ts');
+    await put('a/x.spec.ts', source);
+    await apply(['a/x.spec.ts']);
+    expect(calls()).toEqual([['a', cmd]]);
+  });
+
+  // The file is repository-written and the worker is shared: a slow match stops every task. A
+  // backtracking pattern does not finish this input within the test timeout.
   it('stays linear on a test file of unclosed destructurings', async () => {
     await put('a/package.json', pkg('vitest run'));
     await put('a/x.test.ts', 'let {test\n'.repeat(Math.ceil((16 * 1024) / 10)));
-    const started = performance.now();
     await apply(['a/x.test.ts']);
-    expect(performance.now() - started).toBeLessThan(2000);
-  }, 60_000);
+    expect(calls()).toEqual([['a', 'npx vitest run x.test.ts']]);
+  });
 
   it('provisions the addon browsers in the directory of the repository config', async () => {
     await put('test-playwright/playwright.config.ts');
@@ -336,10 +351,8 @@ describe('a web server that cannot start is not a test failure', () => {
   });
 });
 
-// Test output is not capped.
+// Test output is not capped. A backtracking pattern does not finish this input within the test timeout.
 it('stays linear on an error line of unclosed project labels', () => {
   const output = `Error: ${'projects['.repeat(30_000)}`;
-  const started = performance.now();
   expect(classifyTestEnvFailure('playwright', output)).toBeNull();
-  expect(performance.now() - started).toBeLessThan(1000);
-}, 60_000);
+});

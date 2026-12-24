@@ -518,9 +518,18 @@ const RUNNER_IMPORTS: Record<string, JsRunner> = {
 };
 // These run on repository-written files in the shared worker: every class stops at `{`, so a failed
 // match cannot rescan what follows and the time stays linear.
-/** The first import or require of a runner, at the start of a line; `import type` is neither. */
+/** An import or require of a runner, at the start of a line; `import type` is neither. Group 1 holds
+ *  a named import's braces, group 2 the module. */
 const RUNNER_IMPORT_RE =
-  /^[ \t]*(?:import\b(?!\s+type\s+(?!from\b))\s*(?:(?:[\w$]+\s*,\s*)?(?:\*\s*as\s+[\w$]+|\{[^{}'";]*\})\s*from\s*|[\w$]+\s+from\s*)?|(?:const|let|var)\b\s*(?:[\w$]+|\{[^{}'";=]*\})\s*=\s*require\(\s*)['"](@playwright\/test|vitest|@jest\/globals)['"]/m;
+  /^[ \t]*(?:import\b(?!\s+type\s+(?!from\b))\s*(?:(?:[\w$]+\s*,\s*)?(?:\*\s*as\s+[\w$]+|\{([^{}'";]*)\})\s*from\s*|[\w$]+\s+from\s*)?|(?:const|let|var)\b\s*(?:[\w$]+|\{[^{}'";=]*\})\s*=\s*require\(\s*)['"](@playwright\/test|vitest|@jest\/globals)['"]/gm;
+/** `{ type Page }`: every binding is a type, so the runner is not loaded at run time. */
+const isTypeOnlyBindings = (braces: string): boolean => {
+  const names = braces
+    .split(',')
+    .map((n) => n.trim())
+    .filter(Boolean);
+  return names.length > 0 && names.every((n) => /^type\s/.test(n));
+};
 /** The braces of a named import or require, captured. */
 const NAMED_BINDINGS_RE =
   /^[ \t]*(?:import\b\s*(?!type\b)(?:[\w$]+\s*,\s*)?\{([^{}'";]*)\}\s*from\b|(?:const|let|var)\b\s*\{([^{}'";=]*)\}\s*=\s*require\()/gm;
@@ -575,8 +584,10 @@ async function importedRunner(workspace: string, file: string): Promise<JsRunner
     maxBytes: MAX_TEST_FILE_BYTES,
   });
   if (source === null) return null;
-  const name = RUNNER_IMPORT_RE.exec(source)?.[1];
-  if (name) return RUNNER_IMPORTS[name]!;
+  for (const m of source.matchAll(RUNNER_IMPORT_RE)) {
+    if (m[1] !== undefined && isTypeOnlyBindings(m[1])) continue;
+    return RUNNER_IMPORTS[m[2]!]!;
+  }
   const ownTest = [...source.matchAll(NAMED_BINDINGS_RE)].some((m) =>
     TEST_BINDING_RE.test((m[1] ?? m[2])!),
   );
