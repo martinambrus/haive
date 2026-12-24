@@ -659,3 +659,24 @@ it('R6 coverage multisets preserve moved thresholds, duplicate counts and lowere
   // A switch from a count cap to a percentage is a different requirement, not comparable.
   expect(flags('coverage: { lines: -10 }', 'coverage: { lines: 80 }')).toEqual([]);
 });
+
+it('prints unknown for a stored flag class that is not a string', () => {
+  const history = {
+    version: 1 as const,
+    records: [
+      {
+        invocationId: 'run',
+        stepId: 'writer',
+        round: 0,
+        pass: 1,
+        state: 'scanned' as const,
+        flags: [{ file: 'tests/a.ts', line: 1, class: ['coverage'] as never, api: 'coverage' }],
+        omitted: 0,
+      },
+    ],
+    omittedPasses: 0,
+    omittedFlags: 0,
+  };
+  expect(tamperReviewNotice(history)).toContain('tests/a.ts:1 — unknown;');
+  expect(tamperRow(history)!.body).toContain(' — unknown (');
+});

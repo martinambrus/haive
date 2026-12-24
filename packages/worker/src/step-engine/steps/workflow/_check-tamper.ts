@@ -489,7 +489,7 @@ export function tamperReviewNotice(history?: TamperHistory): string {
       .filter((f) => safeFile(f.file))
       .map(
         (f) =>
-          `- ${f.file}:${Number.isSafeInteger(f.line) ? f.line : 1} — ${Object.hasOwn(TAMPER_CLASSES, f.class) ? f.class : 'unknown'}; round ${Number.isSafeInteger(r.round) ? r.round : 0}, pass ${Number.isSafeInteger(r.pass) ? r.pass : 0}`,
+          `- ${f.file}:${Number.isSafeInteger(f.line) ? f.line : 1} — ${typeof f.class === 'string' && Object.hasOwn(TAMPER_CLASSES, f.class) ? f.class : 'unknown'}; round ${Number.isSafeInteger(r.round) ? r.round : 0}, pass ${Number.isSafeInteger(r.pass) ? r.pass : 0}`,
       ),
   );
   const unknown = history.records.reduce(
@@ -522,7 +522,7 @@ const passLines = (r: TamperPass) => [
   `Scan: ${r.state === 'scanned' ? 'completed' : 'unknown'}; unavailable paths: ${r.unavailable ?? 0}; omitted flags: ${r.omitted}. Would require human acceptance: ${r.wouldRequireAcceptance ? 'yes' : 'no measured flags'}.${r.reason ? ' ' + asPlainText(r.reason) : ''}`,
 ];
 const flagLine = (f: TamperFlag) =>
-  `- ${asPlainText(f.file)}:${f.line} — ${asPlainText(f.class)} (${asPlainText(f.api)})`;
+  `- ${asPlainText(f.file)}:${f.line} — ${asPlainText(typeof f.class === 'string' ? f.class : 'unknown')} (${asPlainText(f.api)})`;
 const introduction =
   'Host scan against the fork point after each writing pass. No check is re-run and nothing blocks. Flags do not establish weakening or whether the approved spec explains an edit. Enforce is not enabled.';
 /** Under enforce: `here` is the gate that asks for the reason, `at-gate-2` a later one. */
