@@ -739,7 +739,7 @@ Added 2026-11-21 (#1306 driver):
 
 ### T724 · Step 11 review cannot keep one learning the recorder plans to delete
 
-status: done 2026-12-24 (#1614 merged, not installed yet) · kind: design · found: agent-memory pilot pair 2 (the treatment task's step 11) 2026-11-19 · priority: P4
+status: done 2026-12-24 (#1614, installed) · kind: design · found: agent-memory pilot pair 2 (the treatment task's step 11) 2026-11-19 · priority: P4
 
 PRE-EXISTING, by design today. The step-11 learning review offers `writeFiles` (every planned op or none), the KB and skill sync switches, and an instruction. A planned insert or update can be vetoed alone by emptying its staged draft in the inline editor. A planned delete cannot: a delete op gets no `editPath` (`packages/worker/src/step-engine/steps/workflow/11-phase-8-learning.ts` `learningOpsToDiffFiles` ~:1103, pinned by `11-phase-8-learning.test.ts` ~:528-529). A reviewer who wants to keep one learning the recorder calls stale must reject every op or spend a re-roll through the instruction. Seen on a real run: the recorder planned 2 new, 2 updated and 1 removed learning, and the removal could only be refused by rejecting all five. Needs a decision: a per-op keep for deletes (for example a staged tombstone the reviewer can clear) or a per-op checklist for every op. Interacts with the deletion identity records (#1202) and the replay rules in T672.
 
@@ -1604,7 +1604,7 @@ status: in review 2026-12-24 (#1618) · kind: fix · found: night run 2026-12-24
 
 ### T886 · FNF[night-run-1224] · small finds of the 2026-12-24 run
 
-status: in review 2026-12-24 (#1617) · kind: fix bundle · found: night run 2026-12-24 · priority: P4
+status: done 2026-12-24 (#1617, installed) · kind: fix bundle · found: night run 2026-12-24 · priority: P4
 
 - The CI step "Committed snapshot read-only mounts" (`.github/workflows/ci.yml` ~:1141-1149) waits 300 s for the sandbox image. On a slow runner the image took longer and the job failed once (#1610); the rerun passed. PRE-EXISTING. Fix: a longer wait inside a longer step limit.
 - Change size counts a file whose name is not valid UTF-8 as empty instead of unknown: the name is decoded with replacement characters, `ls-tree` finds nothing, and `readBlob` returns an empty file (`worker/src/step-engine/steps/workflow/_change-size.ts` ~:156-161). Read in the code, not run.
@@ -1612,9 +1612,9 @@ status: in review 2026-12-24 (#1617) · kind: fix bundle · found: night run 202
 
 ### T885 · fix · A click on the plan's impact graph does not open the node
 
-status: in review 2026-12-24 (#1615) · kind: fix · found: night run 2026-12-24, reproduced in the browser · priority: P3
+status: done 2026-12-24 (#1615, installed, a real click checked in the browser) · kind: fix · found: night run 2026-12-24, reproduced in the browser · priority: P3
 
-The graph captures the pointer on every press, so the browser sends the click to the canvas and not to the node (`packages/web/src/components/plan/plan-graph.tsx`). PRE-EXISTING since the graph was added. Owed after the install: a real click in the plan panel.
+The graph captures the pointer on every press, so the browser sends the click to the canvas and not to the node (`packages/web/src/components/plan/plan-graph.tsx`). PRE-EXISTING since the graph was added.
 
 ### T884 · fix · The installer gives up when GitHub's API refuses one request
 
@@ -1679,7 +1679,7 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: in review 2026-12-24 (PR 1 of 3 MERGED as #1610 `3b9909460` and PR 2 as #1613 `0b0535f83`, neither installed yet; PR 3 of 3: #1619, branch `feat/serena-guidance`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: in review 2026-12-24 (PR 1 of 3 #1610 and PR 2 #1613 merged and installed; PR 3 of 3: #1619, branch `feat/serena-guidance`, on hold with one review remark) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
@@ -1893,7 +1893,7 @@ Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories (+1)
 
-status: done 2026-12-24 (#1616 merged, not installed yet) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
+status: done 2026-12-24 (#1616, installed) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
 
