@@ -364,6 +364,46 @@ it('keeps fetch errors scoped to the feed that produced each provider', async ()
     ).toMatchObject({ fetchError: null, priceCount: 1 });
   }
 });
+it.each([{ cached: true }, { cached: false }])(
+  'reports a failed OpenRouter catalog fetch instead of marking its rates synced (%j)',
+  async ({ cached }) => {
+    const sync = () =>
+      fake.db.query.cliPricingSync!.findFirst({
+        where: eq(schema.cliPricingSync.name, 'openrouter'),
+      });
+    const lastGood = cached ? new Date('2026-12-01T00:00:00Z') : null;
+    await fake.db
+      .update(schema.cliPricingSync)
+      .set({ autoUpdateEnabled: true, fetchedAt: lastGood, priceCount: cached ? 1 : 0 })
+      .where(eq(schema.cliPricingSync.name, 'openrouter'));
+    const catalog = { data: [{ id: 'x', pricing: { prompt: '1', completion: '2' } }] };
+    if (cached) {
+      feed = catalog;
+      await refreshOpenRouterModels(db);
+    }
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('gateway unavailable'));
+    expect((await refreshOpenRouterModels(db)).ok).toBe(false);
+
+    feed = { x: raw };
+    const result = await refreshModelPrices(db);
+    expect(result.errors).toEqual([{ name: 'price:openrouter', error: 'gateway unavailable' }]);
+    expect(result.refreshed.map((r) => r.name)).not.toContain('price:openrouter');
+    expect(await sync()).toMatchObject({
+      fetchedAt: lastGood,
+      priceCount: cached ? 1 : 0,
+      fetchError: 'gateway unavailable',
+    });
+    expect((await live()).filter((r) => r.provider === 'openrouter')).toEqual([]);
+
+    // The next successful catalog fetch clears the error and moves the sync time.
+    feed = catalog;
+    await refreshOpenRouterModels(db);
+    feed = { x: raw };
+    expect((await refreshModelPrices(db)).ok).toBe(true);
+    expect(await sync()).toMatchObject({ fetchError: null, priceCount: 1 });
+    expect((await sync())!.fetchedAt).not.toEqual(lastGood);
+  },
+);
 it('resets a successful empty feed without touching another feed failure', async () => {
   for (const name of ['openrouter', 'ollama'] as const) {
     await fake.db

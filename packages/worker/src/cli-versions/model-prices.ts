@@ -148,6 +148,9 @@ export async function refreshModelPrices(db: Database): Promise<RefreshCliVersio
       const cache = await db.query.openrouterModelCache.findFirst({
         where: eq(schema.openrouterModelCache.name, 'openrouter'),
       });
+      // A failed catalog fetch keeps the previous models beside its error. Syncing them again
+      // would report old rates as synced just now, so it fails like any other feed.
+      if (cache?.fetchError) throw new Error(cache.fetchError);
       const models = cache?.models ?? [];
       if (models.length === 0) {
         // Not an error: an empty catalog is the documented degraded state (the picker
