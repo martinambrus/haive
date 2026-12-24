@@ -750,6 +750,14 @@ it.each([
     [TASK_CLI, PICKED_CLI],
   ],
   ['08c-code-review', 'refuter:reach', true, { refuteEnabled: false }, [TASK_CLI]],
+  [
+    '08d-adversarial-qa',
+    'qa-verify:execute',
+    false,
+    { verifyEnabled: true, verifyLensCount: 3 },
+    [TASK_CLI, PICKED_CLI],
+  ],
+  ['08d-adversarial-qa', 'qa-verify:execute', true, { verifyLensCount: 1 }, [TASK_CLI]],
 ])(
   'listing follows the panel settings %s stored at detect (%s, live on=%s)',
   async (stepId, seat, liveOn, detectOutput, expected) => {
@@ -823,6 +831,59 @@ it.each(
       {
         id: TASK,
         currentStepId: '08c-code-review',
+        cliProviderId: TASK_CLI,
+        ignoreSavedStepClis: false,
+        adversarialQaLevel: 'standard',
+      },
+    ]);
+    expect(listing.get(TASK)).toEqual(expected);
+  },
+);
+
+it.each(
+  [false, true].flatMap((composed) => [
+    { panel: 'running', composed, enabled: true, lenses: 3, expected: [TASK_CLI, PICKED_CLI] },
+    { panel: 'off', composed, enabled: false, lenses: 3, expected: [TASK_CLI] },
+    { panel: 'one lens', composed, enabled: true, lenses: 1, expected: [TASK_CLI] },
+  ]),
+)(
+  'listing counts a verifier seat only while the panel runs: $panel, composed=$composed',
+  async ({ composed, enabled, lenses, expected }) => {
+    const { fake, db, choose } = setup();
+    vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
+      key === CONFIG_KEYS.QA_VERIFY_ENABLED ? enabled : fallback!,
+    );
+    vi.spyOn(configService, 'getNumber').mockImplementation(async (key, fallback) =>
+      key === CONFIG_KEYS.QA_VERIFY_LENSES ? lenses : fallback!,
+    );
+    const template = '00000000-0000-4000-8000-0000000000e1';
+    const ref = {
+      tag: 'img:1',
+      imageId: 'sha256:1',
+      identityHash: 'h',
+      inputs: { rtkVersion: '1', baseImageId: null, rtkPin: null, requestedHash: 'r' },
+    };
+    fake.insert(schema.envTemplates, {
+      id: template,
+      declaredDeps: { lspInstallContractVersion: composed ? 2 : 1 },
+    });
+    fake.insert(schema.tasks, {
+      id: TASK,
+      userId: USER,
+      cliProviderId: TASK_CLI,
+      envTemplateId: template,
+      metadata: {
+        composedLspImageRefs: {
+          schemaVersion: 1,
+          entries: [TASK_CLI, PICKED_CLI].map((providerId) => ({ providerId, effective: ref })),
+        },
+      },
+    });
+    choose('08d-adversarial-qa', PICKED_CLI, 'qa-verify:execute');
+    const listing = await resolveCurrentStepCliProviderIds(db, flags, USER, [
+      {
+        id: TASK,
+        currentStepId: '08d-adversarial-qa',
         cliProviderId: TASK_CLI,
         ignoreSavedStepClis: false,
         adversarialQaLevel: 'standard',

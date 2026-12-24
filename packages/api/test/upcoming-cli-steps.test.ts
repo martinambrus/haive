@@ -219,6 +219,16 @@ describe('buildUpcomingCliSteps', () => {
     expect(await seatsOf('08c-code-review')).toEqual(seats);
   });
 
+  const RUNNERS = ADVERSARIES.slice(0, 4);
+  it.each([
+    ['default settings', {}, [...RUNNERS, ...VERIFIERS]],
+    ['the verifier pass off', { [CONFIG_KEYS.QA_VERIFY_ENABLED]: false }, RUNNERS],
+    ['one verifier lens', { [CONFIG_KEYS.QA_VERIFY_LENSES]: 1 }, RUNNERS],
+  ])("lists 08d's verifier seats under %s", async (_, values, seats) => {
+    panelSettings(values);
+    expect(await seatsOf('08d-adversarial-qa')).toEqual(seats);
+  });
+
   const startedSeats = async (stepId: string, detectOutput: unknown) =>
     (
       await enrichStepsWithCliPreferences(
@@ -238,6 +248,13 @@ describe('buildUpcomingCliSteps', () => {
       [...REVIEWERS, ...REFUTERS],
     ],
     ['08c-code-review', 'none', { refuteEnabled: false, refuteLensCount: 3 }, REVIEWERS],
+    [
+      '08d-adversarial-qa',
+      CONFIG_KEYS.QA_VERIFY_ENABLED,
+      { verifyEnabled: true, verifyLensCount: 3 },
+      [...RUNNERS, ...VERIFIERS],
+    ],
+    ['08d-adversarial-qa', 'none', { verifyEnabled: true, verifyLensCount: 1 }, RUNNERS],
   ])(
     'lists a started %s by the panel settings its detect stored (live off: %s)',
     async (stepId, off, detectOutput, seats) => {

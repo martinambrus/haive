@@ -273,7 +273,7 @@ refuter seats are listed only while the admin's refutation pass is on and runs i
 three lenses (`refuterSeatRuns`, which 08c also picks its lenses by): fewer lenses run one generic
 refuter, which is no seat, and a failed settings read lists every seat. A 08c whose detect has run
 is listed by the settings it stored there, which the run prefers to the live ones. 08d's PoC
-verifier seats are listed whatever the admin settings say. Each
+verifier seats follow the same two rules for its verification pass (`verifierSeatRuns`). Each
 lens has an onboarding preset and agent spec, and a
 repository's `.claude/agents/<lens>.md` takes precedence over the persona in 08c, so a change to a
 persona changes its spec too. The JSON reply shape is the exception: every 08c reviewer prompt says

@@ -34,6 +34,8 @@ import {
   adversarySeatRuns,
   refuterSeatRuns,
   REFUTER_SEAT_IDS,
+  verifierSeatRuns,
+  VERIFIER_SEAT_IDS,
   CONFIG_KEYS,
   configService,
   type PanelSettings,
@@ -296,19 +298,28 @@ interface SeatTask {
   adversarialQaLevel?: string | null;
 }
 
+const hasPanel = (stepId: string): boolean =>
+  stepId === '08c-code-review' || stepId === '08d-adversarial-qa';
+
 interface PanelSettingsByStep {
   refute: PanelSettings;
+  verify: PanelSettings;
 }
 
-/** The live admin settings for 08c's refuter panel. Undefined when they cannot be read, which
- *  lists every seat. */
+/** The live admin settings for 08c's refuter panel and 08d's verifier panel. Undefined when they
+ *  cannot be read, which lists every seat. */
 async function loadPanelSettings(): Promise<PanelSettingsByStep | undefined> {
   try {
-    const [refuteEnabled, refuteLenses] = await Promise.all([
+    const [refuteEnabled, refuteLenses, verifyEnabled, verifyLenses] = await Promise.all([
       configService.getBoolean(CONFIG_KEYS.REVIEW_REFUTE_ENABLED, true),
       configService.getNumber(CONFIG_KEYS.REVIEW_REFUTE_LENSES, REFUTER_SEAT_IDS.length),
+      configService.getBoolean(CONFIG_KEYS.QA_VERIFY_ENABLED, true),
+      configService.getNumber(CONFIG_KEYS.QA_VERIFY_LENSES, VERIFIER_SEAT_IDS.length),
     ]);
-    return { refute: { enabled: refuteEnabled, lensCount: refuteLenses } };
+    return {
+      refute: { enabled: refuteEnabled, lensCount: refuteLenses },
+      verify: { enabled: verifyEnabled, lensCount: verifyLenses },
+    };
   } catch (err) {
     logger.warn({ err }, 'Cannot read the review panel settings; listing every seat');
     return undefined;
@@ -322,26 +333,36 @@ function panelsFor(
   detectOutput: unknown,
 ): PanelSettingsByStep | undefined {
   if (!live) return undefined;
-  const d = (detectOutput ?? {}) as { refuteEnabled?: boolean; refuteLensCount?: number };
+  const d = (detectOutput ?? {}) as {
+    refuteEnabled?: boolean;
+    refuteLensCount?: number;
+    verifyEnabled?: boolean;
+    verifyLensCount?: number;
+  };
   return {
     refute: {
       enabled: d.refuteEnabled ?? live.refute.enabled,
       lensCount: d.refuteLensCount ?? live.refute.lensCount,
     },
+    verify: {
+      enabled: d.verifyEnabled ?? live.verify.enabled,
+      lensCount: d.verifyLensCount ?? live.verify.lensCount,
+    },
   };
 }
 
-/** By task id, the `detect` output of each listed task's current 08c row in its current round,
- *  for `panelsFor`. */
+/** By task id, the `detect` output of each listed task's current 08c or 08d row in its current
+ *  round, for `panelsFor`. */
 async function loadPanelDetects(
   db: ReturnType<typeof getDb>,
   tasks: readonly { id: string; currentStepId: string | null; currentRound?: number }[],
 ): Promise<Map<string, unknown>> {
-  const atPanel = tasks.filter((t) => t.currentStepId === '08c-code-review');
+  const atPanel = tasks.filter((t) => t.currentStepId && hasPanel(t.currentStepId));
   if (atPanel.length === 0) return new Map();
   const rows = await db
     .select({
       taskId: schema.taskSteps.taskId,
+      stepId: schema.taskSteps.stepId,
       round: schema.taskSteps.round,
       detectOutput: schema.taskSteps.detectOutput,
     })
@@ -352,16 +373,18 @@ async function loadPanelDetects(
           schema.taskSteps.taskId,
           atPanel.map((t) => t.id),
         ),
-        eq(schema.taskSteps.stepId, '08c-code-review'),
+        inArray(schema.taskSteps.stepId, ['08c-code-review', '08d-adversarial-qa']),
       ),
     );
-  const byRow = new Map(rows.map((r) => [`${r.taskId}:${r.round}`, r.detectOutput]));
-  return new Map(atPanel.map((t) => [t.id, byRow.get(`${t.id}:${t.currentRound ?? 0}`)]));
+  const byRow = new Map(rows.map((r) => [`${r.taskId}:${r.stepId}:${r.round}`, r.detectOutput]));
+  return new Map(
+    atPanel.map((t) => [t.id, byRow.get(`${t.id}:${t.currentStepId}:${t.currentRound ?? 0}`)]),
+  );
 }
 
 /** Whether this task dispatches the seat: the insight step's Triage seat only when the task acts
  *  on insights automatically, 08c's lens reviewers and 08d's adversaries by its QA level, and
- *  08c's refuter seats by the admin's panel settings. */
+ *  08c's refuter and 08d's verifier seats by the admin's panel settings. */
 function taskRunsSeat(
   task: SeatTask,
   stepId: string,
@@ -377,7 +400,12 @@ function taskRunsSeat(
       (!panels || refuterSeatRuns(seatId, panels.refute))
     );
   }
-  if (stepId === '08d-adversarial-qa') return adversarySeatRuns(seatId, task.adversarialQaLevel);
+  if (stepId === '08d-adversarial-qa') {
+    return (
+      adversarySeatRuns(seatId, task.adversarialQaLevel) &&
+      (!panels || verifierSeatRuns(seatId, panels.verify))
+    );
+  }
   return true;
 }
 
@@ -549,8 +577,7 @@ export async function enrichStepsWithCliPreferences<
   const stepIds = [...new Set(steps.map((s) => s.stepId))];
   const miningSeats = await resolveMiningSeats(db);
   const seatTask = await loadSeatTask(db, taskId, stepIds);
-  const panels =
-    seatTask && stepIds.includes('08c-code-review') ? await loadPanelSettings() : undefined;
+  const panels = seatTask && stepIds.some(hasPanel) ? await loadPanelSettings() : undefined;
   const { byStep, byStepEffort, roleByStep, roleEffortByStep } = await loadStepCliPrefRows(
     db,
     flags,
@@ -758,7 +785,7 @@ export async function resolveCurrentStepCliProviderIds(
     db,
     tasks.map((t) => t.id),
   );
-  const panels = stepIds.includes('08c-code-review') ? await loadPanelSettings() : undefined;
+  const panels = stepIds.some(hasPanel) ? await loadPanelSettings() : undefined;
   const panelDetects = panels ? await loadPanelDetects(db, tasks) : new Map<string, unknown>();
   for (const task of tasks) {
     const stepId = task.currentStepId;

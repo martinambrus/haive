@@ -199,6 +199,13 @@ export interface PanelSettings {
 /** 08c's refuter seats, one per lens (`REFUTE_LENSES`). */
 export const REFUTER_SEAT_IDS = ['refuter:reach', 'refuter:impact', 'refuter:defense'] as const;
 
+/** 08d's PoC verifier seats, one per lens (`VERIFY_LENSES`). */
+export const VERIFIER_SEAT_IDS = [
+  'qa-verify:execute',
+  'qa-verify:target',
+  'qa-verify:linkage',
+] as const;
+
 /** A panel's lens seats are dispatched only while its pass is on and at the full panel size: fewer
  *  lenses run one generic agent, whose roleKey is no seat. Other seats are not the panel's. */
 function panelSeatRuns(panel: readonly string[], seatId: string, settings: PanelSettings): boolean {
@@ -208,6 +215,10 @@ function panelSeatRuns(panel: readonly string[], seatId: string, settings: Panel
 
 export function refuterSeatRuns(seatId: string, settings: PanelSettings): boolean {
   return panelSeatRuns(REFUTER_SEAT_IDS, seatId, settings);
+}
+
+export function verifierSeatRuns(seatId: string, settings: PanelSettings): boolean {
+  return panelSeatRuns(VERIFIER_SEAT_IDS, seatId, settings);
 }
 
 /** Per-step MINING SEATS: the individually addressable agents inside a fan-out step,
@@ -231,8 +242,8 @@ export function refuterSeatRuns(seatId: string, settings: PanelSettings): boolea
  *  08c's lens reviewers arrive at `standard` (operational) and `enterprise` (all four),
  *  and 08d's roster is 2 at `poc`, 4 at `standard`, 6 at `enterprise`. The registry lists
  *  every seat that can exist. A task's readers leave out the 08c lenses and 08d adversaries
- *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`), and the refuter seats
- *  the admin settings leave undispatched (`refuterSeatRuns`).
+ *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`), and the panel seats
+ *  the admin settings leave undispatched (`refuterSeatRuns`, `verifierSeatRuns`).
  *
  *  Keep in sync with `REVIEW_LENSES` / `REFUTE_LENSES` in 08c-code-review.ts and
  *  `ADVERSARIES` in 08d-adversarial-qa.ts. */
