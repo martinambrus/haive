@@ -684,7 +684,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 ### T722 · FNF[claude-usage-connection] · Claude usage connection leftovers (+14)
 
-status: open (items 2, 3, 4, 8, 12, 13, 14 done 2026-11-27 #1372 (f6bca7bcc): one shared auth-aware usage-window predicate decides polling, outage recovery and the web meters; refresh stops on any failure and persists the rotated token first; allowance windows come from ok snapshots only; API-key clones and manual grants refused; item 9 inapplicable since API-key rows are ineligible; open: 5, 7, 10, 11; item 6 needs owner approval) · kind: fix · found: login-set design (T720) 2026-11-19 · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:38Z · last: 2026-12-24T23:38Z · (fixing items 5 and 7 with T723 in one PR; 6, 10, 11 to be parked) · was: open (items 2, 3, 4, 8, 12, 13, 14 done 2026-11-27 #1372 (f6bca7bcc): one shared auth-aware usage-window predicate decides polling, outage recovery and the web meters; refresh stops on any failure and persists the rotated token first; allowance windows come from ok snapshots only; API-key clones and manual grants refused; item 9 inapplicable since API-key rows are ineligible; open: 5, 7, 10, 11; item 6 needs owner approval) · kind: fix · found: login-set design (T720) 2026-11-19 · priority: P4
 
 All PRE-EXISTING. Paths are under `packages/`. Check each against the shared usage connection (T720) when that lands: one refresher per set may close items 3 and 5.
 
@@ -708,7 +708,7 @@ Found with the shared usage connection (#1291 poller, #1292 api and web), 2026-1
 
 ### T723 · FNF[claude-login-set] · Claude login set leftovers (+17)
 
-status: open (owner confirmed 2026-11-22 that a sign-out with a stuck volume fails closed, #1306) for items 18-20 and the left ones; #1306 DONE (9f4e22ed7, deployed 2026-11-21 15:43Z: items 1, 12, 13, 14, 17 fixed; 3 and 16 pinned by controls; 9 and 11 were already on main; 2, 4-8, 10, 15 left: 2 test-only, 4 a large fake refactor, 5-6 end with the plaintext drop, 7 web form, 8 latent, 10 third-party, 15 a disclosed decision) · kind: fix · found: #1282 build and review 2026-11-19 · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:38Z · last: 2026-12-24T23:38Z · (fixing items 7, 18, 19, 20 with T722 in one PR; 2, 4, 5, 6, 8, 10, 15, 16 to be parked) · was: open (owner confirmed 2026-11-22 that a sign-out with a stuck volume fails closed, #1306) for items 18-20 and the left ones; #1306 DONE (9f4e22ed7, deployed 2026-11-21 15:43Z: items 1, 12, 13, 14, 17 fixed; 3 and 16 pinned by controls; 9 and 11 were already on main; 2, 4-8, 10, 15 left: 2 test-only, 4 a large fake refactor, 5-6 end with the plaintext drop, 7 web form, 8 latent, 10 third-party, 15 a disclosed decision) · kind: fix · found: #1282 build and review 2026-11-19 · priority: P4
 
 Paths are under `packages/`. Items 2 to 4 are PRE-EXISTING; item 1 is PRE-EXISTING for the clicked row and reaches the whole set since #1282. Items 5 to 10 were found with #1283: 5 to 7 and 10 are PRE-EXISTING, 8 is NEW and latent, 9 exists since #1282. Items 11 to 13 were found in #1283's review round (lock order against the image job) and are PRE-EXISTING.
 
@@ -1755,7 +1755,7 @@ A step-linked CLI invocation can be marked started and then fail before it runs 
 
 ### T899 · FNF[state-journal-gc] · The project-state write journal keeps one folder per write forever
 
-status: open 2026-12-24 · kind: design · found: T894 driver (TASKS_02, PR 1652) · priority: P4
+status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stated policy, fs-safe.ts ~:1929 and onboarding-upgrades.md ~:923; one small stage folder per state write; owner rule 2026-11-14; resume on a user report, a measured size problem or a related change); was: open 2026-12-24 · kind: design · found: T894 driver (TASKS_02, PR 1652) · priority: P4
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
 
