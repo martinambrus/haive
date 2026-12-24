@@ -193,6 +193,27 @@ process was killed (exit 137, usually out of memory) is NOT RUN on both runners,
 that used its whole time budget, where the kill is the deadline's own; a host timeout is exit 1 and
 stays a failure. Canonical verify output with such a check reads `incomplete`, not `passed`.
 
+**08b picks the runner per changed test file.** A monorepo's unit tests belong to their packages,
+while detection sees only the root. For each JS or TS file, `runnerForFile` walks up from it to the
+nearest directory below the root that declares a runner: a config file, a `package.json` `jest` key,
+or a runner that `scripts.test` runs. A dependency list declares nothing. The file's own import of
+`vitest`, `@jest/globals` or `@playwright/test` (never an `import type`) chooses; a file importing
+none is Playwright's when it imports a `test` from somewhere (Playwright has no globals), else the
+first declared of vitest, jest, cypress and playwright. A declared runner runs in that directory, or
+at the root when only the root has its config. A runner the directory does not declare, or a file
+under no declaring directory, takes a root config of the runner the file names, else the
+repository's primary runner, so a repository with one root config and no declaring subdirectory runs
+as before. Each runner and directory is one command. The step failed if any command failed, passed
+only if every group ran and passed, and is otherwise NOT RUN with each group's reason. Dependencies
+are installed at the workspace root only. The patterns that read a test file and test output stay
+linear, since a repository writes both.
+
+**A Playwright web server that cannot start runs no test**, so 08 and 08b report NOT RUN and no fix
+round starts. `classifyTestEnvFailure` reads Playwright's `Error:` line naming `config.webServer`
+(volatile wording and the only signal, since it exits 1 either way) and only when no summary line
+shows that tests loaded; `config.webServer.command cannot be empty` and any unrecognised failure
+stay failures. A change that stops the app booting lands here too, so the note asks for that check.
+
 `repositories.checks_in_implementation` is a per-repository opt-in, default off (HC-P1 measured
 form). At fresh dispatch, 07's initial and fix prompts include 08's resolved commands only for
 non-DDEV integration-worktree invocations, including DAG-mode 07 FIX passes in the worktree

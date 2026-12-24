@@ -2057,3 +2057,19 @@ process.exitCode = run.exit;
     });
   });
 });
+
+describe('buildVerifyDegradedNote without a repair command', () => {
+  it('leaves the repair part out', () => {
+    const note = buildVerifyDegradedNote({ reason: 'the web server could not start' }, '');
+    expect(note).toContain('the web server could not start');
+    expect(note).not.toContain('Repair with');
+    expect(note).toContain('no fix round was started');
+    expect(note).toContain('Check that the change still lets the app start.');
+    expect(note).not.toContain('can repair this');
+  });
+
+  it('keeps the wording of a blocker that has a repair', () => {
+    const note = buildVerifyDegradedNote({ reason: 'r', repair: 'fix it' }, '');
+    expect(note).toContain('no fix round can repair this. Repair with: fix it');
+  });
+});

@@ -216,8 +216,11 @@ function ddevExecPrefix(root: string): string[] {
 
 /** The failing run's own invocation shape with a repair command in place of the test
  *  command, so the line handed to a human is runnable rather than a bare hint. */
-export function repairInvocation(d: TestManagementDetect, repair: string): string {
-  const root = primaryFrameworkRoot(d) ?? '';
+export function repairInvocation(
+  d: TestManagementDetect,
+  repair: string,
+  root = primaryFrameworkRoot(d) ?? '',
+): string {
   if (d.ddev) return `ddev ${[...ddevExecPrefix(root), repair].join(' ')}`;
   return root ? `cd ${root} && ${repair}` : repair;
 }
@@ -503,6 +506,439 @@ export function primaryFrameworkRoot(detected: {
   return roots[detected.primary] ?? null;
 }
 
+const JS_FILE_RE = /\.[cm]?[jt]sx?$/;
+/** In the order a file that names no runner takes them. Playwright has no globals, so last. */
+const JS_RUNNERS = ['vitest', 'jest', 'cypress', 'playwright'] as const;
+type JsRunner = (typeof JS_RUNNERS)[number];
+
+const RUNNER_IMPORTS: Record<string, JsRunner> = {
+  '@playwright/test': 'playwright',
+  vitest: 'vitest',
+  '@jest/globals': 'jest',
+};
+// These run on repository-written files in the shared worker: every class stops at `{`, so a failed
+// match cannot rescan what follows and the time stays linear.
+/** The first import or require of a runner, at the start of a line; `import type` is neither. */
+const RUNNER_IMPORT_RE =
+  /^[ \t]*(?:import\b(?!\s+type\s+(?!from\b))\s*(?:(?:[\w$]+\s*,\s*)?(?:\*\s*as\s+[\w$]+|\{[^{}'";]*\})\s*from\s*|[\w$]+\s+from\s*)?|(?:const|let|var)\b\s*(?:[\w$]+|\{[^{}'";=]*\})\s*=\s*require\(\s*)['"](@playwright\/test|vitest|@jest\/globals)['"]/m;
+/** The braces of a named import or require, captured. */
+const NAMED_BINDINGS_RE =
+  /^[ \t]*(?:import\b\s*(?!type\b)(?:[\w$]+\s*,\s*)?\{([^{}'";]*)\}\s*from\b|(?:const|let|var)\b\s*\{([^{}'";=]*)\}\s*=\s*require\()/gm;
+const TEST_BINDING_RE = /(?<![\w$])test(?![\w$])/;
+const MAX_TEST_FILE_BYTES = 256 * 1024;
+
+/** Words that may stand in front of the command a script segment runs. */
+const SCRIPT_WRAPPERS = new Set(
+  'npx pnpm yarn bun bunx npm exec dlx run node cross-env env xvfb-run'.split(' '),
+);
+
+/** The runners a `scripts.test` runs as a command, in script order. */
+function scriptRunners(script: string): JsRunner[] {
+  const found: JsRunner[] = [];
+  for (const segment of script.split(/&&|\|\||[;|&]/)) {
+    const command = segment
+      .trim()
+      .split(/\s+/)
+      .find((w) => !SCRIPT_WRAPPERS.has(w) && !w.startsWith('-') && !/^\w+=/.test(w));
+    const name = command && path.posix.basename(command).replace(/\.[cm]?js$/, '');
+    const runner = JS_RUNNERS.find((r) => r === name);
+    if (runner && !found.includes(runner)) found.push(runner);
+  }
+  return found;
+}
+
+/** What one directory declares, by config file, `jest` key or test script. A dependency list is
+ *  not a declaration. */
+async function declaredRunners(
+  workspace: string,
+  dir: string,
+): Promise<{ configured: JsRunner[]; declared: JsRunner[] }> {
+  const pkg = await readJson(workspace, dir ? `${dir}/package.json` : 'package.json');
+  const configured: JsRunner[] = [];
+  for (const runner of JS_RUNNERS) {
+    if (
+      (await anyExists(workspace, dir, FRAMEWORK_CONFIGS[runner])) ||
+      (runner === 'jest' && pkg?.jest !== undefined)
+    ) {
+      configured.push(runner);
+    }
+  }
+  const script = (pkg?.scripts as Record<string, unknown> | undefined)?.test;
+  const scripted = typeof script === 'string' ? scriptRunners(script) : [];
+  return { configured, declared: [...new Set([...configured, ...scripted])] };
+}
+
+/** The runner a file names by import, else Playwright when it brings its own `test`. */
+async function importedRunner(workspace: string, file: string): Promise<JsRunner | null> {
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  const source = await readTextNoFollow(anchor, `${prefix}${file}`, {
+    maxBytes: MAX_TEST_FILE_BYTES,
+  });
+  if (source === null) return null;
+  const name = RUNNER_IMPORT_RE.exec(source)?.[1];
+  if (name) return RUNNER_IMPORTS[name]!;
+  const ownTest = [...source.matchAll(NAMED_BINDINGS_RE)].some((m) =>
+    TEST_BINDING_RE.test((m[1] ?? m[2])!),
+  );
+  return ownTest ? 'playwright' : null;
+}
+
+/** The runner and directory for one changed JS/TS test file, or null for the primary ones. */
+async function runnerForFile(
+  workspace: string,
+  file: string,
+): Promise<{ framework: JsRunner; root: string } | null> {
+  const imported = await importedRunner(workspace, file);
+  const atRoot = async (runner: JsRunner) =>
+    (await declaredRunners(workspace, '')).configured.includes(runner)
+      ? { framework: runner, root: '' }
+      : null;
+  for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) {
+    const { configured, declared } = await declaredRunners(workspace, dir);
+    if (declared.length === 0) continue;
+    const runner = imported ?? JS_RUNNERS.find((r) => declared.includes(r))!;
+    if (!declared.includes(runner)) break;
+    if (configured.includes(runner)) return { framework: runner, root: dir };
+    return (await atRoot(runner)) ?? { framework: runner, root: dir };
+  }
+  return imported ? atRoot(imported) : null;
+}
+
+interface TestGroup {
+  framework: TestFramework | null;
+  root: string | null;
+  files: string[];
+}
+
+/** The changed test files by the runner and directory that will execute them. */
+async function groupTestFiles(d: TestManagementDetect, files: string[]): Promise<TestGroup[]> {
+  const groups = new Map<string, TestGroup>();
+  for (const file of files) {
+    const own = JS_FILE_RE.test(file) ? await runnerForFile(d.workspacePath, file) : null;
+    const framework = own ? own.framework : d.primary;
+    let root = own ? own.root : primaryFrameworkRoot(d);
+    // The addon takes workspace paths from any directory, so it is always one command.
+    if (framework === 'playwright' && d.ddev && d.ddevPlaywrightAddon) {
+      root = d.frameworkRoots?.playwright ?? '';
+    }
+    const key = JSON.stringify([framework, root]);
+    const group = groups.get(key) ?? { framework, root, files: [] };
+    group.files.push(file);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+/** A command as a person runs it from the workspace root. */
+function shownCommand(cmd: TestCommand): string {
+  if (cmd.kind === 'ddev') return `ddev ${cmd.args.map(shellQuote).join(' ')}`;
+  const joined = cmd.args.join(' ');
+  if (!cmd.cwd) return joined;
+  const dir = /^[A-Za-z0-9._/@+-]+$/.test(cmd.cwd) ? cmd.cwd : shellQuote(cmd.cwd);
+  return `cd ${dir} && ${joined}`;
+}
+
+interface GroupRun {
+  group: TestGroup;
+  cmd: TestCommand | null;
+  result: TestRunResult;
+  /** Why this group did not run; absent when it did, or when skipping it is routine. */
+  note?: string;
+}
+
+const PASSING_OUTPUT_TAIL = 500;
+const COMBINED_OUTPUT_LIMIT = 16_000;
+
+/** One run result for the step from its groups'. */
+function combineRuns(runs: GroupRun[]): { testRun: TestRunResult; testsPassed: boolean | null } {
+  const failed = (r: GroupRun) => r.result.ran && !r.result.passed;
+  const testsPassed = runs.some(failed) ? false : runs.every((r) => r.result.ran) ? true : null;
+  if (runs.length === 1) return { testRun: runs[0]!.result, testsPassed };
+  const rank = (r: GroupRun) => (failed(r) ? 0 : r.result.ran ? 2 : 1);
+  const commands = runs.filter((r) => r.result.command);
+  return {
+    testsPassed,
+    testRun: {
+      ran: runs.some((r) => r.result.ran),
+      passed: testsPassed === true,
+      // Parentheses keep one command's `cd` from moving the next.
+      command: commands
+        .map((r) =>
+          r.result.command.startsWith('cd ') ? `(${r.result.command})` : r.result.command,
+        )
+        .join('\n'),
+      output: [...runs]
+        .sort((a, b) => rank(a) - rank(b))
+        .map((r) => {
+          const verdict = failed(r) ? 'FAILED' : r.result.ran ? 'passed' : 'NOT RUN';
+          const output = failed(r) ? r.result.output : r.result.output.slice(-PASSING_OUTPUT_TAIL);
+          return `=== ${verdict}: ${r.result.command || groupLabel(r.group)}\n${output}`;
+        })
+        .join('\n\n')
+        .slice(0, COMBINED_OUTPUT_LIMIT),
+    },
+  };
+}
+
+const groupLabel = (g: TestGroup): string =>
+  `${g.framework} in ${g.root || 'the workspace root'} (${g.files.join(', ')})`;
+
+/** Every group that did not run and why; one that shares its reason with another shares a line. */
+function notRunNote(runs: GroupRun[]): string | undefined {
+  const byNote = new Map<string, string[]>();
+  for (const r of runs) {
+    if (r.result.ran) continue;
+    // Skipping a plain test script is routine on its own, but not beside groups that ran.
+    const note = r.note ?? (runs.length > 1 ? r.result.output : undefined);
+    if (note === undefined) continue;
+    byNote.set(note, [...(byNote.get(note) ?? []), groupLabel(r.group)]);
+  }
+  const parts = [...byNote].map(([note, labels]) =>
+    runs.length === 1 ? note : `${labels.join('; ')}:\n${note}`,
+  );
+  return parts.length > 0 ? parts.join('\n\n') : undefined;
+}
+
+/** Why a group has no file-scoped command. Four reasons, kept distinct: two are routine, and two
+ *  mean the tests were WRITTEN and could not be run — a caveat a human has to see. */
+function noCommand(group: TestGroup): GroupRun {
+  const scriptOnly = group.framework === 'pkg-script' || group.framework === 'composer-script';
+  const output = scriptOnly
+    ? 'selective run unsupported for plain test scripts (would run the full suite) — skipped'
+    : group.root === null
+      ? `no ${group.framework} configuration file was found in the workspace, so the related tests could not be run — they were written but never executed`
+      : `none of the changed test files are inside the ${group.framework} project root (${group.root}/), so the related tests could not be run — they were written but never executed`;
+  return {
+    group,
+    cmd: null,
+    result: { ran: false, passed: false, command: '', output },
+    ...(scriptOnly ? {} : { note: output }),
+  };
+}
+
+/** Run one group's command and say whether its result is a verdict on the tests. */
+async function runGroup(
+  ctx: StepContext,
+  d: TestManagementDetect,
+  group: TestGroup,
+  cmd: TestCommand,
+  iteration: number,
+  provisionNote: string | null,
+): Promise<GroupRun> {
+  // A selective run is still minutes of silence — one spec file can hold ~50 browser
+  // tests — and a fixed "Running related tests…" line is indistinguishable from a stuck
+  // task. withDdevProgress is the same live status every long DDEV op already uses: the
+  // runner's latest line plus an elapsed counter that ticks through silent phases. Its
+  // name says ddev but its contract is just `emitProgress`, so the host branch gets the
+  // counter too, and the wait for an agent slot is the line it gives.
+  const startedAt = performance.now();
+  const run = await withDdevProgress(
+    ctx,
+    cmd.kind === 'ddev' ? 'Running related tests in DDEV' : 'Running related tests',
+    (onLine) => runTestCommand(ctx, d, cmd, 600_000, onLine),
+    { initialLine: cmd.args.join(' ') },
+  );
+  const elapsedMs = performance.now() - startedAt;
+  const killed =
+    run.notRun === undefined &&
+    run.exitCode === KILLED_EXIT &&
+    !(cmd.kind === 'ddev' && isDeadlineKill(elapsedMs));
+  const notRun = run.notRun !== undefined || killed;
+  const result: TestRunResult = {
+    ran: !notRun,
+    passed: !notRun && run.exitCode === 0,
+    command: run.command,
+    output: run.output,
+  };
+  if (killed) {
+    return {
+      group,
+      cmd,
+      result,
+      note:
+        `${killedNote(run.command)}. The related tests were written, and the suite is ` +
+        `NOT known to be green.`,
+    };
+  }
+  if (notRun) {
+    return {
+      group,
+      cmd,
+      result,
+      note:
+        `The related tests could not be run (${run.notRun}). They were written but never ` +
+        `executed, and the suite is NOT known to be green.`,
+    };
+  }
+  if (result.passed) return { group, cmd, result };
+
+  // An environment that cannot run a browser is not a test defect, and no fix pass can
+  // repair it from inside the sandbox — the CLI is given ddev_status/logs/restart and no
+  // `ddev exec`. Read from the RUN's own output, because the enumerate guard below cannot
+  // see this class at all: `--list` skips globalSetup, so a container with no browser
+  // binaries lists every test and exits 0. Applies from pass 0, unlike that guard — a
+  // browser missing from the container is never something the tester's own pass caused.
+  const blocked = classifyTestEnvFailure(group.framework, run.output);
+  if (blocked) {
+    const repair = blocked.repair
+      ? `Repair with:\n${repairInvocation(d, blocked.repair, group.root ?? '')}\n\n`
+      : '';
+    return {
+      group,
+      cmd,
+      result: { ...result, ran: false },
+      note:
+        `The related tests could not be run: ${blocked.reason}. They were written but never ` +
+        `executed, and the suite is NOT known to be green` +
+        (blocked.repair
+          ? `. No fix pass can repair this from inside the sandbox.`
+          : `, and no fix round was started for it. Check that the change still lets the app ` +
+            `start.`) +
+        `\n\nRun: ${result.command}\n\n${repair}${run.output}` +
+        (provisionNote ? `\n\nProvisioning it automatically also failed:\n${provisionNote}` : ''),
+    };
+  }
+
+  // A failed run is only worth a fix agent if the runner actually ran something. Ask it to
+  // ENUMERATE the same files: a non-zero exit there means it could enumerate NONE of them
+  // — a harness it cannot load, or files the tester reported but never wrote — and no fix
+  // pass can act on that. Skipped when the run passed, so the green path costs nothing.
+  //
+  // From the FIRST fix pass onward, never from the tester's own pass: a spec the tester
+  // just wrote with a syntax error also enumerates as nothing, and that IS the fixer's to
+  // repair. Giving it one pass keeps that repair while capping the failure this exists for
+  // — the observed task spent 5 passes and a whole round back through implementation on a
+  // playwright install its command never reached.
+  const collect =
+    iteration === 0
+      ? null
+      : buildCollectCommand(group.framework, group.files, {
+          ddev: d.ddev,
+          ddevPlaywrightAddon: d.ddevPlaywrightAddon,
+          root: group.root,
+        });
+  if (collect) {
+    const listed = await runTestCommand(ctx, d, collect, COLLECT_TIMEOUT_MS);
+    if (listed.notRun === undefined && listed.exitCode !== 0) {
+      return {
+        group,
+        cmd,
+        result: { ...result, ran: false },
+        note:
+          `The ${group.framework} runner could not enumerate any of the tests this step wrote, ` +
+          `so none of them were executed and further fix passes were stood down. The suite is ` +
+          `NOT known to be green.\n\nRun: ${result.command}\nEnumerate: ${listed.command}` +
+          `\n\n${listed.output}`,
+      };
+    }
+  }
+  return { group, cmd, result };
+}
+
+/** The selective run of the changed test files, one command per runner and directory. */
+async function runSelectiveTests(
+  ctx: StepContext,
+  d: TestManagementDetect,
+  targets: string[],
+  iteration: number,
+): Promise<{ testRun: TestRunResult; testsPassed: boolean | null; degradedNote?: string }> {
+  if (targets.length === 0) {
+    const output = 'no runnable test files among the changes — selective run skipped';
+    return { testRun: { ran: false, passed: false, command: '', output }, testsPassed: null };
+  }
+  const planned = (await groupTestFiles(d, targets)).map((group) => ({
+    group,
+    cmd: buildSelectiveCommand(group.framework, group.files, {
+      ddev: d.ddev,
+      ddevPlaywrightAddon: d.ddevPlaywrightAddon,
+      root: group.root,
+    }),
+  }));
+  const finish = (runs: GroupRun[]) => {
+    const degradedNote = notRunNote(runs);
+    return { ...combineRuns(runs), ...(degradedNote ? { degradedNote } : {}) };
+  };
+  const runnable = planned.flatMap((p) => (p.cmd ? [p.cmd] : []));
+  if (runnable.length === 0) return finish(planned.map((p) => noCommand(p.group)));
+  // Idempotent no-op when the runtime is already up; guards against the idle
+  // reaper having reclaimed it during the 07→07c chain.
+  await ensureAppServing(ctx);
+
+  const stopped = (group: TestGroup, cmd: TestCommand, output: string, note: string): GroupRun => ({
+    group,
+    cmd,
+    result: { ran: false, passed: false, command: shownCommand(cmd), output },
+    note,
+  });
+
+  // DDEV command but no per-task runner subpath — host-side ddev is the
+  // broken DooD path, so skip rather than fail confusingly.
+  const noRunner = d.ddev && !d.repoSubpath;
+  const handle = d.ddev && !noRunner ? runnerHandleForTask(ctx.taskId, d.repoSubpath!) : null;
+  const needsNode = noRunner ? undefined : runnable.find((c) => argvNeedsNode(c.args));
+  const depsFailure = needsNode
+    ? await installNodeDeps(ctx, d.workspacePath, needsNode.kind, handle)
+    : null;
+  const blockedByDeps = (cmd: TestCommand) => depsFailure !== null && argvNeedsNode(cmd.args);
+
+  // The DDEV web image carries neither the browser binaries nor the libraries they
+  // link against, and nothing in the sandbox can add them. Idempotent, so it runs
+  // before every pass rather than being guessed at once; a failure is left to the
+  // classifier to NAME rather than raised, since a browser we could not install
+  // is precisely the gap that classifier reports.
+  const provisionNotes = new Map<TestGroup, string>();
+  const browsers = planned.filter(
+    (p) => handle && p.cmd && p.group.framework === 'playwright' && !blockedByDeps(p.cmd),
+  );
+  if (browsers.length > 0) {
+    await ctx.emitProgress('Preparing the browser runtime in the DDEV environment…');
+    for (const { group } of browsers) {
+      const provisioned = await ensureDdevPlaywrightBrowsers(handle!, group.root ?? '');
+      if (provisioned.attempted && !provisioned.ok) {
+        provisionNotes.set(group, provisioned.note!);
+      }
+    }
+    // A run abandoned by a worker restart keeps running inside the container and, under
+    // the html reporter, ends by serving its report forever — mutating the app under
+    // whatever runs next. The runner is per task and only this step starts tests in it,
+    // so anything alive here is a leftover.
+    await killStalePlaywrightRuns(handle!);
+  }
+
+  return recordCheckRun(
+    ctx,
+    { stepId: '08b-test-management', slot: 'test', iteration },
+    async () => {
+      const runs: GroupRun[] = [];
+      for (const { group, cmd } of planned) {
+        if (!cmd) {
+          runs.push(noCommand(group));
+        } else if (noRunner) {
+          const output =
+            'DDEV runner unavailable for the selective test run, so the related tests could not be run — they were written but never executed';
+          runs.push(stopped(group, cmd, output, output));
+        } else if (blockedByDeps(cmd)) {
+          runs.push(
+            stopped(
+              group,
+              cmd,
+              depsFailure!.output,
+              `The related tests could not be run: ${depsFailure!.note}. They were written but never ` +
+                `executed, and the suite is NOT known to be green.\n\n${depsFailure!.block}`,
+            ),
+          );
+        } else {
+          runs.push(
+            await runGroup(ctx, d, group, cmd, iteration, provisionNotes.get(group) ?? null),
+          );
+        }
+      }
+      return finish(runs);
+    },
+    (r) => (r.testsPassed === null ? 'not_run' : r.testsPassed ? 'passed' : 'failed'),
+  );
+}
+
 async function resolveWorkspace(ctx: StepContext): Promise<{ workspace: string; sandbox: string }> {
   const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
   const out = prev?.output as { worktreePath?: string; sandboxWorktreePath?: string } | null;
@@ -577,7 +1013,6 @@ async function runTestCommand(
   timeoutMs: number,
   onLine?: (line: string) => void,
 ): Promise<{ exitCode: number; command: string; output: string; notRun?: string }> {
-  const joined = cmd.args.join(' ');
   if (cmd.kind === 'ddev') {
     // Quoted for the runner's bash -lc; filterTestFiles keeps paths plain for ddev exec's re-read.
     const quoted = cmd.args.map(shellQuote).join(' ');
@@ -585,7 +1020,11 @@ async function runTestCommand(
     // `onLine` switches ddevExec to its streaming path, so the caller can surface the
     // runner's latest line. Absent for the enumerate probe, which is bounded and silent.
     const res = await ddevExec(handle, quoted, { timeoutMs, ...(onLine ? { onLine } : {}) });
-    return { exitCode: res.exitCode, command: `ddev ${quoted}`, output: res.output.slice(-4000) };
+    return {
+      exitCode: res.exitCode,
+      command: shownCommand(cmd),
+      output: res.output.slice(-4000),
+    };
   }
   const res = await runStepCommandInSandbox(ctx, {
     argv: cmd.args,
@@ -598,8 +1037,9 @@ async function runTestCommand(
         }
       : {}),
   });
-  if (!res.ran) return { exitCode: 1, command: joined, output: res.note, notRun: res.note };
-  return { exitCode: res.exitCode, command: joined, output: res.output.slice(-4000) };
+  const command = shownCommand(cmd);
+  if (!res.ran) return { exitCode: 1, command, output: res.note, notRun: res.note };
+  return { exitCode: res.exitCode, command, output: res.output.slice(-4000) };
 }
 
 /** Enumerating is cheap by construction — it loads the config and the spec files and stops —
@@ -1039,186 +1479,12 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
       const reported = [...acc.created, ...acc.updated];
       const targets = filterTestFiles(reported, { ddev: d.ddev });
       const dropped = new Set(reported.filter((f) => TEST_FILE_RE.test(f) && !targets.includes(f)));
-      const root = primaryFrameworkRoot(d);
-      const buildOpts = { ddev: d.ddev, ddevPlaywrightAddon: d.ddevPlaywrightAddon, root };
-      const cmd = buildSelectiveCommand(d.primary, targets, buildOpts);
-      // Idempotent no-op when the runtime is already up; guards against the idle
-      // reaper having reclaimed it during the 07→07c chain.
-      if (cmd !== null) await ensureAppServing(ctx);
-      if (cmd === null) {
-        // Four reasons, kept distinct: two are routine, and two mean the tests were WRITTEN and
-        // could not be run — a caveat a human has to see rather than a quiet skip.
-        const scriptOnly = d.primary === 'pkg-script' || d.primary === 'composer-script';
-        const output =
-          targets.length === 0
-            ? 'no runnable test files among the changes — selective run skipped'
-            : scriptOnly
-              ? 'selective run unsupported for plain test scripts (would run the full suite) — skipped'
-              : root === null
-                ? `no ${d.primary} configuration file was found in the workspace, so the related tests could not be run — they were written but never executed`
-                : `none of the changed test files are inside the ${d.primary} project root (${root}/), so the related tests could not be run — they were written but never executed`;
-        testRun = { ran: false, passed: false, command: '', output };
-        testsPassed = null;
-        if (targets.length > 0 && !scriptOnly) degradedNote = output;
-      } else if (cmd.kind === 'ddev' && !d.repoSubpath) {
-        // DDEV command but no per-task runner subpath — host-side ddev is the
-        // broken DooD path, so skip rather than fail confusingly.
-        const output =
-          'DDEV runner unavailable for the selective test run, so the related tests could not be run — they were written but never executed';
-        testRun = {
-          ran: false,
-          passed: false,
-          command: `ddev ${cmd.args.join(' ')}`,
-          output,
-        };
-        testsPassed = null;
-        degradedNote = output;
-        await recordCheckRun(
-          ctx,
-          { stepId: '08b-test-management', slot: 'test', iteration: args.iteration },
-          async () => testRun,
-          () => 'not_run',
-        );
-      } else {
-        const depsFailure = argvNeedsNode(cmd.args)
-          ? await installNodeDeps(
-              ctx,
-              d.workspacePath,
-              cmd.kind,
-              cmd.kind === 'ddev' ? runnerHandleForTask(ctx.taskId, d.repoSubpath!) : null,
-            )
-          : null;
-        if (depsFailure) {
-          testRun = {
-            ran: false,
-            passed: false,
-            command: `${cmd.kind === 'ddev' ? 'ddev ' : ''}${cmd.args.join(' ')}`,
-            output: depsFailure.output,
-          };
-          testsPassed = null;
-          degradedNote =
-            `The related tests could not be run: ${depsFailure.note}. They were written but never ` +
-            `executed, and the suite is NOT known to be green.\n\n${depsFailure.block}`;
-          await recordCheckRun(
-            ctx,
-            { stepId: '08b-test-management', slot: 'test', iteration: args.iteration },
-            async () => testRun,
-            () => 'not_run',
-          );
-        } else {
-          // The DDEV web image carries neither the browser binaries nor the libraries they
-          // link against, and nothing in the sandbox can add them. Idempotent, so it runs
-          // before every pass rather than being guessed at once; a failure is left to the
-          // classifier below to NAME rather than raised, since a browser we could not install
-          // is precisely the gap that classifier reports.
-          let provisionNote: string | null = null;
-          if (cmd.kind === 'ddev' && d.primary === 'playwright') {
-            await ctx.emitProgress('Preparing the browser runtime in the DDEV environment…');
-            const provisioned = await ensureDdevPlaywrightBrowsers(
-              runnerHandleForTask(ctx.taskId, d.repoSubpath!),
-              primaryFrameworkRoot(d) ?? '',
-            );
-            if (provisioned.attempted && !provisioned.ok) provisionNote = provisioned.note;
-            // A run abandoned by a worker restart keeps running inside the container and, under
-            // the html reporter, ends by serving its report forever — mutating the app under
-            // whatever runs next. The runner is per task and only this step starts tests in it,
-            // so anything alive here is a leftover.
-            await killStalePlaywrightRuns(runnerHandleForTask(ctx.taskId, d.repoSubpath!));
-          }
-
-          await recordCheckRun(
-            ctx,
-            { stepId: '08b-test-management', slot: 'test', iteration: args.iteration },
-            async () => {
-              // A selective run is still minutes of silence — one spec file can hold ~50 browser
-              // tests — and a fixed "Running related tests…" line is indistinguishable from a stuck
-              // task. withDdevProgress is the same live status every long DDEV op already uses: the
-              // runner's latest line plus an elapsed counter that ticks through silent phases. Its
-              // name says ddev but its contract is just `emitProgress`, so the host branch gets the
-              // counter too, and the wait for an agent slot is the line it gives.
-              const startedAt = performance.now();
-              const run = await withDdevProgress(
-                ctx,
-                cmd.kind === 'ddev' ? 'Running related tests in DDEV' : 'Running related tests',
-                (onLine) => runTestCommand(ctx, d, cmd, 600_000, onLine),
-                { initialLine: cmd.args.join(' ') },
-              );
-              const elapsedMs = performance.now() - startedAt;
-              const killed =
-                run.notRun === undefined &&
-                run.exitCode === KILLED_EXIT &&
-                !(cmd.kind === 'ddev' && isDeadlineKill(elapsedMs));
-              const notRun = run.notRun !== undefined || killed;
-              testRun = {
-                ran: !notRun,
-                passed: !notRun && run.exitCode === 0,
-                command: run.command,
-                output: run.output,
-              };
-              testsPassed = notRun ? null : testRun.passed;
-              if (killed) {
-                degradedNote =
-                  `${killedNote(run.command)}. The related tests were written, and the suite is ` +
-                  `NOT known to be green.`;
-              } else if (notRun) {
-                degradedNote =
-                  `The related tests could not be run (${run.notRun}). They were written but never ` +
-                  `executed, and the suite is NOT known to be green.`;
-              }
-
-              // An environment that cannot run a browser is not a test defect, and no fix pass can
-              // repair it from inside the sandbox — the CLI is given ddev_status/logs/restart and no
-              // `ddev exec`. Read from the RUN's own output, because the enumerate guard below cannot
-              // see this class at all: `--list` skips globalSetup, so a container with no browser
-              // binaries lists every test and exits 0. Applies from pass 0, unlike that guard — a
-              // browser missing from the container is never something the tester's own pass caused.
-              const blocked =
-                notRun || testRun.passed ? null : classifyTestEnvFailure(d.primary, run.output);
-              if (blocked) {
-                testRun = { ...testRun, ran: false };
-                testsPassed = null;
-                degradedNote =
-                  `The related tests could not be run: ${blocked.reason}. They were written but never ` +
-                  `executed, and the suite is NOT known to be green. No fix pass can repair this from ` +
-                  `inside the sandbox.\n\nRun: ${testRun.command}\n\nRepair with:\n` +
-                  `${repairInvocation(d, blocked.repair)}\n\n${run.output}` +
-                  (provisionNote
-                    ? `\n\nProvisioning it automatically also failed:\n${provisionNote}`
-                    : '');
-              }
-
-              // A failed run is only worth a fix agent if the runner actually ran something. Ask it to
-              // ENUMERATE the same files: a non-zero exit there means it could enumerate NONE of them
-              // — a harness it cannot load, or files the tester reported but never wrote — and no fix
-              // pass can act on that. Skipped when the run passed, so the green path costs nothing.
-              //
-              // From the FIRST fix pass onward, never from the tester's own pass: a spec the tester
-              // just wrote with a syntax error also enumerates as nothing, and that IS the fixer's to
-              // repair. Giving it one pass keeps that repair while capping the failure this exists for
-              // — the observed task spent 5 passes and a whole round back through implementation on a
-              // playwright install its command never reached.
-              const collect =
-                blocked || notRun || testRun.passed || args.iteration === 0
-                  ? null
-                  : buildCollectCommand(d.primary, targets, buildOpts);
-              if (collect) {
-                const listed = await runTestCommand(ctx, d, collect, COLLECT_TIMEOUT_MS);
-                if (listed.notRun === undefined && listed.exitCode !== 0) {
-                  testRun = { ...testRun, ran: false };
-                  testsPassed = null;
-                  degradedNote =
-                    `The ${d.primary} runner could not enumerate any of the tests this step wrote, so ` +
-                    `none of them were executed and further fix passes were stood down. The suite is ` +
-                    `NOT known to be green.\n\nRun: ${testRun.command}\nEnumerate: ${listed.command}` +
-                    `\n\n${listed.output}`;
-                }
-              }
-              return { testRun, testsPassed, degradedNote };
-            },
-            (r) => (!r.testRun.ran ? 'not_run' : r.testRun.passed ? 'passed' : 'failed'),
-          );
-        }
-      }
+      ({ testRun, testsPassed, degradedNote } = await runSelectiveTests(
+        ctx,
+        d,
+        targets,
+        args.iteration,
+      ));
 
       if (dropped.size > 0) {
         const rule = d.ddev

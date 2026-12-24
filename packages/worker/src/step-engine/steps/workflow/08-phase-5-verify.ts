@@ -143,14 +143,17 @@ interface VerifyApply {
  * that names a repair. `''` when neither applies, which is the green path.
  */
 export function buildVerifyDegradedNote(
-  blocker: { reason: string; repair: string } | null,
+  blocker: { reason: string; repair?: string } | null,
   unverified: string,
   slotNotes = '',
 ): string {
   return [
     blocker
       ? `The test suite could not be run: ${blocker.reason}. The suite is NOT known to be ` +
-        `green, and no fix round can repair this. Repair with: ${blocker.repair}`
+        `green, and ` +
+        (blocker.repair
+          ? `no fix round can repair this. Repair with: ${blocker.repair}`
+          : `no fix round was started for it. Check that the change still lets the app start.`)
       : '',
     unverified,
     slotNotes,
