@@ -211,8 +211,10 @@ function Resolve-HaiveVersion([string]$want) {
     Die "could not resolve the latest release from GitHub.$status GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass -Version <v>."
   }
   if ($want -eq 'next') {
-    try { return (Invoke-RestMethod "$ApiBase/releases?per_page=1")[0].tag_name }
-    catch { Die "could not resolve a prerelease from GitHub. GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass -Version <v>." }
+    # Windows PowerShell 5.1 returns an empty list as one object, whose [0] is $null, no error.
+    try { $tag = (Invoke-RestMethod "$ApiBase/releases?per_page=1")[0].tag_name } catch { $tag = '' }
+    if ($tag) { return $tag }
+    Die "could not resolve a prerelease from GitHub. GitHub allows 60 anonymous API requests an hour per address. Check your network, or pass -Version <v>."
   }
   if ($want.StartsWith('v')) { return $want }
   return "v$want"

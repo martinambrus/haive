@@ -2084,7 +2084,10 @@ test('resolve sh: next names the request limit', () => {
 
 // finalUrl is exposed as ResponseUri by Windows PowerShell 5.1 and as
 // RequestMessage.RequestUri by PowerShell 7.
-function resolvePs1(want, { apiTag = '', apiStatus = 403, finalUrl = '', shape = '7' }) {
+function resolvePs1(
+  want,
+  { apiTag = '', apiStatus = 403, finalUrl = '', shape = '7', apiRaw = '' },
+) {
   const source = readFileSync(join(repo, 'install/install.ps1'), 'utf8');
   const die = source.match(/^function Die\(.*\n/m)?.[0];
   const resolver = source.match(/^function Resolve-HaiveVersion\([\s\S]*?\n\}\n/m)?.[0];
@@ -2094,11 +2097,13 @@ function resolvePs1(want, { apiTag = '', apiStatus = 403, finalUrl = '', shape =
     shape === '5.1'
       ? `[pscustomobject]@{ ResponseUri = [uri]'${finalUrl}' }`
       : `[pscustomobject]@{ RequestMessage = [pscustomobject]@{ RequestUri = [uri]'${finalUrl}' } }`;
-  const api = apiTag
-    ? `[pscustomobject]@{ tag_name = '${apiTag}' }`
-    : apiStatus
-      ? `throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('refused', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]${apiStatus}))`
-      : `throw [System.Net.Http.HttpRequestException]::new('no route')`;
+  const api = apiRaw
+    ? apiRaw
+    : apiTag
+      ? `[pscustomobject]@{ tag_name = '${apiTag}' }`
+      : apiStatus
+        ? `throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('refused', [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]${apiStatus}))`
+        : `throw [System.Net.Http.HttpRequestException]::new('no route')`;
   const web = finalUrl
     ? `if ($Uri -ne 'https://github.com/o/r/releases/latest') { throw "unexpected $Uri" }; [pscustomobject]@{ BaseResponse = ${response} }`
     : `throw 'unreachable'`;
@@ -2169,6 +2174,13 @@ test('resolve ps1: a redirect that names no single tag fails cleanly', pwshResol
     assert.notEqual(r.status, 0, finalUrl);
     assert.match(r.stdout, /could not resolve the latest release/, finalUrl);
   }
+});
+// Windows PowerShell 5.1 returns a JSON array as one object, so an empty list indexes to $null
+// without an error; ',@()' hands back that shape.
+test('resolve ps1: next with no release stops instead of returning nothing', pwshResolve, () => {
+  const r = resolvePs1('next', { apiRaw: ',@()' });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /could not resolve a prerelease/);
 });
 test('resolve ps1: next names the request limit', pwshResolve, () => {
   const r = resolvePs1('next', { finalUrl: tagPage });
