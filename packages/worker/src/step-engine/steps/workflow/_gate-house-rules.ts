@@ -368,7 +368,7 @@ function mergeChecks(validation: GateHouseRules, review: GateHouseRules): GateHo
 
 /** The fingerprint a check stores and a gate compares, of the worktree 01-worktree-setup made. */
 export async function taskChangeFingerprint(
-  ctx: Pick<StepContext, 'db' | 'taskId'>,
+  ctx: Pick<StepContext, 'db' | 'taskId'> & Partial<Pick<StepContext, 'signal'>>,
 ): Promise<string | null> {
   const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
   const made = (setup?.output ?? {}) as { worktreePath?: unknown; baseBranch?: unknown };
@@ -376,6 +376,8 @@ export async function taskChangeFingerprint(
   return changeFingerprint(
     made.worktreePath,
     typeof made.baseBranch === 'string' ? made.baseBranch : null,
+    undefined,
+    { signal: ctx.signal },
   );
 }
 

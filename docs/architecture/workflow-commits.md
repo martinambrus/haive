@@ -399,7 +399,8 @@ Checks: `tests`, `lint`, `typecheck` and `smoke` (08), `test_management` (08b), 
   advisory review verdict or an unrefuted upstream finding reads failed.
 - `accepted_risk`: failed, and this round's gate 2 approved.
 - `stale`: a passed or failed result whose `verification.tree` completion fingerprint differs from the
-  tree being committed or cannot be compared (a task with no worktree has none). With no such event,
+  tree being committed or cannot be compared (a task with no worktree has none, nor does a change
+  past the fingerprint's limits). With no such event,
   the row is from an earlier round or the tree changed since the gate 2 decision. Validation writes no
   tree event and relies on the validation recheck rounds, so a change by a step that triggers none (08b
   writing tests) is not detected. "Changed during the check" with an unchanged completion tree counts
@@ -433,7 +434,7 @@ stored value reads `off` with a warning, so a config read that fails does not bl
 
 - Stale check: a check of this round whose completion tree differs from the current tree. Only
   `stale` stands: `unknown` and "changed during the check" do not, so a task with no worktree never
-  stands.
+  stands, and neither does a change past the fingerprint's limits.
 - Check tamper: the task's history holds a flag. The history is cumulative, so a reverted edit still
   stands; a scan that could not run does not.
 

@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { stepRegistry } from '../../registry.js';
 import { schema } from '@haive/database';
+import { TaskCancelledError } from '@haive/shared/step';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
@@ -506,6 +507,27 @@ describe('verification tree stamps (observe only)', () => {
     await expect(loadVerificationFreshness(f.ctx, read, { allRounds: true })).rejects.toThrow(
       'db down',
     );
+  });
+
+  it('C4c: a cancel during any tree read propagates, never a warning or an unknown', async () => {
+    const cancelled = new TaskCancelledError();
+    const f = fixture();
+    await complete(f, synthetic('08c-code-review', 'review', { reviewed: true }));
+    const read = async (): Promise<string | null> => {
+      throw cancelled;
+    };
+    await expect(loadVerificationFreshness(f.ctx, read)).rejects.toBe(cancelled);
+    m.fingerprint.mockRejectedValue(cancelled);
+    await expect(recordGate2Tree(f.ctx, 'approve')).rejects.toBe(cancelled);
+    const g = fixture('08c2-code-audit');
+    await expect(
+      synthetic('08c2-code-audit', 'audit', { audited: true }).llm!.prepare!({
+        ctx: g.ctx,
+        detected: {},
+        formValues: {},
+      }),
+    ).rejects.toBe(cancelled);
+    expect(g.rows(schema.taskEvents)).toEqual([]);
   });
 
   it('C5: Retry clears output but a new generation stamp clears staleness', async () => {

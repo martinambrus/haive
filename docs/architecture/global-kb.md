@@ -501,8 +501,10 @@ entries, omitted, coverage) comes from 08c, the later check, and its violations 
 both checks'; without one it is 07b's row. Gate 3 reads 07b alone.
 
 **The row says when the change moved after the last check.** Each check stores `changeFingerprint`,
-a sha256 over the change set and each changed file's bytes (read through fs-safe, at most 8 MiB a
-file): the 07b validator (a fixer pass carries it) and 08c's peer, taken when 08c completes. Gate 2, and gate 3 when no gate 2
+a sha256 over the change set and each changed file's bytes (read whole through fs-safe, 1 MiB at a
+time): the 07b validator (a fixer pass carries it) and 08c's peer, taken when 08c completes. A change
+of more than 20,000 files or 512 MiB has no fingerprint (`FINGERPRINT_LIMITS`), and a task cancel
+stops the read. Gate 2, and gate 3 when no gate 2
 ran, recompute it from the task worktree. When it differs from the last check's and rules were in
 play (entries, or `filesRulesUnmatched`, since a later write may be the first to match a rule), the
 row is PARTIAL and holds Approve: "the change was modified after the last house-rules check". That
@@ -532,7 +534,7 @@ short transaction (`VERIFICATION_STAMP_WRITE_TIMEOUT_MS`) fenced like `guardClai
 `FOR NO KEY UPDATE`, task owner, current step, round, epoch, not dead); a refused or failed write
 only warns. 08c's House rules fingerprint above never depends on these stamps. Limits: the rows are
 computed at detect and frozen in the parked form, so an edit made while a gate waits shows only
-after a re-detect (T817); the fingerprint reads at most 8 MiB of a file (T816).
+after a re-detect (T817); a change past the fingerprint's limits reads unknown.
 
 Both gates also show sensitive-path attention independently of the House rules verdict and
 of any gate-2 decision. Its path inventory, categories and display bounds are documented in

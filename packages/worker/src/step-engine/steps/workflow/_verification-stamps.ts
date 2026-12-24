@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import { taskWriteTarget, type StatusSummaryItem } from '@haive/shared';
+import { TaskCancelledError } from '@haive/shared/step';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { stepRegistry } from '../../registry.js';
 import { taskChangeFingerprint } from './_gate-house-rules.js';
@@ -45,11 +46,17 @@ const GATE3 = '10-gate-3-commit';
 const warn = (ctx: StepContext, err: unknown) =>
   ctx?.logger?.warn?.({ err }, 'verification tree observation unavailable (non-fatal)');
 
+/** A cancel is never an unread tree. */
+function rethrowCancel(err: unknown): void {
+  if (err instanceof TaskCancelledError) throw err;
+}
+
 async function readTree(ctx: StepContext): Promise<TreeRead> {
   const readAt = new Date().toISOString();
   try {
     return { changeFingerprint: await taskChangeFingerprint(ctx), readAt };
   } catch (err) {
+    rethrowCancel(err);
     warn(ctx, err);
     return { changeFingerprint: null, readAt };
   }
@@ -220,6 +227,7 @@ async function beginRead(
       : undefined;
     read = priorAgent ? unknownRead() : await readTree(ctx);
   } catch (err) {
+    rethrowCancel(err);
     warn(ctx, err);
     read = unknownRead();
   }
@@ -395,6 +403,7 @@ export async function loadVerificationFreshness(
     try {
       now = await currentFingerprint();
     } catch (err) {
+      rethrowCancel(err);
       // A tree that cannot be read answers null; a throw is a failed read, which a decision
       // must not take as "nothing stands".
       if (allRounds) throw err;
@@ -427,6 +436,7 @@ export async function loadVerificationFreshness(
         .map((r) => r.stepId),
     }));
   } catch (err) {
+    rethrowCancel(err);
     if (allRounds) throw err;
     warn(ctx, err);
     return [];
