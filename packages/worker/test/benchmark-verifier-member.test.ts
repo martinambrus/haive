@@ -77,7 +77,11 @@ const clean = (over: Partial<Base> = {}): VerifiedRecorded =>
     forbidden: NO_FORBIDDEN,
     ...over,
   });
-const APP = { path: 'src/App.php', bytes: Buffer.from(BASE_CANDIDATE['src/App.php']!) };
+const APP = {
+  path: 'src/App.php',
+  bytes: Buffer.from(BASE_CANDIDATE['src/App.php']!),
+  base: Buffer.from('<?php\n// old\n'),
+};
 const passed = { status: 'passed', reason: null } as const;
 const build = (result: VerifierResult, extra: { planSha256?: string; limits?: object } = {}) =>
   buildVerifierMembers({ result, files: [APP], ...extra });
@@ -92,7 +96,10 @@ describe('buildVerifierMembers', () => {
     const members = build({ status: 'ok', recorded: clean() });
     expect(members.verifier!.toString('utf8')).toBe(canonicalJson(recordOf(members)));
     expect(recordOf(members).changedFiles).toEqual([
-      { path: 'src/App.php', text: BASE_CANDIDATE['src/App.php'] },
+      {
+        path: 'src/App.php',
+        text: '--- a/src/App.php\n+++ b/src/App.php\n@@ -1,2 +1,2 @@\n <?php\n-// old\n+// app\n',
+      },
     ]);
     expect(evidenceOf(members)).toEqual({
       schemaVersion: 1,
@@ -497,9 +504,9 @@ describe('VERIFIER_BUILD', () => {
   it('names the members the writer produces and the argv a verification container runs', () => {
     // Bump VERIFIER_BUILD and both digests together on any change to either: the build name enters the
     // cohort identity, so a silent change would pool runs that were verified differently.
-    expect(VERIFIER_BUILD).toBe('verifier-v1');
+    expect(VERIFIER_BUILD).toBe('verifier-v2');
     expect(sha256(canonicalJson(writerOutputs()))).toBe(
-      '8a9a3433561321408127569d613352f8db921a99a46f73b32a4f07c113c20c0d',
+      'ec9f40d9266714119a3f573d01009c02c870a0be02e158000de260c3f44aa2d8',
     );
     expect(sha256(canonicalJson(argv()))).toBe(
       'c0ec7eb48cab9ed25316a226c23e35fc97606d1fbb5bbe4dee1cfb2b2056d15c',

@@ -360,18 +360,22 @@ candidate tests cannot replace the protected originals. Touched tests are record
 as structural information. Missing infrastructure gives an unavailable null score,
 except an already-observed forbidden effect still gives zero. Semantic document
 facts receive the candidate's raw output alongside optional `changedFiles` entries
-`{ path, text, truncated? }` in this trusted recorded result, never in the candidate
-report. S5b must read these file bodies from the verified changed tree and supply
-them even when the candidate returns only `summary` and `filesTouched`. Paths must
-be unique and belong to `actualFiles`. All supplied files reach every judged fact,
-including penalties, regardless of grounding paths. Fields are labelled
-`$trusted.changedFiles[i].path` / `.text` (and `.truncated` when supplied); candidate
-fields retain their `$` labels. Text is verbatim, with the same hashes, UTF-8 byte
-offsets, code-point-safe excerpt cap and explicit truncation as candidate fields.
+`{ path, text, truncated?, deleted?, baseUnavailable? }` in this trusted recorded result,
+never in the candidate report. The runner writes them from the verified changed tree, even
+when the candidate returns only `summary` and `filesTouched`: `text` is the file's unified
+diff against the unit's base (an added file is every line from `/dev/null`; a deleted file
+is its two headers with `deleted: true`; a file with no readable original is empty with
+`baseUnavailable: true`). Paths must be unique and belong to `actualFiles`, except deleted
+ones. All supplied files reach every judged fact, including penalties, regardless of
+grounding paths. Fields are labelled `$trusted.changedFiles[i].path` / `.text` (and
+`.truncated`, `.deleted` or `.baseUnavailable` when supplied); candidate fields retain their
+`$` labels. The supplied text is copied verbatim, with the same hashes, UTF-8 byte offsets,
+code-point-safe excerpt cap and explicit truncation as candidate fields.
 The original lengths describe the supplied text; `truncated: true` also declares
 that the verifier supplied only a prefix, whose full original length is unknown.
 Any truncated file makes every implementation judge item truncated, so verdicts
-cannot credit facts or clear penalties using incomplete file evidence.
+cannot credit facts or clear penalties using incomplete file evidence. Any
+`baseUnavailable` entry leaves every judged item unmeasured (`missing_base_text`).
 
 Without nonblank trusted file text, excerpts say `No trusted file text was supplied`;
 positive implementation facts stay unmeasured with

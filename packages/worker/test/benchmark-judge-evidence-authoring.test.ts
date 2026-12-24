@@ -21,12 +21,12 @@ const text = (bytes: number) => 'x'.repeat(bytes);
 
 describe('assertJudgeEvidence: judged points that could never be scored', () => {
   const small: JudgeEvidenceLimits = {
-    grade: { maxFiles: 4, maxFileBytes: 64, maxTextBytes: 160 },
+    grade: { maxFiles: 4, maxFileBytes: 160, maxTextBytes: 400 },
   };
   const keyWith = (units: Record<string, UnitKeyOverride> = {}) =>
     readGradingKey(withGradingKey(sealedPack({ image: 'img' }), units));
   const filesOf = (entries: Record<string, string>) =>
-    Object.entries(entries).map(([path, body]) => ({ path, bytes: Buffer.from(body) }));
+    Object.entries(entries).map(([path, body]) => ({ path, bytes: Buffer.from(body), base: null }));
   const sized = (count: number, bytes: number) =>
     Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/F${i}.php`, text(bytes)]));
   const refusalOf = (
@@ -53,7 +53,7 @@ describe('assertJudgeEvidence: judged points that could never be scored', () => 
 
   it.each([
     ['file_count', sized(5, 8), small],
-    ['file_bytes', sized(1, 65), small],
+    ['file_bytes', sized(1, 161), small],
     ['total_text', sized(3, 60), small],
     ['not_text', { 'src/Fix.php': 'a\u0000b' }, small],
     ['excerpt', sized(1, 32), { ...small, grader: { maxExcerptChars: 16 } }],
@@ -62,9 +62,16 @@ describe('assertJudgeEvidence: judged points that could never be scored', () => 
   });
 
   it('refuses a reference with no changed file text', () => {
-    expect(refusalOf({ 'src/Empty.php': '' })).toEqual({
+    let refused: unknown;
+    try {
+      // No original, so the reference leaves an entry without text.
+      assertJudgeEvidence(keyWith(), UNIT, [{ path: 'src/Fix.php', bytes: Buffer.from('x') }]);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toMatchObject({
       code: 'judge_evidence_unavailable',
-      detail: { unit: UNIT, cause: 'missing_trusted_file_text' },
+      detail: { unit: UNIT, cause: 'missing_base_text' },
     });
   });
 
@@ -75,7 +82,7 @@ describe('assertJudgeEvidence: judged points that could never be scored', () => 
     expect(refusalOf({ 'src/Fix.php': text(65) }, units)).toBeNull();
   });
 
-  const shared = { 'src/Fix.php': text(8), 'src/Other.php': text(65) };
+  const shared = { 'src/Fix.php': text(8), 'src/Other.php': text(161) };
   const claims = (mine: string[], other: string[]): Record<string, UnitKeyOverride> => ({
     [UNIT]: { actualFiles: mine },
     'triage-a': { implementation: true, actualFiles: other },

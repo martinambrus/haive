@@ -6,7 +6,9 @@ import {
 import { AuthoringRefusal } from './authoring-shared.js';
 import {
   assembleRecordedResult,
+  fileEvidence,
   GRADE_INPUT_LIMITS,
+  isDeletion,
   type ChangedFileInput,
   type GradeInputLimits,
 } from './grade-inputs.js';
@@ -35,8 +37,6 @@ function unitFiles(
   return files.length ? files : changed;
 }
 
-const sizeOf = (f: ChangedFileInput) => f.bytes?.length ?? 0;
-
 function truncationCause(
   files: readonly ChangedFileInput[],
   recordCut: boolean,
@@ -44,9 +44,11 @@ function truncationCause(
 ): 'file_count' | 'file_bytes' | 'total_text' | 'not_text' | 'record_bytes' | 'excerpt' {
   const used = { ...GRADE_INPUT_LIMITS, ...limits };
   if (files.length > used.maxFiles) return 'file_count';
-  if (files.some((f) => sizeOf(f) > used.maxFileBytes)) return 'file_bytes';
-  if (files.reduce((n, f) => n + sizeOf(f), 0) > used.maxTextBytes) return 'total_text';
-  if (files.some((f) => f.bytes?.includes(0))) return 'not_text';
+  const evidence = files.filter((f) => !f.unreadable).map(fileEvidence);
+  const sizes = evidence.map((e) => Buffer.byteLength(e.text));
+  if (sizes.some((n) => n > used.maxFileBytes)) return 'file_bytes';
+  if (sizes.reduce((n, size) => n + size, 0) > used.maxTextBytes) return 'total_text';
+  if (evidence.some((e) => e.refused === 'not_text')) return 'not_text';
   return recordCut ? 'record_bytes' : 'excerpt';
 }
 
@@ -72,7 +74,7 @@ export function assertJudgeEvidence(
     throw new AuthoringRefusal(code, { unit: unitId, cause });
   };
   const files = unitFiles(key, unitId, changed);
-  const paths = files.map((f) => f.path);
+  const paths = files.filter((f) => !isDeletion(f)).map((f) => f.path);
   const passed = (ids: readonly string[]) =>
     [...new Set(ids)].map((id) => ({ id, status: 'passed' as const }));
   const structural = unit.criteria.flatMap((c) => (c.structural ? [c.structural] : []));

@@ -9,7 +9,7 @@ import { buildVerifierEvidence } from './verifier-evidence.js';
  * members `buildVerifierMembers` writes or to the argv of a verification container; the pin test
  * fails until both move together.
  */
-export const VERIFIER_BUILD = 'verifier-v1';
+export const VERIFIER_BUILD = 'verifier-v2';
 
 /** What `runProtectedVerification` returns, or `verdictOfRefusal` for a candidate tree that could not be
  * materialized. */
@@ -33,7 +33,7 @@ export type VerifierMembers = {
  */
 export function buildVerifierMembers(input: {
   result: VerifierResult;
-  /** The candidate's added or modified files, as bytes. */
+  /** The candidate's added, modified and deleted files, as bytes. */
   files: ChangedFileInput[];
   /** `Materialized.planSha256` of the plan the verification ran under. */
   planSha256?: string;

@@ -350,7 +350,12 @@ describe('verification inside finish', () => {
       planSha256: mat.planSha256,
       candidateFaults: 0,
     });
-    expect(recordOf(done).changedFiles).toEqual([{ path: 'src/App.php', text: FIXED_APP }]);
+    expect(recordOf(done).changedFiles).toEqual([
+      {
+        path: 'src/App.php',
+        text: '--- a/src/App.php\n+++ b/src/App.php\n@@ -1,2 +1,2 @@\n <?php\n-// app\n+// fixed app\n',
+      },
+    ]);
     expect(recordOf(done).actualFiles).toEqual(['src/App.php']);
     expect(recordOf(done).reportedFiles).toEqual(['src/App.php']);
     expect(done.verifier).not.toEqual(Buffer.from(VERIFIER_UNWIRED_RECORD));
@@ -645,5 +650,64 @@ describe('reportedFilesOf', () => {
     }
     expect(filesCheck(reportedFilesOf(answer))?.passed).toBe(true);
     expect(filesCheck([...reportedFilesOf(answer), 'extra.php'])?.passed).toBe(false);
+  });
+});
+
+describe('finish records diffs against the restored base', () => {
+  const rows = (text: string) => text.replace(/\n$/, '').split('\n');
+  const APP_DIFF = [
+    '--- a/src/App.php',
+    '+++ b/src/App.php',
+    '@@ -1,2 +1,2 @@',
+    ' <?php',
+    '-// app',
+    '+// fixed app',
+  ];
+
+  it('a modified file is a diff entry', async () => {
+    const r = await rig();
+    const done = await r.finish();
+    expect(evidenceOf(done).verdict).toBe('ok');
+    const [entry, ...more] = recordOf(done).changedFiles;
+    expect(more).toEqual([]);
+    expect(entry.path).toBe('src/App.php');
+    expect(rows(entry.text)).toEqual(APP_DIFF);
+    expect(await entries(r.verifyDir)).toEqual([]);
+  });
+
+  it('an added file is a diff from /dev/null', async () => {
+    const r = await rig({ edits: { 'src/New.php': 'new\n' } });
+    const done = await r.finish();
+    const [entry] = recordOf(done).changedFiles;
+    expect(rows(entry.text)).toEqual([
+      '--- /dev/null',
+      '+++ b/src/New.php',
+      expect.stringMatching(/^@@ -0,0 \+1(,1)? @@$/),
+      '+new',
+    ]);
+  });
+
+  it('a removed file is a deleted entry outside actualFiles, and replay grades the run', async () => {
+    const r = await rig();
+    await rm(path.join(r.repoPath, 'composer.json'));
+    const done = await r.finish();
+    expect(evidenceOf(done).verdict).toBe('ok');
+    const record = recordOf(done);
+    expect(record.actualFiles).toEqual(['src/App.php']);
+    const gone = record.changedFiles.find((f: { path: string }) => f.path === 'composer.json');
+    expect(gone).toMatchObject({ deleted: true });
+    expect(rows(gone.text)).toEqual(['--- a/composer.json', '+++ /dev/null']);
+    expect((await replay(done, r.p.plan)).grade.status).toBe('graded');
+  });
+
+  it('a failed base restore without a reference leaves baseUnavailable entries, verification ok', async () => {
+    const r = await rig({ restoreFails: true });
+    const done = await r.finish();
+    keepsAnswerAndCandidate(r, done);
+    expect(evidenceOf(done).verdict).toBe('ok');
+    expect(recordOf(done).changedFiles).toEqual([
+      { path: 'src/App.php', text: '', baseUnavailable: true },
+    ]);
+    expect(await entries(r.verifyDir)).toEqual([]);
   });
 });

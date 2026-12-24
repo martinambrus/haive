@@ -248,6 +248,21 @@ export function changedFiles(base: CandidateTree, result: CandidateTree): Candid
   return result.files.filter((f) => baseByPath.get(f.path) !== `${f.sha256}:${f.mode}`);
 }
 
+/** Whether `rel` is a violation of `tree` or lies below a violated directory (`.` is the root). */
+export function underViolation(tree: CandidateTree, rel: string): boolean {
+  return tree.violations.some(
+    (v) => v.path === '.' || rel === v.path || rel.startsWith(`${v.path}/`),
+  );
+}
+
+/** Files of `base` that are gone from `result`; one a violation hides is not known to be gone. */
+export function deletedPaths(base: CandidateTree, result: CandidateTree): string[] {
+  const kept = new Set(result.files.map((f) => f.path));
+  return base.files
+    .map((f) => f.path)
+    .filter((path) => !kept.has(path) && !underViolation(result, path));
+}
+
 /** The bytes of every snapshot file by hash, re-verified against the snapshot while reading. */
 export async function readTreeBlobs(
   anchor: string,
