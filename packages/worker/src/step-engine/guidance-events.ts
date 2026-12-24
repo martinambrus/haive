@@ -15,8 +15,12 @@ export const GUIDANCE_INJECTION_LOCK_TIMEOUT_MS = 2_000;
 // Bound each recording statement even when it is slow for reasons other than a lock.
 export const GUIDANCE_INJECTION_STATEMENT_TIMEOUT_MS = 5_000;
 
-export type GuidanceOutcome =
-  're_raised_after_injection' | 'injection_unrecorded' | 'observed_not_injected';
+const GUIDANCE_OUTCOMES = [
+  're_raised_after_injection',
+  'injection_unrecorded',
+  'observed_not_injected',
+] as const;
+export type GuidanceOutcome = (typeof GUIDANCE_OUTCOMES)[number];
 
 export interface GuidanceDispatch {
   taskStepId: string;
@@ -256,7 +260,8 @@ export async function guidanceRecurrenceRecorded(
 /** Record one recurrence of one stored item: the event and its counter in ONE transaction, so the
  *  event id (task + item) is the replay arbiter and a restart between them cannot leave one
  *  without the other. A re-raise moves only `re_raised_after_injection`; an unheld recurrence is
- *  the old `occurrences` + `updated_at` bump. Not swallowed. */
+ *  the old `occurrences` + `updated_at` bump. Not swallowed. Returns the outcome the record holds:
+ *  on a replay, the stored event's, which a classification recomputed since may contradict. */
 export async function recordGuidanceRecurrence(
   db: Database,
   args: {
@@ -267,7 +272,7 @@ export async function recordGuidanceRecurrence(
     reportedBy: string;
     attempt: { round: number; generation: number };
   },
-): Promise<boolean> {
+): Promise<GuidanceOutcome> {
   const { taskId, taskStepId, item, classification, reportedBy, attempt } = args;
   return db.transaction(async (tx) => {
     const inserted = await tx
@@ -289,9 +294,15 @@ export async function recordGuidanceRecurrence(
       })
       .onConflictDoNothing({ target: schema.taskEvents.id })
       .returning({ id: schema.taskEvents.id });
-    if (inserted.length === 0) return false;
+    if (inserted.length === 0) {
+      const [stored] = await tx
+        .select({ outcome: sql<unknown>`${schema.taskEvents.payload}->>'outcome'` })
+        .from(schema.taskEvents)
+        .where(eq(schema.taskEvents.id, guidanceRecurredId(taskId, item.id)));
+      return GUIDANCE_OUTCOMES.find((o) => o === stored?.outcome) ?? classification.outcome;
+    }
     // Unrecorded: neither the ranking key nor its tiebreak may move on a prompt that may have carried it.
-    if (classification.outcome === 'injection_unrecorded') return true;
+    if (classification.outcome === 'injection_unrecorded') return classification.outcome;
     await tx
       .update(schema.stepGuidance)
       .set(
@@ -303,6 +314,6 @@ export async function recordGuidanceRecurrence(
             },
       )
       .where(eq(schema.stepGuidance.id, item.id));
-    return true;
+    return classification.outcome;
   });
 }

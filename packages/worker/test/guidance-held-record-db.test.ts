@@ -796,6 +796,31 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
       expect((await byId(id!)).reRaisedAfterInjection).toBe(1);
     });
 
+    it('a retry counts the outcome already recorded, not one recomputed since', async () => {
+      const [id] = await seedItems(['alpha']);
+      await seedReport(['alpha'], new Date(Date.now() + HOUR));
+      expect(await runApply(await reviewStep())).toMatchObject({
+        recurred: 1,
+        reRaisedAfterInjection: 0,
+        observedNotInjected: 1,
+      });
+      // An injection recorded after the first apply would now classify the same report as re-raised.
+      await inject(await dispatchRow());
+
+      const retry = await runApply(await reviewStep(taskId, 0, 1));
+      expect(retry).toMatchObject({
+        recurred: 1,
+        reRaisedAfterInjection: 0,
+        observedNotInjected: 1,
+      });
+      const recurred = await events('guidance.recurred');
+      expect(recurred).toHaveLength(1);
+      expect(recurred[0]!.payload).toMatchObject({ outcome: 'observed_not_injected' });
+      const row = await byId(id!);
+      expect(row.reRaisedAfterInjection).toBe(0);
+      expect(row.occurrences).toBe(21);
+    });
+
     it.each([false, true])(
       'l: classifies visible rows independently, own repository row: %s',
       async (ownRepo) => {

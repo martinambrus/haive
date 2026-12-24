@@ -65,7 +65,9 @@ count claims that a lesson works.
   row this task re-approved (an archived item, or the loser of two tasks approving at once) can count
   once on a retry of 11e (the recurrence id caps it at one per task and item).
 - Each active recurrence is classified once per task and item (event `guidance.recurred`, id over
-  task and item, event and counter in ONE transaction; a DB error fails the step):
+  task and item, event and counter in ONE transaction; a DB error fails the step). A retry of 11e
+  counts the outcome that event holds in its step output, not one recomputed since (a later
+  injection can turn an observed report into a re-raise):
   - `re_raised_after_injection`: an injection event of this task named the item before the NEWEST
     invocation reporting its fingerprint (compared in SQL, microseconds kept). Bumps
     `re_raised_after_injection` only.
