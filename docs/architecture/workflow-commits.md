@@ -269,9 +269,12 @@ changed paths (added, removed or modified, JSON-quoted code spans), and re-offer
 committed or pushed on the refused submit, and the next submit compares with the refreshed `tree`.
 A file that keeps changing therefore blocks the commit until it stops; the notice names it.
 
-What counts is what `git add -A` would stage: the paths and bytes (first 8 MiB, plus the size) of
+What counts is what `git add -A` would stage: the paths, sizes and bytes of
 `git status` read with the `stageAllArgs` pathspec (`stagePathspec`), unioned with the files
-changed since the fork point (`readChangedFiles`, the same union as the stamps). Ignored files,
+changed since the fork point (`readChangedFiles`, the same union as the stamps). Files are read whole
+while they fit a 512 MiB budget per read, taken in path order. A file larger than what is left of it is
+read by its first 8 MiB, so size never makes the re-check unreadable; which files that covers follows
+the order, so past the budget the notice can name a file that did not change. Ignored files,
 `.haive/` (through `.git/info/exclude`) and the `.*.haive-park-*`, `.*.haive-tmp-*` and
 `.*.haive-alias-*` artifacts never count; gate 3's own `.haive/gate3-diff.json` is left out by name
 (untracked it is listed by status, staged it is listed by the fork-point diff). `.haive-data/**`
@@ -296,9 +299,9 @@ loses the flag and can reopen at most once. Fail closed: known at form
 time and unreadable at submit refuses with a notice and commits nothing; if the refreshed
 detect cannot read either, it stores `fingerprint: null` and the next submit proceeds.
 
-Limits: the fingerprint's own (content past 8 MiB, mode-only edits, a symlink target, what a
-nested repository holds: T816), the window between the re-check and `git add`, and one more full
-change read per gate-3 detect and per submit. `recordGate3Tree` still writes its observation stamp
+Limits: what neither fingerprint reads (mode-only edits, a symlink target, what a nested repository
+holds), past the budget what follows a file's first 8 MiB, the window between the re-check and
+`git add`, and one more full change read per gate-3 detect and per submit. `recordGate3Tree` still writes its observation stamp
 at the start of every apply, a refused submit included.
 
 ## Sensitive-path attention at the gates

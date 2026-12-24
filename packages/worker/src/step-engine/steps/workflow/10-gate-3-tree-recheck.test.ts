@@ -9,7 +9,10 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import * as treeModule from './_gate3-tree.js';
-import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
+import {
+  FINGERPRINT_READ_BYTES,
+  readChangedFiles,
+} from '../../../orchestrator/house-rules-dispatch.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { ReopenStepFormError } from '../../step-definition.js';
 import type { StepContext } from '../../step-definition.js';
@@ -452,7 +455,12 @@ describe('C8 limits are injectable', () => {
     for (let i = 0; i < n; i++) await put(repo, `g${i}.txt`);
     return { repo, tree: await treeModule.readGate3Tree(repo, 'main', undefined, limits) };
   };
-  const limits = { filesMaxPaths: 4, filesMaxKeyBytes: 1024, noticeMaxPaths: 2 };
+  const limits = {
+    ...treeModule.GATE3_TREE_LIMITS,
+    filesMaxPaths: 4,
+    filesMaxKeyBytes: 1024,
+    noticeMaxPaths: 2,
+  };
 
   it('lists the paths at the limit and not one over', async () => {
     // t.txt is the branch's own change, so the limit counts it too.
@@ -493,6 +501,38 @@ describe('C8 limits are injectable', () => {
       filesMaxPaths: 100,
       filesMaxKeyBytes: 16 * 1024,
       noticeMaxPaths: 8,
+      maxHashBytes: 512 * 1024 * 1024,
     });
+  });
+});
+
+describe('C8 the re-check reads whole files within its budget', () => {
+  const big = () => Buffer.alloc(FINGERPRINT_READ_BYTES + 4096, 97);
+  const parkedBig = async (limits?: treeModule.Gate3TreeLimits) => {
+    const repo = await seedTaskRepo();
+    await writeFile(path.join(repo, 'big.bin'), big());
+    return { repo, tree: await treeModule.readGate3Tree(repo, 'main', undefined, limits) };
+  };
+
+  it('reopens on a same-size edit at the end of a large file', async () => {
+    const { repo, tree } = await parkedBig();
+    const tail = big();
+    tail[tail.length - 1] = 98;
+    await writeFile(path.join(repo, 'big.bin'), tail);
+    await expect(treeModule.assertGate3TreeUnchanged(repo, tree)).rejects.toBeInstanceOf(
+      ReopenStepFormError,
+    );
+  });
+
+  it('past the budget keeps a fingerprint and still catches an edit at the start', async () => {
+    const limits = { ...treeModule.GATE3_TREE_LIMITS, maxHashBytes: 4 };
+    const { repo, tree } = await parkedBig(limits);
+    expect(tree.fingerprint).not.toBeNull();
+    const headEdit = big();
+    headEdit[0] = 98;
+    await writeFile(path.join(repo, 'big.bin'), headEdit);
+    await expect(
+      treeModule.assertGate3TreeUnchanged(repo, tree, undefined, limits),
+    ).rejects.toBeInstanceOf(ReopenStepFormError);
   });
 });
