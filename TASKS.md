@@ -739,11 +739,13 @@ Added 2026-11-21 (#1306 driver):
 
 ### T724 · Step 11 review cannot keep one learning the recorder plans to delete
 
-status: in review 2026-12-24 (#1614) · kind: design · found: agent-memory pilot pair 2 (the treatment task's step 11) 2026-11-19 · priority: P4
+status: done 2026-12-24 (#1614 merged, not installed yet) · kind: design · found: agent-memory pilot pair 2 (the treatment task's step 11) 2026-11-19 · priority: P4
 
 PRE-EXISTING, by design today. The step-11 learning review offers `writeFiles` (every planned op or none), the KB and skill sync switches, and an instruction. A planned insert or update can be vetoed alone by emptying its staged draft in the inline editor. A planned delete cannot: a delete op gets no `editPath` (`packages/worker/src/step-engine/steps/workflow/11-phase-8-learning.ts` `learningOpsToDiffFiles` ~:1103, pinned by `11-phase-8-learning.test.ts` ~:528-529). A reviewer who wants to keep one learning the recorder calls stale must reject every op or spend a re-roll through the instruction. Seen on a real run: the recorder planned 2 new, 2 updated and 1 removed learning, and the removal could only be refused by rejecting all five. Needs a decision: a per-op keep for deletes (for example a staged tombstone the reviewer can clear) or a per-op checklist for every op. Interacts with the deletion identity records (#1202) and the replay rules in T672.
 
 Decided and built 2026-12-24 (#1614): the step 11 form lists the planned removals as ticked boxes, and unticking one keeps that learning. A form without the field removes them all, as before.
+
+Owed after the install: a look at the removal list on a real step 11.
 
 ### T725 · FNF[translator-render] · Translator render step and artifact lows (+10)
 
@@ -1594,9 +1596,15 @@ Planning note 2026-12-23: step 12's squash writes a new message (`buildSquashCom
 
 Progress 2026-12-23: D2 decided by the owner (trailer off by default, opt-in per repository; the column is always written). It ships as three PRs: the stamp (#1600, merged 76d53e94f), the count in `/m/statistics/quality` (#1601, merged 9f548d14a), then the modes (#1602, in review). Deployed 2026-12-23; the Tooling switch (on, reload, off) and the Quality card work in a browser. Still owed: a real gate 3 commit writes the stamp. Limit kept: a tree already clean at gate 3 gets no stamp (5 of 161 finished gate 3 steps, the last in August).
 
+### T887 · fix · Fix attempts are scored on the wrong round, so almost all read "not checked"
+
+status: in review 2026-12-24 (#1618) · kind: fix · found: night run 2026-12-24, from stored scores · priority: P3
+
+22 of 23 stored reviewer targets were `not_checked`. When 08b changes a test it opens a round without step 07, and the reviews of the fix run there, while the score read only the attempt's own round (`_fix-attempts.ts`). Agents also wrote the heading they saw ("Security") instead of the reviewer id. Owed after the install: read the scores of the next real fix rounds.
+
 ### T886 · FNF[night-run-1224] · small finds of the 2026-12-24 run
 
-status: open · kind: fix bundle · found: night run 2026-12-24 · priority: P4
+status: in review 2026-12-24 (#1617) · kind: fix bundle · found: night run 2026-12-24 · priority: P4
 
 - The CI step "Committed snapshot read-only mounts" (`.github/workflows/ci.yml` ~:1141-1149) waits 300 s for the sandbox image. On a slow runner the image took longer and the job failed once (#1610); the rerun passed. PRE-EXISTING. Fix: a longer wait inside a longer step limit.
 - Change size counts a file whose name is not valid UTF-8 as empty instead of unknown: the name is decoded with replacement characters, `ls-tree` finds nothing, and `readBlob` returns an empty file (`worker/src/step-engine/steps/workflow/_change-size.ts` ~:156-161). Read in the code, not run.
@@ -1883,13 +1891,15 @@ Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories (+1)
 
-status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
+status: in review 2026-12-24 (#1616) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
 
 Parked 2026-12-17: the index is not widened. The one code collector every RAG writer uses (10-rag-populate, 02-pre-rag-sync, 11c) skips the whole `.haive-data` directory (`CODE_IGNORE_DIRS` has `HAIVE_DATA_DIR`, `onboarding/_rag-collect.ts:35`, applied in `isCodePathEligible` ~:109), and the KB collectors read only their own `knowledge_base`/`learnings` prefixes. So the pre-ticked `.haive-data/state` and `.state-writes` entries only clutter the 09_7/01g/11b1 form (one shared `detectRagSourceSelection`). Resume if the form clutter is reported; the cheap fix is to build the form tree with the collector's `CODE_IGNORE_DIRS`, so the form and the index agree.
 
 (T822 run, 2026-12-23) The same form also pre-ticks generated folders that git ignores: `11b1-rag-source-selection` ticked 516 `.pnpm-store` folders of 839 in total, plus `node_modules`, `.turbo` and `test-results`, all with a file count of 0, so nothing extra is indexed. PRE-EXISTING. Fix direction: leave out folders git ignores, or folders with no code files, from the defaults.
+
+2026-12-24 (#1616): the scope forms show `.pnpm-store` as one folder, like `node_modules`. The other empty folders stay on purpose: hiding them would drop `.claude` and `node_modules` from saved exclusions.
 
 ### T846 · FNF[ECC-P1A]: refuter snippet-dedupe leftovers (+4)
 
@@ -2020,6 +2030,8 @@ In `worker/src/step-engine/steps/workflow/_fix-attempts.ts` unless named:
 8. `ATTEMPT_INSTRUCTION` never says an empty reviewer path means whole-reviewer. Nit.
 9. A claim path that normalises to `''` (`./`) becomes a whole-reviewer target (safe direction). Nit.
 10. The 07b "capped" rule (`listed < total`, no `truncated`) is hand-copied in three readers: `check-result-output.ts` ~:39 and ~:103, gate 2 `09-gate-2-verify-approval.ts` ~:628, `_fix-attempts.ts` `completedTargets` ~:166-174 (PR #1435 f62ef59d2); share one helper. No unit row covers 07b with `scanFailed` alone or a coverage with only `total`. From PR #1435 review 7.
+
+2026-12-24, item 4 measured: none of 33 stored targets was wrongly scored `not_re_raised`, so the path prefixes are not worth a change now. The larger scoring fault is T887.
 
 ### T820 · Translator call-budget form: offer only the decisions that can work
 
