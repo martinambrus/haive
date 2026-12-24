@@ -1707,7 +1707,9 @@ function normalizeJavaVersion(raw: string | null): string | null {
 }
 
 async function detectNodePackageManager(repoPath: string): Promise<PackageManager> {
-  if (await fileExists(repoPath, 'bun.lockb')) return 'bun';
+  // bun.lock is Bun's text lockfile, the default since Bun 1.2; bun.lockb is the older binary one.
+  if ((await fileExists(repoPath, 'bun.lockb')) || (await fileExists(repoPath, 'bun.lock')))
+    return 'bun';
   if (await fileExists(repoPath, 'pnpm-lock.yaml')) return 'pnpm';
   if (await fileExists(repoPath, 'yarn.lock')) return 'yarn';
   return 'npm';

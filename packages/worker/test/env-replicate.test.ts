@@ -233,6 +233,14 @@ describe('scanRepoForDeps', () => {
     expect(node?.packageManager).toBe('bun');
   });
 
+  it('detects bun from its text lockfile bun.lock, the default since Bun 1.2', async () => {
+    await writeFile(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'test' }));
+    await writeFile(path.join(tmpRoot, 'bun.lock'), '{}\n');
+    const result = await scanRepoForDeps(tmpRoot);
+    const node = result.runtimes.find((r) => r.language === 'node');
+    expect(node?.packageManager).toBe('bun');
+  });
+
   it('defaults the node package manager to npm when no lockfile is present', async () => {
     await writeFile(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'test' }));
     const result = await scanRepoForDeps(tmpRoot);
@@ -357,6 +365,16 @@ describe('renderDockerfile', () => {
     });
     expect(out).toContain('COPY package.json pnpm-lock.yaml ./\nRUN pnpm fetch --prod\n');
     expect(out).not.toContain('pnpm install');
+  });
+
+  it('copies whichever Bun lockfile the repository has, text or binary', () => {
+    const out = renderDockerfile('ubuntu:24.04', {
+      runtimes: ['node'],
+      versions: { node: '26.0.0' },
+      preinstallDeps: true,
+      packageManagers: { node: 'bun' },
+    });
+    expect(out).toContain('COPY package.json bun.lock* ./\nRUN bun install --frozen-lockfile');
   });
 
   it('re-renders a saved Dockerfile that enables a corepack Node does not ship', () => {
