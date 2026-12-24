@@ -2141,7 +2141,7 @@ The `schema` job (`.github/workflows/schema.yml`, `timeout-minutes: 60`) took 38
 
 ### T838 · FNF[T824] · grok percentage compaction: leftovers after the build (+3)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 2, 3 and a form warning below the verified grok version, with T813 in one PR; the 1.0.112 binary check to be parked) · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:37Z · (in review as PR 1660 with T813: items 1 (a form warning, no runtime gate), 2 and 3 fixed; the grok 1.0.112 binary and grammar checks parked) · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
 
 Connected, all low, none blocking T824's PR. (1) Older grok pins (runnable floor 0.2.116, `shared/src/cli-providers/install-metadata.ts` ~:191-193) may ignore `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`, yet the run still records `autoCompactPercent` and the badge divides by `W*P/100`: add a version gate or a form warning below the verified 1.0.94. Also above it: a new grok row's image installs grok 1.0.112 (seen 2026-12-15 in the live check; the owner's row is on 1.0.94), whose env support is unverified; check `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` in a 1.0.112 binary. (2) The grok badge scales the 256,000 static fallback window (`worker/src/.../context-windows.ts` ~:32-33), so with a percent it is an estimate of an estimate; the task-page tooltip should say "estimated". (3) `autoCompactEnv` (`worker/src/cli-adapters/base-adapter.ts` ~:206-208) does not range-check the column at runtime: a hand-edited `0` is emitted as `"0"` but records nothing, so that run shows the observed-compaction label; skip emission outside 1..100. Third-party, unmeasured: grok's env-first precedence, integer-only grammar, what `0` does, and whether the percent is of the model's context window (`docs/architecture/cli-adapters.md` ~:123); re-measure on a newer grok binary.
 
@@ -2315,7 +2315,7 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:11Z · (fixing items 2 and 4 with T838 in one PR; 1 (live), 3, 5, 6 to be parked) · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:37Z · (in review as PR 1660 with T838: items 2 and 4 fixed; 1, 3, 5, 6 parked as diminishing returns; two new items 7, 8 below) · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
 
 #1430 (66e50a408, migration 0258) shipped the per-provider auto-compact window. Open items:
 
@@ -2325,6 +2325,11 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 
 4. The codex 90% clamp is not applied to the badge denominator. LOW, cosmetic.
 5. The context-window table is best effort: claude rows 200k against a binary-reported 1M for opus-5/sonnet-5, gpt-5 400k against 272k, muse. LOW.
 6. The binary contract (env var read before settings) has no CI job; the manual binary test is documented in `cli-adapters.md`. A form warning for a `cliVersion` pin below 2.1.75 (where the env var first appears) is not built; no row is pinned below it.
+
+Added 2026-12-25 (T838/T813 driver, PR 1660), PRE-EXISTING, low:
+
+7. `worker/src/cli-adapters/base-adapter.ts` ~:250, ~:261: token windows are emitted with no range check, so a hand-edited 0 or 50 reaches the CLI and records nothing (PR 1660 range-checked only the percent lever).
+8. `worker/src/step-engine/step-context-usage.ts`, codex with no setting: codex still compacts at 90% of nominal, but the badge divides by the 95% reported window, so "left" reads a few points high. Rows without a setting are left unchanged on purpose: needs a decision.
 
 ### T812 · design · persona markers: nothing tells a Haive marker from a forged one
 
