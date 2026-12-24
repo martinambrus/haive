@@ -18,6 +18,8 @@ export { resolveGradeHead, gradeHeadIdentity, GradeHeadAmbiguous } from './grade
 
 const number = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+const hex64 = (v: unknown): string | null =>
+  typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) ? v : null;
 const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : null);
 const median = (v: number[]) => {
   const s = [...v].sort((a, b) => a - b);
@@ -71,11 +73,13 @@ function efficiency(
 function eligibility(
   g: GradeRow | null,
   r: RunRow,
-): 'eligible' | 'missing' | 'pending' | 'unavailable' | 'unresolved' | 'excluded' {
+): 'eligible' | 'missing' | 'plan_drift' | 'pending' | 'unavailable' | 'unresolved' | 'excluded' {
   if (!r.result || r.result.exclusions.length || r.outcome !== 'succeeded') return 'excluded';
   if (!g) return 'missing';
-  if (g.status === 'invalid_output' && g.score === 0) return 'eligible';
   const coverage = record(g.breakdown.coverage);
+  // Ahead of every score branch: a flagged zero is not scored either.
+  if ('planDrift' in coverage) return 'plan_drift';
+  if (g.status === 'invalid_output' && g.score === 0) return 'eligible';
   if (g.status === 'not_run' || coverage.gradingStatus === 'needs_judge') return 'pending';
   if (g.status === 'unavailable' || g.score === null) return 'unavailable';
   const items = array(coverage.judgeItems).map(record);
@@ -345,15 +349,36 @@ export function calculateReport(
           cellRuns.some((r) => json(r.snapshot) !== json(cell.snapshot))
         )
           throw new ReportRefusal('snapshot_invalid');
-        const excluded = { missing: 0, pending: 0, unavailable: 0, unresolved: 0, excluded: 0 };
+        const excluded = {
+          missing: 0,
+          pending: 0,
+          unavailable: 0,
+          unresolved: 0,
+          excluded: 0,
+          plan_drift: 0,
+        };
         const eligible: { run: RunRow; grade: GradeRow }[] = [];
         const currentGrades: GradeRow[] = [];
+        const planDrift = [];
         for (const r of cellRuns) {
           const g = heads.get(r.id) ?? null;
           if (g) currentGrades.push(g);
           const status = eligibility(g, r);
           if (status === 'eligible' && g) eligible.push({ run: r, grade: g });
           else if (status !== 'eligible') excluded[status]++;
+          if (status === 'plan_drift' && g) {
+            const flag = record(record(g.breakdown.coverage).planDrift);
+            planDrift.push({
+              runId: r.id,
+              status: g.status,
+              score: g.score,
+              graderVersion: g.graderVersion,
+              keyHash: g.keyHash,
+              replayIdentity: g.replayIdentity,
+              runPlanSha256: hex64(flag.runPlanSha256),
+              keyPlanSha256: hex64(flag.keyPlanSha256),
+            });
+          }
         }
         excluded.missing += slots.length - cellRuns.length;
         const scores = eligible.map((e) => e.grade.score!);
@@ -434,6 +459,7 @@ export function calculateReport(
           interval: null as ReportInterval | null,
           intervalReasons: [] as (ComparisonReason | 'insufficient_variance_evidence')[],
           excluded,
+          planDrift,
           outcomes,
           contributors: eligible.map(({ run, grade }) => ({
             runId: run.id,
@@ -465,10 +491,10 @@ export function calculateReport(
           ),
           judge: {
             identity: Object.fromEntries(
-              ['policyHash', 'calibrationHash', 'familyMapHash', 'bindingHash'].map((k) => {
-                const v = record(record(exp.cohort).judge)[k];
-                return [k, typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) ? v : null];
-              }),
+              ['policyHash', 'calibrationHash', 'familyMapHash', 'bindingHash'].map((k) => [
+                k,
+                hex64(record(record(exp.cohort).judge)[k]),
+              ]),
             ),
             configurations: unique(
               cellObservations.map((o) => o.request.dispatch),

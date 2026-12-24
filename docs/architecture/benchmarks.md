@@ -2129,7 +2129,8 @@ The stored record is graded as it is, and nothing is invented. Measured with the
 (`graders/implementation.ts`): a test the corrected key requires that the stored outcomes lack fails the integrity check and the
 grade is `invalid_output`, score 0; a primary test it lacks fails only the `primary-fix` check and costs score only through
 criteria with `requiresPrimaryFix`; a test only in a criterion's structural `tests` leaves that criterion unmatched. A consumer
-must read `coverage.planDrift` as "not verified under the corrected plan". A corrected key that changes only
+must read `coverage.planDrift` as "not verified under the corrected plan" (`bench report` leaves such grades out of its
+numbers, "T867 B1"). A corrected key that changes only
 `key.tests.verification.reference` (the canary overlay) is not drift: the overlay is not part of the plan hash.
 `replayJudgedRun` forwards the whole request to `replayRun`, so it refuses and regrades the same way; `bench replay` reaches it
 through `replayStoredRun` (see "Replay routing (C6-1)").
@@ -2834,6 +2835,10 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
 - A cell is one experiment's unit configuration. A run's grade head is resolved as replay resolves it (one shared
   `resolveGradeHead`); an ambiguous head refuses. Eligible grades: complete graded runs, `invalid_output` as score 0,
   native finals, and a zero the grader fixed (`multiplier` 0, a wrong triage route), which asks no judge. Pending, unavailable, unresolved, excluded and missing grades are counted per kind, never scored.
+- A grade head carrying `coverage.planDrift` (a `bench replay --plan-drift regrade`, not verified under the corrected
+  plan; owner decision 83) is never scored, whatever its status: it is counted as `plan_drift` and listed in the cell's
+  `planDrift` row (run, score, identity and both plan hashes), so it enters no mean, interval, pilot `s_p`, comparison or
+  all-k. Structural, semantic and judge tallies still cover every current head, as they already do for pending grades.
 - Compatibility: two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
   admission, judge slots). Effort moves `transport.toolPolicyHash` and the cohort's `compositionHash`; a hash is dropped
   only after its preimage matched, so the report needs the retained plan and the composition of both experiments. A
