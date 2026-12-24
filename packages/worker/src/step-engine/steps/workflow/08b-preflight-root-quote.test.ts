@@ -59,7 +59,7 @@ describe('08b: the directory the pre-flight probe moves the runner into', () => 
   });
 
   /** The step's own detect() for a repository whose playwright project sits in `ROOT`. */
-  async function detect(ddev = true, uninstalled = false): Promise<void> {
+  async function detect(ddev = true, uninstalled = false): Promise<{ preflight?: unknown }> {
     vi.spyOn(configService, 'getBoolean').mockImplementation(
       async (key: string) => key === CONFIG_KEYS.TEST_PREFLIGHT_ENABLED,
     );
@@ -99,7 +99,7 @@ describe('08b: the directory the pre-flight probe moves the runner into', () => 
       logger: { info: vi.fn(), warn: vi.fn() },
       emitProgress: vi.fn(async () => {}),
     } as never;
-    await testManagementStep.detect!(ctx);
+    return (await testManagementStep.detect!(ctx)) as { preflight?: unknown };
   }
 
   it('reaches the runner as one word, however the repository named it', async () => {
@@ -119,9 +119,38 @@ describe('08b: the directory the pre-flight probe moves the runner into', () => 
     ]);
   });
 
-  it('does not probe while the Node dependencies are not installed', async () => {
-    await detect(true, true);
-    expect(m.ddevExec).not.toHaveBeenCalled();
+  describe('a project whose Node dependencies are not installed yet', () => {
+    const sent = () => m.ddevExec.mock.calls.map((c) => c[1] as string);
+
+    it('installs them in the runner before it probes', async () => {
+      await detect(true, true);
+      expect(sent()).toHaveLength(2);
+      expect(sent()[0]).toContain('pnpm install');
+      expect(sent()[1]).toContain("'playwright' 'test' '--list'");
+    });
+
+    // T883: skipping the probe here sent a task whose `.env` is missing to the tester and a
+    // fixer before it parked.
+    it('still parks at the form when the probe then lists no test', async () => {
+      m.ddevExec
+        .mockResolvedValueOnce({ exitCode: 0, output: 'installed' })
+        .mockResolvedValueOnce({ exitCode: 1, output: 'Error: Missing .env' });
+      const detected = await detect(true, true);
+      expect(detected.preflight).toMatchObject({ output: expect.stringContaining('.env') });
+    });
+
+    it('does not probe when that install fails', async () => {
+      m.ddevExec.mockResolvedValueOnce({ exitCode: 1, output: 'ERR_PNPM_FETCH' });
+      const detected = await detect(true, true);
+      expect(sent()).toHaveLength(1);
+      expect(detected.preflight ?? null).toBeNull();
+    });
+
+    it('installs nothing when the probe would run on the host side', async () => {
+      await detect(false, true);
+      expect(m.ddevExec).not.toHaveBeenCalled();
+      expect(m.runStepCommandInSandbox).not.toHaveBeenCalled();
+    });
   });
 
   it('starts no sandbox and waits for no slot when the probe would run on the host side', async () => {

@@ -1097,14 +1097,17 @@ async function runTestPreflight(
     root,
   });
   if (!collect) return null;
-  // Without its dependencies the probe fails whatever the environment is like.
-  if ((await missingNodeDeps(d.workspacePath)) !== null) return null;
   // A sandbox run waits for an agent slot, which detect() must never do.
   if (collect.kind === 'host') return null;
-  if (collect.kind === 'ddev') {
-    if (!d.repoSubpath) return null;
-    const runner = runnerHandleForTask(ctx.taskId, d.repoSubpath);
-    if (!(await ddevRunnerRunning(runner)) || !(await ddevProjectServing(runner))) return null;
+  if (!d.repoSubpath) return null;
+  const runner = runnerHandleForTask(ctx.taskId, d.repoSubpath);
+  if (!(await ddevRunnerRunning(runner)) || !(await ddevProjectServing(runner))) return null;
+  // Without its dependencies the probe fails whatever the environment is like, so install them
+  // in the runner first, as the run would. Skipping the probe instead sent a task whose `.env`
+  // is missing to the tester and a fixer before it parked (T883).
+  if ((await missingNodeDeps(d.workspacePath)) !== null) {
+    if (!argvNeedsNode(collect.args)) return null;
+    if ((await installNodeDeps(ctx, d.workspacePath, 'ddev', runner)) !== null) return null;
   }
 
   const listed = await runTestCommand(ctx, d, collect, COLLECT_TIMEOUT_MS).catch(() => null);
