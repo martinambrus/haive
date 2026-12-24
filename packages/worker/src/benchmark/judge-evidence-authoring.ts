@@ -1,10 +1,21 @@
-import { gradeCandidate, type GradingKey } from '@haive/module-benchmarks/graders';
+import {
+  gradeCandidate,
+  type GraderOptions,
+  type GradingKey,
+} from '@haive/module-benchmarks/graders';
 import { AuthoringRefusal } from './authoring-shared.js';
 import {
   assembleRecordedResult,
   GRADE_INPUT_LIMITS,
   type ChangedFileInput,
+  type GradeInputLimits,
 } from './grade-inputs.js';
+
+/** Production limits by default; tests inject small ones. */
+export interface JudgeEvidenceLimits {
+  grade?: Partial<GradeInputLimits>;
+  grader?: GraderOptions;
+}
 
 /** The reference overlay is one per pack, so it can hold other implementation units' fixes. */
 function unitFiles(
@@ -29,11 +40,12 @@ const sizeOf = (f: ChangedFileInput) => f.bytes?.length ?? 0;
 function truncationCause(
   files: readonly ChangedFileInput[],
   recordCut: boolean,
+  limits: Partial<GradeInputLimits> = {},
 ): 'file_count' | 'file_bytes' | 'total_text' | 'not_text' | 'record_bytes' | 'excerpt' {
-  if (files.length > GRADE_INPUT_LIMITS.maxFiles) return 'file_count';
-  if (files.some((f) => sizeOf(f) > GRADE_INPUT_LIMITS.maxFileBytes)) return 'file_bytes';
-  if (files.reduce((n, f) => n + sizeOf(f), 0) > GRADE_INPUT_LIMITS.maxTextBytes)
-    return 'total_text';
+  const used = { ...GRADE_INPUT_LIMITS, ...limits };
+  if (files.length > used.maxFiles) return 'file_count';
+  if (files.some((f) => sizeOf(f) > used.maxFileBytes)) return 'file_bytes';
+  if (files.reduce((n, f) => n + sizeOf(f), 0) > used.maxTextBytes) return 'total_text';
   if (files.some((f) => f.bytes?.includes(0))) return 'not_text';
   return recordCut ? 'record_bytes' : 'excerpt';
 }
@@ -46,6 +58,7 @@ export function assertJudgeEvidence(
   key: GradingKey,
   unitId: string,
   changed: readonly ChangedFileInput[],
+  limits: JudgeEvidenceLimits = {},
 ): void {
   const unit = key.units[unitId];
   if (unit?.kind !== 'implementation') return;
@@ -93,6 +106,7 @@ export function assertJudgeEvidence(
       },
     },
     files,
+    limits.grade,
   );
   if (!assembled.ok) return refuse('judge_evidence_unavailable', assembled.reason);
   const grade = gradeCandidate(
@@ -100,11 +114,16 @@ export function assertJudgeEvidence(
     unitId,
     { summary: 'reference solution', filesTouched: paths },
     assembled.result,
+    limits.grader,
   );
   if (grade.judgeItems.some((i) => i.truncated))
     refuse(
       'judge_evidence_truncated',
-      truncationCause(files, !!assembled.result.changedFiles?.some((f) => f.truncated)),
+      truncationCause(
+        files,
+        !!assembled.result.changedFiles?.some((f) => f.truncated),
+        limits.grade,
+      ),
     );
   const unavailable = grade.judgeItems.find((i) => i.unavailableReason)?.unavailableReason;
   if (unavailable) refuse('judge_evidence_unavailable', unavailable);
