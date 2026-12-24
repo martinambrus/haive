@@ -81,7 +81,7 @@ describe('C1 a: candidate lint overflow', () => {
 });
 
 describe('C1 b: unsafe candidate lint names over the cap', () => {
-  const unsafe = (n: number) => names(n, 'src/a%', '.php');
+  const unsafe = (n: number) => names(n, '.haive/a', '.php');
   it('more unsafe lint names than limits.lint is invalid lint_limit and starts nothing', async () => {
     const fx = await setup();
     const r = await go(fx, { actualFiles: unsafe(3), limits: { lint: 2 } });

@@ -729,15 +729,18 @@ describe('fix round 1', () => {
   const lintOf = (r: Awaited<ReturnType<typeof go>>, id: string) =>
     r.status === 'ok' ? r.recorded.lint.filter((l) => l.id === id).map((l) => l.status) : null;
 
-  it('a candidate file the lint check refuses fails its own lint outcome and aborts nothing', async () => {
+  it('a candidate %/leading-dash file is linted; a refused name fails its own lint outcome only', async () => {
     const fx = await setup();
-    const r = await go(fx, { actualFiles: ['src/App.php', 'src/100%.php', '-dash.php'] });
+    const r = await go(fx, {
+      actualFiles: ['src/App.php', 'src/100%.php', '-dash.php', 'vendor/x.php'],
+    });
     expect(r.status).toBe('ok');
     expect(lintOf(r, 'src/App.php')).toEqual(['passed']);
-    expect(lintOf(r, 'src/100%.php')).toEqual(['failed']);
-    expect(lintOf(r, '-dash.php')).toEqual(['failed']);
+    expect(lintOf(r, 'src/100%.php')).toEqual(['passed']);
+    expect(lintOf(r, '-dash.php')).toEqual(['passed']);
+    expect(lintOf(r, 'vendor/x.php')).toEqual(['failed']);
     expect(statusOf(r, 'tests/FooTest.php::testA')).toEqual(['passed']);
-    expect(runs(fx).length).toBe(3);
+    expect(runs(fx).length).toBe(5);
   });
   it('more than 64 dynamic lint paths is invalid lint_limit and starts no container; 64 is graded', async () => {
     const names = (n: number) => Array.from({ length: n }, (_, i) => `src/f${i}.php`);

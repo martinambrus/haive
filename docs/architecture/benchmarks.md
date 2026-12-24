@@ -2164,8 +2164,10 @@ the vendor tree, the plan, the copy and every IO error are the verifier's. `verd
 canonical validated plan. No git ref is restored here: the ref a unit needs
 is still selected by `restore-unit.ts`.
 
-`verify-run.ts` builds one invocation per suite, lint path and command. A candidate-named lint file is lintable only when it
-passes the same path check; one that does not is recorded as a `failed` lint outcome, and more than 64 candidate lint paths (safe, or unsafe, each)
+`verify-run.ts` builds one invocation per suite, lint path and command. A candidate-named lint file is lintable when it
+passes the plan's path check without its `%` and leading `-` refusals (`isVerifiablePath`, `vendor` included in the
+refused roots; lint gets an absolute path, so neither character matters); one that does not is recorded as a `failed` lint
+outcome, and more than 64 candidate lint paths (safe, or unsafe, each)
 make the verification `invalid` (`lint_limit`) and start no container. A dropped candidate file is linted at `/dropped/<path>`, a read-only mount only those lint invocations get,
 while a path the plan itself lists always lints the verifier's `/candidate` bytes. `verifyDockerArgs` assembles the final
 argv from the module's `phpControlArgs` (`--rm`, uid 65534, all capabilities dropped, `no-new-privileges`,

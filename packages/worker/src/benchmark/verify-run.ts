@@ -1,4 +1,3 @@
-import { pathSchema } from '@haive/module-benchmarks/contracts';
 import { phpControlArgs } from '@haive/module-benchmarks/control-container';
 import {
   bounded,
@@ -11,6 +10,7 @@ import { BENCHMARK_LABEL } from './resource-guards.js';
 import {
   VERIFY_LIMITS,
   VerifyRefusal,
+  isVerifiablePath,
   validateVerificationPlan,
   type FaultOrigin,
   type VerificationPlan,
@@ -40,17 +40,12 @@ export type InvocationResult = {
   fault?: FaultOrigin;
 };
 
-const RESERVED_ROOTS = ['.haive', '.haive-data', 'node_modules', 'vendor'];
 const TOUCHED_MAX = 256;
 export const NOT_RUN_EXIT_CODES = new Set([125, 126, 127]);
 const DISPLAY = ['-d', 'display_errors=stderr'];
-const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
-function lintPathSafe(path: string): boolean {
-  if (!pathSchema.safeParse(path).success || path.includes('%')) return false;
-  const first = fold(path.split('/')[0]!);
-  return !first.startsWith('-') && !RESERVED_ROOTS.includes(first);
-}
+// Lint gets an absolute path, so `%` and a leading `-` in a candidate's name are harmless.
+const lintPathSafe = (path: string): boolean => isVerifiablePath(path, true);
 
 /** Applied to candidate-named paths only, so a refusal is the candidate's. */
 function checkLintPath(path: string): void {
@@ -66,7 +61,7 @@ const byCodePoint = (a: string, b: string): number => {
   return left.length - right.length;
 };
 
-/** Candidate-named files are lintable only when the same check as the plan's own paths passes. */
+/** Splits candidate-named files into the lintable and the refused. */
 export function splitLintPaths(paths: readonly string[]): { safe: string[]; unsafe: string[] } {
   const unique = [...new Set(paths)].sort(byCodePoint);
   return {

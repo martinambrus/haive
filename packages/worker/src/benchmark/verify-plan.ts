@@ -85,12 +85,17 @@ const refuse = (code: VerifyRefusalCode): never => {
   throw new VerifyRefusal(code);
 };
 
-function checkPath(path: string, mounted = false): void {
-  const parsed = pathSchema.safeParse(path);
-  if (!parsed.success || path.includes('%')) return refuse('unsafe_path');
+/** A path of the repository tree, outside the reserved roots (and `vendor` when it is mounted over). */
+export function isVerifiablePath(path: string, mounted = false): boolean {
+  if (!pathSchema.safeParse(path).success) return false;
   const first = fold(path.split('/')[0]!);
-  if (first.startsWith('-') || RESERVED_ROOTS.includes(first)) return refuse('unsafe_path');
-  if (mounted && first === 'vendor') return refuse('unsafe_path');
+  return !RESERVED_ROOTS.includes(first) && !(mounted && first === 'vendor');
+}
+
+/** Plan paths also reach the runner's command line, so `%` and a leading `-` are refused. */
+function checkPath(path: string, mounted = false): void {
+  if (!isVerifiablePath(path, mounted) || path.includes('%') || path.startsWith('-'))
+    return refuse('unsafe_path');
 }
 
 function checkName(name: string): void {

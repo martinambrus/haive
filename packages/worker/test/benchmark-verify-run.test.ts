@@ -113,9 +113,10 @@ describe('buildInvocations', () => {
 
   it('refuses unsafe dynamic lint paths and accepts a clean twin', () => {
     expect(() => buildInvocations(plan, ['src/ok.php'])).not.toThrow();
+    expect(() => buildInvocations(plan, ['-x.php', 'src/a%20.php'])).not.toThrow();
     for (const bad of [
-      '-x.php',
-      'src/a%20.php',
+      '.haive/x.php',
+      'node_modules/x.php',
       '../x.php',
       'vendor/x.php',
       'Vendor/x.php',
@@ -133,9 +134,17 @@ describe('buildInvocations', () => {
   });
 
   it('splitLintPaths separates unsafe paths, deduplicated and code-point sorted', () => {
-    const unsafe = ['-a.php', 'src/100%.php', 'vendor/x.php', 'a:b.php', 'src/a\x01b.php'];
-    const got = splitLintPaths(['src/b.php', ...unsafe, 'src/a.php', 'src/b.php', unsafe[0]!]);
-    expect(got.safe).toEqual(['src/a.php', 'src/b.php']);
+    const unsafe = ['.haive-data/a.php', 'vendor/x.php', 'a:b.php', 'src/a\x01b.php'];
+    const lintable = ['-a.php', 'src/100%.php'];
+    const got = splitLintPaths([
+      'src/b.php',
+      ...unsafe,
+      ...lintable,
+      'src/a.php',
+      'src/b.php',
+      unsafe[0]!,
+    ]);
+    expect(got.safe).toEqual(['-a.php', 'src/100%.php', 'src/a.php', 'src/b.php']);
     expect(got.unsafe).toEqual([...unsafe].sort());
     expect(splitLintPaths([])).toEqual({ safe: [], unsafe: [] });
     expect(splitLintPaths(['\u{1F600}.php', '\uFF5E.php']).safe).toEqual([
