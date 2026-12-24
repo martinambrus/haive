@@ -2146,7 +2146,7 @@ Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src
 
 ### T816 · FNF[VL-P2] · stale-check stamps: fingerprint limits and leftovers (+12)
 
-status: open · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:06Z · last: 2026-12-24T22:06Z · (fixing items 1-3, 6, 8-12, triaging the rest) · kind: fnf · found: VL-P2 codex-1 and review 1 2026-12-13 · priority: P4
 
 1. `worker/src/orchestrator/house-rules-dispatch.ts:83-85` `changeFingerprint` hashes at most an 8 MiB prefix plus the file size, so a same-size tail edit of a large file is invisible to every stamp and to the House rules row (pinned by `worker/test/house-rules-dispatch.test.ts:295`). PRE-EXISTING. Fix: classify a truncated read as unknown, or stream the whole file into the hash.
 2. Same function (`:73-91`): no cancellation signal (git calls up to 30 s each), no total byte or file-count cap, files read serially. PRE-EXISTING. Fix: thread `ctx.signal`, cap totals and return unknown past the cap.
