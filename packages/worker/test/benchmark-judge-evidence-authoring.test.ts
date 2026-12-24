@@ -69,7 +69,9 @@ describe('assertJudgeEvidence: judged points that could never be scored', () => 
   });
 
   it('does not look at the files of a unit with no judged criterion', () => {
-    const units = { [UNIT]: { criteria: (all) => all.filter((c) => !c.judged) } };
+    const units: Record<string, UnitKeyOverride> = {
+      [UNIT]: { criteria: (all) => all.filter((c) => !c.judged) },
+    };
     expect(refusalOf({ 'src/Fix.php': text(65) }, units)).toBeNull();
   });
 
