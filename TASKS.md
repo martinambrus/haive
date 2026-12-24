@@ -2157,13 +2157,15 @@ status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 
 - (T812 driver) `promptCarriesPastedPersona` reads the pasted-persona opening by syntax alone (`_retrieval-guidance.ts` ~:271, caller `step-runner.ts` ~:6123): a forged `[[HAIVE_PASTED_PERSONA:` in unfenced change text that lands in the stored prompt makes a mining retry skip that agent. Availability only; code read, not run. PRE-EXISTING. Fix: record "pasted" structurally (a column or plan field), not by prompt syntax.
 - (T812 driver) `resolveDispatch` trusts caller-supplied `agentBodies` and echoes its keys into `pastedPersonaPaths` (`dispatcher.ts` ~:1122). The only producer derives ids from the nonce-aware reader (~:690-752), so safe today. PRE-EXISTING, latent. Fix: derive the keys inside `resolveDispatch` or validate them against the sealed reader.
 
-### T810 · FNF[T803] · host radio groups have no group semantics (+1)
+### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: open · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: in review 2026-12-24 (items 1 and 2: #1611, branch `fix/form-group-names`; item 3 open) · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
 2. `docs/architecture/markdown-rendering.md` ~:28 says every prose body renders as markdown and covers option labels and descriptions, but not a form field's own `label`, which `form-renderer.tsx` prints as plain text (~:581, ~:594; `description` is markdown, ~:586, ~:598). A module author cannot tell (it caused translator defect `484caa9`, module PR #49). PRE-EXISTING doc gap, verified 2026-12-19. Fix: one sentence naming which form fields are plain text and which are markdown.
+
+3. `directory-tree` and `bundle-composer` fields draw their own controls, and their field label still points at no element (`web/src/components/form-renderer.tsx`, `FieldRow`). PRE-EXISTING, found with #1611. Fix: the same named group around each.
 
 ### T809 · design · `humanOnlyFormFields` cannot name dynamic form keys
 
