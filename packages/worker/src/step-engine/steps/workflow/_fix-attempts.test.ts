@@ -8,8 +8,11 @@ import {
   ATTEMPT_ROW_ENTRY_LIMIT,
   ATTEMPT_READ_LIMIT,
   completedTargets,
+  ATTEMPT_INSTRUCTION,
   type Attempt,
 } from './_fix-attempts.js';
+import { lensesForLevel } from './08c-code-review.js';
+import { ADVERSARIES } from './08d-adversarial-qa.js';
 import type { Database } from '@haive/database';
 import { StepSupersededError } from '../../step-ownership.js';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
@@ -17,6 +20,16 @@ import { phase2ImplementStep } from './07-phase-2-implement.js';
 import { fixCoderPrompt } from '../../dag-executor.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { buildFixLoopEscalationSchema } from './_fix-loop.js';
+
+it('tells the agent the id of every reviewer it can name', () => {
+  for (const id of ['security-code-reviewer', 'peer-reviewer', 'validator', 'code-auditor'])
+    expect(ATTEMPT_INSTRUCTION).toContain(id);
+  // Everyone else goes by the title rule the instruction states.
+  const others = [...lensesForLevel('enterprise'), ...ADVERSARIES];
+  expect(others.map((r) => r.title.toLowerCase().replaceAll(' ', '-'))).toEqual(
+    others.map((r) => r.id),
+  );
+});
 
 const target = { kind: 'reviewer' as const, id: 'peer-reviewer', path: 'src/a.ts' };
 const check = { kind: 'check' as const, id: '08b-test-management', path: '' };
