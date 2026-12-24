@@ -1754,7 +1754,7 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 ### T896 · FNF[upgrade-rules-removal] · An upgrade that removes a whole rules file Haive created leaves it in HEAD
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:10Z · last: 2026-12-24T22:10Z · (reproduce, then fix) · filed 2026-12-24 · kind: fix · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:10Z · last: 2026-12-24T22:19Z · (in review as PR 1653: as filed it does not reproduce, since 02 never removes a rules file whole; the same symptom on a Retry of 02 is fixed; T900 filed) · filed 2026-12-24 · kind: fix · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P3
 
 `onboarding-upgrade/02-upgrade-apply.ts` ~:1445-1446 lists a rules file it removes whole (one Haive created) in `writtenPaths`, not `deletedPaths`, so `03-upgrade-commit` never stages the deletion and HEAD keeps the file: the same symptom as T892 (task worktrees show the old file). PRE-EXISTING (also before af823e260). Fix direction: list it in `deletedPaths` as well; 03 already re-checks that a removal is gone from disk before staging it. Needs a red-first control with a real git fixture.
 
@@ -1775,6 +1775,12 @@ A step-linked CLI invocation can be marked started and then fail before it runs 
 status: open 2026-12-24 · kind: design · found: T894 driver (TASKS_02, PR 1652) · priority: P4
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
+
+### T900 · FNF[upgrade-retry-lost-changes] · A Retry of upgrade step 02 answered differently loses what the earlier attempt did
+
+status: open 2026-12-24 · kind: design · found: T896 driver (TASKS_02, PR 1653) · priority: P4
+
+On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, reinstates and untracks start unticked and conflicts default to skip (~:648, :673, :697, :715, :738), so an entry the first attempt already applied and the person now leaves unticked is not listed (~:223, ~:1228). Verified for a rules removal (T896 evidence `fnf-retry-unticked.log`): disk has no region, HEAD keeps it, the artifact row stays live, and a rollback has nothing to restore. The other actions are from code reading. PRE-EXISTING. Needs a decision: restore the earlier attempt's change, or list it for commit regardless. Also low, same area: a claim file removed by an attempt that dies after its record write is not listed on Retry (~:1961-1973), so HEAD keeps it and `git status` shows it deleted.
 
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
