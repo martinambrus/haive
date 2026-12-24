@@ -29,6 +29,7 @@ import {
   type Section,
 } from './benchmark-authoring-kit.js';
 import { vendorWithPlan } from './benchmark-verification-pack.js';
+import { withGradingKey, type UnitKeyOverride } from './benchmark-grading-key.js';
 import {
   BASE_CANDIDATE,
   FOO,
@@ -56,6 +57,10 @@ export interface CanaryOptions {
   marked?: boolean;
   /** The unit asked for; default the isolated-once one. */
   unit?: string;
+  /** Per-unit overrides of the pack's grading key. */
+  keyUnits?: Record<string, UnitKeyOverride>;
+  /** The key keeps `sealedPack`'s marker rubric, which `readGradingKey` cannot read. */
+  unreadableKey?: boolean;
   /** Per-unit apply mode of the pack. */
   applyMode?: Partial<Record<string, 'none' | 'isolated-once'>>;
   /** `missing`: no verification section; `invalid`: a plan the schema refuses. */
@@ -189,7 +194,7 @@ export async function canaryWorld(opts: CanaryOptions = {}) {
       : opts.section === 'invalid'
         ? { plan: { ...plan, schemaVersion: 2 }, reference }
         : { plan, reference };
-  const pack: Pack = sealedPack({
+  const sealed: Pack = sealedPack({
     image: opts.imageMismatch ? newImage() : plan.image,
     vendorSha256: opts.runtimeVendorMismatch ? hex(32) : vendorHash,
     hidden: opts.hiddenMismatch
@@ -198,6 +203,7 @@ export async function canaryWorld(opts: CanaryOptions = {}) {
     verification,
     ...(opts.applyMode ? { applyMode: opts.applyMode } : {}),
   });
+  const pack = opts.unreadableKey ? sealed : withGradingKey(sealed, opts.keyUnits);
   const packDir = await publishTo(path.join(root, 'pack'), pack);
   opts.mutateVendor?.(vendorDir);
 

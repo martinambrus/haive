@@ -14,6 +14,7 @@ const AUTHORING = [
   'key-plan-refs.ts',
   'key-calibration.ts',
   'verify-canary.ts',
+  'judge-evidence-authoring.ts',
 ];
 const FORBIDDEN_IMPORT =
   /exec-core|invocation-kernel|cli-adapters|credential-broker|\/sandbox\/|\/queues\/|dispatcher|step-engine|^postgres$|^ioredis$/;

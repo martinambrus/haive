@@ -11,7 +11,13 @@ import { readPreparation } from './capture.js';
 import { getObject } from './manifest-inputs.js';
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { reportedFilesOf } from './implementation-answer.js';
-import { MutationRefusal, readTreeBlobs, snapshotTree, type CandidateFile } from './mutation.js';
+import {
+  changedFiles,
+  MutationRefusal,
+  readTreeBlobs,
+  snapshotTree,
+  type CandidateFile,
+} from './mutation.js';
 import { decodeLexicalCorpus, readLexicalSnapshot } from './payloads.js';
 import {
   prepareBenchmarkUnit,
@@ -409,11 +415,8 @@ export function createContestant(
         let limited = false;
         try {
           const result = await snapshotTree(repoPath);
-          const baseByPath = new Map(base.files.map((f) => [f.path, `${f.sha256}:${f.mode}`]));
-          // The bundle needs blobs only for added or modified files; a mode-only change is still modified and needs the blob.
-          const changed = result.files.filter(
-            (f) => baseByPath.get(f.path) !== `${f.sha256}:${f.mode}`,
-          );
+          // The bundle needs blobs only for added or modified files.
+          const changed = changedFiles(base, result);
           const blobs = await readTreeBlobs(repoPath, changed);
           done.candidate = { base, result, blobs };
           read = { changed, blobs };

@@ -2348,9 +2348,10 @@ the policy's prompt and response byte limits are first exercised by runtime `dry
 
 `bench verify-canary --pack <abs dir> --unit <unitId> --vendor-dir <abs dir> [--detail-file <abs file>]` runs ONE production-shaped `runProtectedVerification`:
 candidate = the unit's untouched restored base, reference = a second restore plus the section's overlay, through the production docker port (`--pull never`,
-`--network none`, local images only). It refuses before restoring anything: `unit_unknown`, `unit_not_isolated`, `reference_absent`, `install_invalid` (a malformed
-`HAIVE_INSTALL_ID`), `docker_unavailable`, `image_absent` (local `image inspect` only, never a pull), `vendor_mismatch` (the same checks the contestant's prepare
-makes). It prints `{ result: 'canary', ok, canary: { status, reason, invocations, faulted }, candidate: { status, reason, passesAll, tests, lint, commands:
+`--network none`, local images only). It refuses before restoring anything: `unit_unknown`, `unit_not_isolated`, `reference_absent`, `pack_invalid` (an
+unreadable grading key), `install_invalid` (a malformed `HAIVE_INSTALL_ID`), `docker_unavailable`, `image_absent` (local `image inspect` only, never a pull),
+`vendor_mismatch` (the same checks the contestant's prepare makes).
+It prints `{ result: 'canary', ok, canary: { status, reason, invocations, faulted }, candidate: { status, reason, passesAll, tests, lint, commands:
 { expected, passed, failed } }, cleanup }`. Exit 0 iff the canary passed AND at least one expected test of the untouched base FAILED AND cleanup is verified; else 3
 (a verdict line with `ok: false` and a refusal both exit 3: tell them apart by `result`, `canary` or `refused`). A `verification_invalid` refusal
 line carries its fixed `detail`.
@@ -2360,6 +2361,15 @@ candidate lane's. `--detail-file` (outside the repository, created exclusively 0
 Containers are owner-labelled (`verify-canary`, a `bench_` install label) and removed by id through the journal; the scratch directory is deleted only when cleanup is
 verified, else kept and its path printed as `retained`. The journal is in memory, so a SIGKILLed run can leave containers behind (bounded by their own time limit):
 list them with `docker ps -a --filter label=haive.benchmark.owner=verify-canary`.
+
+Judge evidence (T889). After both trees are materialized and before any container, an implementation unit with a judged criterion is refused when a contestant
+making the reference's change could not have its judged points scored: the reference's added or modified files are graded through the contestant's grade inputs as an
+all-passing run (`assertJudgeEvidence`, `judge-evidence-authoring.ts`). The line is `judge_evidence_truncated` or `judge_evidence_unavailable` with
+`detail: { unit, cause }`, codes only and never file text. Causes: `excerpt`, `file_bytes`, `total_text`, `file_count`, `not_text`, `record_bytes` (truncated);
+`missing_trusted_file_text`, `no_judge_items` or the record assembly reason (unavailable). The limits are 64 KiB per file, 256 KiB of changed text, 40 files, and
+the 65536-character judge excerpt over the answer and every changed file's path and text, which binds first: author a reference whose changed files are together well
+under it, since a contestant's answer and any extra file it touches count too. The overlay is one per pack, so files that only other implementation units' ideal
+results claim are left out (every changed file is graded if that leaves none). A judging policy that lowers `maxExcerptChars` is not seen here.
 
 Paths. `--out`, `--detail-file` and the scratch root must lie outside the checkout (a path under this repository, for example `.claude/tmp/...`, is refused
 `out_inside_repo`, `detail_inside_repo`, `scratch_inside_repo`) and be reached through no link. The scratch root is the parent of `--vendor-dir`: Docker Desktop on

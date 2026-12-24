@@ -9,6 +9,7 @@ import { BENCHMARK_LABEL } from '../src/benchmark/resource-owner.js';
 import type { ReplayDeps } from '../src/benchmark/replay.js';
 import { spawnAndCollect } from '../src/sandbox/docker-runner.js';
 import { IMPLEMENT_UNIT, NOW, publishTo, sealedPack } from './support/benchmark-authoring-kit.js';
+import { withGradingKey } from './support/benchmark-grading-key.js';
 import { vendorWithPlan } from './support/benchmark-verification-pack.js';
 
 const IMAGE_TAG = process.env.BENCHMARK_PROTECTED_VERIFY_IMAGE ?? 'php:8.3-cli';
@@ -107,14 +108,16 @@ describe.skipIf(!enabled)('bench verify-canary against local Docker', () => {
       commands: [],
     });
     await rm(built.vendorDir, { recursive: true, force: true });
-    const pack = sealedPack({
-      image: imageId,
-      hidden,
-      verification: {
-        plan: JSON.parse(JSON.stringify(built.plan)),
-        reference: { overlay: { 'src/App.php': FIXED_APP } },
-      },
-    });
+    const pack = withGradingKey(
+      sealedPack({
+        image: imageId,
+        hidden,
+        verification: {
+          plan: JSON.parse(JSON.stringify(built.plan)),
+          reference: { overlay: { 'src/App.php': FIXED_APP } },
+        },
+      }),
+    );
     const packDir = await publishTo(path.join(root, 'pack'), pack);
 
     const restoreBase: ReplayDeps['restoreBase'] = async (_pack, _unit, parent) => {

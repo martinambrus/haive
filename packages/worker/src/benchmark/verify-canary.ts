@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Pack } from '@haive/module-benchmarks/contracts';
+import { readGradingKey, type GradingKey } from '@haive/module-benchmarks/graders';
 import { canonicalJson } from '@haive/module-benchmarks/pack-codec';
 import {
   ensureDirNoFollow,
@@ -14,6 +15,8 @@ import { installId } from '@haive/shared/naming';
 import { AuthoringRefusal, newPathParts } from './authoring-shared.js';
 import { imagePresent, vendorMatches } from './contestant-composition.js';
 import { productionDockerPort } from './docker-context.js';
+import { assertJudgeEvidence } from './judge-evidence-authoring.js';
+import { changedFiles, readTreeBlobs, snapshotTree } from './mutation.js';
 import { restoreBaseFromPack } from './pack-restore.js';
 import { materializeVerification, type Materialized } from './protected-materialize.js';
 import {
@@ -139,6 +142,12 @@ export async function runVerifyCanary(input: VerifyCanaryInput): Promise<CanaryR
   if (!fixture) throw new AuthoringRefusal('unit_unknown');
   if (fixture.applyMode !== 'isolated-once') throw new AuthoringRefusal('unit_not_isolated');
   if (source.reference === null) throw new AuthoringRefusal('reference_absent');
+  let key: GradingKey;
+  try {
+    key = readGradingKey(input.pack);
+  } catch {
+    throw new AuthoringRefusal('pack_invalid');
+  }
 
   let live: string;
   try {
@@ -189,6 +198,17 @@ export async function runVerifyCanary(input: VerifyCanaryInput): Promise<CanaryR
       scratchParent,
     });
     held.push(reference);
+    // After both materializations, so a tree past the snapshot limits keeps its named refusal.
+    const changed = changedFiles(
+      await snapshotTree(base.anchor),
+      await snapshotTree(restore.anchor),
+    );
+    const blobs = await readTreeBlobs(restore.anchor, changed);
+    assertJudgeEvidence(
+      key,
+      input.unitId,
+      changed.map((f) => ({ path: f.path, bytes: blobs.get(f.sha256)! })),
+    );
 
     const journal = new ResourceJournal(
       resolveIdentity(
