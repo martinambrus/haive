@@ -869,3 +869,23 @@ it('keeps every tamper-observation record out of the Activity feed', () => {
     expect.arrayContaining([FIX_TEST_BEFORE, FIX_TEST_AFTER, CHECK_TAMPER_EVENT]),
   );
 });
+
+it('a removed coverage threshold belongs to its first pass; a different one to the next', () => {
+  const full = 'coverage: { thresholds: { lines: 90, branches: 80 } }';
+  const pass = (id: string, after: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    round: 0,
+    pass: Number(id),
+    state: 'scanned' as const,
+    flags: scanCheckFile('vite.config.ts', full, after).filter((f) => f.class === 'coverage'),
+    omitted: 0,
+  });
+  const first = boundTamperHistory(
+    undefined,
+    pass('1', 'coverage: { thresholds: { branches: 80 } }'),
+  );
+  expect(first.records[0]!.flags).toMatchObject([{ api: 'coverage threshold: lines' }]);
+  const second = boundTamperHistory(first, pass('2', 'coverage: { thresholds: {} }'));
+  expect(second.records[1]!.flags).toMatchObject([{ api: 'coverage threshold: branches' }]);
+});

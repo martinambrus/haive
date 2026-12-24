@@ -211,3 +211,36 @@ it.each([
     }
   },
 );
+
+it.each(['working', 'fork'])(
+  'a modified test file unreadable on the %s side is not a deletion and counts unavailable',
+  async (side) => {
+    const path = 'tests/ExampleTests.cs';
+    const oid = 'a'.repeat(40);
+    const unreadable = Buffer.from('test body', 'utf16le');
+    const readable = Buffer.from('[Fact] void A() {}');
+    const old = side === 'fork' ? unreadable : readable;
+    const next = side === 'working' ? unreadable : readable;
+    const runner = vi.spyOn(git, 'gitRun').mockImplementation(async (_cwd, args) => ({
+      code: 0,
+      stderr: '',
+      stdout: args.includes('diff')
+        ? `M\0${path}\0`
+        : args.includes('ls-tree')
+          ? `100644 blob ${oid} ${old.length}\t${path}\0`
+          : '',
+    }));
+    const reader = vi.spyOn(blobs, 'readGitBlobs').mockResolvedValue(new Map([[oid, old]]));
+    try {
+      const result = await scanCheckTamper('/unused', fork, {
+        state: 'captured',
+        files: [{ path, status: 'available', size: next.length, base64: next.toString('base64') }],
+      });
+      expect(result).toMatchObject({ state: 'scanned', unavailable: 1 });
+      expect(result.flags.filter((f) => f.class === 'deleted-test')).toEqual([]);
+    } finally {
+      reader.mockRestore();
+      runner.mockRestore();
+    }
+  },
+);
