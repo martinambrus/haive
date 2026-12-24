@@ -611,6 +611,25 @@ describe.skipIf(!url)('every writer of the Claude usage connection covers the lo
     expect(await connected('H')).toBe(false);
   });
 
+  it('reports every claude-code row of the caller in one read, and no other row', async () => {
+    const res = await call('GET', '/usage-auth');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      providers: { providerId: string; connected: boolean; connectedAt: string | null }[];
+    };
+    const stamps = await db
+      .select()
+      .from(schema.cliProviderSecrets)
+      .where(eq(schema.cliProviderSecrets.secretName, USAGE));
+    const expected = (['A', 'B', 'C', 'H', 'D', 'E'] as Key[]).map((k) => {
+      const at = stamps.find((s) => s.providerId === rows[k].id)?.updatedAt.toISOString() ?? null;
+      return { providerId: rows[k].id, connected: k !== 'H', connectedAt: at };
+    });
+    const byId = (a: { providerId: string }, b: { providerId: string }) =>
+      a.providerId.localeCompare(b.providerId);
+    expect([...body.providers].sort(byId)).toEqual(expected.sort(byId));
+  });
+
   it('refuses to disconnect a non-Claude row and leaves the usage snapshots of its set alone', async () => {
     const [second] = await db
       .insert(schema.cliProviders)

@@ -78,7 +78,12 @@ function answer(rows: unknown[], reconnectIds: string[] = [], connected = true) 
       return {
         snapshots: reconnectIds.map((providerId) => ({ providerId, status: 'needs_reconnect' })),
       };
-    if (path.endsWith('/usage-auth')) return { connected };
+    if (path === '/cli-providers/usage-auth')
+      return {
+        providers: (rows as { id: string; name: string }[])
+          .filter((r) => r.name === 'claude-code')
+          .map((r) => ({ providerId: r.id, connected, connectedAt: null })),
+      };
     return {};
   });
 }
@@ -119,6 +124,26 @@ describe('login set copy on the providers list', () => {
     expect(sentenceHosts(view.tree())).toHaveLength(0);
   });
 
+  it('reads the usage connection of every row with one request', async () => {
+    answer([row('a', 'claude-code'), row('b', 'claude-code')]);
+    const view = await renderPage();
+    const reads = h.get.mock.calls.map(([p]) => String(p)).filter((p) => p.endsWith('/usage-auth'));
+    expect(reads).toEqual(['/cli-providers/usage-auth']);
+    expect(buttons(view.tree(), /^disconnect usage$/i)).toHaveLength(2);
+  });
+
+  it('shows every row as not connected when the usage read fails', async () => {
+    answer([row('a', 'claude-code'), row('b', 'claude-code')]);
+    const base = h.get.getMockImplementation()!;
+    h.get.mockImplementation(async (path: string) => {
+      if (path.endsWith('/usage-auth')) throw new Error('unavailable');
+      return base(path);
+    });
+    const view = await renderPage();
+    expect(buttons(view.tree(), /^disconnect usage$/i)).toHaveLength(0);
+    expect(buttons(view.tree(), /^connect usage$/i)).toHaveLength(2);
+  });
+
   it('titles Disconnect usage with the shared-login wording, never "duplicate"', async () => {
     answer([row('a', 'claude-code')], ['a']);
     let view = await renderPage();
@@ -155,7 +180,7 @@ describe('login set copy on the providers list', () => {
     const view = await renderPage();
     const listCalls = () => h.get.mock.calls.filter(([p]) => p === '/cli-providers').length;
     const siblingCalls = () =>
-      h.get.mock.calls.filter(([p]) => p === '/cli-providers/b/usage-auth').length;
+      h.get.mock.calls.filter(([p]) => p === '/cli-providers/usage-auth').length;
     const listBefore = listCalls();
     const siblingBefore = siblingCalls();
     fire.click(buttons(view.tree(), /^disconnect usage$/i)[0]!);

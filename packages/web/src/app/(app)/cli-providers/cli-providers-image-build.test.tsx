@@ -146,7 +146,7 @@ beforeEach(() => {
     if (path === '/cli-providers') return { providers: [provider()] };
     if (path === '/cli-providers/catalog') return catalog;
     if (path === '/usage-window') return { snapshots: [] };
-    if (path.endsWith('/usage-auth')) return { connected: false };
+    if (path === '/cli-providers/usage-auth') return { providers: [] };
     return {};
   });
 });
@@ -211,7 +211,7 @@ describe('image build state on the providers list', () => {
         return { providers: [{ ...provider(), name: 'claude-code', label: 'Claude' }] };
       if (path === '/cli-providers/catalog') return catalog;
       if (path === '/usage-window') return { snapshots: [] };
-      if (path.endsWith('/usage-auth')) return { connected: false };
+      if (path === '/cli-providers/usage-auth') return { providers: [] };
       return {};
     });
     await mount();
@@ -222,7 +222,7 @@ describe('image build state on the providers list', () => {
     const count = (path: string) => h.get.mock.calls.filter(([p]) => p === path).length;
     expect(count('/cli-providers/catalog')).toBe(1);
     expect(count('/usage-window')).toBe(1);
-    expect(count('/cli-providers/p/usage-auth')).toBe(1);
+    expect(count('/cli-providers/usage-auth')).toBe(1);
   });
 
   it('P5 stops once the row is ready', async () => {

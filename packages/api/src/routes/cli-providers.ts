@@ -529,6 +529,31 @@ cliProviderRoutes.get('/', async (c) => {
   return c.json({ providers, defaultProviderId: resolveDefaultCliProvider(rows)?.id ?? null });
 });
 
+// The providers list reads every claude-code row at once. Registered before `/:id`, which would
+// capture the path.
+cliProviderRoutes.get('/usage-auth', async (c) => {
+  const userId = c.get('userId');
+  const rows = await getDb()
+    .select({
+      providerId: schema.cliProviders.id,
+      connectedAt: schema.cliProviderSecrets.updatedAt,
+    })
+    .from(schema.cliProviders)
+    .leftJoin(
+      schema.cliProviderSecrets,
+      and(
+        eq(schema.cliProviderSecrets.providerId, schema.cliProviders.id),
+        eq(schema.cliProviderSecrets.secretName, CLAUDE_USAGE_OAUTH_SECRET),
+      ),
+    )
+    .where(
+      and(eq(schema.cliProviders.userId, userId), eq(schema.cliProviders.name, 'claude-code')),
+    );
+  return c.json({
+    providers: rows.map((r) => ({ ...r, connected: r.connectedAt !== null })),
+  });
+});
+
 cliProviderRoutes.get('/:id', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');

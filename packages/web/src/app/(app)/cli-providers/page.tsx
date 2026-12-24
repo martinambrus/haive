@@ -152,16 +152,14 @@ export default function CliProvidersPage() {
       setProviders(providersData.providers);
       setCatalog(catalogData.providers);
       // Usage-tracking connection status for each claude provider (Connect vs Disconnect).
-      const claudeProviders = providersData.providers.filter((p) => p.name === 'claude-code');
-      const statuses = await Promise.all(
-        claudeProviders.map((p) =>
-          api
-            .get<{ connected: boolean }>(`/cli-providers/${p.id}/usage-auth`)
-            .then((r) => [p.id, r.connected] as const)
-            .catch(() => [p.id, false] as const),
-        ),
+      const usageAuth = await api
+        .get<{ providers: { providerId: string; connected: boolean }[] }>(
+          '/cli-providers/usage-auth',
+        )
+        .catch(() => ({ providers: [] as { providerId: string; connected: boolean }[] }));
+      setUsageConnected(
+        Object.fromEntries(usageAuth.providers.map((p) => [p.providerId, p.connected])),
       );
-      setUsageConnected(Object.fromEntries(statuses));
       // Which providers the poller flagged as needing re-auth (a usage token it found
       // dead — invalid_grant on refresh, or 401/403 on the fetch).
       const usage = await api
