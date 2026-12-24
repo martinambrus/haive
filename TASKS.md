@@ -1649,13 +1649,23 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: taken 2026-12-24 (PR 1 of 3 on `feat/serena-php-layer`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: in review 2026-12-24 (PR 1 of 3: #1610, branch `feat/serena-php-layer`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
 Memory gate measured 2026-12-24 (3 runs each, no network). On a repository of Haive's size TypeScript Serena peaks at 4,934 MiB, over the 4,472 MiB sandbox limit of this host, and is killed with no agent beside it; one symbol search without a path causes most of that. PHP Serena peaks at 837 MiB, and with a 1,736 MiB stand-in for an agent it stayed at 2,570 MiB under a 4,096 MiB limit. So P2 wires PHP only and `AGENT_WEIGHT_MB` stays as it is. TypeScript needs a limit of its own per provider first (design). Not measured: the memory of a real CLI beside Serena. The figures in `docs/plans/serena-lsp-bridge.md` ~:134 and `docs/architecture/sandbox.md` ~:1560 (2,121 to 2,304 MiB) are too low and get corrected with P2.
 
 Design accepted 2026-12-24, three PRs: (1) the image layer for PHP only with its launcher, no change for agents; (2) declare `haive-serena` for codex, gemini and antigravity; (3) prompt guidance. Decided: opt-in through the repository's PHP tick, worktree runs with a built environment image only, five read-only tools, and P3 (the `supportsLsp` rename) dropped.
+
+Measured with PR 1 (2026-12-24, one run per case, container peak in MiB, intelephense capped at 1536): Drupal 11.5.1 (11.6k PHP files) 556 with a path on every call and 1,729 with one symbol search without a path; Magento 2.4.9 (26.5k files) 1,103 and 3,313. That first search without a path takes 40 to 68 s.
+
+PR 2 has to settle first:
+
+- A 1,736 MiB agent plus the Magento search without a path is above a 4,096 MiB container (a sum, not measured together), so "`AGENT_WEIGHT_MB` stays as it is" does not hold there. Either refuse a symbol search without a path, or give such runs a larger limit.
+- Codex gives a tool 60 s by default, and its MCP entry carries no timeout (`sandbox/mcp-config.ts` ~:536).
+- Only Claude's MCP start status is read, so a Serena that fails to start is silent on codex, gemini and agy (`queues/cli-exec/stream.ts` ~:294). PRE-EXISTING.
+- The LSP selection is emptied for CLIs without plugins (`env-replicate/01-declare-deps.ts` ~:953, `onboarding/04-tooling-infrastructure.ts` ~:451), so PR 2 must read `repositories.lsp_servers`.
+- Third party, note only: once intelephense runs out of memory, Serena 2.1.0's `get_diagnostics_for_file` answers `{}`, the same as for a clean file.
 
 ### T874 · design · New scoring points for the three triage benchmark units
 
