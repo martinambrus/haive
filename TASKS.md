@@ -1591,9 +1591,11 @@ PRE-EXISTING. Save tooling sends the whole form (`web/src/app/(app)/repos/[id]/t
 
 ### T880 · perf · The task page re-renders every step card on each 2 s refresh
 
-status: taken 2026-12-24 (branch `perf/step-cards-keep-unchanged`) · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
+status: MERGED 2026-12-24 as #1603 (`ba08d2a26`, CI 24/24, review 5/5); owed: deploy and the browser measurement · kind: perf · found: T822 browser checks (2026-12-23) · priority: P3
 
 PRE-EXISTING. `web/src/app/(app)/tasks/[id]/page.tsx` `reload` calls `setSteps(data.steps)` (~:937) with freshly parsed objects, and `stepCardPropsEqual` (~:4626) compares props with `Object.is`, so the `memo` on `StepCard` never matches after a refresh. Measured on a finished-round task with 82 step rows, dev build: one main-thread task of 370-480 ms and one of about 100 ms every 2 s, with nothing changing on screen. A production build is faster; measure it there before choosing the size of the fix. Fix direction: keep the previous row object when the refreshed one is equal, so unchanged cards keep their props.
+
+Left over, PRE-EXISTING: after a switch to another task the header still shows the previous task until the new one loads, while its actions (Stop, Cancel, rename, `page.tsx` ~:1506, 1525, 1732) already address the new one. The step cards had the same gap once they kept their rows and are now hidden in that window. The page also still re-renders itself on each poll (`setUpcomingCliSteps`, `setProviderBreakdown`, `setChildTasks` take fresh arrays).
 
 ### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
 
