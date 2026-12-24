@@ -142,7 +142,8 @@ export async function measureImplementationSize(
       const paths = new Map<string, boolean>();
       for (const path of [...(set?.files ?? []), ...changed.split('\0').filter(Boolean)]) {
         try {
-          paths.set(toSafeRel(path), true);
+          // A name that is not UTF-8 arrives with replacement characters and finds no file.
+          paths.set(toSafeRel(path), !path.includes('\uFFFD'));
         } catch (err) {
           if (err instanceof TaskCancelledError) throw err;
           if (!isPathContainmentError(err)) throw err;

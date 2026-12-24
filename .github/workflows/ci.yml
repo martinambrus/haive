@@ -1136,15 +1136,15 @@ jobs:
       # Worker tooling and a host-visible TMPDIR are required for the nested Docker bind mounts.
       # Static pins cover this wiring; only a PR run proves the Actions environment works.
       - name: Committed snapshot read-only mounts
-        timeout-minutes: 7
+        timeout-minutes: 12
         if: ${{ !cancelled() && steps.runtime.conclusion == 'success' }}
         run: |
-          for attempt in $(seq 1 150); do
+          for attempt in $(seq 1 300); do
             if docker image inspect haive-cli-sandbox:latest > /dev/null 2>&1; then
               break
             fi
-            if [ "$attempt" -eq 150 ]; then
-              echo 'Sandbox image was not built within 300s'
+            if [ "$attempt" -eq 300 ]; then
+              echo 'Sandbox image was not built within 600s'
               exit 1
             fi
             sleep 2
