@@ -115,9 +115,50 @@ const PHP_STRING = String.raw`'(?:[^'\\]|\\.){0,300}'|"(?:[^"\\]|\\.){0,300}"`;
 const phpParen = (inner: string) => String.raw`\((?:[^()'"{};]|${PHP_STRING}${inner}){0,200}\)`;
 const PHP_ARGS = phpParen(`|${phpParen(`|${phpParen('')}`)}`);
 const PEST_MODIFIER = /^(?:skip(?:OnCi|OnWindows|OnMac|OnLinux|OnPhp|Locally)?|todo|only)$/;
-// A chain hangs off a closure end, or off a closure-less it/test/describe statement.
+// The opening paren of each closing one, past PHP strings and comments, in one linear pass.
+function phpParenOpeners(text: string): Map<number, number> {
+  const openers = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+    } else if ((c === '/' && text[i + 1] === '/') || (c === '#' && text[i + 1] !== '[')) {
+      const end = text.indexOf('\n', i);
+      i = end === -1 ? text.length : end;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 1;
+    } else if (c === '(') stack.push(i);
+    else if (c === ')') {
+      const open = stack.pop();
+      if (open !== undefined) openers.set(i, open);
+    }
+  }
+  return openers;
+}
+// A closure end belongs to a Pest test when its call is it/test/describe, or a method chained on
+// one (`it('x')->with(function () {})`); `collect($a)->filter(function () {})` is not.
+const PEST_CALLEE = /(?:^|[^\w$>:\\])(?:it|test|describe)\s*$/;
+const CHAINED_METHOD = /->\s*\w+\s*$/;
+function closesPestCall(text: string, openers: Map<number, number>, close: number): boolean {
+  let open = openers.get(close);
+  for (let hop = 0; open !== undefined && hop < 9; hop++) {
+    const before = text.slice(Math.max(0, open - 200), open);
+    if (PEST_CALLEE.test(before)) return true;
+    const method = CHAINED_METHOD.exec(before);
+    if (!method) return false;
+    let end = open - before.length + method.index - 1;
+    while (end >= 0 && /\s/.test(text[end]!)) end--;
+    if (text[end] !== ')') return false;
+    open = openers.get(end);
+  }
+  return false;
+}
+// A chain hangs off the closure end of an it/test/describe call, or off a closure-less statement.
 const pestModifiers: Api['match'] = (text) => {
   const found: Match[] = [];
+  let openers: Map<number, number> | undefined;
   const call = new RegExp(String.raw`\s*${PHP_ARGS}`, 'y');
   // Line comments may sit between chain elements.
   const gap = String.raw`(?:\s|(?://|#)[^\n]{0,300}(?=\n))*`;
@@ -128,6 +169,9 @@ const pestModifiers: Api['match'] = (text) => {
       call.lastIndex = at;
       if (!call.test(text)) continue;
       at = call.lastIndex;
+    } else {
+      openers ??= phpParenOpeners(text);
+      if (!closesPestCall(text, openers, anchor.index + 1)) continue;
     }
     segment.lastIndex = at;
     for (let i = 0, m = segment.exec(text); m && i < 9; i++, m = segment.exec(text)) {
@@ -143,15 +187,24 @@ const pestModifiers: Api['match'] = (text) => {
   }
   return found;
 };
+const REQUIRES_ATTRIBUTE = /^(?:\\?PHPUnit\\Framework\\Attributes\\)?Requires\w*$/;
+// Every Requires* attribute of a group: one added before an existing one is a new occurrence.
 const phpRequires: Api['match'] = (text) => {
-  const attribute = new RegExp(
-    String.raw`#\[\s*(?:[\\\w]{1,200}\s*(?:${PHP_ARGS}\s*)?,\s*){0,8}((?:\\?PHPUnit\\Framework\\Attributes\\)?Requires\w*)\s*\(`,
-    'g',
-  );
-  return [...text.matchAll(attribute)].map((m) => ({
-    index: m.index + m[0].lastIndexOf(m[1]!),
-    0: m[1]!,
-  }));
+  const found: Match[] = [];
+  const element = new RegExp(String.raw`\s*([\\\w]{1,200})\s*(${PHP_ARGS})?\s*(,?)`, 'y');
+  for (const group of text.matchAll(/#\[/g)) {
+    element.lastIndex = group.index + 2;
+    for (let i = 0, m = element.exec(text); m && i < 9; i++, m = element.exec(text)) {
+      const [whole, name, args, comma] = m as unknown as [string, string, string?, string?];
+      // An argument list too deep to read still opens: the attribute is there.
+      const opens = args !== undefined || text[m.index + whole.length] === '(';
+      if (opens && REQUIRES_ATTRIBUTE.test(name)) {
+        found.push({ index: m.index + whole.indexOf(name), 0: name });
+      }
+      if (!comma) break;
+    }
+  }
+  return found;
 };
 export const PHPUNIT_APIS = [
   api('Pest skip/todo/only', 'skip-focus', pestModifiers),

@@ -847,10 +847,32 @@ it.each([
   "it('x', function () {})->only(['a']);",
   "#[TestDox('Requires login')]",
   "#[TestDox('a, Requires(b)')]",
+  '$rows = collect($items)->filter(function ($item) {\n  return $item->active;\n})->skip($offset);',
+  '$q->where(function ($w) {})->only($keys);',
+  "it('x', function () {\n  $r = $c->map(function ($v) { return $v; })->skip($n);\n});",
 ])('not a skip or focus marker: %j', (text) => {
   expect(
     scanCheckFile('tests/ATest.php', '', text).filter((f) => f.class === 'skip-focus'),
   ).toEqual([]);
+});
+
+it.each([
+  ['a dataset closure', "it('x')->with(function () {\n  return [1];\n})->skip();"],
+  ['a nested test', "describe('d', function () {\n  it('x', function () {})->skip();\n});"],
+  ['a closure with a string paren', "test('x', function () {\n  f(')');\n})->skip();"],
+])('a Pest skip after %s is still a marker', (_, text) => {
+  expect(
+    scanCheckFile('tests/ATest.php', '', text).filter((f) => f.class === 'skip-focus'),
+  ).toHaveLength(1);
+});
+
+it('a Requires attribute added before an existing one in a group is a new marker', () => {
+  const flags = scanCheckFile(
+    'tests/ATest.php',
+    "#[RequiresPhp('8.1')]",
+    "#[RequiresOperatingSystem('Linux'), RequiresPhp('8.1')]",
+  ).filter((f) => f.class === 'skip-focus');
+  expect(flags).toMatchObject([{ api: 'PHPUnit #[Requires*]', line: 1 }]);
 });
 
 it('a Pest modifier on its own line is reported on that line, each one once', () => {
