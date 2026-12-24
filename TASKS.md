@@ -1528,11 +1528,11 @@ status: items 1-5 and 7 MERGED 2026-12-18 as module PR #47 (`f8ac397`) and DEPLO
 - (same) One full source pass per final or shrink render with no cancel check (`src/steps/tr-setup.ts` ~:250, `src/db/term-catalog.ts` ~:263). NEW cost by design; the base preflight had no cancel check either. Fix: skip when `CatalogMatcher.wholeFits`, or cache the report by hash.
 - (same) A stale or repeated submit of the final form or a term page form fails the step ("Stale setup form submission refused", `src/db/setup.ts` ~:78, called from `src/db/term-approval-final.ts` ~:38 and `src/steps/tr-setup.ts` ~:301); only the shrink submit, which writes nothing, reopens. PRE-EXISTING. Fix: reopen on a form-token mismatch alone.
 
-### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3) (+26)
+### T865 · FNF[bench-s5c-c3-followups] · judge executor leftovers (T836 PR G1, S5c C3) (+28)
 
-status: open · kind: fix bundle · found: S5c C3 driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s5c/c3/ledger.md`) · priority: P3
+status: open · kind: fix bundle · found: S5c C3 driver 2026-12-18 (ledger `.claude/tmp/codex-run/SB-PREQ/s5c/c3/ledger.md`) · priority: P3 · 2026-12-24 #1643 (`6a95d688c`, Sonnet driver, ledger `.claude/tmp/codex-run/NIGHT-1224/t865/ledger.md`): all 35 items re-checked on main; FIXED the refusal line naming the judge's cause (item 33 plus `unqualified` and the other admission refusals) and the docs saying the port is unwired; already fixed: prompt refusal typed (`938413612`), prove before stamp and recover judge scopes (`79acced28`), child deadline span (`c38ccfd47`); by design: items 1, 3, 12, 13, 21, 35; not reproducible: the 1 MiB run frame (item 34); the rest stay open as written (latent, test-only or coverage). The judge-truncation finding went to T889.
 
-All in benchmark code no production run composes yet (the judge port is unwired until an egress gateway exists).
+Filed when the judge port was unwired; since G3-4 (#1542) `production-judge-port.ts` composes it and `bench run` opens it, so real runs reach this code.
 
 - `judge-evidence.ts` ~:60 and `test/support/benchmark-judge-admission-fixture.ts` ~:209: prompt hash, image and config facts are runtime-attested, so the fake is circular. NEW (low). Fix: a divergent-spawn conformance case when the real port lands.
 - FIXED by #1604: `modules/benchmarks/src/judge/prompt.ts` ~:106, ~:162-169, ~:202: C1 throws a plain `Error` for the unblinded refusal, so C3 cannot split it from other prompt refusals (carry 40). PRE-EXISTING. Fix: a typed C1 refusal with a code.
@@ -1573,6 +1573,8 @@ All in benchmark code no production run composes yet (the judge port is unwired 
 - (same) `judge-admission.ts` ~:410: an artifact refusal carries only its code, not the rule and place. PRE-EXISTING, low.
 - (same) `child-protocol.ts` ~:13: the run frame holds 1 MiB, to be checked against the larger excerpts. Low.
 - (same) `modules/benchmarks/src/graders/implementation.ts` ~:139: every fact carries its own copy of the evidence. PRE-EXISTING, design.
+- (T865 driver, 2026-12-24) `packages/worker/src/benchmark/bench-commands.ts` ~:871 passes only `detail` and `cleanupCode` for a chain refusal, so a secret refusal of the judge prompt names the rule but not the line. PRE-EXISTING, low.
+- (T865 driver) `modules/benchmarks/src/judge/combine.ts` ~:236 reports only the first gate failure. PRE-EXISTING, low.
 
 ### T867 · design · Step benchmark: compose the real observation (wire `bench run` and the judge port)
 
