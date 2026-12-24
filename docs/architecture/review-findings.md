@@ -97,7 +97,8 @@ sentences never say a finding blocks.
 
 Out-of-scope routing is separate from the false-positive checks. 08c follows its
 scope fence: peer/lens observations go to `## INSIGHTS`, while security still reports
-every out-of-scope vulnerability in full as a finding with `in_scope: "no"`.
+every out-of-scope vulnerability in full as a finding with `in_scope: "no"`; only the
+security reviewer's gate says so.
 07b routes out-of-scope observations to its markdown report, never to in-scope
 `issues`; its verdict key lists every issue and identifies critical/high as the
 ones sent to the fixer. 08d has no scope fence and supplies no routing line:
