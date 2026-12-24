@@ -11,6 +11,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import { DEFAULT_INSTALL_ID } from '@haive/shared/naming';
 import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
 import {
   BROKER_REFUSAL_CODES,
@@ -58,7 +59,9 @@ export interface BrokerOptions {
 export type BrokerOutcome =
   | { ok: true; carried: boolean; generation: number }
   | { ok: false; reason: BlockReason; retained: string[] };
-type BlockReason = 'writer_alive' | 'carry_unverified' | 'cleanup_unverified';
+const BLOCK_REASONS = ['writer_alive', 'carry_unverified', 'cleanup_unverified'] as const;
+type BlockReason = (typeof BLOCK_REASONS)[number];
+const LIST_TIMEOUT_MS = 15_000;
 
 interface Spec {
   mode: BrokerAuthMode;
@@ -244,6 +247,10 @@ export class CredentialBroker {
       ? entry.source !== undefined && names.length === 0
       : !entry.source && names.every((n) => spec.env?.includes(n));
     if (!shapeOk) throw new BrokerRefusal('registry_invalid');
+    const volume = entry.source?.volume;
+    const live = [DEFAULT_INSTALL_ID, this.opts.liveInstallId];
+    if (live.some((id) => volume?.startsWith(`${id}_cli_auth_`)))
+      throw new BrokerRefusal('registry_invalid');
     return spec;
   }
 
@@ -372,8 +379,10 @@ export class CredentialBroker {
     const run = this.#chain.then(async () => {
       const reg = await this.#registry();
       if (!reg.entries[ref]) throw new BrokerRefusal('ref_unknown');
+      const before = JSON.stringify(reg);
       fn(reg.entries[ref]);
-      await putJson(this.opts.registryDir, 'registry.json', reg);
+      if (JSON.stringify(reg) !== before)
+        await putJson(this.opts.registryDir, 'registry.json', reg);
     });
     this.#chain = run.catch(() => undefined);
     return run;
@@ -438,6 +447,17 @@ export class CredentialBroker {
     return { ok: false, reason, retained };
   }
 
+  /** Undefined when the listing proves nothing. Mounting a missing volume would recreate it empty and unlabelled. */
+  async #volumeExists(name: string): Promise<boolean | undefined> {
+    const r = await this.opts
+      .docker(['volume', 'ls', '--filter', `name=${name}`, '--format', '{{.Name}}'], {
+        timeoutMs: LIST_TIMEOUT_MS,
+      })
+      .catch(() => undefined);
+    if (!r || r.exitCode !== 0 || r.timedOut) return undefined;
+    return r.stdout.split('\n').includes(name);
+  }
+
   /** The one path for finish and recover: prove no writer, carry a newer credential, then clear what was proven. */
   async #settle(
     ref: string,
@@ -450,6 +470,10 @@ export class CredentialBroker {
     if (!lock) {
       if (leaseId !== undefined) throw new BrokerRefusal('lease_mismatch');
       await removeNoFollow(this.#locks, `${ref}.lock`);
+      if (entry.state === 'blocked') {
+        const reason = BLOCK_REASONS.find((r) => r === entry.blocked?.reason);
+        return { ok: false, reason: reason ?? 'cleanup_unverified', retained: [] };
+      }
       return { ok: true, carried: false, generation: entry.source?.generation ?? 0 };
     }
     if (leaseId !== undefined && lock.leaseId !== leaseId)
@@ -481,7 +505,13 @@ export class CredentialBroker {
       } else if (now !== lock.preFp) {
         carried = true;
       }
-      if (!carried) {
+      let present = false;
+      if (!carried && homes[0] !== undefined) {
+        const listed = await this.#volumeExists(homes[0]);
+        if (listed === undefined) return this.#block(ref, lock, 'carry_unverified', homes);
+        present = listed;
+      }
+      if (present) {
         const r = await runHelper(h, scripts.carry(spec.file, this.#newId()), {
           src: homes[0],
           dst: src.volume,

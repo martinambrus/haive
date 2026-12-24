@@ -1081,7 +1081,8 @@ deliberately leaky variant with the same scan.
 Credential broker (`credential-broker.ts`, `credential-broker-volume.ts`). A controller-owned registry
 directory (`registry.json`, `secrets/<ref>.json`, `locks/`) maps an opaque `credentialRef` to a CLI, an
 auth mode, a routing hash, the env names or the one credential file the CLI needs and, for a file, a
-source volume with a generation. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
+source volume with a generation; a source volume in the live CLI auth family (`haive_cli_auth_` or
+`<live install id>_cli_auth_`) is refused `registry_invalid`. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
 and the caller's routing hash and compares each for equality (`ref_unknown`, `observation_mismatch`,
 `cli_mismatch`, `auth_mode_mismatch`, `routing_mismatch`). It creates the lock exclusively (a lock left
 by a crash is never cleared by age or pid: `lock_held` until `recover`), creates the observation's own
@@ -1100,10 +1101,12 @@ file back when its content differs and the registered copy is not strictly newer
 whole seconds, so a same-second rewrite with other content still carries; a temp file in the same
 directory and a rename; never the
 home, sessions or history), bumps the registry generation once however often it runs, and removes the
-journalled homes. A home with no credential file is released with nothing to carry; an empty, linked or
+journalled homes. A home with no credential file, or whose volume an exact listing no longer finds (it is never mounted
+then; a listing that fails is `carry_unverified`), is released with nothing to carry; an empty, linked or
 non-regular home file, a non-regular source path and anything unproven (`writer_alive`,
 `carry_unverified`, `cleanup_unverified`) block the entry and keep the home and the lock until
-`recover`. The saved journal is reloaded through `ResourceJournal.restore` and every name must be one
+`recover`; a `recover` of a blocked entry whose lock file is gone reports the blocked reason, never success. The registry
+file is rewritten only when an entry changes. The saved journal is reloaded through `ResourceJournal.restore` and every name must be one
 the broker generates, and the lock's and registry's lease and observation ids are shape-checked, so a
 tampered file cannot name a bind path or a foreign resource (`registry_invalid`, before any docker
 call). The lease keeps
