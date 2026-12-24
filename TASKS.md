@@ -1807,12 +1807,6 @@ In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EX
 4. ~:328, ~:691: rules paths and note paths get no env-value replacement. Negligible.
 5. Related first-party: `web/src/app/(app)/tasks/[id]/page.tsx` ~:4416 `degradedNote` is still plain pre-wrap text, against the every-prose-body-through-markdown rule (T841 converted the warning beside it).
 
-### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:18Z · (in review as PR 1652: 06_7, 09_7, 01g and 11b1 start both state folders unticked; the stage folder is kept by design, filed as T899) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
-
-The onboarding mining scope step `06_7` ticks `.haive-data/.state-writes` (the state journal) for mining by default; #1616 (T844) fixed the same default in workflow `01g` only. A stage folder from 2026-10-26 is still in that journal directory, so a stale write staging was never cleaned (cause not traced). PRE-EXISTING. Fix: exclude Haive's own state directories in 06_7 as #1616 did in 01g (cross-code), and trace why the stage folder survived.
-
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
 status: open 2026-12-24 · kind: design (new mechanism) · found: T860 analyst (2026-12-24, `.claude/tmp/codex-run/NIGHT-1224/t860/analysis/notes-b.md`) · priority: P3
@@ -2030,7 +2024,7 @@ Today the protected verifier (S3 PR F, `protected-verify.ts`, `verify-run.ts`, `
 
 ### T844 · FNF[HC-P0] · Workflow 01g default RAG scope pre-ticks Haive's own state directories (+1)
 
-status: done 2026-12-24 (#1616, installed) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
+status: done 2026-12-24 (#1616, installed; the onboarding forms' half, 06_7, 09_7 and 11b1, closed 2026-12-25 by T894, #1652) · kind: fix · found: HC-P0 A1 (2026-12-16) · priority: P4
 
 PRE-EXISTING. The 01g RAG source form defaults (and the onboarding 11b1 equivalent) pre-tick `.haive-data/.state-writes/<uuid>` and `.haive-data/state/*`, Haive-managed directories that are not knowledge, because `collectDefaults` filters only by the saved repoRaw scope and `agentToolingDirsInTree` is not unioned onto repoRaw (`onboarding/09_7-rag-source-selection.ts` ~:96-125, `_scope.ts` ~:240). Accepting the defaults widens RAG scope with Haive's own state files. Fix direction: always exclude Haive-managed non-knowledge directories from candidates and defaults; control with a tree carrying both. (HC-P0 answered 01g with the onboarding 09_7 selection verbatim.)
 
@@ -4786,6 +4780,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T894 — onboarding 06_7 and 09_7, workflow 01g and 11b1 start both of Haive's state folders (`.haive-data/state`, `.haive-data/.state-writes`) unticked; #1616 had not covered 01g after all; the leftover stage folder is kept by design and filed as T899 — PR #1652 (`894652759`), 2026-12-25, by TASKS_02; Greptile 5/5; touches packages/shared (libs rebuild)
 
 T896 — an upgrade retry commits the rules block an earlier attempt removed (as filed, an upgrade removing a whole rules file, it did not reproduce: 02 never removes one whole); 02 lists the file when the earlier attempt's removal record exists — PR #1653 (`0e85e8423`), 2026-12-25, by TASKS_02; Greptile 5/5; the wider retry gap is T900
 
