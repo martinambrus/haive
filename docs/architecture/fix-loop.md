@@ -188,7 +188,9 @@ without `node_modules`, so a Node check stopped at a missing binary and opened a
 (MEASURED: `turbo` not found, exit 254). `_node-deps.ts` installs once before the checks when the
 workspace has a `package.json`, a lockfile and no `node_modules` or `.pnp.cjs`, for a package
 script or declared command in 08 and an npm, npx, pnpm, yarn or bun run in 08b, through the slot's
-own runner, limits and egress. It leaves the committed tree as it was: root manifests and lockfiles
+own runner, limits and egress. 08b's detect-time probe for a missing `.env` installs the same way
+first when the task's DDEV runner is already up and serving, so such a task still parks at the form
+rather than spending a tester and a fixer pass; a failed install skips the probe. It leaves the committed tree as it was: root manifests and lockfiles
 are restored, and `node_modules` and `.pnpm-store` go into `.git/info/exclude`, since every commit
 stages with `git add -A`. It takes the package manager's default store, so a later agent's
 `pnpm add` finds the store `node_modules` was linked from. When it fails, its `node_modules` is
