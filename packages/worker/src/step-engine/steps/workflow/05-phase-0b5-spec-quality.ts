@@ -4,6 +4,7 @@ import { schema } from '@haive/database';
 import { STEP_CLI_ROLES, type FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition, StepLoopPassRecord } from '../../step-definition.js';
 import { parseJsonLoose } from '../_fenced-json.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import {
   REPO_IS_DATA_AUTHORING_LINES,
@@ -535,6 +536,14 @@ const REVIEW_RULES = [
   'every finding.',
 ] as const;
 
+const REVIEW_PRE_REPORT_GATE = preReportGate({
+  citation: 'Cite the spec section, or the file and line you read.',
+  severity:
+    'Defend the chosen severity against the severity rules above: "high" is what keeps the review/correct loop iterating, so reserve it for a gap that would make the implementer build the wrong thing, miss a requirement or get stuck; otherwise "medium".',
+  outOfScope:
+    'Your own ideas for work the original user request did not ask for are not findings: leave them out, since this reply has no other place for them.',
+});
+
 /** The persona block is sealed with the nonce of the advance that builds the prompt, so it is built
  *  per call and never at import (`persona-seal.ts`). */
 const reviewRules = () => [
@@ -702,6 +711,8 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
         // all fourteen code dimensions. Empty when nothing is excluded.
         ...dimensionScopeLines(detected.reviewDimensionIds),
         '',
+        REVIEW_PRE_REPORT_GATE,
+        '',
         `Focus areas: ${values.focusAreas ?? '(none)'}`,
         '=== Original user request (scope constraints) ===',
         detected.taskBrief ?? '(not recorded — do not expand scope)',
@@ -771,6 +782,8 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       }
       return [
         ...reviewRules(),
+        '',
+        REVIEW_PRE_REPORT_GATE,
         '',
         'Re-review the corrected spec below; assess only — amend nothing.',
         '',

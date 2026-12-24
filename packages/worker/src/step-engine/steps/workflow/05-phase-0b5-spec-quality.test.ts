@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
+import { activePersonaNonce } from '../../persona-seal.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import {
   phase0b5SpecQualityStep,
   resolveReviewResult,
@@ -244,5 +246,48 @@ describe('05 form auto-submit on a spec revise', () => {
   it('gates on the first pass (no outstanding spec rejection)', () => {
     const schema = phase0b5SpecQualityStep.form!(ctx, { ...base, revising: false })!;
     expect(schema.autoSubmit).toBeUndefined();
+  });
+});
+
+describe('pre-report gate: 05', () => {
+  const GATE = preReportGate({
+    citation: 'Cite the spec section, or the file and line you read.',
+    severity:
+      'Defend the chosen severity against the severity rules above: "high" is what keeps the review/correct loop iterating, so reserve it for a gap that would make the implementer build the wrong thing, miss a requirement or get stuck; otherwise "medium".',
+    outOfScope:
+      'Your own ideas for work the original user request did not ask for are not findings: leave them out, since this reply has no other place for them.',
+  });
+  const detected = {
+    specSummary: '',
+    spec: 'SPEC',
+    specLength: 4,
+    currentBudget: 5,
+    revising: false,
+    reviewDimensionIds: [...ALL_REVIEW_DIMENSION_IDS],
+  };
+  const iterate = (iteration: number) =>
+    phase0b5SpecQualityStep.loop!.buildIterationPrompt!({
+      detected,
+      formValues: { focusAreas: '' },
+      iteration,
+      previousIterations: [],
+    });
+
+  it.each([
+    [
+      'first review',
+      () => phase0b5SpecQualityStep.llm!.buildPrompt!({ detected, formValues: {} } as never),
+    ],
+    ['re-review', () => iterate(2)],
+  ])('gates the %s once, after the persona', (_name, build) => {
+    const prompt = build();
+    const end = prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`);
+    expect(prompt.split(GATE)).toHaveLength(2);
+    expect(end).toBeGreaterThan(0);
+    expect(prompt.indexOf(GATE)).toBeGreaterThan(end);
+  });
+
+  it('does not turn the corrector into a finding producer', () => {
+    expect(iterate(1)).not.toContain('PRE-REPORT GATE');
   });
 });
