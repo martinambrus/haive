@@ -925,6 +925,24 @@ describe('T6 an unproven outcome keeps the token and blocks the ref', () => {
     expect(w.fake.data(source, 'auth.json')).toBe(v2);
   });
 
+  it('recover leaves a lock held by an observation that is not one of the holders', async () => {
+    const w = await world();
+    const { ref, req } = await codexRef(w, hex(8));
+    const lease = await w.broker.acquire(req);
+    const lock = await readLock(w, ref);
+    const journal = await readFile(join(w.dir, 'locks', `${ref}.journal.json`), 'utf8');
+    const registry = await readFile(join(w.dir, 'registry.json'), 'utf8');
+    const before = w.fake.calls.length;
+    expect(await codeOf(w.broker.recover(ref, new Set([randomUUID()])))).toBe('lock_held');
+    expect(w.fake.calls.length).toBe(before);
+    expect(await readLock(w, ref)).toEqual(lock);
+    expect(await readFile(join(w.dir, 'locks', `${ref}.journal.json`), 'utf8')).toBe(journal);
+    expect(await readFile(join(w.dir, 'registry.json'), 'utf8')).toBe(registry);
+    expect(w.fake.vols.has(lease.ownedVolumes[0]!)).toBe(true);
+    expect((await w.broker.recover(ref, new Set([req.observationId]))).ok).toBe(true);
+    expect(await lockFiles(w)).toEqual([]);
+  });
+
   it('recover with no lock is a no-op', async () => {
     const w = await world();
     const { ref } = await codexRef(w, hex(8));

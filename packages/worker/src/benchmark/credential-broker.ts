@@ -323,9 +323,9 @@ export class CredentialBroker {
     );
   }
 
-  async recover(ref: string): Promise<BrokerOutcome> {
+  async recover(ref: string, holders?: ReadonlySet<string>): Promise<BrokerOutcome> {
     if (!REF.test(ref)) throw new BrokerRefusal('ref_malformed');
-    return this.#serial(ref, () => this.#settle(ref));
+    return this.#serial(ref, () => this.#settle(ref, undefined, holders));
   }
 
   /** A journal write refuses when another lease took the lock, so a stale settle cannot overwrite the newer journal. */
@@ -439,7 +439,11 @@ export class CredentialBroker {
   }
 
   /** The one path for finish and recover: prove no writer, carry a newer credential, then clear what was proven. */
-  async #settle(ref: string, leaseId?: string): Promise<BrokerOutcome> {
+  async #settle(
+    ref: string,
+    leaseId?: string,
+    holders?: ReadonlySet<string>,
+  ): Promise<BrokerOutcome> {
     const entry = (await this.#registry()).entries[ref];
     if (!entry) throw new BrokerRefusal('ref_unknown');
     let lock = await readJson(this.#locks, `${ref}.lock`, lockSchema);
@@ -450,6 +454,8 @@ export class CredentialBroker {
     }
     if (leaseId !== undefined && lock.leaseId !== leaseId)
       throw new BrokerRefusal('lease_mismatch');
+    if (leaseId === undefined && holders && !holders.has(lock.observationId))
+      throw new BrokerRefusal('lock_held');
     const saved = (await readJson(this.#locks, `${ref}.journal.json`, journalSchema)) ?? [];
     const journal = this.#restoreJournal(ref, lock.leaseId, saved);
     const homes = saved

@@ -1711,7 +1711,7 @@ and stopped with it, so a given-up call makes no further call. A scope that coul
 carries codes and counts only (23 runs print in under 200 characters). `productionDockerPort` is requested on the first docker call
 only, so a recovery with no scope on disk never needs docker; a refused selection is reported as the refusal's code on an
 `unverified` scope. The credential: `broker.recover(ref)` runs only when a ref is given and a broker is injected, under the
-same deadline. Since PR 5b production builds the real broker for a given ref; `--account-ref`, `--registry-dir <abs dir>` and
+same deadline; with `observationIds` in the request (the experiment's run and judge observation ids) the broker refuses a lock held by any other observation (`lock_held`) before any docker call or write. Since PR 5b production builds the real broker for a given ref; `--account-ref`, `--registry-dir <abs dir>` and
 `--helper-image <sha256 id>` come together or not at all. The ref is a flag because nothing recoverable stores it.
 Worst case for one recovery is the number of scopes found on disk times 135 s; scopes the crash never created cost nothing.
 
