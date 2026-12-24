@@ -62,4 +62,15 @@ describe('fixed offline bundle transport', () => {
       'protocol.file.allow=never',
     );
   });
+  // Only git 2.56 as root fails on the wrong order, so the argv itself is pinned.
+  it.each([
+    ['ordinary reader', () => runGitTool(metadata, ['cat-file', '-e', 'a'.repeat(40)], {})],
+    ['bundle fetch', () => fetchGitBundle(metadata, bundle, 'refs/tags/initial', {})],
+  ])('names the git dir before --bare for the %s', async (_name, run) => {
+    await run();
+    const args = (tool.mock.calls[0]! as unknown as [string, string[]])[1];
+    const at = args.indexOf('--git-dir=.');
+    expect(at).toBeGreaterThan(-1);
+    expect(args[at + 1]).toBe('--bare');
+  });
 });
