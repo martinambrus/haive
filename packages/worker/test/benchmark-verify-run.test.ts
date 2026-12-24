@@ -550,8 +550,10 @@ describe('assembleRecorded', () => {
   });
 
   it('candidate paths alone over the record bound are invalid record_too_large', () => {
-    const many = Array.from({ length: 300 }, (_, i) => `src/g${i}.php`);
-    expect(assemble({ reportedFiles: many })).toEqual({
+    const many = Array.from({ length: 17 }, (_, i) => `src/g${i}.php`);
+    const bounds = { entries: 16 };
+    expect(assemble({ reportedFiles: many.slice(0, 16), recordBounds: bounds }).status).toBe('ok');
+    expect(assemble({ reportedFiles: many, recordBounds: bounds })).toEqual({
       status: 'invalid',
       reason: 'record_too_large',
     });
