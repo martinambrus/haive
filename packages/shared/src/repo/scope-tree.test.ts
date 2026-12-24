@@ -104,6 +104,17 @@ describe('buildScopeTree', () => {
     expect(nm?.children).toBeUndefined();
   });
 
+  it('shows a pnpm store as one folder', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'scope-tree-pnpm-'));
+    try {
+      await mkdir(path.join(repo, '.pnpm-store', 'v10', 'files', '0a'), { recursive: true });
+      const tree = await buildScopeTree(repo);
+      expect(subdirs(tree)).toEqual([{ path: '.pnpm-store', label: '.pnpm-store', fileCount: 0 }]);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   it('does not enumerate or count task worktrees beneath the internal .haive directory', async () => {
     const tree = await buildScopeTree(root, { extensions: new Set(['.ts']) });
     const internal = find(subdirs(tree), '.haive');
