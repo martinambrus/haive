@@ -157,6 +157,9 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     if (!text.length) return [];
     // Both text and values come from bounded source bytes. Keep memory linear in text
     // length even when many values match at the same positions. Search raw text only.
+    // This array and the merge loop below stay outside the work budget: both are linear in the
+    // previewed text and run a few times per preview, so the source-byte caps bound them. The
+    // budget bounds what multiplies, one search per env value.
     const ends = new Uint32Array(text.length);
     for (const value of values) {
       let from = 0;

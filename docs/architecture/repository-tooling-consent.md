@@ -307,7 +307,8 @@ characters in the raw text and replace each merged interval with `[env value]`, 
 through `redactCredentialText` before truncation.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one
-value's scan. Exhaustion discards unfinished replacement results and uses `[withheld]`,
+value's scan. The position array and merge loop are outside the budget: linear in the previewed text
+and run a few times per preview, so the source-byte caps bound them. Exhaustion discards unfinished replacement results and uses `[withheld]`,
 including for later previews from other sources with eligible env values. Finished previews
 and CLIs without eligible values are unaffected. The partial reason survives stored-report
 replay and appears in the form's partial notes.
