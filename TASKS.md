@@ -1764,6 +1764,12 @@ status: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS
 
 `onboarding-upgrade/04-upgrade-rollback.ts` ~:906-930 deletes and restores files, and no step commits them (03 runs only for upgrades, `03-upgrade-commit.ts` ~:198), so HEAD keeps the upgraded files and task worktrees see them. PRE-EXISTING. Possibly intended (a rollback may want the person to review before committing): check the plan and docs (`docs/architecture/onboarding-upgrades.md`, upgrade apply and rollback) first; if unintended, record the rollback's paths and stage them like 03 does.
 
+### T898 · FNF[cli-run-lost-after-start] · A step's CLI run that fails after it is marked started leaves the step waiting
+
+status: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
+
+A step-linked CLI invocation can be marked started and then fail before it runs (`worker/src/queues/cli-exec/handlers.ts` ~:412-416: a throw while loading provider secrets or git identity fails both attempts and leaves the row started, unended). The minute sweep treats a started run as live (`queues/stalled-redrive.ts` ~:462), so the step stays waiting until a worker restart or a manual Retry. PRE-EXISTING. T858 (PR 1651) fixed the same shape for step recaps only: no live queue job and no sandbox labelled with the invocation id means the run is lost. Fix direction: apply that proof to step-linked runs and end them as failed so the step's normal failure path runs; read `docs/architecture/worker-restarts.md` first (boot recovery, stalled tasks).
+
 ### T894 · FNF[onboarding-mining-state-dir] · Onboarding 06_7 pre-ticks Haive's journal folder for mining, the sibling #1616 left
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:03Z · last: 2026-12-24T22:03Z · (fix and trace) · filed 2026-12-24 · kind: fix · found: rs_test_gl re-onboarding (owner decision 84) · priority: P3
@@ -2069,7 +2075,7 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 
 ### T858 · FNF[T852] · Step-summary recovery leftovers (+6)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T21:52Z · last: 2026-12-24T21:52Z · (owner allowed lows on this PC 2026-12-24; items 1-5 and 7) · kind: fix · found: T852 review (2026-12-17) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T21:52Z · last: 2026-12-24T22:15Z · (in review as PR 1651: items 1, 3 (recaps off) and 5 fixed; 2, 4, 7 and 3's provider half dropped with reasons in the PR) · kind: fix · found: T852 review (2026-12-17) · priority: P4
 
 Items left by T852 (the sweep that re-dispatches unstarted summary invocations whose job is gone):
 
