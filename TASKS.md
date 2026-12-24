@@ -1659,12 +1659,16 @@ Design accepted 2026-12-24, three PRs: (1) the image layer for PHP only with its
 
 Measured with PR 1 (2026-12-24, one run per case, container peak in MiB, intelephense capped at 1536): Drupal 11.5.1 (11.6k PHP files) 556 with a path on every call and 1,729 with one symbol search without a path; Magento 2.4.9 (26.5k files) 1,103 and 3,313. That first search without a path takes 40 to 68 s.
 
-PR 2 has to settle first:
+Settled for PR 2 (2026-12-24, being built on `feat/serena-declare`):
 
-- A 1,736 MiB agent plus the Magento search without a path is above a 4,096 MiB container (a sum, not measured together), so "`AGENT_WEIGHT_MB` stays as it is" does not hold there. Either refuse a symbol search without a path, or give such runs a larger limit.
-- Codex gives a tool 60 s by default, and its MCP entry carries no timeout (`sandbox/mcp-config.ts` ~:536).
-- Only Claude's MCP start status is read, so a Serena that fails to start is silent on codex, gemini and agy (`queues/cli-exec/stream.ts` ~:294). PRE-EXISTING.
-- The LSP selection is emptied for CLIs without plugins (`env-replicate/01-declare-deps.ts` ~:953, `onboarding/04-tooling-infrastructure.ts` ~:451), so PR 2 must read `repositories.lsp_servers`.
+- Serena's launcher refuses a symbol call that names no single file. All such calls reach one method that reads the whole project. No container limit, admission weight or CLI timeout changes.
+- Each sandbox image is probed once with a real start of the server, and a failed probe means the server is not declared. A start that fails during a run shows up only for the codex app-server; `codex exec`, gemini and agy report nothing usable.
+- The gate reads `repositories.lsp_servers`, since the LSP selection is emptied for CLIs without plugins.
+
+Found, not fixed (PRE-EXISTING):
+
+- `sandbox/mcp-config.ts` ~:527 writes only `timeout`, while agy documents `timeoutSeconds`, so the browser tool limit probably does not reach agy. Not run.
+- `cli-executor/codex-app-server.ts` ~:524 drops the start failure of every MCP server; PR 2 reads it for Serena only.
 - Third party, note only: once intelephense runs out of memory, Serena 2.1.0's `get_diagnostics_for_file` answers `{}`, the same as for a clean file.
 
 ### T874 · design · New scoring points for the three triage benchmark units
