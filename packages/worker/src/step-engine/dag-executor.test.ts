@@ -664,6 +664,13 @@ describe('review-loop prompts carry the spec', () => {
     expect(fixCoderPrompt(issue, [{ severity: 'high' }], 'INDEX')).not.toContain('PRE-REPORT GATE');
   });
 
+  it('tells the fix coder, and not the reviewer, that a stronger test is not a weaker one', () => {
+    const line =
+      'Where a review finding asks for a stronger test (one that cannot fail, or only checks that nothing\nwas thrown), strengthening it is not weakening it: make it assert the approved behaviour.';
+    expect(fixCoderPrompt(issue, [{ severity: 'high' }], 'INDEX')).toContain(line);
+    expect(reviewerPrompt(issue, 'INDEX')).not.toContain(line);
+  });
+
   it('shows in_scope on the issue entry of the exact template', () => {
     const template = reviewerPrompt(issue, 'INDEX')
       .split('\n')

@@ -735,6 +735,8 @@ export const BEHAVIOUR_FIX_LINES = [
   'Fix the behaviour required by the approved spec; do not weaken tests to make the run pass.',
   'Change a test expectation only where the approved spec proves it wrong; name the spec section',
   'and explain that mismatch in your notes. Without that evidence, fix the application behaviour.',
+  'Where a review finding asks for a stronger test (one that cannot fail, or only checks that nothing',
+  'was thrown), strengthening it is not weakening it: make it assert the approved behaviour.',
   'Final checks are the workflow validation, related test run and code review that actually run,',
   'using the current tree, including your test edits; report only the checks that actually ran.',
   'Report checks that did not run as unknown; do not claim independent verification from them.',
