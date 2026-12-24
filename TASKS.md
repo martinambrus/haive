@@ -2278,7 +2278,7 @@ Persona markers are rewritten syntactically, and no scrubber tells a Haive-writt
 
 ### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+12)
 
-status: open · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:05Z · last: 2026-12-24T22:05Z · (fixing items 1-3 and 9, triaging the rest) · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
 
 #1428 (24c7ec2ed) makes judging seats read their persona from the task's fork point. Open items:
 
