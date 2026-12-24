@@ -282,7 +282,8 @@ character operations per report (`maxEnvReplacementWork`). Individual previews a
 redacted before truncation and get a trusted truncation marker. File/entry omissions and preview
 truncations have counts; interrupted or bounded path inventories state that further omitted
 counts are unknown. An entry past the entry cap is counted and never previewed, so it spends no
-replacement work and counts no truncation. Malformed, unreadable and oversized sources are partial, never clean.
+replacement work and counts no truncation. Settings and MCP files spend the file and entry caps before the path-only
+rules and unsupported files. Malformed, unreadable and oversized sources are partial, never clean.
 
 | Partial reason           | Meaning                                                                                                                                                 |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |

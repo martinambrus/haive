@@ -97,6 +97,10 @@ function candidate(path: string): Kind | 'claude' | 'gemini' | null {
     return 'notParsed';
   return null;
 }
+// Listed by path, never read.
+function pathOnly(kind: ReturnType<typeof candidate>): boolean {
+  return kind === 'rules' || kind === 'notParsed';
+}
 function note(report: AgentConfigReport, reason: Reason, source = '') {
   report.partial = true;
   // One fixed reason per bounded source, never exception or parser text.
@@ -325,7 +329,11 @@ export function extractAgentConfigReport(
     cursor: new Set<string>(),
     gemini: new Set<string>(),
   };
-  for (const input of inputs) {
+  // Config sources spend the file and entry caps before path-only ones (stable sort).
+  const ordered = [...inputs].sort(
+    (a, b) => Number(pathOnly(candidate(a.path))) - Number(pathOnly(candidate(b.path))),
+  );
+  for (const input of ordered) {
     const kind = candidate(input.path);
     if (!kind) continue;
     if (report.files >= limits.maxFiles) {
@@ -565,6 +573,8 @@ export async function scanAgentConfigReport(
   timer.unref();
   if (!limits.timeoutMs) controller.abort();
   const inputs: ToolingInput[] = [];
+  // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
+  const listed: ToolingInput[] = [];
   const failures: Array<{ source: string; reason: Reason }> = [];
   let omittedFiles = 0;
   let bytes = 0;
@@ -590,12 +600,13 @@ export async function scanAgentConfigReport(
       }
       const kind = candidate(path);
       if (!kind) continue;
-      if (inputs.length + failures.length >= limits.maxFiles) {
-        omittedFiles++;
+      if (pathOnly(kind)) {
+        if (listed.length < limits.maxFiles) listed.push({ path, bytes: null });
+        else omittedFiles++;
         continue;
       }
-      if (kind === 'rules' || kind === 'notParsed') {
-        inputs.push({ path, bytes: null });
+      if (inputs.length + failures.length >= limits.maxFiles) {
+        omittedFiles++;
         continue;
       }
       const cap = Math.min(limits.fileBytes, limits.totalBytes - bytes);
@@ -641,6 +652,9 @@ export async function scanAgentConfigReport(
     clearTimeout(timer);
   }
   checkCancelled();
+  const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
+  omittedFiles += Math.max(0, listed.length - room);
+  inputs.push(...listed.slice(0, room));
   const report = extractAgentConfigReport(inputs, mirror, limits);
   const safe = sanitizer(report, limits, []);
   for (const failure of failures) note(report, failure.reason, safe(failure.source));

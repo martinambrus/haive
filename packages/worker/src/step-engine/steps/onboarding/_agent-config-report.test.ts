@@ -734,4 +734,21 @@ describe('agent config report', () => {
     ]);
     expect(JSON.parse(entries(report, 'mcp')[0]!.detail).args).toBe('[env value]');
   });
+
+  it('T842 spends the file and entry caps on config sources before rules paths', () => {
+    const rules = [
+      { path: 'AGENTS.md', bytes: null },
+      { path: 'CLAUDE.md', bytes: null },
+    ];
+    const settings = input('x/.claude/settings.json', {
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo kept' }] }] },
+    });
+    for (const limits of [{ maxFiles: 2 }, { maxEntries: 1 }]) {
+      const report = extractAgentConfigReport([...rules, settings], undefined, limits);
+      expect(entries(report, 'hooks').map((e) => JSON.parse(e.detail).command)).toEqual([
+        'echo kept',
+      ]);
+      expect(report.partial).toBe(true);
+    }
+  });
 });
