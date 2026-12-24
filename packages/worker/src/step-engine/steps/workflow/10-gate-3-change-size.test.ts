@@ -38,6 +38,8 @@ interface Fake {
   insightEvents: unknown[];
   insertFails: boolean;
   writersSql: string[];
+  writersRead?: () => Promise<unknown[]>;
+  insertWait?: () => Promise<void>;
 }
 
 function context() {
@@ -61,7 +63,7 @@ function context() {
       then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
         Promise.resolve(
           table === schema.cliInvocations
-            ? fake.writerRows
+            ? (fake.writersRead?.() ?? fake.writerRows)
             : table === schema.taskEvents
               ? fake.insightEvents
               : [],
@@ -89,6 +91,7 @@ function context() {
       values: async (row: Row) => {
         if (row.eventType !== 'change_size.delivered') return;
         if (fake.insertFails) throw new Error('insert failed');
+        if (fake.insertWait) return fake.insertWait();
         events.push(structuredClone(row));
       },
     }),
@@ -152,6 +155,7 @@ beforeEach(async () => {
   await git(['worktree', 'add', '-b', 'work', state.root], repositoryRoot);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(repositoryRoot, { recursive: true, force: true });
 });
 
@@ -318,5 +322,63 @@ describe('delivered change size at gate 3', () => {
     expect(events).toHaveLength(2);
     expect(events[0]).toEqual(first);
     expect(events[1]!.payload.measurement.result.total.net).toBe(6);
+  });
+
+  it('measures what the commit holds, not what is left on disk', async () => {
+    const { ctx, events } = context();
+    await git(['rm', '--cached', 'a.py']);
+    await writeFile(join(state.root, '.gitignore'), 'a.py\n');
+    expect((await gate(ctx)).committed).toBe(true);
+    const committed = events[0]!.payload.measurement;
+    expect(committed.state).toBe('measured');
+    expect(committed.result.total.net).toBeLessThan(0);
+    await writeFile(join(state.root, 'tests/a.py'), 'x = 0\ny = 1\n');
+    await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
+    await recordDeliveredSize(ctx, state.root, true);
+    expect(events[1]!.payload.measurement).toEqual(committed);
+  });
+
+  it.each(['writersRead', 'insertWait'] as const)(
+    'returns the normal gate output when %s outlives the deadline',
+    async (wait) => {
+      const { ctx, events, fake } = context();
+      await change();
+      const deadline = new AbortController();
+      vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+      let fail!: (err: Error) => void;
+      fake[wait] = () =>
+        new Promise<never>((_resolve, reject) => {
+          fail = reject;
+          setImmediate(() => deadline.abort());
+        });
+      const output = await gate(ctx);
+      expect(output).toMatchObject({
+        committed: true,
+        commitSha: (await git(['rev-parse', 'HEAD'])).trim(),
+        message: 'feat: change',
+      });
+      expect(ctx.logger.warn).toHaveBeenCalled();
+      expect(events.map((e) => [e.payload.measurement.state, e.payload.writers])).toEqual(
+        wait === 'writersRead' ? [['measured', null]] : [],
+      );
+      // vitest fails the run on an unhandled rejection.
+      fail(new Error('late failure'));
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    10_000,
+  );
+
+  it('appends no row when a cancel arrives during the writers read', async () => {
+    const { ctx, events, fake, cancel } = context();
+    await change();
+    await commitAll();
+    fake.writersRead = async () => {
+      cancel.abort();
+      return [];
+    };
+    await expect(recordDeliveredSize(ctx, state.root, true)).rejects.toBeInstanceOf(
+      TaskCancelledError,
+    );
+    expect(events).toEqual([]);
   });
 });
