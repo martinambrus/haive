@@ -1,0 +1,206 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { getTableColumns } from 'drizzle-orm';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+import { postOnboardingStep } from '../src/step-engine/steps/onboarding/12-post-onboarding.js';
+
+const run = promisify(execFile);
+const git = async (repo: string, args: string[]): Promise<string> =>
+  (await run('git', ['-C', repo, ...args])).stdout;
+
+const USER = '00000000-0000-4000-8000-0000000000a1';
+const REPO = '00000000-0000-4000-8000-0000000000b1';
+const TASK = '00000000-0000-4000-8000-0000000000c1';
+const HAS_COLUMN = 'onboardingResetRemovals' in getTableColumns(schema.repositories);
+const skill = (name: string) => `.claude/skills/${name}/SKILL.md`;
+const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+
+type Removal = { path: string; oid: string };
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+async function put(repo: string, rel: string, text: string): Promise<void> {
+  await mkdir(path.dirname(path.join(repo, rel)), { recursive: true });
+  await writeFile(path.join(repo, rel), text);
+}
+
+async function seeded(names: string[]): Promise<string> {
+  const repo = await mkdtemp(path.join(tmpdir(), 'post-onboarding-removals-'));
+  dirs.push(repo);
+  await git(repo, ['init', '-q', '-b', 'main']);
+  await git(repo, ['config', 'user.email', 't@example.com']);
+  await git(repo, ['config', 'user.name', 'T']);
+  await git(repo, ['config', 'gc.auto', '0']);
+  await put(repo, 'README.md', 'r\n');
+  for (const name of names) await put(repo, skill(name), `${name} v1\n`);
+  await git(repo, ['add', '-A']);
+  await git(repo, ['commit', '-q', '-m', 'seed']);
+  return repo;
+}
+
+const removal = async (repo: string, name: string): Promise<Removal> => ({
+  path: skill(name),
+  oid: (await git(repo, ['rev-parse', `HEAD:${skill(name)}`])).trim(),
+});
+
+function setup(record: Removal[], artifactPaths: string[] = []) {
+  const fake = createFakeDb({
+    repositories: schema.repositories,
+    repoCredentials: schema.repoCredentials,
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    onboardingArtifacts: schema.onboardingArtifacts,
+    cliProviders: schema.cliProviders,
+    users: schema.users,
+  });
+  fake.insert(schema.repositories, {
+    id: REPO,
+    userId: USER,
+    name: 'repo',
+    status: 'ready',
+    ...(HAS_COLUMN ? { onboardingResetRemovals: record } : {}),
+  });
+  fake.insert(schema.tasks, {
+    id: TASK,
+    userId: USER,
+    repositoryId: REPO,
+    type: 'onboarding',
+    status: 'running',
+  });
+  for (const diskPath of artifactPaths) {
+    fake.insert(schema.onboardingArtifacts, { repositoryId: REPO, userId: USER, diskPath });
+  }
+  return fake;
+}
+
+const stored = (fake: ReturnType<typeof setup>): unknown =>
+  (fake.rows(schema.repositories)[0] as Record<string, unknown>).onboardingResetRemovals;
+
+async function apply(repo: string, fake: ReturnType<typeof setup>, commit = true) {
+  const ctx = {
+    repoPath: repo,
+    workspacePath: repo,
+    userId: USER,
+    taskId: TASK,
+    taskStepId: '00000000-0000-4000-8000-0000000000d1',
+    logger,
+    db: fake.db,
+  } as unknown as StepContext;
+  return postOnboardingStep.apply(ctx, {
+    detected: { hasGit: true } as never,
+    formValues: { commit, commitMessage: 'chore: onboard' },
+    iteration: 0,
+    previousIterations: [],
+  });
+}
+
+const head = async (repo: string): Promise<string> =>
+  (await git(repo, ['rev-parse', 'HEAD'])).trim();
+const headFiles = async (repo: string): Promise<string[]> =>
+  (await git(repo, ['ls-tree', '-r', '--name-only', 'HEAD'])).split('\n').filter(Boolean);
+const headText = (repo: string, rel: string) => git(repo, ['show', `HEAD:${rel}`]);
+
+/** A reset took `old`, `kept`, `changed` and `person` off the disk; `person` is not in its record.
+ *  `changed` then got a commit of its own and was deleted again; onboarding rewrote `kept`. */
+async function afterReset() {
+  const repo = await seeded(['old', 'kept', 'changed', 'person']);
+  const record = [
+    await removal(repo, 'old'),
+    await removal(repo, 'kept'),
+    await removal(repo, 'changed'),
+  ];
+  for (const name of ['old', 'kept', 'changed', 'person']) await rm(path.join(repo, skill(name)));
+  await put(repo, skill('changed'), 'changed v2\n');
+  await git(repo, ['add', '--', skill('changed')]);
+  await git(repo, ['commit', '-q', '-m', 'theirs']);
+  await rm(path.join(repo, skill('changed')));
+  await put(repo, skill('kept'), 'kept v2\n');
+  return { repo, record };
+}
+
+describe('12 commits the deletions a reset left', () => {
+  it('removes from HEAD only the recorded files that are still gone and unchanged', async () => {
+    const { repo, record } = await afterReset();
+    const fake = setup(record, [skill('kept')]);
+
+    const out = await apply(repo, fake);
+
+    expect(out.commitPerformed).toBe(true);
+    const files = await headFiles(repo);
+    expect(files).not.toContain(skill('old'));
+    expect(await headText(repo, skill('kept'))).toBe('kept v2\n');
+    expect(await headText(repo, skill('changed'))).toBe('changed v2\n');
+    expect(files).toContain(skill('person'));
+    expect(await git(repo, ['status', '--porcelain', '--', skill('person')])).toBe(
+      ` D ${skill('person')}\n`,
+    );
+    expect(stored(fake)).toBeNull();
+  });
+
+  it('leaves HEAD and the record alone when the person declines the commit', async () => {
+    const { repo, record } = await afterReset();
+    const fake = setup(record, [skill('kept')]);
+    const before = await head(repo);
+
+    await apply(repo, fake, false);
+
+    expect(await head(repo)).toBe(before);
+    expect(stored(fake)).toEqual(HAS_COLUMN ? record : undefined);
+  });
+
+  it('leaves a path with other content staged there since to the person', async () => {
+    const repo = await seeded(['old', 'restaged']);
+    const record = [await removal(repo, 'old'), await removal(repo, 'restaged')];
+    await rm(path.join(repo, skill('old')));
+    await put(repo, skill('restaged'), 'staged since\n');
+    await git(repo, ['add', '--', skill('restaged')]);
+    await rm(path.join(repo, skill('restaged')));
+    const fake = setup(record);
+
+    await apply(repo, fake);
+
+    expect(await headFiles(repo)).not.toContain(skill('old'));
+    expect(await headText(repo, skill('restaged'))).toBe('restaged v1\n');
+    expect(await git(repo, ['show', `:${skill('restaged')}`])).toBe('staged since\n');
+    expect(stored(fake)).toBeNull();
+  });
+
+  it('keeps recording a file it could not check', async () => {
+    const repo = await seeded(['old', 'blocked']);
+    const record = [await removal(repo, 'old'), await removal(repo, 'blocked')];
+    await rm(path.join(repo, skill('old')));
+    // A file where the skill's directory was: whether the recorded file is gone cannot be told.
+    await rm(path.join(repo, '.claude/skills/blocked'), { recursive: true });
+    await put(repo, '.claude/skills/blocked', 'a file now\n');
+    const fake = setup(record);
+
+    const out = await apply(repo, fake);
+
+    expect(await headFiles(repo)).toContain(skill('blocked'));
+    expect(out.warnings.join('\n')).toContain('could not be checked');
+    expect(stored(fake)).toEqual([record[1]]);
+  });
+
+  it('keeps a recorded file that was restored on disk', async () => {
+    const repo = await seeded(['old', 'restored']);
+    const record = [await removal(repo, 'old'), await removal(repo, 'restored')];
+    for (const name of ['old', 'restored']) await rm(path.join(repo, skill(name)));
+    await put(repo, skill('restored'), 'restored by hand\n');
+    const fake = setup(record);
+
+    await apply(repo, fake);
+
+    const files = await headFiles(repo);
+    expect(files).not.toContain(skill('old'));
+    expect(files).toContain(skill('restored'));
+  });
+});
