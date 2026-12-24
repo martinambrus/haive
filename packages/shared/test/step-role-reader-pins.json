@@ -2938,10 +2938,26 @@
   {
     "file": "packages/api/src/routes/tasks/_helpers.ts",
     "symbol": "taskRunsSeat",
-    "context": "ExclamationEqualsEqualsToken",
+    "context": "EqualsEqualsEqualsToken",
     "value": "08c-code-review",
     "count": 1,
-    "reason": "Core mining-seat filter; only this step's lens seats vary with the QA level."
+    "reason": "Core mining-seat filter; this step's lens seats vary with the QA level."
+  },
+  {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "taskRunsSeat",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08d-adversarial-qa",
+    "count": 1,
+    "reason": "Core mining-seat filter; this step's adversary seats vary with the QA level."
+  },
+  {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "loadSeatTask",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08d-adversarial-qa",
+    "count": 1,
+    "reason": "Loads the task's QA level only when the listed steps have seats it hides."
   },
   {
     "file": "packages/api/src/routes/tasks/_helpers.ts",

@@ -31,6 +31,7 @@ import {
   type InvocationCompaction,
   observedCompactionTokens,
   codeReviewSeatRuns,
+  adversarySeatRuns,
 } from '@haive/shared';
 import { RESOURCE_LIMITS, lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { summarizeThroughput, type ThroughputSummary } from '@haive/shared/stats';
@@ -291,12 +292,14 @@ interface SeatTask {
 }
 
 /** Whether this task dispatches the seat: the insight step's Triage seat only when the task acts
- *  on insights automatically, and 08c's lens reviewers by its QA level. */
+ *  on insights automatically, and 08c's lens reviewers and 08d's adversaries by its QA level. */
 function taskRunsSeat(task: SeatTask, stepId: string, seatId: string): boolean {
   if (stepId === INSIGHT_STEP_ID && seatId === INSIGHT_TRIAGE_SEAT) {
     return INSIGHT_AUTO_ACTION_AVAILABLE && task.autoActOnInsights === true;
   }
-  return stepId !== '08c-code-review' || codeReviewSeatRuns(seatId, task.adversarialQaLevel);
+  if (stepId === '08c-code-review') return codeReviewSeatRuns(seatId, task.adversarialQaLevel);
+  if (stepId === '08d-adversarial-qa') return adversarySeatRuns(seatId, task.adversarialQaLevel);
+  return true;
 }
 
 /** Without a task every seat is listed, so this returns undefined. */
@@ -307,7 +310,9 @@ async function loadSeatTask(
 ): Promise<SeatTask | undefined> {
   if (
     taskId === null ||
-    !stepIds.some((id) => id === INSIGHT_STEP_ID || id === '08c-code-review')
+    !stepIds.some(
+      (id) => id === INSIGHT_STEP_ID || id === '08c-code-review' || id === '08d-adversarial-qa',
+    )
   ) {
     return undefined;
   }
