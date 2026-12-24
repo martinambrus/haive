@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { normalizeCliArgsArray, configArgValue, type AutoCompactLever } from '@haive/shared';
-import { omitWorkerOnlyEnv } from '../secrets/provider-secrets.js';
+import { providerPlainEnv } from '../secrets/provider-secrets.js';
 import type {
   CliAuthMode,
   CliCommandSpec,
@@ -144,7 +144,7 @@ export abstract class BaseCliAdapter {
     const effort = this.resolveEffortEnv(provider, {});
     return {
       ...this.autoCompactEnv(provider),
-      ...omitWorkerOnlyEnv(provider.envVars),
+      ...providerPlainEnv(provider),
       ...effort,
       ...secrets,
       ...extraEnv,
@@ -192,7 +192,7 @@ export abstract class BaseCliAdapter {
 
   protected mergedEnv(provider: CliProviderRecord, opts: InvokeOpts): Record<string, string> {
     const effort = this.resolveEffortEnv(provider, opts);
-    return { ...omitWorkerOnlyEnv(provider.envVars), ...effort, ...(opts.extraEnv ?? {}) };
+    return { ...providerPlainEnv(provider), ...effort, ...(opts.extraEnv ?? {}) };
   }
 
   /** Resolution order: explicit InvokeOpts.effortLevel wins, then the

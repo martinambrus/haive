@@ -7,6 +7,10 @@ import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 // resolveProviderSecrets skips these; readProviderSecret reads them.
 export const WORKER_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set([CLAUDE_USAGE_OAUTH_SECRET]);
 
+// A subscription login a row may keep after it was switched to an API key. The row's mode decides
+// which credential the CLI gets (owner decision 2026-12-24), so an api_key row never passes it on.
+export const LOGIN_TOKEN_SECRET_NAMES: ReadonlySet<string> = new Set(['CLAUDE_CODE_OAUTH_TOKEN']);
+
 /** A worker-only name is a key of the encrypted store; a typed plain-env entry of the same
  *  name must not become a container env var. Returns a new object; the input is not mutated. */
 export function omitWorkerOnlyEnv(
@@ -14,6 +18,19 @@ export function omitWorkerOnlyEnv(
 ): Record<string, string> {
   return Object.fromEntries(
     Object.entries(envVars ?? {}).filter(([name]) => !WORKER_ONLY_SECRET_NAMES.has(name)),
+  );
+}
+
+/** A row's plain env for a container: no worker-only name, and for an api_key row no login token,
+ *  which a row keeps in plain env until the committed secret move removes it. */
+export function providerPlainEnv(provider: {
+  envVars?: Record<string, string> | null;
+  authMode: string;
+}): Record<string, string> {
+  const env = omitWorkerOnlyEnv(provider.envVars);
+  if (provider.authMode !== 'api_key') return env;
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name)),
   );
 }
 
@@ -26,10 +43,16 @@ export async function resolveProviderSecrets(
     where: eq(schema.cliProviderSecrets.providerId, providerId),
   });
   if (rows.length === 0) return {};
+  const provider = await db.query.cliProviders.findFirst({
+    where: eq(schema.cliProviders.id, providerId),
+    columns: { authMode: true },
+  });
+  const apiKeyMode = provider?.authMode === 'api_key';
   const masterKek = await secretsService.getMasterKek();
   const resolved: Record<string, string> = {};
   for (const row of rows) {
     if (WORKER_ONLY_SECRET_NAMES.has(row.secretName)) continue;
+    if (apiKeyMode && LOGIN_TOKEN_SECRET_NAMES.has(row.secretName)) continue;
     const value = envelopeDecrypt(
       { encryptedValue: row.encryptedValue, encryptedDek: row.encryptedDek },
       masterKek,

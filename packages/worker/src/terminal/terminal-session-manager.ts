@@ -44,7 +44,7 @@ import type { McpServerSpec } from '../sandbox/mcp-config.js';
 import { buildDefaultMcpServers } from '../sandbox/mcp-config.js';
 import { resolveRepoGitDirectory } from '../sandbox/git-mcp-root.js';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
-import { omitWorkerOnlyEnv, resolveProviderSecrets } from '../secrets/provider-secrets.js';
+import { providerPlainEnv, resolveProviderSecrets } from '../secrets/provider-secrets.js';
 import { resolveGitEnv, type GitEnvScope } from '../secrets/user-git-identity.js';
 
 const log = logger.child({ module: 'terminal-session-manager' });
@@ -326,7 +326,7 @@ export class TerminalSessionManager {
       ? cliAdapterRegistry.get(provider.name)
       : null;
     if (!adapter) {
-      return { ...omitWorkerOnlyEnv(provider.envVars), ...secrets, ...gitEnv };
+      return { ...providerPlainEnv(provider), ...secrets, ...gitEnv };
     }
     return adapter.buildShellEnv(provider, secrets, gitEnv);
   }

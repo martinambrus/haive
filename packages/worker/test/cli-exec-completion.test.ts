@@ -141,6 +141,7 @@ function fakeDb(opts: {
       },
       tasks: { findFirst: async () => ({ status: 'running' }) },
       cliProviderSecrets: { findMany: async () => opts.providerSecrets ?? [] },
+      cliProviders: { findFirst: async () => ({ authMode: 'subscription' }) },
     },
     update: (table: unknown) => ({
       set: (set: Record<string, unknown>) => ({
