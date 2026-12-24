@@ -413,3 +413,30 @@ describes the tree gate 3 committed, not commits made after it. A tree that is c
 run whose issue commits hold everything) gets no stamp and no line. A forge-side squash can drop the
 line. `git interpret-trailers --parse` does not read it below a `---` line in the body;
 `git log --format='%(trailers)'` does.
+
+## Gate signal modes
+
+Two gate signals have an admin setting, `off` (default), `observe` or `enforce` (Admin, workflow tab;
+`GET/PUT /admin/config/gate-signals`; registry `GATE_SIGNALS` in `@haive/shared/constants`). A later
+signal is one registry entry plus its evaluation in `_gate-signals.ts`. An unknown or unreadable
+stored value reads `off` with a warning, so a config read that fails does not block.
+
+- Stale check: a check of this round whose completion tree differs from the current tree. Only
+  `stale` stands: `unknown` and "changed during the check" do not, so a task with no worktree never
+  stands.
+- Check tamper: the task's history holds a flag. The history is cumulative, so a reverted edit still
+  stands; a scan that could not run does not.
+
+Gate 2 reads the settings again when the decision is applied, so a form parked under another mode
+follows the current one. Under `off` nothing changes. Under `observe` an approval with a signal
+standing writes one hidden `verification.gate_observed` event per gate row and rerun generation
+(signals with paths or check names, never contents) and blocks nothing. Under `enforce` approving
+needs a written reason (`overrideReason`, trimmed, at most 1000 code points) or the form reopens with
+a note; rejecting never does. The field is human-only, so no pre-answer, reused answer or default
+passes the block. One reason covers every signal standing when the decision is applied, one that
+appeared after the form opened included. The accepted reason is stored as `acceptedBlocks` in the
+gate 2 output and in the commit's stamp, never in the trailer or in a prompt. A database read error
+under `enforce` fails the step; under `observe` it only warns.
+
+Not gated: gate 1 and gate 3, the gate 2 that a gate 3 insight cycle skips, and `quick_bugfix`, which
+has no gate 2.

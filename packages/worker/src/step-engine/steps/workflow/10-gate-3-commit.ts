@@ -43,7 +43,7 @@ import {
   persistVerificationStamp,
 } from './_commit-verification.js';
 import { appendVerificationTrailer } from '../../verification-trailer.js';
-import type { FormSchema } from '@haive/shared';
+import { readGateSignalMode, type FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { TaskCancelledError } from '../../step-definition.js';
@@ -122,6 +122,8 @@ interface CommitGateDetect {
   /** Only when no gate 2 decided on this run's similar sites (quick_bugfix has none). Optional
    *  because this payload is persisted. */
   tamperHistory?: TamperHistory;
+  /** Gate 2's tamper signal was in enforce when this form was built. */
+  tamperEnforced?: boolean;
   fixTestRecords?: FixTestSummary[];
   similarSites?: GateSimilarSite[];
   similarSitesOmitted?: number;
@@ -334,6 +336,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const tamperHistory = hadGate2Decision
       ? undefined
       : projectTamperHistory(await loadTamperHistory(ctx.db, ctx.taskId));
+    const tamperEnforced =
+      tamperHistory !== undefined && (await readGateSignalMode('checkTamper')) === 'enforce';
     const similar = gate2?.output
       ? { sites: [], omitted: 0 }
       : await loadTaskSimilarSites(ctx.db, ctx.taskId);
@@ -385,6 +389,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         changedFileCount: 0,
         diffArtifactTruncated: false,
         ...(tamperHistory ? { tamperHistory } : {}),
+        ...(tamperEnforced ? { tamperEnforced } : {}),
         fixTestRecords: hadGate2Decision
           ? []
           : fixTestSummaries(await loadFixTestRecords(ctx.db, ctx.taskId, 30, { patches: false })),
@@ -518,6 +523,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         resolvedBase: credentialBase ?? (worktreeOutput?.baseBranch ? null : 'HEAD'),
       }),
       ...(tamperHistory ? { tamperHistory } : {}),
+      ...(tamperEnforced ? { tamperEnforced } : {}),
       fixTestRecords: hadGate2Decision
         ? []
         : fixTestSummaries(await loadFixTestRecords(ctx.db, ctx.taskId, 30, { patches: false })),
@@ -609,7 +615,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       stagedCredentialsRow(detected.credentialScan),
       similarRow,
       fixTestEditsRow(displayTestRecords.get(detected) ?? []),
-      tamperRow(detected.tamperHistory),
+      tamperRow(detected.tamperHistory, {}, detected.tamperEnforced ? 'at-gate-2' : undefined),
       insightRow,
     ].filter((r) => r !== null);
     return {

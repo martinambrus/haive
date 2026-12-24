@@ -179,3 +179,36 @@ describe('the verification trailer', () => {
     expect(appendVerificationTrailer(out, null)).toBe('haive-verification: subject\n\nbody');
   });
 });
+
+describe('accepted gate signals in the stamp', () => {
+  const acceptedBlocks = [{ signal: 'staleCheck', reason: 'private rationale 91ab' }];
+  const gate = (output: object, extra: Partial<CheckSource> = {}) =>
+    source('09-gate-2-verify-approval', { decision: 'approve', acceptedBlocks, ...output }, extra);
+  const blocksOf = (stamp: VerificationStamp) =>
+    (stamp as VerificationStamp & { acceptedBlocks?: unknown }).acceptedBlocks;
+
+  it('copies them from an approved gate 2 of the same round', () => {
+    const stamp = build({ qa: qa(), gate2: gate({}) });
+    expect(blocksOf(stamp)).toEqual(acceptedBlocks);
+    expect(parseVerificationStamp(stamp)).toEqual(stamp);
+  });
+
+  it.each<[string, CheckSource]>([
+    ['rejected', gate({ decision: 'reject' })],
+    ['not done', gate({}, { status: 'waiting_form' })],
+    ['from another round', gate({}, { round: 1 })],
+  ])('copies nothing from a gate 2 that is %s', (_name, gate2) => {
+    expect(blocksOf(build({ qa: qa(), gate2 }))).toBeUndefined();
+  });
+
+  it('never writes the reason or the signal into the trailer', () => {
+    const stamp = build({ qa: qa(), gate2: gate({}) });
+    for (const text of [
+      JSON.stringify(formatVerificationTrailer(stamp)),
+      appendVerificationTrailer('feat: x', stamp),
+    ]) {
+      expect(text).not.toContain('private rationale 91ab');
+      expect(text).not.toContain('staleCheck');
+    }
+  });
+});

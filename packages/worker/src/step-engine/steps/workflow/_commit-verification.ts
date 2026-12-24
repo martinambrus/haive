@@ -176,7 +176,17 @@ export function buildVerificationStamp(input: VerificationInputs): VerificationS
     qa: check(input.qa, qaResult),
     smoke: check(input.verify, smokeResult),
   };
-  return { version: 1, round: input.round, build: input.build, checks };
+  const accepted =
+    gate2?.status === 'done' && gate2.output.decision === 'approve' && gate2.round === input.round
+      ? (list(gate2.output.acceptedBlocks) as NonNullable<VerificationStamp['acceptedBlocks']>)
+      : [];
+  return {
+    version: 1,
+    round: input.round,
+    build: input.build,
+    checks,
+    ...(accepted.length ? { acceptedBlocks: accepted } : {}),
+  };
 }
 
 function roleSource<R extends Parameters<typeof checkResultOutput>[0]['role']>(

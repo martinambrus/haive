@@ -236,8 +236,9 @@ are described in [Fix loop](fix-loop.md#test-edits-during-a-repair).
 ## Check-tamper evidence
 
 Verification-lessons P1: `_check-tamper.ts` (framework tables, multiset diff, history, display),
-`_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). Observe
-mode only. `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
+`_check-tamper-scan.ts` (git and image reads), `_check-tamper-store.ts` (the event). The scan
+itself only observes; whether its flags hold gate 2 is the `checkTamper`
+[gate signal mode](workflow-commits.md#gate-signal-modes). `TAMPER_OBSERVE_ENABLED` is a constant, not a setting; false restores P6's repair-only
 capture, classifier, gate row and notice, and nothing reads the event. Some P1 changes stay in
 both modes: the BEFORE payload keeps `worktreeRel` (finish resolves that tree when set; no P6 site
 sets it), begin reads for an existing BEFORE once more, a begin that did not own the invocation

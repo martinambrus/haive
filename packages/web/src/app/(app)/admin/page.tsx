@@ -3,6 +3,13 @@
 import { MarkdownView } from '@/components/markdown/markdown-view';
 import { LinkButton } from '@/components/ui';
 import { AdminMailCard } from '@/components/admin-mail-card';
+import {
+  GATE_SIGNAL_MODES,
+  GATE_SIGNAL_NAMES,
+  GATE_SIGNALS,
+  type GateSignal,
+  type GateSignalMode,
+} from '@haive/shared/constants';
 
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -287,6 +294,8 @@ function AdminPageInner() {
   const [savingTerseness, setSavingTerseness] = useState(false);
   const [specViewMode, setSpecViewMode] = useState<string | null>(null);
   const [savingSpecView, setSavingSpecView] = useState(false);
+  const [gateSignals, setGateSignals] = useState<Record<GateSignal, GateSignalMode> | null>(null);
+  const [savingGateSignal, setSavingGateSignal] = useState(false);
   const [stepGuidanceEnabled, setStepGuidanceEnabled] = useState<boolean | null>(null);
   const [savingStepGuidance, setSavingStepGuidance] = useState(false);
   const [reviewRefuteLenses, setReviewRefuteLenses] = useState<number>(3);
@@ -377,6 +386,7 @@ function AdminPageInner() {
         agentRulesInjectionData,
         houseRulesData,
         customToolsData,
+        gateSignalsData,
       ] = await Promise.all([
         // Health stays visible even when the config requests in this batch fail.
         api.get<AdminHealthResponse>('/admin/health').then(setHealth),
@@ -429,6 +439,7 @@ function AdminPageInner() {
         api.get<{ enabled: boolean }>('/admin/config/agent-rules-injection'),
         api.get<{ enabled: boolean }>('/admin/config/house-rules'),
         getCustomToolsSwitch(),
+        api.get<Record<GateSignal, GateSignalMode>>('/admin/config/gate-signals'),
       ]);
       setMaxParallel(concurrencyData.maxParallelAgents);
       setMaxParallelInput(String(concurrencyData.maxParallelAgents));
@@ -478,6 +489,7 @@ function AdminPageInner() {
       setPricing(pricingData);
       setTersenessLevel(tersenessData.level);
       setSpecViewMode(specViewData.mode);
+      setGateSignals(gateSignalsData);
       setStepGuidanceEnabled(stepGuidanceData.enabled);
       setReviewRefuteEnabled(reviewRefuteData.enabled);
       setReviewRefuteLenses(reviewRefuteData.lenses ?? 3);
@@ -1012,6 +1024,22 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update spec view mode');
     } finally {
       setSavingSpecView(false);
+    }
+  }
+
+  async function setGateSignal(signal: GateSignal, next: string) {
+    setSavingGateSignal(true);
+    try {
+      const result = await api.put<Record<GateSignal, GateSignalMode>>(
+        '/admin/config/gate-signals',
+        { [signal]: next },
+      );
+      setGateSignals(result);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update gate signals');
+    } finally {
+      setSavingGateSignal(false);
     }
   }
 
@@ -2456,6 +2484,41 @@ function AdminPageInner() {
             </select>
             {savingSpecView && <span className="text-xs text-neutral-500">saving…</span>}
           </label>
+        </Card>
+      )}
+
+      {tab === 'workflow' && gateSignals !== null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Gate 2 signals</CardTitle>
+            <CardDescription>
+              What the verification gate does with each signal. <strong>off</strong> (default)
+              changes nothing; <strong>observe</strong> records what enforce would have blocked;{' '}
+              <strong>enforce</strong> asks for a written reason before an approval while the signal
+              stands.
+            </CardDescription>
+          </CardHeader>
+          <div className="flex flex-col gap-2">
+            {GATE_SIGNAL_NAMES.map((signal) => (
+              <label key={signal} className="flex items-center gap-2 text-sm text-neutral-200">
+                <span className="w-40">{GATE_SIGNALS[signal].label}</span>
+                <select
+                  id={`gate-signal-${signal}`}
+                  value={gateSignals[signal]}
+                  disabled={savingGateSignal}
+                  onChange={(e) => void setGateSignal(signal, e.target.value)}
+                  className="rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm"
+                >
+                  {GATE_SIGNAL_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            {savingGateSignal && <span className="text-xs text-neutral-500">saving…</span>}
+          </div>
         </Card>
       )}
 

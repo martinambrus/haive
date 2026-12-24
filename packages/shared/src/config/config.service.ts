@@ -1,5 +1,6 @@
 import { Redis, ReplyError } from 'ioredis';
 import { mailSeedDefaults } from './mail.js';
+import { GATE_SIGNAL_NAMES, GATE_SIGNALS } from '../constants/gate-signals.js';
 import {
   assertKeyReadsSystemSecrets,
   ENCRYPTION_KEY_REDIS_KEY,
@@ -687,6 +688,7 @@ export function parseRegistrationMode(raw: string | null | undefined): Registrat
 }
 
 const DEFAULT_CONFIG: Record<string, string> = {
+  ...Object.fromEntries(GATE_SIGNAL_NAMES.map((s) => [GATE_SIGNALS[s].configKey, 'off'])),
   [CONFIG_KEYS.API_PORT]: '3001',
   [CONFIG_KEYS.MAX_PARALLEL_AGENTS]: '0',
   [CONFIG_KEYS.MAX_PARALLEL_AGENTS_PER_TASK]: '5',

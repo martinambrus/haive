@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, type DbTx } from '@haive/database';
 import { taskWriteTarget, type StatusSummaryItem } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { stepRegistry } from '../../registry.js';
@@ -55,58 +55,72 @@ async function readTree(ctx: StepContext): Promise<TreeRead> {
   }
 }
 
-/** Observation only. Short, separately bounded transactions follow the check-run precedent.
- * Lock the step before the task, and refuse a reset generation or superseded epoch. */
-async function record(
+/** Short, separately bounded transaction following the check-run precedent. Locks the step
+ * before the task, and runs `write` only while this pass still owns both: a reset generation or
+ * superseded epoch writes nothing. */
+export async function withOwnedStepPass(
   ctx: StepContext,
-  stamp: Stamp,
+  pass: { stepId: string; round: number; rerunGeneration: number },
+  write: (tx: DbTx) => Promise<void>,
   statementTimeoutMs = VERIFICATION_STAMP_WRITE_TIMEOUT_MS,
 ): Promise<void> {
+  await ctx.db.transaction(async (tx) => {
+    await tx.execute(
+      sql.raw(`SET LOCAL statement_timeout = '${Math.trunc(statementTimeoutMs)}ms'`),
+    );
+    const [step] = await tx
+      .select({ id: schema.taskSteps.id })
+      .from(schema.taskSteps)
+      .where(
+        and(
+          eq(schema.taskSteps.id, ctx.taskStepId),
+          eq(schema.taskSteps.taskId, ctx.taskId),
+          eq(schema.taskSteps.round, pass.round),
+          eq(schema.taskSteps.stepId, pass.stepId),
+          eq(schema.taskSteps.rerunGeneration, pass.rerunGeneration),
+          inArray(schema.taskSteps.status, ['running', 'waiting_cli', 'waiting_form']),
+        ),
+      )
+      .for('no key update');
+    if (!step) return;
+    const [task] = await tx
+      .select({ id: schema.tasks.id })
+      .from(schema.tasks)
+      .where(
+        and(
+          taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }, true),
+          eq(schema.tasks.userId, ctx.userId),
+          eq(schema.tasks.currentStepId, pass.stepId),
+          eq(schema.tasks.currentRound, ctx.round),
+          isNull(schema.tasks.deadAt),
+        ),
+      )
+      .for('share');
+    if (!task) return;
+    await write(tx);
+  });
+}
+
+/** Observation only. */
+async function record(ctx: StepContext, stamp: Stamp, statementTimeoutMs?: number): Promise<void> {
   try {
-    await ctx.db.transaction(async (tx) => {
-      await tx.execute(
-        sql.raw(`SET LOCAL statement_timeout = '${Math.trunc(statementTimeoutMs)}ms'`),
-      );
-      const [step] = await tx
-        .select({ id: schema.taskSteps.id })
-        .from(schema.taskSteps)
-        .where(
-          and(
-            eq(schema.taskSteps.id, ctx.taskStepId),
-            eq(schema.taskSteps.taskId, ctx.taskId),
-            eq(schema.taskSteps.round, stamp.round),
-            eq(schema.taskSteps.stepId, stamp.stepId),
-            eq(schema.taskSteps.rerunGeneration, stamp.rerunGeneration),
-            inArray(schema.taskSteps.status, ['running', 'waiting_cli', 'waiting_form']),
-          ),
-        )
-        .for('no key update');
-      if (!step) return;
-      const [task] = await tx
-        .select({ id: schema.tasks.id })
-        .from(schema.tasks)
-        .where(
-          and(
-            taskWriteTarget(ctx.taskId, ctx.epoch == null ? undefined : { epoch: ctx.epoch }, true),
-            eq(schema.tasks.userId, ctx.userId),
-            eq(schema.tasks.currentStepId, stamp.stepId),
-            eq(schema.tasks.currentRound, ctx.round),
-            isNull(schema.tasks.deadAt),
-          ),
-        )
-        .for('share');
-      if (!task) return;
-      if (stamp.phase === 'read') {
-        const existing = await priorRead(ctx, stamp.stepId, stamp.iteration, tx);
-        if (existing !== null) return;
-      }
-      await tx.insert(schema.taskEvents).values({
-        taskId: ctx.taskId,
-        taskStepId: ctx.taskStepId,
-        eventType: VERIFICATION_TREE_EVENT,
-        payload: { ...stamp },
-      });
-    });
+    await withOwnedStepPass(
+      ctx,
+      stamp,
+      async (tx) => {
+        if (stamp.phase === 'read') {
+          const existing = await priorRead(ctx, stamp.stepId, stamp.iteration, tx);
+          if (existing !== null) return;
+        }
+        await tx.insert(schema.taskEvents).values({
+          taskId: ctx.taskId,
+          taskStepId: ctx.taskStepId,
+          eventType: VERIFICATION_TREE_EVENT,
+          payload: { ...stamp },
+        });
+      },
+      statementTimeoutMs,
+    );
   } catch (err) {
     warn(ctx, err);
   }
@@ -381,6 +395,9 @@ export async function loadVerificationFreshness(
     try {
       now = await currentFingerprint();
     } catch (err) {
+      // A tree that cannot be read answers null; a throw is a failed read, which a decision
+      // must not take as "nothing stands".
+      if (allRounds) throw err;
       warn(ctx, err);
       now = null;
     }
@@ -416,7 +433,10 @@ export async function loadVerificationFreshness(
   }
 }
 
-export function verificationFreshnessRows(data?: VerificationFreshness[]): StatusSummaryItem[] {
+export function verificationFreshnessRows(
+  data?: VerificationFreshness[],
+  { staleEnforced = false }: { staleEnforced?: boolean } = {},
+): StatusSummaryItem[] {
   return (data ?? [])
     .filter((r) => r.state !== 'fresh')
     .map((r) => ({
@@ -442,7 +462,9 @@ export function verificationFreshnessRows(data?: VerificationFreshness[]): Statu
                 r.laterWriters.length
                   ? `Later writing steps: ${r.laterWriters.join(', ')} (manual edits may also contribute).`
                   : '',
-                'Informational only; the gate decision is unchanged.',
+                staleEnforced
+                  ? 'Approving needs a written reason while this stands.'
+                  : 'Informational only; the gate decision is unchanged.',
               ]
                 .filter(Boolean)
                 .join(' '),

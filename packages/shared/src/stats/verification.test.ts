@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { summarizeVerificationStamps, VERIFICATION_CHECKS } from './verification.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  parseVerificationStamp,
+  summarizeVerificationStamps,
+  VERIFICATION_CHECKS,
+} from './verification.js';
 
 const ZERO = { passed: 0, failed: 0, not_run: 0, accepted_risk: 0, stale: 0, none: 0 };
 const all = (result: string) =>
@@ -53,5 +57,82 @@ describe('summarizeVerificationStamps', () => {
     expect(summary.checks.every((row) => Object.values(row.counts).every((n) => n === 0))).toBe(
       true,
     );
+  });
+});
+
+describe('parseVerificationStamp acceptedBlocks', () => {
+  const block = { signal: 'staleCheck', reason: 'looked' };
+
+  it('accepts a version-1 stamp with and without valid accepted blocks', () => {
+    for (const value of [
+      stamp(),
+      stamp({ acceptedBlocks: [block] }),
+      stamp({ acceptedBlocks: [{ ...block, signal: 'checkTamper' }, block] }),
+    ])
+      expect(parseVerificationStamp(value)).toEqual(value);
+  });
+
+  it.each<[string, unknown]>([
+    ['not a list', 'looked'],
+    ['a null entry', [null]],
+    ['an unknown signal', [{ ...block, signal: 'somethingElse' }]],
+    ['no signal', [{ reason: 'looked' }]],
+    ['no reason', [{ signal: 'staleCheck' }]],
+    ['a reason that is not text', [{ ...block, reason: 3 }]],
+  ])('rejects accepted blocks that are %s', (_name, acceptedBlocks) => {
+    expect(parseVerificationStamp(stamp({ acceptedBlocks }))).toBeNull();
+  });
+});
+
+describe('gate signal modes', () => {
+  const KEYS = {
+    checkTamper: 'config:workflow:gateCheckTamperMode',
+    staleCheck: 'config:workflow:gateStaleCheckMode',
+  } as const;
+  // Read through the package barrel, untyped: these exports are the feature under test.
+  const load = async () => (await import('../index.js')) as unknown as Record<string, any>;
+
+  async function withStored(
+    stored: Record<string, string> | Error,
+    run: (read: (signal: string) => Promise<string>) => Promise<void>,
+  ) {
+    const shared = await load();
+    const get = async (key: string) => {
+      if (stored instanceof Error) throw stored;
+      return stored[key] ?? null;
+    };
+    const spies = [
+      vi.spyOn(shared.configService, 'get').mockImplementation(get as never),
+      vi.spyOn(shared.configService, 'getFresh').mockImplementation(get as never),
+    ];
+    try {
+      await run(shared.readGateSignalMode);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  }
+
+  it('names the signals and the modes', async () => {
+    const constants = (await import('../constants/index.js')) as unknown as Record<string, any>;
+    expect([...constants.GATE_SIGNAL_MODES]).toEqual(['off', 'observe', 'enforce']);
+    expect(Object.keys(constants.GATE_SIGNALS).sort()).toEqual(['checkTamper', 'staleCheck']);
+  });
+
+  it.each(['checkTamper', 'staleCheck'] as const)('reads %s from its own key', async (signal) => {
+    for (const mode of ['off', 'observe', 'enforce'])
+      await withStored({ [KEYS[signal]]: mode }, async (read) => {
+        expect(await read(signal)).toBe(mode);
+        const other = signal === 'checkTamper' ? 'staleCheck' : 'checkTamper';
+        expect(await read(other)).toBe('off');
+      });
+  });
+
+  it('is off when unset, unknown or unreadable', async () => {
+    for (const stored of [{}, { [KEYS.checkTamper]: 'block' }, new Error('redis is down')] as (
+      Record<string, string> | Error
+    )[])
+      await withStored(stored, async (read) => {
+        expect(await read('checkTamper')).toBe('off');
+      });
   });
 });

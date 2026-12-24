@@ -13,6 +13,7 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'task.markdown_report',
   'verification.tree',
   'verification.check_tamper',
+  'verification.gate_observed',
   'task.claim_overlap_observed',
   'task.pr_merged',
 ];
