@@ -737,6 +737,52 @@ describe('composed provider lock readers', () => {
 });
 
 it.each([
+  { composed: false, level: 'enterprise', expected: [TASK_CLI, PICKED_CLI] },
+  { composed: false, level: 'standard', expected: [TASK_CLI] },
+  { composed: true, level: 'enterprise', expected: [TASK_CLI, PICKED_CLI] },
+  { composed: true, level: 'standard', expected: [TASK_CLI] },
+])(
+  'listing counts a lens seat only at a level that runs it: $level, composed=$composed',
+  async ({ composed, level, expected }) => {
+    const { fake, db, choose } = setup();
+    const template = '00000000-0000-4000-8000-0000000000e1';
+    const ref = {
+      tag: 'img:1',
+      imageId: 'sha256:1',
+      identityHash: 'h',
+      inputs: { rtkVersion: '1', baseImageId: null, rtkPin: null, requestedHash: 'r' },
+    };
+    fake.insert(schema.envTemplates, {
+      id: template,
+      declaredDeps: { lspInstallContractVersion: composed ? 2 : 1 },
+    });
+    fake.insert(schema.tasks, {
+      id: TASK,
+      userId: USER,
+      cliProviderId: TASK_CLI,
+      envTemplateId: template,
+      metadata: {
+        composedLspImageRefs: {
+          schemaVersion: 1,
+          entries: [TASK_CLI, PICKED_CLI].map((providerId) => ({ providerId, effective: ref })),
+        },
+      },
+    });
+    choose('08c-code-review', PICKED_CLI, 'test-quality-reviewer');
+    const listing = await resolveCurrentStepCliProviderIds(db, flags, USER, [
+      {
+        id: TASK,
+        currentStepId: '08c-code-review',
+        cliProviderId: TASK_CLI,
+        ignoreSavedStepClis: false,
+        adversarialQaLevel: level,
+      },
+    ]);
+    expect(listing.get(TASK)).toEqual(expected);
+  },
+);
+
+it.each([
   { name: 'ignored saved pick', own: TASK_CLI, ignore: true, expected: [TASK_CLI] },
   { name: 'disabled task substitute', own: TASK_CLI, off: true, expected: [TASK_CLI] },
   {

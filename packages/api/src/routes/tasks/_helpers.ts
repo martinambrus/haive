@@ -30,6 +30,7 @@ import {
   type CliTokenUsage,
   type InvocationCompaction,
   observedCompactionTokens,
+  codeReviewSeatRuns,
 } from '@haive/shared';
 import { RESOURCE_LIMITS, lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { summarizeThroughput, type ThroughputSummary } from '@haive/shared/stats';
@@ -284,20 +285,40 @@ function unavailableRoundChoice(
 const INSIGHT_STEP_ID = '08e-insights-triage';
 const INSIGHT_TRIAGE_SEAT = 'triage';
 
-/** The insight step's Triage seat dispatches only when the task acts on insights automatically,
- *  so a task that does not hides it. Without a task (06 not answered yet) every seat is listed. */
-async function hidesInsightTriageSeat(
+interface SeatTask {
+  autoActOnInsights?: boolean | null;
+  adversarialQaLevel?: string | null;
+}
+
+/** Whether this task dispatches the seat: the insight step's Triage seat only when the task acts
+ *  on insights automatically, and 08c's lens reviewers by its QA level. */
+function taskRunsSeat(task: SeatTask, stepId: string, seatId: string): boolean {
+  if (stepId === INSIGHT_STEP_ID && seatId === INSIGHT_TRIAGE_SEAT) {
+    return INSIGHT_AUTO_ACTION_AVAILABLE && task.autoActOnInsights === true;
+  }
+  return stepId !== '08c-code-review' || codeReviewSeatRuns(seatId, task.adversarialQaLevel);
+}
+
+/** Without a task every seat is listed, so this returns undefined. */
+async function loadSeatTask(
   db: ReturnType<typeof getDb>,
   taskId: string | null,
   stepIds: readonly string[],
-): Promise<boolean> {
-  if (taskId === null || !stepIds.includes(INSIGHT_STEP_ID)) return false;
-  if (!INSIGHT_AUTO_ACTION_AVAILABLE) return true;
+): Promise<SeatTask | undefined> {
+  if (
+    taskId === null ||
+    !stepIds.some((id) => id === INSIGHT_STEP_ID || id === '08c-code-review')
+  ) {
+    return undefined;
+  }
   const [task] = await db
-    .select({ autoActOnInsights: schema.tasks.autoActOnInsights })
+    .select({
+      autoActOnInsights: schema.tasks.autoActOnInsights,
+      adversarialQaLevel: schema.tasks.adversarialQaLevel,
+    })
     .from(schema.tasks)
     .where(eq(schema.tasks.id, taskId));
-  return task?.autoActOnInsights !== true;
+  return task ?? {};
 }
 
 /** Read the same retained effective references as worker lspDispatchState, without readiness I/O. */
@@ -441,7 +462,7 @@ export async function enrichStepsWithCliPreferences<T extends { stepId: string; 
 > {
   const stepIds = [...new Set(steps.map((s) => s.stepId))];
   const miningSeats = await resolveMiningSeats(db);
-  const hideTriage = await hidesInsightTriageSeat(db, taskId, stepIds);
+  const seatTask = await loadSeatTask(db, taskId, stepIds);
   const { byStep, byStepEffort, roleByStep, roleEffortByStep } = await loadStepCliPrefRows(
     db,
     flags,
@@ -487,10 +508,9 @@ export async function enrichStepsWithCliPreferences<T extends { stepId: string; 
       : [];
   return steps.map((s) => {
     const roles = flags.get(s.stepId)?.cliRoles ?? undefined;
-    const seats =
-      hideTriage && s.stepId === INSIGHT_STEP_ID
-        ? miningSeats[s.stepId]?.filter((seat) => seat.id !== INSIGHT_TRIAGE_SEAT)
-        : miningSeats[s.stepId];
+    const seats = seatTask
+      ? miningSeats[s.stepId]?.filter((seat) => taskRunsSeat(seatTask, s.stepId, seat.id))
+      : miningSeats[s.stepId];
     const roleProviders = roleByStep.get(s.stepId) ?? new Map<string, string>();
     const roleEfforts = roleEffortByStep.get(s.stepId) ?? new Map<string, string | null>();
     const choices = choicesByStep.get(s.stepId);
@@ -611,6 +631,7 @@ export async function resolveCurrentStepCliProviderIds(
     cliProviderId: string | null;
     ignoreSavedStepClis: boolean;
     autoActOnInsights?: boolean;
+    adversarialQaLevel?: string | null;
   }[],
 ): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
@@ -670,14 +691,7 @@ export async function resolveCurrentStepCliProviderIds(
       const roles = [
         ...((stepId ? miningSeats[stepId] : undefined) ?? []),
         ...((stepId ? flags.get(stepId)?.cliRoles : undefined) ?? []),
-      ].filter(
-        (r) =>
-          !(
-            stepId === INSIGHT_STEP_ID &&
-            r.id === INSIGHT_TRIAGE_SEAT &&
-            !(INSIGHT_AUTO_ACTION_AVAILABLE && task.autoActOnInsights === true)
-          ),
-      );
+      ].filter((r) => taskRunsSeat(task, stepId ?? '', r.id));
       const ids = ['default', ...roles.map((r) => r.id)].map(
         (role) =>
           effectiveStepProvider({
@@ -724,11 +738,7 @@ export async function resolveCurrentStepCliProviderIds(
     // The step default is kept even when every seat is set: it is the fallthrough for a seat
     // the user never touched, and it runs a fan-out step's summary pass.
     for (const seat of (stepId ? miningSeats[stepId] : undefined) ?? []) {
-      const hidden =
-        stepId === INSIGHT_STEP_ID &&
-        seat.id === INSIGHT_TRIAGE_SEAT &&
-        !(INSIGHT_AUTO_ACTION_AVAILABLE && task.autoActOnInsights === true);
-      if (hidden) continue;
+      if (!taskRunsSeat(task, stepId ?? '', seat.id)) continue;
       push(usable(slot(seat.id, roleProviders.get(seat.id) ?? null)) ?? stepDefault);
     }
     for (const role of (stepId ? flags.get(stepId)?.cliRoles : undefined) ?? []) {
