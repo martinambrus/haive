@@ -252,7 +252,10 @@ export abstract class BaseCliAdapter {
     if (lever?.kind !== 'env' && lever?.kind !== 'env-percent') return {};
     const value =
       lever.kind === 'env-percent' ? provider.autoCompactPercent : provider.autoCompactWindow;
-    return value != null ? { [lever.name]: String(value) } : {};
+    if (value == null) return {};
+    if (lever.kind === 'env-percent' && !(Number.isInteger(value) && value >= 1 && value <= 100))
+      return {};
+    return { [lever.name]: String(value) };
   }
 
   protected autoCompactArgs(provider: CliProviderRecord): string[] {

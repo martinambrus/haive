@@ -282,6 +282,13 @@ describe('grok percentage contract', () => {
       expect(withAutoCompactWindow(usage, overridden)).not.toHaveProperty('autoCompactPercent');
     }
   });
+  it.each([0, 101, -1])('does not emit an out-of-range stored percent %s', (value) => {
+    const p = provider({ autoCompactPercent: value });
+    const spec = adapter.buildCliInvocation(p, 'hello', {});
+    expect(spec.env).not.toHaveProperty(GROK_ENV);
+    expect(adapter.buildShellEnv(p, {})).not.toHaveProperty(GROK_ENV);
+    expect(withAutoCompactWindow(usage, spec)).not.toHaveProperty('autoCompactPercent');
+  });
   it.each([0, 1])('records effective percent on execution exit %s', async (exitCode) => {
     const stream =
       JSON.stringify({
