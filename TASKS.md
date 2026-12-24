@@ -1594,7 +1594,7 @@ The judge evidence limit is fixed and live (#1604 `938413612`, 2026-12-24): the 
 
 ### T876 · feature · Verification lessons P3: a verification stamp on every commit, and gate modes
 
-status: done 2026-12-24 (#1602 `8b46c30f1`, installed 10:37Z; owner decision 77 2026-12-24: an out-of-date check at a gate asks the person, no automatic re-run; owed: live look at the admin card and the gate 2 reason field, then observe counts in statistics) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: done 2026-12-24 (#1602 `8b46c30f1`, installed 10:37Z; owner decision 77 2026-12-24: an out-of-date check at a gate asks the person, no automatic re-run; observe counts in statistics done 2026-12-24 (#1630 `b0bbf1a02`, installed 12:48Z with `pnpm docker libs`; Greptile 5/5, CI 24/24; the Quality tab's "Observed gate signals" card shows its empty state, matching 0 `verification.gate_observed` events, checked in the browser through the api); owed: live look at the admin card and the gate 2 reason field) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/verification-lessons.md` P3. PR 1: per-check stamp on the task (guarded numbered migration, column last), a host-written commit trailer and a count in `GET /stats/quality`. PR 2: `off`/`observe`/`enforce` per gate signal, admin GET/PUT and a toggle card. Starts after T875, T850 and the T822 run.
 
@@ -1641,7 +1641,7 @@ status: done 2026-12-24 (#1624 `288a1ad60`; also stops `next` on an empty releas
 
 ### T883 · FNF[checks-env-followups] · leftovers from the T878 and T879 build
 
-status: open; the Bun item in review 2026-12-24 (#1631, branch `fix/t883-bun-verify`, from the cadence comparison's run B, plus onboarding's `bun.lock`); the out-of-memory item in review 2026-12-24 (#1632, branch `fix/t883-heap-abort-not-run`: exit 134 is NOT RUN like 137) · kind: fix bundle · found: T878/T879 driver (2026-12-24) · priority: P4
+status: open, five items done 2026-12-24, installed 13:35Z by pull: Bun verify (#1631 `891abaf4b`), exit 134 NOT RUN (#1632 `1519e29f7`), gate 2 NOT RUN row with Approve unselected (#1633 `27ec7aebe`), env-replicate `bun.lock` (#1634 `7394b260c`), the 08b .env pre-flight installing before it probes (#1635 `2413d3077`, the T878 REGRESSION); each Greptile 5/5 and CI 24/24, each checked on a local merge with main before its merge; the observation-child timeouts in review (#1636, test only); parked 2026-12-24 [parked: diminishing returns]: the nested install, 08b's root-only detection and the restart mid-install (reasons below) · kind: fix bundle · found: T878/T879 driver (2026-12-24) · priority: P4
 
 The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/NIGHT-1224/checks-env/ledger.md`. The ones worth doing first:
 
@@ -1651,9 +1651,10 @@ The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/N
 - Gate 2 still pre-selects approve when the 08b tests did not run. PRE-EXISTING.
 - 08b is skipped when the root has neither a test config nor a test script. PRE-EXISTING.
 - A verify command that dies from lack of memory (Node "JavaScript heap out of memory", exit 134) goes to the fix loop as a code defect, `08-phase-5-verify` to `07`, although no agent can repair it. Seen on the T858 run: the worker's full typecheck needs about 3.8 GB and Node had a 2 GB heap in the sandbox. PRE-EXISTING.
-- `packages/worker/test/benchmark-observation-child.test.ts` ~:119 and ~:134 take 16 s of a 20 s limit and time out under load. PRE-EXISTING.
+- `packages/worker/test/benchmark-observation-child.test.ts` ~:119 and ~:134 take 16 s of a 20 s limit and time out under load. PRE-EXISTING. Cause (measured 2026-12-24, 15.9 s and 16.3 s at load 0.7): `openSqlRunner` sets connect_timeout to `OWNED_CONNECT_TIMEOUT_MS` (15 s) and postgres.js retries the dead port until then. In review: #1636 answers with a terminal 28P01 from a local server and asserts one login (0.95 s, 1.3 s).
 - `08-phase-5-verify.ts` `detectPackageManager` (~:378) and `ddevSlot` (~:242) know no Bun, so a Bun repository is checked with `npm run`; 01a and `_node-deps` know it. PRE-EXISTING. Used as the task of the harness cadence comparison on the private copy (2026-12-24); the better run's change can come here.
 - Where Yarn PnP keeps its cache under DDEV is unverified (T878 covered the host install). PRE-EXISTING.
+- Parked 2026-12-24, measured on the install's six repositories with a package.json: (a) nested install: their nested lockfiles are two stray `packages/shared/pnpm-lock.yaml` in old Haive copies (a workspace member the root install covers) and the private copy's `docker/desktop-extension/ui` (npm, no test script); resume on a repository whose nested project with its own lockfile has tests. (b) 08b `shouldRun` (`scanTestInfra`, root only): all six have a root test script; resume on a real repository with per-package configs and no root test script or config. (c) restart mid-install: the manifest and lockfile snapshots `installNodeDeps` restores in `finally` are in memory too, so a marker alone cannot repair it; needs a durable snapshot (design); resume on a measured case.
 - (2026-12-24, found with #1631) env-replicate `01-declare-deps.ts` `detectNodePackageManager` (~:1709) knows only `bun.lockb`, and `02-generate-dockerfile.ts` (~:1025) copies `bun.lockb` by name, so a repository with only Bun's default text lockfile `bun.lock` is replicated as npm; both must change together. PRE-EXISTING.
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
@@ -2108,7 +2109,9 @@ status: open for items 2, 3, 6 and the wall-time entry; items 4, 5 and the 2026-
 
 6. `smoke:plan-canvas` check "plan answer: a reconcile of the flushed file after keep mine changes nothing and asks nothing" failed once on CI (PR #1533, run 50528106781, "End-to-end smokes"; the diff touched only benchmark code): the reconcile reported no change, conflict or report, so the failure is in the version expectation, likely a sweep flush racing the check. Rerun pending. Fix: wait for the mirror sweep to settle before reading versions, or read them inside the reconcile lock.
 
-Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix.
+Item 2 note (2026-12-18): `task_events` has no sequence column, so a strict order needs a migration or a payload field (for example the pass number); not a light fix. 2026-12-24: `readFixTestStarts` orders by `desc(createdAt), desc(id)` and reverses; `created_at` is the transaction's `now()`, so two quick inserts tie (or a WSL clock step reverses them) and the random uuid decides; (round, pass) is not strict either, since DAG nodes share them. Still needs a sequence column; left open.
+
+Item 3 note (2026-12-24) [parked: diminishing returns]: the attempt-1 log of run 49726495673 shows both timeouts ending at 05:36:41.79 and .83 in two files on separate workers, a stall of the whole runner; locally both files pass 232/232 with no test over 550 ms. The neighbour (d) read `[1, 0]` because the timed-out test's `mergeThenApply` kept running and pushed its `activeSections` into the `fetchProbe.sections` array `beforeEach` had just replaced. Scoping the probe per test would turn that run's 3 failures into 2, never green; resume if such stalls repeat (then per-suite limits for the real-git files).
 
 Added 2026-12-22 (T873 driver, #1585), PRE-EXISTING, low: wall-time assertions against `docs/architecture/testing.md` in `packages/shared/test/normalize-content.test.ts` ~:38, `trim-glob-slashes.test.ts` ~:64, `logger-error-paths.test.ts` ~:82, `project-state-codec.test.ts` ~:156 and `packages/shared/src/project-state/settings.test.ts` ~:293. They take 0 to 22 ms against 1 to 2 s bounds, so they are unlikely to fail. Fix: bound CPU time or count work, as #1585 did for the redaction scan.
 
