@@ -1497,13 +1497,18 @@ into `lspBridge` (P3 dropped); five tools instead of ten.
 
 The layer carries `LABEL haive.serena-mcp="2.1.0"` and `haive.serena-mcp.libc="glibc"`.
 The labels name the requested recipe and its libc requirement, not proof of installation.
-On a base where `getconf GNU_LIBC_VERSION` fails (Alpine/musl included), the installer logs
-`Serena MCP SKIPPED: glibc base required by the locked CPython 3.13 wheels` and exits successfully
-before downloads or tree creation; the PHP fallback is also skipped. The shared Node prerequisite
-may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found that locked
-psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing `cc`.
-A label alone cannot certify this optional installation, so a run starts the server once before it
-declares it (below). The layer's ordered context digest covers
+On a base where `getconf GNU_LIBC_VERSION` fails (Alpine/musl included), or reports a glibc older
+than 2.28, the installer logs `Serena MCP SKIPPED: <reason>`, writes the same reason to
+`/opt/haive-serena-2.1.0/install.skipped` (the only file there) and exits successfully before any
+download. 2.28 is the floor of the lock: the highest minimum among its wheels' manylinux tags
+(tiktoken 0.12.0, both architectures; uv's aarch64 glibc build needs it too). Below it uv would try
+to compile from source and fail the whole task image. NodeSource's Node 22 needs 2.28 as well, so
+the guard is reached there only by a base that already holds Node 20 or newer. On a non-glibc base
+the PHP fallback is skipped too; below 2.28 it is still installed, which is harmless. The shared Node
+prerequisite may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found
+that locked psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing
+`cc`. A label alone cannot certify this optional installation, so a run starts the server once
+before it declares it (below). The layer's ordered context digest covers
 the installer, both Python locks, the launcher and five JSON configuration files, so any of them
 changes the composed tag.
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
@@ -1644,6 +1649,8 @@ For 2.1.0 all 242 runtime/resource files match commit 5e4f5cd (only `src/README.
 from the wheel); PyPI's wheel SHA-256 is
 `cc6ae542c39b4de5d98cdf35a4ceb0b551f316c5f22e9d0f0b0c5f35d6b95d87`.
 The installer requires a wheel for Serena. Keep the lock header equal to its package metadata.
+Re-check the installer's glibc floor against the new lock: the highest minimum manylinux tag of
+its wheels, for both architectures.
 If a future version needs a GitHub archive, record that GitHub may regenerate its bytes:
 a hash mismatch fails the build closed and requires a reviewed artifact/hash update.
 The regeneration inputs are committed beside the locks: `serena-mcp-requirements.in`
