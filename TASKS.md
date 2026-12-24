@@ -1284,7 +1284,7 @@ status: open, T819 PR1 landed (module #38) · kind: fnf · found: T819 PR1 revie
 
 ### T828 · FNF[ECC-P0b1] · Claude and Gemini project settings protection: leftovers after PR1-PR3 (+18)
 
-status: open (PR #1445 landed 2026-12-15) · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:16Z · last: 2026-12-24T22:16Z · (fixing items 11, 1-4, 7, 10, 12, 14-16; triaging the rest) · PR #1445 landed 2026-12-15 · kind: fnf · found: ECC P0b PR1 reviews 1-2 (2026-12-15) · priority: P4
 
 1. Refusal diagnostics: an invisible repository root fails closed with the generic `lookup failure` text, and `safeErrorDetails` keeps only name and code (`queues/cli-exec/claude-project-settings.ts` ~:105-113, :172-175); it warns once per refused dispatch with no dedupe (a mining fan-out logs once per agent). Fix: a distinct `root-invisible` kind and a per-task dedupe.
 2. No test asserts which image reaches the RTK guard: exec-core and 01b tests run with a null image, so dropping the argument at `exec-core.ts` ~:1739 or `01b-install-plugins.ts` ~:309 passes; the 01b test never gives the task a repository.
