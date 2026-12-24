@@ -9,15 +9,16 @@ const flags = staticStepFlags();
  *  these tests exercise the FILTERING (which steps the CLIs tab offers) and the role/seat
  *  attachment, not the preference resolution that enrichStepsWithCliPreferences owns and
  *  that the step-card path already covers. */
-function makeFakeDb(autoActOnInsights?: boolean): never {
+function makeFakeDb(autoActOnInsights?: boolean, adversarialQaLevel?: string | null): never {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db: any = {
     select: (cols?: Record<string, unknown>) => ({
       from: () => ({
         where: () => {
           const rows =
-            autoActOnInsights !== undefined && cols && 'autoActOnInsights' in cols
-              ? [{ autoActOnInsights }]
+            (autoActOnInsights !== undefined && cols && 'autoActOnInsights' in cols) ||
+            (adversarialQaLevel !== undefined && cols && 'adversarialQaLevel' in cols)
+              ? [{ autoActOnInsights, adversarialQaLevel }]
               : [];
           return Object.assign(Promise.resolve(rows), { orderBy: async () => [] });
         },
@@ -119,6 +120,34 @@ describe('buildUpcomingCliSteps', () => {
       expect(Object.keys(insight?.miningSeatProviders ?? {})).toEqual(seats);
     },
   );
+
+  const REFUTERS = ['refuter:reach', 'refuter:impact', 'refuter:defense'];
+  const BASE = ['peer-reviewer', 'security-code-reviewer'];
+  const LENSES = [
+    'operational-reviewer',
+    'performance-reviewer',
+    'simplicity-reviewer',
+    'test-quality-reviewer',
+  ];
+  it.each([
+    ['a standard task', 'task-1', 'standard', [...BASE, 'operational-reviewer', ...REFUTERS]],
+    ['an enterprise task', 'task-1', 'enterprise', [...BASE, ...LENSES, ...REFUTERS]],
+    ['a none task', 'task-1', 'none', [...BASE, ...REFUTERS]],
+    ['a task with no level yet', 'task-1', null, [...BASE, ...REFUTERS]],
+    ['no task yet', null, undefined, [...BASE, ...LENSES, ...REFUTERS]],
+  ] as const)("lists 08c's lens seats for %s by its QA level", async (_, taskId, level, seats) => {
+    const out = await buildUpcomingCliSteps(
+      makeFakeDb(undefined, level),
+      flags,
+      'user-1',
+      taskId,
+      'workflow',
+      [],
+    );
+    const review = out.find((s) => s.stepId === '08c-code-review');
+    expect(review?.miningSeats?.map((s) => s.id)).toEqual(seats);
+    expect(Object.keys(review?.miningSeatProviders ?? {})).toEqual(seats);
+  });
 
   it('returns nothing for a pipeline with no CLI steps of its own', async () => {
     expect(await ids('env_replicate')).toEqual([]);

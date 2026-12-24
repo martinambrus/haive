@@ -2936,6 +2936,22 @@
     "reason": "Retained physical step identity in _step-label.ts:deriveRoundSuffixes for execution configuration, UI presentation or historical provenance; not a migrated result-data consumer."
   },
   {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "taskRunsSeat",
+    "context": "ExclamationEqualsEqualsToken",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Core mining-seat filter; only this step's lens seats vary with the QA level."
+  },
+  {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "loadSeatTask",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Loads the task's QA level only when the listed steps have seats it hides."
+  },
+  {
     "file": "packages/shared/src/stats/time-cost.ts",
     "symbol": "testExecution.results",
     "context": "EqualsEqualsEqualsToken",

@@ -261,6 +261,17 @@ default `MAX_PARALLEL_AGENTS_PER_TASK` cap of five, so one reviewer waits for a 
 That wait adds wall time only, with no extra spend beyond the added test-quality lens;
 standard's cost is unchanged.
 
+The api's seat pickers and the task list's usage strip list a lens only where the task's stored
+level dispatches it: `codeReviewSeatRuns` (`@haive/shared`), which 08c also dispatches by. The
+level is null, read as none, until it is set, mostly by 06-run-config, so no lens is listed before
+that; with no task every seat is listed. Each lens has an onboarding preset and agent spec, and a
+repository's `.claude/agents/<lens>.md` takes precedence over the persona in 08c, so a change to a
+persona changes its spec too. The JSON reply shape is the exception: every 08c reviewer prompt says
+its reply contract applies regardless of an agent definition, since the specs prescribe their own
+output section. The simplicity and test-quality presets came after the other two; a repository that
+recorded its agent choice before them is not offered them at upgrade (`applies` keeps to the
+recorded list), so 08c runs those two lenses there on its own persona, as before.
+
 When on, P6's begin and finish capture every writing pass, first authors included: a step whose
 LLM spec needs `file_write`, a step with `editsCodeOrTests`, a fix consumer, the retry-AI fix
 agent, a fan-out agent dispatched with `file_write`, a DAG level coder, the DAG review coder and

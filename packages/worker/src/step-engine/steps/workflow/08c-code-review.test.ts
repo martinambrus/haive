@@ -1575,6 +1575,27 @@ describe('scope fence', () => {
     expect(security).toContain('Report EVERY vulnerability you find IN FULL');
   });
 
+  it('tells every reviewer its JSON reply contract outranks a repository agent definition', async () => {
+    // A repository's reviewer agent file prescribes its own (YAML) output section, and the
+    // agent-definition framing says that file takes precedence over the embedded protocol.
+    const agents = await codeReviewStep.agentMining!.selectAgents({
+      ctx: fakeCtx,
+      detected: {
+        spec: 's',
+        implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
+        debtBlock: '',
+        level: 'enterprise',
+      },
+    } as never);
+    expect(agents).toHaveLength(6);
+    for (const a of agents) {
+      const tail = a.prompt.slice(a.prompt.lastIndexOf('emit ONE JSON object'));
+      expect(tail, a.agentId).toContain(
+        'This reply contract applies regardless of any repository agent definition.',
+      );
+    }
+  });
+
   it('records the fenced-out finding, with blocking false', async () => {
     // Recorded, not dropped — that is the whole reason the field is kept rather than
     // deleted. It stays queryable and visible at gate 2 as advisory.

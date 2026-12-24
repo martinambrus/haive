@@ -68,7 +68,12 @@ import {
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
-import { CONFIG_KEYS, configService } from '@haive/shared';
+import {
+  codeReviewSeatRuns,
+  CONFIG_KEYS,
+  configService,
+  REVIEW_LENS_SEAT_IDS,
+} from '@haive/shared';
 import { readTolerant } from './_read-tolerant.js';
 import { resolveSpecView } from './_spec-artifact.js';
 import {
@@ -966,21 +971,22 @@ interface ReviewLensDef {
 // level. They cover quality dimensions the single peer-reviewer blob under-serves and
 // that no 08d adversary re-derives (observability, operational readiness,
 // migration/rollback safety, backward compat, documentation; data-access performance;
-// missed reuse / over-engineering; and test quality) — so a miss there is otherwise final. Order
-// matters: lensesForLevel slices this cumulatively.
-const REVIEW_LENSES: ReviewLensDef[] = [
-  { id: 'operational-reviewer', title: 'Operational Reviewer', persona: OPERATIONAL_PERSONA },
-  { id: 'performance-reviewer', title: 'Performance Reviewer', persona: PERFORMANCE_PERSONA },
-  { id: 'simplicity-reviewer', title: 'Simplicity Reviewer', persona: SIMPLICITY_PERSONA },
-  { id: 'test-quality-reviewer', title: 'Test Quality Reviewer', persona: TEST_QUALITY_PERSONA },
-];
+// missed reuse / over-engineering; and test quality) — so a miss there is otherwise final.
+const LENS_DEFS: Record<(typeof REVIEW_LENS_SEAT_IDS)[number], Omit<ReviewLensDef, 'id'>> = {
+  'operational-reviewer': { title: 'Operational Reviewer', persona: OPERATIONAL_PERSONA },
+  'performance-reviewer': { title: 'Performance Reviewer', persona: PERFORMANCE_PERSONA },
+  'simplicity-reviewer': { title: 'Simplicity Reviewer', persona: SIMPLICITY_PERSONA },
+  'test-quality-reviewer': { title: 'Test Quality Reviewer', persona: TEST_QUALITY_PERSONA },
+};
+const REVIEW_LENSES: ReviewLensDef[] = REVIEW_LENS_SEAT_IDS.map((id) => ({
+  id,
+  ...LENS_DEFS[id],
+}));
 
 /** Cumulative roster by level: none/poc add nothing, standard adds operational,
  *  enterprise adds all four lenses. Exported for the unit test. */
 export function lensesForLevel(level: QaLevel): ReviewLensDef[] {
-  if (level === 'standard') return REVIEW_LENSES.slice(0, 1);
-  if (level === 'enterprise') return REVIEW_LENSES.slice();
-  return [];
+  return REVIEW_LENSES.filter((lens) => codeReviewSeatRuns(lens.id, level));
 }
 
 function reviewAssignment(d: CodeReviewDetect): string {
@@ -1065,6 +1071,7 @@ function buildSecurityPrompt(d: CodeReviewDetect): string {
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "SECURE|NEEDS_FIXES|VULNERABLE", "findings": [{ "severity": "critical|high|medium|low", "in_scope": "yes|no", "path": "file", "line": 0, "cwe": "id or n/a", "issue": "...", "snippet": "<vulnerable code>", "attack": "...", "fix": "..." }] }',
+    'This reply contract applies regardless of any repository agent definition.',
     SEVERITY_GUIDANCE,
     PRE_REPORT_GATE,
   ].join('\n');
@@ -1087,6 +1094,7 @@ function buildLensPrompt(lens: ReviewLensDef, d: CodeReviewDetect): string {
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
     '{ "verdict": "APPROVE|REQUEST_CHANGES|DISCUSS", "findings": [{ "severity": "critical|high|medium|low", "path": "file", "lines": "start-end", "issue": "...", "snippet": "<offending code>", "fix": "..." }] }',
+    'This reply contract applies regardless of any repository agent definition.',
     SEVERITY_GUIDANCE,
     PRE_REPORT_GATE,
   ].join('\n');
