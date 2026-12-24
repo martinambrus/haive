@@ -9,7 +9,9 @@ vi.mock('@haive/shared', async (original) => ({
   secretsService: { getMasterKek: async () => 'ab'.repeat(32) },
 }));
 
-import { resolveProviderSecrets } from '../src/secrets/provider-secrets.js';
+import { providerPlainEnv, resolveProviderSecrets } from '../src/secrets/provider-secrets.js';
+import { ClaudeCodeAdapter } from '../src/cli-adapters/claude-code.js';
+import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { readProviderSecretToken } from '../src/usage-window/token-source.js';
 
 const KEK = 'ab'.repeat(32);
@@ -121,6 +123,31 @@ describe('worker-only provider secrets', () => {
     expect(Object.keys(resolved)).toEqual(['KEPT_API_KEY']);
     expect(resolved.KEPT_API_KEY === KEPT).toBe(true);
   });
+});
+
+it('T721.5 leaves a plain-env login token out of an API-key row only', () => {
+  const envVars = {
+    CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+    [CLAUDE_USAGE_OAUTH_SECRET]: GRANT,
+    ANTHROPIC_MODEL: 'm',
+  };
+  expect(providerPlainEnv({ envVars, authMode: 'api_key' })).toEqual({ ANTHROPIC_MODEL: 'm' });
+  expect(providerPlainEnv({ envVars, authMode: 'subscription' })).toEqual({
+    CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+    ANTHROPIC_MODEL: 'm',
+  });
+  expect(providerPlainEnv({ envVars: null, authMode: 'api_key' })).toEqual({});
+});
+
+it('T721.5 a shell for an API-key row gets the key, not a plain-env login token', () => {
+  const provider = {
+    name: 'claude-code',
+    authMode: 'api_key',
+    envVars: { CLAUDE_CODE_OAUTH_TOKEN: TOKEN },
+  } as unknown as CliProviderRecord;
+  const env = new ClaudeCodeAdapter().buildShellEnv(provider, { ANTHROPIC_API_KEY: API_KEY });
+  expect(Object.values(env).includes(TOKEN)).toBe(false);
+  expect(env.ANTHROPIC_API_KEY === API_KEY).toBe(true);
 });
 
 it('T748.5 omits whitespace secrets and preserves padded real values', async () => {

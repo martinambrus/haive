@@ -26,7 +26,7 @@ import { resolveSecretMasks } from '../../../queues/cli-exec/secret-mask.js';
 import { repoGitDataBoundary } from '../../../queues/cli-exec/gitfile-mask.js';
 import { haiveDataBoundary } from '../../../queues/cli-exec/haive-data-boundary.js';
 import { worktreesBoundary } from '../../../queues/cli-exec/worktrees-boundary.js';
-import { omitWorkerOnlyEnv } from '../../../secrets/provider-secrets.js';
+import { providerPlainEnv } from '../../../secrets/provider-secrets.js';
 
 /** Per-CLI project-scope plugin directory for drupal-php-lsp. Must match the
  *  DRUPAL_LSP_TARGET_BASES in onboarding step 07. */
@@ -313,14 +313,14 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'].includes(provider.name),
         [],
         sandboxImage,
-        { finalEnv: finalSandboxEnvironmentNames(omitWorkerOnlyEnv(provider.envVars)) },
+        { finalEnv: finalSandboxEnvironmentNames(providerPlainEnv(provider)) },
       );
       if (policy.image) runnerOptions.image = policy.image;
       const runSpec: Parameters<typeof runInSandbox>[0] = {
         command: cmd.command,
         // Claude root options must precede plugin subcommands.
         args: [...policy.args, ...cmd.args],
-        env: omitWorkerOnlyEnv(provider.envVars),
+        env: providerPlainEnv(provider),
         timeoutMs: 180_000,
       };
       if (wrapperContent) runSpec.wrapperContent = wrapperContent;

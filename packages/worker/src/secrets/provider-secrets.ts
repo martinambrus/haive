@@ -21,6 +21,19 @@ export function omitWorkerOnlyEnv(
   );
 }
 
+/** A row's plain env for a container: no worker-only name, and for an api_key row no login token,
+ *  which a row keeps in plain env until the committed secret move removes it. */
+export function providerPlainEnv(provider: {
+  envVars?: Record<string, string> | null;
+  authMode: string;
+}): Record<string, string> {
+  const env = omitWorkerOnlyEnv(provider.envVars);
+  if (provider.authMode !== 'api_key') return env;
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name)),
+  );
+}
+
 /** The resolver for every env builder. */
 export async function resolveProviderSecrets(
   db: Database,
