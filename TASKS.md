@@ -1246,10 +1246,12 @@ In `martinambrus/haive-module-translator`. The owner's English-to-Slovak run fai
 
 ### T833 · FNF[T829] · Module list hook: leftovers from the task-tab review (+2)
 
-status: open · kind: fnf · found: T829 PR1 review (2026-12-15) · priority: P4
+status: [parked: diminishing returns] 2026-12-24 · kind: fnf · found: T829 PR1 review (2026-12-15) · priority: P4
 
 1. PRE-EXISTING: `useModules` (`web/src/lib/use-modules.ts` ~:10-12) has no shared cache; the task page (now), dashboard, `/m/*` and settings pages each fetch `/modules` on mount. Fix: one cached request per page load (module-level promise or context), with a control.
 2. PRE-EXISTING: `use-modules.ts` ~:12 stores `undefined` when a response lacks `modules`; the task-tab helper absorbs it, other callers may not. Fix: default to `[]` at the hook, with a control.
+
+Parked 2026-12-24: only the settings pages load the list twice (layout and page), and the api always sends `modules`. A shared copy would go stale when an admin switches a module, which is worse than one small extra request. Resume on a measured slow page.
 
 ### T832 · A local worker test run rewrites a committed snapshot file
 
