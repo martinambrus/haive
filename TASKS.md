@@ -1327,11 +1327,17 @@ status: open for item (2) only; item (1) DONE 2026-12-15 (#1451 `65e5053c0`, mig
 
 Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
 
-### T840 · FNF[T835] · Serena install layer: leftovers after P1 (+7)
+### T840 · FNF[T835] · Serena install layer: leftovers after P1 (+10)
 
 status: open · kind: fix · found: T835 reviews (2026-12-15) · priority: P4
 
 Connected, none blocking P1 (#1452). (1) A musl-skipped image still carries the constant labels `haive.serena-mcp` and `haive.serena-mcp.libc`; docs require P2 to check glibc and the tree's `install.sha256`, but nothing in the image says "skipped": write a marker on the skip path or rename the libc label `...requires-libc` (`worker/src/sandbox/serena-mcp-pin.ts` ~:61-62, `sandbox-image/install-serena-mcp.sh` ~:11-13). (2) The glibc guard has no version floor: a glibc older than the lock's manylinux floor would fail a task image build; record the floor in `docs/architecture/sandbox.md` or add it to the guard. (3) `sandboxCoreIdentity` excludes Serena assets by name prefix (`sandbox-core-image.ts` ~:53): a future core file named `serena-*` would drop out of the identity; add a control that every COPY source of the core `Dockerfile` is hashed, or move the assets to a sibling directory. (4) `normalizeLspSelection` throws on an unknown key, so a raw-SQL bad `repositories.lsp_servers` value fails composition for codex/gemini/antigravity (all writers filter keys; latent). Related first-party, PRE-EXISTING: (5) `install-git-mcp.sh` and `install-serena-mcp.sh` duplicate ~45 lines of uv bootstrap (same hashes in two places). (6) `buildLspNodeSetup()` / `lsp-layer.ts` npm recipes have no integrity pins and `buildHaiveRuntimeToolsLayer` pipes `curl | sh` for uv. (7) Provider user creation on a bare Alpine base assumes shadow tools. Third-party: Serena's repository `.serena` fallback (P2 must precreate private state); psutil 7.0.0 has no CPython 3.13 musllinux wheel (handled by the skip).
+
+From the P2 design (2026-12-24), all PRE-EXISTING:
+
+- `worker/src/queues/cli-exec/stream.ts` ~:294: an MCP server that fails to start is noticed for Claude-family runs only; codex, gemini and antigravity carry on without a word.
+- `worker/src/step-engine/steps/env-replicate/01-declare-deps.ts` ~:953: the repository's own LSP selection is dropped without notice when the task CLI has no Claude plugin.
+- A root-level indexer sees every copy under `.haive/worktrees`, hidden only by `.git/info/exclude`; the Claude plugin's intelephense probably indexes them too. Not measured.
 
 ### T841 · FNF[ECC-P0DE] · gate attention rows: leftovers after P0d+P0e (+5)
 
@@ -1630,11 +1636,13 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: open · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: taken 2026-12-24 (PR 1 of 3 on `feat/serena-php-layer`) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
 Memory gate measured 2026-12-24 (3 runs each, no network). On a repository of Haive's size TypeScript Serena peaks at 4,934 MiB, over the 4,472 MiB sandbox limit of this host, and is killed with no agent beside it; one symbol search without a path causes most of that. PHP Serena peaks at 837 MiB, and with a 1,736 MiB stand-in for an agent it stayed at 2,570 MiB under a 4,096 MiB limit. So P2 wires PHP only and `AGENT_WEIGHT_MB` stays as it is. TypeScript needs a limit of its own per provider first (design). Not measured: the memory of a real CLI beside Serena. The figures in `docs/plans/serena-lsp-bridge.md` ~:134 and `docs/architecture/sandbox.md` ~:1560 (2,121 to 2,304 MiB) are too low and get corrected with P2.
+
+Design accepted 2026-12-24, three PRs: (1) the image layer for PHP only with its launcher, no change for agents; (2) declare `haive-serena` for codex, gemini and antigravity; (3) prompt guidance. Decided: opt-in through the repository's PHP tick, worktree runs with a built environment image only, five read-only tools, and P3 (the `supportsLsp` rename) dropped.
 
 ### T874 · design · New scoring points for the three triage benchmark units
 
