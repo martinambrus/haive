@@ -49,8 +49,35 @@ const tree = (state: 'fresh' | 'stale') => ({
   laterWriters: [],
 });
 
+const validation = (changedFilesCoverage: object) =>
+  source('07b-phase-4-validate', { verdict: 'VALID', changedFilesCoverage });
+
 const rows: [string, Partial<VerificationInputs>, VerificationCheck, VerificationResult][] = [
   ['no row', {}, 'qa', 'none'],
+  [
+    'validation over the whole change',
+    { validation: validation({ listed: 3, total: 3 }) },
+    'validation',
+    'passed',
+  ],
+  [
+    'validation over a capped list',
+    { validation: validation({ listed: 2, total: 3 }) },
+    'validation',
+    'not_run',
+  ],
+  [
+    'validation whose scan failed',
+    { validation: validation({ listed: 3, total: 3, scanFailed: true }) },
+    'validation',
+    'not_run',
+  ],
+  [
+    'validation with a total only',
+    { validation: validation({ total: 3 }) },
+    'validation',
+    'passed',
+  ],
   ['passed', { qa: qa() }, 'qa', 'passed'],
   ['failed', { qa: qa({ blocking: true }) }, 'qa', 'failed'],
   ['NOT RUN', { qa: qa({}, { status: 'skipped' }) }, 'qa', 'not_run'],

@@ -1,6 +1,7 @@
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
 import { checkResultOutput } from '../../read-check-result.js';
+import { isCappedCoverage } from '../../check-result-output.js';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -399,9 +400,7 @@ const ruleInPlay = (data: GateHouseRules): boolean =>
 /** A check's list, when a rule was in play for it and it did not list every changed file. */
 function cappedList(data: GateHouseRules): ChangedFilesCoverage | null {
   const coverage = data.changedFilesCoverage;
-  return ruleInPlay(data) && coverage !== undefined && coverage.listed < coverage.total
-    ? coverage
-    : null;
+  return ruleInPlay(data) && coverage !== undefined && isCappedCoverage(coverage) ? coverage : null;
 }
 
 /** A check with a rule in play whose list may lack part of the change: a read of it failed. */

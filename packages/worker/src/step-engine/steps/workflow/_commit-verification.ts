@@ -6,6 +6,7 @@ import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { readRole, type RoleRead } from '../../read-role.js';
 import { checkResultOutput } from '../../read-check-result.js';
+import { isCappedCoverage } from '../../check-result-output.js';
 import type {
   VerificationCheck,
   VerificationResult,
@@ -101,7 +102,7 @@ function validationResult(o: Stored): VerificationResult {
     o.exhaustedBudget === true ||
     o.converged === false ||
     c.scanFailed === true ||
-    (typeof c.listed === 'number' && typeof c.total === 'number' && c.listed < c.total);
+    isCappedCoverage(c);
   return o.verdict === 'VALID' && !incomplete ? 'passed' : 'not_run';
 }
 

@@ -1473,7 +1473,7 @@ describe('gate-2 validation row: how much of the change the validator was given'
   /** The gate over a green verification and the 07b output a task stored, from detect to the form. */
   async function gate(
     which: keyof typeof stored07b,
-    coverage?: { listed: number; total: number; scanFailed?: true },
+    coverage?: { listed?: number; total: number; scanFailed?: true },
     extra: Record<string, unknown> = {},
   ) {
     const { output: stored, iterations } = stored07b[which];
@@ -1546,6 +1546,11 @@ describe('gate-2 validation row: how much of the change the validator was given'
       truncated: true,
     });
     expect((await gate('valid', { listed: 3, total: 3 })).detected.validation?.coverage).toEqual({
+      listed: 3,
+      total: 3,
+      truncated: false,
+    });
+    expect((await gate('valid', { total: 3 })).detected.validation?.coverage).toEqual({
       listed: 3,
       total: 3,
       truncated: false,

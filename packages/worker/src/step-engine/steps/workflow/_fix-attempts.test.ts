@@ -197,6 +197,8 @@ describe('host scoring', () => {
       '07b-phase-4-validate',
       'validator',
     ]);
+    expect(validated({ listed: 3, total: 3, scanFailed: true })).toEqual([]);
+    expect(validated({ total: 3 }).map((t) => t.id)).toEqual(['07b-phase-4-validate', 'validator']);
   });
   it('a replacement producer without a physical review row proves no absence', () => {
     const completed = completedTargets(
