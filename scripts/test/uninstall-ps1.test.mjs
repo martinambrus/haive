@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -62,6 +63,10 @@ live() { for x in $2; do case "$x" in "$3"*) gone "$1" "$x" || echo "$x" ;; esac
 prefix() { for a in "$@"; do case "$a" in name=^*) echo "\${a#name=^}" ;; esac; done; }
 last() { for a in "$@"; do l=$a; done; echo "$l"; }
 case "$1" in
+  inspect)
+    for pair in $STUB_ANON_MOUNTS; do
+      if [ "\${pair%%:*}" = "$2" ] && ! gone container "$2"; then printf '/a/bind/mount\\n\\n%s\\n' "\${pair#*:}"; fi
+    done ;;
   compose)
     case " $* " in
       *" down "*)
@@ -150,6 +155,14 @@ const FIXTURE = {
   STUB_CONTAINERS: [...PROJECT_CONTAINERS, STRAY].join(' '),
   STUB_PROJECT_CONTAINERS: PROJECT_CONTAINERS.join(' '),
   STUB_IMAGES: IMAGES.join(' '),
+};
+
+// Unnamed volumes, as Docker names them: ours is mounted by a container of this install.
+const ANONYMOUS = randomBytes(32).toString('hex');
+const FOREIGN = randomBytes(32).toString('hex');
+const WITH_ANONYMOUS = {
+  STUB_VOLUMES: [...ALL, ANONYMOUS, FOREIGN].join(' '),
+  STUB_ANON_MOUNTS: `${PROJECT_CONTAINERS[0]}:${ANONYMOUS}`,
 };
 
 const HELD_NETWORK = { STUB_NETWORKS_HELD: NETWORKS[0], STUB_HOLDERS: 'ext-pg' };
@@ -290,6 +303,21 @@ describe('the uninstall.ps1 that install.ps1 writes', { skip: SKIP }, () => {
         RUNTIME.map((v) => `volume rm ${v}`),
       );
       assert.ok(removed.every((r) => !WORK.concat(PER_TASK).some((v) => r === `volume ${v}`)));
+    });
+
+    it('-Purge removes the unnamed volumes of its own containers, and only those', () => {
+      const { out, removed } = run(['-Purge', '-Yes'], WITH_ANONYMOUS);
+      assert.equal(out.status, 0, out.stdout + out.stderr);
+      assert.deepEqual(removed, [...everything, `volume ${ANONYMOUS}`].sort());
+      const kept = run(['-Yes'], WITH_ANONYMOUS);
+      assert.equal(kept.out.status, 0, kept.out.stdout + kept.out.stderr);
+      assert.ok(!kept.removed.includes(`volume ${ANONYMOUS}`), kept.removed.join('\n'));
+    });
+
+    it('-Purge: an unnamed volume it cannot remove is offered', () => {
+      const result = run(['-Purge', '-Yes'], { ...WITH_ANONYMOUS, ...heldBy([ANONYMOUS]) });
+      assertNotClean(result);
+      assert.deepEqual(offered(result.out, 'docker volume rm'), [ANONYMOUS]);
     });
 
     it('a volume that does not exist is not an error', () => {

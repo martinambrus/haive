@@ -969,7 +969,11 @@ ${CHANNEL_PULL}  up)      shift; \$DC up -d "\$@" ;;
   down)    shift; \$DC down "\$@" ;;
   logs)    shift; \$DC logs -f "\$@" ;;
   ps)      shift; \$DC ps "\$@" ;;
-  version) curl -fsS http://localhost:\${HAIVE_API_PORT:-3001}/version; echo ;;
+  version)
+    # This install's port, not the shell's: a second install on the machine would ask the first.
+    # Read, not sourced: a path with a space in .env is not valid shell.
+    port=\$(sed -n 's/^HAIVE_API_PORT=[^0-9#]*\\([0-9]*\\).*/\\1/p' .env | head -1)
+    curl -fsS "http://localhost:\${port:-3001}/version"; echo ;;
   upgrade)
     shift
     v=""
@@ -1082,6 +1086,20 @@ if [ "$ASSUME_YES" -eq 0 ]; then
   [ "$reply" = "$ID" ] || { echo "aborted."; exit 1; }
 fi
 
+# An image can declare a volume compose mounts nothing on (Postgres: /var/lib/postgresql), and
+# Docker then creates an unnamed one. Only a container says whose it is, so they are listed while
+# the containers still exist. Not `down -v`: that also takes the shared, globally named volumes.
+ANONYMOUS_VOLUMES=""
+if [ "$PURGE" -eq 1 ]; then
+  for c in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null) \
+           $(docker ps -aq --filter "name=^${ID}-" 2>/dev/null); do
+    for v in $(docker inspect "$c" --format '{{range .Mounts}}{{println .Name}}{{end}}' 2>/dev/null \
+                 | grep -xE '[0-9a-f]{64}'); do
+      ANONYMOUS_VOLUMES="$ANONYMOUS_VOLUMES $v"
+    done
+  done
+fi
+
 # `down` first, so compose STOPS its own services rather than having them killed underneath it.
 # The work volumes survive a default uninstall and a worker can be mid-write to one of them.
 if ! $DC down; then
@@ -1136,6 +1154,9 @@ if [ "$PURGE" -eq 1 ]; then
            $(docker volume ls -q --filter "name=^${ID}_ide_" 2>/dev/null); do
     remove_volume "$v"
   done
+  for v in $ANONYMOUS_VOLUMES; do
+    remove_volume "$v"
+  done
   for repo in $IMAGE_REPOS; do
     for img in $(docker images -q "$repo" 2>/dev/null | sort -u); do
       if docker rmi -f "$img" >/dev/null 2>&1; then echo "  removed image $repo"; fi
@@ -1180,6 +1201,7 @@ removes_volume() {
   if [ "$PURGE" -eq 0 ]; then return 1; fi
   for k in $WORK_VOLUMES; do if [ "$1" = "${ID}_${k}" ]; then return 0; fi; done
   case "$1" in "${ID}_cli_auth_"* | "${ID}_ide_"*) return 0 ;; esac
+  case " $ANONYMOUS_VOLUMES " in *" $1 "*) return 0 ;; esac
   return 1
 }
 
