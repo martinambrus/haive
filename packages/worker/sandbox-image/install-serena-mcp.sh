@@ -23,8 +23,8 @@ esac
 root="/opt/haive-serena-$version"
 
 # A base the locked wheels cannot be installed on: do not turn an optional navigation server into
-# a failed task image, or resolve or build another dependency. The image's labels are constant, so
-# the reason is also written into the tree, which then holds nothing else.
+# a failed task image, or silently resolve or build another dependency. The image's labels are
+# constant, so the reason is also written into the tree, which then holds nothing else.
 skip() {
   echo "haive: Serena MCP SKIPPED: $1" >&2
   mkdir -p "$root"
