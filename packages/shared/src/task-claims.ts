@@ -55,6 +55,7 @@ import { CONFIG_KEYS, configService } from './config/config.service.js';
 import {
   boundClaimPaths,
   claimOverlap,
+  CLAIM_NEW_OVERLAP_EVENT,
   isClaimHotspot,
   MAX_TASK_CLAIM_FILES,
   TASK_CLAIM_TERMINAL_STATUSES,
@@ -77,7 +78,7 @@ export const CLAIM_WRITE_LIMITS = {
 } as const;
 export type ClaimWriteLimits = { [K in keyof typeof CLAIM_WRITE_LIMITS]: number };
 export const CLAIM_OVERLAP_EVENT = 'task.claim_overlap_observed';
-export { TASK_CLAIM_TERMINAL_STATUSES };
+export { CLAIM_NEW_OVERLAP_EVENT, TASK_CLAIM_TERMINAL_STATUSES };
 export const claimsEnabled = () =>
   configService.getBoolean(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED, true);
 
@@ -126,6 +127,14 @@ async function liveClaims(
   });
 }
 
+/** A stable event key, so a replay or a recurring identical set adds no row. */
+function claimEventId(eventType: string, taskId: string, otherTaskId: string, files: string[]) {
+  const hex = createHash('sha256')
+    .update(JSON.stringify([eventType, taskId, otherTaskId, files]))
+    .digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 async function recordOverlaps(
   tx: DbTx,
   repositoryId: string,
@@ -151,21 +160,58 @@ async function recordOverlaps(
       hotspots,
     );
     if (!files.length) continue;
-    // A stable event key deduplicates replay and a recurring identical set, without retaining
-    // another user's identity in the payload served by the task's ordinary Activity endpoint.
-    const hex = createHash('sha256')
-      .update(JSON.stringify([CLAIM_OVERLAP_EVENT, later.taskId, earlier.taskId, files]))
-      .digest('hex');
-    const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+    // The payload retains no other user's identity: the task's ordinary Activity endpoint serves it.
     await tx
       .insert(schema.taskEvents)
       .values({
-        id,
+        id: claimEventId(CLAIM_OVERLAP_EVENT, later.taskId, earlier.taskId, files),
         taskId: later.taskId,
         eventType: CLAIM_OVERLAP_EVENT,
         payload: { version: 1, files, readOnly: true },
       })
       .onConflictDoNothing();
+  }
+}
+
+/** One row on each task of a pair for the changed files this write newly made them share. */
+async function recordNewOverlaps(
+  tx: DbTx,
+  repositoryId: string,
+  taskId: string,
+  added: string[],
+  hotspots: string[],
+  maxFiles: number,
+) {
+  if (!added.length) return;
+  const claims = await liveClaims(tx, repositoryId, maxFiles);
+  const mutatedId = canonicalUuid(taskId);
+  const mutated = claims.find((claim) => claim.taskId === mutatedId);
+  if (!mutated) return;
+  for (const peer of claims) {
+    if (peer === mutated) continue;
+    const files = claimOverlap(added, peer.actualFiles, hotspots);
+    if (!files.length) continue;
+    for (const [row, other] of [
+      [mutated, peer],
+      [peer, mutated],
+    ] as const) {
+      await tx
+        .insert(schema.taskEvents)
+        .values({
+          id: claimEventId(CLAIM_NEW_OVERLAP_EVENT, row.taskId, other.taskId, files),
+          taskId: row.taskId,
+          eventType: CLAIM_NEW_OVERLAP_EVENT,
+          payload: {
+            version: 1,
+            files,
+            // Another user's task stays anonymous: paths only.
+            ...(row.userId === other.userId
+              ? { otherTask: { id: other.taskId, title: other.title } }
+              : {}),
+          },
+        })
+        .onConflictDoNothing();
+    }
   }
 }
 
@@ -372,11 +418,19 @@ export async function refreshTaskClaim(
     columns: { taskId: true },
   });
   if (!claim) return;
-  const actual = boundClaimPaths(files, limits.maxFiles ?? MAX_TASK_CLAIM_FILES);
+  const maxFiles = limits.maxFiles ?? MAX_TASK_CLAIM_FILES;
+  const actual = boundClaimPaths(files, maxFiles);
+  let added: string[] = [];
   await mutateClaim(
     db,
     taskId,
     async (tx, repositoryId) => {
+      const [previous] = await tx
+        .select({ actualFiles: schema.taskClaims.actualFiles })
+        .from(schema.taskClaims)
+        .where(eq(schema.taskClaims.taskId, taskId));
+      const before = new Set(boundClaimPaths(previous?.actualFiles ?? [], maxFiles).files);
+      added = actual.files.filter((file) => !before.has(file));
       await tx
         .update(schema.taskClaims)
         .set({
@@ -389,6 +443,8 @@ export async function refreshTaskClaim(
     },
     beforeWrite,
     { ...CLAIM_WRITE_LIMITS, ...limits },
+    (tx, repositoryId, hotspots) =>
+      recordNewOverlaps(tx, repositoryId, taskId, added, hotspots, maxFiles),
   );
 }
 

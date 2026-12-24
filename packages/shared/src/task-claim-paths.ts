@@ -11,6 +11,9 @@ export const DEFAULT_CLAIM_HOTSPOTS = [
   'Gemfile.lock',
 ] as const;
 
+/** Written on both tasks when a file becomes changed by both of them. */
+export const CLAIM_NEW_OVERLAP_EVENT = 'task.claim_new_overlap';
+
 /** Same per-list budget as tasks.changed_paths; omissions remain explicit to readers. */
 export const MAX_TASK_CLAIM_FILES = 200;
 /** A claim stops being live on failure too, although a failed task may be retried. */

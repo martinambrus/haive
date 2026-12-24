@@ -139,6 +139,103 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect(res.status).toBe(200);
     return res.json() as Promise<{ claims: TaskClaimView[] }>;
   }
+  async function newOverlaps(id: string) {
+    const rows = await db
+      .select()
+      .from(schema.taskEvents)
+      .where(
+        and(
+          eq(schema.taskEvents.taskId, id),
+          eq(schema.taskEvents.eventType, 'task.claim_new_overlap'),
+        ),
+      );
+    return rows.map((row) => row.payload);
+  }
+  const changed = (taskId: string, files: string[]) =>
+    refreshTaskClaim(db, taskId, files, new Date());
+  const other = (id: string) => ({ id, title: `Private title ${id}` });
+  async function pair(peerUser = owner) {
+    const holder = await task(),
+      waiter = await task(peerUser);
+    await claim(holder, ['plan-h.ts']);
+    await claim(waiter, ['plan-w.ts']);
+    return { holder, waiter };
+  }
+  it('flags a newly shared changed file on both tasks, once, then only the next new one', async () => {
+    const { holder, waiter } = await pair();
+    await changed(holder, ['a.ts', 'b.ts']);
+    await changed(waiter, ['b.ts', 'c.ts']);
+    expect(await newOverlaps(holder)).toEqual([
+      { version: 1, files: ['b.ts'], otherTask: other(waiter) },
+    ]);
+    expect(await newOverlaps(waiter)).toEqual([
+      { version: 1, files: ['b.ts'], otherTask: other(holder) },
+    ]);
+    await changed(waiter, ['b.ts', 'c.ts']);
+    expect(await newOverlaps(holder)).toHaveLength(1);
+    expect(await newOverlaps(waiter)).toHaveLength(1);
+    await changed(holder, ['a.ts', 'b.ts', 'd.ts']);
+    expect(await newOverlaps(holder)).toHaveLength(1);
+    await changed(waiter, ['b.ts', 'c.ts', 'd.ts']);
+    for (const id of [holder, waiter]) {
+      const rows = await newOverlaps(id);
+      expect(rows).toHaveLength(2);
+      expect(rows.map((row) => (row as { files: string[] }).files).sort()).toEqual([
+        ['b.ts'],
+        ['d.ts'],
+      ]);
+    }
+  });
+  it('flags when the holder newly meets a file the waiter changed earlier', async () => {
+    const { holder, waiter } = await pair();
+    await changed(waiter, ['b.ts']);
+    expect(await newOverlaps(holder)).toEqual([]);
+    await changed(holder, ['b.ts']);
+    expect(await newOverlaps(holder)).toEqual([
+      { version: 1, files: ['b.ts'], otherTask: other(waiter) },
+    ]);
+    expect(await newOverlaps(waiter)).toEqual([
+      { version: 1, files: ['b.ts'], otherTask: other(holder) },
+    ]);
+  });
+  it('gives a pair owned by two users paths only', async () => {
+    const { holder, waiter } = await pair(foreign);
+    await changed(holder, ['b.ts']);
+    await changed(waiter, ['b.ts']);
+    expect(await newOverlaps(holder)).toEqual([{ version: 1, files: ['b.ts'] }]);
+    expect(await newOverlaps(waiter)).toEqual([{ version: 1, files: ['b.ts'] }]);
+  });
+  it('never flags default or repository hotspots', async () => {
+    const { holder, waiter } = await pair();
+    await db
+      .update(schema.repositories)
+      .set({ claimHotspots: ['src/generated.ts'] })
+      .where(eq(schema.repositories.id, repo));
+    const hot = ['pnpm-lock.yaml', 'src/generated.ts'];
+    await changed(holder, hot);
+    await changed(waiter, hot);
+    expect(await newOverlaps(holder)).toEqual([]);
+    expect(await newOverlaps(waiter)).toEqual([]);
+    await changed(waiter, [...hot, 'real.ts']);
+    await changed(holder, [...hot, 'real.ts']);
+    expect(await newOverlaps(holder)).toEqual([
+      { version: 1, files: ['real.ts'], otherTask: other(waiter) },
+    ]);
+  });
+  it('does not flag a completed peer, and writes nothing with claims off', async () => {
+    const { holder, waiter } = await pair();
+    await changed(holder, ['b.ts']);
+    await db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, holder));
+    await changed(waiter, ['b.ts']);
+    expect(await newOverlaps(holder)).toEqual([]);
+    expect(await newOverlaps(waiter)).toEqual([]);
+    await db.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, holder));
+    h.enabled = false;
+    await changed(waiter, ['b.ts', 'c.ts']);
+    await changed(holder, ['b.ts', 'c.ts']);
+    expect(await newOverlaps(holder)).toEqual([]);
+    expect(await newOverlaps(waiter)).toEqual([]);
+  });
   it('shows both tasks, emits one later-task event, and deduplicates replay', async () => {
     const a = await task(),
       b = await task();
