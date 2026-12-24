@@ -1,6 +1,6 @@
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { logger, resolveContextWindow } from '@haive/shared';
+import { codexAutoCompactCeiling, logger, resolveContextWindow } from '@haive/shared';
 
 const log = logger.child({ module: 'step-context-usage' });
 
@@ -13,7 +13,8 @@ const log = logger.child({ module: 'step-context-usage' });
  * OpenRouter catalog's figure, else the window the peak invocation's CLI reported
  * (token_usage.contextWindow), else the static table. When that invocation recorded a
  * percentage threshold (token_usage.autoCompactPercent, grok) the window is scaled once to
- * max(1, floor(window * percent / 100)). The provider/model come from the
+ * max(1, floor(window * percent / 100)). A codex configured limit is also held under codex's
+ * own cap on the recorded window. The provider/model come from the
  * peak invocation's own cliProviderId. When that invocation reported no per-request
  * figure the context columns stay null; the allowance stamps are still written.
  *
@@ -138,6 +139,8 @@ export async function writeStepContextUsage(
       windowSize = Math.max(1, Math.floor((windowSize * peakAutoCompactPercent) / 100));
     } else if (peakAutoCompactWindow !== null) {
       windowSize = Math.min(windowSize, peakAutoCompactWindow);
+      if (providerName === 'codex' && peakWindow !== null)
+        windowSize = Math.min(windowSize, codexAutoCompactCeiling(peakWindow));
     }
     contextTokens = peak;
     leftPct = Math.max(0, Math.min(100, 100 - Math.round((peak / windowSize) * 100)));

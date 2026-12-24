@@ -3,6 +3,7 @@ export {
   CLAUDE_FAMILY_AUTO_COMPACT,
   CODEX_AUTO_COMPACT,
   GROK_AUTO_COMPACT,
+  codexAutoCompactCeiling,
   configArgValue,
   observedCompactionTokens,
   type AutoCompactLever,

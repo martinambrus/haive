@@ -3,6 +3,7 @@ import path from 'node:path';
 import { sql, type SQL } from 'drizzle-orm';
 import type { Database } from '@haive/database';
 import { z } from 'zod';
+import { codexAutoCompactCeiling } from '@haive/shared';
 import { openDirNoFollow, readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { createStreamJsonCollector } from '../queues/cli-exec/stream.js';
 import { isElidedStreamLog } from '../queues/cli-exec/stream-log-buffer.js';
@@ -150,7 +151,11 @@ export function deriveContext(before: ContextStamp, invocations: ContextInvocati
       providerName: inv.providerName,
       window:
         modelWindow !== null && compactWindow !== null
-          ? Math.min(modelWindow, compactWindow)
+          ? Math.min(
+              modelWindow,
+              compactWindow,
+              inv.providerName === 'codex' ? codexAutoCompactCeiling(modelWindow) : modelWindow,
+            )
           : modelWindow,
       autoCompactWindow: compactWindow,
     });

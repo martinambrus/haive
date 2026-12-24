@@ -18,6 +18,12 @@ export const CODEX_AUTO_COMPACT: AutoCompactLever = {
   key: 'model_auto_compact_token_limit',
 };
 
+/** Codex caps a configured limit at 90% of the NOMINAL window, but the window it reports is
+ *  already 95% of nominal, so the cap is 90/95 of the reported figure. */
+export function codexAutoCompactCeiling(reportedWindow: number): number {
+  return Math.floor((reportedWindow * 90) / 95);
+}
+
 /** Read already-tokenized Codex argv. Repeated config keys use the last assignment.
  * Normalize provider textarea lines before calling; never tokenize a completed spec's prompt. */
 export function configArgValue(args: readonly string[], key: string): string | undefined {

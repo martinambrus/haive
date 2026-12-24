@@ -159,3 +159,24 @@ it('percentage repair refuses effective stamps and unknown base windows without 
     'ambiguous',
   );
 });
+
+it('codex repair clamps to the ceiling once', () => {
+  const invocation: ContextInvocation = {
+    ...inv(replayContext(null)),
+    providerName: 'codex',
+    usage: {
+      inputTokens: 100000,
+      peakPromptTokens: 100000,
+      contextWindow: 258400,
+      autoCompactWindow: 1000000,
+    } as never,
+  };
+  expect(deriveContext({ tokens: 100000, window: 258400, left: 61 }, [invocation])).toMatchObject({
+    after: { window: 244800 },
+  });
+  delete invocation.usage!.contextWindow;
+  expect(deriveContext({ tokens: 100000, window: 244800, left: 59 }, [invocation])).toMatchObject({
+    kind: 'unchanged',
+    after: { window: 244800 },
+  });
+});
