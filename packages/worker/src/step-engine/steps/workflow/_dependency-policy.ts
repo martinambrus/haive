@@ -8,6 +8,7 @@ import {
 import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../../../repo/git-exec.js';
 import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { parsePorcelainZ } from './_commit-diff.js';
@@ -147,7 +148,7 @@ async function readBaseline(
   const result = await gitRun(
     workspace,
     ['--no-optional-locks', ...(existenceOnly ? ['cat-file', '-e', refPath] : ['show', refPath])],
-    undefined,
+    STORED_OBJECTS_GIT_ENV,
     { signal },
   );
   preserveResourceError(result, propagateResourceErrors);
@@ -159,7 +160,7 @@ async function readBaseline(
   const presence = await gitRun(
     workspace,
     ['--no-optional-locks', 'rev-parse', '-q', '--verify', refPath],
-    undefined,
+    STORED_OBJECTS_GIT_ENV,
     {
       signal,
     },
@@ -203,7 +204,7 @@ export async function loadDependencyPolicy(
     const head = await gitRun(
       gitCwd,
       ['--no-optional-locks', 'rev-parse', '--verify', 'HEAD'],
-      undefined,
+      STORED_OBJECTS_GIT_ENV,
       { signal: options.signal },
     );
     onResult(head);
@@ -343,14 +344,11 @@ export async function assertDependencyCommitSafe(
   if (status.code !== 0) throw new Error(`Cannot check dependency changes: ${status.stderr}`);
   // Compare the final tracked tree with the fork point, including previous issue commits.
   // Restoring an accidentally committed upstream file to its baseline is permitted.
-  const changes = await gitRun(workspace, [
-    'diff',
-    '--name-only',
-    '-z',
-    '--no-renames',
-    policy.baselineRef!,
-    '--',
-  ]);
+  const changes = await gitRun(
+    workspace,
+    ['diff', '--name-only', '-z', '--no-renames', policy.baselineRef!, '--'],
+    STORED_OBJECTS_GIT_ENV,
+  );
   if (changes.code !== 0)
     throw new Error(`Cannot check dependency changes against the baseline: ${changes.stderr}`);
   const denied = [

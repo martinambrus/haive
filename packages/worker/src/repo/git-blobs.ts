@@ -12,7 +12,7 @@ export async function readGitBlobs(
   repoPath: string,
   requests: readonly BlobRequest[],
   maxTotalBytes: number,
-  io: { timeout?: number } = {},
+  io: { timeout?: number; env?: Record<string, string> } = {},
 ): Promise<Map<string, Buffer>> {
   const unique = new Map<string, number>();
   let total = 0;
@@ -29,7 +29,7 @@ export async function readGitBlobs(
     unique.set(oid, size);
   }
   if (unique.size === 0) return new Map();
-  const result = await gitRun(repoPath, ['cat-file', '--batch'], undefined, {
+  const result = await gitRun(repoPath, ['cat-file', '--batch'], io.env, {
     timeout: io.timeout,
     input: Buffer.from([...unique.keys()].join('\n') + '\n'),
     encoding: 'latin1',

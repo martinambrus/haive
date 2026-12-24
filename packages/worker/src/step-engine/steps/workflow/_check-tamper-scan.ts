@@ -1,6 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { gitRun } from '../../../repo/git-exec.js';
 import { readGitBlobs } from '../../../repo/git-blobs.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import {
   compileSecretMaskPolicy,
   secretMaskPolicy,
@@ -58,7 +59,7 @@ export async function scanCheckTamper(
     return result;
   result.forkPoint = forkPoint;
   const run = (args: string[]) =>
-    gitRun(workspace, ['--no-optional-locks', ...args], undefined, {
+    gitRun(workspace, ['--no-optional-locks', ...args], STORED_OBJECTS_GIT_ENV, {
       timeout: Math.max(1, Math.min(remaining(), limits.gitTimeoutMs ?? TAMPER_GIT_TIMEOUT_MS)),
       maxBuffer: TAMPER_SCAN_BYTES,
     });
@@ -150,7 +151,7 @@ export async function scanCheckTamper(
       workspace,
       readable.flatMap((p) => (base.has(p) ? [base.get(p)!] : [])),
       limits.bytes ?? TAMPER_SCAN_BYTES,
-      { timeout: Math.max(1, remaining()) },
+      { timeout: Math.max(1, remaining()), env: STORED_OBJECTS_GIT_ENV },
     );
   } catch {
     return remaining() ? unknown('Git blob batch unavailable.') : timedOut();

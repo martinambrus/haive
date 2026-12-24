@@ -14,6 +14,7 @@ import { isBranchName } from '@haive/shared/git-args';
 import { PERSONA_ID_PATTERN_SOURCE } from '@haive/shared/modularity';
 import { readGitBlobs } from '../repo/git-blobs.js';
 import { gitRun, type GitRunResult } from '../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 import {
   secretMaskDeniesPath,
   type SecretMaskPolicy,
@@ -42,7 +43,7 @@ export async function resolveForkPoint(
   const result = await gitRun(
     workerTree,
     ['--no-optional-locks', 'merge-base', 'HEAD', baseBranch],
-    undefined,
+    STORED_OBJECTS_GIT_ENV,
     { signal: io.signal },
   );
   io.onResult?.(result);
@@ -61,15 +62,11 @@ export async function listForkPointFiles(
   const found = new Map<string, { oid: string; size: number }>();
   if (rels.length === 0) return found;
   const wanted = new Set(rels);
-  const result = await gitRun(workerTree, [
-    '--no-optional-locks',
-    'ls-tree',
-    '-z',
-    '-l',
-    commit,
-    '--',
-    ...rels,
-  ]);
+  const result = await gitRun(
+    workerTree,
+    ['--no-optional-locks', 'ls-tree', '-z', '-l', commit, '--', ...rels],
+    STORED_OBJECTS_GIT_ENV,
+  );
   if (result.code !== 0) return null;
   for (const record of result.stdout.split('\0')) {
     const match = LS_TREE_RECORD.exec(record);
@@ -134,7 +131,9 @@ export async function readForkPointPersonas(args: {
     }
     let text: string;
     try {
-      const blob = (await readGitBlobs(args.workerTree, [entry], entry.size)).get(entry.oid);
+      const blob = (
+        await readGitBlobs(args.workerTree, [entry], entry.size, { env: STORED_OBJECTS_GIT_ENV })
+      ).get(entry.oid);
       if (!blob) continue;
       text = blob.toString('utf8');
     } catch (err) {
