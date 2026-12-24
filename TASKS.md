@@ -784,7 +784,7 @@ In `martinambrus/haive-module-translator`; all NEW with the delete and reconcile
 
 ### T727 · Translator consent reserves no allowance for the rendered files
 
-status: open · kind: design · found: translator assembly milestone (module PR #7) · priority: P4
+status: taken 2026-12-24 (owner decision 81: a new render replaces the previous rendered file of the same document; only the latest is kept and counted; consent unchanged. Building in the translator module repository) · kind: design · found: translator assembly milestone (module PR #7) · priority: P4
 
 In `martinambrus/haive-module-translator`, PRE-EXISTING design. Consent reserves allowance for model calls only, so the render step can fail on the allowance after the translation was paid for; each render of changed text stores another artifact, and the operator extension raises calls only. The same question as T718 (c) for review decisions: decide whether consent reserves byte headroom for later phases, or whether rendered files are exempt or replace the previous render.
 
@@ -1594,7 +1594,7 @@ The judge evidence limit is fixed and live (#1604 `938413612`, 2026-12-24): the 
 
 ### T876 · feature · Verification lessons P3: a verification stamp on every commit, and gate modes
 
-status: taken 2026-12-23 · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: done 2026-12-24 (#1602 `8b46c30f1`, installed 10:37Z; owner decision 77 2026-12-24: an out-of-date check at a gate asks the person, no automatic re-run; owed: live look at the admin card and the gate 2 reason field, then observe counts in statistics) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/verification-lessons.md` P3. PR 1: per-check stamp on the task (guarded numbered migration, column last), a host-written commit trailer and a count in `GET /stats/quality`. PR 2: `off`/`observe`/`enforce` per gate signal, admin GET/PUT and a toggle card. Starts after T875, T850 and the T822 run.
 
@@ -1624,7 +1624,7 @@ The graph captures the pointer on every press, so the browser sends the click to
 
 ### T884 · fix · The installer gives up when GitHub's API refuses one request
 
-status: open · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
+status: in review 2026-12-24 (#1624, branch `fix/t884-installer-latest`; also stops `next` on an empty release list under Windows PowerShell 5.1) · kind: fix · found: platform check failures on #1610 (2026-12-24) and main (2026-12-07) · priority: P3
 
 `install/install.sh` ~:205 and `install/install.ps1` ~:197 ask the anonymous GitHub API for the latest release once, hide the reason of a failure and stop with "Check your network". The API allows 60 anonymous requests an hour per address, so a shared runner or a large office can use them up. That the two CI failures were this limit is likely, not proven: the log holds no reason. Fix: fall back to the redirect of `github.com/<repo>/releases/latest`, which does not go through the API, and name the limit in the message. `next` has no such page and keeps the API.
 
@@ -1641,6 +1641,8 @@ The full list with file:line is in the driver's ledger, `.claude/tmp/codex-run/N
 - 08b is skipped when the root has neither a test config nor a test script. PRE-EXISTING.
 - A verify command that dies from lack of memory (Node "JavaScript heap out of memory", exit 134) goes to the fix loop as a code defect, `08-phase-5-verify` to `07`, although no agent can repair it. Seen on the T858 run: the worker's full typecheck needs about 3.8 GB and Node had a 2 GB heap in the sandbox. PRE-EXISTING.
 - `packages/worker/test/benchmark-observation-child.test.ts` ~:119 and ~:134 take 16 s of a 20 s limit and time out under load. PRE-EXISTING.
+- `08-phase-5-verify.ts` `detectPackageManager` (~:378) and `ddevSlot` (~:242) know no Bun, so a Bun repository is checked with `npm run`; 01a and `_node-deps` know it. PRE-EXISTING. Used as the task of the harness cadence comparison on the private copy (2026-12-24); the better run's change can come here.
+- Where Yarn PnP keeps its cache under DDEV is unverified (T878 covered the host install). PRE-EXISTING.
 
 ### T881 · fix · Statistics page text below the dark-UI contrast floor
 
@@ -1666,7 +1668,7 @@ Measured live, dev build, a completed task with 182 step cards, 30 s each, 15 po
 
 ### T879 · fix · Test management runs only Playwright in a monorepo whose unit tests are per package
 
-status: built 2026-12-24 (branch `fix/tests-per-package-runner`, stacked on T878; its PR opens after #1606) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: in review 2026-12-24 (#1625, branch `fix/tests-per-package-runner`, rebased onto #1606; review 1 fixed: a types-only runner import, wall-time assertions) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. `08b-test-management` detects a framework only by a config file at the workspace root (`scanTestInfra`), and `primary` is the first one found. In a monorepo with a root `playwright.config.ts` and one `vitest.config.ts` per package, it finds `playwright` and `pkg-script`, so every changed unit test is handed to `npx playwright test`. Measured on T822: round 0 could not collect the Vitest files; in round 5 the related test was a real browser test whose `webServer` needs Docker, which a sandbox does not have. The run died with `Process from config.webServer was not able to start`, the tester agent said so on each of its 5 passes, and the step then opened an implementation round.
 
@@ -1674,7 +1676,7 @@ Two separate fixes: (1) pick the runner per changed test file from the nearest p
 
 ### T878 · fix · A Node workspace without installed dependencies fails verification as a code defect
 
-status: on hold 2026-12-24 (#1606, branch `fix/checks-need-installed-deps`; review 1 found three gaps for Yarn and two lockfile kinds, not corrected yet, do not merge) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
+status: done 2026-12-24 (#1606 `b39189331`, installed 10:43Z; the three review gaps fixed before merge; leftovers in T883) · kind: fix · found: T822 real workflow run (2026-12-23) · priority: P3
 
 PRE-EXISTING. A workflow task's worktree starts without `node_modules`. Only two things ever install there: `01a-app-boot` when the person keeps the app running (`installCommand`, ~:477), or an agent that happens to do it. With the app not started, `08-phase-5-verify` ran the declared test command and the detected type check, both stopped at `Command "turbo" not found` (pnpm: "node_modules missing"), and the step opened a fix round as if the code were wrong. The run cost one validation pass and one fix round.
 
@@ -1686,7 +1688,7 @@ Second and third cause of the same wasted round, same run: with the packages ins
 
 ### T877 · feature · Serena LSP bridge P2 to P4: use the installed bridge on codex, gemini and agy
 
-status: in review 2026-12-24 (PR 1 of 3 #1610 and PR 2 #1613 merged and installed; PR 3 of 3: #1619, branch `feat/serena-guidance`, on hold with one review remark) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
+status: done 2026-12-24 (PR 1 #1610, PR 2 #1613, PR 3 #1619 `45fb4cfba` merged and installed, the last at 10:30Z; owed: one live agy run on a PHP repository) · kind: feature · approved: owner decision 63 (2026-12-23) · priority: P2
 
 `docs/plans/serena-lsp-bridge.md` P2-P4; P1 is T835. First step is the memory gate: measure the agent plus Serena, then recalibrate the admission weight and cgroup limit before wiring. The P2-related members of T840 ride with it. The live codex check waits for the Codex reset on 2026-12-27. Starts after T876.
 
@@ -2614,15 +2616,15 @@ status: done 2026-11-26, #1346 (e8a0fa2d4, deployed with `pnpm docker libs`); ow
 
 ### T721 · The Claude usage grant reaches sandbox environments
 
-status: open (items 2-5 and 14; item 1 done #1281; items 6-9 done by #1300, 9cc4e4382, deployed 2026-11-21 04:30Z; items 10-13 done by #1504, dc26e1f3a, deployed 2026-12-18 09:37Z) · kind: security · found: login-set design (T720) 2026-11-19 · priority: P3 (was P1 until #1281)
+status: open (items 2, 3, 5 and 14; item 4 done 2026-12-24; item 5 in review #1623; item 1 done #1281; items 6-9 done by #1300, 9cc4e4382, deployed 2026-11-21 04:30Z; items 10-13 done by #1504, dc26e1f3a, deployed 2026-12-18 09:37Z) · kind: security · found: login-set design (T720) 2026-11-19 · priority: P3 (was P1 until #1281)
 
 `resolveProviderSecrets` returns every secret of a provider row (`worker/src/secrets/provider-secrets.ts:5-22`). The run path merges them into the container environment (`worker/src/queues/cli-exec/handlers.ts` ~:350-354, `exec-core.ts:732`, `sandbox/docker-runner.ts:474-475`), and so do the probe, the terminal and the image checks. A claude-code row with a usage connection therefore hands `CLAUDE_USAGE_OAUTH`, an OAuth refresh token whose scope includes `org:create_api_key` (`shared/src/cli-providers/claude-oauth.ts:35`), to every sandbox run, where repository code can read it. Only the worker's usage poller needs it. PRE-EXISTING. Live proof on the dev install 2026-11-19, names only: before the fix the env resolver returned `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_USAGE_OAUTH` for the run row; after it, `CLAUDE_CODE_OAUTH_TOKEN` alone, and the poller's by-name read still returned the grant.
 
 1. DONE #1281 (132d5dfc3, deployed 2026-11-19 10:00Z): `resolveProviderSecrets`, the one resolver every env builder uses, skips the names in `WORKER_ONLY_SECRET_NAMES`; the poller reads its grant by name through `readProviderSecret`.
 2. Ask for less: check whether the authorize endpoint accepts `user:profile` alone, the one scope the usage endpoint enforces. Needs a live Connect by the owner.
 3. Disconnect and sign-out delete the stored grant but never revoke it at the vendor (`api/src/routes/cli-providers.ts` ~:1346-1382, `handlers.ts` ~:1436-1448).
-4. OWNER: reconnect usage once now that item 1 is deployed, so a grant a sandbox could read is replaced. A refresh rotates the token, which should retire the old one; the vendor's behaviour is unverified.
-5. Same seam: an api-key claude row that still stores a login token injects it too (`provider-secrets.ts:5-22`, `worker/src/cli-adapters/base-adapter.ts` ~:127-137). Decide which credential such a row should carry.
+4. DONE 2026-12-24. OWNER: reconnect usage once now that item 1 is deployed, so a grant a sandbox could read is replaced. The owner reconnected at 10:08:10Z: all 41 claude-code rows were rewritten, none kept an older grant, and all 41 usage snapshots came back `ok` at 10:08:18Z. Whether the vendor retired the old grant is unverified.
+5. Same seam: an api-key claude row that still stores a login token injects it too (`provider-secrets.ts:5-22`, `worker/src/cli-adapters/base-adapter.ts` ~:127-137). OWNER DECISION 2026-12-24: such a row gives the agent only the API key; the login token stays stored and is not injected. In review #1623: both the encrypted copy and a legacy plain-env copy are left out, at every env builder.
 6. DONE #1300. `WORKER_ONLY_SECRET_NAMES` is a hand-kept list: nothing ties it to the `oauthRefresh` entry in `worker/src/usage-window/fetchers/index.ts:53`, and no test pins that `provider-secrets.ts` is the only place in the worker that decrypts `cli_provider_secrets`. A new worker-only secret, or a second decrypt site, would pass the rule by silently. #1300: a test ties every `oauthRefresh` secret name to the set, and a source ratchet pins the decrypt primitives per worker file with exact counts. The premise was stale: `worker/src/usage-window/usage-grant-set.ts:72` decrypts the grant too (the poller's read, never merged into an env); it is pinned beside `provider-secrets.ts` and `repo/credentials.ts`.
 7. DONE #1300. `ClaudeOauthError` embeds up to 200 characters of the token endpoint's error body (`shared/src/cli-providers/claude-oauth.ts:130`, `:163`). The text reaches the Connect HTTP 400 (`api/src/routes/cli-providers.ts` ~:1277-1280) and the poller's warn log (`worker/src/queues/usage-poll-queue.ts` ~:253-256). Whether that body can echo a token is unverified. PRE-EXISTING. #1300: the message keeps the status and a registered RFC 6749 code only; a 200 body that is not JSON throws a fixed message, since the parser's SyntaxError quotes the body.
 8. DONE #1300. A hand-typed `envVars` entry named `CLAUDE_USAGE_OAUTH` is not secret-like by name (`shared/src/schemas/cli-providers.ts:98`), stays plaintext and reaches containers. No Haive writer puts the real grant there. PRE-EXISTING, low. #1300: stripped at every builder of a container env (`omitWorkerOnlyEnv`), stored rows untouched; no save-time refusal (item 10).
