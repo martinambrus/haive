@@ -1741,12 +1741,6 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 `RELEASE_BUNDLE_FILES` (`packages/shared/src/release/manifest.ts` ~:31) lists only the four compose files, so a fix to either script reaches fresh installs only (T893 items 1 and 2 are such fixes). The scripts are not release files: `install.sh` generates `haive` from an unquoted heredoc with install values baked in (~:961) and `uninstall.sh` with per-channel edits (~:1024, ~:1244), and `install.ps1` has its own pair, so the bundle's hash-and-swap cannot carry them as they are. The T648 plan's risks name this (`docs/plans/release-compose-bundle.md` ~:194). Options to decide: ship templates in the release image and have the updater render them from `.env` values (journalled with the bundle swap and its rollback; the running `haive` must be replaced by rename, never rewritten in place), or move the baked values into `.env` so the scripts become static release files the existing swap can carry. Needs a plan before code.
 
-### T896 · FNF[upgrade-rules-removal] · An upgrade that removes a whole rules file Haive created leaves it in HEAD
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:10Z · last: 2026-12-24T22:19Z · (in review as PR 1653: as filed it does not reproduce, since 02 never removes a rules file whole; the same symptom on a Retry of 02 is fixed; T900 filed) · filed 2026-12-24 · kind: fix · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P3
-
-`onboarding-upgrade/02-upgrade-apply.ts` ~:1445-1446 lists a rules file it removes whole (one Haive created) in `writtenPaths`, not `deletedPaths`, so `03-upgrade-commit` never stages the deletion and HEAD keeps the file: the same symptom as T892 (task worktrees show the old file). PRE-EXISTING (also before af823e260). Fix direction: list it in `deletedPaths` as well; 03 already re-checks that a removal is gone from disk before staging it. Needs a red-first control with a real git fixture.
-
 ### T897 · FNF[rollback-uncommitted] · An upgrade rollback's file changes are never committed
 
 status: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P4
@@ -4792,6 +4786,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T896 — an upgrade retry commits the rules block an earlier attempt removed (as filed, an upgrade removing a whole rules file, it did not reproduce: 02 never removes one whole); 02 lists the file when the earlier attempt's removal record exists — PR #1653 (`0e85e8423`), 2026-12-25, by TASKS_02; Greptile 5/5; the wider retry gap is T900
 
 T893 (items 1-4 and 6) — install and upgrade script lows from the rc.1 upgrade check: `./haive version` asks the install's own port; `--purge` removes the anonymous volumes of this install's containers and stops before removing anything when it cannot list them; the upgrade ends with a stderr summary (versions, what changed, snapshot path, rollback note, a mail UI login hint naming the key, never its value); the pre-upgrade snapshot is created 0600 — PR #1649 (`ba395d366`), 2026-12-24, by TASKS_02; Greptile 5/5 after one P2 fixed; item 5 is T895
 
