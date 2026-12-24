@@ -76,7 +76,7 @@ import {
 
 const SpendChart = dynamic(() => import('./components/charts.js').then((m) => m.SpendChart), {
   ssr: false,
-  loading: () => <div className="h-[220px] text-sm text-neutral-500">Loading chart...</div>,
+  loading: () => <div className="h-[220px] text-sm text-neutral-400">Loading chart...</div>,
 });
 const TimeCostReport = dynamic(
   () => import('./components/time-cost-report.js').then((m) => m.TimeCostReport),
@@ -86,20 +86,20 @@ const TimeCostReport = dynamic(
 );
 const ActivityChart = dynamic(() => import('./components/charts.js').then((m) => m.ActivityChart), {
   ssr: false,
-  loading: () => <div className="h-[220px] text-sm text-neutral-500">Loading chart...</div>,
+  loading: () => <div className="h-[220px] text-sm text-neutral-400">Loading chart...</div>,
 });
 const ThroughputChart = dynamic(
   () => import('./components/charts.js').then((m) => m.ThroughputChart),
   {
     ssr: false,
-    loading: () => <div className="h-[220px] text-sm text-neutral-500">Loading chart...</div>,
+    loading: () => <div className="h-[220px] text-sm text-neutral-400">Loading chart...</div>,
   },
 );
 const PlanVelocityChart = dynamic(
   () => import('./components/charts.js').then((m) => m.PlanVelocityChart),
   {
     ssr: false,
-    loading: () => <div className="h-[220px] text-sm text-neutral-500">Loading chart...</div>,
+    loading: () => <div className="h-[220px] text-sm text-neutral-400">Loading chart...</div>,
   },
 );
 
@@ -126,7 +126,7 @@ const UNUSED_CLASS_TEXT: Record<UnusedClass, string> = {
 const UNUSED_CLASS_STYLE: Record<UnusedClass, string> = {
   haive: 'text-neutral-400',
   unmanaged: 'text-amber-300',
-  'cli-builtin': 'text-neutral-500',
+  'cli-builtin': 'text-neutral-400',
 };
 const UNUSED_CLASS_TITLE: Record<UnusedClass, string> = {
   haive: 'An onboarding upgrade writes this file back; never a purge candidate.',
@@ -142,7 +142,7 @@ const UNUSED_CLASS_TITLE: Record<UnusedClass, string> = {
 function UnusedReportBody({ report }: { report: Extract<StatsUnusedReport, { available: true }> }) {
   if (report.window.observableRuns === 0) {
     return (
-      <p className="text-sm text-neutral-500">
+      <p className="text-sm text-neutral-400">
         No observable run in this window, so nothing here can be called unused.
       </p>
     );
@@ -151,7 +151,7 @@ function UnusedReportBody({ report }: { report: Extract<StatsUnusedReport, { ava
   const builtins = report.rows.filter((r) => r.class === 'cli-builtin');
   return (
     <>
-      <p className="mb-3 text-xs text-neutral-500">
+      <p className="mb-3 text-xs text-neutral-400">
         {formatCount(report.installedCount)} personas and skills installed
         {report.dirsScanned.length > 0 ? ` under ${report.dirsScanned.join(', ')}` : ''}. Listed
         below is what none of the {formatCount(report.window.observableRuns)} observable runs in
@@ -168,14 +168,14 @@ function UnusedReportBody({ report }: { report: Extract<StatsUnusedReport, { ava
           : ''}
       </p>
       {candidates.length === 0 ? (
-        <p className="text-sm text-neutral-500">
+        <p className="text-sm text-neutral-400">
           Every installed persona and skill, and every offered server, was used in this window.
         </p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+              <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                 <th className="pb-2 font-medium">Item</th>
                 <th className="pb-2 font-medium">Kind</th>
                 <th className="pb-2 font-medium">Where</th>
@@ -188,7 +188,7 @@ function UnusedReportBody({ report }: { report: Extract<StatsUnusedReport, { ava
                 <tr key={`${r.kind}:${r.id}`} className="border-t border-neutral-800">
                   <td className="py-2 font-mono text-xs text-neutral-200">{r.id}</td>
                   <td className="py-2 text-xs text-neutral-400">{UNUSED_KIND_TEXT[r.kind]}</td>
-                  <td className="py-2 font-mono text-[11px] text-neutral-500">
+                  <td className="py-2 font-mono text-[11px] text-neutral-400">
                     {r.paths.length > 0 ? r.paths.join(', ') : '—'}
                   </td>
                   <td
@@ -207,7 +207,7 @@ function UnusedReportBody({ report }: { report: Extract<StatsUnusedReport, { ava
         </div>
       )}
       {builtins.length > 0 && (
-        <p className="mt-3 text-xs text-neutral-500" title={UNUSED_CLASS_TITLE['cli-builtin']}>
+        <p className="mt-3 text-xs text-neutral-400" title={UNUSED_CLASS_TITLE['cli-builtin']}>
           {formatCount(builtins.length)} CLI built-ins were loaded and not used (
           {builtins
             .slice(0, 5)
@@ -315,7 +315,7 @@ export function StatsPage({ moduleId, api, MarkdownView }: ModulePageProps) {
   return (
     // useSearchParams needs a Suspense boundary to keep the route from opting the whole page
     // out of static rendering.
-    <Suspense fallback={<div className="text-sm text-neutral-500">Loading...</div>}>
+    <Suspense fallback={<div className="text-sm text-neutral-400">Loading...</div>}>
       <StatsPageInner moduleId={moduleId} api={api} MarkdownView={MarkdownView} />
     </Suspense>
   );
@@ -654,7 +654,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               value={customFrom || (range ? toDatetimeLocal(range.fromMs) : '')}
               onChange={(e) => setParam('from', e.target.value)}
             />
-            <span className="text-sm text-neutral-500">to</span>
+            <span className="text-sm text-neutral-400">to</span>
             <Input
               type="datetime-local"
               className="h-9 w-auto"
@@ -727,7 +727,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
         onSelect={(key) => setParam('tab', key)}
       />
 
-      {loading && !summary && <div className="text-sm text-neutral-500">Loading...</div>}
+      {loading && !summary && <div className="text-sm text-neutral-400">Loading...</div>}
 
       {tab === 'report' &&
         (report?.params === params ? (
@@ -814,7 +814,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <div className="grid grid-cols-[7rem_1fr_5.5rem] items-center gap-3">
                 <div className="min-w-0">
                   <div className="truncate text-xs font-medium text-neutral-200">All providers</div>
-                  <div className="font-mono text-[10px] text-neutral-500">
+                  <div className="font-mono text-[10px] text-neutral-400">
                     {formatTokensAtLeast(
                       summary.tokens.totalTokens,
                       summary.tokens.outputUnknownRuns,
@@ -830,7 +830,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   <span className="font-mono text-xs text-sky-300">
                     {formatPercent(summary.tokens.cacheHitRatio)}
                   </span>
-                  <span className="ml-1 text-[10px] text-neutral-500">cached</span>
+                  <span className="ml-1 text-[10px] text-neutral-400">cached</span>
                 </div>
               </div>
               {summary.tokens.outputUnknownRuns > 0 && (
@@ -843,7 +843,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
 
               {summary.spend.byProvider.length > 0 && (
                 <>
-                  <p className="mt-3 border-t border-neutral-800 pt-3 text-xs uppercase tracking-wider text-neutral-500">
+                  <p className="mt-3 border-t border-neutral-800 pt-3 text-xs uppercase tracking-wider text-neutral-400">
                     Per provider — the cached share is what the normalisation is for
                   </p>
                   {summary.spend.byProvider.map((p) => (
@@ -853,7 +853,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                     >
                       <div className="min-w-0">
                         <div className="truncate text-xs text-neutral-300">{p.provider}</div>
-                        <div className="font-mono text-[10px] text-neutral-500">
+                        <div className="font-mono text-[10px] text-neutral-400">
                           {formatTokensAtLeast(p.tokens.totalTokens, p.tokens.outputUnknownRuns)}
                         </div>
                       </div>
@@ -870,7 +870,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                         <span className="font-mono text-xs text-sky-300">
                           {formatPercent(p.tokens.cacheHitRatio)}
                         </span>
-                        <span className="ml-1 text-[10px] text-neutral-500">cached</span>
+                        <span className="ml-1 text-[10px] text-neutral-400">cached</span>
                       </div>
                     </div>
                   ))}
@@ -890,7 +890,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                  <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                     <th className="pb-2 font-medium">Provider</th>
                     <th className="pb-2 text-right font-medium">Runs</th>
                     <th className="pb-2 text-right font-medium">Spent</th>
@@ -918,7 +918,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   ))}
                   {summary.spend.byProvider.length === 0 && (
                     <tr className="border-t border-neutral-800">
-                      <td colSpan={5} className="py-6 text-center text-neutral-500">
+                      <td colSpan={5} className="py-6 text-center text-neutral-400">
                         No invocations in this window.
                       </td>
                     </tr>
@@ -1043,15 +1043,15 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               </CardDescription>
             </CardHeader>
             {!taskTime ? (
-              <div className="text-sm text-neutral-500">Loading...</div>
+              <div className="text-sm text-neutral-400">Loading...</div>
             ) : taskTime.taskCount === 0 ? (
-              <p className="text-sm text-neutral-500">No agent ran for any task in this window.</p>
+              <p className="text-sm text-neutral-400">No agent ran for any task in this window.</p>
             ) : (
               <>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
-                      <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                      <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                         <th className="pb-2 font-medium">Task</th>
                         <th className="pb-2 font-medium">Repository</th>
                         <th className="pb-2 font-medium">Class</th>
@@ -1120,7 +1120,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </table>
                 </div>
                 {taskTime.truncated && (
-                  <p className="mt-3 text-xs text-neutral-500">
+                  <p className="mt-3 text-xs text-neutral-400">
                     Showing the {formatCount(taskTime.rows.length)} tasks with the most agent-hours,
                     of {formatCount(taskTime.taskCount)} — the rows shown do not add up to the
                     window total.
@@ -1135,7 +1135,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       {tab === 'steps' && (
         <>
           {!steps ? (
-            <div className="text-sm text-neutral-500">Loading...</div>
+            <div className="text-sm text-neutral-400">Loading...</div>
           ) : (
             <>
               <Card>
@@ -1150,7 +1150,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </CardDescription>
                 </CardHeader>
                 {steps.rows.length === 0 ? (
-                  <p className="text-sm text-neutral-500">No steps ran in this window.</p>
+                  <p className="text-sm text-neutral-400">No steps ran in this window.</p>
                 ) : (
                   <>
                     <RankedBars
@@ -1167,7 +1167,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                     <div className="mt-6 overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
-                          <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                          <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                             <th className="pb-2 font-medium">Step</th>
                             <th className="pb-2 text-right font-medium">Runs</th>
                             <th className="pb-2 text-right font-medium">Tasks</th>
@@ -1207,7 +1207,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                       </table>
                     </div>
                     {steps.truncated && (
-                      <p className="mt-3 text-xs text-neutral-500">
+                      <p className="mt-3 text-xs text-neutral-400">
                         Showing the {formatCount(steps.rows.length)} steps with the most
                         agent-hours, of {formatCount(steps.stepCount)} — the rows shown do not add
                         up to the window total.
@@ -1233,12 +1233,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </CardDescription>
                 </CardHeader>
                 {steps.rows.length === 0 ? (
-                  <p className="text-sm text-neutral-500">No steps ran in this window.</p>
+                  <p className="text-sm text-neutral-400">No steps ran in this window.</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                           <th className="pb-2 font-medium">Step</th>
                           <th className="pb-2 text-right font-medium">Runs</th>
                           <th className="pb-2 text-right font-medium">Tokens</th>
@@ -1314,12 +1314,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </CardDescription>
                 </CardHeader>
                 {steps.models.length === 0 ? (
-                  <p className="text-sm text-neutral-500">No invocations in this window.</p>
+                  <p className="text-sm text-neutral-400">No invocations in this window.</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                           <th className="pb-2 font-medium">Model</th>
                           <th className="pb-2 text-right font-medium">Runs</th>
                           <th className="pb-2 text-right font-medium">Agent-hours</th>
@@ -1334,7 +1334,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                           >
                             <td className="py-2 font-mono text-xs">
                               {m.served === null ? (
-                                <span className="text-neutral-500">not recorded</span>
+                                <span className="text-neutral-400">not recorded</span>
                               ) : (
                                 <span className="text-neutral-200">{m.served}</span>
                               )}
@@ -1347,7 +1347,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                             </td>
                             <td
                               className={`py-2 text-right font-mono ${
-                                m.differs > 0 ? 'text-amber-300' : 'text-neutral-600'
+                                m.differs > 0 ? 'text-amber-300' : 'text-neutral-400'
                               }`}
                             >
                               {m.differs || ''}
@@ -1377,7 +1377,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   <div className="mt-4 overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                           <th className="pb-2 font-medium">Provider</th>
                           <th className="pb-2 pl-3 font-medium">Model</th>
                           <th className="pb-2 pl-3 text-right font-medium">Model tok/s</th>
@@ -1393,11 +1393,11 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                             className="border-t border-neutral-800"
                           >
                             <td className="py-2 text-neutral-300">
-                              {t.provider ?? <span className="text-neutral-500">deleted</span>}
+                              {t.provider ?? <span className="text-neutral-400">deleted</span>}
                             </td>
                             <td className="py-2 pl-3 font-mono text-xs">
                               {t.served === null ? (
-                                <span className="text-neutral-500">not recorded</span>
+                                <span className="text-neutral-400">not recorded</span>
                               ) : (
                                 <span className="text-neutral-200">{t.served}</span>
                               )}
@@ -1411,7 +1411,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                             <td className="whitespace-nowrap py-2 pl-3 text-right font-mono text-neutral-200">
                               {formatSampledTps(t.wall)}
                             </td>
-                            <td className="whitespace-nowrap py-2 pl-3 text-right font-mono text-neutral-500">
+                            <td className="whitespace-nowrap py-2 pl-3 text-right font-mono text-neutral-400">
                               {formatCount(t.api.n)} / {formatCount(t.invocations)}
                             </td>
                           </tr>
@@ -1429,7 +1429,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       {tab === 'tools' && (
         <>
           {!toolUsage ? (
-            <div className="text-sm text-neutral-500">Loading...</div>
+            <div className="text-sm text-neutral-400">Loading...</div>
           ) : (
             <>
               <Card>
@@ -1483,7 +1483,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   <div className="mt-6 overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                           <th className="pb-2 font-medium">Provider</th>
                           <th className="pb-2 text-right font-medium">Runs</th>
                           <th className="pb-2 text-right font-medium">Observable</th>
@@ -1498,14 +1498,14 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                             className="border-t border-neutral-800"
                           >
                             <td className="py-2 font-mono text-xs text-neutral-200">
-                              {p.provider ?? <span className="text-neutral-500">no provider</span>}
+                              {p.provider ?? <span className="text-neutral-400">no provider</span>}
                             </td>
                             <td className="py-2 text-right font-mono text-neutral-400">
                               {formatCount(p.total)}
                             </td>
                             <td className="py-2 text-right font-mono text-indigo-300">
                               {p.observable === 0 && p.total > 0 ? (
-                                <span className="font-sans text-neutral-500">
+                                <span className="font-sans text-neutral-400">
                                   tool events not observable
                                 </span>
                               ) : (
@@ -1537,7 +1537,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 </CardHeader>
                 {toolUsage.coverage.assignedRecordedSince !== null && (
                   <>
-                    <h3 className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                    <h3 className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                       Assigned by Haive
                     </h3>
                     <RankedBars
@@ -1555,7 +1555,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                     />
                   </>
                 )}
-                <h3 className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                <h3 className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                   Definition files opened
                 </h3>
                 <RankedBars
@@ -1571,7 +1571,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   elisionNote={(n) => `+${n.toLocaleString()} more personas not shown`}
                 />
                 {toolUsage.personas.read.truncated && (
-                  <p className="mt-3 text-xs text-neutral-500">
+                  <p className="mt-3 text-xs text-neutral-400">
                     Showing the {formatCount(toolUsage.personas.read.rows.length)} most-opened of{' '}
                     {formatCount(toolUsage.personas.read.count)}.
                   </p>
@@ -1602,7 +1602,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   elisionNote={(n) => `+${n.toLocaleString()} more skills not shown`}
                 />
                 {toolUsage.skills.invoked.rows.length > 0 && (
-                  <p className="mt-3 text-xs text-neutral-500">
+                  <p className="mt-3 text-xs text-neutral-400">
                     Invoked through the skill tool:{' '}
                     {toolUsage.skills.invoked.rows
                       .map((r) => `${r.id} (${formatCount(r.calls)})`)
@@ -1623,12 +1623,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </CardDescription>
                 </CardHeader>
                 {toolUsage.mcp.servers.rows.length === 0 ? (
-                  <p className="text-sm text-neutral-500">No MCP server in this window.</p>
+                  <p className="text-sm text-neutral-400">No MCP server in this window.</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                        <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                           <th className="pb-2 font-medium">Server</th>
                           <th className="pb-2 font-medium">Origin</th>
                           <th className="pb-2 text-right font-medium">Offered in</th>
@@ -1669,7 +1669,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                     </table>
                   </div>
                 )}
-                <h3 className="mb-2 mt-6 text-xs uppercase tracking-wider text-neutral-500">
+                <h3 className="mb-2 mt-6 text-xs uppercase tracking-wider text-neutral-400">
                   Tools called
                 </h3>
                 <RankedBars
@@ -1742,12 +1742,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </CardDescription>
                 </CardHeader>
                 {!repositoryId ? (
-                  <p className="text-sm text-neutral-500">
+                  <p className="text-sm text-neutral-400">
                     Select a repository above to compare what is installed with what the agents
                     actually used.
                   </p>
                 ) : toolUsage.unused === null || !toolUsage.unused.available ? (
-                  <p className="text-sm text-neutral-500">
+                  <p className="text-sm text-neutral-400">
                     {toolUsage.unused === null
                       ? 'The installed-inventory scan did not run.'
                       : (UNUSED_UNAVAILABLE_TEXT[toolUsage.unused.reason] ??
@@ -1785,9 +1785,9 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </CardDescription>
           </CardHeader>
           {!plan ? (
-            <div className="text-sm text-neutral-500">Loading...</div>
+            <div className="text-sm text-neutral-400">Loading...</div>
           ) : plan.totals.nodes === 0 ? (
-            <p className="text-sm text-neutral-500">No plan nodes for this scope.</p>
+            <p className="text-sm text-neutral-400">No plan nodes for this scope.</p>
           ) : (
             <>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
@@ -1843,7 +1843,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <div className="mt-6 overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                    <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                       <th className="pb-2 font-medium">Repository</th>
                       <th className="pb-2 text-right font-medium">Nodes</th>
                       <th className="pb-2 text-right font-medium">Taskable</th>
@@ -1899,7 +1899,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </CardDescription>
           </CardHeader>
           {!reliability ? (
-            <div className="text-sm text-neutral-500">Loading...</div>
+            <div className="text-sm text-neutral-400">Loading...</div>
           ) : (
             <>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
@@ -1942,11 +1942,11 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
 
               <div className="mt-6 grid gap-6 lg:grid-cols-2">
                 <div>
-                  <p className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                  <p className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                     Provider failures
                   </p>
                   {reliability.fatalClasses.length === 0 ? (
-                    <p className="text-sm text-neutral-500">No provider failures recorded.</p>
+                    <p className="text-sm text-neutral-400">No provider failures recorded.</p>
                   ) : (
                     <table className="w-full text-sm">
                       <tbody>
@@ -1965,7 +1965,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   )}
                 </div>
                 <div>
-                  <p className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                  <p className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                     Most-failed steps
                   </p>
                   <RankedBars
@@ -1979,7 +1979,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 </div>
               </div>
 
-              <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-xs text-neutral-500">
+              <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-xs text-neutral-400">
                 <span>Steps: {formatCount(reliability.steps.total)}</span>
                 <span>Failed: {formatCount(reliability.steps.failed)}</span>
                 <span>Degraded output: {formatCount(reliability.steps.degraded)}</span>
@@ -2001,9 +2001,9 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             <CardDescription>{quality?.caveat ?? 'What the reviewers raised.'}</CardDescription>
           </CardHeader>
           {!quality ? (
-            <div className="text-sm text-neutral-500">Loading...</div>
+            <div className="text-sm text-neutral-400">Loading...</div>
           ) : quality.totals.findings === 0 ? (
-            <p className="text-sm text-neutral-500">
+            <p className="text-sm text-neutral-400">
               No review findings were recorded in this window.
             </p>
           ) : (
@@ -2031,7 +2031,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
 
               <div className="mt-6 grid gap-6 lg:grid-cols-3">
                 <div>
-                  <p className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                  <p className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                     By severity
                   </p>
                   <RankedBars
@@ -2050,7 +2050,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   ] as const
                 ).map(([title, rows]) => (
                   <div key={title}>
-                    <p className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                    <p className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                       {title}
                     </p>
                     <RankedBars
@@ -2063,12 +2063,12 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               </div>
 
               <div className="mt-6">
-                <p className="mb-2 text-xs uppercase tracking-wider text-neutral-500">
+                <p className="mb-2 text-xs uppercase tracking-wider text-neutral-400">
                   By reviewer — a high refuted share is reviewer noise, not defects found
                 </p>
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                    <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                       <th className="pb-2 font-medium">Reviewer</th>
                       <th className="pb-2 text-right font-medium">Raised</th>
                       <th className="pb-2 text-right font-medium">Blocking</th>
@@ -2106,9 +2106,9 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </CardDescription>
           </CardHeader>
           {!estimates ? (
-            <div className="text-sm text-neutral-500">Loading...</div>
+            <div className="text-sm text-neutral-400">Loading...</div>
           ) : estimates.summary.taskCount === 0 ? (
-            <p className="text-sm text-neutral-500">
+            <p className="text-sm text-neutral-400">
               No completed task in this window carries an AI estimate.
             </p>
           ) : (
@@ -2143,7 +2143,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <div className="mt-6 overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-left text-xs uppercase tracking-wider text-neutral-500">
+                    <tr className="text-left text-xs uppercase tracking-wider text-neutral-400">
                       <th className="pb-2 font-medium">Task</th>
                       <th className="pb-2 text-right font-medium">AI</th>
                       <th className="pb-2 text-right font-medium">Yours</th>

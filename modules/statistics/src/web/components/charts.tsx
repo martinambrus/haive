@@ -51,7 +51,7 @@ const axisProps = {
 
 function EmptyChart({ message }: { message: string }) {
   return (
-    <div className="flex h-[220px] items-center justify-center text-sm text-neutral-500">
+    <div className="flex h-[220px] items-center justify-center text-sm text-neutral-400">
       {message}
     </div>
   );

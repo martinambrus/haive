@@ -117,7 +117,7 @@ export function ActivityHeatmap({
 
       {months.length === 0 ? (
         // A grid of empty squares reads as a rendering failure; a sentence does not.
-        <div className="text-sm text-neutral-500">No activity recorded in this window.</div>
+        <div className="text-sm text-neutral-400">No activity recorded in this window.</div>
       ) : (
         /* The right strip is reserved so a tooltip cannot leave the card. Tooltips open
            rightwards from a cell, and padding on this container keeps every cell out of the
@@ -136,7 +136,7 @@ export function ActivityHeatmap({
         >
           {months.map((month) => (
             <div key={month.key} className="flex flex-col gap-1">
-              <div className="text-[10px] font-medium uppercase tracking-wider text-neutral-500">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-neutral-400">
                 {month.label}
               </div>
               <div className="flex gap-px">
@@ -144,7 +144,7 @@ export function ActivityHeatmap({
                   <div
                     key={i}
                     aria-hidden
-                    className="flex h-3.5 w-3.5 items-center justify-center text-[8px] text-neutral-600"
+                    className="flex h-3.5 w-3.5 items-center justify-center text-[8px] text-neutral-400"
                   >
                     {label}
                   </div>
@@ -209,7 +209,7 @@ export function ActivityHeatmap({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-4 text-[10px] text-neutral-500">
+      <div className="flex flex-wrap items-center gap-4 text-[10px] text-neutral-400">
         <div className="flex items-center gap-1.5">
           <span>Less</span>
           {HEAT_RAMP.map((c) => (
@@ -232,7 +232,7 @@ export function ActivityHeatmap({
 function TooltipRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex justify-between gap-3">
-      <span className="text-neutral-500">{label}</span>
+      <span className="text-neutral-400">{label}</span>
       <span className="font-mono text-neutral-300">{value}</span>
     </div>
   );
