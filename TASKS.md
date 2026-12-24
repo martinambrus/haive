@@ -1487,6 +1487,8 @@ status: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · 
 - `step-runner.ts:4870`: "apply batch completed; reopened step form" is logged for every apply reopen, the gate 3 tree reopen included. PRE-EXISTING, cosmetic.
 - Note (text only): `.haive-data/**` IS staged by gate 3's `git add -A` (`repo/git-stage.ts:12-22`, pinned by `test/git-stage-projection-temp.test.ts`); the T817 brief said otherwise.
 
+2026-12-24: item 1 dropped. No step keeps its form in a shared constant (checked in the worker steps and the modules), so an injected notice cannot carry over to another run.
+
 ### T862 · FNF[term-scan-preflip] · translator term-scan leftovers after the pre-flip slice (T767, module PR #43) (+26)
 
 status: items 1-5 and 7 MERGED 2026-12-18 as module PR #47 (`f8ac397`) and DEPLOYED ~23:05Z (migration 0024 applied, constraint validated, 24 receipts, 0 error lines; local CI PASS 1725 unit / 1056 DB at `454ed8e`; built at `454ed8e`, branch `fix/t862-preflip`: migration 0024 retirement CHECK, `termCatalogPage` inventory and short-page refusal, busy retire parks consent with Retry, manual term through `catalogEntries`, plain storage-form titles, scale tests injectable, compat base built by default, counter controls E9-E11; Codex clean on head, local CI running); item 6 report-only; T862b (containment in reply, review and patch keep checks; no match across markers; `LIMITS.units`) MERGED 2026-12-19 as module PR #48 (`e46ed75`) and DEPLOYED ~00:01Z (no migration, 24 receipts, 0 error lines; local CI PASS 1736 unit / 1056 DB at `6ff4724`, tree identical to Codex-clean `6cf907e`; round 1 fixed a Codex P2: review and patch checks); shrink form (owner decision) driving on `feat/t767-shrink-form`; then open · kind: fix bundle · repo: haive-module-translator · found: T767 pre-flip driver 2026-12-18 · priority: P4 (all behind `TERM_CATALOG_ACTIVATION = false`)
@@ -1990,6 +1992,8 @@ The `00-triage` result picks a default model and effort per step from a table; t
 status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeout (2026-12-15) · priority: P4
 
 The `schema` job (`.github/workflows/schema.yml`, `timeout-minutes: 60`) took 38 to 58 minutes over its last 13 runs and was cancelled at 60.3 minutes on PR #41 (run 49649351843, in the anchored-ingest step), costing a one-hour re-run. Raise the cap (90) or split the job (DB suite vs anchored ingest + check:host). Ride on the next module PR rather than a PR of its own, since each module PR pays a full schema run.
+
+2026-12-24: GitHub has not started this repository's Actions jobs since 2026-12-18 because of the account's spending limit; local checks stand in. The cap matters again once Actions run.
 
 ### T838 · FNF[T824] · grok percentage compaction: leftovers after the build (+3)
 
