@@ -61,3 +61,17 @@ it('keeps two forms with the same field id apart', () => {
   expect(screen.getByRole('radiogroup', { name: 'First?' })).toBeTruthy();
   expect(screen.getByRole('radiogroup', { name: 'Second?' })).toBeTruthy();
 });
+
+it('keeps two dropdowns with the same field id apart', () => {
+  const dropdown = (label: string) =>
+    renderFields([{ type: 'select-with-text', id: 'pick', label, predefined: options }]);
+  render(
+    <>
+      {dropdown('First?')}
+      {dropdown('Second?')}
+    </>,
+  );
+  const second = screen.getByRole('combobox', { name: 'Second?' });
+  expect(second).not.toBe(screen.getByRole('combobox', { name: 'First?' }));
+  expect((screen.getByText('Second?') as HTMLLabelElement).control).toBe(second);
+});

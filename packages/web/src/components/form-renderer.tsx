@@ -592,7 +592,10 @@ function FieldRow({ field, value, onChange, disabled, repositoryId }: FieldRowPr
   }
   return (
     <div className="flex flex-col gap-1.5">
-      <Label id={labelId} htmlFor={field.id}>
+      <Label
+        id={labelId}
+        htmlFor={field.type === 'select-with-text' ? `${labelId}-control` : field.id}
+      >
         {field.label}
         {field.required && <span className="ml-1 text-red-400">*</span>}
       </Label>
@@ -874,7 +877,7 @@ function FieldControl({
       return (
         <div className="flex flex-col gap-2">
           <select
-            id={field.id}
+            id={`${labelId}-control`}
             value={mode === 'predefined' ? current : '__custom__'}
             disabled={disabled}
             className={selectClass}
