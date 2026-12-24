@@ -43,6 +43,18 @@ async function listen(greet: (socket: net.Socket) => void): Promise<FakeServer> 
   };
 }
 
+/** Whether a connection to `port` is accepted now. */
+function somethingListens(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
+
 /** Int32 length, a tag byte and a body: the only postgres messages a handshake needs. */
 function message(tag: string, body: Buffer): Buffer {
   const head = Buffer.alloc(5);
@@ -156,18 +168,23 @@ describe('resolveGlobalKbContext against a store that does not answer', () => {
   });
 
   it('says a store nothing listens on refused the connection', async () => {
-    server = await listen(neverSpeaks);
-    const port = server.port;
-    await server.stop();
-    server = null;
-    pointAt(port);
-    const { out } = await read({
-      connectTimeoutSeconds: 5,
-      statementTimeoutMs: 1000,
-      deadlineMs: 5000,
-    });
-
-    expect(out).toMatchObject({ status: 'unavailable', errorClass: 'refused' });
+    // A freed port can be taken by another test's listener before the dial (seen once on a
+    // loaded run). Such a run says nothing about refusal, so it alone is retried on a new port.
+    for (let attempt = 1; ; attempt += 1) {
+      server = await listen(neverSpeaks);
+      const port = server.port;
+      await server.stop();
+      server = null;
+      pointAt(port);
+      const { out } = await read({
+        connectTimeoutSeconds: 5,
+        statementTimeoutMs: 1000,
+        deadlineMs: 5000,
+      });
+      if (out.errorClass !== 'refused' && attempt < 3 && (await somethingListens(port))) continue;
+      expect(out).toMatchObject({ status: 'unavailable', errorClass: 'refused' });
+      return;
+    }
   });
 
   it('names neither the host nor the credentials of the store in what it returns', async () => {

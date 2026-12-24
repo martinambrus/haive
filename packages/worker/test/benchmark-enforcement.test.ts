@@ -121,22 +121,20 @@ const fields = [
   'process.platform',
   'process.arch',
 ];
-it.each(['dry-plan', 'run'])(
-  '%s compares every measured field and prints only whitelisted paths before any side effect',
-  async (command) => {
-    for (const field of fields) {
-      const input = structuredClone(approvedInput);
-      const [group, key] = field.split('.') as [string, string];
-      input.cohort[group][key] =
-        key === 'build' ? 'unmeasured' : group === 'process' ? 'wrong' : sha256('wrong');
-      const r = await invoke(command, input);
-      expect(r, field).toEqual({
-        code: 3,
-        lines: [{ result: 'refused', code: 'cohort_measurement_mismatch', paths: [field] }],
-      });
-    }
+// One test per field and command: all 46 in one test overran its limit on loaded full runs.
+it.each(['dry-plan', 'run'].flatMap((command) => fields.map((field) => [command, field])))(
+  '%s compares %s and prints only whitelisted paths before any side effect',
+  async (command, field) => {
+    const input = structuredClone(approvedInput);
+    const [group, key] = field.split('.') as [string, string];
+    input.cohort[group][key] =
+      key === 'build' ? 'unmeasured' : group === 'process' ? 'wrong' : sha256('wrong');
+    const r = await invoke(command, input);
+    expect(r, field).toEqual({
+      code: 3,
+      lines: [{ result: 'refused', code: 'cohort_measurement_mismatch', paths: [field] }],
+    });
   },
-  10000,
 );
 it.each(['dry-plan', 'run'])(
   '%s compares judge build before calibration planning',
