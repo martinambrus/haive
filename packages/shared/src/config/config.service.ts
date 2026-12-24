@@ -289,6 +289,10 @@ export const CONFIG_KEYS = {
   // stops being a warning.
   USAGE_ALERT_THRESHOLD_PCT: 'config:usage:alertThresholdPct',
 
+  // When 'true', connecting Claude usage tracking requests only the user:profile OAuth
+  // scope instead of the canonical three. Default 'false'. Applies to the next Connect.
+  CLAUDE_USAGE_PROFILE_SCOPE_ONLY: 'config:usage:claudeProfileScopeOnly',
+
   // Global kill-switch for the in-task browser IDE (code-server Editor tab).
   // When 'true' (default), the web exposes the Editor tab and the api/worker
   // lazily launch a per-task code-server container. Set 'false' to hide the
@@ -727,6 +731,7 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.USAGE_WINDOW_ENABLED]: 'true',
   [CONFIG_KEYS.USAGE_ALERT_ENABLED]: 'true',
   [CONFIG_KEYS.USAGE_ALERT_THRESHOLD_PCT]: '10',
+  [CONFIG_KEYS.CLAUDE_USAGE_PROFILE_SCOPE_ONLY]: 'false',
   [CONFIG_KEYS.IDE_ENABLED]: 'true',
   [CONFIG_KEYS.DEBUG_MODE_ENABLED]: 'true',
   [CONFIG_KEYS.DDEV_CONTROL_MCP_ENABLED]: 'true',

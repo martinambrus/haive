@@ -285,6 +285,7 @@ const ROUTES: Route[] = [
     b: { baseMinutes: 90, ladder: '1,1.5' },
   },
   flag('usage-window', true),
+  flag('claude-usage-profile-scope-only', false),
   {
     name: 'usage-alert',
     initial: { enabled: true, thresholdPct: 10 },
@@ -497,7 +498,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(45);
+    expect(ROUTES).toHaveLength(46);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {

@@ -1116,8 +1116,9 @@ argument is used.
 (`worker/src/secrets/provider-secrets.ts`) is the resolver every env builder uses: the run
 (`handleCliExecJob`), the provider probe with its image and auth checks, and the terminal shell
 env. It skips every name in `WORKER_ONLY_SECRET_NAMES` before decrypting. Today that is
-`CLAUDE_USAGE_OAUTH`, the usage-connection grant: its refresh token's scope includes
-`org:create_api_key`, and only the usage poller uses it.
+`CLAUDE_USAGE_OAUTH`, the usage-connection grant: it is requested with `org:create_api_key` in its
+scope unless the admin's usage-scope switch is on ([CLI adapter system](cli-adapters.md)), and only
+the usage poller uses it.
 Code inside the worker that needs a secret by name calls `readProviderSecret`, which includes
 worker-only names; its result is never merged into an env. A new worker-only secret goes into the
 set, and any new env builder resolves secrets through `resolveProviderSecrets`, never by reading

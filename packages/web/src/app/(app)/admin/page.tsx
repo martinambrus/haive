@@ -241,6 +241,8 @@ function AdminPageInner() {
   const [usageAlertEnabled, setUsageAlertEnabled] = useState<boolean | null>(null);
   const [usageAlertThresholdInput, setUsageAlertThresholdInput] = useState('');
   const [savingUsageAlert, setSavingUsageAlert] = useState(false);
+  const [usageScopeOnly, setUsageScopeOnly] = useState<boolean | null>(null);
+  const [savingUsageScopeOnly, setSavingUsageScopeOnly] = useState(false);
   const [ideEnabled, setIdeEnabled] = useState<boolean | null>(null);
   const [savingIde, setSavingIde] = useState(false);
   const [claimsEnabled, setClaimsEnabled] = useState<boolean | null>(null);
@@ -377,6 +379,7 @@ function AdminPageInner() {
         qaVerifyData,
         usageWindowData,
         usageAlertData,
+        usageScopeOnlyData,
         prWorkflowData,
         runtimeLimitsData,
         streamLogRetentionData,
@@ -430,6 +433,7 @@ function AdminPageInner() {
         api.get<{ enabled: boolean; lenses: number }>('/admin/config/qa-verify'),
         api.get<{ enabled: boolean }>('/admin/config/usage-window'),
         api.get<{ enabled: boolean; thresholdPct: number }>('/admin/config/usage-alert'),
+        api.get<{ enabled: boolean }>('/admin/config/claude-usage-profile-scope-only'),
         api.get<{ enabled: boolean }>('/admin/config/pr-workflow'),
         api.get<RuntimeLimitsResponse>('/admin/config/runtime-limits'),
         api.get<{ retentionDays: number }>('/admin/config/cli-stream-log-retention'),
@@ -498,6 +502,7 @@ function AdminPageInner() {
       setUsageWindowEnabled(usageWindowData.enabled);
       setUsageAlertEnabled(usageAlertData.enabled);
       setUsageAlertThresholdInput(String(usageAlertData.thresholdPct));
+      setUsageScopeOnly(usageScopeOnlyData.enabled);
       setMaxPerTask(perTaskData.maxAgentsPerTask);
       setMaxPerTaskInput(String(perTaskData.maxAgentsPerTask));
       setAttachmentMaxBytes(attachmentData.maxBytes);
@@ -955,6 +960,22 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update usage-window display');
     } finally {
       setSavingUsageWindow(false);
+    }
+  }
+
+  async function setClaudeUsageScopeOnly(next: boolean) {
+    setSavingUsageScopeOnly(true);
+    try {
+      const result = await api.put<{ enabled: boolean }>(
+        '/admin/config/claude-usage-profile-scope-only',
+        { enabled: next },
+      );
+      setUsageScopeOnly(result.enabled);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update Claude usage login scope');
+    } finally {
+      setSavingUsageScopeOnly(false);
     }
   }
 
@@ -2345,6 +2366,32 @@ function AdminPageInner() {
               </Button>
             </div>
           </div>
+        </Card>
+      )}
+
+      {tab === 'cost' && usageScopeOnly !== null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Claude usage login scope</CardTitle>
+            <CardDescription>
+              Narrows what the Claude usage login can do. When on, connecting usage tracking asks
+              only for user:profile, the one permission reading usage needs; when off it also asks
+              to create API keys and run models. Applies to the next Connect or Reconnect: an
+              existing connection keeps its permissions until then. If Connect fails with this on,
+              switch it off and Connect again.
+            </CardDescription>
+          </CardHeader>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={usageScopeOnly}
+              disabled={savingUsageScopeOnly}
+              onChange={(e) => void setClaudeUsageScopeOnly(e.target.checked)}
+              className="h-4 w-4"
+            />
+            Request only the usage scope (user:profile)
+            {savingUsageScopeOnly && <span className="text-xs text-neutral-500">saving…</span>}
+          </label>
         </Card>
       )}
 

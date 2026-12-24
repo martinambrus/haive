@@ -37,7 +37,13 @@ vi.mock('../src/queues.js', () => ({
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { DEFAULT_AGENT_RULES, envelopeDecrypt, secretsService } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  DEFAULT_AGENT_RULES,
+  configService,
+  envelopeDecrypt,
+  secretsService,
+} from '@haive/shared';
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 import { cliProviderRoutes } from '../src/routes/cli-providers.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -106,6 +112,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', h.fetch);
   vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(KEK);
+  vi.spyOn(configService, 'get').mockResolvedValue(null);
   fake = createFakeDb({
     auditEvents: schema.auditEvents,
     cliProviders: schema.cliProviders,
@@ -157,6 +164,24 @@ function storedTokens() {
   );
   return JSON.parse(value) as { accessToken: string; refreshToken: string };
 }
+
+describe('POST /:providerId/usage-auth/start', () => {
+  const requestedScope = async () => {
+    const { authorizeUrl } = (await (await post('start')).json()) as { authorizeUrl: string };
+    return new URL(authorizeUrl).searchParams.get('scope');
+  };
+
+  it('requests the three scopes when nothing is stored', async () => {
+    expect(await requestedScope()).toBe('org:create_api_key user:profile user:inference');
+  });
+
+  it('requests only user:profile when the switch is stored as true', async () => {
+    vi.mocked(configService.get).mockImplementation(async (key) =>
+      key === CONFIG_KEYS.CLAUDE_USAGE_PROFILE_SCOPE_ONLY ? 'true' : null,
+    );
+    expect(await requestedScope()).toBe('user:profile');
+  });
+});
 
 describe('POST /:providerId/usage-auth/complete', () => {
   it('connects with the pasted code#state, exchanging the stashed verifier once', async () => {

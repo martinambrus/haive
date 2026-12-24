@@ -90,6 +90,7 @@ const GETS: Record<string, unknown> = {
   '/admin/config/model-identity-strict': on,
   '/admin/config/claude-project-settings-protection': on,
   '/admin/config/gemini-project-settings-protection': on,
+  '/admin/config/claude-usage-profile-scope-only': { enabled: false },
   '/admin/config/max-agents-per-task': { maxAgentsPerTask: 4 },
   '/admin/config/attachment-max-bytes': { maxBytes: 10_485_760 },
   '/admin/config/prompt-caching-1h': on,
@@ -478,6 +479,24 @@ describe('admin page: allowlist editors during a save', () => {
       expect(net.calls.some((call) => call.method === 'PUT' && call.path === PATH)).toBe(true);
     });
   }
+});
+
+describe('admin page: Claude usage login scope', () => {
+  it('renders the switch off and saves both directions', async () => {
+    const view = await mount(on);
+    expect(findSwitch(view, /Claude usage login scope/).props.checked).toBe(false);
+    for (const enabled of [true, false]) {
+      fire.check(findSwitch(view, /Claude usage login scope/), enabled);
+      view.draw();
+      await view.flush();
+      expect(net.calls).toContainEqual({
+        method: 'PUT',
+        path: '/admin/config/claude-usage-profile-scope-only',
+        body: { enabled },
+      });
+      expect(findSwitch(view, /Claude usage login scope/).props.checked).toBe(enabled);
+    }
+  });
 });
 
 describe('admin page: Claude project settings protection', () => {

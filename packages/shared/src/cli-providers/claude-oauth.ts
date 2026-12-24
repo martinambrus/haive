@@ -31,8 +31,9 @@ const CLAUDE_OAUTH_AUTHORIZE_URL = 'https://claude.ai/oauth/authorize';
 const CLAUDE_OAUTH_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
 const CLAUDE_OAUTH_REDIRECT_URI = 'https://platform.claude.com/oauth/code/callback';
 // MUST include user:profile (the scope the usage endpoint enforces). The full set drifts
-// across CLI releases (2->3->4->5 scopes); we request the canonical 3 and only assert
-// membership of user:profile, never an exact-array match.
+// across CLI releases (2->3->4->5 scopes); we request the canonical 3 by default (only
+// user:profile under the admin usage-scope-only switch) and only assert membership of
+// user:profile, never an exact-array match.
 const CLAUDE_OAUTH_SCOPE = 'org:create_api_key user:profile user:inference';
 const REQUIRED_USAGE_SCOPE = 'user:profile';
 
@@ -72,13 +73,17 @@ export function createClaudePkceChallenge(): ClaudePkceChallenge {
 
 /** Authorize URL the user opens in their own browser; `code=true` makes the callback
  *  page render the result as `code#state` for them to copy-paste back. */
-export function buildClaudeAuthorizeUrl(challenge: string, state: string): string {
+export function buildClaudeAuthorizeUrl(
+  challenge: string,
+  state: string,
+  usageScopeOnly = false,
+): string {
   const u = new URL(CLAUDE_OAUTH_AUTHORIZE_URL);
   u.searchParams.set('code', 'true');
   u.searchParams.set('client_id', CLAUDE_OAUTH_CLIENT_ID);
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('redirect_uri', CLAUDE_OAUTH_REDIRECT_URI);
-  u.searchParams.set('scope', CLAUDE_OAUTH_SCOPE);
+  u.searchParams.set('scope', usageScopeOnly ? REQUIRED_USAGE_SCOPE : CLAUDE_OAUTH_SCOPE);
   u.searchParams.set('code_challenge', challenge);
   u.searchParams.set('code_challenge_method', 'S256');
   u.searchParams.set('state', state);
