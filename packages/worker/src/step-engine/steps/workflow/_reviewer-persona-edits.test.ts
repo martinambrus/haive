@@ -131,7 +131,7 @@ describe('checkReviewerPersonas', () => {
     await symlink('/etc/hostname', join(tree, SECURITY));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
       state: 'edited',
-      edits: [{ id: 'security-code-reviewer', rel: SECURITY, change: 'added' }],
+      edits: [{ id: 'security-code-reviewer', rel: SECURITY, change: 'added', link: true }],
     });
   });
 
@@ -316,12 +316,26 @@ describe('checkReviewerPersonas with persona paths committed as links', () => {
     });
   });
 
-  it('says a linked directory is a link in the gate row', () => {
+  it('marks a linked persona file the change removed as a link', async () => {
+    await put(`${SHARED}/peer-reviewer.md`, persona('BEFORE'), root);
+    await linkBase(PEER, `../../${SHARED}/peer-reviewer.md`, SHARED);
+    await rm(join(tree, PEER));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'peer-reviewer', rel: PEER, change: 'removed', link: true }],
+    });
+  });
+
+  it('promises no fork-point copy behind a link, and calls it a path', () => {
     const row = reviewerPersonasRow({
       state: 'edited',
-      edits: [{ rel: DIR, change: 'edited', link: true }],
+      edits: [{ rel: DIR, change: 'removed', link: true }],
     });
-    expect(row?.body).toContain('`.claude/agents` (a link; judging seats follow no link): edited.');
+    expect(row?.detail).toBe('1 reviewer persona path differs from the fork point');
+    expect(row?.body).toContain(
+      '`.claude/agents` (a link): removed. Judging seats follow no link, so nothing behind it judged this change.',
+    );
+    expect(row?.body).not.toContain('removed. Judging seats receive the fork-point copy');
   });
 });
 

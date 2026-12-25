@@ -45,7 +45,8 @@ export interface ReviewerPersonaEdit {
   rel: string;
   /** `added` has no fork-point copy; a removed file can still supply a fork-point persona. */
   change: 'edited' | 'added' | 'removed';
-  /** `rel` is a link where a persona directory goes. */
+  /** `rel` is a link, on the fork point's side or the worktree's: a persona file, or a directory
+   *  where persona files go. */
   link?: true;
 }
 
@@ -153,7 +154,7 @@ export async function checkReviewerPersonas(
       continue;
     }
     const linkEdit = (at: string, change: ReviewerPersonaEdit['change']): ReviewerPersonaEdit =>
-      at === rel ? { id, rel, change } : { rel: at, change, link: true };
+      at === rel ? { id, rel, change, link: true } : { rel: at, change, link: true };
     if (workLink !== null) {
       links.push(linkEdit(workLink.at, atFork.has(workLink.at) ? 'edited' : 'added'));
     }
@@ -226,6 +227,13 @@ const WHAT_HAPPENED: Record<ReviewerPersonaEdit['change'], string> = {
   removed: 'removed. Judging seats receive the fork-point copy when they receive a persona at all.',
 };
 
+/** A link has no copy to give: judging seats follow none, on either side. */
+const LINK_HAPPENED: Record<ReviewerPersonaEdit['change'], string> = {
+  edited: 'changed',
+  added: 'added',
+  removed: 'removed',
+};
+
 /** The gate row, or null when there is nothing to say: no persona differs, or nothing was checked. */
 export function reviewerPersonasRow(
   check: ReviewerPersonaCheck | undefined,
@@ -248,18 +256,20 @@ export function reviewerPersonasRow(
     };
   }
   const count = check.edits.length;
+  const noun = check.edits.some((e) => e.link) ? 'path' : 'file';
   return {
     label: 'Reviewer personas',
     status: 'warn',
     statusLabel: 'EDITED',
-    detail: `${count} reviewer persona ${count === 1 ? 'file differs' : 'files differ'} from the fork point`,
+    detail: `${count} reviewer persona ${count === 1 ? `${noun} differs` : `${noun}s differ`} from the fork point`,
     body: [
       'Judging seats, when they receive a persona at all, receive a copy from the commit this task branched from. This comparison shows which files differ; it does not establish that a persona was used. Read these edits as part of the change.',
       '',
-      ...check.edits.map((e) => {
-        const note = e.link ? ' (a link; judging seats follow no link)' : '';
-        return `- \`${e.rel}\`${note}: ${WHAT_HAPPENED[e.change]}`;
-      }),
+      ...check.edits.map((e) =>
+        e.link
+          ? `- \`${e.rel}\` (a link): ${LINK_HAPPENED[e.change]}. Judging seats follow no link, so nothing behind it judged this change.`
+          : `- \`${e.rel}\`: ${WHAT_HAPPENED[e.change]}`,
+      ),
     ].join('\n'),
     defaultOpen: true,
   };
