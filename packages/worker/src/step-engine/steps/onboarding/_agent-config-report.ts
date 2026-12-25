@@ -271,7 +271,8 @@ const WORD_START = String.raw`(?<![^\s"'\x60=(){}\[\],;|&<>])`;
 const URL_LIKE = new RegExp(
   [
     String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
-    String.raw`(?<![a-z0-9+.-])mailto:${REST}`,
+    // stops at shell syntax, so a pipe glued to the address stays visible
+    String.raw`(?<![a-z0-9+.-])mailto:(?:\[env value\]|(?!&&|\$\()[^\s|;<>\x60])*`,
     String.raw`${WORD_START}${SLASHES}(?:[^\s/\\@"'=]{1,256}@)?${HOST}(?![\w.-])${REST}`,
     // userinfo without a scheme: with a password, or before a path (an email or `pkg@1.2.3` is neither)
     String.raw`${WORD_START}[^\s/\\@:"'=(){}\[\],;|&<>\x60]{1,256}(?::[^\s/\\@"']{0,256}@${HOST}(?![\w.-])|@${HOST}(?=[/?#]))${REST}`,

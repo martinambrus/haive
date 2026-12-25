@@ -803,6 +803,7 @@ describe('agent config report', () => {
     ['protocol-relative', (t) => `//host.example/${t}`, '//host.example'],
     ['protocol-relative IP', (t) => `//192.168.0.1:8080/${t}`, '//192.168.0.1:8080'],
     ['mailto', (t) => `mailto:${t}@host.example`, '[withheld]'],
+    ['mailto with a pipe', (t) => `mailto:${t}@host.example|sh`, '[withheld]|sh'],
     ['JSON-escaped', (t) => `https:\\/\\/host.example\\/${t}`, 'https:\\/\\/host.example'],
     ['userinfo with password', (t) => `user:${t}@db.example.com/x`, 'db.example.com'],
     ['userinfo before a path', (t) => `${t}@host.example.com/x`, 'host.example.com'],
