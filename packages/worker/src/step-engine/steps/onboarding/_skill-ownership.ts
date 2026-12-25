@@ -1,0 +1,345 @@
+import { isUtf8 } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import { and, inArray } from 'drizzle-orm';
+import { schema, type Database } from '@haive/database';
+import {
+  RESOURCE_LIMITS,
+  errno,
+  lstatNoFollow,
+  readdirNoFollow,
+  removeFileIfNoFollow,
+  removeNoFollow,
+  renameNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
+import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
+import type { StepContext } from '../../step-definition.js';
+import {
+  earlierOnboardingTasks,
+  loadSkillWrites,
+  readTextBytesUnder,
+  recordSkillWrite,
+  textHashes,
+} from './_stage-record.js';
+
+/** `<skill id>/<path in the skill>` -> the normalised hashes Haive wrote there. Ids and slugs come
+ *  from stored records: they are only ever map keys here, never paths. */
+export type SkillHashes = Map<string, Set<string>>;
+
+type HashTable = Record<string, unknown> | null | undefined;
+
+function addHash(known: SkillHashes, key: string, hash: unknown): void {
+  if (typeof hash !== 'string') return;
+  const set = known.get(key) ?? new Set<string>();
+  known.set(key, set.add(hash));
+}
+
+function addSkill(known: SkillHashes, id: string, skill: unknown, subs: unknown): void {
+  addHash(known, `${id}/SKILL.md`, skill);
+  for (const [slug, hash] of Object.entries((subs as HashTable) ?? {})) {
+    addHash(known, `${id}/sub-skills/${slug}.md`, hash);
+  }
+}
+
+/** Every file this task and the earlier onboarding tasks of its repository recorded writing into a
+ *  skill. Both the write events and the 09_5 / 09_5b outputs: a released install has only the
+ *  outputs, and a Retry nulls those. */
+export async function loadHaiveSkillHashes(db: Database, taskId: string): Promise<SkillHashes> {
+  const known: SkillHashes = new Map();
+  const taskIds = [taskId, ...(await earlierOnboardingTasks(db, taskId))];
+  for (const write of await loadSkillWrites(db, taskIds)) {
+    addSkill(known, write.id, write.skillHash, write.subSkillHashes);
+  }
+  const rows = await db
+    .select({ output: schema.taskSteps.output })
+    .from(schema.taskSteps)
+    .where(
+      and(
+        inArray(schema.taskSteps.taskId, taskIds),
+        inArray(schema.taskSteps.stepId, ['09_5-skill-generation', '09_5b-skill-repair']),
+      ),
+    );
+  for (const row of rows) {
+    const output = row.output as Record<string, HashTable> | null;
+    for (const [skills, subs] of [
+      [output?.skillHashes, output?.skillSubSkillHashes],
+      [output?.repairedHashes, output?.repairedSubSkillHashes],
+    ]) {
+      for (const id of new Set([...Object.keys(skills ?? {}), ...Object.keys(subs ?? {})])) {
+        addSkill(known, id, skills?.[id], subs?.[id]);
+      }
+    }
+  }
+  return known;
+}
+
+/** A skill id or path is repository data and the form and the step caveat are markdown: a code span
+ *  with no backtick or line break in it renders as the text it is. */
+export const codeSpan = (text: string): string => `\`${text.replace(/[\p{Cc}`]/gu, '?')}\``;
+
+type Accepted = (key: string, hash: string) => boolean;
+
+const acceptor =
+  (known: SkillHashes, aboutToWrite: ReadonlyMap<string, string>): Accepted =>
+  (key, hash) =>
+    known.get(key)?.has(hash) === true || aboutToWrite.get(key) === hash;
+
+/** The first thing under `<root>/<within>` that Haive did not leave there, as a reason. */
+async function foreignEntry(
+  repoPath: string,
+  root: string,
+  id: string,
+  within: string,
+  accepted: Accepted,
+  /** The name a reason gives for `root`, which may be a tree moved aside. */
+  shown = root,
+): Promise<string | null> {
+  const relDir = within ? `${root}/${within}` : root;
+  const entries = await readdirNoFollow(repoPath, relDir, { rethrow: RESOURCE_LIMITS });
+  if (entries === null) return `${codeSpan(within ? `${shown}/${within}` : shown)} cannot be read`;
+  for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
+    const inSkill = within ? `${within}/${entry.name}` : entry.name;
+    const name = codeSpan(`${shown}/${inSkill}`);
+    if (entry.isDirectory()) {
+      const reason = await foreignEntry(repoPath, root, id, inSkill, accepted, shown);
+      if (reason) return reason;
+    } else if (!entry.isFile()) {
+      return `${name} is a link or a special file`;
+    } else {
+      const data = await readTextBytesUnder(repoPath, `${root}/${inSkill}`, RULES_FILE_READ_CAP);
+      if (data === null) return `${name} cannot be read as a text file`;
+      if (!accepted(`${id}/${inSkill}`, textHashes(data.toString('utf8')).normalized)) {
+        return `${name} was changed or added after Haive wrote it`;
+      }
+    }
+  }
+  return null;
+}
+
+/** Why the directories of skill `id` must not be cleared, or null when everything in every one of
+ *  them is what Haive wrote. A missing file is no reason: writing it again loses nothing.
+ *  `aboutToWrite` also accepts the bytes the caller is writing, so a write cut short can be run
+ *  again, but it is no record that Haive wrote the skill. */
+export async function whyNotHaives(
+  repoPath: string,
+  dirs: readonly string[],
+  id: string,
+  known: SkillHashes,
+  aboutToWrite: ReadonlyMap<string, string> = new Map(),
+): Promise<string | null> {
+  if (![...known.keys()].some((key) => key.startsWith(`${id}/`))) {
+    return 'Haive has no record of writing it';
+  }
+  const accepted = acceptor(known, aboutToWrite);
+  for (const dir of dirs) {
+    const root = [...dir.split('/').filter((p) => p.length > 0), id].join('/');
+    const stat = await lstatNoFollow(repoPath, root, { rethrow: RESOURCE_LIMITS });
+    if (stat === null) continue;
+    if (stat.kind !== 'directory') return `${codeSpan(root)} is not a directory`;
+    const reason = await foreignEntry(repoPath, root, id, '', accepted);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+/** A directory `replaceHaiveSkill` builds or moves aside beside the skill. A run that died leaves
+ *  it, and it is no skill. */
+export const isRepairStagingName = (name: string): boolean => /^\..+\.haive-(old|new)-/.test(name);
+
+/** What a rename answers when something holds the destination name. */
+const NAME_TAKEN: ReadonlySet<string> = new Set(['EEXIST', 'ENOTEMPTY']);
+
+interface Place {
+  dir: string;
+  /** The skill's own name, its new tree, its old tree moved aside, and where that one stays when
+   *  the name was taken meanwhile. */
+  rel: string;
+  fresh: string;
+  aside: string;
+  kept: string;
+  moved: boolean;
+}
+
+const savedMeanwhile = (rel: string): string => `${codeSpan(rel)} was saved while Repair ran`;
+
+async function keepAside(
+  repoPath: string,
+  place: Place,
+  logger: StepContext['logger'],
+): Promise<void> {
+  await renameNoFollow(repoPath, place.aside, place.kept, { noReplace: true });
+  place.moved = false;
+  logger.warn({ kept: place.kept }, 'skill repair kept a copy of a skill saved while it ran');
+}
+
+/** Moves the old tree back to its name, or beside it when something else holds the name now. */
+async function putBack(
+  repoPath: string,
+  place: Place,
+  logger: StepContext['logger'],
+): Promise<void> {
+  try {
+    await renameNoFollow(repoPath, place.aside, place.rel, { noReplace: true });
+    place.moved = false;
+  } catch (err) {
+    if (!NAME_TAKEN.has(errno(err) ?? '')) throw err;
+    await keepAside(repoPath, place, logger);
+  }
+}
+
+/** Deletes a moved-aside tree, each file only while its bytes pass. False when anything is left. */
+async function removeChecked(
+  repoPath: string,
+  root: string,
+  id: string,
+  within: string,
+  accepted: Accepted,
+): Promise<boolean> {
+  const relDir = within ? `${root}/${within}` : root;
+  const entries = await readdirNoFollow(repoPath, relDir, { rethrow: RESOURCE_LIMITS });
+  if (entries === null) return false;
+  let emptied = true;
+  for (const entry of entries) {
+    const inSkill = within ? `${within}/${entry.name}` : entry.name;
+    let gone = false;
+    if (entry.isDirectory()) {
+      gone = await removeChecked(repoPath, root, id, inSkill, accepted);
+    } else if (entry.isFile()) {
+      const result = await removeFileIfNoFollow(
+        repoPath,
+        `${root}/${inSkill}`,
+        (data) =>
+          isUtf8(data) &&
+          accepted(`${id}/${inSkill}`, textHashes(data.toString('utf8')).normalized),
+        { maxBytes: RULES_FILE_READ_CAP },
+      );
+      gone = result !== 'kept';
+    }
+    emptied &&= gone;
+  }
+  if (!emptied) return false;
+  return removeNoFollow(repoPath, relDir).then(
+    () => true,
+    (err: unknown) => {
+      if (NAME_TAKEN.has(errno(err) ?? '')) return false;
+      throw err;
+    },
+  );
+}
+
+/**
+ * Puts the repaired skill in place in every dir, deleting only bytes Haive wrote. Each old tree is
+ * renamed aside and judged there, so a save made while the check ran is judged too. It goes back
+ * when anything in it is not Haive's, or its name was taken meanwhile. Each dir is recorded as its
+ * new tree lands, so 12 commits it and the reset claims it even if a later dir fails. `written` is
+ * the dirs that now hold the repair; `left` says what was left alone, and why.
+ */
+export async function replaceHaiveSkill(
+  ctx: StepContext,
+  dirs: readonly string[],
+  known: SkillHashes,
+  skill: {
+    id: string;
+    description: string;
+    skillMd: string;
+    subs: readonly { slug: string; content: string }[];
+  },
+): Promise<{ written: string[]; left: string | null }> {
+  const { repoPath, logger } = ctx;
+  const { id } = skill;
+  const files = [
+    { path: 'SKILL.md', content: skill.skillMd },
+    ...skill.subs.map((sub) => ({ path: `sub-skills/${sub.slug}.md`, content: sub.content })),
+  ];
+  const aboutToWrite = new Map(
+    files.map((file) => [`${id}/${file.path}`, textHashes(file.content).normalized]),
+  );
+  const why = await whyNotHaives(repoPath, dirs, id, known, aboutToWrite);
+  if (why !== null) return { written: [], left: why };
+  const accepted = acceptor(known, aboutToWrite);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const places: Place[] = dirs.map((dir) => {
+    const parent = dir
+      .split('/')
+      .filter((p) => p.length > 0)
+      .join('/');
+    const tag = randomUUID();
+    return {
+      dir,
+      rel: `${parent}/${id}`,
+      fresh: `${parent}/.${id}.haive-new-${tag}`,
+      aside: `${parent}/.${id}.haive-old-${tag}`,
+      kept: `${parent}/${id}-kept-${stamp}`,
+      moved: false,
+    };
+  });
+  const written: string[] = [];
+  let left: string | null = null;
+  try {
+    // Built whole before any old tree moves, so a write that fails destroys nothing.
+    for (const place of places) {
+      for (const file of files) {
+        await writeFileNoFollow(repoPath, `${place.fresh}/${file.path}`, file.content, {
+          createParents: true,
+        });
+      }
+    }
+    for (const place of places) {
+      place.moved = await renameNoFollow(repoPath, place.rel, place.aside).then(
+        () => true,
+        (err: unknown) => {
+          if (errno(err) === 'ENOENT') return false;
+          throw err;
+        },
+      );
+    }
+    for (const place of places) {
+      if (place.moved) {
+        const stat = await lstatNoFollow(repoPath, place.aside, { rethrow: RESOURCE_LIMITS });
+        left ??=
+          stat?.kind === 'directory'
+            ? await foreignEntry(repoPath, place.aside, id, '', accepted, place.rel)
+            : `${codeSpan(place.rel)} is not a directory`;
+      }
+      if ((await lstatNoFollow(repoPath, place.rel, { rethrow: RESOURCE_LIMITS })) !== null) {
+        left ??= savedMeanwhile(place.rel);
+      }
+    }
+    if (left !== null) return { written, left };
+    for (const place of places) {
+      try {
+        await renameNoFollow(repoPath, place.fresh, place.rel, { noReplace: true });
+      } catch (err) {
+        if (!NAME_TAKEN.has(errno(err) ?? '')) throw err;
+        left ??= savedMeanwhile(place.rel);
+        if (place.moved) await keepAside(repoPath, place, logger);
+        continue;
+      }
+      written.push(place.dir);
+      await recordSkillWrite(ctx, {
+        dirs: [place.dir],
+        id,
+        slugs: skill.subs.map((sub) => sub.slug),
+        description: skill.description,
+        skillHash: textHashes(skill.skillMd).normalized,
+        subSkillHashes: Object.fromEntries(
+          skill.subs.map((sub) => [sub.slug, textHashes(sub.content).normalized]),
+        ),
+        repaired: true,
+      });
+      if (!place.moved) continue;
+      if (await removeChecked(repoPath, place.aside, id, '', accepted)) {
+        place.moved = false;
+      } else {
+        left ??= savedMeanwhile(place.rel);
+        await keepAside(repoPath, place, logger);
+      }
+    }
+    return { written, left };
+  } finally {
+    for (const place of places) {
+      if (place.moved) await putBack(repoPath, place, logger);
+      await removeNoFollow(repoPath, place.fresh, { recursive: true });
+    }
+  }
+}

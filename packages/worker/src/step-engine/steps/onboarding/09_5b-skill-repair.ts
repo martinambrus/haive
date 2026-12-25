@@ -1,4 +1,4 @@
-import { readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { DetectResult, SkillEntry } from '@haive/shared';
@@ -19,7 +19,13 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
+import { loadSkillWrites, writeNoted } from './_stage-record.js';
+import {
+  codeSpan,
+  loadHaiveSkillHashes,
+  replaceHaiveSkill,
+  whyNotHaives,
+} from './_skill-ownership.js';
 import { literal, writtenSkillPaths } from './_stage-paths.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
@@ -101,8 +107,17 @@ interface FailingSkill {
   shrunk: boolean;
 }
 
+/** A failing skill that is not, or no longer, only what Haive wrote: left as it is. */
+interface NotRepairedSkill {
+  skillId: string;
+  reason: string;
+  issues: string[];
+}
+
 interface SkillRepairDetect {
   failingSkills: FailingSkill[];
+  /** Optional: detected payloads are persisted. */
+  notRepaired?: NotRepairedSkill[];
   /** Every enabled provider's skills dir; a repaired skill is rewritten into ALL of them so
    *  divergent mirrors converge (a skill can fail in one mirror and pass in another). */
   skillTargetDirs: string[];
@@ -135,6 +150,8 @@ interface SkillRepairApply {
   /** Set when a repair this step attempted did not land. Lifted verbatim by
    *  computeDegradedNote. Optional: apply outputs are persisted. */
   degradedNote?: string;
+  /** Failing skills left untouched because Haive cannot show it wrote everything in them. */
+  notRepaired?: NotRepairedSkill[];
   /* --- Content hashes of what this pass REWROTE, so the onboarding-artifact reset can tell a
    *  repaired file the user has since edited from one still holding what Haive put there, and
    *  move it aside instead of deleting it. These supersede 09_5's hashes for the same skill, the
@@ -337,7 +354,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     index: 11.5,
     title: 'Skill repair',
     description:
-      'Re-runs only the skills that failed verification: one repair agent per failing skill regenerates a corrected SKILL.md and its sub-skills, then hands back to verification — without re-running the full skill-generation step.',
+      'Re-runs only the skills that failed verification and that Haive wrote and nobody edited since: one repair agent per such skill regenerates a corrected SKILL.md and its sub-skills, then hands back to verification — without re-running the full skill-generation step. Other failing skills are listed as not repaired.',
     requiresCli: true,
     providerSensitive: true,
     // Same corruption risk as 09_5: a weak local model can produce a malformed skill.
@@ -395,7 +412,14 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     }
 
     const failingSkills: FailingSkill[] = [];
+    const notRepaired: NotRepairedSkill[] = [];
+    const known = failingMap.size > 0 ? await loadHaiveSkillHashes(ctx.db, ctx.taskId) : new Map();
     for (const [skillId, issueSet] of failingMap) {
+      const reason = await whyNotHaives(ctx.repoPath, skillTargetDirs, skillId, known);
+      if (reason !== null) {
+        notRepaired.push({ skillId, reason, issues: Array.from(issueSet) });
+        continue;
+      }
       let excerpt: string | null = null;
       for (const dir of skillTargetDirs) {
         const parts = dir.split('/').filter((p) => p.length > 0);
@@ -418,6 +442,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       });
     }
     failingSkills.sort((a, b) => a.skillId.localeCompare(b.skillId));
+    notRepaired.sort((a, b) => a.skillId.localeCompare(b.skillId));
 
     // Generation context for grounding (same sources as 09_5.detect). loadPreviousStepOutput
     // returns the latest round, so 01-env-detect (round 0) resolves on this forked round.
@@ -432,11 +457,16 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       failingSkills.length > 0 ? await collectShortFileTree(ctx.repoPath, scopeExclude) : '';
 
     ctx.logger.info(
-      { targetDirs: skillTargetDirs, failing: failingSkills.length },
+      {
+        targetDirs: skillTargetDirs,
+        failing: failingSkills.length,
+        notRepaired: notRepaired.length,
+      },
       'skill repair detect complete',
     );
     return {
       failingSkills,
+      ...(notRepaired.length > 0 ? { notRepaired } : {}),
       skillTargetDirs,
       framework,
       language,
@@ -514,6 +544,8 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     const repairedSubSkillHashes: Record<string, Record<string, string>> = {};
     const repairedReadmeHashes: Record<string, string> = {};
     const stillFailing: string[] = [];
+    const refused: NotRepairedSkill[] = [];
+    const savedNotes: string[] = [];
     // Per-skill view for the loss note. `stillFailing` is carried to 09_6 for the user to
     // act on, but the step itself still ends green — the note is what says so on the step.
     const outcomes: MinedAgentOutcome[] = [];
@@ -567,24 +599,23 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         content: subSkillToMarkdown(entry.id, sub),
       }));
 
-      for (const dir of targetDirs) {
-        const parts = dir.split('/').filter((p) => p.length > 0);
-        const skillRel = [...parts, failing.skillId].join('/');
-        // Clear the dir before rewriting so stale/broken leaf files from the truncated
-        // generation don't survive and re-fail verification.
-        await removeNoFollow(ctx.repoPath, skillRel, { recursive: true });
-        await writeSkillMirror(ctx, dir, {
-          id: failing.skillId,
-          description: entry.description,
-          skillMd,
-          subs: renderedSubs,
-          repaired: true,
-        });
-      }
       const skillHash = sha256Hex(normalizeContent(skillMd));
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
+      // Asked again here, with fresh records: a person may have edited while the agent ran.
+      const { written, left } = await replaceHaiveSkill(
+        ctx,
+        targetDirs,
+        await loadHaiveSkillHashes(ctx.db, ctx.taskId),
+        { id: failing.skillId, description: entry.description, skillMd, subs: renderedSubs },
+      );
+      if (left !== null && written.length === 0) {
+        refused.push({ skillId: failing.skillId, reason: left, issues: failing.issues });
+        continue;
+      }
+      // A save that landed while the new trees went in: repaired elsewhere, so only a caveat.
+      if (left !== null) savedNotes.push(`${codeSpan(failing.skillId)}: ${left}.`);
       repaired.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
       repairedHashes[failing.skillId] = skillHash;
@@ -618,19 +649,30 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         attempted: detected.failingSkills.length,
         repaired: repaired.length,
         stillFailing: stillFailing.length,
+        refused: refused.length,
       },
       'skill repair apply complete',
     );
+    const detectedNotRepaired = detected.notRepaired ?? [];
+    const notRepaired = [...detectedNotRepaired, ...refused];
+    const notRepairedNote =
+      notRepaired.length > 0
+        ? `Not written by Haive: not repaired: ${notRepaired
+            .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
+            .join('; ')}`
+        : '';
     const degradedNote =
-      [refusalNote, miningLossNote('skill repair', outcomes)].filter(Boolean).join(' ') ||
-      undefined;
+      [refusalNote, miningLossNote('skill repair', outcomes), notRepairedNote, ...savedNotes]
+        .filter(Boolean)
+        .join(' ') || undefined;
     // Lifted verbatim into the step's "What the agent did" panel by `resolveCuratedSummary`, so
     // this recap costs no CLI call. `degradedNote` is a separate column written beside it on the
     // same finalize, so the caveat is deliberately not repeated here — what this says is what the
     // pass DID, and a repair that landed nothing is a sentence worth reading on its own.
     const attempted = detected.failingSkills.length;
     const summary =
-      `Repaired ${repaired.length} of ${attempted} failing skill(s).` +
+      `Repaired ${repaired.length} of ${attempted + detectedNotRepaired.length} failing skill(s).` +
+      (notRepaired.length > 0 ? ` ${notRepaired.length} not written by Haive: not repaired.` : '') +
       (stillFailing.length > 0
         ? ` ${stillFailing.length} still need attention and are left on disk as they were.`
         : '');
@@ -642,6 +684,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       stillFailing,
       attempted,
       ...(degradedNote ? { degradedNote } : {}),
+      ...(notRepaired.length > 0 ? { notRepaired } : {}),
       // After `degradedNote`, so the summariser's 4000-char slice cuts the hashes and keeps the
       // note a person actually reads.
       ...(Object.keys(repairedHashes).length > 0 ? { repairedHashes } : {}),

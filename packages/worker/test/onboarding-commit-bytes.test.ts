@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { COMMIT_BYTES_EVENT, KB_WRITES_EVENT, logger } from '@haive/shared';
+import { COMMIT_BYTES_EVENT, KB_WRITES_EVENT, SKILL_WRITES_EVENT, logger } from '@haive/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
@@ -17,7 +17,7 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 }));
 
 import type { AgentRenderTarget } from '../src/step-engine/steps/onboarding/_agent-templates.js';
-import { commitBytesOf } from '../src/step-engine/steps/onboarding/_stage-record.js';
+import { commitBytesOf, textHashes } from '../src/step-engine/steps/onboarding/_stage-record.js';
 import { ripgrepConfigStep } from '../src/step-engine/steps/onboarding/01_5-ripgrep-config.js';
 import {
   findUnmanagedAgentFiles,
@@ -321,6 +321,27 @@ describe('12 commits what each writing step left (T933)', () => {
       ],
     } as never);
     fake.patch(schema.taskSteps, rows.repair, { detect: detected, output });
+  };
+
+  /** An earlier Haive write of the skill, older than every other record here: 09_5b rewrites only
+   *  what a record covers (T938). */
+  const recordAsHaives = (id: string, skillMd: string, subs: Record<string, string> = {}) => {
+    const hash = (text: string) => textHashes(text).normalized;
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: SKILL_DIRS,
+        id,
+        slugs: Object.keys(subs),
+        description: id,
+        skillHash: hash(skillMd),
+        subSkillHashes: Object.fromEntries(
+          Object.entries(subs).map(([slug, text]) => [slug, hash(text)]),
+        ),
+      },
+      createdAt: new Date(2025, 11, 1),
+    });
   };
 
   const commit = () =>
@@ -628,6 +649,7 @@ describe('12 commits what each writing step left (T933)', () => {
         payload: { path: rel, ...commitBytesOf('# Before\n') },
         createdAt: new Date(2026, 0, 1),
       });
+      recordAsHaives('broken', '# Before\n');
       await repairSkill('broken', ['new']);
       await commit();
       expect(await headText(rel)).toContain('broken');
@@ -661,6 +683,7 @@ describe('12 commits what each writing step left (T933)', () => {
         }
         await git('add', '-A');
         await git('commit', '-qm', 'broken skill');
+        recordAsHaives('broken', '# Before\n', { new: '# Stale\n', old: '# Old\n' });
         await repairSkill('broken', ['new']);
         await change(`.claude/skills/broken/${name}`);
         await commit();

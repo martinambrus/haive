@@ -114,11 +114,19 @@ describe('authoritative empty skill targets', () => {
   ])('retains generation and repair for $label', async ({ dirs, dir }) => {
     const generation = generated(dirs);
     const repair = repaired(dirs);
+    // 09_5's own write record is what lets 09_5b rewrite the skill.
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    const ids = { taskId: randomUUID(), taskStepId: randomUUID() };
+    const ctx = () => ({ ...ctxFor(), db: fake.db, ...ids }) as never;
     if (dirs === undefined) {
       delete generation.skillTargetDirs;
       delete repair.skillTargetDirs;
     }
-    const written = await skillGenerationStep.apply(ctxFor(), {
+    const written = await skillGenerationStep.apply(ctx(), {
       detected: generation,
       formValues: {},
       llmOutput: { skills: [skill] },
@@ -128,7 +136,7 @@ describe('authoritative empty skill targets', () => {
     } as never);
     expect(written.written.map((row) => row.id)).toEqual(['kept']);
     expect(await readFile(join(root, dir, 'kept/SKILL.md'), 'utf8')).toContain('name: kept');
-    const fixed = await skillRepairStep.apply(ctxFor(), {
+    const fixed = await skillRepairStep.apply(ctx(), {
       detected: repair,
       formValues: {},
       agentMiningResults: [result],

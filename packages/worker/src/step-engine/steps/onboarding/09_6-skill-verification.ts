@@ -23,6 +23,12 @@ import { resolveParallelCap } from '../../_parallel-cap.js';
 import { readFrontmatterFields } from '../_yaml-scalar.js';
 import { isSkillPathId, loadPreviousStepOutput, resolveTaskSkillTargetDirs } from './_helpers.js';
 import { loadSkillWrites } from './_stage-record.js';
+import {
+  codeSpan,
+  isRepairStagingName,
+  loadHaiveSkillHashes,
+  whyNotHaives,
+} from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 
 /** Fallback skills dir when no enabled CLI declares one — passed explicitly to
@@ -103,6 +109,9 @@ export interface SkillVerificationDetect {
   /** Skills with no directory in any mirror: 09_5b's disk scan cannot discover them.
    *  Optional for detected payloads persisted before this field was added. */
   absentSkillIds?: string[];
+  /** Failing skills with a directory that 09_5b will not rewrite, and why. Optional for the
+   *  same reason. */
+  notHaiveSkills?: { skillId: string; reason: string }[];
   brokenStructureIds: string[];
   /** Skills whose SKILL.md exists and is readable but have zero sub-skill files —
    *  the disk-side signal of a truncated/partial 09_5 generation. */
@@ -164,7 +173,7 @@ export async function listSkillDirs(repo: string, skillsDir: string): Promise<st
   if (entries === null) return [];
   // A nested repository's own `.git` is no skill, and 09_5b would delete it to repair it.
   return entries
-    .filter((e) => e.isDirectory() && isSkillPathId(e.name))
+    .filter((e) => e.isDirectory() && isSkillPathId(e.name) && !isRepairStagingName(e.name))
     .map((e) => e.name)
     .sort();
 }
@@ -391,6 +400,17 @@ export const skillVerificationStep: StepDefinition<
     const deficientSubSkillIds = dedupe(
       checks.filter((c) => c.issues.includes(SUBSKILL_DEFICIENCY_ISSUE)).map((c) => c.skillId),
     );
+    const failingIds = dedupe(checks.filter((c) => !c.passed).map((c) => c.skillId)).filter((id) =>
+      diskIds.has(id),
+    );
+    const notHaiveSkills: { skillId: string; reason: string }[] = [];
+    if (failingIds.length > 0) {
+      const known = await loadHaiveSkillHashes(ctx.db, ctx.taskId);
+      for (const skillId of failingIds) {
+        const reason = await whyNotHaives(ctx.repoPath, skillTargetDirs, skillId, known);
+        if (reason !== null) notHaiveSkills.push({ skillId, reason });
+      }
+    }
     ctx.logger.info(
       {
         targetDirs: skillTargetDirs,
@@ -419,6 +439,7 @@ export const skillVerificationStep: StepDefinition<
       checks,
       missingFileIds,
       absentSkillIds,
+      ...(notHaiveSkills.length > 0 ? { notHaiveSkills } : {}),
       brokenStructureIds,
       deficientSubSkillIds,
       skillTargetDirs,
@@ -436,7 +457,11 @@ export const skillVerificationStep: StepDefinition<
     if (failing.length === 0) return null;
 
     const absentIds = new Set(detected.absentSkillIds ?? []);
-    const canRepair = failing.some((check) => !absentIds.has(check.skillId));
+    const notHaive = detected.notHaiveSkills ?? [];
+    const keptIds = new Set(notHaive.map((skill) => skill.skillId));
+    const canRepair = failing.some(
+      (check) => !absentIds.has(check.skillId) && !keptIds.has(check.skillId),
+    );
     const body = failing
       .map((c) => `- \`${c.skillsDir}/${c.skillId}\` — ${c.issues.join('; ')}`)
       .join('\n');
@@ -455,6 +480,22 @@ export const skillVerificationStep: StepDefinition<
         defaultOpen: true,
       },
     ];
+    if (notHaive.length > 0) {
+      infoSections.push({
+        title: `${notHaive.length} failing skill(s) Repair will not touch`,
+        body: [
+          ...notHaive.map(({ skillId, reason }) => {
+            const issues = dedupe(
+              failing.filter((c) => c.skillId === skillId).flatMap((c) => c.issues),
+            );
+            return `- ${codeSpan(skillId)}: not written by Haive: not repaired (${reason}). Fails: ${issues.join('; ')}`;
+          }),
+          '',
+          'Regenerate can write over a skill of the same name.',
+        ].join('\n'),
+        defaultOpen: true,
+      });
+    }
     // Decision radio + an optional "CLI for the fix" picker shown only for the two fix
     // routes (visibleWhen decision != accept). Offered only when the user has more than one
     // enabled provider — with 0–1 there is nothing to choose.
@@ -495,7 +536,7 @@ export const skillVerificationStep: StepDefinition<
         'One or more generated skills are missing, structurally broken, or have no',
         'sub-skill leaf docs. Accept them as-is or regenerate the whole library (slow).',
         canRepair
-          ? 'Repair fixes only skills with an existing directory (one agent each — fast).'
+          ? 'Repair fixes only skills with an existing directory that Haive wrote and nobody edited since (one agent each — fast).'
           : '',
         absentIds.size > 0 ? 'Skills absent from every mirror need Regenerate.' : '',
         'After a fix, verification runs again.',

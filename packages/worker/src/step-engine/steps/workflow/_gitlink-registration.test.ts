@@ -326,6 +326,8 @@ describe('stageAllArgs', () => {
       ':(top,exclude,glob)**/.*.haive-tmp-*',
       ':(top,exclude,glob)**/.*.haive-alias-*',
       ':(top,exclude,glob)**/.*.haive-park-*',
+      ':(top,exclude,glob)**/.*.haive-old-*/**',
+      ':(top,exclude,glob)**/.*.haive-new-*/**',
     ]);
   });
 
@@ -338,6 +340,8 @@ describe('stageAllArgs', () => {
       ':(top,exclude,glob)**/.*.haive-tmp-*',
       ':(top,exclude,glob)**/.*.haive-alias-*',
       ':(top,exclude,glob)**/.*.haive-park-*',
+      ':(top,exclude,glob)**/.*.haive-old-*/**',
+      ':(top,exclude,glob)**/.*.haive-new-*/**',
       ':(top,exclude,literal)a',
       ':(top,exclude,literal)b c',
     ]);
