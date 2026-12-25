@@ -1760,18 +1760,9 @@ All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/
 
 (2026-12-25, T920 driver, reviewed by a fresh Sonnet) Result: item 1 commits a skipped file only when it holds the current render or the exact bytes an earlier run recorded writing (`onboarding.generated_writes` events), so a person's edit stays out; item 2 commits KB pages changed inside the failed run's window (baseline event before dispatch, only an end the worker measured counts, so edits during a worker outage stay out); item 3 commits what the upgrade applied or removed before a Retry (exact bytes; an update unticked on the Retry stays out); item 4 the reset claims an earlier run's writes by hash; item 5 a KB page the 09_3 agent deletes is committed as a removal. Accepted risk (as the success path): items 2 and 5 cannot tell the agent from the person inside the run window. Controls: 5 red on the old code (assertion failures), green on the branch (session re-ran 126 worker + 117 api tests).
 
-### T921 · FNF[whole-index-commit-hold] · Gate 3 and the DAG issue commit still commit during a rebase, cherry-pick or revert
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:01Z · last: 2026-12-25T04:52Z · (in review as PR 1685 with T915; items 1-2 FIXED (`b0be9c3b8`, `45377a1b2`): gate 3 and the DAG issue commit refuse during a rebase, cherry-pick or revert, before `add -A`, which had staged and committed conflict markers; a merge stopped inside `rebase -r` counts as the rebase; item 3 FIXED there too (`e12e207b6`: unmerged paths are read before `add -A` and refuse, naming up to three; a resolved and staged merge still concludes; the read runs with no operation open too, since a squash merge or stash pop leaves conflicts without one); the knowledge-base and skill commits committing markers of an owned file left conflicted with no operation open (`repo/git-commit.ts` ~:75) [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report)) · was: open 2026-12-25 · kind: fix · found: T915 driver (TASKS_02), code read, not reproduced · priority: P3
-
-Both PRE-EXISTING, paths under `worker/src/`.
-
-1. Gate 3 with staged changes commits during a rebase, cherry-pick or revert: `repo/git-commit.ts` ~:80 skips the state read for a whole-index commit (caller `step-engine/steps/workflow/10-gate-3-commit.ts` ~:817). During a rebase the commit lands on a detached HEAD. Fix: read `gitOperationMarker` before the commit, as the scoped path does after T915, and refuse with the same wording. Read `docs/architecture/workflow-commits.md` (the submit tree re-check) first; reproduce on a real-git fixture.
-2. The DAG issue commit has no operation check (`step-engine/dag-executor.ts` ~:597). Same fix.
-
 ### T922 · FNF[stored-objects-ancestry] · Ancestry reads outside project-state still honour replace refs and grafts
 
-status: open 2026-12-25 · kind: fix bundle (low) · found: T918 driver (TASKS_02, PR 1682) · priority: P4
+status: open 2026-12-25 (items 1-2 [parked: diminishing returns] 2026-12-25 by TASKS_02 after #1685 merged: the same threat model as items 3-4, since planting a graft or replace ref needs write access to `.git`, which the sandbox masks, and the runtime-container route is T903's design; item 2's recommendation is keep (git's own merge honours grafts too); owner rule 2026-11-14; resume on a user report, a measured failure or a T903 decision) · kind: fix bundle (low) · found: T918 driver (TASKS_02, PR 1682) · priority: P4
 
 All PRE-EXISTING, paths under `packages/worker/src/`; the fork-point and project-state readers use `STORED_OBJECTS_GIT_ENV` (`repo/stored-objects.ts`) since T811, T904 and T918.
 
@@ -1796,15 +1787,6 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 
 - item 4 +1 (C1): a retried `09_5b` finds the repaired skill passing and reports nothing, so its new sub-skills and removals are not staged (`steps/onboarding/_stage-paths.ts` ~:207-224). PRE-EXISTING. Needs item 4's records of skill writes.
 - Options (ledger `NI/t911/ledger.md`): item 3 (a, recommended) 12 also commits pages the new `INDEX.md` links that an earlier onboarding of the repository recorded writing; item 4 (a, recommended) record 09_5/09_5b writes and commit first-run skills, listed in the README; item 5 (a, recommended) 11b also runs when the KB trees are dirty.
-
-### T915 · FNF[commit-operation-probe] · Other commit paths probe MERGE_HEAD by ref and go through mid-rebase
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:20Z · last: 2026-12-25T04:52Z · (in review as PR 1685 with T921: every MERGE_HEAD probe reads the git dir entry, not a ref; the knowledge-base, skill and Run app commits hold on every state in the shared list) · was: open 2026-12-25 · kind: fix · found: T914 driver (TASKS_02), code read, not reproduced · priority: P4
-
-Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T914.
-
-1. `repo/git-commit.ts` ~:69 and `repo/git-preview.ts` ~:183 (also `plan/merge.ts` ~:334, `step-engine/steps/plan/01-plan-merge.ts` ~:216, `step-engine/merge-resolver.ts` ~:1094) probe `rev-parse -q --verify MERGE_HEAD`, which a branch or tag named `MERGE_HEAD` also satisfies. The merge paths create the merge themselves, so check each before changing it.
-2. `gitCommitStaged` (`repo/git-commit.ts` ~:50) refuses a scoped commit only during a merge (git itself refuses during a cherry-pick), so it would commit during a rebase or revert, through `step-engine/steps/workflow/_kb-commit.ts` ~:71 and `11d-skill-sync.ts` ~:558. Fix: read `gitOperationMarker` as `commitRecorded` does after PR 1671. Reproduce first.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
@@ -4655,6 +4637,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T915 + T921 — every commit path reads git's operation state from the git dir, not a MERGE_HEAD ref; the knowledge-base, skill and Run app commits hold on every state in the shared list; gate 3 and the DAG issue commit refuse during a rebase, cherry-pick or revert (before `add -A`, which had committed conflict markers) and over unmerged paths, naming up to three; T921's owned-file case stays [parked: diminishing returns] — PR #1685 (`c541c1865`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (rebased once over #1682's `revParse`); worker only
 
 T926 — the agent-config consent preview hides what a URL cut leaves of an env value (a value holding a space, `mailto:<a>;<b>`), keeps a withheld URL's piped command (`curl https://h [withheld]|sh`), marks a glued `&`, and matches the `url` field against env hosts written with a default port or in Unicode (the written host shows only where it reads as the marked origin, else the whole host is hidden; a short host such as `acme.io:443` included); fuzz 3x60,000 newly shows no env value part; T929 filed, parked — PR #1689 (`4760b78ff`), 2026-12-25, by TASKS_02; Greptile 5/5 after two rounds plus one review round, CI 24/24; worker only
 
