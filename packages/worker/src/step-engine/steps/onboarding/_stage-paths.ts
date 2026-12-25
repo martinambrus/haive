@@ -35,6 +35,7 @@ import {
   type KbReviewBaseline,
   type LeftContent,
 } from './_stage-record.js';
+import { loadHaiveReadmeHashes, mayReplaceReadme } from './_skill-ownership.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 
@@ -695,6 +696,13 @@ export async function collectOnboardingStagePaths(
   );
   const listed = new Set([...latestFiles.values()].flat());
   for (const rel of listed) add.add(rel);
+
+  // A README a step left alone stays the person's unless a later write made it Haive's.
+  const kept = [skills, repair?.output].flatMap((o) => strings(field(o, 'keptReadmeDirs')));
+  for (const dir of filterCatalogSkillDirs(kept)) {
+    const known = () => loadHaiveReadmeHashes(db, taskId);
+    if (!(await mayReplaceReadme(repoPath, dir, null, known))) add.delete(`${dir}/README.md`);
+  }
 
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);

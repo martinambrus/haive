@@ -6,7 +6,7 @@ import {
 } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { DetectResult, SkillEntry } from '@haive/shared';
-import { mapWithConcurrency } from '@haive/shared';
+import { mapWithConcurrency, normalizeContent, sha256Hex } from '@haive/shared';
 import type { AgentMiningDispatch, StepContext, StepDefinition } from '../../step-definition.js';
 import { resolveParallelCap } from '../../_parallel-cap.js';
 import {
@@ -42,6 +42,12 @@ import {
   subSkillToMarkdown,
 } from '../onboarding/09_5-skill-generation.js';
 import { listSkillDirs, loadBundleSkillIds } from '../onboarding/09_6-skill-verification.js';
+import {
+  keptReadmeNote,
+  loadHaiveReadmeHashes,
+  mayReplaceReadme,
+} from '../onboarding/_skill-ownership.js';
+import { recordSkillIndexWrite } from '../onboarding/_stage-record.js';
 import { readDiskSkillSummaries } from '../onboarding/09_5b-skill-repair.js';
 import type { SkillSyncOp } from './11-phase-8-learning.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
@@ -103,6 +109,8 @@ interface SkillSyncApply {
    *  standing, an index the user later writes there is deleted as old onboarding output.
    *  OPTIONAL: an output persisted before this existed must still be readable. */
   indexRemovedDirs?: string[];
+  /** Target dirs whose `README.md` was left because it is not Haive's. */
+  keptReadmeDirs?: string[];
   /** Skill ids whose agent returned nothing usable — left untouched (an update keeps
    *  the prior skill; a new one is simply not created). */
   skipped: string[];
@@ -513,18 +521,26 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
 
     // Rebuild the README index from the current on-disk set so it reflects adds/removes.
     const indexRemovedDirs: string[] = [];
+    const keptReadmeDirs: string[] = [];
+    const knownReadmes = () => loadHaiveReadmeHashes(ctx.db, ctx.taskId);
     if (generated.length > 0 || removed.length > 0) {
       for (const dir of targetDirs) {
         const summaries = await readDiskSkillSummaries(worktree, dir);
         const parts = dir.split('/').filter((p) => p.length > 0);
         const wa = workspaceAnchor(worktree);
         const readmeRel = `${wa.prefix}${[...parts, 'README.md'].join('/')}`;
-        if (summaries.length === 0) {
+        const readme = summaries.length === 0 ? null : skillsReadmeMarkdown(summaries, dir);
+        if (!(await mayReplaceReadme(worktree, dir, readme, knownReadmes))) {
+          keptReadmeDirs.push(dir);
+          continue;
+        }
+        if (readme === null) {
           await removeNoFollow(wa.anchor, readmeRel);
           indexRemovedDirs.push(dir);
           continue;
         }
-        await writeFileNoFollow(wa.anchor, readmeRel, skillsReadmeMarkdown(summaries, dir), {
+        await recordSkillIndexWrite(ctx, dir, sha256Hex(normalizeContent(readme)));
+        await writeFileNoFollow(wa.anchor, readmeRel, readme, {
           createParents: true,
         });
       }
@@ -573,11 +589,14 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       'skill sync apply complete',
     );
     const degradedNote =
-      [refusalNote, miningLossNote('skill', outcomes)].filter(Boolean).join(' ') || undefined;
+      [refusalNote, miningLossNote('skill', outcomes), keptReadmeNote(keptReadmeDirs)]
+        .filter(Boolean)
+        .join(' ') || undefined;
     return {
       generated,
       removed,
       indexRemovedDirs,
+      ...(keptReadmeDirs.length > 0 ? { keptReadmeDirs } : {}),
       skipped,
       committed,
       commitSha,

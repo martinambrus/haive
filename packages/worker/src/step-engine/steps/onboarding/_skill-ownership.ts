@@ -16,6 +16,7 @@ import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import type { StepContext } from '../../step-definition.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import {
+  loadSkillIndexWrites,
   loadSkillWrites,
   loadWorkflowSkillWrites,
   readTextBytesUnder,
@@ -206,6 +207,59 @@ export function writeHashes(
     ),
   ]);
 }
+
+/** Target dir -> the normalised hashes Haive wrote into its `README.md` index. */
+export async function loadHaiveReadmeHashes(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, Set<string>>> {
+  const known = new Map<string, Set<string>>();
+  const taskIds = await repositoryTaskIds(db, taskId);
+  for (const { dir, hash } of await loadSkillIndexWrites(db, taskIds)) addHash(known, dir, hash);
+  const rows = await db
+    .select({ output: schema.taskSteps.output })
+    .from(schema.taskSteps)
+    .where(
+      and(
+        inArray(schema.taskSteps.taskId, taskIds),
+        inArray(schema.taskSteps.stepId, ['09_5-skill-generation', '09_5b-skill-repair']),
+      ),
+    );
+  for (const row of rows) {
+    const output = row.output as Record<string, HashTable> | null;
+    for (const table of [output?.skillReadmeHashes, output?.repairedReadmeHashes]) {
+      for (const [dir, hash] of Object.entries(table ?? {})) addHash(known, dir, hash);
+    }
+  }
+  return known;
+}
+
+/** Whether `<dir>/README.md` may be replaced by `content`, or removed when `content` is null: it is
+ *  absent, already holds `content`, or holds what Haive wrote. `repoPath` may be a worktree. */
+export async function mayReplaceReadme(
+  repoPath: string,
+  dir: string,
+  content: string | null,
+  loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
+): Promise<boolean> {
+  const wa = workspaceAnchor(repoPath);
+  const rel = `${wa.prefix}${[...dir.split('/').filter((p) => p.length > 0), 'README.md'].join('/')}`;
+  const stat = await lstatNoFollow(wa.anchor, rel, { rethrow: RESOURCE_LIMITS });
+  if (stat === null) return true;
+  if (stat.kind !== 'file') return false;
+  const data = await readTextBytesUnder(wa.anchor, rel, RULES_FILE_READ_CAP);
+  if (data === null) return false;
+  const current = textHashes(data.toString('utf8')).normalized;
+  if (content !== null && current === textHashes(content).normalized) return true;
+  return (await loadKnown()).get(dir)?.has(current) === true;
+}
+
+export const keptReadmeNote = (dirs: readonly string[]): string =>
+  dirs.length === 0
+    ? ''
+    : `Skills index left as it is, not written by Haive: ${dirs
+        .map((dir) => codeSpan(`${dir}/README.md`))
+        .join(', ')}.`;
 
 /** A directory `replaceHaiveSkill` builds or moves aside beside the skill. A run that died leaves
  *  it, and it is no skill. */

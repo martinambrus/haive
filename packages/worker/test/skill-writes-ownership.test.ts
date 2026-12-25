@@ -8,6 +8,9 @@ import { SKILL_WRITES_EVENT, logger, normalizeContent, sha256Hex } from '@haive/
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
+import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
+import { collectOnboardingStagePaths } from '../src/step-engine/steps/onboarding/_stage-paths.js';
+import { skillSyncStep } from '../src/step-engine/steps/workflow/11d-skill-sync.js';
 
 vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: async () => 2 }));
 
@@ -234,5 +237,150 @@ describe('09_5 leaves a skill that is not Haive’s (T942)', () => {
     const third = await generate([], [first, second]);
     expect(keptIds(third)).toEqual(['mine']);
     expect(await read('.claude/skills/mine/SKILL.md')).toBe(MINE);
+  });
+});
+
+const README = '.claude/skills/README.md';
+const MY_README = '# Our skills\n\nwritten by us\n';
+
+const repair = (ids: string[]) =>
+  skillRepairStep.apply(ctx(), {
+    detected: {
+      failingSkills: ids.map((skillId) => ({ skillId, issues: ['broken'] })),
+      skillTargetDirs: DIRS,
+    },
+    formValues: {},
+    iteration: 0,
+    previousIterations: [],
+    agentMiningResults: ids.map((id) => ({
+      agentId: id,
+      status: 'done',
+      output: { skills: [skill(id)] },
+    })),
+  } as never) as Promise<{
+    repaired: string[];
+    keptReadmeDirs?: string[];
+    degradedNote?: string;
+    repairedReadmeHashes?: Record<string, string>;
+  }>;
+
+type Sync = {
+  generated: string[];
+  removed: string[];
+  notWritten?: { skillId: string }[];
+  indexRemovedDirs?: string[];
+  keptReadmeDirs?: string[];
+  degradedNote?: string;
+};
+
+const syncDetected = (worktree: string, targets: string[] = [], removals: string[] = []) => ({
+  targets: targets.map((skillId) => ({
+    kind: 'update',
+    skillId,
+    capability: '',
+    rationale: '',
+    skillMdExcerpt: null,
+  })),
+  removals,
+  skillTargetDirs: DIRS,
+  worktreePath: worktree,
+});
+
+const sync = (detected: ReturnType<typeof syncDetected>) =>
+  skillSyncStep.apply(ctx(detected.worktreePath), {
+    detected,
+    formValues: {},
+    iteration: 0,
+    previousIterations: [],
+    agentMiningResults: detected.targets.map((t) => ({
+      agentId: t.skillId,
+      status: 'done',
+      output: { skills: [skill(t.skillId)] },
+    })),
+  } as never) as Promise<Sync>;
+
+describe('the skills README a person wrote stays (T942)', () => {
+  it('09_5 keeps an edited README, warns and lists its directory', async () => {
+    await put(README, MY_README);
+    const out = await generate(['one']);
+    expect(await read(README)).toBe(MY_README);
+    expect(await read('.gemini/skills/README.md')).toContain('one');
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+    expect(out.degradedNote).toContain('`.claude/skills/README.md`');
+    expect(out.skillReadmeHashes?.['.claude/skills']).toBeUndefined();
+  });
+
+  it('09_5 writes an absent README, records it and replaces it later', async () => {
+    const first = await generate(['one']);
+    const written = await read(README);
+    expect(
+      fake
+        .rows(schema.taskEvents)
+        .filter((e) => e.eventType === 'onboarding.skill_index_writes')
+        .map((e) => e.payload),
+    ).toContainEqual({ dir: '.claude/skills', hash: hash(written) });
+    await generate(['two'], [{ ...first, skillReadmeHashes: {} }]);
+    expect(await read(README)).toContain('two');
+  });
+
+  it.each([
+    ['09_5-skill-generation', 'skillReadmeHashes'],
+    ['09_5b-skill-repair', 'repairedReadmeHashes'],
+  ])('09_5 rewrites a README recorded in a %s output', async (stepId, field) => {
+    await put(README, '# Old index\n');
+    fake.insert(schema.taskSteps, {
+      taskId,
+      stepId,
+      round: 0,
+      output: { [field]: { '.claude/skills': hash('# Old index\n') } },
+    });
+    const out = await generate(['one']);
+    expect(await read(README)).toContain('one');
+    expect(out.keptReadmeDirs).toBeUndefined();
+  });
+
+  it('09_5b keeps an edited README', async () => {
+    await recorded('gen', '# Old generated\n');
+    await put(README, MY_README);
+    const out = await repair(['gen']);
+    expect(out.repaired).toEqual(['gen']);
+    expect(await read(README)).toBe(MY_README);
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+    expect(out.degradedNote).toContain('`.claude/skills/README.md`');
+  });
+
+  it('11d keeps an edited README when it writes', async () => {
+    await recorded('gen', '# Old generated\n');
+    await put(README, MY_README);
+    const out = await sync(syncDetected(repo, ['gen']));
+    expect(out.generated).toEqual(['gen']);
+    expect(await read(README)).toBe(MY_README);
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+    expect(out.degradedNote).toContain('`.claude/skills/README.md`');
+  });
+
+  it('11d keeps an edited README when its removals empty the directory', async () => {
+    await recorded('gen', '# Old generated\n');
+    await put(README, MY_README);
+    const out = await sync(syncDetected(repo, [], ['gen']));
+    expect(out.removed).toEqual(['gen']);
+    expect(await read(README)).toBe(MY_README);
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+    expect(out.indexRemovedDirs).toEqual(['.gemini/skills']);
+  });
+
+  it('the commit plan leaves a kept README out', async () => {
+    await put(README, MY_README);
+    const out = await generate(['one']);
+    fake.insert(schema.taskSteps, {
+      taskId,
+      stepId: '09_5-skill-generation',
+      round: 0,
+      output: out,
+    });
+    const plan = await collectOnboardingStagePaths(repo, fake.db, taskId);
+    expect(plan.add).not.toContain(README);
+    expect(plan.add).toContain('.gemini/skills/README.md');
+    expect(plan.add).toContain('.claude/skills/one/SKILL.md');
   });
 });

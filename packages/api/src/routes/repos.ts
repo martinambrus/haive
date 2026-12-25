@@ -1559,6 +1559,10 @@ function hashTable(value: unknown): Record<string, string> {
   return out;
 }
 
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
 /** A skill id or sub-skill slug a record may name as one path segment. */
 function isSkillSegment(value: unknown): value is string {
   return (
@@ -1688,7 +1692,9 @@ export function collectWrittenCliContent(
         generated?: unknown;
         removed?: unknown;
         indexRemovedDirs?: unknown;
+        keptReadmeDirs?: unknown;
       } | null;
+      const kept = stringList(sync?.keptReadmeDirs);
       const generated = Array.isArray(sync?.generated) ? sync.generated : [];
       const removed = Array.isArray(sync?.removed) ? sync.removed : [];
       const indexRemovedDirs = (
@@ -1713,7 +1719,9 @@ export function collectWrittenCliContent(
         }
         // A removal that emptied the directory DELETED its index, so the earlier claim on
         // that path goes with it — left standing, an index the user writes there is deleted.
-        if (indexRemovedDirs.includes(dir)) entries.delete(`${dir}/README.md`);
+        if (indexRemovedDirs.includes(dir) || kept.includes(dir)) {
+          entries.delete(`${dir}/README.md`);
+        }
         if (generated.length === 0) continue;
         dirs.add(dir);
         for (const skillId of generated) {
@@ -1727,7 +1735,7 @@ export function collectWrittenCliContent(
           entries.set(`${skillDir}/SKILL.md`, null);
           // No slugs are recorded, so `sub-skills` stays unclaimed and is moved aside.
         }
-        entries.set(`${dir}/README.md`, null);
+        if (!kept.includes(dir)) entries.set(`${dir}/README.md`, null);
       }
     } else if (step.stepId === SKILL_REPAIR_STEP_ID) {
       // 09_5b has its OWN shape — `repaired`, skill IDS, with the target dirs in its DETECT
@@ -1743,7 +1751,9 @@ export function collectWrittenCliContent(
         repairedHashes?: unknown;
         repairedSubSkillHashes?: unknown;
         repairedReadmeHashes?: unknown;
+        keptReadmeDirs?: unknown;
       } | null;
+      const kept = stringList(out?.keptReadmeDirs);
       const repaired = out?.repaired;
       // A repair pass that landed NOTHING wrote nothing — every skill it attempted is in
       // `stillFailing`. Scoping its target dirs anyway put directories Haive never touched in
@@ -1780,7 +1790,9 @@ export function collectWrittenCliContent(
           }
         }
         // It rebuilds the index from the on-disk set whenever it repaired anything.
-        if (repaired.length > 0) entries.set(`${dir}/README.md`, repairedReadmeHashes[dir] ?? null);
+        // A kept index is the person's: a claim with no hash would delete it.
+        if (kept.includes(dir)) entries.delete(`${dir}/README.md`);
+        else entries.set(`${dir}/README.md`, repairedReadmeHashes[dir] ?? null);
       }
     } else if (step.stepId === SKILL_WRITES_EVENT) {
       // One record per skill and destination written. One without hashes predates them and claims
@@ -1826,7 +1838,9 @@ export function collectWrittenCliContent(
         skillHashes?: unknown;
         skillSubSkillHashes?: unknown;
         skillReadmeHashes?: unknown;
+        keptReadmeDirs?: unknown;
       } | null;
+      const kept = stringList(gen?.keptReadmeDirs);
       const written = gen?.written;
       if (!Array.isArray(written)) continue;
       // Keyed by skill id and target dir rather than carried on each `written[]` element:
@@ -1877,7 +1891,8 @@ export function collectWrittenCliContent(
           // The index beside them is rebuilt from the cumulative set on every pass and is Haive's
           // too — unclaimed, it would be quarantined out of the directory it describes. Its hash
           // is per DIR, because the render interpolates the directory it is written into.
-          entries.set(`${dir}/README.md`, readmeHashes[dir] ?? null);
+          if (kept.includes(dir)) entries.delete(`${dir}/README.md`);
+          else entries.set(`${dir}/README.md`, readmeHashes[dir] ?? null);
         }
       }
     }

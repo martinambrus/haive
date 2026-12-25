@@ -20,8 +20,21 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
-import { codeSpan, loadHaiveSkillHashes, whyNotWritable, writeHashes } from './_skill-ownership.js';
+import {
+  loadSkillWrites,
+  recordSkillIndexWrite,
+  writeNoted,
+  writeSkillMirror,
+} from './_stage-record.js';
+import {
+  codeSpan,
+  keptReadmeNote,
+  loadHaiveReadmeHashes,
+  loadHaiveSkillHashes,
+  mayReplaceReadme,
+  whyNotWritable,
+  writeHashes,
+} from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { extractFencedJsonObjects, parseJsonLoose } from '../_fenced-json.js';
 import { yamlScalar } from '../_yaml-scalar.js';
@@ -118,6 +131,8 @@ interface SkillGenApply {
   /** Cumulative skills left as they are on disk because Haive cannot show it wrote them.
    *  Optional: apply outputs are persisted. */
   notWritten?: { skillId: string; reason: string }[];
+  /** Target dirs whose `README.md` was left because it is not Haive's. */
+  keptReadmeDirs?: string[];
   /* --- Content hashes of what this step WROTE, so the onboarding-artifact reset can tell a
    *  generated file the user has since edited from one still holding what Haive put there, and
    *  move it aside instead of deleting it. Keyed by skill id / target dir rather than nested in
@@ -1484,6 +1499,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // from the cumulative set on every pass, so only the last pass's bytes are on disk. An earlier
     // hash would name content that no longer exists.
     const skillReadmeHashes: Record<string, string> = {};
+    const keptReadmeDirs: string[] = [];
     if (written.length > 0) {
       // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
       const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
@@ -1511,8 +1527,20 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           if (entry?.kind === 'file') rows.push({ id, title: id, description });
         }
         const readme = skillsReadmeMarkdown(rows, targetDir);
+        const mayWrite = await mayReplaceReadme(ctx.repoPath, targetDir, readme, async () => {
+          const known = await loadHaiveReadmeHashes(ctx.db, ctx.taskId);
+          const previous = prior?.skillReadmeHashes?.[targetDir];
+          if (previous) known.set(targetDir, (known.get(targetDir) ?? new Set()).add(previous));
+          return known;
+        });
+        if (!mayWrite) {
+          keptReadmeDirs.push(targetDir);
+          continue;
+        }
+        const readmeHash = sha256Hex(normalizeContent(readme));
+        await recordSkillIndexWrite(ctx, targetDir, readmeHash);
         await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5');
-        skillReadmeHashes[targetDir] = sha256Hex(normalizeContent(readme));
+        skillReadmeHashes[targetDir] = readmeHash;
       }
     }
 
@@ -1567,7 +1595,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
             .join('; ')}.`
         : '';
     const degradedNote =
-      [refusalNote, coverageNote, keptNote].filter(Boolean).join(' ') || undefined;
+      [refusalNote, coverageNote, keptNote, keptReadmeNote(keptReadmeDirs)]
+        .filter(Boolean)
+        .join(' ') || undefined;
 
     ctx.logger.info(
       {
@@ -1634,6 +1664,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       consecutiveEmpty,
       ...(degradedNote ? { degradedNote } : {}),
       ...(notWritten.length > 0 ? { notWritten } : {}),
+      ...(keptReadmeDirs.length > 0 ? { keptReadmeDirs } : {}),
       // `written` and the hash tables still come LAST, though the pressure that put them there is
       // gone: with a curated `summary` above, `maybeEnqueueStepSummary` never runs for this step
       // and nothing slices this object to 4,000 characters any more. Left in place because the

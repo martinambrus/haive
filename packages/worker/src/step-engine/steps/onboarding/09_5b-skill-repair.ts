@@ -19,10 +19,13 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, writeNoted } from './_stage-record.js';
+import { loadSkillWrites, recordSkillIndexWrite, writeNoted } from './_stage-record.js';
 import {
   codeSpan,
+  keptReadmeNote,
+  loadHaiveReadmeHashes,
   loadHaiveSkillHashes,
+  mayReplaceReadme,
   replaceHaiveSkill,
   whyNotHaives,
 } from './_skill-ownership.js';
@@ -152,6 +155,8 @@ interface SkillRepairApply {
   degradedNote?: string;
   /** Failing skills left untouched because Haive cannot show it wrote everything in them. */
   notRepaired?: NotRepairedSkill[];
+  /** Target dirs whose `README.md` was left because it is not Haive's. */
+  keptReadmeDirs?: string[];
   /* --- Content hashes of what this pass REWROTE, so the onboarding-artifact reset can tell a
    *  repaired file the user has since edited from one still holding what Haive put there, and
    *  move it aside instead of deleting it. These supersede 09_5's hashes for the same skill, the
@@ -623,6 +628,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     }
 
     // Rebuild the README index from the current on-disk set so descriptions stay in sync.
+    const keptReadmeDirs: string[] = [];
     if (repaired.length > 0) {
       const indexable = await indexableSkillFiles(ctx, targetDirs, repaired);
       for (const dir of targetDirs) {
@@ -639,8 +645,17 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Per dir on BOTH counts: the render interpolates the directory, and `summaries` is
         // re-read from that directory's own tree.
         const readme = skillsReadmeMarkdown(summaries, dir);
+        const mayWrite = await mayReplaceReadme(ctx.repoPath, dir, readme, () =>
+          loadHaiveReadmeHashes(ctx.db, ctx.taskId),
+        );
+        if (!mayWrite) {
+          keptReadmeDirs.push(dir);
+          continue;
+        }
+        const readmeHash = sha256Hex(normalizeContent(readme));
+        await recordSkillIndexWrite(ctx, dir, readmeHash);
         await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5b');
-        repairedReadmeHashes[dir] = sha256Hex(normalizeContent(readme));
+        repairedReadmeHashes[dir] = readmeHash;
       }
     }
 
@@ -662,7 +677,13 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
             .join('; ')}`
         : '';
     const degradedNote =
-      [refusalNote, miningLossNote('skill repair', outcomes), notRepairedNote, ...savedNotes]
+      [
+        refusalNote,
+        miningLossNote('skill repair', outcomes),
+        notRepairedNote,
+        ...savedNotes,
+        keptReadmeNote(keptReadmeDirs),
+      ]
         .filter(Boolean)
         .join(' ') || undefined;
     // Lifted verbatim into the step's "What the agent did" panel by `resolveCuratedSummary`, so
@@ -685,6 +706,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       attempted,
       ...(degradedNote ? { degradedNote } : {}),
       ...(notRepaired.length > 0 ? { notRepaired } : {}),
+      ...(keptReadmeDirs.length > 0 ? { keptReadmeDirs } : {}),
       // After `degradedNote`, so the summariser's 4000-char slice cuts the hashes and keeps the
       // note a person actually reads.
       ...(Object.keys(repairedHashes).length > 0 ? { repairedHashes } : {}),
