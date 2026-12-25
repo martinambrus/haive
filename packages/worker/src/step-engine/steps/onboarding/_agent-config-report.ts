@@ -334,12 +334,18 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
+/** A host value as a URL origin shows it: IDNA-encoded and lowercased, without a default port. */
+function hostForm(value: string): string {
+  if (/[\s/\\?#@]/.test(value)) return WITHHELD;
+  return endpointPreview(`http://${value.replace(/:(?:80|443)$/, '')}`).replace(/^http:\/\//, '');
+}
 /** The `url` field: the origin with env values replaced. The origin drops a default port and userinfo
  * and IDNA-encodes the host, so an env value written there is matched in the written text too. */
 function urlPreview(
   value: string,
   env: ReturnType<typeof envReplacer>,
   written: ReturnType<typeof envReplacer>,
+  hosts: ReturnType<typeof envReplacer>,
 ): string {
   const origin = endpointPreview(value);
   if (origin === WITHHELD) return WITHHELD;
@@ -360,6 +366,9 @@ function urlPreview(
     if (shown === origin && marked !== start + host) shown = marked;
     // Else both must mark it, the same way but for a default port.
     else if (shown === origin || marked.replace(/:(?:80|443)$/, '') !== shown) shown = hidden;
+  } else if (shown === origin) {
+    // A value with a default port or a non-ASCII host names the origin that omits or encodes it.
+    shown = hosts.replace(origin);
   }
   // A replay keeps a marked url only in this form, and reads any other one as `[withheld]`.
   return shown.includes('[env value]') && !MARKED_URL.test(shown) ? hidden : shown;
@@ -669,7 +678,10 @@ export function extractAgentConfigReport(
   const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
   // Env forms are derived once per CLI: every source of a CLI shares them, and deriving them again
   // for each source of a repository with many values and sources blocks the worker for seconds.
-  const envForms = new Map<string, { values: string[]; execution: string[]; url: string[] }>();
+  const envForms = new Map<
+    string,
+    { values: string[]; execution: string[]; url: string[]; hosts: string[] }
+  >();
   const envFormsOf = (cli: keyof typeof cliValues) => {
     const known = envForms.get(cli);
     if (known) return known;
@@ -683,8 +695,11 @@ export function extractAgentConfigReport(
     const urlForms = values
       .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
       .filter((form) => form !== WITHHELD && form.length >= 8);
-    const url = [...new Set([...values, ...urlForms])];
-    const forms = { values, execution: [...values, ...cuts], url };
+    const url = new Set([...values, ...urlForms]);
+    const hosts = [...new Set(values.map(hostForm))].filter(
+      (form) => form !== WITHHELD && form.length >= 8 && !url.has(form),
+    );
+    const forms = { values, execution: [...values, ...cuts], url: [...url], hosts };
     envForms.set(cli, forms);
     return forms;
   };
@@ -703,6 +718,7 @@ export function extractAgentConfigReport(
     const replaceRaw = envReplacer(forms.values, rawBudget);
     const replaceUrl = envReplacer(forms.url, envBudget);
     const replaceWritten = envReplacer(forms.url, urlBudget);
+    const replaceHosts = envReplacer(forms.hosts, urlBudget);
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
@@ -850,7 +866,7 @@ export function extractAgentConfigReport(
               if (field === 'url')
                 shown = full()
                   ? ''
-                  : urlPreview(String(definition.url), replaceUrl, replaceWritten);
+                  : urlPreview(String(definition.url), replaceUrl, replaceWritten, replaceHosts);
               else if (field !== 'args' && !cut)
                 shown = full() ? '' : shownCut([shown], replaceExecution, replaceRaw)[0]!;
               detail[field] = (cut ? fallbackSafe : safe)(shown);

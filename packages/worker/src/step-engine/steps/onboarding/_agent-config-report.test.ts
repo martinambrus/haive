@@ -1430,6 +1430,37 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
+  // A URL origin omits a default port and IDNA-encodes a host, in the written text too.
+  it.each([
+    [
+      'its default port',
+      (t: string) => `${t}.example.com:443`,
+      (t: string) => `https://${t}.example.com/x`,
+    ],
+    [
+      'an http default port',
+      (t: string) => `${t}.example.com:80`,
+      (t: string) => `http://${t}.example.com`,
+    ],
+    [
+      'a non-ASCII host',
+      (t: string) => `bücher-${t}.example.com`,
+      (t: string) => new URL(`https://bücher-${t}.example.com/x`).href,
+    ],
+    [
+      'both',
+      (t: string) => `bücher-${t}.example.com:443`,
+      (t: string) => new URL(`https://bücher-${t}.example.com`).href,
+    ],
+  ])('T926 keeps the MCP url host of an env value with %s', (_name, make, write) => {
+    const token = hexToken();
+    const url = write(token);
+    const { report, detail } = mcpDetail({ url, env: { HOOK: make(token) } });
+    expect(detail.url).toBe(`${new URL(url).protocol}//[env value]`);
+    expect(JSON.stringify(report)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it('T926 withholds a cut preview when reading the field as written spends its budget', () => {
     // `args` is read against the shared budget first, so only a single field can spend the other one.
     // A long env value widens what is read around the cut.

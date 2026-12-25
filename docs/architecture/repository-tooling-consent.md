@@ -342,7 +342,8 @@ has its own work budget, and withholds the preview when it runs out. Env values 
 markers and command names are added, a command name inside one goes with it, and a marker at the end
 of one stays. The `url` field matches env values lowercased and as an origin, the form it is shown in.
 The origin drops a default port and userinfo and IDNA-encodes the host, so the field also matches its
-host and port as written: a value found only there is marked in the written text. Where origin and
+host and port as written: a value found only there is marked in the written text. A value written with
+a default port or a non-ASCII host also matches the origin that omits or encodes it. Where origin and
 written text would mark different parts, or a report replay would not read the result, the whole URL
 is `scheme://[env value]`.
 Hook commands and permission entries are not cut: the reviewer must read what a hook sends and
