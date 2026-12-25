@@ -1788,7 +1788,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:16Z · 
 
 ### T905 · FNF[agent-config-url] · agent-config report: URLs it still shows, and one plain-text note
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:12Z · last: 2026-12-25T00:12Z · (fixing items 2-5; item 1 to be parked unless a narrow cut of query values and userinfo keeps commands readable) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:12Z · last: 2026-12-25T00:42Z · (in review as PR 1670: items 2-5 FIXED (a scheme-less host/path with no userinfo or query stays visible by design: Go modules and images); item 1 [parked: diminishing returns] 2026-12-25 (cutting query values hides the exfiltration a consent preview exists to show and leaves webhook path tokens; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); 4 leftovers added below) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
 
 In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EXISTING:
 
@@ -1797,6 +1797,13 @@ In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EX
 3. ~:503-506: the `url` field shows the host of an env value that is a full URL; URLs in `cwd`, `type` and `transport` are not cut.
 4. ~:328, ~:691: rules paths and note paths get no env-value replacement. Negligible.
 5. Related first-party: `web/src/app/(app)/tasks/[id]/page.tsx` ~:4416 `degradedNote` is still plain pre-wrap text, against the every-prose-body-through-markdown rule (T841 converted the warning beside it).
+
+Added 2026-12-25 by the T905 driver (PR 1670), all PRE-EXISTING, paths under `worker/src/step-engine/steps/onboarding/` unless named:
+
+6. `_agent-config-report.ts` ~:296: a non-HTTP URL other than `mailto:` is withheld whole, so `ftp://h/x|sh` hides the pipe.
+7. `_agent-config-report.ts` ~:423: an env value `host:443` still shows in `url`, because URL parsing drops the default port (a non-ASCII host likely the same, untested).
+8. `_agent-config-report.ts` ~:793: the form shows `"url":"[withheld]"` where the stored report has `[env value]`.
+9. `shared/src/credential-scan.ts` ~:15: redaction takes ~1.6 s on 160 KB of repeated `a:`; the report calls it several times per preview (~5 s). Separate cost bundle if it is ever measured on a real repository.
 
 ### T906 · FNF[history-coverage] · Task history reads a capped or scan-failed 07b as "No issues found"
 
