@@ -52,6 +52,7 @@ SQLSTATE 57P01 through a Drizzle cause, propagate unchanged for normal retry han
 The optional fields remain in the public module step contract now that a consumer exists.
 No core step issues or offers a pin by default: this is opt-in through host-issued descriptors
 and the module dispatch seam, with direct issuance currently exercised only by controls.
+A snapshot dispatch takes per-call agent isolation like a live one ([Per-call agent isolation](agent-isolation.md)).
 Rollback must disable new snapshot dispatches and settle queued/live snapshot invocations, while
 retaining a capable worker for every resumable pinned task. Deploying an older worker is unsafe
 while any snapshot work can resume: it ignores the pin and mounts the live checkout. Retain the

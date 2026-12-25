@@ -330,8 +330,8 @@ export interface DispatchRequest {
  * - the kill switch is on;
  * - it is a `kind: 'prompt'` dispatch — the sub-agent kinds rebuild each sub-step's spec worker-side
  *   from `{cwd, extraEnv, effortLevel}` and no step builds one, so they behave exactly as today;
- * - it declares no `file_write` — a tmpfs mask is writable, so an invocation that edits the project's
- *   tree would lose an edit to `.claude/agents/x.md` when the container exits;
+ * - it declares no `file_write` — the mask is a read-only tmpfs, so an invocation that edits the
+ *   project's tree could not edit `.claude/agents/x.md`;
  * - it declares no `subagents` — a dispatch that may spawn native sub-agents keeps the catalog it
  *   spawns from;
  * - neither the prompt (with Haive's own marker blocks stripped) nor any persona body it carries nor
@@ -522,7 +522,7 @@ async function resolveTaskDispatchOnTree(
       sandboxToolchain,
       codexAppServer,
       hasRepo,
-      agentIsolation: snapshotWorkspace ? false : agentIsolation,
+      agentIsolation,
       agentRulesInjection,
       houseRuleSelection,
     }),
@@ -742,11 +742,16 @@ async function resolveAgentIsolation(
   // instructions that would name one do not exist either.
   if (workerTree === null) return { instructionsNameAgentPath: false };
 
-  const namesAgentPath = await instructionsNameAgentPath({
-    workerTree,
-    rulesFile: adapter.rulesFile,
-    rulesFileMode: adapter.rulesFileMode === 'import' ? 'import' : 'native',
-  });
+  const scan = () =>
+    instructionsNameAgentPath({
+      workerTree,
+      rulesFile: adapter.rulesFile,
+      rulesFileMode: adapter.rulesFileMode === 'import' ? 'import' : 'native',
+    });
+  // A pinned tree that vanished mid-scan would read as naming nothing.
+  const namesAgentPath = resolved.snapshotWorkspace
+    ? await withTaskScratchWorkspace(resolved.snapshotRef!.userId, taskId, scan)
+    : await scan();
   if (namesAgentPath) return { instructionsNameAgentPath: true };
 
   // A judging seat's persona comes from the fork point, so no body is read from this tree for it. An

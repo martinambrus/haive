@@ -2,11 +2,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { DockerVolumeMount } from '../src/sandbox/docker-runner.js';
-import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import { buildMountArgs, defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { forgetGeminiSettings } from '../src/sandbox/gemini-settings.js';
 import * as taskAuth from '../src/sandbox/task-auth-volume.js';
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
-import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,6 +37,10 @@ const stubs = vi.hoisted(() => ({
   },
   ensureRepoMountWritable: vi.fn(),
   mcp: vi.fn(async (..._args: unknown[]) => ({ files: [], extraArgs: [] })),
+  agentMasks: vi.fn(async (..._args: unknown[]) => ({
+    mounts: [] as unknown[],
+    records: [] as unknown[],
+  })),
 }));
 
 vi.mock('node:fs/promises', async (original) => {
@@ -59,8 +63,10 @@ vi.mock('../src/sandbox/sandbox-runner.js', async (importOriginal) => ({
 }));
 // Replaced whole, not spread over importOriginal: loading the real resolvers re-enters exec-core
 // through a cycle, and the sub-agent runner then keeps the unmocked binding.
-vi.mock('../src/queues/cli-exec/resolvers.js', () => ({
+vi.mock('../src/queues/cli-exec/resolvers.js', async () => ({
   WORKER_REPO_STORAGE_ROOT: process.env.REPO_STORAGE_ROOT,
+  resolveInvocationWorkerRoot: (await import('../src/repo/worktree-git-boundary.js'))
+    .resolveInvocationWorkerRoot,
   resolveInvocationRepoMount: async () => stubs.invocation,
   ensureRepoMountWritable: stubs.ensureRepoMountWritable,
   loadProviderRuntimeConfig: async () => ({
@@ -91,7 +97,7 @@ vi.mock('../src/queues/cli-exec/ddev-generated-mask.js', () => ({
   resolveDdevGeneratedMasks: async () => [],
 }));
 vi.mock('../src/queues/cli-exec/agent-definition-mask.js', () => ({
-  resolveAgentDefinitionMasks: async () => ({ mounts: [], records: [] }),
+  resolveAgentDefinitionMasks: stubs.agentMasks,
   dropMasksUnderAgentDirs: (files: unknown[]) => files,
   removeAgentMaskStubs: async () => undefined,
 }));
@@ -226,6 +232,7 @@ beforeEach(async () => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   stubs.ensureRepoMountWritable.mockClear();
   stubs.mcp.mockClear();
+  stubs.agentMasks.mockClear();
   stubs.stepWarning.mockClear();
   stubs.runInSandbox.mockReset();
   stubs.runInSandbox.mockResolvedValue({
@@ -443,6 +450,47 @@ describe('committed snapshot execution admission', () => {
       }
     },
   );
+  it('resolves the agent masks over the snapshot mount and mounts what comes back', async () => {
+    const snapshotRef = {
+      version: 1 as const,
+      userId: randomUUID(),
+      repositoryId: randomUUID(),
+      taskId: randomUUID(),
+      commitOid: 'a'.repeat(40),
+      treeOid: 'b'.repeat(40),
+      inventoryId: randomUUID(),
+      inventorySha256: 'c'.repeat(64),
+    };
+    const repoMount = {
+      source: 'haive_repos',
+      target: WORKDIR,
+      subpath: WORKTREE_SUBPATH,
+      readOnly: true,
+    };
+    const mask = {
+      source: '',
+      target: `${WORKDIR}/.claude/agents`,
+      tmpfs: true,
+      readOnly: true,
+    };
+    stubs.invocation = {
+      repoMount,
+      hasWorktree: false,
+      hasRepo: true,
+      workspaceKind: 'snapshot',
+      snapshots: { target: { tracked: new Set() }, base: { tracked: new Set() } },
+    };
+    stubs.agentMasks.mockResolvedValueOnce({ mounts: [mask], records: [] });
+    const spec = { ...(SPECS.agent_mining as object), maskAgentDefinitions: true };
+    await executeByKind(
+      db,
+      { ...payloadFor('agent_mining'), spec, snapshotRef } as CliExecJobPayload,
+      {} as never,
+      {},
+    );
+    expect(stubs.agentMasks).toHaveBeenCalledWith(db, 'task-1', repoMount, spec);
+    expect(stubs.runInSandbox.mock.calls[0]?.[1].extraMounts).toContainEqual(mask);
+  });
   it.skipIf(!process.env.SNAPSHOT_SANDBOX_TEST_IMAGE)(
     'enforces both actual Docker mounts and keeps metadata read-only',
     async () => {
@@ -453,6 +501,17 @@ describe('committed snapshot execution admission', () => {
       await mkdir(path.join(storageRoot, baseRel), { recursive: true });
       await writeFile(path.join(storageRoot, baseRel, 'content'), 'base');
       await writeFile(path.join(treeDir, 'content'), 'target');
+      const agentFile = path.join(treeDir, '.claude/agents/x.md');
+      await mkdir(path.dirname(agentFile), { recursive: true });
+      await writeFile(agentFile, 'agent');
+      const actual = await vi.importActual<
+        typeof import('../src/queues/cli-exec/agent-definition-mask.js')
+      >('../src/queues/cli-exec/agent-definition-mask.js');
+      stubs.agentMasks.mockImplementationOnce((...a: unknown[]) =>
+        actual.resolveAgentDefinitionMasks(
+          ...(a as Parameters<typeof actual.resolveAgentDefinitionMasks>),
+        ),
+      );
       const target = {
         source: 'haive_repos',
         target: WORKDIR,
@@ -481,6 +540,9 @@ describe('committed snapshot execution admission', () => {
           '--mount',
           `type=bind,src=${path.join(storageRoot, mount.subpath!)},dst=${mount.target}${mount.readOnly ? ',readonly' : ''}`,
         ]);
+        args.push(
+          ...buildMountArgs(options.extraMounts.filter((mount: DockerVolumeMount) => mount.tmpfs)),
+        );
         const program = `const fs = require('fs'), assert = require('assert/strict');
         assert.equal(fs.readFileSync('/haive/workdir/content', 'utf8'), 'target');
         assert.equal(fs.readFileSync('/haive/diff-base/content', 'utf8'), 'base');
@@ -488,7 +550,9 @@ describe('committed snapshot execution admission', () => {
         for (const file of ['/haive/workdir/content', '/haive/diff-base/content', '/haive/workdir/.haive-data/state/new']) {
           assert.throws(() => fs.writeFileSync(file, 'mutated'), e => e.code === 'EROFS');
         }
-        assert.throws(() => fs.mkdirSync('/haive/workdir/.haive'), e => e.code === 'EROFS');`;
+        assert.throws(() => fs.mkdirSync('/haive/workdir/.haive'), e => e.code === 'EROFS');
+        assert.deepEqual(fs.readdirSync('/haive/workdir/.claude/agents'), []);
+        assert.throws(() => fs.writeFileSync('/haive/workdir/.claude/agents/x.md', 'mutated'), e => e.code === 'EROFS');`;
         await run(
           'docker',
           [
@@ -522,11 +586,20 @@ describe('committed snapshot execution admission', () => {
         };
       });
       try {
-        await executeByKind(db, payloadFor('agent_mining'), {} as never, {});
+        await executeByKind(
+          db,
+          {
+            ...payloadFor('agent_mining'),
+            spec: { ...(SPECS.agent_mining as object), maskAgentDefinitions: true },
+          } as CliExecJobPayload,
+          {} as never,
+          {},
+        );
       } finally {
         await run('docker', ['rm', '-f', name]).catch(() => undefined);
       }
       expect(stubs.runInSandbox).toHaveBeenCalled();
+      expect(await readFile(agentFile, 'utf8')).toBe('agent');
     },
   );
   it.each([{ snapshotRef: {} }, { baseSnapshotRef: {} }])(

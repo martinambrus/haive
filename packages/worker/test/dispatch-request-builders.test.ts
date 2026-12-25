@@ -268,14 +268,15 @@ describe('applyTaskDecisions', () => {
     expect(applyTaskDecisions(prompt(), decisions()).houseRules).toEqual({ mode: 'write' });
   });
 
-  it('carries the already-clamped isolation flag as given, matching the snapshot clamp', () => {
-    const clamped = decisions({ agentIsolation: false });
-    const want = baselineResolved(prompt(), baselineOf(decisions({ agentIsolation: true }), true));
-    expect({
-      snapshotWorkspace: {},
-      ...applyTaskDecisions(prompt(), clamped),
-    }).toStrictEqual(want);
-    expect(applyTaskDecisions(prompt(), clamped).agentIsolation).toBe(false);
+  it('carries the isolation flag as given for a snapshot dispatch, where the baseline clamped it', () => {
+    const d = decisions({ agentIsolation: true });
+    const frozen = baselineResolved(prompt(), baselineOf(d, true));
+    // The one intended difference from the frozen baseline (T958): a snapshot keeps the decision.
+    expect(frozen.agentIsolation).toBe(false);
+    expect({ snapshotWorkspace: {}, ...applyTaskDecisions(prompt(), d) }).toStrictEqual({
+      ...frozen,
+      agentIsolation: true,
+    });
   });
 
   it('flows every decision into its request field', () => {
