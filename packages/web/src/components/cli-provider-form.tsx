@@ -307,6 +307,7 @@ export function CliProviderForm({
   });
   // The newest reload nonce, for a save that was already running when a login completed.
   const latestLoginNonce = useRef(secretsReloadNonce);
+  latestLoginNonce.current = secretsReloadNonce;
   // Set when a save was written but the stored secrets could not be read back.
   const [savedUnread, setSavedUnread] = useState(false);
   const [buildState, setBuildState] = useState<BuildState>({
@@ -555,7 +556,6 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return;
     let cancelled = false;
     const read = ++secretsReads.current;
-    latestLoginNonce.current = secretsReloadNonce;
     const loggedIn = secretsReloadNonce !== lastRead.current.loginNonce;
     setSecretsLoaded(false);
     setSecretsError(null);
@@ -724,6 +724,8 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return 'cancelled';
     setSavedUnread(false);
     const snapshot = state;
+    // The logins the snapshot knows of: those a read had shown when it was taken.
+    const snapshotLogin = lastRead.current.loginNonce;
     if (savedState.enabled && !snapshot.enabled) {
       // The preview is advisory: an unavailable or older API must not prevent saving.
       const impact = await api
@@ -786,11 +788,11 @@ export function CliProviderForm({
     const parsedSecrets = { ...movedSecrets, ...parseEnvVars(snapshot.secretsText) };
     const submittedNames = new Set(Object.keys(parsedSecrets));
 
-    // From a login until a read has seen what it stored, its token is newer than anything here:
-    // a save neither deletes nor replaces it.
-    const loginUnread = () => latestLoginNonce.current !== lastRead.current.loginNonce;
-    const heldBack = loginUnread() ? LOGIN_TOKEN_SECRET : undefined;
-    const keeps = (name: string) => submittedNames.has(name) || name === heldBack;
+    // A login the snapshot does not know of, read since or not, stored a newer token than anything in
+    // it: from then on no write of this save deletes or replaces that token.
+    const held = (name: string) =>
+      name === LOGIN_TOKEN_SECRET && latestLoginNonce.current !== snapshotLogin;
+    const keeps = (name: string) => submittedNames.has(name) || held(name);
     const written: Record<string, string> = {};
 
     for (const s of existingSecrets) {
@@ -805,7 +807,7 @@ export function CliProviderForm({
     }
 
     for (const [secretName, value] of Object.entries(parsedSecrets)) {
-      if (value.length > 0 && secretName !== heldBack) {
+      if (value.length > 0 && !held(secretName)) {
         await api.post(`/cli-providers/${provider.id}/secrets`, { secretName, value });
         written[secretName] = value;
       }
@@ -824,7 +826,8 @@ export function CliProviderForm({
       setSecretsError(err instanceof Error ? err.message : 'Request failed');
     }
     // A read issued since, or a login no read has seen, gets a read of its own below.
-    const overtaken = ownRead !== secretsReads.current || loginUnread();
+    const overtaken =
+      ownRead !== secretsReads.current || latestLoginNonce.current !== lastRead.current.loginNonce;
     // Unread, the box lists what this save left stored and stays closed until a read succeeds.
     const names = stored?.map((s) => s.secretName) ?? [
       ...new Set([

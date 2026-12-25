@@ -549,3 +549,52 @@ it('reads again when a login read answers before the read of the save', async ()
 
   expect(text()).toContain('3 secrets configured');
 });
+
+it.each(['typed', 'removed'])(
+  'leaves a token alone that was stored and read while the settings write was pending (%s line)',
+  async (line) => {
+    serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+    const login = await mountRead();
+    const older = `CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}\n`;
+    type(`${line === 'typed' ? older : ''}STORED_NAME=`);
+    let patched!: (body: object) => void;
+    h.patch.mockReturnValueOnce(new Promise((resolve) => (patched = resolve)));
+    await press('Save');
+    writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+    await login();
+    await act(async () => {
+      patched({});
+    });
+
+    expect(h.delete).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+  },
+);
+
+it('leaves the token alone when a login lands between two secret writes', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  const login = await mountRead();
+  type(`CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}`);
+  let removed!: (body: object) => void;
+  h.delete.mockReturnValueOnce(new Promise((resolve) => (removed = resolve)));
+  await press('Save');
+  writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+  await login();
+  await act(async () => {
+    removed({});
+  });
+
+  expect(h.post).not.toHaveBeenCalled();
+});
+
+it('posts a token typed after a login was read', async () => {
+  const login = await mountRead();
+  await login();
+  const value = secretValue();
+  type(`CLAUDE_CODE_OAUTH_TOKEN=${value}\nSTORED_NAME=`);
+  await press('Save');
+
+  expect(posted()).toEqual([
+    ['/cli-providers/provider/secrets', { secretName: 'CLAUDE_CODE_OAUTH_TOKEN', value }],
+  ]);
+});
