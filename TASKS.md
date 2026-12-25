@@ -1879,7 +1879,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 
 
 ### T914 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
 
-status: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:56Z · last: 2026-12-25T00:56Z · (fixing on a fixture, on top of PR 1671's branch) · was: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
 
 All PRE-EXISTING.
 
