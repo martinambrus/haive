@@ -43,6 +43,9 @@ const LS_TREE_RECORD =
 /** A regular file. Mode 120000 is a link and 160000 a submodule; neither is a persona. */
 const REGULAR_FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 
+/** A whole tree listing: far above a large monorepo's, and past it the read fails. */
+const LS_TREE_MAX_BYTES = 128 * 1024 * 1024;
+
 /** Whether `merge-base` answered: 0, 1 for "no", or 128 for a name it cannot resolve. Any other
  *  status (no exit, time limit) said nothing. */
 export function mergeBaseAnswered(result: Pick<GitRunResult, 'code'>): boolean {
@@ -148,6 +151,32 @@ export async function listForkPointEntries(
         size: match[4] === '-' ? 0 : Number(match[4]),
       });
     }
+  }
+  return found;
+}
+
+/** Every file, link and submodule in the tree of `commit`, by path. Null means the read failed. */
+export async function listForkPointTree(
+  workerTree: string,
+  commit: string,
+): Promise<Map<string, ForkPointEntry> | null> {
+  const result = await gitRun(
+    workerTree,
+    ['--no-optional-locks', 'ls-tree', '-r', '-z', '-l', commit],
+    STORED_OBJECTS_GIT_ENV,
+    { maxBuffer: LS_TREE_MAX_BYTES },
+  );
+  if (result.code !== 0) return null;
+  const found = new Map<string, ForkPointEntry>();
+  for (const record of result.stdout.split('\0')) {
+    const match = LS_TREE_RECORD.exec(record);
+    if (!match) continue;
+    found.set(match[5]!, {
+      mode: match[1]!,
+      type: match[2] as ForkPointEntry['type'],
+      oid: match[3]!,
+      size: match[4] === '-' ? 0 : Number(match[4]),
+    });
   }
   return found;
 }

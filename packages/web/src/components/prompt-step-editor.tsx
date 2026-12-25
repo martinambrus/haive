@@ -33,7 +33,7 @@ const tokenHelp = (withFields: boolean) =>
   `Tokens: \`{{task.title}}\` \`{{task.description}}\`${withFields ? ' `{{field:<id>}}`' : ''} \`{{step:<id>}}\` \`{{role:<input>}}\` \`{{agent:<id>}}\` \`{{integration:<id>.account}}\`. A \`{{step:<id>}}\` or \`{{role:<input>}}\` token must be alone on its line.`;
 
 const JUDGES_CHANGE_HELP =
-  'Reads the `{{agent:<id>}}` personas from the commit the task started from, so the change under review cannot edit them. A persona missing there fails the step.';
+  'Reads the `{{agent:<id>}}` personas, CLAUDE.md, AGENTS.md and agent files from the commit the task started from, so the change under review cannot edit them. A persona missing there fails the step.';
 
 const NO_ISSUES: readonly PromptStepIssue[] = [];
 

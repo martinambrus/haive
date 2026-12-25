@@ -5667,6 +5667,8 @@ async function maybeEnqueueStepSummary(
       toolProfile: 'none',
       skipAgentRules: true,
       houseRules: houseRulesOptOut('the recap compacts agent text and writes no code'),
+      // The CLI loads the tree's instruction files for a recap too, and a recap is read at a gate.
+      ...(stepDef.llm?.judgesChange ? { judgesChange: true as const } : {}),
       input: { kind: 'prompt', prompt, capabilities: [] },
       invokeOpts: {
         cwd: params.workspacePath,

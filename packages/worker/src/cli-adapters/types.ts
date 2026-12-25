@@ -142,6 +142,9 @@ export interface CliCommandSpec {
    *  here so the prompt and the mounts cannot disagree when the switch flips between dispatch and
    *  exec — the spec is never persisted, so a BullMQ retry replays this same decision. */
   maskAgentDefinitions?: boolean;
+  /** The step judges the change: exec replaces every instruction file that differs from this commit,
+   *  the one the task started from, with its version there (orchestrator/judge-instructions.ts). */
+  judgeInstructions?: { commit: string };
   /** Repository-relative paths of the persona bodies the rewrite PASTED into this prompt, for the
    *  exec-time secret-mask recheck: a deny rule or the masking switch can change while the job
    *  waits in the queue, and a body already in a prompt cannot be retracted. Recorded whether or

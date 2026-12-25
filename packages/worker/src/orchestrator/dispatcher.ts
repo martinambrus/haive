@@ -87,6 +87,12 @@ import {
   withAgentRules,
 } from './agent-rules.js';
 import { resolveGlobalKbContext } from './global-kb-context.js';
+import {
+  JudgeInstructionsError,
+  planJudgeInstructions,
+  withJudgedInstructions,
+  type JudgeInstructionPlan,
+} from './judge-instructions.js';
 import { recordHouseRulesUnavailable, selectForDispatch } from './house-rules-dispatch.js';
 import {
   houseRulesStampOf,
@@ -177,8 +183,9 @@ export interface DispatchPlan {
    *  model_identity: decide it where the evidence is, and let every insert site record the
    *  decision rather than re-derive it. Null on a 'skip' plan, which runs nothing. */
   effort?: EffortDecision | null;
-  /** Set on a 'skip' plan whose cause is a prompt step's persona that cannot be pasted. It is the
-   *  step's whole failure text, which must not read as "no cli provider available". */
+  /** Set on a 'skip' plan whose cause is a prompt step's persona that cannot be pasted, or a judging
+   *  step's starting instruction files that cannot be read. It is the step's whole failure text,
+   *  which must not read as "no cli provider available". */
   personaFailure?: string;
   /** Set when the composed-LSP lock skipped the user's saved pick and this plan runs another CLI. */
   skippedSavedPreference?: SkippedSavedPreference;
@@ -273,6 +280,9 @@ export interface DispatchRequest {
    *  type marked so): its template personas are read from the commit the task started from, never
    *  from the tree this invocation mounts, and a persona that cannot be read fails the step. */
   judgesChange?: true;
+  /** A judging step's instruction files as the commit the task started from holds them. Set by
+   *  resolveTaskDispatch. */
+  judgeInstructions?: JudgeInstructionPlan;
   /** The global agent-isolation switch, resolved by `resolveTaskDispatch`; exposed on the pure
    *  resolver only for deterministic unit tests, like `codexAppServer`. Absent or false means
    *  today's behaviour for every newly dispatched invocation. */
@@ -570,10 +580,15 @@ async function resolveTaskDispatchOnTree(
   if (templated !== null && 'failure' in templated) {
     return { ...skipPlan(templated.failure), personaFailure: templated.failure };
   }
+  const judged = await resolveJudgeInstructions(db, taskId, resolved);
+  if (judged !== null && 'failure' in judged) {
+    return { ...skipPlan(judged.failure), personaFailure: judged.failure };
+  }
   const withForkPoint: SnapshotDispatchRequest = {
     ...resolved,
     ...(templated ? { templatePersonas: templated.personas } : {}),
     ...(forkPointed ? { forkPointPersonas: forkPointed.personas } : {}),
+    ...(judged ? { judgeInstructions: judged.plan } : {}),
   };
   const isolation = await resolveAgentIsolation(
     db,
@@ -585,14 +600,63 @@ async function resolveTaskDispatchOnTree(
     personaBudget,
   );
 
-  if (verdict === null && isolation === null && templated === null && forkPointed === null) {
+  if (
+    verdict === null &&
+    isolation === null &&
+    templated === null &&
+    forkPointed === null &&
+    judged === null
+  ) {
     return plan;
   }
   return resolveDispatch({
     ...withForkPoint,
     ...(verdict ? { codexAppServer: { ...codexAppServer!, [provider.id]: verdict } } : {}),
     ...(isolation ?? {}),
+    // A starting instruction file that names an agent directory keeps it unmasked, whatever the
+    // change made of that file.
+    ...(judged?.plan.namesAgentPath ? { instructionsNameAgentPath: true } : {}),
   });
+}
+
+/** The starting instruction files of a step that judges the change, a failure naming why they cannot
+ *  be had, or null when it does not judge the change. Fails CLOSED. */
+async function resolveJudgeInstructions(
+  db: Database,
+  taskId: string,
+  resolved: SnapshotDispatchRequest,
+): Promise<{ plan: JudgeInstructionPlan } | { failure: string } | null> {
+  if (!resolved.judgesChange) return null;
+  try {
+    if (resolved.input.kind !== 'prompt' || resolved.snapshotWorkspace) {
+      throw new JudgeInstructionsError('this dispatch cannot mount them over the task checkout');
+    }
+    const workerTree = await resolveInvocationWorkerTree(db, taskId, resolved.worktreeRel);
+    if (workerTree === null) {
+      throw new JudgeInstructionsError('the task has no repository checkout to read them from');
+    }
+    const base = await loadTaskForkBase(db, taskId);
+    if (base === null) {
+      throw new JudgeInstructionsError(
+        'no worktree was set up for this task, so that commit is not recorded',
+      );
+    }
+    const commit = await resolveForkPoint(workerTree, base);
+    if (commit === null) {
+      const branch = typeof base === 'string' ? base : base.branch;
+      throw new JudgeInstructionsError(
+        `that commit cannot be resolved from the base branch ${branch}`,
+      );
+    }
+    const mask = await resolvePersonaMaskPolicy(db, taskId, workerTree);
+    if (mask === null) {
+      throw new JudgeInstructionsError('the secret-mask policy could not be evaluated');
+    }
+    return { plan: await planJudgeInstructions({ workerTree, commit, ...mask }) };
+  } catch (err) {
+    if (err instanceof JudgeInstructionsError) return { failure: err.message };
+    throw err;
+  }
 }
 
 /** The bodies behind a prompt step's template markers, a failure naming the first persona that
@@ -1010,13 +1074,14 @@ function buildCliSidePlan(
     // prompt can never claim a boundary the mount does not enforce (or omit one it does).
     const gitBounded = withWorktreeGitBoundary(capabilityAdapted, req.worktreeGitBoundary === true);
     const ddevBounded = withDdevGeneratedBoundary(gitBounded, req.worktreeGitBoundary === true);
+    const judgeBounded = withJudgedInstructions(ddevBounded, req.judgeInstructions, isolated);
     // What the agent CAN reach, stated rather than left to be inferred — the same
     // surface object cli-exec materializes into the sandbox's MCP config. `null` for an
     // adapter that gets no MCP config at all (amp), which now renders the absences
     // rather than nothing: a prompt body that names `rag_search` needs contradicting
     // most exactly where no surface was resolved.
     const mcpBounded = withMcpSurface(
-      ddevBounded,
+      judgeBounded,
       adapter.supportsMcp ? (req.mcpSurface ?? null) : null,
       // ANDed with the adapter, like `supportsMcp` above and for the same reason: codex,
       // gemini, amp and antigravity ignore `disableTools` outright, so claiming "no search, no
@@ -1153,6 +1218,7 @@ function buildCliSidePlan(
     if (houseRules) spec.houseRules = houseRules;
     if (assignedAgentIds.length > 0) spec.assignedAgentIds = assignedAgentIds;
     if (isolated) spec.maskAgentDefinitions = true;
+    if (req.judgeInstructions) spec.judgeInstructions = { commit: req.judgeInstructions.commit };
     // Recorded from the bodies actually pasted: exec rechecks whatever paths are recorded. A built-in
     // body is pasted only when isolated, and only the ids the rewrite could paste are listed, so a
     // marker that fell back to its inline protocol contributes nothing to recheck. A template body

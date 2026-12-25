@@ -241,6 +241,7 @@ async function runToDone(
   taskRow: Record<string, unknown> | undefined,
   providers: CliProviderRecord[],
   extra: Partial<MockState> = {},
+  stepDef: StepDefinition = baseStep(),
 ): Promise<{ enqueued: CliExecJobPayload[]; state: MockState }> {
   const state = { ...freshState(taskRow), ...extra };
   const db = makeMockDb(state);
@@ -252,7 +253,7 @@ async function runToDone(
     repoPath: '/tmp',
     workspacePath: '/tmp',
     cliProviderId: 'prov-1',
-    stepDef: baseStep(),
+    stepDef,
     providers,
     deps: {
       async enqueueCliInvocation(payload) {
@@ -356,6 +357,15 @@ describe('per-step summarizer provider choice', () => {
     expect(args).toContain('--tools');
   });
 
+  it('dispatches the recap of a judging step as judging, so it is not sent without its files', async () => {
+    // With no checkout there is no starting commit to take instruction files from: only a dispatch
+    // that knows the step judges the change is refused for that.
+    const judging = baseStep();
+    judging.llm = { ...judging.llm!, judgesChange: true };
+    const { enqueued } = await runToDone(undefined, [makeProvider()], {}, judging);
+    expect(summaries(enqueued)).toEqual([]);
+  });
+
   it('records recoverable dispatch metadata with the summary reservation', async () => {
     const { enqueued, state } = await runToDone(undefined, [makeProvider()]);
     const summary = summaries(enqueued)[0]!;
@@ -371,6 +381,7 @@ describe('per-step summarizer provider choice', () => {
         invocationId: summary.invocationId,
         spec: {
           maskAgentDefinitions: spec.maskAgentDefinitions,
+          judgeInstructions: spec.judgeInstructions,
           agentRules: spec.agentRules,
           houseRules: spec.houseRules,
           sandboxToolchain: spec.sandboxToolchain,
