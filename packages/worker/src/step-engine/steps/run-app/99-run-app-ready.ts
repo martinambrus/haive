@@ -300,9 +300,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
             'You can finish now to tear everything down.',
           ]
         : [
-            detected.appUrl
-              ? `The app is running at ${detected.appUrl}.`
-              : 'The app runtime is starting.',
+            // No address: a parked step's form is stored once, while a browser-access change replaces
+            // the runner on other ports. The direct panel below reads the live links.
+            detected.appUrl ? 'The app is running.' : 'The app runtime is starting.',
             'Browse or test it in the panels below, or edit it from the Terminal tab — your edits are live in the running app.',
             '',
             'When you are done, finish to tear down the environment. Optionally commit your',

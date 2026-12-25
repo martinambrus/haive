@@ -26,6 +26,11 @@ vi.mock('../../../repo/git-push.js', async (importOriginal) => ({
   detectOrigin: m.detectOrigin,
 }));
 
+vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
+  ddevMailpitUrls: async () => null,
+}));
+
 vi.mock('../../../repo/git-preview.js', async (original) => ({
   ...(await original<typeof import('../../../repo/git-preview.js')>()),
   gitPreview: async () => ({ head: 'head', tree: 'tree', paths: [] }),
@@ -188,5 +193,37 @@ describe('run-app ready gate runtime bring-up', () => {
       expect(noteFields(fields)).toHaveLength(0);
       expect(fields.map((f) => f.id)).toContain('push');
     });
+  });
+});
+
+// A parked step never re-detects, so its stored form outlives the runner: a browser-access change
+// replaces DDEV on other ports, or none, and an address printed here goes stale. The panels read
+// the live one.
+describe('run-app ready gate app address', () => {
+  beforeEach(() => {
+    m.loadPreviousStepOutput
+      .mockReset()
+      .mockImplementation(async (_db, _taskId, stepId) =>
+        stepId === '98-choose-view' ? { output: { viewMode: 'direct' } } : null,
+      );
+    m.ensureAppServing.mockReset();
+    m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
+    m.gitRun.mockReset();
+    m.detectOrigin.mockReset().mockResolvedValue(false);
+  });
+
+  it.each([
+    ['DDEV with nothing published', 'ddev', 'https://fixture.ddev.site'],
+    ['DDEV on published router ports', 'ddev', 'https://fixture.ddev.site:51234'],
+    ['the app-runner', 'app-runner', 'http://localhost:3000'],
+  ])('keeps no address of %s in the stored form', async (_label, mode, url) => {
+    m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
+
+    const detected = await detect();
+
+    expect(detected).toMatchObject({ appUrl: url, directAccess: true });
+    const form = runAppReadyStep.form!(ctx, detected)!;
+    expect(form.description).toContain('The app is running.');
+    expect(form.description).not.toContain('://');
   });
 });
