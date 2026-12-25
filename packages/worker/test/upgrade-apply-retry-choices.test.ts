@@ -1605,3 +1605,124 @@ describe('a Retry of upgrade step 02', () => {
     });
   });
 });
+
+describe('the copy a Keep on a Retry could not put back', () => {
+  const LINE = 'The earlier version is kept until the upgrade finishes';
+  type Setup = Awaited<ReturnType<typeof setup>>;
+
+  const copiesOfMine = (s: Setup) =>
+    s.rowsAt(EDITED).filter((r) => r.taskId === TASK && r.writtenContent === MINE);
+
+  /** The conflict's description on a fresh Retry form. */
+  const conflictText = async (s: Setup) => {
+    const { detected, conflictIds } = await s.openForm();
+    const form = await upgradeApplyStep.form!(s.ctx, detected);
+    const field = form!.fields.find((f) => f.id === conflictIds.get(EDITED));
+    return (field as { description: string }).description;
+  };
+
+  const retryKeeping = async (s: Setup) => {
+    const form = await s.openForm();
+    return s.submit(form.detected, {
+      ...form.defaults,
+      [form.conflictIds.get(EDITED)!]: 'keep_ours',
+    });
+  };
+
+  /** Attempt 0 overwrites MINE and fails after its transaction, then the person saves. */
+  const refused = async (s: Setup) => {
+    const first = await s.tickEverything('apply_theirs');
+    await s.attempt(first.detected, first.values, 'after-tx');
+    await writeFile(join(s.root, EDITED), 'SAVED SINCE\n');
+  };
+
+  it.each([true, false])(
+    'is said on the conflict and kept until 03 ends (commit: %s)',
+    async (commit) => {
+      const s = await setup();
+      expect(await conflictText(s)).not.toContain(LINE);
+      await refused(s);
+      expect(await conflictText(s)).toContain(LINE);
+
+      await retryKeeping(s);
+      expect(await s.read(EDITED)).toBe('SAVED SINCE\n');
+      expect(copiesOfMine(s)).toHaveLength(1);
+      expect(await conflictText(s)).toContain(LINE);
+      await retryKeeping(s);
+
+      await upgradeCommitStep.apply(s.ctx, {
+        detected: { hasGit: true },
+        formValues: { commit, commitMessage: 'upgrade' },
+      } as never);
+
+      expect(copiesOfMine(s)).toEqual([]);
+      expect(await conflictText(s)).not.toContain(LINE);
+    },
+  );
+
+  it('stays while the upgrade commit fails', async () => {
+    const s = await setup();
+    await refused(s);
+    await retryKeeping(s);
+    await writeFile(join(s.root, '.git', 'HEAD'), 'not a ref\n');
+
+    await expect(s.commit()).rejects.toThrow();
+
+    expect(copiesOfMine(s)).toHaveLength(1);
+  });
+
+  it('is not taken for the record of a later removal of that path', async () => {
+    const s = await setup();
+    await refused(s);
+    await retryKeeping(s);
+    // Planned again as obsolete, with the file back to what Haive wrote there.
+    await writeFile(join(s.root, EDITED), OLD);
+    s.replan((entry) =>
+      entry.diskPath === EDITED
+        ? {
+            ...entry,
+            bucket: 'obsolete',
+            currentContent: OLD,
+            currentHash: hashOf(OLD),
+            newContent: null,
+            newContentHash: null,
+            currentTemplateContentHash: null,
+          }
+        : entry,
+    );
+
+    const form = await s.openForm();
+    const out = await s.submit(form.detected, {
+      ...form.defaults,
+      selectedObsoleteRemovals: [e(EDITED)],
+    });
+
+    expect(await s.read(EDITED)).toBeNull();
+    const forRollback = s
+      .rowsAt(EDITED)
+      .filter((r) => r.taskId === TASK && out.retiredRowIds!.includes(r.id as string));
+    expect(forRollback.map((r) => r.writtenContent)).toEqual([OLD]);
+  });
+
+  it('is not said once a Keep has put it back', async () => {
+    const s = await setup();
+    const first = await s.tickEverything('apply_theirs');
+    await s.attempt(first.detected, first.values, 'after-tx');
+
+    await retryKeeping(s);
+
+    expect(await s.read(EDITED)).toBe(MINE);
+    expect(await conflictText(s)).not.toContain(LINE);
+  });
+
+  it('leaves what a rollback reads when 03 ends', async () => {
+    const s = await setup();
+    const first = await s.tickEverything('apply_theirs');
+    const out = await s.submit(first.detected, first.values);
+
+    await s.commit();
+
+    const ids = s.fake.rows(schema.onboardingArtifacts).map((r) => r.id);
+    expect(ids).toEqual(expect.arrayContaining(out.retiredRowIds!));
+  });
+});

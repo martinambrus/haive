@@ -24,6 +24,7 @@ import {
   readAgentsRulesRegion,
 } from '../onboarding/_rules-files.js';
 import { safeDiskRel } from './02-upgrade-apply.js';
+import { clearSavedCopies } from './_retry-choices.js';
 import { gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { provesUnbornHead } from '../../../repo/unborn-head.js';
 import {
@@ -219,7 +220,12 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
       warnings,
     };
 
-    if (values.commit !== true) return nothing;
+    // Only a step that ends well finishes the upgrade: a failed commit keeps the copies for a Retry.
+    const finished = async (out: UpgradeCommitOutput) => {
+      await clearSavedCopies(ctx, ctx.taskId);
+      return out;
+    };
+    if (values.commit !== true) return finished(nothing);
 
     const applied = await loadPreviousStepOutput(ctx.db, ctx.taskId, '02-upgrade-apply');
     // A missing .git is proved independently of a failed HEAD read. This supported
@@ -295,10 +301,10 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
     }
     if (existingPaths.length === 0 && removedPaths.length === 0) {
       warnings.push('no upgrade files found to stage');
-      return nothing;
+      return finished(nothing);
     }
 
-    return commitPaths(ctx, {
+    const committed = await commitPaths(ctx, {
       values,
       add: existingPaths,
       remove: removedPaths,
@@ -320,5 +326,6 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
         }
       },
     });
+    return finished(committed);
   },
 };

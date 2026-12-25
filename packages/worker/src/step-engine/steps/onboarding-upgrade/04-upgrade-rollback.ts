@@ -74,6 +74,7 @@ import {
   type UpgradeApplyOutput,
 } from './02-upgrade-apply.js';
 import { restoreRemoved } from './_restore.js';
+import { clearSavedCopies } from './_retry-choices.js';
 import { repoPathsOf } from './_upgrade-commit.js';
 
 /** What one attempt did to the repository's files, which 05 commits from. Kept as events because a
@@ -1282,6 +1283,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
     }
 
     await recordRollbackPaths(ctx, recordFiles);
+    await clearSavedCopies(ctx, detected.rolledBackFromTaskId);
 
     ctx.logger.info(
       { revertedCount, warnings, rolledBackFromTaskId: detected.rolledBackFromTaskId },

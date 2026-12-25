@@ -478,19 +478,20 @@ describe('an upgrade apply retried after it failed part-way', () => {
     expect(await readFile(join(s.root, EDITED), 'utf8')).toBe(NEW);
   });
 
-  it('consumes the pre-image even when a Keep found the path edited and restored nothing', async () => {
+  it('keeps the pre-image of a refused put-back, and puts it back once the write stands again', async () => {
     const s = await setup();
     jamRecordWrite(s);
     await expect(s.apply()).rejects.toThrow();
     await writeFile(join(s.root, EDITED), 'SAVED SINCE\n', 'utf8');
     s.answerConflicts('keep_ours');
     await expect(s.apply()).rejects.toThrow();
+    expect(await readFile(join(s.root, EDITED), 'utf8')).toBe('SAVED SINCE\n');
     s.fake.hooks.beforeLock = null;
     await writeFile(join(s.root, EDITED), NEW, 'utf8');
 
     await s.apply();
 
-    expect(await readFile(join(s.root, EDITED), 'utf8')).toBe(NEW);
+    expect(await readFile(join(s.root, EDITED), 'utf8')).toBe(MINE);
   });
 
   it("records the bytes a save left between the Keep's first read and its held rewrite", async () => {
@@ -509,7 +510,7 @@ describe('an upgrade apply retried after it failed part-way', () => {
     });
   });
 
-  it('records no Keep, and spends the pre-image, when the held rewrite finds no file to read', async () => {
+  it('records no Keep, but keeps the pre-image, when the held rewrite finds no file to read', async () => {
     const s = await setup();
     failOneCommit(s);
     await expect(s.apply()).rejects.toThrow('commit refused');
@@ -520,15 +521,11 @@ describe('an upgrade apply retried after it failed part-way', () => {
 
     expect(out.warnings).toContainEqual(expect.stringContaining('did not record keeping'));
     expect(s.byId([s.editedRow])[0]?.lastObservedDiskHash).not.toBe(hashOf(NEW));
-    expect(
-      s.fake
-        .rows(schema.onboardingArtifacts)
-        .some((r) => r.diskPath === EDITED && r.taskId === TASK && r.writtenContent === MINE),
-    ).toBe(false);
+    expect(readableCopies(s)).toEqual([MINE]);
     beforeRewrite.run = null;
   });
 
-  it('spends the pre-image when the held rewrite parked the render and could not put it back', async () => {
+  it('keeps the pre-image when the held rewrite parked the render and could not put it back', async () => {
     const s = await setup();
     failOneCommit(s);
     await expect(s.apply()).rejects.toThrow('commit refused');
@@ -538,11 +535,7 @@ describe('an upgrade apply retried after it failed part-way', () => {
     const out = await s.apply();
 
     expect(out.warnings).toContainEqual(expect.stringContaining('did not put back'));
-    expect(
-      s.fake
-        .rows(schema.onboardingArtifacts)
-        .some((r) => r.diskPath === EDITED && r.taskId === TASK && r.writtenContent === MINE),
-    ).toBe(false);
+    expect(readableCopies(s)).toEqual([MINE]);
   });
 
   it("spends the pre-image even when the Keep's own transaction then fails", async () => {
@@ -560,7 +553,7 @@ describe('an upgrade apply retried after it failed part-way', () => {
     expect(await readFile(join(s.root, EDITED), 'utf8')).toBe(NEW);
   });
 
-  it("spends the pre-image when the path is already gone at the Keep's first read", async () => {
+  it("keeps the pre-image when the path is already gone at the Keep's first read", async () => {
     const s = await setup();
     failOneCommit(s);
     await expect(s.apply()).rejects.toThrow('commit refused');
@@ -569,11 +562,19 @@ describe('an upgrade apply retried after it failed part-way', () => {
 
     await s.apply();
 
-    expect(
-      s.fake
-        .rows(schema.onboardingArtifacts)
-        .some((r) => r.diskPath === EDITED && r.taskId === TASK && r.writtenContent === MINE),
-    ).toBe(false);
+    expect(readableCopies(s)).toEqual([MINE]);
+  });
+
+  it('counts a copy the file already holds as put back', async () => {
+    const s = await setup();
+    failOneCommit(s);
+    await expect(s.apply()).rejects.toThrow('commit refused');
+    await writeFile(join(s.root, EDITED), MINE, 'utf8');
+    s.answerConflicts('keep_ours');
+
+    await s.apply();
+
+    expect(readableCopies(s)).toEqual([]);
   });
 
   // An unreadable read cannot tell a link or a directory from a transient I/O error, which proves
@@ -616,13 +617,50 @@ describe('an upgrade apply retried after it failed part-way', () => {
     await expect(s.apply()).rejects.toThrow('commit refused');
     s.answerConflicts('keep_ours');
 
-    await s.apply();
+    const out = await s.apply();
 
+    expect(await readFile(join(s.root, EDITED), 'utf8')).toBe('SECOND EDIT\n');
+    expect(readableCopies(s)).toEqual([]);
+    // Never put back, so set aside rather than deleted, and the end of the upgrade leaves it.
+    expect(out.savedCopyIds).toBeUndefined();
     expect(
       s.fake
         .rows(schema.onboardingArtifacts)
-        .filter((r) => r.diskPath === EDITED && r.taskId === TASK && r.source === 'backfill'),
-    ).toEqual([]);
+        .filter((r) => r.diskPath === EDITED && r.taskId === TASK && r.writtenContent === MINE),
+    ).toHaveLength(1);
+  });
+
+  it('lists the copies it kept, which the end of a rollback deletes', async () => {
+    const s = await setup();
+    failOneCommit(s);
+    await expect(s.apply()).rejects.toThrow('commit refused');
+    await writeFile(join(s.root, EDITED), 'SAVED SINCE\n', 'utf8');
+    s.answerConflicts('keep_ours');
+    const out = await s.apply();
+    const copy = s.fake
+      .rows(schema.onboardingArtifacts)
+      .find((r) => r.diskPath === EDITED && r.taskId === TASK && r.writtenContent === MINE)!;
+    expect(out.savedCopyIds).toEqual([copy.id]);
+    expect(out.retiredRowIds).not.toContain(copy.id);
+
+    s.fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '02-upgrade-apply',
+      round: 0,
+      status: 'done',
+      output: out,
+    });
+    const detected = {
+      repositoryId: REPO,
+      rolledBackFromTaskId: TASK,
+      targets: [],
+      newArtifactsToUndo: [],
+      warnings: [],
+    };
+    await recordWritten(upgradeRollbackStep.apply(s.ctx, { detected } as never));
+
+    expect(s.byId([copy.id as string])).toEqual([]);
+    expect(s.byId(out.retiredRowIds!)).toHaveLength(out.retiredRowIds!.length);
   });
 
   it('leaves a path alone that was edited after the failed attempt wrote it', async () => {
@@ -654,6 +692,15 @@ describe('an upgrade apply retried after it failed part-way', () => {
     expect(out.retiredRowIds).not.toContain(s.reinstatedRow);
   });
 });
+
+/** What a later Retry can still put back at EDITED. */
+function readableCopies({ fake }: Setup) {
+  return fake
+    .rows(schema.onboardingArtifacts)
+    .filter((r) => r.diskPath === EDITED && r.taskId === TASK && r.source === 'backfill')
+    .filter((r) => r.supersededAt !== null)
+    .map((r) => r.writtenContent);
+}
 
 function jamRecordWrite({ fake }: Setup) {
   fake.hooks.beforeLock = (key) => {

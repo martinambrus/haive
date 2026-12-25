@@ -1685,9 +1685,14 @@ so the version kept is the person's and not the render. Those bytes are the pers
 restored path is not reported as written and the upgrade commit does not stage it. The check and the write run on one held
 file (`rewriteFileIfNoFollow`), so a save landing meanwhile stays. When that attempt had committed,
 its own row is retired and the row the plan saw comes back carrying the decision. The pre-image
-is deleted in its own statement as soon as the held file is settled, whether or not it was written
-back and before the Keep's transaction, so no later failure leaves it for a retry to write over a
-save that happens to match the render. Skip records
+is deleted only once it is back in the file (written there, or already standing), in its own
+statement before the Keep's transaction, so no later failure leaves it for a retry to write again;
+the path's older pre-images are then set aside, no longer read. While it has not gone back (the
+path gone or edited since, the render moved off it, or the file changed while it was read) it stays
+readable, so a later Retry answering Keep puts it back while the path holds the render again, and
+02's conflict field says so (`savedEarlierVersion`). 02 lists the readable copies of conflict files
+that no rollback reads (`savedCopyIds`), and 03, or 04 for a rollback of this upgrade, deletes them
+once it has ended well (`clearSavedCopies`); a failed commit keeps them for its Retry. Skip records
 nothing, so the path is offered again. An obsolete Haive file
 has no newer version to decline, so it is kept by "Keep these files, and stop tracking them": its row
 is superseded and the file left, and neither the plan nor the banner offers it again until a rollback
