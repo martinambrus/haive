@@ -1,3 +1,4 @@
+import { isCappedCoverage } from '@haive/shared/review';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import type { TaskEvent, TaskStep } from './api-client';
 
@@ -68,6 +69,11 @@ function failedResult(step: HistoryStep, output: Row): boolean {
     output.passed === false &&
     (step.stepId !== '08a-browser-verify' || (output.ran === true && output.skipped !== true));
   return failedChecks(output) || failedBrowser || output.testsPassed === false;
+}
+/** A check that was capped, or whose scan of the change failed, did not cover all of it. */
+function partialCoverage(value: unknown): boolean {
+  const coverage = row(value);
+  return coverage.truncated === true || coverage.scanFailed === true || isCappedCoverage(coverage);
 }
 function findings(output: Row): Row[] {
   return [
@@ -145,11 +151,12 @@ function outcome(
     output.qaIncomplete === true ||
     output.reviewed === false ||
     output.audited === false ||
-    row(output.coverage).truncated === true
+    partialCoverage(output.coverage) ||
+    partialCoverage(output.changedFilesCoverage)
   ) {
     return {
       message: found.length
-        ? `Review incomplete; ${found.length} findings reported.`
+        ? `Review incomplete; ${found.length} ${found.length === 1 ? 'finding' : 'findings'} reported.`
         : 'Review incomplete; some changes were not checked.',
       tone: 'warning',
     };

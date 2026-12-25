@@ -528,6 +528,56 @@ describe('implementation overview', () => {
       }).message,
     ).toBe('Adversarial QA found no issues.');
   });
+  const approved = {
+    reviewed: true,
+    peer: { verdict: 'APPROVE' },
+    security: { verdict: 'SECURE' },
+  };
+  const failedScan = { listed: 3, total: 3, truncated: false, scanFailed: true };
+  it.each([
+    [
+      '07b capped',
+      '07b-phase-4-validate',
+      { verdict: 'VALID', changedFilesCoverage: { listed: 2, total: 3 } },
+    ],
+    [
+      '07b scan failure',
+      '07b-phase-4-validate',
+      { verdict: 'VALID', changedFilesCoverage: { listed: 3, total: 3, scanFailed: true } },
+    ],
+    ['08c scan failure', '08c-code-review', { ...approved, coverage: failedScan }],
+    ['08c2 scan failure', '08c2-code-audit', { audited: true, findings: [], coverage: failedScan }],
+    [
+      '08d scan failure',
+      '08d-adversarial-qa',
+      { ran: true, qaIncomplete: false, findings: [], coverage: failedScan },
+    ],
+  ])('does not read %s as a clean result', (_kind, stepId, output) => {
+    expect(entry({ stepId, output })).toMatchObject({
+      tone: 'warning',
+      message: 'Review incomplete; some changes were not checked.',
+    });
+  });
+  it('counts findings reported over a capped validation', () => {
+    expect(
+      entry({
+        stepId: '07b-phase-4-validate',
+        output: {
+          verdict: 'VALID',
+          issues: [{ severity: 'low', description: 'Advisory.' }],
+          changedFilesCoverage: { listed: 2, total: 3 },
+        },
+      }),
+    ).toMatchObject({ tone: 'warning', message: 'Review incomplete; 1 finding reported.' });
+  });
+  it('keeps a validation that covered every changed file clean', () => {
+    expect(
+      entry({
+        stepId: '07b-phase-4-validate',
+        output: { verdict: 'VALID', changedFilesCoverage: { listed: 3, total: 3 } },
+      }),
+    ).toMatchObject({ tone: 'success', message: 'No issues found; nothing to fix.' });
+  });
   it('does not invent success for absent, null, skipped or stubbed checks', () => {
     expect(entry({ output: { testsPassed: null, passed: true } }).tone).toBe('neutral');
     expect(entry({ output: { test: { ran: false, passed: true } } }).tone).toBe('neutral');
