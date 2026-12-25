@@ -4,7 +4,6 @@ import {
   isPathContainmentError,
   ParkedFileError,
   rewriteFileIfNoFollow,
-  writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { lockRepositoryTasksKey, schema, type Database } from '@haive/database';
@@ -74,6 +73,7 @@ import {
   type RtkBlockStrip,
   type UpgradeApplyOutput,
 } from './02-upgrade-apply.js';
+import { restoreRemoved } from './_restore.js';
 import { repoPathsOf } from './_upgrade-commit.js';
 
 /** What one attempt did to the repository's files, which 05 commits from. Kept as events because a
@@ -1385,65 +1385,4 @@ function restoreRefusal(
     case 'undecodable':
       return `did not put back ${what}: it is not valid UTF-8, so writing it back would change more than the upgrade did`;
   }
-}
-
-/** Put back what an upgrade removed, only where nothing stands now: a file there, a region in
- *  AGENTS.md, or AGENTS.md gone altogether is what someone did since, and stays. What stands there
- *  already holding the restore is an earlier attempt of this rollback, and counts as put back.
- *  What cannot be read there, past the cap or not a regular file, is left as it is. */
-async function restoreRemoved(
-  repoPath: string,
-  rel: string,
-  templateKind: string,
-  content: string,
-): Promise<'restored' | 'changed' | 'unread' | 'undecodable'> {
-  const unreadable = (err: unknown) =>
-    isPathContainmentError(err) &&
-    ['link', 'not-directory', 'not-regular-file'].includes(err.reason);
-  if (templateKind !== CLI_RULES_TEMPLATE_KIND) {
-    try {
-      await writeFileNoFollow(repoPath, rel, content, {
-        mode: 'create-exclusive',
-        createParents: true,
-      });
-      return 'restored';
-    } catch (err) {
-      if (unreadable(err)) return 'unread';
-      if (errno(err) !== 'EEXIST') throw err;
-      const read = await readUpgradeFile(repoPath, rel);
-      if (read.kind === 'unread') return read.reason === 'undecodable' ? 'undecodable' : 'unread';
-      return read.kind === 'text' && read.text === content ? 'restored' : 'changed';
-    }
-  }
-  let judged = false;
-  let undecodable = false;
-  let alreadyBack = false;
-  let result;
-  try {
-    result = await rewriteFileIfNoFollow(
-      repoPath,
-      rel,
-      (data) => {
-        judged = true;
-        const current = decodeUtf8Strict(data);
-        if (current === null) {
-          undecodable = true;
-          return null;
-        }
-        const region = extractRegion(current, CLI_RULES_START, CLI_RULES_END);
-        if (region !== null) {
-          alreadyBack = region === content;
-          return null;
-        }
-        return Buffer.from(upsertRegion(current, content, CLI_RULES_START, CLI_RULES_END), 'utf8');
-      },
-      { maxBytes: RULES_FILE_READ_CAP },
-    );
-  } catch (err) {
-    if (unreadable(err)) return 'unread';
-    throw err;
-  }
-  if (result === 'rewritten' || alreadyBack) return 'restored';
-  if (undecodable) return 'undecodable';
-  return result === 'kept' && !judged ? 'unread' : 'changed';
 }

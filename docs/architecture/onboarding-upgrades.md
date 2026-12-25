@@ -1615,7 +1615,8 @@ Haive's newest record for AGENTS.md is a strip (`RTK_BLOCK_RECORD`), not a put-b
 with none is left alone, since a person may have deleted the block on purpose. Only AGENTS.md is
 ever offered, because 07 writes the block nowhere else, so a strip record for CLAUDE.md or
 GEMINI.md offers nothing. 02's checkbox (`restoreRtkBlock`) defaults to unticked, since the block
-is text in a file the person owns and may have judged it unwanted. A ticked box records what the
+is text in a file the person owns and may have judged it unwanted (on a Retry it starts ticked when
+an earlier attempt of the task put the block in). A ticked box records what the
 file held and what the append leaves (`RTK_BLOCK_RESTORE_RECORD`, superseded like a strip record)
 before it writes, then appends the block the way 07 does, through `rewriteFileIfNoFollow` and only
 while no marker stands (`appendRtkBlock`). A retry takes the earlier attempt's record while the file
@@ -1649,3 +1650,25 @@ of that upgrade puts the row back. Removal wins when one file is picked for both
 `unclaimBackfilledEdits` (`data-migrations.ts`) brings the rows written before into that shape: only
 such a row has `user_modified` with `written_hash` equal to `last_observed_disk_hash`, and it and its
 rollback copies get the two hashes swapped.
+
+**A Retry of 02 starts from what the earlier attempt applied** (`_retry-choices.ts`). 02 records each
+choice it applies as a hidden task event (`upgrade.apply_choice`, the latest per template and path)
+before the side effect, and the rows its final transaction retired (`upgrade.apply_retired`). The
+events hold no file bytes, which stay in the superseded records; an apply's event holds the hashes of
+the renders it wrote. The form selects those removals, hook strips, reinstates, untracks and the RTK
+block box, and answers each conflict as before; clean updates and new files stay ticked as always. A
+choice counts only for an entry the current plan puts in the same bucket and whose form offers it, so
+a strip a re-plan no longer offers stays applied.
+
+An entry whose choice changes is put back before anything else is applied: the file to what stood
+before the upgrade (never a render an earlier attempt recorded as standing), only while it holds what
+the upgrade wrote (a save made since stays, with a warning); the rows (the attempt's row retired, the
+one it replaced live again); and its pre-image records set aside, no longer read as pre-images but
+never deleted, since one may hold the only copy of something. A restored path is not
+reported as written or removed, since its bytes may hold the person's uncommitted edits, so 03 does
+not stage it; a removal put back is forgotten, so a later deletion by the person is theirs. A change
+an earlier 03 run already committed stays in HEAD. An attempt made before these events existed
+recorded no choice, and its Retry starts from the defaults. RTK block records follow the attempt's
+own writes to the file. A removal or untrack applied again from an earlier attempt also lists its
+project state claim file when it is gone, so an attempt killed after its record write no longer leaves
+HEAD holding the claim.
