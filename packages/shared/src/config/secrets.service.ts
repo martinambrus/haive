@@ -54,62 +54,63 @@ export class SecretsService {
     }
   }
 
-  async get(key: string): Promise<string | null> {
-    const read = await this.read(key);
-    if (read.state === 'stored') return read.value;
-    if (read.state === 'absent') return null;
-    // Never null: the generators below read null as "absent" and would overwrite this row.
-    logger.error(
-      {
-        key,
-        rule: 'docs/architecture/error-diagnostics.md',
-        section: 'Configuration store outage',
-      },
-      'Failed to decrypt secret',
-    );
-    throw new SecretUnreadableError(
-      `Failed to decrypt secret '${key}': encryption key may have changed`,
-      [key],
-    );
-  }
-
-  private async read(key: string): Promise<OptionalSecret> {
+  /** `quiet` is for `getOptional` alone, whose caller reports an unreadable row itself. */
+  async get(key: string, opts?: { quiet?: boolean }): Promise<string | null> {
     this.ensureInitialized();
     const cached = this.cache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return { state: 'stored', value: cached.value };
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
     const row = await this.db!.query.systemSecrets.findFirst({
       where: eq(schema.systemSecrets.key, key),
       columns: { encryptedValue: true },
     });
-    if (!row) return { state: 'absent' };
+    if (!row) return null;
     const plaintext = tryDecrypt(row.encryptedValue, this.encryptionKey!);
-    if (plaintext === null) return { state: 'unreadable' };
+    if (plaintext === null) {
+      // Never null: the generators below read null as "absent" and would overwrite this row.
+      if (!opts?.quiet)
+        logger.error(
+          {
+            key,
+            rule: 'docs/architecture/error-diagnostics.md',
+            section: 'Configuration store outage',
+          },
+          'Failed to decrypt secret',
+        );
+      throw new SecretUnreadableError(
+        `Failed to decrypt secret '${key}': encryption key may have changed`,
+        [key],
+      );
+    }
     this.cache.set(key, { value: plaintext, expiresAt: Date.now() + CACHE_TTL_MS });
-    return { state: 'stored', value: plaintext };
+    return plaintext;
   }
 
   /** Reads the database past the process cache, for a secret another process may have just set. */
-  async getFresh(key: string): Promise<string | null> {
+  async getFresh(key: string, opts?: { quiet?: boolean }): Promise<string | null> {
     this.cache.delete(key);
-    return this.get(key);
+    return this.get(key, opts);
   }
 
   /** For a row an admin types in, so a save can replace one the key cannot read. Never for a row
    * boot generates: those must keep throwing. */
   async getOptional(key: string): Promise<OptionalSecret> {
-    this.cache.delete(key);
-    const read = await this.read(key);
-    // The page that reads an optional row tells the admin, and reads it on every load: one warning
-    // per key and process, again only after the row was readable, replaced or removed.
-    if (read.state !== 'unreadable') this.reportedUnreadable.delete(key);
-    else if (!this.reportedUnreadable.has(key)) {
-      this.reportedUnreadable.add(key);
-      logger.warn(
-        { key },
-        'Stored optional secret is unreadable; the admin is asked to enter it again',
-      );
+    try {
+      const value = await this.getFresh(key, { quiet: true });
+      this.reportedUnreadable.delete(key);
+      return value === null ? { state: 'absent' } : { state: 'stored', value };
+    } catch (err) {
+      if (!(err instanceof SecretUnreadableError)) throw err;
+      // The page that reads an optional row tells the admin, and reads it on every load: one
+      // warning per key and process, again only after the row read as absent or stored.
+      if (!this.reportedUnreadable.has(key)) {
+        this.reportedUnreadable.add(key);
+        logger.warn(
+          { key },
+          'Stored optional secret is unreadable; the admin is asked to enter it again',
+        );
+      }
+      return { state: 'unreadable' };
     }
-    return read;
   }
 
   async set(key: string, value: string, description?: string, executor?: DbTx): Promise<void> {
