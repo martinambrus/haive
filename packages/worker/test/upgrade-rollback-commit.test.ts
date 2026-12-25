@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -49,20 +49,28 @@ const CONTEXT = {
   enabledCliProviders: [{ name: 'claude-code', rulesFile: 'CLAUDE.md', rulesFileMode: 'import' }],
 };
 
+const gitIn =
+  (root: string) =>
+  async (...args: string[]) =>
+    (await run('git', ['-C', root, ...args])).stdout;
+const putIn = (root: string) => async (rel: string, body: string) => {
+  await mkdir(join(root, rel, '..'), { recursive: true });
+  await writeFile(join(root, rel), body, 'utf8');
+};
+
 const dirs: string[] = [];
+const tempDir = () => mkdtemp(join(tmpdir(), 'upgrade-rollback-commit-'));
+const remove = (dir: string) => rm(dir, { recursive: true, force: true });
 afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  await Promise.all(dirs.splice(0).map(remove));
 });
 
-/** A repository as an upgrade left it, committed, with a person's own uncommitted edits on top. */
-async function world() {
-  const root = await mkdtemp(join(tmpdir(), 'upgrade-rollback-commit-'));
-  dirs.push(root);
-  const git = async (...args: string[]) => (await run('git', ['-C', root, ...args])).stdout;
-  const put = async (rel: string, body: string) => {
-    await mkdir(join(root, rel, '..'), { recursive: true });
-    await writeFile(join(root, rel), body, 'utf8');
-  };
+/** A repository as an upgrade left it, committed. */
+let upgraded: string;
+beforeAll(async () => {
+  upgraded = await tempDir();
+  const git = gitIn(upgraded);
+  const put = putIn(upgraded);
   await git('init', '-q');
   await git('config', 'user.email', 't@example.com');
   await git('config', 'user.name', 'T');
@@ -75,6 +83,16 @@ async function world() {
   await put('AGENTS.md', AGENTS_LEFT);
   await git('add', '-A');
   await git('commit', '-qm', 'upgraded');
+});
+afterAll(() => remove(upgraded));
+
+/** A copy of that repository with a person's own uncommitted edits on top, and its ledger. */
+async function world() {
+  const root = await tempDir();
+  dirs.push(root);
+  await cp(upgraded, root, { recursive: true });
+  const git = gitIn(root);
+  const put = putIn(root);
   await put(NOTES, 'mine\n');
   await put(EDITED, 'MINE\n');
 
@@ -205,6 +223,8 @@ async function world() {
     git,
     put,
     fake,
+    row,
+    target,
     detected,
     nothingLeft,
     rollBack,
@@ -215,6 +235,82 @@ async function world() {
     dirty,
   };
 }
+
+type World = Awaited<ReturnType<typeof world>>;
+
+const regionOf = (text: string) => `${CLI_RULES_START}\n${text}\n${CLI_RULES_END}\n`;
+const withRegion = (text: string) =>
+  upsertRegion(AGENTS_LEFT, regionOf(text), CLI_RULES_START, CLI_RULES_END);
+const regionIn = (text: string) => extractRegion(withRegion(text), CLI_RULES_START, CLI_RULES_END)!;
+
+/** Commits AGENTS.md alone, leaving the person's other edits uncommitted. */
+async function commitAgents(w: World, body: string) {
+  await w.put('AGENTS.md', body);
+  await w.git('commit', '-qm', 'rules', '--', 'AGENTS.md');
+}
+
+/** The upgrade added a rules region, so the rollback takes it out, and the file with it where the
+ *  upgrade created that. */
+async function addedRegion(w: World, fileCreated = false) {
+  await commitAgents(w, fileCreated ? regionOf('Haive rules.') : withRegion('Haive rules.'));
+  const region = regionIn('Haive rules.');
+  (w.detected.newArtifactsToUndo as unknown[]).push({
+    diskPath: 'AGENTS.md',
+    templateKind: CLI_RULES_TEMPLATE_KIND,
+    upgradeArtifactId: w.row('AGENTS.md', region, { templateKind: CLI_RULES_TEMPLATE_KIND }),
+    writtenHash: hashOf(region),
+    fileCreated,
+  });
+}
+
+/** The upgrade refreshed the region, so the rollback puts the one before back. */
+async function refreshedRegion(w: World) {
+  await commitAgents(w, withRegion('New rules.'));
+  const prior = regionIn('Old rules.');
+  w.detected.targets.push(
+    w.target('AGENTS.md', {
+      templateKind: CLI_RULES_TEMPLATE_KIND,
+      upgradeArtifactId: w.row('AGENTS.md', regionIn('New rules.'), {
+        templateKind: CLI_RULES_TEMPLATE_KIND,
+      }),
+      priorTemplateContentHash: hashOf(prior),
+      priorWrittenHash: hashOf(prior),
+      priorWrittenContent: prior,
+    }),
+  );
+}
+
+/** The upgrade took the RTK block out of `file`, so the rollback puts it back. */
+async function strippedBlock(w: World, file = 'AGENTS.md') {
+  const record = w.fake.insert(schema.onboardingArtifacts, {
+    userId: USER,
+    repositoryId: REPO,
+    taskId: UPGRADE_TASK,
+    diskPath: file,
+    templateId: 'rtk-block',
+    templateKind: 'rtk-block',
+    templateSchemaVersion: 1,
+    templateContentHash: hashOf(AGENTS),
+    writtenHash: hashOf(AGENTS),
+    writtenContent: AGENTS,
+    lastObservedDiskHash: hashOf(AGENTS_LEFT),
+    source: 'backfill',
+    supersededAt: new Date(),
+  });
+  w.detected.rtkBlockStrips.push({ file, recordId: record.id as string });
+}
+
+/** An attempt that writes its files and records them, then loses its row transaction. */
+async function failAtRows(w: World) {
+  vi.spyOn(w.fake.db, 'transaction').mockRejectedValueOnce(new Error('rows refused'));
+  await expect(w.rollBack()).rejects.toThrow('rows refused');
+}
+
+const RULES_CHANGES = [
+  ['took a rules region out', addedRegion],
+  ['put a rules region back', refreshedRegion],
+  ['put an RTK block back', strippedBlock],
+] as const;
 
 describe('a rollback’s commit', () => {
   it('holds exactly what was restored and deleted, not a person’s edits or a refused path', async () => {
@@ -275,24 +371,21 @@ describe('a rollback’s commit', () => {
     expect(await w.committed()).toEqual((await w.all()).filter((l) => l !== `M\t${CHANGED}`));
   });
 
+  it('leaves out an RTK rules file git ignores', async () => {
+    const w = await world();
+    await w.put('.git/info/exclude', 'CLAUDE.md\n');
+    await w.put('CLAUDE.md', AGENTS_LEFT);
+    await strippedBlock(w, 'CLAUDE.md');
+
+    await w.rollBack();
+    await w.finish(true);
+
+    expect(await w.committed()).toEqual(await w.all());
+  });
+
   it('holds an RTK block put back into AGENTS.md', async () => {
     const w = await world();
-    const record = w.fake.insert(schema.onboardingArtifacts, {
-      userId: USER,
-      repositoryId: REPO,
-      taskId: UPGRADE_TASK,
-      diskPath: 'AGENTS.md',
-      templateId: 'rtk-block',
-      templateKind: 'rtk-block',
-      templateSchemaVersion: 1,
-      templateContentHash: hashOf(AGENTS),
-      writtenHash: hashOf(AGENTS),
-      writtenContent: AGENTS,
-      lastObservedDiskHash: hashOf(AGENTS_LEFT),
-      source: 'backfill',
-      supersededAt: new Date(),
-    });
-    w.detected.rtkBlockStrips.push({ file: 'AGENTS.md', recordId: record.id as string });
+    await strippedBlock(w);
 
     await w.rollBack();
     await w.finish(true);
@@ -301,74 +394,65 @@ describe('a rollback’s commit', () => {
     expect(await w.git('show', 'HEAD:AGENTS.md')).toBe(AGENTS);
   });
 
-  it('leaves out an RTK rules file git ignores', async () => {
-    const w = await world();
-    await w.put('.git/info/exclude', 'CLAUDE.md\n');
-    await w.put('CLAUDE.md', AGENTS_LEFT);
-    const record = w.fake.insert(schema.onboardingArtifacts, {
-      userId: USER,
-      repositoryId: REPO,
-      taskId: UPGRADE_TASK,
-      diskPath: 'CLAUDE.md',
-      templateId: 'rtk-block',
-      templateKind: 'rtk-block',
-      templateSchemaVersion: 1,
-      templateContentHash: hashOf(AGENTS),
-      writtenHash: hashOf(AGENTS),
-      writtenContent: AGENTS,
-      lastObservedDiskHash: hashOf(AGENTS_LEFT),
-      source: 'backfill',
-      supersededAt: new Date(),
-    });
-    w.detected.rtkBlockStrips.push({ file: 'CLAUDE.md', recordId: record.id as string });
-
-    await w.rollBack();
-    await w.finish(true);
-
-    expect(await w.committed()).toEqual(await w.all());
-  });
-
-  /** An upgrade that added a rules region to AGENTS.md, committed, then `left` as the person has it. */
-  async function addedRegion(left?: string) {
-    const w = await world();
-    const block = `${CLI_RULES_START}\nHaive rules.\n${CLI_RULES_END}\n`;
-    const withRegion = upsertRegion(AGENTS_LEFT, block, CLI_RULES_START, CLI_RULES_END);
-    await w.put('AGENTS.md', withRegion);
-    await w.git('commit', '-qm', 'region', '--', 'AGENTS.md');
-    if (left !== undefined) await w.put('AGENTS.md', left);
-    const region = extractRegion(withRegion, CLI_RULES_START, CLI_RULES_END)!;
-    const row = w.fake.insert(schema.onboardingArtifacts, {
-      userId: USER,
-      repositoryId: REPO,
-      taskId: UPGRADE_TASK,
-      diskPath: 'AGENTS.md',
-      templateId: 'cli-rules',
-      templateKind: CLI_RULES_TEMPLATE_KIND,
-      templateSchemaVersion: 1,
-      templateContentHash: hashOf(region),
-      writtenHash: hashOf(region),
-      source: 'upgrade',
-    });
-    (w.detected.newArtifactsToUndo as unknown[]).push({
-      diskPath: 'AGENTS.md',
-      templateKind: CLI_RULES_TEMPLATE_KIND,
-      upgradeArtifactId: row.id as string,
-      writtenHash: hashOf(region),
-    });
-    await w.rollBack();
-    await w.finish(true);
-    return w;
-  }
-
   it('holds a rules file the rollback took the region out of', async () => {
-    const w = await addedRegion();
+    const w = await world();
+    await addedRegion(w);
+
+    await w.rollBack();
+    await w.finish(true);
 
     expect(await w.committed()).toContain('M\tAGENTS.md');
     expect(await w.git('show', 'HEAD:AGENTS.md')).not.toContain('Haive rules.');
   });
 
   it('leaves out a rules file whose region the person had already removed', async () => {
-    const w = await addedRegion('# Project\n\nA note of mine.\n');
+    const w = await world();
+    await addedRegion(w);
+    await w.put('AGENTS.md', '# Project\n\nA note of mine.\n');
+
+    await w.rollBack();
+    await w.finish(true);
+
+    expect(await w.committed()).not.toContain('M\tAGENTS.md');
+    expect(await w.git('status', '--porcelain', '--', 'AGENTS.md')).toBe(' M AGENTS.md\n');
+  });
+
+  it.each(RULES_CHANGES)('holds AGENTS.md on a retry of the attempt that %s', async (_, set) => {
+    const w = await world();
+    await set(w);
+
+    await failAtRows(w);
+    await w.rollBack();
+    await w.finish(true);
+
+    expect(await w.committed()).toContain('M\tAGENTS.md');
+  });
+
+  it.each(RULES_CHANGES)(
+    'leaves out AGENTS.md edited before the retry of the attempt that %s',
+    async (_, set) => {
+      const w = await world();
+      await set(w);
+
+      await failAtRows(w);
+      const left = await readFile(join(w.root, 'AGENTS.md'), 'utf8');
+      await w.put('AGENTS.md', `${left}\nA note of mine.\n`);
+      await w.rollBack();
+      await w.finish(true);
+
+      expect(await w.committed()).not.toContain('M\tAGENTS.md');
+      expect(await w.git('status', '--porcelain', '--', 'AGENTS.md')).toBe(' M AGENTS.md\n');
+    },
+  );
+
+  it('leaves out a rules file written anew after a failed attempt deleted it', async () => {
+    const w = await world();
+    await addedRegion(w, true);
+
+    await failAtRows(w);
+    await w.put('AGENTS.md', 'A note of mine.\n');
+    await w.rollBack();
+    await w.finish(true);
 
     expect(await w.committed()).not.toContain('M\tAGENTS.md');
     expect(await w.git('status', '--porcelain', '--', 'AGENTS.md')).toBe(' M AGENTS.md\n');

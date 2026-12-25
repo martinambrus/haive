@@ -85,6 +85,9 @@ export interface RollbackPaths {
   deleted: string[];
   /** Judged and left as the person has them, which overrides what earlier attempts recorded. */
   kept: string[];
+  /** What each written path held once the attempt's writes were done: a hash, or null where
+   *  nothing stood. */
+  left?: Record<string, string | null>;
 }
 
 async function recordRollbackPaths(ctx: StepContext, paths: RollbackPaths): Promise<void> {
@@ -97,12 +100,9 @@ async function recordRollbackPaths(ctx: StepContext, paths: RollbackPaths): Prom
   });
 }
 
-/** Every attempt's records folded in order. */
-export async function rollbackPaths(
-  db: Database,
-  taskId: string,
-): Promise<{ written: string[]; deleted: string[] }> {
-  const events = await db
+/** Every attempt's records, in the order written. */
+function rollbackEvents(db: Database, taskId: string) {
+  return db
     .select({ payload: schema.taskEvents.payload })
     .from(schema.taskEvents)
     .where(
@@ -112,9 +112,16 @@ export async function rollbackPaths(
       ),
     )
     .orderBy(asc(schema.taskEvents.createdAt));
+}
+
+/** Every attempt's records folded in order. */
+export async function rollbackPaths(
+  db: Database,
+  taskId: string,
+): Promise<{ written: string[]; deleted: string[] }> {
   const written = new Set<string>();
   const deleted = new Set<string>();
-  for (const { payload } of events) {
+  for (const { payload } of await rollbackEvents(db, taskId)) {
     for (const path of repoPathsOf(payload?.kept)) {
       written.delete(path);
       deleted.delete(path);
@@ -123,6 +130,35 @@ export async function rollbackPaths(
     for (const path of repoPathsOf(payload?.deleted)) deleted.add(path);
   }
   return { written: [...written], deleted: [...deleted] };
+}
+
+/** What stands at `rel`: a hash, null where nothing does, undefined where it cannot be read. */
+async function stateAt(repoPath: string, rel: string): Promise<string | null | undefined> {
+  const read = await readUpgradeFile(repoPath, rel);
+  if (read.kind === 'text') return sha256Hex(read.text);
+  return read.kind === 'absent' ? null : undefined;
+}
+
+async function statesAt(repoPath: string, rels: string[]): Promise<Record<string, string | null>> {
+  const states: Record<string, string | null> = {};
+  for (const rel of rels) {
+    const state = await stateAt(repoPath, rel);
+    if (state !== undefined) states[rel] = state;
+  }
+  return states;
+}
+
+/** The paths that no longer hold what the latest attempt to write them left there. */
+async function changedSinceRecorded(ctx: StepContext): Promise<Set<string>> {
+  const left = new Map<string, unknown>();
+  for (const { payload } of await rollbackEvents(ctx.db, ctx.taskId)) {
+    for (const [path, state] of Object.entries(payload?.left ?? {})) left.set(path, state);
+  }
+  const changed = new Set<string>();
+  for (const path of repoPathsOf([...left.keys()])) {
+    if ((await stateAt(ctx.repoPath, path)) !== left.get(path)) changed.add(path);
+  }
+  return changed;
 }
 
 export class UpgradeRollbackImportedError extends Error {
@@ -547,6 +583,9 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
     const manifest = getTemplateManifest();
     let revertedCount = 0;
     const paths: RollbackPaths = { written: [], deleted: [], kept: [] };
+    // Read ahead of any write. A path changed since an earlier attempt's record holds the person's
+    // edit, so this attempt claims no write of it, whatever it finds or does there.
+    const changed = await changedSinceRecorded(ctx);
 
     // Re-render using whichever snapshot the prior baseline carried, else the repository's own context.
     const snapshot =
@@ -1080,6 +1119,9 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         row.formValuesSnapshot = snapshot as unknown as Record<string, unknown>;
       }
     }
+    paths.written = paths.written.filter((path) => !changed.has(path));
+    paths.kept.push(...changed);
+    paths.left = await statesAt(ctx.repoPath, paths.written);
     // Ahead of the rows: once they commit, a Retry finds nothing left that names these files.
     await recordRollbackPaths(ctx, paths);
 

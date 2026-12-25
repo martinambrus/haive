@@ -448,12 +448,16 @@ staged whole, as 03 stages one, so a person's other uncommitted edit in the same
 it. 04 records the paths as `upgrade.rollback_paths` task events, not in its output: a Retry clears
 the output, and once the rows have committed the next detect finds no live upgrade row, so a
 retried rollback would leave its first attempt's files uncommitted. Each event carries `written`,
-`deleted` and `kept`, and the reader applies `kept` first, so a later attempt's refusal (a file
-edited between attempts) withdraws an earlier attempt's write. The disk event is written before the
-row transaction, the project state files' after the record write. An attempt that finds a rules
-region already gone records no write for it, since it changed nothing and the file may hold the
-person's own edits; a process that dies between removing a region and writing the event therefore
-leaves that file uncommitted. With nothing recorded the step is skipped.
+`deleted` and `kept`, and the reader applies `kept` first, so a later attempt's `kept` withdraws
+an earlier attempt's write. The disk event is written before the row transaction, the project state
+files' after the record write. A refusal alone does not cover a rules file, where 04 judges only a
+region or a block: a retry finds it removed or back and reads nothing of the person's edit beside
+it. So the disk event also carries `left`, a hash of what each written path held (null where
+nothing stood), and a later attempt records as `kept` every path that no longer holds that.
+An attempt that finds a rules region already gone records no write for it, since it changed nothing
+and the file may hold the person's own edits; a process that dies between removing a region and
+writing the event therefore leaves that file uncommitted. With nothing recorded the step is
+skipped.
 
 **One upgrade or rollback runs at a time, and a rollback undoes the newest upgrade once.** Both are
 `onboarding_upgrade` tasks, and two side by side apply and revert the same files: an upgrade parked
