@@ -490,7 +490,11 @@ async function pollProvider(db: Database, provider: ProviderRow): Promise<void> 
 
   lastPollAt.set(key, Date.now()); // record the actual vendor-call time
 
-  const baseUrl = provider.envVars?.ANTHROPIC_BASE_URL ?? null;
+  // Where the run sends the key: the zai CLI takes Z_AI_API_URL first.
+  const baseUrl =
+    (provider.name === 'zai' ? provider.envVars?.Z_AI_API_URL : undefined) ??
+    provider.envVars?.ANTHROPIC_BASE_URL ??
+    null;
   const ctx: UsageFetchContext = {
     fetchImpl: await resolveProbeFetch(db, provider.userId, baseUrl),
     providerName: provider.name,

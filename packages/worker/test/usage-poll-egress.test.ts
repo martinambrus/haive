@@ -117,6 +117,20 @@ describe('Z.AI usage poll owner egress', () => {
     expect(t.rows).toMatchObject([{ status: 'error' }]);
   });
 
+  it('asks the host Z_AI_API_URL names, where the run sends the key', async () => {
+    const t = setup('https://unused.example');
+    t.provider.envVars = {
+      ...t.provider.envVars!,
+      Z_AI_API_URL: 'https://gateway.example/api/anthropic',
+    } as { ANTHROPIC_BASE_URL: string };
+    t.findOwner.mockResolvedValue({ role: 'admin' });
+    await t.tick();
+    expect(globalFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://gateway.example/api/monitor/usage/quota/limit',
+      expect.anything(),
+    );
+  });
+
   it('uses plain fetch without a role read when no URL was hand-set', async () => {
     const t = setup(null);
     t.findOwner.mockRejectedValue(new Error('role query must not run'));
