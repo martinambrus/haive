@@ -1872,10 +1872,20 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 
 ### T912 · FNF[upgrade-commit-edges] · Upgrade commit edges: a cancel at the commit form, and no hold during a rebase or revert
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 2026-12-25T00:39Z · (item 2 being fixed on a fixture; item 1 waits on PR 1669) · was: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 2026-12-25T00:55Z · (item 2 in review as PR 1671: the commit hold reads the shared state list through `gitOperationMarker` (held cwd, repository anchor), without `REBASE_HEAD`, which git leaves behind after a finished conflicted rebase; item 1 waits on PR 1669; T913 filed) · was: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
 
 1. Cancelling at 03's (or, after PR 1669, 05's) commit form leaves the task `cancelled`, so the same upgrade (or rollback) is offered again, and the second run does not offer the first run's files for commit (`api/src/routes/upgrades.ts` ~:979-998). PRE-EXISTING for 03; a longer window for rollbacks with 05. Fix direction: a cancel at the commit form keeps the applied state recorded, or the next run reads the cancelled run's recorded paths.
 2. Onboarding and upgrade commits are refused during a merge or cherry-pick but not during a rebase or revert (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:389), while the plan mirror holds for all four (`GIT_OPERATION_STATE_ENTRIES` in `shared/src/git-args.ts` ~:168). PRE-EXISTING. Fix: use the shared four-state check.
+
+### T913 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
+
+status: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
+
+All PRE-EXISTING.
+
+1. `shared/src/git-args.ts` ~:170 `GIT_OPERATION_STATE_ENTRIES` counts a lone `REBASE_HEAD`. Git leaves it behind when a conflicted rebase finishes (`git rebase --continue` on the last stop; seen on 2.43 and the worker image's 2.56.1) and after `--quit`; a live rebase always has `rebase-merge` or `rebase-apply`. After such a rebase every reader holds until another rebase runs: the plan mirror flush (`worker/src/plan/mirror.ts` ~:479), Haive data Save (`project-state/save.ts` ~:135), push (`project-state/push.ts` ~:200), no-change cleanup (`steps/workflow/12-no-change-cleanup.ts` ~:198) and the api status (`api/src/lib/haive-data-status.ts` ~:87). Fix: drop the entry, remove PR 1671's filter in `_stage-paths.ts`, update `git-operation.test.ts`, `api/test/haive-data-status.test.ts` ~:624 and `docs/architecture/plan-canvas.md` ~:434.
+2. The list misses `.git/sequencer`: a multi-commit cherry-pick (or revert) resolved with `git commit` reads as no operation, so the commit hold and the plan mirror proceed. `12-no-change-cleanup.ts` ~:199-211 already checks it. Check git's own leftovers of `sequencer` before adding it (as item 1 shows for `REBASE_HEAD`).
+3. `project-state/push.ts` ~:94 `targetOperationOpen` duplicates the reader loop; `gitOperationMarker` (git cwd and entries options since PR 1671) can replace it.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
