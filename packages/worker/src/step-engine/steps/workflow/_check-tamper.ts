@@ -341,7 +341,7 @@ function phpCode(text: string): string {
   };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === "'" || c === '"') {
+    if (c === "'" || c === '"' || c === '`') {
       let end = i + 1;
       while (end < text.length && text[end] !== c) end += text[end] === '\\' ? 2 : 1;
       drop(i + 1, end);

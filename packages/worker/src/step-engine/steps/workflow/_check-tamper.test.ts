@@ -973,6 +973,7 @@ it.each([
     "describe('d', function () {\n  it('a', fn () => 1);\n",
     "  it('b', fn () => 1);\n",
   ],
+  ['after a backtick with a quote', "$o = `echo it's`;\n", "it('a', fn () => 1);\n"],
 ])('a removed Pest declaration is a static drop: %s', (_, kept, removed) => {
   expect(scanCheckFile('tests/ATest.php', kept + removed, kept)).toContainEqual(
     expect.objectContaining({ class: 'test-count-drop' }),
