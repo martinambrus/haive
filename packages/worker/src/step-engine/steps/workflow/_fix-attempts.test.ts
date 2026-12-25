@@ -9,6 +9,9 @@ import {
   ATTEMPT_READ_LIMIT,
   completedTargets,
   ATTEMPT_INSTRUCTION,
+  ENTRY_TARGET_LIMIT,
+  SCORE_STORAGE_LIMITS,
+  boundedScore,
   type Attempt,
 } from './_fix-attempts.js';
 import { lensesForLevel } from './08c-code-review.js';
@@ -20,6 +23,10 @@ import { phase2ImplementStep } from './07-phase-2-implement.js';
 import { fixCoderPrompt } from '../../dag-executor.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { buildFixLoopEscalationSchema } from './_fix-loop.js';
+
+it('lets a whole reviewer be claimed without a path', () => {
+  expect(ATTEMPT_INSTRUCTION).toContain('whole reviewer');
+});
 
 it('tells the agent the id of every reviewer it can name', () => {
   for (const id of ['security-code-reviewer', 'peer-reviewer', 'validator', 'code-auditor'])
@@ -197,6 +204,35 @@ describe('host scoring', () => {
       '07b-phase-4-validate',
       'validator',
     ]);
+    expect(validated({ listed: 3, total: 3, scanFailed: true })).toEqual([]);
+    expect(validated({ total: 3 }).map((t) => t.id)).toEqual(['07b-phase-4-validate', 'validator']);
+  });
+  it('states every unpredicted target a stored bounded score left out', () => {
+    const unpredicted = ['a', 'b', 'c'].map((n) => ({ ...target, path: `${n}.ts` }));
+    const a: Attempt = { ...attempt(), score: { targets: [], unpredicted, unpredictedOmitted: 4 } };
+    for (const text of [attemptsPrompt([a]), attemptsRow([a])!.body!]) {
+      expect(text).toContain('c.ts): raised');
+      expect(text).toContain('+4 more');
+    }
+  });
+  it('keeps a stored score within its limits and counts what it cut', () => {
+    const unpredicted = ['abcdefgh', 'ijklmnop', 'qrstuvwx'].map((path) => ({ ...target, path }));
+    const limits = { targets: 2, idChars: 4, pathChars: 3 };
+    expect(boundedScore({ targets: [], unpredicted }, limits)).toEqual({
+      targets: [],
+      unpredicted: [
+        { kind: 'reviewer', id: 'peer', path: 'abc' },
+        { kind: 'reviewer', id: 'peer', path: 'ijk' },
+      ],
+      unpredictedOmitted: 1,
+    });
+    expect(
+      boundedScore({ targets: [], unpredicted }, { ...limits, targets: 3 }),
+    ).not.toHaveProperty('unpredictedOmitted');
+  });
+  it('stores as many unpredicted targets as an entry shows', () => {
+    expect(SCORE_STORAGE_LIMITS).toEqual({ targets: 3, idChars: 128, pathChars: 1024 });
+    expect(SCORE_STORAGE_LIMITS.targets).toBe(ENTRY_TARGET_LIMIT);
   });
   it('a replacement producer without a physical review row proves no absence', () => {
     const completed = completedTargets(

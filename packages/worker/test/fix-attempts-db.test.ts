@@ -8,6 +8,7 @@ import {
   recordAttempt,
   observeAttempts,
   loadAttempts,
+  attemptsRow,
   finalizeAttempts,
   withAttemptOwner,
   loadAttemptPreview,
@@ -309,6 +310,68 @@ describe.skipIf(!url)('fix attempt journal', () => {
     expect(newest).toHaveLength(1);
     expect(newest[0]?.round).toBe(2);
     expect(newest[0]?.score).toBeDefined();
+  });
+
+  /** One claim-free attempt, then a done review whose peer raised `count` paths. */
+  const attemptWithPeerFindings = async (count: number) => {
+    const { ctx } = await seed();
+    await recordAttempt(ctx, { fix_attempt: { ...claim.fix_attempt, targets: [] } });
+    const [step] = await db
+      .insert(schema.taskSteps)
+      .values({
+        taskId: ctx.taskId,
+        stepId: '08c-code-review',
+        stepIndex: 8,
+        title: 'Review',
+        round: 1,
+        status: 'done',
+        output: { reviewed: true, reviewIncomplete: false },
+      })
+      .returning();
+    await db.insert(schema.taskStepAgentMinings).values({
+      taskStepId: step!.id,
+      agentId: 'peer-reviewer',
+      agentTitle: 'Peer',
+      status: 'done',
+      output: {
+        verdict: 'REQUEST_CHANGES',
+        findings: Array.from({ length: count }, (_, i) => ({
+          severity: 'high',
+          path: `src/f${i}.ts`,
+          issue: `defect ${i}`,
+        })),
+      },
+    });
+    return ctx;
+  };
+  const storedScore = async (taskId: string) => {
+    const [event] = await db
+      .select()
+      .from(schema.taskEvents)
+      .where(
+        and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, SCORE_EVENT)),
+      );
+    return event!.payload!.score as { unpredicted: unknown[]; unpredictedOmitted?: number };
+  };
+
+  it('stores only the unpredicted targets an entry shows and renders the full count', async () => {
+    const ctx = await attemptWithPeerFindings(7);
+    await finalizeAttempts(db, ctx.taskId, 1);
+    const score = await storedScore(ctx.taskId);
+    expect(score.unpredicted).toHaveLength(3);
+    expect(score.unpredictedOmitted).toBe(4);
+    expect(attemptsRow(await loadAttempts(db, ctx.taskId))!.body).toContain('+4 more');
+  });
+
+  it('stores a score within the limits its caller gives', async () => {
+    const ctx = await attemptWithPeerFindings(2);
+    await finalizeAttempts(db, ctx.taskId, 1, undefined, undefined, {
+      scoreLimits: { targets: 1, idChars: 4, pathChars: 3 },
+    });
+    expect(await storedScore(ctx.taskId)).toMatchObject({
+      unpredicted: [{ kind: 'reviewer', id: 'peer', path: 'src' }],
+      unpredictedOmitted: 1,
+    });
   });
 
   it('scores an attempt on a later round that brought no new attempt', async () => {

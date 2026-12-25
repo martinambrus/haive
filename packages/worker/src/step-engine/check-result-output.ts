@@ -9,6 +9,12 @@ export const VERIFY_SKIPPED_OUTPUT = 'skipped';
 
 const record = (v: unknown): Record<string, any> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, any>) : {};
+/** 07b stores {listed, total} and no `truncated` flag: a list shorter than the change was capped.
+ *  A record without a number for both says nothing. */
+export function isCappedCoverage(coverage: unknown): boolean {
+  const c = record(coverage);
+  return typeof c.listed === 'number' && typeof c.total === 'number' && c.listed < c.total;
+}
 /** Host compatibility adapter for the canonical producers only. Modules must
  * supply the exact contract themselves; never complete an alternate producer's data. */
 export function canonicalCheckResult(
@@ -36,7 +42,7 @@ export function canonicalCheckResult(
       o.verdict === 'UNPARSEABLE' ||
       o.converged === false ||
       c.scanFailed === true ||
-      (typeof c.total === 'number' && c.listed < c.total);
+      isCappedCoverage(c);
     return {
       ...o,
       exhaustedBudget,
@@ -100,7 +106,7 @@ export function canonicalCheckResult(
       o.qaIncomplete === true ||
       c.scanFailed === true ||
       c.truncated === true ||
-      (typeof c.total === 'number' && c.listed < c.total);
+      isCappedCoverage(c);
     return {
       ...o,
       resultStatus:

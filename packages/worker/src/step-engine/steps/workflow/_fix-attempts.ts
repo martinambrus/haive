@@ -4,12 +4,17 @@ import { canonicalUuid, schema, type Database, type DbTx } from '@haive/database
 import { logger, type FormSchema } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
 import { StepSupersededError, taskWriteTarget } from '../../step-ownership.js';
+import { isCappedCoverage } from '../../check-result-output.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { balanceFences, collapseToLine, fencedAgentBlock } from '../_untrusted-repo.js';
 import { recurrenceKey, splitLocation } from './_review-findings.js';
 
 export const ATTEMPT_EVENT = 'fix_loop.attempt';
 export const SCORE_EVENT = 'fix_loop.attempt_scored';
+/** Targets one entry shows, and unpredicted ones a stored score keeps. */
+export const ENTRY_TARGET_LIMIT = 3;
+const TARGET_ID_LIMIT = 128;
+const TARGET_PATH_LIMIT = 1024;
 export interface Target {
   kind: 'reviewer' | 'check';
   id: string;
@@ -37,6 +42,7 @@ export interface Attempt extends Claim {
 export interface Score {
   targets: (Target & { result: TargetResult })[];
   unpredicted: Target[];
+  unpredictedOmitted?: number;
 }
 export interface Observations {
   raised: Target[];
@@ -92,8 +98,8 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
         typeof t.id !== 'string' ||
         !t.id.trim() ||
         typeof t.path !== 'string' ||
-        t.id.length > 128 ||
-        t.path.length > 1024
+        t.id.length > TARGET_ID_LIMIT ||
+        t.path.length > TARGET_PATH_LIMIT
       )
         continue;
       targets.push({
@@ -115,7 +121,7 @@ export function parseAttempt(reply: unknown, workspacePath?: string | readonly s
 
 export const ATTEMPT_INSTRUCTION = [
   'Keep the normal result JSON first, exactly as requested. After it, end your reply with this separate small attempt block:',
-  '<fix_attempt>{ "rootCause": "R1 (use just the known id), or new: why this happens", "change": "One or two sentences describing your change", "targets": [{ "kind": "check|reviewer", "id": "exact source step id or reviewer id", "path": "workspace-relative path, or empty for a whole check" }] }</fix_attempt>',
+  '<fix_attempt>{ "rootCause": "R1 (use just the known id), or new: why this happens", "change": "One or two sentences describing your change", "targets": [{ "kind": "check|reviewer", "id": "exact source step id or reviewer id", "path": "workspace-relative path, or empty for a whole check or a whole reviewer" }] }</fix_attempt>',
   'A check id is the id of the step that sent the work back, such as 08-phase-5-verify. A reviewer id is security-code-reviewer for findings under "Security", peer-reviewer under "Peer review", validator for 07b-phase-4-validate, code-auditor for "Code audit (broad)", and for any other reviewer its title in lower case with hyphens, such as operational-reviewer. A target with any other id cannot be scored.',
   'Use an earlier root-cause id only when it describes this cause. These are predictions; the host observes the outcomes.',
 ].join('\n');
@@ -145,6 +151,36 @@ export function scoreAttempt(attempt: Attempt, obs: Observations): Score {
   };
 }
 
+export interface ScoreStorageLimits {
+  targets: number;
+  idChars: number;
+  pathChars: number;
+}
+/** What a stored score keeps of the unpredicted targets: as many as an entry shows, each string
+ *  within a claim's own limits. */
+export const SCORE_STORAGE_LIMITS: ScoreStorageLimits = {
+  targets: ENTRY_TARGET_LIMIT,
+  idChars: TARGET_ID_LIMIT,
+  pathChars: TARGET_PATH_LIMIT,
+};
+
+/** The score as stored: unpredicted findings are unbounded, so they are kept within `limits`. */
+export function boundedScore(
+  score: Score,
+  limits: ScoreStorageLimits = SCORE_STORAGE_LIMITS,
+): Score {
+  const omitted = score.unpredicted.length - limits.targets;
+  return {
+    targets: score.targets,
+    unpredicted: score.unpredicted.slice(0, limits.targets).map((t) => ({
+      ...t,
+      id: t.id.slice(0, limits.idChars),
+      path: t.path.slice(0, limits.pathChars),
+    })),
+    ...(omitted > 0 ? { unpredictedOmitted: omitted } : {}),
+  };
+}
+
 type StepEvidence = { stepId: string; status: string; output: unknown };
 /** Completion is positive structural evidence. Incomplete/legacy ambiguous payloads stay unknown. */
 export function completedTargets(
@@ -165,13 +201,7 @@ export function completedTargets(
     const o = object(s.output);
     const coverage = object(o.coverage ?? o.changedFilesCoverage);
     // A capped list (listed < total, as gate 2 reads 07b's) checked only part of the change.
-    if (
-      coverage.truncated === true ||
-      coverage.scanFailed === true ||
-      (typeof coverage.listed === 'number' &&
-        typeof coverage.total === 'number' &&
-        coverage.listed < coverage.total)
-    )
+    if (coverage.truncated === true || coverage.scanFailed === true || isCappedCoverage(coverage))
       continue;
     const add = (kind: Target['kind'], id: string) => out.push({ kind, id, path: '' });
     if (s.stepId === '08-phase-5-verify') {
@@ -238,13 +268,15 @@ function targetList(
   unpredicted: boolean,
   limit: number,
   chars: number,
+  omitted = 0,
 ): string {
   const shown = targets.slice(0, limit).map((t) => {
     const scope = t.kind === 'check' ? 'whole check' : t.path || 'whole reviewer';
     const short = (v: string) => (v.length > chars ? v.slice(0, chars) + '…' : v);
     return `${unpredicted ? 'unpredicted ' : ''}${t.kind} ${short(t.id)} (${short(scope)}): ${t.result ?? 'raised'}`;
   });
-  if (targets.length > shown.length) shown.push(`+${targets.length - shown.length} more`);
+  const more = targets.length - shown.length + omitted;
+  if (more > 0) shown.push(`+${more} more`);
   return shown.join('; ');
 }
 
@@ -257,7 +289,7 @@ function attemptLine(a: Attempt, targetLimit: number, targetChars: number): stri
     `Round ${a.round}${a.issueId ? ` / issue ${a.issueId} / pass ${a.iteration}` : ''} | ${a.rootCauseId ?? a.state} | ${a.rootCause} | ${a.change} | ` +
     [
       targetList(score.targets, false, targetLimit, targetChars),
-      targetList(score.unpredicted, true, targetLimit, targetChars),
+      targetList(score.unpredicted, true, targetLimit, targetChars, score.unpredictedOmitted),
     ]
       .filter(Boolean)
       .join('; ')
@@ -269,7 +301,7 @@ export function attemptsPrompt(
   {
     entryChars = 400,
     blockChars = 4000,
-    targetLimit = 3,
+    targetLimit = ENTRY_TARGET_LIMIT,
     targetChars = 96,
     issueId,
   }: {
@@ -321,7 +353,7 @@ export function attemptsRow(
   {
     entryLimit = ATTEMPT_ROW_ENTRY_LIMIT,
     entryChars = 400,
-    targetLimit = 3,
+    targetLimit = ENTRY_TARGET_LIMIT,
     targetChars = 96,
   }: {
     entryLimit?: number;
@@ -358,7 +390,7 @@ export function attemptsRow(
             a.score ?? scoreAttempt(a, { raised: [], completed: [], returningChecks: [] });
           const targets = [
             targetList(score.targets, false, targetLimit, targetChars),
-            targetList(score.unpredicted, true, targetLimit, targetChars),
+            targetList(score.unpredicted, true, targetLimit, targetChars, score.unpredictedOmitted),
           ]
             .filter(Boolean)
             .join('; ');
@@ -758,7 +790,10 @@ export async function finalizeAttempts(
   round: number,
   returningCheck?: string,
   dag?: { issueId: string; iteration: number; observations: Observations },
-  { readLimit = ATTEMPT_READ_LIMIT }: { readLimit?: number } = {},
+  {
+    readLimit = ATTEMPT_READ_LIMIT,
+    scoreLimits = SCORE_STORAGE_LIMITS,
+  }: { readLimit?: number; scoreLimits?: ScoreStorageLimits } = {},
 ): Promise<void> {
   const all = await loadAttempts(
     db,
@@ -788,7 +823,7 @@ export async function finalizeAttempts(
           version: 1,
           startEventId: a.startEventId ?? null,
           key: a.key,
-          score: scoreAttempt(a, obs),
+          score: boundedScore(scoreAttempt(a, obs), scoreLimits),
         },
       })
       .onConflictDoNothing();

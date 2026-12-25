@@ -18,6 +18,7 @@ import {
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { CHECK_RESULT_ROLES } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
+import { isCappedCoverage } from '../../check-result-output.js';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
 import { STEP_ROLES, type CodeReviewOutput } from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
@@ -659,7 +660,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           typeof p4.reportChars === 'number' ? (p4.report ?? '') : reportExcerpt(p4.report ?? ''),
         coverage: given && {
           ...given,
-          truncated: given.listed < given.total,
+          truncated: isCappedCoverage(given),
           ...(given.scanFailed === true && p4.validatorPasses === 1 ? { beforeAnyFix: true } : {}),
         },
       };

@@ -460,8 +460,10 @@ seat output, the validator's output, or `review_findings` rows written in the cu
 the round back (`fix_loop.requested`), `not_re_raised` only when that check or reviewer seat finished the round with readable
 output, and `not_checked` otherwise: skipped, failed, cancelled or unreadable seats, a result left from an earlier round,
 and a review or audit step replaced by a task type (no physical row). Targets raised but not predicted are listed as
-`raised`. When a seat's findings insert was lost, its parsed output supplies the raised paths, so a lost write never reads
-as cleared. Nothing here is an agent's claim taken as fact: outcomes come from rows the host wrote.
+`raised`, and the stored score keeps the first 3 of them (as many as an entry shows), with `unpredictedOmitted` counting the
+rest so the entry still states how many there were. When a seat's findings insert was lost, its parsed output supplies the
+raised paths, so a lost write never reads as cleared. Nothing here is an agent's claim taken as fact: outcomes come from rows
+the host wrote.
 
 An attempt is scored on its own round and on every later round up to the next attempt (`attemptObservations`). When 08b
 changes a test it opens a round that 07 does not run in, so the reviews of the fix run there; reading the attempt's own
