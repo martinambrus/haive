@@ -1259,6 +1259,19 @@ describe('moving where a provider sends its stored key', () => {
     ).toEqual(['manual', 'manual']);
   });
 
+  it('refuses to clear the usage grant with the settings', async () => {
+    const fake = setup(true);
+    fake.insert(schema.cliProviderSecrets, {
+      providerId: PROVIDER,
+      secretName: 'CLAUDE_USAGE_OAUTH',
+      ...envelopeEncrypt(randomBytes(16).toString('hex'), KEK),
+      fingerprint: '****',
+    });
+    const body = { clearSecrets: ['CLAUDE_USAGE_OAUTH'] };
+    expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(400);
+    expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(1);
+  });
+
   it('does not count the usage grant, which no run receives', async () => {
     const fake = setup(true);
     fake.insert(schema.cliProviderSecrets, {

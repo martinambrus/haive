@@ -106,19 +106,23 @@ it('keeps a removed key when the move is refused', async () => {
   expect(h.delete).not.toHaveBeenCalled();
 });
 
-it('says that a Claude login token is shared by the other Claude providers', async () => {
+it('says that a Claude login token is shared, typed again or removed', async () => {
+  const shared = /login token is shared/;
   h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });
   await open();
   baseUrl('https://new.example');
-  expect(screen.getByText(note).textContent).toContain('shared');
+  expect(screen.getByText(shared)).toBeTruthy();
+  secrets(`CLAUDE_CODE_OAUTH_TOKEN=${randomBytes(8).toString('hex')}`);
+  expect(screen.getByText(shared)).toBeTruthy();
+  secrets('');
+  expect(screen.getByText(shared)).toBeTruthy();
   fireEvent.click(field('Isolate auth from other claude-code providers'));
-  expect(screen.getByText(note).textContent).not.toContain('shared');
+  expect(screen.queryByText(shared)).toBeNull();
 });
 
-it('saves an edit on the same origin as before', async () => {
+it('asks for no value of an endpoint an older version stored as a secret', async () => {
+  h.get.mockResolvedValue({ secrets: [{ secretName: 'ANTHROPIC_BASE_URL' }] });
   await open();
-  baseUrl('https://old.example/v2');
-  await save();
-  expect(h.patch.mock.calls[0]?.[1]).not.toHaveProperty('secrets');
-  expect(h.delete).not.toHaveBeenCalled();
+  baseUrl('https://new.example');
+  expect(screen.queryByText(note)).toBeNull();
 });

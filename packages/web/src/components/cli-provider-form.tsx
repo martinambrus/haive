@@ -501,16 +501,21 @@ export function CliProviderForm({
   const keptSecrets = (next: FormState) => {
     const listed = formSecrets(next.envVarsText, next.secretsText, true);
     return existingSecrets.filter(
-      (s) => s.secretName !== CLAUDE_USAGE_OAUTH_SECRET && listed[s.secretName] === '',
+      (s) =>
+        s.secretName !== CLAUDE_USAGE_OAUTH_SECRET &&
+        !isEndpointEnvName(s.secretName) &&
+        listed[s.secretName] === '',
     );
   };
-  const stillKept = movesDestination(state) ? keptSecrets(state) : [];
-  const movesStoredKey = stillKept.length > 0;
-  // The api types and clears this token on every Claude provider that does not isolate its login.
+  const movesKey = movesDestination(state);
+  const movesStoredKey = movesKey && keptSecrets(state).length > 0;
+  // A token typed here is written to every Claude provider that shares this one's login.
   const movesSharedToken =
+    movesKey &&
     provider?.name === 'claude-code' &&
     !state.isolateAuth &&
-    stillKept.some((s) => s.secretName === 'CLAUDE_CODE_OAUTH_TOKEN');
+    (existingSecrets.some((s) => s.secretName === 'CLAUDE_CODE_OAUTH_TOKEN') ||
+      !!formSecrets(state.envVarsText, state.secretsText).CLAUDE_CODE_OAUTH_TOKEN);
 
   // Upgrade hint: the saved pin is a known, older entry in the version list.
   // versions[] is newest-first; the upgrade target is versions[0] (the newest
@@ -1682,7 +1687,13 @@ export function CliProviderForm({
         {movesStoredKey && (
           <InlineMarkdown
             className="text-xs text-amber-300"
-            body={`This change sends the stored key to a new address: enter it again or clear it (remove its line).${movesSharedToken ? ' The Claude login token is shared: typing it again changes it on every Claude provider that shares this login, removing its line only on this one.' : ''}`}
+            body="This change sends the stored key to a new address: enter it again or clear it (remove its line)."
+          />
+        )}
+        {movesSharedToken && (
+          <InlineMarkdown
+            className="text-xs text-amber-300"
+            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login. Removing its line clears it only on this one."
           />
         )}
         <p className="mt-1 text-xs text-neutral-500">
