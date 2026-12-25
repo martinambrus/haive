@@ -183,7 +183,13 @@ it('09_6 still discovers existing skills without a generation output', async () 
 });
 
 it('09_6 offers Repair for present skills and explains Regenerate for mixed absent failures', async () => {
-  const { ctx, generated } = world(['codex', 'gemini']);
+  const { ctx, generated, fake } = world(['codex', 'gemini']);
+  // 09_5 wrote it, so Repair may rewrite it.
+  fake.insert(schema.taskEvents, {
+    taskId: TASK,
+    eventType: SKILL_WRITES_EVENT,
+    payload: { dirs: ['.agents/skills'], id: 'existing', slugs: [], skillHash: 'recorded' },
+  });
   // Only one mirror has the directory, with a missing SKILL.md. Repair discovers it
   // from that directory and can restore both mirrors; absence of the file is not absence
   // of the directory from every mirror.

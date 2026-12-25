@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentMiningResult, StepContext } from '../src/step-engine/step-definition.js';
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
 import { checkSkill } from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
+import { schema } from '@haive/database';
 import { normalizeContent, sha256Hex } from '@haive/shared';
 import { resolveCuratedSummary } from '../src/step-engine/_step-summary.js';
 
@@ -132,18 +133,37 @@ function detectStub(
   };
 }
 
-/** Accepts the skill write records and holds none. */
-const noRecords = {
+/** Accepts the skill write records and holds the 09_5 output hashes `recordAsHaives` put there, by
+ *  which 09_5b knows a broken skill is Haive's own. */
+const haiveOutputs: { output: unknown }[] = [];
+const records = {
   insert: () => ({ values: async () => {} }),
-  select: () => ({ from: () => ({ where: async () => [] }) }),
+  select: () => ({
+    from: (table: unknown) => ({
+      where: async () => (table === schema.taskSteps ? haiveOutputs : []),
+    }),
+  }),
 };
 
+function recordAsHaives(id: string, skillMd: string, subs: Record<string, string> = {}): void {
+  const hash = (text: string) => sha256Hex(normalizeContent(text));
+  haiveOutputs.push({
+    output: {
+      skillHashes: { [id]: hash(skillMd) },
+      skillSubSkillHashes: {
+        [id]: Object.fromEntries(Object.entries(subs).map(([slug, text]) => [slug, hash(text)])),
+      },
+    },
+  });
+}
+
 const ctxFor = (repo: string): StepContext =>
-  ({ repoPath: repo, logger: { info: () => {} }, db: noRecords }) as unknown as StepContext;
+  ({ repoPath: repo, logger: { info: () => {} }, db: records }) as unknown as StepContext;
 
 describe('skillRepairStep.apply', () => {
   let repo: string;
   beforeEach(async () => {
+    haiveOutputs.length = 0;
     repo = await mkdtemp(path.join(os.tmpdir(), 'skill-repair-'));
   });
   afterEach(async () => {
@@ -156,6 +176,7 @@ describe('skillRepairStep.apply', () => {
     for (const dir of DIRS) {
       await writeSkillDir(repo, dir, 'broken', '# Broken\n\n(no overview)\n', {});
     }
+    recordAsHaives('broken', '# Broken\n\n(no overview)\n');
 
     const out = (await skillRepairStep.apply(ctxFor(repo), {
       detected: detectStub([{ skillId: 'broken', issues: ['no sub-skills'] }]),
@@ -213,6 +234,8 @@ describe('skillRepairStep.apply', () => {
       await writeSkillDir(repo, dir, 'broken', '# Broken\n\n(no overview)\n', {});
       await writeSkillDir(repo, dir, 'hopeless', '# Hopeless\n\n(no overview)\n', {});
     }
+    recordAsHaives('broken', '# Broken\n\n(no overview)\n');
+    recordAsHaives('hopeless', '# Hopeless\n\n(no overview)\n');
 
     const out = (await skillRepairStep.apply(ctxFor(repo), {
       detected: detectStub([
@@ -244,6 +267,9 @@ describe('skillRepairStep.apply', () => {
       // 'keepme' is a passing skill that is NOT in the failing set — must be untouched.
       await writeSkillDir(repo, dir, 'keepme', VALID_SKILL_MD, { 'keep-leaf.md': VALID_LEAF_MD });
     }
+    recordAsHaives('broken', '# Broken\n\n(no overview)\n', {
+      'stale-bad': 'not a real sub-skill',
+    });
 
     const out = (await skillRepairStep.apply(ctxFor(repo), {
       detected: detectStub([

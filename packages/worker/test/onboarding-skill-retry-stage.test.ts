@@ -127,6 +127,22 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     return output;
   };
 
+  /** Records `text` as what an earlier run wrote into each file of a broken skill. */
+  const recordAsHaives = (id: string, slugs: string[], text: string) => {
+    const hash = sha256Hex(normalizeContent(text));
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: DIRS,
+        id,
+        slugs,
+        skillHash: hash,
+        subSkillHashes: Object.fromEntries(slugs.map((slug) => [slug, hash])),
+      },
+    });
+  };
+
   const retry = (rowId: string) => fake.patch(schema.taskSteps, rowId, { output: null });
 
   const commit = () =>
@@ -221,6 +237,7 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     }
     await git('add', '-A');
     await git('commit', '-qm', 'broken skill');
+    recordAsHaives('broken', ['old'], '# Before\n');
     await repair(['broken'], ['new']);
     retry(repairRow);
     expect((await repair([], [])).repaired).toEqual([]);
@@ -282,6 +299,7 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     await personSkill();
     await mkdir(join(repo, DIRS[0]!, 'broken'), { recursive: true });
     await writeFile(join(repo, DIRS[0]!, 'broken', 'SKILL.md'), '# Before\n');
+    recordAsHaives('broken', [], '# Before\n');
     await repair(['broken'], ['new']);
     expect(await indexed(DIRS[0]!)).toEqual(['broken', 'gen', 'linked', 'tracked']);
     expect(await indexed(DIRS[1]!)).toEqual(['broken', 'gen']);
@@ -297,6 +315,7 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
   it('indexes every skill where the commit takes the whole tree', async () => {
     await rm(join(repo, '.git'), { recursive: true });
     await personSkill();
+    recordAsHaives('broken', [], '# Before\n');
     await repair(['broken'], ['new']);
     expect(await indexed(DIRS[0]!)).toEqual(['broken', 'mine']);
   });

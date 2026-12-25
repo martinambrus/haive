@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CLI_PROVIDER_CATALOG } from '@haive/shared';
+import { schema } from '@haive/database';
+import { CLI_PROVIDER_CATALOG, normalizeContent, sha256Hex } from '@haive/shared';
 import type { AgentMiningResult, StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
@@ -32,6 +33,7 @@ const KEEP = 'keep me\n';
 
 let repo: string;
 beforeEach(async () => {
+  haiveOutputs.length = 0;
   repo = await mkdtemp(path.join(os.tmpdir(), 'skill-target-git-'));
 });
 afterEach(async () => {
@@ -49,14 +51,32 @@ const asLogger = (log: RecordingLogger) => log as unknown as StepContext['logger
 const warnedDirs = (log: RecordingLogger): string[] =>
   log.warn.mock.calls.map(([fields]) => (fields as { dir: string }).dir);
 
-/** Accepts the skill write records and holds none. */
-const noRecords = {
+/** Accepts the skill write records and holds the 09_5 output hashes `recordAsHaives` put there, by
+ *  which 09_5b knows a broken skill is Haive's own. */
+const haiveOutputs: { output: unknown }[] = [];
+const records = {
   insert: () => ({ values: async () => {} }),
-  select: () => ({ from: () => ({ where: async () => [] }) }),
+  select: () => ({
+    from: (table: unknown) => ({
+      where: async () => (table === schema.taskSteps ? haiveOutputs : []),
+    }),
+  }),
 };
 
+function recordAsHaives(id: string, skillMd: string, subs: Record<string, string> = {}): void {
+  const hash = (text: string) => sha256Hex(normalizeContent(text));
+  haiveOutputs.push({
+    output: {
+      skillHashes: { [id]: hash(skillMd) },
+      skillSubSkillHashes: {
+        [id]: Object.fromEntries(Object.entries(subs).map(([slug, text]) => [slug, hash(text)])),
+      },
+    },
+  });
+}
+
 const ctxFor = (log: RecordingLogger, over: Record<string, unknown> = {}): StepContext =>
-  ({ repoPath: repo, logger: log, db: noRecords, ...over }) as unknown as StepContext;
+  ({ repoPath: repo, logger: log, db: records, ...over }) as unknown as StepContext;
 
 async function put(rel: string, text: string): Promise<void> {
   const file = path.join(repo, ...rel.split('/'));
@@ -193,6 +213,9 @@ describe('09_5b skillRepairStep.apply with a stored git-data target dir', () => 
     await put('.git/hooks/conventions/keep.txt', KEEP);
     await put(`${ORDINARY}/conventions/SKILL.md`, '# Conventions\n\n(no overview)\n');
     await put(`${ORDINARY}/conventions/sub-skills/stale.md`, 'not a real sub-skill');
+    recordAsHaives('conventions', '# Conventions\n\n(no overview)\n', {
+      stale: 'not a real sub-skill',
+    });
     const before = await snapshot('.git');
     const log = recordingLogger();
 
@@ -385,6 +408,9 @@ describe('09_5b skillRepairStep.apply with a failing skill id that names git dat
     for (const id of GIT_IDS) await put(`${ORDINARY}/${id}/keep.txt`, KEEP);
     await put(`${ORDINARY}/conventions/SKILL.md`, '# Conventions\n\n(no overview)\n');
     await put(`${ORDINARY}/conventions/sub-skills/stale.md`, 'not a real sub-skill');
+    recordAsHaives('conventions', '# Conventions\n\n(no overview)\n', {
+      stale: 'not a real sub-skill',
+    });
     const ids = ['conventions', ...GIT_IDS];
     const log = recordingLogger();
 

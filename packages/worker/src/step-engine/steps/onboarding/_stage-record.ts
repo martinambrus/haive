@@ -135,7 +135,7 @@ export async function loadKbWrites(
 }
 
 /** The earlier onboarding tasks of this task's repository. */
-async function earlierOnboardingTasks(db: Database, taskId: string): Promise<string[]> {
+export async function earlierOnboardingTasks(db: Database, taskId: string): Promise<string[]> {
   const [task] = await db
     .select({ repositoryId: schema.tasks.repositoryId, createdAt: schema.tasks.createdAt })
     .from(schema.tasks)
@@ -235,10 +235,10 @@ export async function writeSkillMirror(
 
 export async function loadSkillWrites(
   db: Database,
-  taskId: string,
+  taskIds: string | string[],
   after?: Date,
 ): Promise<SkillWrite[]> {
-  return loadRecords<SkillWrite>(db, taskId, SKILL_WRITES_EVENT, after);
+  return loadRecords<SkillWrite>(db, taskIds, SKILL_WRITES_EVENT, after);
 }
 
 export async function recordAgentMoves(
@@ -348,7 +348,7 @@ export function commitBytesOf(text: string): CommitBytes {
 }
 
 /** Null for anything but a regular UTF-8 file read whole under `cap`. */
-async function readTextBytesUnder(
+export async function readTextBytesUnder(
   repoPath: string,
   rel: string,
   cap: number,
