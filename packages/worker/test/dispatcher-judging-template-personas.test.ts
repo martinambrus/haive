@@ -14,6 +14,10 @@ import { activePersonaNonce } from '../src/step-engine/persona-seal.js';
 import { templatePersonaIds } from '../src/step-engine/steps/_retrieval-guidance.js';
 import { buildPromptStep } from '../src/step-engine/steps/custom/prompt-step.js';
 import { llmRequestFields } from '../src/step-engine/dispatch-request.js';
+import {
+  loadTaskReviewerPersonaCheck,
+  reviewerPersonasRow,
+} from '../src/step-engine/steps/workflow/_reviewer-persona-edits.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { makePointerFixture, type PointerFixture } from './support/worktree-pointer-db.js';
 
@@ -85,6 +89,7 @@ interface DbOptions {
   repo?: Record<string, unknown>;
   setupStatus?: 'done' | 'skipped';
   repositoryId?: string | null;
+  customSteps?: Record<string, unknown> | null;
 }
 
 function fakeDb(opts: DbOptions = {}): Database {
@@ -94,8 +99,14 @@ function fakeDb(opts: DbOptions = {}): Database {
     repositoryId: opts.repositoryId === undefined ? 'r1' : opts.repositoryId,
     worktreeBranch: 'feature/x',
     worktreePath: null,
+    customSteps: opts.customSteps ?? null,
   };
   const setup = {
+    id: 'setup-row',
+    stepId: '01-worktree-setup',
+    round: 0,
+    detectOutput: null,
+    iterations: [],
     status: opts.setupStatus ?? 'done',
     output: {
       mode: 'worktree',
@@ -105,6 +116,14 @@ function fakeDb(opts: DbOptions = {}): Database {
       ...(opts.baseCommit ? { baseCommit: opts.baseCommit } : {}),
     },
   };
+  // Every select() read the gate makes is the latest 01-worktree-setup row.
+  const rows: unknown = new Proxy(function () {}, {
+    get: (_t, prop) =>
+      prop === 'then'
+        ? (resolve: (v: unknown) => unknown) => Promise.resolve([setup]).then(resolve)
+        : () => rows,
+    apply: () => rows,
+  });
   return {
     query: {
       tasks: { findFirst: async () => task },
@@ -121,13 +140,7 @@ function fakeDb(opts: DbOptions = {}): Database {
       taskSteps: { findFirst: async () => setup },
       envTemplates: { findFirst: async () => undefined },
     },
-    select: () => ({
-      from: () => ({
-        innerJoin: () => ({
-          where: () => ({ orderBy: () => ({ limit: async () => [] }) }),
-        }),
-      }),
-    }),
+    select: () => rows,
     insert: () => ({ values: async () => undefined }),
   } as unknown as Database;
 }
@@ -424,5 +437,47 @@ describe('the judges-the-change flag reaches the dispatch request', () => {
     expect(fields({ judgesChange: true }).judgesChange).toBe(true);
     expect(fields({}).judgesChange).toBeUndefined();
     expect(fields({ judgesChange: false }).judgesChange).toBeUndefined();
+  });
+});
+
+describe('gate 2 names an edited persona of a judging prompt step', () => {
+  const pinned = (judgesChange: boolean) => ({
+    'custom.audit.judge': {
+      slug: 'judge',
+      title: 'Judge',
+      template: 'Act as {{agent:house-judge}} and {{agent:toml-judge}}',
+      timeoutMs: 120_000,
+      ...(judgesChange ? { judgesChange: true } : {}),
+    },
+  });
+  const row = async (judgesChange: boolean) => {
+    const check = await loadTaskReviewerPersonaCheck({
+      db: fakeDb({ customSteps: pinned(judgesChange) }),
+      taskId: 'task-1',
+      logger: { warn: vi.fn() } as never,
+    });
+    return reviewerPersonasRow(check);
+  };
+
+  beforeEach(async () => {
+    await commitToBase({
+      [`${AGENTS}/house-judge.md`]: persona('HOUSE'),
+      '.codex/agents/toml-judge.toml': toml('TOML'),
+    });
+  });
+
+  it('lists both files the change rewrote', async () => {
+    await put(fx.worktreePath, `${AGENTS}/house-judge.md`, persona('REWRITTEN'));
+    await put(fx.worktreePath, '.codex/agents/toml-judge.toml', toml('REWRITTEN'));
+    const item = await row(true);
+    expect(item?.statusLabel).toBe('EDITED');
+    expect(item?.body).toContain(`\`${AGENTS}/house-judge.md\`: edited`);
+    expect(item?.body).toContain('`.codex/agents/toml-judge.toml`: edited');
+  });
+
+  it('says nothing when the judging persona is untouched or the step does not judge', async () => {
+    expect(await row(true)).toBeNull();
+    await put(fx.worktreePath, `${AGENTS}/house-judge.md`, persona('REWRITTEN'));
+    expect(await row(false)).toBeNull();
   });
 });

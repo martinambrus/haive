@@ -1,19 +1,27 @@
 /**
  * Did the change under review touch the persona of a seat that judges it?
  *
- * Those seats read their persona from the commit the task branched from (`readForkPointPersonas`),
+ * Those seats, a prompt step marked as judging the change included, read their persona from the
+ * commit the task branched from (`readForkPointPersonas`, `readForkPointTemplatePersonas`),
  * so an edit to one never applied to this review. The gate says so: which files differ from the fork
  * point, and which copy a persona-bearing judging dispatch may receive. The edit itself is part of the change
  * and is reviewed as such; this only keeps a person from assuming the reviewers followed it.
  */
+import { eq } from 'drizzle-orm';
+import { schema } from '@haive/database';
 import type { StatusSummaryItem } from '@haive/shared';
 import { readFileNoFollow } from '@haive/shared/fs-safe';
+import { parsePinnedCustomSteps } from '@haive/shared/modularity';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { listForkPointFiles, resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { readGitBlobs } from '../../../repo/git-blobs.js';
 import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
-import { MARKDOWN_AGENT_DIRS } from '../../../orchestrator/agent-isolation.js';
+import {
+  MARKDOWN_AGENT_DIRS,
+  templatePersonaCandidates,
+} from '../../../orchestrator/agent-isolation.js';
+import { personaIdsByStep } from '../../../orchestrator/persona-start-check.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { forkBaseOf, type ForkBase } from '../../../repo/task-worktree.js';
 import { FORK_POINT_PERSONA_IDS } from '../_retrieval-guidance.js';
@@ -58,17 +66,26 @@ async function workingCopy(
 }
 
 /** Compare every judging seat's persona file, in every markdown agents directory, between the fork
- *  point and the working tree. Line endings alone are not an edit. */
+ *  point and the working tree. `promptJudgeIds` are the personas of prompt steps that judge the
+ *  change, which may be held in any directory a template persona is read from, TOML included. Line
+ *  endings alone are not an edit. */
 export async function checkReviewerPersonas(
   workspace: string,
   baseBranch: string | ForkBase | null,
-  { maxBytes = COMPARE_MAX_BYTES }: { maxBytes?: number } = {},
+  {
+    maxBytes = COMPARE_MAX_BYTES,
+    promptJudgeIds = [],
+  }: { maxBytes?: number; promptJudgeIds?: readonly string[] } = {},
 ): Promise<ReviewerPersonaCheck> {
   const commit = baseBranch === null ? null : await resolveForkPoint(workspace, baseBranch);
   if (commit === null) return { state: 'unknown' };
-  const candidates = FORK_POINT_PERSONA_IDS.flatMap((id) =>
+  const builtIn = FORK_POINT_PERSONA_IDS.flatMap((id) =>
     MARKDOWN_AGENT_DIRS.map((dir) => ({ id, rel: `${dir}/${id}.md` })),
   );
+  const prompted = promptJudgeIds.flatMap((id) =>
+    templatePersonaCandidates(null, id).map(({ rel }) => ({ id, rel })),
+  );
+  const candidates = [...new Map([...builtIn, ...prompted].map((c) => [c.rel, c])).values()];
   const atFork = await listForkPointFiles(
     workspace,
     commit,
@@ -115,7 +132,17 @@ export async function loadTaskReviewerPersonaCheck(
   if (typeof made.worktreePath !== 'string' || made.worktreePath === '')
     return { state: 'unknown', reason: 'root-mode' };
   try {
-    return await checkReviewerPersonas(made.worktreePath, forkBaseOf(made));
+    const task = await ctx.db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+      columns: { customSteps: true },
+    });
+    const judging = Object.entries(parsePinnedCustomSteps(task?.customSteps)).filter(
+      ([, entry]) => entry.judgesChange,
+    );
+    const promptJudgeIds = [
+      ...new Set([...personaIdsByStep(Object.fromEntries(judging)).values()].flat()),
+    ];
+    return await checkReviewerPersonas(made.worktreePath, forkBaseOf(made), { promptJudgeIds });
   } catch (err) {
     ctx.logger.warn({ err }, 'could not compare the reviewer personas with the fork point');
     return { state: 'unknown' };

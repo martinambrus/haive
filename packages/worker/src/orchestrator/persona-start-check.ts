@@ -18,7 +18,8 @@ export interface UnresolvedPersona {
   reason: string;
 }
 
-function personaIdsByStep(
+/** The `{{agent:<id>}}` ids each pinned prompt step's template names, steps with none left out. */
+export function personaIdsByStep(
   customSteps: Record<string, PromptStepEntry> | undefined,
 ): Map<string, string[]> {
   const byStep = new Map<string, string[]>();
