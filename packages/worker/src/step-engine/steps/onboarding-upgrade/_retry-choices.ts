@@ -10,11 +10,6 @@ import type { UpgradePlanEntry } from './01-upgrade-plan.js';
 
 export type AppliedChoice = 'apply' | 'delete' | 'strip' | 'untrack' | 'keep';
 
-export interface Render {
-  exact: string;
-  normalized: string;
-}
-
 /** What an attempt of 02 did to one entry. Never file bytes: those are kept in artifact rows. */
 export interface ChoiceRecord {
   templateId: string;
@@ -23,8 +18,8 @@ export interface ChoiceRecord {
   choice: AppliedChoice | null;
   /** The entry's bucket then. */
   bucket: UpgradePlanEntry['bucket'];
-  /** For an apply: the hashes of the render it wrote. */
-  wrote?: Render;
+  /** For an apply: the hash of the exact bytes it wrote. */
+  wrote?: string;
   /** Where a removed rules region stood, and the hash of the file left without it. */
   regionAt?: { at: number; left: string };
   /** For a Keep: the row it moved, that row's template id then, and the record of its values. */
@@ -70,13 +65,13 @@ export async function loadChoices(
 
 /** Every render any attempt wrote to each path, by `choiceKey`: whatever the bucket then or what
  *  became of the choice, those bytes are the upgrade's and not the person's. */
-export async function loadRenders(db: Database, taskId: string): Promise<Map<string, Render[]>> {
-  const renders = new Map<string, Render[]>();
+export async function loadRenders(db: Database, taskId: string): Promise<Map<string, Set<string>>> {
+  const renders = new Map<string, Set<string>>();
   for (const payload of await payloads(db, taskId, UPGRADE_APPLY_CHOICE_EVENT)) {
-    const { wrote, ...record } = payload as ChoiceRecord;
-    if (!wrote) continue;
+    const record = payload as ChoiceRecord;
+    if (!record.wrote) continue;
     const key = choiceKey(record);
-    renders.set(key, [...(renders.get(key) ?? []), wrote]);
+    renders.set(key, (renders.get(key) ?? new Set<string>()).add(record.wrote));
   }
   return renders;
 }

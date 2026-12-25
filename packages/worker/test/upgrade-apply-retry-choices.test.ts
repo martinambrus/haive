@@ -1095,6 +1095,96 @@ describe('a Retry of upgrade step 02', () => {
     expect.soft(s.rowsAt(EDITED).map((r) => r.writtenContent)).toContain(MINE);
   });
 
+  it('24. leaves no row live for a file the upgrade created, unticked after a re-plan', async () => {
+    const s = await setup();
+    const first = await s.openForm();
+    await s.attempt(first.detected, first.defaults, 'none');
+    const created = s.liveAt(NEW_FILE)[0]!.id as string;
+    s.replan((entry) =>
+      entry.diskPath === NEW_FILE
+        ? {
+            ...replanned(NEW_FILE, NEW, NEWER)(entry),
+            bucket: 'clean_update' as const,
+            liveArtifactId: created,
+            baselineWrittenHash: hashOf(NEW),
+            baselineTemplateContentHash: hashOf(NEW),
+          }
+        : entry,
+    );
+    const second = await s.openForm();
+    await s.submit(second.detected, second.defaults);
+    expect(await s.read(NEW_FILE)).toBe(NEWER);
+
+    const form = await s.openForm();
+    await s.submit(form.detected, without(form.defaults, form.conflictIds, NEW_FILE));
+
+    expect.soft(await s.read(NEW_FILE)).toBeNull();
+    expect.soft(s.liveAt(NEW_FILE)).toEqual([]);
+  });
+
+  it.each([
+    ['CRLF line endings', NEW.replace(/\n/g, '\r\n')],
+    ['an extra blank line', `${NEW}\n`],
+  ])('25. keeps a save of a created file that differs only in %s', async (_name, saved) => {
+    const s = await setup();
+    const first = await s.openForm();
+    await s.attempt(first.detected, first.defaults, 'none');
+    await writeFile(join(s.root, NEW_FILE), saved);
+
+    const form = await s.openForm();
+    const out = await s.submit(form.detected, without(form.defaults, form.conflictIds, NEW_FILE));
+
+    expect.soft(await s.read(NEW_FILE)).toBe(saved);
+    expect.soft(out.warnings.join('\n')).toContain(NEW_FILE);
+  });
+
+  it('25b. keeps a blank line saved outside a rules region the upgrade created', async () => {
+    const s = await setup('rtkRules');
+    const rules = 'CLAUDE.md';
+    s.replan((entry) =>
+      entry.diskPath === NEW_FILE
+        ? {
+            ...entry,
+            diskPath: rules,
+            templateId: 'cli-rules',
+            templateKind: CLI_RULES_TEMPLATE_KIND,
+            newContent: `${NEW_REGION}\n`,
+            newContentHash: hashOf(NEW_REGION),
+          }
+        : entry,
+    );
+    const first = await s.openForm();
+    await s.attempt(first.detected, first.defaults, 'none');
+    expect(await s.read(rules)).toBe(`${NEW_REGION}\n`);
+    await writeFile(join(s.root, rules), `${NEW_REGION}\n\n`);
+
+    const form = await s.openForm();
+    await s.submit(form.detected, without(form.defaults, form.conflictIds, NEW_FILE));
+
+    expect(await s.read(rules)).toBe('\n\n');
+  });
+
+  it('26. keeps what a removal took when a Retry finds something else at the path', async () => {
+    const s = await setup();
+    const first = await s.openForm();
+    await s.attempt(
+      first.detected,
+      { ...first.defaults, selectedObsoleteRemovals: [e(GONE)] },
+      'none',
+    );
+    expect(await s.read(GONE)).toBeNull();
+    await writeFile(join(s.root, GONE), MINE);
+    const second = await s.openForm();
+    await s.submit(second.detected, second.defaults);
+
+    expect(await s.read(GONE)).toBe(MINE);
+    expect
+      .soft(s.rowsAt(GONE).filter((r) => r.taskId === TASK && r.writtenContent === OLD))
+      .toHaveLength(1);
+    const form = await s.openForm();
+    expect.soft(form.defaults.selectedObsoleteRemovals).toContain(e(GONE));
+  });
+
   describe('controls', () => {
     it('opens a first attempt with the opt-ins empty and the conflict skipped', async () => {
       const s = await setup();

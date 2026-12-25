@@ -113,7 +113,6 @@ import {
   recordRetired,
   type AppliedChoice,
   type ChoiceRecord,
-  type Render,
 } from './_retry-choices.js';
 
 const RESTORE_RTK_BLOCK_FIELD = 'restoreRtkBlock';
@@ -358,19 +357,24 @@ export type Removal =
   | { outcome: 'kept'; refusal: string };
 
 /** Remove the file at `rel`, or the rules region alone, only while it holds `writtenHash`, judged on
- *  the bytes removed: a row alone proves nothing, since 12 records one for a file 07 skipped. */
+ *  the bytes removed: a row alone proves nothing, since 12 records one for a file 07 skipped. With
+ *  `exact` (hashes of raw bytes) `writtenHash` is not read, and a save differing only in line
+ *  endings or blank lines stays. */
 export async function removeIfHaives(
   repoPath: string,
   rel: string,
   entry: { diskPath: string; templateKind: string; fileCreated?: boolean },
   writtenHash: string | null | undefined,
+  exact?: ReadonlySet<string>,
 ): Promise<Removal> {
   let judged = false;
   let undecodable = false;
   const haives = (text: string) => {
     judged = true;
-    return sha256Hex(normalizeContent(text)) === writtenHash;
+    return exact ? exact.has(sha256Hex(text)) : sha256Hex(normalizeContent(text)) === writtenHash;
   };
+  /** Whether a file left without its region holds nothing of the person's. */
+  const emptied = (rest: string) => (exact ? rest === '' || rest === '\n' : rest.trim() === '');
   const kept = (): Removal => ({
     outcome: 'kept',
     refusal: undecodable
@@ -416,7 +420,7 @@ export async function removeIfHaives(
           return (
             region !== null &&
             haives(region) &&
-            upsertRegion(current, '', CLI_RULES_START, CLI_RULES_END).trim() === ''
+            emptied(upsertRegion(current, '', CLI_RULES_START, CLI_RULES_END))
           );
         },
         cap,
@@ -621,9 +625,6 @@ type TaskRecord = Awaited<ReturnType<typeof loadTaskRecords>>[number];
 const isRtkBlockRecord = (r: TaskRecord) =>
   r.templateKind === RTK_BLOCK_RECORD || r.templateKind === RTK_BLOCK_RESTORE_RECORD;
 
-const exactHashes = (renders: readonly Render[]): Set<string> =>
-  new Set(renders.map((r) => r.exact));
-
 /** The newest record of a path holding what stood before the upgrade: a later attempt also
  *  records the render it replaces. */
 function preimageOf(
@@ -706,7 +707,7 @@ async function undoOnDisk(
   entry: UpgradePlanEntry,
   prior: ChoiceRecord,
   record: TaskRecord | undefined,
-  renders: readonly Render[],
+  renders: ReadonlySet<string>,
   warnings: string[],
 ): Promise<void> {
   const choice = prior.choice;
@@ -767,25 +768,21 @@ async function undoOnDisk(
     return;
   }
 
-  if (!record || renders.length === 0) return;
+  if (!record || renders.size === 0) return;
   if (record.lastObservedDiskHash === null) {
     // A marker: nothing stood here before the write.
-    let refusal: string | undefined;
-    for (const { normalized } of renders) {
-      const removal = await removeIfHaives(
-        ctx.repoPath,
-        rel,
-        {
-          diskPath: entry.diskPath,
-          templateKind: entry.templateKind,
-          fileCreated: record.writtenContent === null,
-        },
-        normalized,
-      );
-      if (removal.outcome !== 'kept') return;
-      refusal = removal.refusal;
-    }
-    if (refusal !== undefined) warnings.push(refusal);
+    const removal = await removeIfHaives(
+      ctx.repoPath,
+      rel,
+      {
+        diskPath: entry.diskPath,
+        templateKind: entry.templateKind,
+        fileCreated: record.writtenContent === null,
+      },
+      null,
+      renders,
+    );
+    if (removal.outcome === 'kept') warnings.push(removal.refusal);
     return;
   }
   const restore = record.writtenContent;
@@ -800,7 +797,7 @@ async function undoOnDisk(
   try {
     const { restored, seen } = await putBackOverwritten(ctx.repoPath, rel, {
       rules,
-      renders: exactHashes(renders),
+      renders,
       restore,
     });
     if (!restored && seen?.content !== restore) notBack('it changed after the upgrade');
@@ -836,19 +833,31 @@ async function undoRows(
         ),
       );
     const at = await tx
-      .select({ id: rows.id, templateId: rows.templateId, supersededAt: rows.supersededAt })
+      .select({
+        id: rows.id,
+        templateId: rows.templateId,
+        supersededAt: rows.supersededAt,
+        taskId: rows.taskId,
+        sourceStepId: rows.sourceStepId,
+        source: rows.source,
+      })
       .from(rows)
       .where(and(eq(rows.repositoryId, repositoryId), eq(rows.diskPath, entry.diskPath)));
     if (!at.some((r) => r.supersededAt === null)) {
       const ours = at.filter((r) => retired.has(r.id));
       const planned = at.find((r) => r.id === entry.liveArtifactId);
+      // This task's own upgrade row describes the write being taken back.
+      const ownWrite =
+        planned?.taskId === ctx.taskId &&
+        planned.sourceStepId === '02-upgrade-apply' &&
+        planned.source === 'upgrade';
       const back =
         // An untrack left the file alone, so the row the plan saw still describes it.
         (prior.choice === 'untrack' ? planned : undefined) ??
         ours.find((r) => r.id === entry.liveArtifactId) ??
         ours.find((r) => r.templateId === entry.templateId) ??
         // An attempt made before retired rows were recorded.
-        planned;
+        (ownWrite ? undefined : planned);
       if (back) {
         await tx
           .update(rows)
@@ -1459,11 +1468,11 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       const action = classifyApplyAction(entry, plan.entries, selections);
       // The keep branch puts an overwrite back itself.
       if (action === prior.choice || (prior.choice === 'apply' && action === 'keep')) continue;
-      const written = renders.get(choiceKey(entry)) ?? [];
+      const written = renders.get(choiceKey(entry)) ?? new Set<string>();
       const record = preimageOf(
         await loadTaskRecords(ctx.db, ctx.taskId),
         choiceKey(entry),
-        exactHashes(prior.choice === 'apply' ? written : []),
+        prior.choice === 'apply' ? written : new Set(),
       );
       await undoOnDisk(ctx, entry, prior, record, written, warnings);
       if (prior.choice === 'delete') {
@@ -1569,13 +1578,9 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           choice,
           ...more,
         });
-      /** Ahead of a write, with the hashes of what it will write. */
-      const choseApply = (newContent: string) => {
-        const render = renderAsWritten(entry.templateKind, newContent);
-        return chose('apply', {
-          wrote: { exact: sha256Hex(render), normalized: sha256Hex(normalizeContent(render)) },
-        });
-      };
+      /** Ahead of a write, with the hash of what it will write. */
+      const choseApply = (newContent: string) =>
+        chose('apply', { wrote: sha256Hex(renderAsWritten(entry.templateKind, newContent)) });
       /** For a branch that ends having done nothing. */
       const unchose = async () => {
         if (prior) await chose(null);
@@ -1733,7 +1738,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         skippedCount += 1;
         const rel = safeDiskRel(entry.diskPath);
         // The current render too: an attempt that recorded no choice wrote that one.
-        const ours = exactHashes(renders.get(choiceKey(entry)) ?? []);
+        const ours = new Set(renders.get(choiceKey(entry)));
         if (entry.newContent) {
           ours.add(sha256Hex(renderAsWritten(entry.templateKind, entry.newContent)));
         }
@@ -1913,8 +1918,10 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           await chose('delete', regionAt ? { regionAt } : {});
           const removal = await removeIfHaives(ctx.repoPath, rel, entry, entry.baselineWrittenHash);
           if (removal.outcome === 'kept') {
-            if (recorded !== null) await dropRecord(recorded);
-            await chose(null);
+            // An earlier attempt's record is the only copy of what its removal took, and that
+            // removal is still one a Retry starts from.
+            if (recorded !== null && recorded !== earlier) await dropRecord(recorded);
+            if (prior?.choice !== 'delete') await chose(null);
             warnings.push(removal.refusal);
             skippedCount += 1;
             continue;
