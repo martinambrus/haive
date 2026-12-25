@@ -30,6 +30,8 @@ const h = vi.hoisted(() => {
     snapshotExit: 0,
     listFails: false,
     afterMaskStat: null as null | (() => Promise<void>),
+    afterGitLookup: null as null | (() => void),
+    maskDirs: [] as string[],
   };
 });
 
@@ -109,8 +111,9 @@ vi.mock('node:child_process', async (original) => {
 });
 vi.mock('@haive/shared/fs-safe', async (original) => {
   const actual = await original<typeof import('@haive/shared/fs-safe')>();
-  const lstatNoFollow = async (anchor: string, rel: string) => {
-    const entry = await actual.lstatNoFollow(anchor, rel);
+  const lstatNoFollow = async (anchor: string, rel: string, opts?: { strict?: boolean }) => {
+    const entry = await actual.lstatNoFollow(anchor, rel, opts);
+    if (rel.endsWith('/.git')) h.afterGitLookup?.();
     const hook = rel === 'runner-masks/haive-reused' ? h.afterMaskStat : null;
     if (hook) {
       h.afterMaskStat = null;
@@ -118,7 +121,11 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
     }
     return entry;
   };
-  return { ...actual, lstatNoFollow };
+  const ensureDirNoFollow: typeof actual.ensureDirNoFollow = (anchor, rel, opts) => {
+    h.maskDirs.push(rel);
+    return actual.ensureDirNoFollow(anchor, rel, opts);
+  };
+  return { ...actual, lstatNoFollow, ensureDirNoFollow };
 });
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
@@ -189,6 +196,8 @@ beforeEach(() => {
   h.snapshotExit = 0;
   h.listFails = false;
   h.afterMaskStat = null;
+  h.afterGitLookup = null;
+  h.maskDirs.length = 0;
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
 });
 
@@ -334,14 +343,28 @@ describe('the reaper sweep and the mask files of runners', () => {
 
   it('keeps those a boot writes while their age is being judged', async () => {
     seed('haive-reused');
-    let boot: Promise<unknown> | undefined;
-    h.afterMaskStat = async () => {
-      boot = buildRunnerRepoMounts('haive-reused', TREE_SUBPATH);
-      // Long enough for a boot that does not have to wait for the sweep.
-      await Promise.race([boot, new Promise((resolve) => setTimeout(resolve, 500))]);
-    };
-    await sweep();
-    await boot;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const ageJudged = new Promise<void>((judged) => {
+      h.afterMaskStat = () => {
+        judged();
+        return held;
+      };
+    });
+    const sweeping = sweep();
+    await ageJudged;
+
+    const gitRead = new Promise<void>((resolve) => (h.afterGitLookup = resolve));
+    const boot = buildRunnerRepoMounts('haive-reused', TREE_SUBPATH);
+    try {
+      await gitRead;
+      // Its last read is done: one turn of the loop runs all that needs no further I/O.
+      await new Promise(setImmediate);
+      expect(h.maskDirs).toEqual([]);
+    } finally {
+      release();
+      await Promise.all([sweeping, boot]);
+    }
     expect(existsSync(`${maskRoot}/haive-reused/0`)).toBe(true);
   });
 
