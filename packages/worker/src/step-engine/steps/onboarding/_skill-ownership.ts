@@ -273,13 +273,13 @@ export async function loadHaiveReadmeHashes(
 }
 
 /** Whether `<dir>/README.md` may be replaced by `content`, or removed when `content` is null: it is
- *  absent, already holds `content`, or holds what Haive wrote. `repoPath` may be a worktree. */
+ *  absent, already holds `content` or one of the `previous` hashes, or holds what Haive wrote. `repoPath` may be a worktree. */
 export async function mayReplaceReadme(
   repoPath: string,
   dir: string,
   content: string | null,
   loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
-  previous?: string,
+  previous: readonly (string | undefined)[] = [],
 ): Promise<boolean> {
   const wa = workspaceAnchor(repoPath);
   const rel = `${wa.prefix}${[...dir.split('/').filter((p) => p.length > 0), 'README.md'].join('/')}`;
@@ -289,7 +289,7 @@ export async function mayReplaceReadme(
   const data = await readTextBytesUnder(wa.anchor, rel, RULES_FILE_READ_CAP);
   if (data === null) return false;
   const current = textHashes(data.toString('utf8')).normalized;
-  if (current === previous) return true;
+  if (previous.includes(current)) return true;
   if (content !== null && current === textHashes(content).normalized) return true;
   return (await loadKnown()).get(dir)?.has(current) === true;
 }

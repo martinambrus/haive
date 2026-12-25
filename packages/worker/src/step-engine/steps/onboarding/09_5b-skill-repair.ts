@@ -32,7 +32,6 @@ import {
 import { literal, writtenSkillPaths } from './_stage-paths.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
-import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
 import {
   loadMiningScopeExcludeGlobs,
@@ -41,6 +40,7 @@ import {
 } from './_scope.js';
 import {
   collectShortFileTree,
+  diskIndexHash,
   hasSubSkills,
   listKbFiles,
   loadBundleSkills,
@@ -55,7 +55,7 @@ import {
   checkSkill,
   listSkillDirs,
   loadBundleSkillIds,
-  parseSkillMarkdown,
+  readDiskSkillSummaries,
 } from './09_6-skill-verification.js';
 
 const DEFAULT_PROJECT_SKILLS_DIR = '.claude/skills';
@@ -289,30 +289,7 @@ function buildSkillRepairPrompt(opts: {
 /* README rebuild                                                      */
 /* ------------------------------------------------------------------ */
 
-/** Read every skill dir under `dir` and return {id, description} for the README index.
- *  `skillsReadmeMarkdown` only renders id + description in the table, so title is passed as
- *  the id (unused). Keeps the index consistent after a repair rewrites descriptions. */
-export async function readDiskSkillSummaries(
-  repoPath: string,
-  dir: string,
-): Promise<{ id: string; title: string; description: string }[]> {
-  const ids = await listSkillDirs(repoPath, dir);
-  const wa = workspaceAnchor(repoPath);
-  const parts = dir.split('/').filter((p) => p.length > 0);
-  const out: { id: string; title: string; description: string }[] = [];
-  for (const id of ids) {
-    // One anchored read: null covers absent, unreadable and reached-through-a-link alike, which is
-    // what the guard-plus-catch pair it replaces already treated as "skip this skill".
-    const text = await readTextNoFollow(
-      wa.anchor,
-      `${wa.prefix}${[...parts, id, 'SKILL.md'].join('/')}`,
-    );
-    if (text === null) continue;
-    const parsed = parseSkillMarkdown(text);
-    out.push({ id, title: id, description: parsed.description ?? id });
-  }
-  return out;
-}
+export { readDiskSkillSummaries };
 
 /** The `SKILL.md` paths 12-post-onboarding's commit will hold, by which the index lists skills:
  *  what HEAD tracks and what this task's 09_5 and 09_5b runs wrote. A skill of the person's that is
@@ -565,6 +542,9 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     const restored: string[] = [];
     const unreadable: string[] = [];
 
+    // Before the first write: what each index must hold to have nobody's edit in it.
+    const diskIndexes = new Map<string, string | undefined>();
+    for (const dir of targetDirs) diskIndexes.set(dir, await diskIndexHash(ctx.repoPath, dir));
     for (const failing of detected.failingSkills) {
       // The id is a directory name below, removed and rewritten: a stored one may name git data.
       if (!isSkillPathId(failing.skillId)) {
@@ -678,8 +658,12 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Per dir on BOTH counts: the render interpolates the directory, and `summaries` is
         // re-read from that directory's own tree.
         const readme = skillsReadmeMarkdown(summaries, dir);
-        const mayWrite = await mayReplaceReadme(ctx.repoPath, dir, readme, () =>
-          loadHaiveReadmeHashes(ctx.db, ctx.taskId),
+        const mayWrite = await mayReplaceReadme(
+          ctx.repoPath,
+          dir,
+          readme,
+          () => loadHaiveReadmeHashes(ctx.db, ctx.taskId),
+          [diskIndexes.get(dir)],
         );
         if (!mayWrite) {
           keptReadmeDirs.push(dir);

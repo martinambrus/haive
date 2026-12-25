@@ -178,6 +178,31 @@ export async function listSkillDirs(repo: string, skillsDir: string): Promise<st
     .sort();
 }
 
+/** Read every skill dir under `dir` and return {id, description} for the README index.
+ *  `skillsReadmeMarkdown` only renders id + description in the table, so title is passed as
+ *  the id (unused). Keeps the index consistent after a repair rewrites descriptions. */
+export async function readDiskSkillSummaries(
+  repoPath: string,
+  dir: string,
+): Promise<{ id: string; title: string; description: string }[]> {
+  const ids = await listSkillDirs(repoPath, dir);
+  const wa = workspaceAnchor(repoPath);
+  const parts = dir.split('/').filter((p) => p.length > 0);
+  const out: { id: string; title: string; description: string }[] = [];
+  for (const id of ids) {
+    // One anchored read: null covers absent, unreadable and reached-through-a-link alike, which is
+    // what the guard-plus-catch pair it replaces already treated as "skip this skill".
+    const text = await readTextNoFollow(
+      wa.anchor,
+      `${wa.prefix}${[...parts, id, 'SKILL.md'].join('/')}`,
+    );
+    if (text === null) continue;
+    const parsed = parseSkillMarkdown(text);
+    out.push({ id, title: id, description: parsed.description ?? id });
+  }
+  return out;
+}
+
 /** List *.md leaf docs under <skillsDir>/<id>/sub-skills/. Returns [] when the dir
  *  is absent (→ the deficiency signal). Sorted for stable check ordering. */
 async function listSubSkillFiles(

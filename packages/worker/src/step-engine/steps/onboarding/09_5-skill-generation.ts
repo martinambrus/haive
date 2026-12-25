@@ -41,6 +41,7 @@ import { markdownTableCell } from './_markdown-table-cell.js';
 import { jsonrepair } from 'jsonrepair';
 import type { KbFileSummary } from './09-qa.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
+import { readDiskSkillSummaries } from './09_6-skill-verification.js';
 import {
   isDeniedFile,
   loadMiningScopeExcludeGlobs,
@@ -818,6 +819,14 @@ export function skillsReadmeMarkdown(
   return lines.join('\n');
 }
 
+/** The hash of the index that lists the skills on disk in `dir` as they are: a README holding it has
+ *  no edit of anybody's to lose. Undefined where there is no skill. Ask before writing one. */
+export async function diskIndexHash(repoPath: string, dir: string): Promise<string | undefined> {
+  const summaries = await readDiskSkillSummaries(repoPath, dir);
+  if (summaries.length === 0) return undefined;
+  return sha256Hex(normalizeContent(skillsReadmeMarkdown(summaries, dir)));
+}
+
 /* ------------------------------------------------------------------ */
 /* LLM prompt                                                          */
 /* ------------------------------------------------------------------ */
@@ -1429,6 +1438,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     };
     let newSubSkills = 0;
     const notWritten = [...priorNotWritten];
+    // Before the first write: what each index must hold to have nobody's edit in it.
+    const diskIndexes = new Map<string, string | undefined>();
+    for (const dir of targetDirs) diskIndexes.set(dir, await diskIndexHash(ctx.repoPath, dir));
     for (const entry of toWrite) {
       const skillMd = skillToMarkdown(entry);
       const subs = sanitizeSubSkills(entry);
@@ -1521,7 +1533,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           targetDir,
           readme,
           () => loadHaiveReadmeHashes(ctx.db, ctx.taskId),
-          prior?.skillReadmeHashes?.[targetDir],
+          [prior?.skillReadmeHashes?.[targetDir], diskIndexes.get(targetDir)],
         );
         if (!mayWrite) {
           keptReadmeDirs.push(targetDir);

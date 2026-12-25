@@ -32,6 +32,7 @@ import {
 } from '../onboarding/_scope.js';
 import {
   collectShortFileTree,
+  diskIndexHash,
   hasSubSkills,
   listKbFiles,
   parseSkillEntries,
@@ -41,7 +42,11 @@ import {
   skillToMarkdown,
   subSkillToMarkdown,
 } from '../onboarding/09_5-skill-generation.js';
-import { listSkillDirs, loadBundleSkillIds } from '../onboarding/09_6-skill-verification.js';
+import {
+  listSkillDirs,
+  loadBundleSkillIds,
+  readDiskSkillSummaries,
+} from '../onboarding/09_6-skill-verification.js';
 import {
   codeSpan,
   keptReadmeNote,
@@ -51,7 +56,6 @@ import {
   writeHashes,
 } from '../onboarding/_skill-ownership.js';
 import { recordSkillIndexWrite, recordWorkflowSkillWrite } from '../onboarding/_stage-record.js';
-import { readDiskSkillSummaries } from '../onboarding/09_5b-skill-repair.js';
 import type { SkillSyncOp } from './11-phase-8-learning.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { gitRun } from '../../../repo/git-exec.js';
@@ -476,6 +480,9 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         commitSha: null,
       };
     const results = args.agentMiningResults ?? [];
+    // Before the first write or removal: what each index must hold to have nobody's edit in it.
+    const diskIndexes = new Map<string, string | undefined>();
+    for (const dir of targetDirs) diskIndexes.set(dir, await diskIndexHash(worktree, dir));
 
     const generated: string[] = [];
     const notWritten = [...(detected.notWritten ?? [])];
@@ -596,7 +603,8 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         const wa = workspaceAnchor(worktree);
         const readmeRel = `${wa.prefix}${[...parts, 'README.md'].join('/')}`;
         const readme = summaries.length === 0 ? null : skillsReadmeMarkdown(summaries, dir);
-        if (!(await mayReplaceReadme(worktree, dir, readme, knownReadmes))) {
+        const previous = [diskIndexes.get(dir)];
+        if (!(await mayReplaceReadme(worktree, dir, readme, knownReadmes, previous))) {
           keptReadmeDirs.push(dir);
           continue;
         }

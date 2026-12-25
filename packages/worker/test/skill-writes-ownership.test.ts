@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
+import { skillsReadmeMarkdown } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
 import { collectOnboardingStagePaths } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 import { skillSyncStep } from '../src/step-engine/steps/workflow/11d-skill-sync.js';
 import { skillVerificationStep } from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
@@ -439,6 +440,36 @@ describe('the onboarding commit plan leaves a person’s bytes out (T942)', () =
     const add = await planAfter({ ...out, keptReadmeDirs: undefined });
     expect(add).not.toContain(README);
     expect(add).toContain('.gemini/skills/README.md');
+  });
+});
+
+describe('a skills README that lists the disk as it is stays Haive’s to update (T942)', () => {
+  const disk = async (id: string) => {
+    await recorded(id, `---\nname: ${id}\ndescription: the ${id} skill\n---\n\n# ${id}\n`);
+    return skillsReadmeMarkdown(
+      [{ id, title: id, description: `the ${id} skill` }],
+      '.claude/skills',
+    );
+  };
+
+  it.each([
+    ['11d', () => sync(syncDetected(repo, ['fresh']))],
+    ['09_5', () => generate(['fresh'])],
+  ])('%s updates it, and keeps a hand-edited one', async (_step, run) => {
+    const index = await disk('old');
+    await put(README, index);
+    await put('.gemini/skills/README.md', `${index}mine\n`);
+    const out = await run();
+    expect(await read(README)).toContain('fresh');
+    expect(await read('.gemini/skills/README.md')).toBe(`${index}mine\n`);
+    expect(out.keptReadmeDirs).toEqual(['.gemini/skills']);
+  });
+
+  it('11d removes it when its removals empty the directory', async () => {
+    await put(README, await disk('old'));
+    const out = await sync(syncDetected(repo, [], ['old']));
+    expect(out.removed).toEqual(['old']);
+    expect(await exists(README)).toBe(false);
   });
 });
 
