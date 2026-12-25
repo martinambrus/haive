@@ -1630,18 +1630,6 @@ status: open 2026-12-24 · kind: design · found: T896 driver (TASKS_02, PR 1653
 
 On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, reinstates and untracks start unticked and conflicts default to skip (~:648, :673, :697, :715, :738), so an entry the first attempt already applied and the person now leaves unticked is not listed (~:223, ~:1228). Verified for a rules removal (T896 evidence `fnf-retry-unticked.log`): disk has no region, HEAD keeps it, the artifact row stays live, and a rollback has nothing to restore. The other actions are from code reading. PRE-EXISTING. Needs a decision: restore the earlier attempt's change, or list it for commit regardless. Also low, same area: a claim file removed by an attempt that dies after its record write is not listed on Retry (~:1961-1973), so HEAD keeps it and `git status` shows it deleted.
 
-### T902 · FNF[stale-fingerprint-scope] · stale-check fingerprints: what they still cannot see, and `unknown` under enforce
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T03:17Z · (in review as PR 1679: items 1 and 2 fixed; item 4 DROPPED after CI: git 2.56.1, the worker image's and CI's git, does not stage an `ignore = all` submodule move on `git add -A` (host 2.43 does; measured in the image), so the commit never includes it, and gate 3's tree read no longer passes `--ignore-submodules=none` either; item 3 DROPPED: `workflow-commits.md` "Gate signal modes" already says only `stale` stands (owner note: keep it; if over-limit passing ever matters, require a reason for that cause only); item 2's uncommitted edits inside a nested repository [parked: diminishing returns] 2026-12-25 (the outer commit records only its HEAD; reading them means recursive git in an agent-writable repo); leftovers below parked) · was: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
-
-1. `worker/src/step-engine/steps/workflow/_validation-snapshot.ts` ~:75 reads only the first 8 MiB plus the size, so a same-size edit past that re-runs no 07c/07b (T816 made the stamp fingerprint read whole files; this reader was left). PRE-EXISTING.
-2. `worker/src/orchestrator/house-rules-dispatch.ts` ~:181 and `_gate3-tree.ts` ~:109: mode bits, symlink targets and nested repository contents are not read, so a `chmod` or a retargeted link reads fresh. PRE-EXISTING.
-3. `_gate-signals.ts` ~:37: under `enforce`, only `stale` needs a reason, so `unknown` passes without one; T816's size limits (20,000 files, 512 MiB) add a way to reach `unknown`. PRE-EXISTING rule; decide whether `unknown` should need a reason too (read `docs/architecture/workflow-commits.md`, gate signal modes, first).
-
-4. (added 2026-12-25 by the T902 driver, fixed in the same branch) gate 3's change list and preview omitted a submodule HEAD move hidden by `ignore=all`, which `git add -A` commits; it now reads with `--ignore-submodules=none` everywhere gate 3 and the Sensitive paths rows read.
-
-Parked 2026-12-25 [parked: diminishing returns] (owner rule 2026-11-14; resume on a user report, a measured failure or a related change), all PRE-EXISTING, low, under `worker/src/`: `step-engine/steps/workflow/10-gate-3-commit.ts` ~:289 (`show --name-only` leaves a hidden submodule move out of the recorded changed files); `step-engine/steps/workflow/_dependency-policy.ts` ~:349 (the upstream-source guard's `diff --name-only` would not refuse such a move under an upstream path); `orchestrator/house-rules-dispatch.ts` ~:103 (an unreadable file hashes like an absent one; the worker runs as root).
-
 ### T903 · security · A runtime container can influence what the worker's own git runs
 
 status: open 2026-12-25 · kind: security (needs a design decision) · found: T811 driver (TASKS_02), fixture probe for half of the chain · priority: P1
@@ -1750,15 +1738,6 @@ All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-co
 5. ~:354 In the `url` field, an env value written with `%2E` for dots can leave part of another value shown.
 6. ~:409 Env `bbbbbbbb` with `bbbbbbbbmailto:x@y` stores `[env value]mailto:x@y` but the form shows `[env value][withheld]` (withholds more only).
 7. ~:1096 A host with a zero-width character: the stored value escapes it, which fails `MARKED_URL`, so replay and the form show only the text before it (misstates the host; shows nothing new).
-
-### T924 · FNF[rag-input-limits] · Learning trim is quadratic after a newline run; a long repository path may fail the RAG unique index
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:37Z · last: 2026-12-25T05:02Z · (in review as PR 1687: `trimTrailingNewlines` replaces the four learning trims plus three hot paths of the same shape (task ledger `cleanText`, web soft breaks, think block), 1.3-2.7 s to milliseconds; item 2 reproduced on PostgreSQL 18 (a 2,303-byte path plus a 409-byte section name fails `idx_rag_source_section` with 54000 and failed the whole step): such a chunk is logged and skipped; T928 filed) · was: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
-
-Both PRE-EXISTING, paths under `packages/`.
-
-1. The learning writer trims with `/\n+$/`, quadratic when text follows a long newline run (80,000 newlines take 2 s): `shared/src/learning-provenance.ts` ~:75, `worker/src/step-engine/steps/workflow/11-phase-8-learning.ts` ~:1083, ~:1088, ~:2009. Fix: trim with an index loop. Measured on generated input.
-2. A repository path past about 2.7 KB that does not compress should fail the RAG unique index insert (`worker/src/step-engine/steps/onboarding/_rag-connection.ts` ~:271). The limit was reproduced for `section_id` (T919 bounds it at 500), not for a path. Reproduce first; then skip or hash such paths.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
@@ -4690,6 +4669,10 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T902 items 1-2 — the validation snapshot reads whole files (bounded, cancellable) and change fingerprints see the execute bit, link targets and nested checkout HEADs; item 4 DROPPED after CI (git 2.56.1, the worker image's and CI's git, does not stage an `ignore = all` submodule move on `git add -A`; host 2.43 does), item 3 DROPPED (gate signal modes already decided); the nested-repository and EACCES leftovers stay [parked: diminishing returns] — PR #1679 (`6d5efe9e4`), 2026-12-25, by TASKS_02; Greptile 5/5 after a fixture fix, CI 24/24; worker only
+
+T924 — trailing-blank trims on agent text run in one pass (`trimTrailingNewlines`: the learning writer plus the task ledger `cleanText`, web soft breaks and think block, 1.3-2.7 s to milliseconds; pinned by output on inputs the old regex could not finish, not by wall time); a RAG chunk whose path plus section id exceed 2,600 bytes is logged and skipped instead of failing the step on `idx_rag_source_section`; T928 filed — PR #1687 (`e89e0fe7f`), 2026-12-25, by TASKS_02; Greptile 5/5 after one round, CI 24/24; shared and web touched
 
 T901 — check-tamper counts Pest declarations, skips comments and method calls, and reads no literal-0 retry (items 1-5; the older "added zero retry is evidence" test reversed to match T825's rule); a Cypress retries object with comments between its tokens is matched without backtracking (Greptile, two rounds); the remaining count gaps stay [parked: diminishing returns]; T919 filed — PR #1676 (`b6111b2c4`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only
 
