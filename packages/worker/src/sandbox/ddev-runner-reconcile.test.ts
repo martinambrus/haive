@@ -1,7 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ exec: vi.fn(), spawn: vi.fn(), acquire: vi.fn() }));
+const h = vi.hoisted(() => ({
+  exec: vi.fn(),
+  spawn: vi.fn(),
+  acquire: vi.fn(),
+  task: null as { status: string } | null,
+}));
 vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
   return {
@@ -33,7 +38,7 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: async () => null },
+      tasks: { findFirst: async () => h.task },
       taskSteps: { findFirst: async () => undefined },
       taskDatabaseStates: { findFirst: async () => null },
     },
@@ -58,6 +63,7 @@ const subpath = 'user/repo';
 const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
+  h.task = null;
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   let present = 'running';
@@ -126,4 +132,24 @@ it('keeps the saving and recreating phases in the status while DDEV output arriv
   expect(statuses).toContainEqual(
     expect.stringMatching(/^Recreating DDEV.* \d+s — waiting for a free runtime slot/),
   );
+});
+
+// Cleanup prunes an ended task's snapshots, so none may be written for it, and the runner that
+// holds its database is left in place.
+it.each(['completed', 'cancelled'])(
+  'writes no snapshot and keeps the runner for a %s task',
+  async (status) => {
+    h.task = { status };
+    await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({
+      projectDir: `/repos/${subpath}`,
+    });
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.exec.mock.calls.map(([, args]) => (args as string[])[0])).not.toContain('rm');
+  },
+);
+
+it('still saves the database of a failed task before replacing its runner', async () => {
+  h.task = { status: 'failed' };
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+  expect(h.spawn).toHaveBeenCalledTimes(1);
 });

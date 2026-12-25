@@ -5,7 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 
 const h = vi.hoisted(() => ({ warn: vi.fn(), storagePath: '' }));
-vi.mock('@haive/shared', () => ({ logger: { child: () => ({ warn: h.warn }) } }));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn: h.warn }) },
+}));
 import { pruneTaskAccessSnapshots } from './ddev-access-prune.js';
 
 const db = {

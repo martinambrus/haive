@@ -18,6 +18,9 @@ const h = vi.hoisted(() => ({
   completing: false,
   events: [] as { eventType: string; payload: unknown }[],
   db: {} as unknown,
+  runnerRemovalFails: false,
+  columns: {} as { worktreeBranch: string | null; worktreePath: string | null },
+  setupStep: null as { status: string; output: unknown } | null,
 }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/redis.js', () => ({ getRedis: () => ({ del: async () => 0 }) }));
@@ -59,7 +62,10 @@ vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
 }));
 vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ...(await original<object>()),
-  killTaskDdevRunners: async () => 0,
+  killTaskDdevRunners: async () => {
+    if (h.runnerRemovalFails) throw new Error('docker rm refused');
+    return 0;
+  },
 }));
 vi.mock('../src/sandbox/app-runner.js', async (original) => ({
   ...(await original<object>()),
@@ -147,6 +153,9 @@ beforeEach(async () => {
   await writeFile(path.join(h.root, 'outside', 'precious'), 'x');
   h.completing = false;
   h.events = [];
+  h.runnerRemovalFails = false;
+  h.columns = { worktreeBranch: 'wt1', worktreePath: worktree() };
+  h.setupStep = null;
   const builder = {
     from: (table: unknown) => {
       builder.table = table;
@@ -168,12 +177,13 @@ beforeEach(async () => {
           type: 'run_app',
           userId: 'user',
           repositoryId: 'repo',
-          worktreePath: worktree(),
+          ...h.columns,
           runListSnapshot: [],
         }),
       },
       repositories: { findFirst: async () => ({ storagePath: repoRoot() }) },
       taskEvents: { findMany: async () => [] },
+      taskSteps: { findFirst: async () => h.setupStep },
     },
     select: () => builder,
     update: () => ({ set: () => builder }),
@@ -241,4 +251,39 @@ it('a symlinked .ddev is refused without failing the cancel or stopping the othe
   expect(await readdir(path.join(h.root, 'outside', 'db_snapshots'))).toEqual([OURS[0]]);
   expect((await readdir(snapshots(worktree()))).sort()).toEqual([...KEPT].sort());
   expect(h.events.map((e) => e.eventType)).toContain('task.cancel_finished');
+});
+
+// Keeping them is the safe side: a runner docker did not confirm gone may still be writing one.
+it.each([
+  ['cancelled', cancel],
+  ['completed', complete],
+])('a %s task keeps its snapshots when runner removal is not confirmed', async (_reason, end) => {
+  h.runnerRemovalFails = true;
+  await seed(repoRoot());
+  await end();
+  expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + 3);
+  expect(pruned()).toEqual([]);
+});
+
+// The worktree the runner mounted can be named by 01-worktree-setup's output or by the branch
+// alone, and a later skip of 01 leaves what was written there.
+const worktreeCases: [string, () => typeof h.columns, () => typeof h.setupStep][] = [
+  [
+    '01 output, with empty columns',
+    () => ({ worktreeBranch: null, worktreePath: null }),
+    () => ({ status: 'done', output: { branchName: 'wt1', worktreePath: worktree() } }),
+  ],
+  ['the branch column alone', () => ({ worktreeBranch: 'wt1', worktreePath: null }), () => null],
+  [
+    'columns that outlive a skip of 01',
+    () => ({ worktreeBranch: 'wt1', worktreePath: worktree() }),
+    () => ({ status: 'skipped', output: null }),
+  ],
+];
+it.each(worktreeCases)('finds the worktree through %s', async (_name, columns, step) => {
+  h.columns = columns();
+  h.setupStep = step();
+  await seed(worktree());
+  await cancel();
+  expect((await readdir(snapshots(worktree()))).sort()).toEqual([...KEPT].sort());
 });

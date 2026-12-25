@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { lstatNoFollow, readdirNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { decidedWorktreePath, loadTaskWorktreeDecision } from '../repo/task-worktree.js';
 import { HOST_REPO_ROOT } from '../repo/worktree-git-boundary.js';
 import { splitWorktreePath } from '../repo/worktree-paths.js';
 import { isTaskAccessSnapshot } from './ddev-access-snapshot.js';
@@ -15,7 +16,7 @@ const SNAPSHOT_DIR = '.ddev/db_snapshots';
 export async function pruneTaskAccessSnapshots(db: Database, taskId: string): Promise<number> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { userId: true, repositoryId: true, worktreePath: true },
+    columns: { userId: true, repositoryId: true, worktreeBranch: true, worktreePath: true },
   });
   if (!task?.repositoryId) return 0;
   const repo = await db.query.repositories.findFirst({
@@ -30,9 +31,18 @@ export async function pruneTaskAccessSnapshots(db: Database, taskId: string): Pr
     log.warn({ taskId, anchor }, 'repository directory missing, access snapshots not pruned');
     return 0;
   }
-  const workspaces = [''];
-  const worktree = task.worktreePath ? splitWorktreePath(task.worktreePath) : null;
-  if (worktree && worktree.anchor === anchor) workspaces.push(worktree.rel);
+  // The worktree the runner mounted (the columns, else 01-worktree-setup's output), and the column's
+  // own path, which outlives a later skip of 01.
+  const decision = await loadTaskWorktreeDecision(db, {
+    taskId,
+    columnBranch: task.worktreeBranch,
+    columnPath: task.worktreePath,
+  });
+  const workspaces = new Set(['']);
+  for (const candidate of [decidedWorktreePath(decision, repo.storagePath), task.worktreePath]) {
+    const worktree = candidate ? splitWorktreePath(candidate) : null;
+    if (worktree && worktree.anchor === anchor) workspaces.add(worktree.rel);
+  }
 
   let removed = 0;
   for (const workspace of workspaces) {

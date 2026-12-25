@@ -19,6 +19,7 @@ import {
   INSTALL_LABEL,
   RUNNER_SUBPATH_LABEL,
   SHARED_VOLUME,
+  TERMINAL_TASK_STATUSES,
   configService,
   dashPrefix,
   ddevRunnerName,
@@ -2548,6 +2549,15 @@ function ddevLifecycleBusyError(): Error {
   );
 }
 
+/** A cancelled or completed task never comes back; a failed one can be retried. */
+async function taskHasEnded(taskId: string): Promise<boolean> {
+  const row = await getDb().query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { status: true },
+  });
+  return (TERMINAL_TASK_STATUSES as readonly unknown[]).includes(row?.status);
+}
+
 /** Ports and mounts are immutable. A retried viewing choice, or a runner created with the
  * previous mounts, must be replaced, but only after saving its LIVE database successfully. */
 async function reconcileDdevAccess(
@@ -2580,6 +2590,11 @@ async function reconcileDdevAccess(
   scope.throwIfAborted();
   let accessSnapshot: { next: string; previous: string | null } | null = null;
   if (config.exitCode !== 0 || ddevConfigOmitsDatabase(config.output) !== true) {
+    // Task cleanup prunes an ended task's snapshots, so none may be written for one. Its runner is
+    // left as it is, since replacing it without a snapshot would drop the database.
+    const ended = await taskHasEnded(taskId);
+    scope.throwIfAborted();
+    if (ended) return handle;
     onPhase?.(
       outdated
         ? `Saving the database before recreating the runner with updated mounts${accessChanged ? ' and the selected browser access' : ''}…`
@@ -3331,17 +3346,18 @@ export async function ensureDdevDbForward(
 }
 
 /** Tear down every DinD runner for a task (container + its anon docker volume).
- *  Safe to call for any task; returns the number removed. */
+ *  Safe to call for any task; returns the number removed. Rejects when docker cannot list or
+ *  remove them, so a resolved call means they are gone. */
 export async function killTaskDdevRunners(taskId: string): Promise<number> {
-  let ids: string[] = [];
-  try {
-    ids = await listOwnedTaskRunnerIds('haive.ddev', taskId);
-  } catch {
-    return 0;
-  }
+  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId);
+  let failure: unknown;
   if (ids.length > 0) {
-    await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+    // `rm -f` of a container that is already gone succeeds, so a rejection means one may remain.
+    await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch((err: unknown) => {
+      failure = err;
+    });
   }
   await removeRunnerMaskFiles(ddevRunnerName(taskId));
+  if (failure) throw failure;
   return ids.length;
 }
