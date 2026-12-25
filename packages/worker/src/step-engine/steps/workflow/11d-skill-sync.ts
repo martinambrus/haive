@@ -55,7 +55,7 @@ import {
   whyNotWritableByRecords,
   writeHashes,
 } from '../onboarding/_skill-ownership.js';
-import { recordSkillIndexWrite, recordWorkflowSkillWrite } from '../onboarding/_stage-record.js';
+import { recordSkillIndexWrite, recordSkillOwnership } from '../onboarding/_stage-record.js';
 import type { SkillSyncOp } from './11-phase-8-learning.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { gitRun } from '../../../repo/git-exec.js';
@@ -552,7 +552,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         continue;
       }
       // Recorded first, so a write cut short is still provably Haive's.
-      await recordWorkflowSkillWrite(ctx, {
+      await recordSkillOwnership(ctx, {
         dirs: targetDirs,
         id: entry.id,
         slugs: subs.map((sub) => sub.slug),

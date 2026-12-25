@@ -18,8 +18,9 @@ import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import {
   loadSkillIndexWrites,
   loadSkillWrites,
-  loadWorkflowSkillWrites,
+  loadSkillOwnership,
   readTextBytesUnder,
+  recordSkillOwnership,
   recordSkillWrite,
   textHashes,
 } from './_stage-record.js';
@@ -87,7 +88,7 @@ export async function loadHaiveSkillHashes(db: Database, taskId: string): Promis
   const taskIds = await repositoryTaskIds(db, taskId);
   for (const write of [
     ...(await loadSkillWrites(db, taskIds)),
-    ...(await loadWorkflowSkillWrites(db, taskIds)),
+    ...(await loadSkillOwnership(db, taskIds)),
   ]) {
     addSkill(known, write.id, write.skillHash, write.subSkillHashes);
   }
@@ -415,6 +416,17 @@ export async function replaceHaiveSkill(
   );
   const why = await whyNotHaives(repoPath, dirs, id, known, aboutToWrite);
   if (why !== null) return { written: [], left: why };
+  // Recorded before any tree moves, so a run that dies mid-swap leaves bytes provably Haive's.
+  await recordSkillOwnership(ctx, {
+    dirs: [...dirs],
+    id,
+    slugs: skill.subs.map((sub) => sub.slug),
+    description: skill.description,
+    skillHash: textHashes(skill.skillMd).normalized,
+    subSkillHashes: Object.fromEntries(
+      skill.subs.map((sub) => [sub.slug, textHashes(sub.content).normalized]),
+    ),
+  });
   const accepted = acceptor(known, aboutToWrite);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const places: Place[] = dirs.map((dir) => {

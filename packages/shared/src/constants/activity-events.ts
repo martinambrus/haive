@@ -4,8 +4,8 @@ export const KB_WRITES_EVENT = 'onboarding.kb_writes';
 /** A skill 09_5 or 09_5b wrote, kept for the onboarding commit and the skills README. */
 export const SKILL_WRITES_EVENT = 'onboarding.skill_writes';
 
-/** A skill 11d wrote in a task's worktree: ownership evidence only, which the reset never reads. */
-export const WORKFLOW_SKILL_WRITES_EVENT = 'workflow.skill_writes';
+/** A skill a step is about to write, read only by the ownership check. */
+export const SKILL_OWNERSHIP_EVENT = 'skill.ownership';
 
 /** The hash of a skills README index a step was about to write. */
 export const SKILL_INDEX_WRITES_EVENT = 'onboarding.skill_index_writes';
@@ -62,6 +62,6 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   COMMIT_BYTES_EVENT,
   UPGRADE_APPLY_CHOICE_EVENT,
   UPGRADE_APPLY_RETIRED_EVENT,
-  WORKFLOW_SKILL_WRITES_EVENT,
+  SKILL_OWNERSHIP_EVENT,
   SKILL_INDEX_WRITES_EVENT,
 ];

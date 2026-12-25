@@ -23,6 +23,7 @@ import {
 import {
   loadSkillWrites,
   recordSkillIndexWrite,
+  recordSkillOwnership,
   writeNoted,
   writeSkillMirror,
 } from './_stage-record.js';
@@ -1465,6 +1466,17 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         notWritten.push({ skillId: entry.id, reason });
         continue;
       }
+
+      const record = {
+        dirs: targetDirs,
+        id: entry.id,
+        slugs: renderedSubs.map((rs) => rs.slug),
+        description: entry.description,
+        skillHash,
+        subSkillHashes: subHashes,
+      };
+      // Recorded first, so a write cut short is still provably Haive's.
+      await recordSkillOwnership(ctx, record);
 
       let primaryPath = '';
       for (const targetDir of targetDirs) {

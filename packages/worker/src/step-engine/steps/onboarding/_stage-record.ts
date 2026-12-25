@@ -10,7 +10,7 @@ import {
   SKILL_INDEX_WRITES_EVENT,
   SKILL_WRITES_EVENT,
   UPGRADE_APPLY_PATHS_EVENT,
-  WORKFLOW_SKILL_WRITES_EVENT,
+  SKILL_OWNERSHIP_EVENT,
   normalizeContent,
   sha256Hex,
 } from '@haive/shared';
@@ -241,20 +241,18 @@ export async function loadSkillWrites(
   return loadRecords<SkillWrite>(db, taskIds, SKILL_WRITES_EVENT, after);
 }
 
-export async function recordWorkflowSkillWrite(ctx: StepContext, write: SkillWrite): Promise<void> {
+/** Called before the write, so one cut short is still provably Haive's. */
+export async function recordSkillOwnership(ctx: StepContext, write: SkillWrite): Promise<void> {
   await insertRecord(
     ctx,
-    WORKFLOW_SKILL_WRITES_EVENT,
+    SKILL_OWNERSHIP_EVENT,
     { ...write },
-    'skill write could not be recorded',
+    'skill ownership could not be recorded',
   );
 }
 
-export async function loadWorkflowSkillWrites(
-  db: Database,
-  taskIds: string[],
-): Promise<SkillWrite[]> {
-  return loadRecords<SkillWrite>(db, taskIds, WORKFLOW_SKILL_WRITES_EVENT);
+export async function loadSkillOwnership(db: Database, taskIds: string[]): Promise<SkillWrite[]> {
+  return loadRecords<SkillWrite>(db, taskIds, SKILL_OWNERSHIP_EVENT);
 }
 
 export async function recordSkillIndexWrite(
