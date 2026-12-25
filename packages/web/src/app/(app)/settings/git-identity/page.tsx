@@ -70,53 +70,56 @@ export default function GitIdentityPage() {
 
       <FormError message={loadError} />
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Commit author</CardTitle>
-          <CardDescription>
-            Injected into every CLI-agent sandbox as{' '}
-            <code className="font-mono text-neutral-300">GIT_AUTHOR_NAME</code> /{' '}
-            <code className="font-mono text-neutral-300">GIT_AUTHOR_EMAIL</code> (plus matching
-            <code className="font-mono text-neutral-300"> GIT_COMMITTER_*</code>) so commits
-            attribute to you. Leave both empty to fall back to the sandbox default. A git credential
-            can carry its own identity, which overrides this one for every repository bound to it.
-          </CardDescription>
-        </CardHeader>
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="git-name">Name</Label>
-            <Input
-              id="git-name"
-              value={gitName}
-              onChange={(e) => setGitName(e.target.value)}
-              placeholder="Jane Doe"
-              maxLength={100}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="git-email">Email</Label>
-            <Input
-              id="git-email"
-              type="email"
-              value={gitEmail}
-              onChange={(e) => setGitEmail(e.target.value)}
-              placeholder="jane@example.com"
-              maxLength={255}
-            />
-          </div>
-          <FormError message={error} />
-          {success && (
-            <div className="rounded-md border border-emerald-900 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200">
-              {success}
+      {loaded && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Commit author</CardTitle>
+            <CardDescription>
+              Injected into every CLI-agent sandbox as{' '}
+              <code className="font-mono text-neutral-300">GIT_AUTHOR_NAME</code> /{' '}
+              <code className="font-mono text-neutral-300">GIT_AUTHOR_EMAIL</code> (plus matching
+              <code className="font-mono text-neutral-300"> GIT_COMMITTER_*</code>) so commits
+              attribute to you. Leave both empty to fall back to the sandbox default. A git
+              credential can carry its own identity, which overrides this one for every repository
+              bound to it.
+            </CardDescription>
+          </CardHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="git-name">Name</Label>
+              <Input
+                id="git-name"
+                value={gitName}
+                onChange={(e) => setGitName(e.target.value)}
+                placeholder="Jane Doe"
+                maxLength={100}
+              />
             </div>
-          )}
-          <div>
-            <Button size="sm" onClick={handleSave} disabled={saving}>
-              {saving ? 'Saving...' : 'Save'}
-            </Button>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="git-email">Email</Label>
+              <Input
+                id="git-email"
+                type="email"
+                value={gitEmail}
+                onChange={(e) => setGitEmail(e.target.value)}
+                placeholder="jane@example.com"
+                maxLength={255}
+              />
+            </div>
+            <FormError message={error} />
+            {success && (
+              <div className="rounded-md border border-emerald-900 bg-emerald-950/30 px-3 py-2 text-sm text-emerald-200">
+                {success}
+              </div>
+            )}
+            <div>
+              <Button size="sm" onClick={handleSave} disabled={saving}>
+                {saving ? 'Saving...' : 'Save'}
+              </Button>
+            </div>
           </div>
-        </div>
-      </Card>
+        </Card>
+      )}
     </div>
   );
 }
