@@ -42,6 +42,7 @@ type Plan = { rtkFollowsLive?: boolean } | null;
 function database(plan: Plan, repository: Record<string, unknown> = {}) {
   const fake = createFakeDb({
     tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
     repositories: schema.repositories,
     onboardingArtifacts: schema.onboardingArtifacts,
     cliProviders: schema.cliProviders,

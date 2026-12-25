@@ -22,6 +22,7 @@ describe('template manifest', () => {
       ['02-upgrade-apply', 2],
       ['03-upgrade-commit', 3],
       ['04-upgrade-rollback', 4],
+      ['05-upgrade-rollback-commit', 5],
     ]);
     expect(
       getTemplateManifest().items.some((item) => item.id.includes('agent-config-report')),

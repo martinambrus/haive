@@ -16,6 +16,7 @@ export const ROLLBACK_RECORD_WRITE_TABLES = {
   projectStateConflicts: schema.projectStateConflicts,
   projectStateSync: schema.projectStateSync,
   projectStateOutbox: schema.projectStateOutbox,
+  taskEvents: schema.taskEvents,
 };
 
 /** Awaits a 02, 04 or 12 apply, whose record write must have run, or with `recordWriteFails` failed. */

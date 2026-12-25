@@ -86,7 +86,7 @@ a stray `.git` is refused too and the text does not claim each one is a reposito
 also refuses the unregistered gitlink, with gate 3's text.
 
 The first commit of a repository that had no git (`01-worktree-setup`, `12-post-onboarding`,
-`03-upgrade-commit`) warns and continues (`initialGitlinkWarnings`), never refuses: a refusal would
+`03-upgrade-commit`, `05-upgrade-rollback-commit`) warns and continues (`initialGitlinkWarnings`), never refuses: a refusal would
 stop onboarding of any uploaded tree holding a nested clone. Each path is stored as a step warning,
 since the web does not render a step output's `warnings`. A failed check logs and continues. A first
 commit that exits nonzero with HEAD moved is recorded as landed in `01-worktree-setup`, the one site
