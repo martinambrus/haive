@@ -105,6 +105,22 @@ describe('project state push into a feature worktree', () => {
     ).toBe('');
     expect(await readFile(path.join(target, 'notes'), 'utf8')).toBe('unstaged\n');
   });
+  it('holds a push while an operation is open in the worktree git dir alone', async () => {
+    const { source, target } = await fixture();
+    await state(source, ['new/**']);
+    const mark = await git(target, ['rev-parse', '--git-path', 'MERGE_HEAD']);
+    await writeFile(mark, `${await git(target, ['rev-parse', 'HEAD'])}\n`);
+    const before = await git(target, ['rev-parse', 'HEAD']);
+    await expect(
+      commitProjectStatePush(tx, {
+        repositoryId: null,
+        sourcePath: source,
+        targetPath: target,
+        identity,
+      }),
+    ).rejects.toThrow('project state push held by open git operation');
+    expect(await git(target, ['rev-parse', 'HEAD'])).toBe(before);
+  });
   it('refuses a feature file edited after put-back without overwriting it', async () => {
     const { source, target } = await fixture();
     await state(source, ['team/**']);

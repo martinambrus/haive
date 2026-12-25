@@ -1,6 +1,5 @@
 import { requireCheckoutAccess, assertCheckoutMutationOwner } from '@haive/shared/checkout-access';
 import type { RootClaimHandle } from '@haive/database';
-import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { gitRun } from '../repo/git-exec.js';
 import { CHECKOUT_HOLDING_TASK_STATUSES } from '@haive/shared';
 import { and, eq, isNull, inArray, ne } from 'drizzle-orm';
@@ -20,12 +19,11 @@ import {
   rewriteFileIfNoFollow,
   writeFileNoFollow,
   relUnder,
-  lstatNoFollow,
   openDirNoFollow,
 } from '@haive/shared/fs-safe';
 import { lockPlanMirror } from '../plan/mirror.js';
 import { readStateTree } from '../plan/projection-merge.js';
-import { gitOperationInProgress } from '../repo/git-operation.js';
+import { gitOperationInProgress, gitOperationMarker } from '../repo/git-operation.js';
 import { resolveGitEnv } from '../secrets/user-git-identity.js';
 import { commitHaiveProjections, type HaiveProjectionCommit } from './commit.js';
 import { readStateFiles } from './sync.js';
@@ -87,31 +85,6 @@ export async function projectionPushIdentity(
 ) {
   const identity = await resolveGitEnv(db, { userId, ...(repositoryId ? { repositoryId } : {}) });
   return Object.keys(identity).length ? identity : FALLBACK_IDENTITY;
-}
-
-/** Worktree Git state lives in the repository's .git/worktrees directory. Inspect it from
- * the repository anchor; an external/poisoned gitfile is refused by relUnder/no-follow. */
-async function targetOperationOpen(
-  sourcePath: string,
-  targetPath: string,
-  gitCwd: string,
-): Promise<boolean> {
-  if (sourcePath === targetPath) return gitOperationInProgress(sourcePath);
-  for (const mark of GIT_OPERATION_STATE_ENTRIES) {
-    const located = await gitRun(gitCwd, [
-      'rev-parse',
-      '--path-format=absolute',
-      '--git-path',
-      mark,
-    ]);
-    if (located.code !== 0 || !located.stdout.trim())
-      throw new Error('feature Git operation state is unreadable');
-    if (
-      await lstatNoFollow(sourcePath, relUnder(sourcePath, located.stdout.trim()), { strict: true })
-    )
-      return true;
-  }
-  return false;
 }
 
 /** Called inside the caller's checkout/merge section. Take the projection locks before reading
@@ -196,9 +169,12 @@ export async function commitProjectStatePush(
   let expectedTargetHead: string | undefined;
   const gitTarget = held ? `/proc/${process.pid}/fd/${held.fd}` : targetPath;
   try {
+    // Worktree Git state lives in the repository's .git/worktrees directory, so it is read from
+    // the repository anchor; an external/poisoned gitfile is refused by the anchor and no-follow.
     if (
       (await gitOperationInProgress(sourcePath)) ||
-      (await targetOperationOpen(sourcePath, targetPath, gitTarget))
+      (sourcePath !== targetPath &&
+        (await gitOperationMarker(targetPath, sourcePath, gitTarget)) !== null)
     )
       throw new Error('project state push held by open git operation');
     const source = await readStateFiles(sourcePath, { boundedDirectoryReads: true });
