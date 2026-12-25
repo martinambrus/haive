@@ -1340,6 +1340,9 @@ before enqueueing START; it never records message or prompt content.
 - The editor sends `expectedUpdatedAt`, shows Reload on a 409, sends only changed fields, guards
   unsaved changes, and takes the fields it may edit from the api's `editableFields` so the web never
   copies the rule. The composer validates live with the same shared validators the api runs.
+- On the create page a changed type slug, typed or loaded from a draft, renames the input bindings'
+  step ids with it; typing also renames the step list, `{{step:}}` quotes and derived changes (a
+  draft brings its own).
 - **New Task** offers Workflow (onboarding or workflow, inferred) and Run the app, then every other row
   of `GET /task-types` except `onboarding_upgrade`, unavailable ones disabled with the reason in words.
 - The admin catalog's optional `unavailableSteps` contains already-persisted, parsed declarations
@@ -1433,8 +1436,8 @@ requires a worktree earlier in the list (`derivePromptStepComposable`), so a mar
 is refused at Save and at admission.
 A draft cannot set the flag, and names a step by its slug alone, so a ticked step it renames comes
 back unticked: once a load brings a step in after dropping a ticked one, the editor names both until
-enough of the new ones carry the box (no setting can follow a rename, since nothing says which new
-slug was which).
+enough of the new ones carry the box. Nothing says which new slug was which, so the editor never
+guesses; it asks (see Renamed steps under Creator mode).
 A worker that predates the flag ignores it and reads the worktree: deploy
 the worker before the API that stores it, and keep capable workers while a marked type or task
 exists.
@@ -1669,6 +1672,24 @@ tasks are listed in the task list like any other task (a product decision).
   agent carries only the draftable keys; a start whose state is over 64 KiB goes without it and says
   so. A successful create forgets the create page's conversation (its task stays in the task list);
   it is not carried to the new type's page, whose slug the task would read as taken.
+- **Renamed and moved steps** (`task-type-draft-carry.ts`). A load that drops prompt steps and brings
+  new slugs asks, per new slug, which removed step it replaces. On confirm the new step takes every
+  setting a draft cannot carry (everything outside `PROMPT_STEP_DRAFTABLE_KEYS`) that it does not
+  already hold. A kept slug that takes exactly (trimmed, step quotes compared without the type slug)
+  the template another step has or had is asked whose settings it keeps: its own (the default), or the
+  other's as that step holds them when the choice is made, which then replace its settings and preset
+  answers (two swapped templates ask about both). A slug's settings belong to the template it had
+  before the loads, so one whose template is back is not asked about; one asked about its template is
+  not also asked as a new step. Only an exact match counts, so a move that also rewrites the text asks
+  nothing, while a move once seen is still asked about through later edits. A listed step keeps its own
+  saved `preAnswerDefaults` unless it took over another's, which the save then sends under the new id,
+  since the api prunes the presets of removed ids. Only a removed step that holds something, or for a
+  moved slug a source whose settings differ, is offered; "None" or no answer carries nothing, and both
+  are remembered across loads until the row is saved or reloaded. Input bindings count as a setting.
+  On confirm what a step consumes goes to the step taking over; a source that stays and takes from no
+  step keeps its own too, a slug taking a moved step's settings gives up its own, a producer is renamed
+  only when its step leaves, and where two would fill one input what the step already held stays. A
+  step list edit keeps the bindings of a step a draft dropped; Clear binding removes them.
 - **The task page** shows only the message box: the step's `draft` field is `hidden`, which the form
   renderer never draws and validation never requires, while its submitted value is still accepted.
 

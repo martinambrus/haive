@@ -1,3 +1,4 @@
+import type { DataRoleBindingsDraft } from '@haive/shared/step-ports';
 import {
   CORE_INTEGRATION_CATEGORY_SPECS,
   CUSTOM_TOOL_PROBLEM_KINDS,
@@ -185,6 +186,28 @@ export function renamePromptStepIds(stepIds: string[], fromSlug: string, toSlug:
   return stepIds.map((id) =>
     id.startsWith(prefix) ? `custom.${toSlug}.${id.slice(prefix.length)}` : id,
   );
+}
+
+/** Input bindings name steps by id, on the consumer and the producer side. */
+export function renameBoundSteps(
+  bindings: DataRoleBindingsDraft,
+  consumer: (stepId: string) => string,
+  producer: (stepId: string) => string = consumer,
+): DataRoleBindingsDraft {
+  return bindings.map((b) => ({
+    ...b,
+    consumerStepId: consumer(b.consumerStepId),
+    producerStepId: producer(b.producerStepId),
+  }));
+}
+
+export function renamePromptStepBindings(
+  bindings: DataRoleBindingsDraft,
+  fromSlug: string,
+  toSlug: string,
+): DataRoleBindingsDraft {
+  if (fromSlug === toSlug) return bindings;
+  return renameBoundSteps(bindings, (id) => renamePromptStepIds([id], fromSlug, toSlug)[0]!);
 }
 
 export function renamePromptStepTokens(

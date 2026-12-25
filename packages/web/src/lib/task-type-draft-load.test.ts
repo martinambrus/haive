@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PROMPT_STEP_DRAFTABLE_KEYS, pickTaskTypeDraft } from '@haive/shared/modularity';
 import type { PromptStepEntry } from '@haive/shared/modularity';
 import {
+  carriedJudging,
   droppedJudging,
   editorStateForAgent,
   loadDraftIntoEditor,
@@ -397,6 +398,25 @@ describe('the "Judges the change" ticks a draft dropped', () => {
     expect(
       untickedNewSteps(next, { d: ticked('d'), e: ticked('e'), extra: plain('extra') }),
     ).toEqual([]);
+  });
+
+  it('no longer owes a box that moved onto the step that took over', () => {
+    const one = carriedJudging({ lost: ['a'], added: ['x'] }, new Map([['kept', 'a']]), {
+      kept: ticked('kept'),
+      x: plain('x'),
+    });
+    expect(one).toBeNull();
+    const two = carriedJudging({ lost: ['a', 'b'], added: ['x', 'y'] }, new Map([['x', 'a']]), {
+      x: ticked('x'),
+      y: plain('y'),
+    });
+    expect(two).toEqual({ lost: ['b'], added: ['y'] });
+  });
+
+  it('keeps owing a box that the step taking over did not get', () => {
+    const owed = { lost: ['a'], added: ['x'] };
+    const same = carriedJudging(owed, new Map([['kept', 'a']]), { kept: plain('kept') });
+    expect(same).toEqual(owed);
   });
 
   it('remembers a lost tick until a later load brings a step in', () => {

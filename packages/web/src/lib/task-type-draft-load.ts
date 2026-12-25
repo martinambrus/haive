@@ -137,6 +137,21 @@ export function droppedJudging(
   return all.lost.length > 0 ? all : null;
 }
 
+/** What is still owed once `replacements` carried settings over: a box that moved onto the step
+ *  taking over, ticked in `steps`, is no longer lost. */
+export function carriedJudging(
+  dropped: DroppedJudging,
+  replacements: ReadonlyMap<string, string>,
+  steps: PromptSteps,
+): DroppedJudging | null {
+  const repaid = [...replacements].filter(
+    ([slug, old]) => dropped.lost.includes(old) && steps[slug]?.judgesChange,
+  );
+  const lost = dropped.lost.filter((slug) => !repaid.some(([, old]) => old === slug));
+  const added = dropped.added.filter((slug) => !repaid.some(([holder]) => holder === slug));
+  return lost.length > 0 ? { lost, added } : null;
+}
+
 /** The new steps that may be a ticked one, renamed or brought back, and still lack the box; none
  *  once as many as were lost carry it. */
 export function untickedNewSteps(dropped: DroppedJudging, steps: PromptSteps): string[] {
