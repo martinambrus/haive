@@ -1756,7 +1756,7 @@ Paths under `packages/`:
 
 ### T933 · FNF[onboarding-commit-bytes] · Onboarding files outside step 07 still commit whatever they hold
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T12:05Z · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T13:02Z · (all three items built and committed, stacked on PR 1698; being rebased onto T931, PR opens after T931; T939 filed) · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
 
 Paths under `packages/worker/src/step-engine/`; PRE-EXISTING unless marked:
 
@@ -1809,6 +1809,16 @@ All PRE-EXISTING:
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T12:58Z · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
 
 PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:376-575: Repair targets every failing skill on disk, not only the skills Haive wrote. A hand-written skill that fails verification (for example, one without sub-skills) can be deleted and rewritten. Repair should touch only skills a recorded 09_5/09_5b write produced (T931 adds hash records), and list the rest as not Haive's to repair.
+
+### T939 · FNF[onboarding-person-edits] · Onboarding still commits or overwrites some of a person's edits
+
+status: open 2026-12-25 · kind: fix bundle · found: T933 driver (TASKS_02) · priority: P3
+
+Paths under `packages/worker/src/step-engine/steps/onboarding/`, all PRE-EXISTING:
+
+1. Reproduced: a person's knowledge page is committed with its uncommitted edits when a legacy file of the same name was moved to `legacy/` (`_stage-paths.ts` ~:150-153).
+2. Code read: 09_3's appends and 08's merges record the whole file, so a person's earlier uncommitted edits in it are committed too (`09_3-qa-review.ts` ~:546-553).
+3. Code read: 01_5 overwrites an existing `.ripgreprc` without asking (`01_5-ripgrep-config.ts` ~:263-264).
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
