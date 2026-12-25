@@ -46,7 +46,7 @@ export class CommittedSnapshotError extends Error {
   }
 }
 /** Repository names reach messages: quoted, escaped onto one line and capped. */
-function shownPath(value: string): string {
+export function shownPath(value: string): string {
   const quoted = JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (found) =>
     found
       .split('')

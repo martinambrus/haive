@@ -26,9 +26,11 @@ import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  CommittedSnapshotError,
   issueCommittedSnapshot,
   resolveCommittedSnapshots,
   resolveTaskCommittedSnapshots,
+  shownPath,
   SNAPSHOT_LIMITS,
 } from '../src/repo/committed-snapshot.js';
 
@@ -576,17 +578,6 @@ describe('owned committed snapshot', () => {
       expect(error.message).toContain(shown);
       expect(error.message).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
     });
-    it('caps a long path in the message and the log and keeps it whole in the refusal', async () => {
-      const name = 'n'.repeat(1000);
-      const logged = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-      const error = await refused(rawTree(copy, [{ mode: '100600', name, oid: blob }]));
-      expect(JSON.stringify(logged.mock.calls)).not.toContain('n'.repeat(300));
-      logged.mockRestore();
-      expect(Object.keys(error)).not.toContain('refusal');
-      expect(error.refusal).toEqual({ code: 'unsupported_entry', path: name });
-      expect(error.message).toContain('n'.repeat(200));
-      expect(error.message).not.toContain('n'.repeat(300));
-    });
     it.each([
       ['file', '100644', 'n'.repeat(256)],
       ['directory', '40000', 'n'.repeat(256)],
@@ -864,5 +855,39 @@ describe('owned committed snapshot', () => {
     await expect(resolveCommittedSnapshots({ snapshotRef: ref }, options())).rejects.toThrow(
       'SNAPSHOT_INVALID',
     );
+  });
+});
+
+describe('a refused path as messages and logs show it', () => {
+  it('escapes a name onto one line', () => {
+    expect(shownPath('a\nb\u2028c\u202ed\u009be')).toBe('"a\\nb\\u2028c\\u202ed\\u009be"');
+  });
+
+  it('leaves a short name whole', () => {
+    expect(shownPath('src/app.ts')).toBe('"src/app.ts"');
+  });
+
+  it('caps a long name', () => {
+    const shown = shownPath('n'.repeat(1000));
+    expect(shown.length).toBeLessThanOrEqual(300);
+    expect(shown).toContain('n'.repeat(200));
+    expect(shown.endsWith('..."')).toBe(true);
+  });
+
+  it('never cuts a surrogate pair in half', () => {
+    for (const lead of ['', 'x']) {
+      const shown = shownPath(lead + '\u{1F600}'.repeat(200));
+      expect(shown).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    }
+  });
+
+  it('keeps the whole path in the refusal, out of what a log serializer copies', () => {
+    const path = 'n'.repeat(1000);
+    const error = new CommittedSnapshotError(undefined, 'refused', {
+      code: 'unsupported_entry',
+      path,
+    });
+    expect(Object.keys(error)).not.toContain('refusal');
+    expect(error.refusal).toEqual({ code: 'unsupported_entry', path });
   });
 });
