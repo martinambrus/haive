@@ -1689,7 +1689,7 @@ status: open [parked: diminishing returns] 2026-12-25 (item 1 is gemini's and ag
 
 ### T923 · FNF[onboarding-commit] · onboarding commit leftovers found by T920
 
-status: BUILT, pushed `fix/t923-onboarding-commit` head `d132ef8cb`, no PR yet (stacked: main <- PR 1688 (T911) <- T920 <- T923; stack checked after the rebase: worker 1,074 tests, api 302, typecheck clean) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:54Z · item 1 fixed (a file 07 left alone gets a row for the bytes on disk; upgrade then offers the newer render), item 2 fixed with limits (removal staged only when the failed run has a measured window and the next dispatch already lacks the page), item 3 CLOSED by design (a local review note); session red 12/77 on unfixed source, green 77/77; follow-ups in T927 · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
+status: IN REVIEW PR 1692 (head `2a2502c71`, rebased on main `d03a7b857` after T920 merged; worker/api typecheck 0, 1114 onboarding/upgrade worker tests + 117 api pass; install = pull + restart api worker, no migration) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T08:15Z · item 1 fixed (a file 07 left alone gets a row for the bytes on disk; upgrade then offers the newer render), item 2 fixed with limits (removal staged only when the failed run has a measured window and the next dispatch already lacks the page), item 3 CLOSED by design (a local review note); session red 12/77 on unfixed source, green 77/77; follow-ups in T927 · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
 
 PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
@@ -1747,7 +1747,7 @@ status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684
 
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: IN REVIEW PR 1690 (head `a930b7730`, rebased on main `b526e4333` after T911 merged; worker/api typecheck 0, 1091 onboarding/upgrade worker tests + 117 api + 32 shared ratchet pass; install = pull + restart api worker web, no migration) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T03:20Z · last: 2026-12-25T06:54Z · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+status: DONE 2026-12-25 #1690 (`d03a7b857`, 24 CI pass, Greptile 5/5 after two review fixes in 03: an unticked rules update kept out on every staging route, and a selected RTK restore in the same file still committed; Codex unreviewed: usage limit), installed 08:15Z (pull + restart api worker web, 0 errors) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T03:20Z · last: 2026-12-25T08:15Z · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
 
 All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
 
