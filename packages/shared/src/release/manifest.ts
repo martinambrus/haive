@@ -35,14 +35,26 @@ export const RELEASE_BUNDLE_FILES = [
   'docker-compose.vulkan.yml',
 ] as const;
 
+export const RELEASE_SCRIPT_FILES = [
+  'haive',
+  'uninstall.sh',
+  'haive.ps1',
+  'uninstall.ps1',
+] as const;
+
+const sha256Schema = z
+  .string()
+  .length(71)
+  .regex(/^sha256:[0-9a-f]{64}$/);
 // Historical tags can lack an overlay (or even the run file), so this is a partial record.
-const bundleFilesSchema = z.partialRecord(
-  z.enum(RELEASE_BUNDLE_FILES),
-  z
-    .string()
-    .length(71)
-    .regex(/^sha256:[0-9a-f]{64}$/),
-);
+const bundleFilesSchema = z.partialRecord(z.enum(RELEASE_BUNDLE_FILES), sha256Schema);
+// z.object, not a record: a name a later release adds is stripped, not rejected.
+const scriptFilesSchema = z.object({
+  haive: sha256Schema,
+  'uninstall.sh': sha256Schema,
+  'haive.ps1': sha256Schema,
+  'uninstall.ps1': sha256Schema,
+} satisfies Record<(typeof RELEASE_SCRIPT_FILES)[number], typeof sha256Schema>);
 // The final negative lookahead requires the actual end, unlike $ before a trailing newline.
 const bundleEnvKeySchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*(?![\s\S])/);
 export const releaseBundleEnvSchema = z
@@ -79,6 +91,9 @@ export const releaseBundleSchema = z.object({
   ),
   env: releaseBundleEnvSchema,
   known: z.array(bundleFilesSchema),
+  scripts: z
+    .object({ files: scriptFilesSchema, known: z.array(scriptFilesSchema.partial()) })
+    .optional(),
 });
 
 export const releaseManifestSchema = z.object({

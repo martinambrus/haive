@@ -20,6 +20,7 @@ import { parseArgs } from 'node:util';
 import {
   parseReleaseManifest,
   RELEASE_BUNDLE_FILES,
+  RELEASE_SCRIPT_FILES,
 } from '../packages/shared/src/release/manifest.ts';
 import { parseRecord, run as checkBoot } from './channel-boot-check.mjs';
 
@@ -411,6 +412,13 @@ export async function run(
       .trim()
       .split('\n')
       .filter(Boolean);
+    const scriptPaths = RELEASE_SCRIPT_FILES.map((name) => `install/static/${name}`);
+    const staticFiles = (
+      await command('git', ['ls-tree', '--name-only', record.commit, '--', ...scriptPaths])
+    ).stdout
+      .trim()
+      .split('\n')
+      .filter(Boolean);
     for (const name of ['docker-compose.yml', 'docker-compose.run.yml'])
       if (!bundleFiles.includes(name))
         throw new Error(`record tree is missing required file ${name}`);
@@ -425,6 +433,7 @@ export async function run(
       'packages/shared/src/release/manifest.ts',
       'install/bundle-env.json',
       ...bundleFiles,
+      ...staticFiles,
     ]);
     await command('tar', ['-xf', archive, '-C', tree]);
     // Use the tagged schema source with the invoking checkout's installed dependencies.
@@ -436,8 +445,9 @@ export async function run(
     const imageDir = mkdtempSync(join(scratch, 'manifest-image-'));
     const context = join(imageDir, 'context');
     const bundleDir = join(context, 'bundle');
-    mkdirSync(join(bundleDir, 'install'), { recursive: true });
-    for (const name of bundleFiles) renameSync(join(tree, name), join(bundleDir, name));
+    mkdirSync(join(bundleDir, 'install/static'), { recursive: true });
+    for (const name of [...bundleFiles, ...staticFiles])
+      renameSync(join(tree, name), join(bundleDir, name));
     renameSync(join(tree, 'install/bundle-env.json'), join(bundleDir, 'install/bundle-env.json'));
     const images = Object.fromEntries(
       KEYS.map((host) => [
@@ -461,7 +471,10 @@ export async function run(
       images: { ...generated.images, builder: images.builder },
     });
     if (!manifest.bundle) throw new Error('record tree produced no compose bundle');
-    rmSync(join(bundleDir, 'install'), { recursive: true });
+    // The payload keeps the scripts only when the manifest declares them.
+    rmSync(join(bundleDir, manifest.bundle.scripts ? 'install/bundle-env.json' : 'install'), {
+      recursive: true,
+    });
     const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
     writeFileSync(join(context, 'release.json'), manifestText, { mode: 0o600, flag: 'wx' });
     writeFileSync(

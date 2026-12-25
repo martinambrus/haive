@@ -26,6 +26,17 @@ const current = {
   'docker-compose.gpu.yml': 'current gpu\n',
   'docker-compose.vulkan.yml': 'current vulkan\n',
 };
+const scriptsOf = (label) => ({
+  haive: `${label} haive\n`,
+  'uninstall.sh': `${label} uninstall sh\n`,
+  'haive.ps1': `${label} haive ps1\r\n`,
+  'uninstall.ps1': `${label} uninstall ps1\r\n`,
+});
+const writeScripts = (dir, scripts) => {
+  mkdirSync(join(dir, 'install/static'), { recursive: true });
+  for (const [name, body] of Object.entries(scripts))
+    writeFileSync(join(dir, 'install/static', name), body);
+};
 const hashes = (files) =>
   Object.fromEntries(
     Object.entries(files).map(([name, body]) => [
@@ -95,13 +106,16 @@ before(() => {
   git('tag', 'v0.1.1'); // Same bundle: retain only its first occurrence.
   git('tag', 'not-a-release');
   write(rc);
+  writeScripts(root, { haive: scriptsOf('old').haive }); // A tag may hold only some scripts.
   commit();
   git('tag', 'v0.1.5-rc.1'); // RC installs need recognition too.
   rmSync(join(root, 'docker-compose.gpu.yml'));
   write(second);
+  writeScripts(root, scriptsOf('old'));
   commit();
   git('tag', '-a', 'v0.2.0', '-m', 'annotated release');
   write(current);
+  writeScripts(root, scriptsOf('current'));
   writeFileSync(join(root, 'extra.yml'), 'not in the bundle\n');
   commit();
   git('tag', 'v0.3.0'); // The target itself is not an earlier release.
@@ -162,6 +176,10 @@ test('--bundle-dir hashes unique merged release bundles, including RCs, in stabl
     files: hashes(current),
     env,
     known: [hashes(first), hashes(rc), hashes(second)],
+    scripts: {
+      files: hashes(scriptsOf('current')),
+      known: [hashes({ haive: scriptsOf('old').haive }), hashes(scriptsOf('old'))],
+    },
   });
   assert.equal(build(['--bundle-dir', root]).stdout, result.stdout);
 });
@@ -183,6 +201,23 @@ test('--bundle-dir hashes mandatory files while omitting absent overlays and unr
       'docker-compose.run.yml': second['docker-compose.run.yml'],
     }),
   );
+  assert.ok(!('scripts' in JSON.parse(result.stdout).bundle));
+});
+
+test('--bundle-dir refuses a target holding only some of the static scripts', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mfb-scripts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const missing of Object.keys(scriptsOf('current'))) {
+    rmSync(join(dir, 'install'), { recursive: true, force: true });
+    const { [missing]: _omitted, ...present } = scriptsOf('current');
+    writeScripts(dir, present);
+    writeFileSync(join(dir, 'install/bundle-env.json'), JSON.stringify(env));
+    for (const [name, body] of Object.entries(second)) writeFileSync(join(dir, name), body);
+    const result = build(['--bundle-dir', dir]);
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.ok(result.stderr.includes(`install/static/${missing}`), result.stderr);
+  }
 });
 
 test('--bundle-dir refuses a target missing either mandatory compose file', (t) => {
