@@ -118,7 +118,7 @@ describe('a Retry of 08 before the onboarding commit', () => {
   const danglingIndexLinks = async (): Promise<string[]> => {
     const index = await git('show', `HEAD:${KB}/INDEX.md`);
     const held = new Set(await headFiles());
-    return [...index.matchAll(/\]\(([^)]+\.md)\)/g)]
+    return [...index.matchAll(/^- (\S+\.md) - /gm)]
       .map((m) => posix.join(KB, m[1]!))
       .filter((p) => !held.has(p));
   };
