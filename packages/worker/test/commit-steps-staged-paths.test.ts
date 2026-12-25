@@ -1284,7 +1284,7 @@ describe('a git read that gave no answer stops the commit instead of reading as 
     await git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
     await writeFile(path.join(repo, 'b.md'), 'b\n');
     const before = await git(repo, ['rev-parse', 'HEAD']);
-    shim = await killGit(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    shim = await killGit(['rev-parse', '--git-path', 'MERGE_HEAD']);
     await expect(
       commitRecorded(repo, { add: ['b.md'], remove: [] }, 'chore: x', GIT_ENV),
     ).rejects.toThrow(/could not check for a merge/);
@@ -1294,10 +1294,10 @@ describe('a git read that gave no answer stops the commit instead of reading as 
   it('commitRecorded refuses when the CHERRY_PICK_HEAD probe gave no answer, and commits without the shim', async () => {
     const repo = await repoWith({ 'a.md': 'a\n' });
     await writeFile(path.join(repo, 'b.md'), 'b\n');
-    shim = await killGit(['rev-parse', '-q', '--verify', 'CHERRY_PICK_HEAD']);
+    shim = await killGit(['rev-parse', '--git-path', 'CHERRY_PICK_HEAD']);
     await expect(
       commitRecorded(repo, { add: ['b.md'], remove: [] }, 'chore: x', GIT_ENV),
-    ).rejects.toThrow(/could not check for a cherry/);
+    ).rejects.toThrow(/could not check for a cherry-pick/);
     await shim.restore();
     shim = null;
     expect(await commitRecorded(repo, { add: ['b.md'], remove: [] }, 'chore: x', GIT_ENV)).toEqual([

@@ -6,7 +6,10 @@ import { gitWorkspaceStatus } from './git-workspace.js';
 
 /** A checkout with a `.git` whose merge, rebase, cherry-pick or revert state could not be read. */
 export class GitOperationUnreadableError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly entry?: string,
+  ) {
     super(message);
     this.name = 'GitOperationUnreadableError';
   }
@@ -25,17 +28,21 @@ export async function gitOperationInProgress(
 
 /** The first state entry that holds this checkout, using the same read as the operation guard.
  * A caller inspecting a linked worktree may supply its trusted repository root as anchor;
- * git state outside that root is still unreadable. Never use a git-provided path as anchor. */
+ * git state outside that root is still unreadable. Never use a git-provided path as anchor.
+ * `gitCwd` is a held-directory handle on `repoPath` for git to run in. */
 export async function gitOperationMarker(
   repoPath: string,
   anchor = repoPath,
+  gitCwd = repoPath,
+  entries: readonly string[] = GIT_OPERATION_STATE_ENTRIES,
 ): Promise<string | null> {
-  for (const ref of GIT_OPERATION_STATE_ENTRIES) {
-    const located = await gitRun(repoPath, ['rev-parse', '--git-path', ref]);
+  for (const ref of entries) {
+    const located = await gitRun(gitCwd, ['rev-parse', '--git-path', ref]);
     if (located.code !== 0) {
       if ((await gitWorkspaceStatus(repoPath)) === 'absent') return null;
       throw new GitOperationUnreadableError(
         `git rev-parse --git-path ${ref} failed in ${repoPath}: ${(located.stderr || located.stdout).trim().slice(0, 500)}`,
+        ref,
       );
     }
     const path = located.stdout.trim();
@@ -43,13 +50,17 @@ export async function gitOperationMarker(
     const rel = relative(anchor, isAbsolute(path) ? path : resolve(repoPath, path));
     // The checkout anchor cannot inspect state outside it; that proves no operation either way.
     if (rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
-      throw new GitOperationUnreadableError(`${ref} is outside the checkout anchor in ${repoPath}`);
+      throw new GitOperationUnreadableError(
+        `${ref} is outside the checkout anchor in ${repoPath}`,
+        ref,
+      );
     }
     try {
       if ((await lstatNoFollow(anchor, rel, { strict: true })) !== null) return ref;
     } catch (err) {
       throw new GitOperationUnreadableError(
         `${ref} could not be read in ${repoPath}: ${err instanceof Error ? err.message : String(err)}`,
+        ref,
       );
     }
   }

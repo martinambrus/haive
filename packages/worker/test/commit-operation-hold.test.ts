@@ -1,0 +1,144 @@
+import { execFile } from 'node:child_process';
+import { access, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { openDirNoFollow } from '@haive/shared/fs-safe';
+import { describe, expect, it } from 'vitest';
+import { commitRecorded } from '../src/step-engine/steps/onboarding/_stage-paths.js';
+import { gitTemplate } from './support/git-template.js';
+
+const exec = promisify(execFile);
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'T',
+  GIT_AUTHOR_EMAIL: 't@haive.local',
+  GIT_COMMITTER_NAME: 'T',
+  GIT_COMMITTER_EMAIL: 't@haive.local',
+};
+async function git(dir: string, args: string[]): Promise<string> {
+  const { stdout } = await exec('git', args, { cwd: dir, env: GIT_ENV });
+  return stdout.toString();
+}
+
+const LINKED = '.haive/worktrees/linked';
+const PLAN = { add: ['b.md'], remove: [] };
+
+const template = gitTemplate(async (dir) => {
+  const commit = async (body: string) => {
+    await writeFile(path.join(dir, 'a.md'), `${body}\n`);
+    await git(dir, ['add', 'a.md']);
+    await git(dir, ['commit', '-q', '-m', body]);
+  };
+  await git(dir, ['init', '-q', '-b', 'main']);
+  await git(dir, ['config', 'gc.auto', '0']);
+  await git(dir, ['config', 'user.name', 'T']);
+  await git(dir, ['config', 'user.email', 't@haive.local']);
+  await commit('base');
+  await git(dir, ['checkout', '-q', '-b', 'side']);
+  await commit('side');
+  await git(dir, ['checkout', '-q', 'main']);
+  await commit('one');
+  await commit('two');
+});
+
+async function fixture(): Promise<string> {
+  const { dir } = await template.copy();
+  await writeFile(path.join(dir, 'b.md'), 'b\n');
+  return dir;
+}
+
+async function linkedFixture(): Promise<{ root: string; worktree: string }> {
+  const root = await fixture();
+  await git(root, ['worktree', 'add', '-q', '-b', 'linked', LINKED]);
+  const worktree = path.join(root, LINKED);
+  await writeFile(path.join(worktree, 'b.md'), 'b\n');
+  return { root, worktree };
+}
+
+const head = (dir: string) => git(dir, ['rev-parse', 'HEAD']);
+
+/** The call `commitProjectStatePush` makes for a linked worktree. */
+async function commitAsPush(root: string, worktree: string): Promise<string[]> {
+  const held = await openDirNoFollow(root, LINKED);
+  try {
+    return await commitRecorded(worktree, PLAN, 'chore: x', GIT_ENV, undefined, undefined, {
+      filesystemAnchor: root,
+      gitCwd: `/proc/self/fd/${held.fd}`,
+    });
+  } finally {
+    await held.close();
+  }
+}
+
+describe('a partial commit holds while a git operation is open', () => {
+  it.each([
+    ['merge conflict', 'merge', ['merge', 'side']],
+    ['rebase conflict', 'rebase', ['rebase', 'side']],
+    ['rebase stopped at an exec', 'rebase', ['rebase', '-x', 'false', 'HEAD~1']],
+    ['cherry-pick conflict', 'cherry-pick', ['cherry-pick', 'side']],
+    ['revert conflict', 'revert', ['revert', '--no-edit', 'HEAD~1']],
+  ])('%s', async (name, word, args) => {
+    const repo = await fixture();
+    await expect(git(repo, args)).rejects.toThrow();
+    if (name === 'rebase stopped at an exec') {
+      await expect(access(path.join(repo, '.git', 'REBASE_HEAD'))).rejects.toThrow();
+      await access(path.join(repo, '.git', 'rebase-merge'));
+    }
+    const before = await head(repo);
+    await expect(commitRecorded(repo, PLAN, 'chore: x', GIT_ENV)).rejects.toHaveProperty(
+      'message',
+      `cannot do a partial commit during a ${word}`,
+    );
+    expect(await head(repo)).toBe(before);
+  });
+
+  it('a branch named MERGE_HEAD is not a merge', async () => {
+    const repo = await fixture();
+    await git(repo, ['branch', 'MERGE_HEAD']);
+    const before = await head(repo);
+    expect(await commitRecorded(repo, PLAN, 'chore: x', GIT_ENV)).toEqual(['b.md']);
+    expect(await head(repo)).not.toBe(before);
+  });
+
+  it('a REBASE_HEAD left by a finished rebase does not hold the commit', async () => {
+    const repo = await fixture();
+    // Git drops the mark at the next clean pick, so the conflict has to be the last one.
+    await git(repo, ['reset', '-q', '--hard', 'HEAD~1']);
+    await expect(git(repo, ['rebase', 'side'])).rejects.toThrow();
+    await git(repo, ['checkout', '--theirs', 'a.md']);
+    await git(repo, ['add', 'a.md']);
+    await git(repo, ['-c', 'core.editor=true', 'rebase', '--continue']);
+    await access(path.join(repo, '.git', 'REBASE_HEAD'));
+    await expect(access(path.join(repo, '.git', 'rebase-merge'))).rejects.toThrow();
+    const before = await head(repo);
+    expect(await commitRecorded(repo, PLAN, 'chore: x', GIT_ENV)).toEqual(['b.md']);
+    expect(await head(repo)).not.toBe(before);
+  });
+
+  it('a linked worktree mid-rebase is refused in the push shape', async () => {
+    const { root, worktree } = await linkedFixture();
+    await expect(git(worktree, ['rebase', '-x', 'false', 'HEAD~1'])).rejects.toThrow();
+    const before = await head(worktree);
+    await expect(commitAsPush(root, worktree)).rejects.toHaveProperty(
+      'message',
+      'cannot do a partial commit during a rebase',
+    );
+    expect(await head(worktree)).toBe(before);
+  });
+
+  it('a linked worktree with no operation commits in the push shape', async () => {
+    const { root, worktree } = await linkedFixture();
+    const before = await head(worktree);
+    expect(await commitAsPush(root, worktree)).toEqual(['b.md']);
+    expect(await head(worktree)).not.toBe(before);
+  });
+
+  it('a linked worktree without its anchor cannot be read, so it is refused', async () => {
+    const { worktree } = await linkedFixture();
+    const before = await head(worktree);
+    await expect(commitRecorded(worktree, PLAN, 'chore: x', GIT_ENV)).rejects.toThrow(
+      /^could not check for a merge: .*outside the checkout anchor/,
+    );
+    expect(await head(worktree)).toBe(before);
+  });
+});
