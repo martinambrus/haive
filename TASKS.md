@@ -1801,7 +1801,7 @@ Today any symlink or submodule makes the whole snapshot fail with a generic `SNA
 
 ### T960 · feature · Mining results say when a provider refused, as a structured class rather than message wording
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 2026-12-25T21:58Z · (base main) · was: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 2026-12-25T22:20Z · (IN REVIEW as PR #1738: optional `providerFatalClass` (`rate_limit`/`auth`/`server_error`/`content_filter`/null) on `AgentMiningResult`, set by the step runner incl. the legacy 08e path; `ProviderFatalClass` moved to `@haive/shared/step`; for T957: the refusal classifier matches only Codex wording and 'content policy/filter' (`failure-class.ts` ~:394) and the stream collector reads `stop_reason` only for `max_tokens` (`stream.ts` ~:602), so a Claude refusal may arrive as null: measure before relying on `content_filter`) · was: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
 
 `AgentMiningResult` (`shared/src/step/index.ts` ~:366) carries only `status: 'done' | 'failed'`; the provider-refusal classifier lives in worker code (`worker/src/queues/cli-exec/failure-class.ts`), so a module step can only tell REFUSED from a failure by matching the headline (T957 notes B.md and C.md). Carry a structured failure class on the mining result (or export the classifier through `@haive/shared/step`), with a test per class.
 
@@ -1810,6 +1810,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 2026-12-25T21:58Z · (base main) · was: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
 
 Module steps write through `ctx.host` but have no way to check step ownership, so a superseded pass could still write its findings (T957 notes B.md). Add a `ctx.host` step-ownership check (`shared/src/step/index.ts`, `step-engine/step-host-services.ts`, `step-ownership.ts`) the module calls inside its own write, with a red test for a superseded pass.
+
+### T962 · security · Idle runners keep their published ports after direct browser access is switched off
+
+status: open 2026-12-25 · kind: fix · found: T954 driver (TASKS_02, PR 1737) · priority: P3
+
+PRE-EXISTING. When an admin switches direct browser access off, a running app or DDEV runner that no step is using keeps its host port published until its next ensure (`packages/api/src/routes/tasks/browser-access.ts` ~:58); PR 1737 makes the next ensure replace it, but nothing replaces idle ones. Fix: on the switch, queue a replacement (or an unpublish) for every running runner whose ports no longer match. Control: switching access off leaves no runner with a published port within one sweep.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
@@ -1843,7 +1849,7 @@ Untraced; maybe PRE-EXISTING, maybe from the runner replacement (PR 1697/1722). 
 
 ### T954 · FNF[runner-access-followups] · Runtime runners and links that miss a browser-access change
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:16Z · last: 2026-12-25T21:16Z · (base main) · kind: fix bundle · found: T953 driver (TASKS_02, PR 1733) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:16Z · last: 2026-12-25T22:20Z · (IN REVIEW as PR #1737: items 1-3 fixed (app runner replaced on a port/access mismatch, gate 2 opens the live DDEV address, the panel reloads on a switch change), plus a replaced runner runs the recorded install command first; idle runners keeping their ports after access is switched off filed as T962; [parked: diminishing returns] 2026-12-25: VNC-only tasks get a PR panel that times out (`PrStatusPanel.tsx` ~:114), 08a prefers and prints its recorded URL (`08a-browser-verify.ts` ~:453, ~:689; `08a-browser-setup.ts` ~:45), `ensureAppServing` relaunches apps answering 4xx/5xx (`_app-runtime.ts` ~:225), a custom typed hostname at gate 2 keeps the old port (`09-gate-2-verify-approval.ts` ~:531, NEW low) (owner rule 2026-11-14; resume on a user report)) · kind: fix bundle · found: T953 driver (TASKS_02, PR 1733) · priority: P3
 
 All PRE-EXISTING.
 
