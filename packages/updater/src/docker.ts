@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import {
   RELEASE_BUNDLE_FILES,
+  RELEASE_SCRIPT_FILES,
   parseReleaseManifest,
   type ReleaseManifest,
 } from '@haive/shared/release';
@@ -619,7 +620,7 @@ export async function readReleaseManifestImage(
   image: string,
   onCleanupError?: (container: string, error: unknown) => void,
   options: { manifest?: ReleaseManifest; maxManifestBytes?: number; maxBundleBytes?: number } = {},
-): Promise<{ text: string; bundle?: Map<string, Buffer> }> {
+): Promise<{ text: string; bundle?: Map<string, Buffer>; scripts?: Map<string, Buffer> }> {
   await run('docker', ['pull', image], undefined, 1_800_000);
   const name = containerName(CONTAINER_FAMILY.upgrade, 'manifest', randomUUID());
   let id = name;
@@ -639,27 +640,36 @@ export async function readReleaseManifestImage(
     // instead, even when its release.json differs. Channel callers read everything from this id.
     const manifest = options.manifest ?? parseReleaseManifest(JSON.parse(text));
     if (!manifest.bundle) return { text };
-    const bundle = new Map<string, Buffer>();
-    for (const name of RELEASE_BUNDLE_FILES) {
-      const expected = manifest.bundle.files[name];
-      if (!expected) continue;
+    const read = async (path: string, name: string, expected: string): Promise<Buffer> => {
       try {
         const bytes = await streamSingleFile(
           id,
-          `/bundle/${name}`,
+          path,
           name,
           options.maxBundleBytes ?? BUNDLE_FILE_MAX,
         );
         if (bundleHash(bytes) !== expected) throw new Error('hash mismatch');
-        bundle.set(name, bytes);
+        return bytes;
       } catch {
         throw new UpgradeRefusal(
           'bundle-invalid',
           `release bundle is missing, invalid or has a hash mismatch: ${name}`,
         );
       }
+    };
+    const bundle = new Map<string, Buffer>();
+    for (const name of RELEASE_BUNDLE_FILES) {
+      const expected = manifest.bundle.files[name];
+      if (expected) bundle.set(name, await read(`/bundle/${name}`, name, expected));
     }
-    return { text, bundle };
+    if (!manifest.bundle.scripts) return { text, bundle };
+    const scripts = new Map<string, Buffer>();
+    for (const name of RELEASE_SCRIPT_FILES)
+      scripts.set(
+        name,
+        await read(`/bundle/install/static/${name}`, name, manifest.bundle.scripts.files[name]),
+      );
+    return { text, bundle, scripts };
   } catch (error) {
     failed = true;
     throw error;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { join } from 'node:path';
-import { RELEASE_BUNDLE_FILES } from '@haive/shared/release';
+import { RELEASE_BUNDLE_FILES, RELEASE_SCRIPT_FILES } from '@haive/shared/release';
 import { assertStackLease } from './lease-fence.js';
 import { UpgradeRefusal } from './refusal.js';
 import {
@@ -19,7 +19,7 @@ type Owner = Pick<Stats, 'uid' | 'gid' | 'mode'>;
 const absent = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
 export const INSTALL_FILE_NAMES = ['.env', ...RELEASE_BUNDLE_FILES, '.haive-bundle.json'] as const;
-const WRITTEN_NAMES = [...INSTALL_FILE_NAMES, '.haive-backup-kind'];
+const WRITTEN_NAMES = [...INSTALL_FILE_NAMES, ...RELEASE_SCRIPT_FILES, '.haive-backup-kind'];
 const TEMP_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Under the upgrade lock, clean only our writer's crash leftovers in its known directories. */

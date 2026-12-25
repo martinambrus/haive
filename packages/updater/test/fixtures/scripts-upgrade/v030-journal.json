@@ -1,0 +1,67 @@
+{
+  "source": "captured from updater sources identical to v0.3.0 (only the unused legacy-scripts.ts was added since that tag)",
+  "metadata": {
+    "migrationHead": "0221",
+    "imageRegistry": "ghcr.io/martinambrus",
+    "previousImages": {
+      "HAIVE_API_IMAGE": "",
+      "HAIVE_WORKER_IMAGE": "",
+      "HAIVE_WEB_IMAGE": ""
+    },
+    "targetImages": {
+      "HAIVE_API_IMAGE": "",
+      "HAIVE_WORKER_IMAGE": "",
+      "HAIVE_WEB_IMAGE": ""
+    },
+    "envAdded": [],
+    "replaceModifiedBundle": false,
+    "bundle": {
+      "from": {
+        "docker-compose.yml": "sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52",
+        "docker-compose.run.yml": "sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52",
+        "docker-compose.gpu.yml": null,
+        "docker-compose.vulkan.yml": null,
+        ".haive-bundle.json": "sha256:ff62d663f51751b6a3a72de60ec09d7337f99d05f25ac84c6c42d207bae5f08f"
+      },
+      "to": {
+        "docker-compose.yml": "sha256:5f97c1215dcbfcea96c21479542dbc91100d650b106a42151467b5444332544a",
+        "docker-compose.run.yml": "sha256:5f97c1215dcbfcea96c21479542dbc91100d650b106a42151467b5444332544a",
+        "docker-compose.gpu.yml": null,
+        "docker-compose.vulkan.yml": null,
+        ".haive-bundle.json": "sha256:2839df5331f95de6baf6f38c41dc2b0a9da3f699a16b889158b8ec47ef8ada71"
+      },
+      "backupDir": ".haive-upgrade/new-run/previous",
+      "overlay": null
+    },
+    "foundStateRequired": true,
+    "foundState": "normal"
+  },
+  "oldRecord": "{\"version\":\"1.0.0\",\"files\":{\"docker-compose.yml\":\"sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52\",\"docker-compose.run.yml\":\"sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52\"}}\n",
+  "swappedRecord": "{\"version\":\"9.9.9\",\"files\":{\"docker-compose.yml\":\"sha256:5f97c1215dcbfcea96c21479542dbc91100d650b106a42151467b5444332544a\",\"docker-compose.run.yml\":\"sha256:5f97c1215dcbfcea96c21479542dbc91100d650b106a42151467b5444332544a\"}}\n",
+  "release": {
+    "manifestVersion": 1,
+    "channel": "public",
+    "version": "9.9.9",
+    "builtAt": "2026-11-14",
+    "migrationHead": "0221",
+    "bundle": {
+      "files": {
+        "docker-compose.yml": "sha256:5f97c1215dcbfcea96c21479542dbc91100d650b106a42151467b5444332544a",
+        "docker-compose.run.yml": "sha256:5f97c1215dcbfcea96c21479542dbc91100d650b106a42151467b5444332544a"
+      },
+      "known": [
+        {
+          "docker-compose.yml": "sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52",
+          "docker-compose.run.yml": "sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52"
+        }
+      ],
+      "env": []
+    }
+  },
+  "backup": {
+    ".haive-backup-kind": "pristine\n",
+    ".haive-bundle.json": "{\"version\":\"1.0.0\",\"files\":{\"docker-compose.yml\":\"sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52\",\"docker-compose.run.yml\":\"sha256:fa6ccea1ca4e3a031d9e99f25cc05db803aa9bac642c000ddab14f6d9da54b52\"}}\n",
+    "docker-compose.run.yml": "services: {}\n",
+    "docker-compose.yml": "services: {}\n"
+  }
+}

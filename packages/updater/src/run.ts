@@ -55,6 +55,9 @@ export interface UpgradeContext {
   targetImages?: ImageOverrides;
   /** Durable backup state, journalled before any installed bundle file is replaced. */
   bundle?: BundleState;
+  replaceModified?: boolean;
+  /** Helper scripts left as they are, for the end summary. */
+  keptScripts?: string[];
   /** Base URL of the api, for the health gate. */
   apiUrl: string;
   /** Postgres data volume to snapshot. */
@@ -470,7 +473,7 @@ export async function phaseMigrate(ctx: UpgradeContext): Promise<void> {
 /** Immediately after startRun, before draining or changing any installed bundle file. */
 export async function recordBundleBackup(ctx: UpgradeContext): Promise<void> {
   if (!ctx.target.bundle) return;
-  const bundle = await backupBundle(ctx.compose, ctx.runId, ctx.target);
+  const bundle = await backupBundle(ctx.compose, ctx.runId, ctx.target, ctx.replaceModified);
   await mergeMetadata(ctx.sql, ctx.runId, { bundle });
   ctx.bundle = bundle;
 }
