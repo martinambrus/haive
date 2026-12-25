@@ -146,6 +146,24 @@ describe('checkReviewerPersonas', () => {
     });
   });
 
+  it.each([
+    ['fork-point', '\r\n', '\n'],
+    ['working', '\n', '\r\n'],
+  ])(
+    'names a persona when only the %s copy is over the size bound',
+    async (_label, forkEol, workingEol) => {
+      const text = persona('A\nB\nC');
+      const maxBytes = Buffer.byteLength(text) + 1;
+      expect(Buffer.byteLength(text.replaceAll('\n', '\r\n'))).toBeGreaterThan(maxBytes);
+      await changeBase(PEER, text.replaceAll('\n', forkEol));
+      await put(PEER, text.replaceAll('\n', workingEol));
+      expect(await checkReviewerPersonas(tree, 'main', { maxBytes })).toEqual({
+        state: 'edited',
+        edits: [{ id: 'peer-reviewer', rel: PEER, change: 'edited' }],
+      });
+    },
+  );
+
   it('names a persona the change removed', async () => {
     await rm(join(tree, PEER));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({

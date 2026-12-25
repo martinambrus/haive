@@ -12,6 +12,7 @@ import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { listForkPointFiles, resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { readGitBlobs } from '../../../repo/git-blobs.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { MARKDOWN_AGENT_DIRS } from '../../../orchestrator/agent-isolation.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { FORK_POINT_PERSONA_IDS } from '../_retrieval-guidance.js';
@@ -79,7 +80,11 @@ export async function checkReviewerPersonas(
     const fork =
       forkEntry === undefined || forkEntry.size > maxBytes
         ? null
-        : ((await readGitBlobs(workspace, [forkEntry], forkEntry.size)).get(forkEntry.oid) ?? null);
+        : ((
+            await readGitBlobs(workspace, [forkEntry], forkEntry.size, {
+              env: STORED_OBJECTS_GIT_ENV,
+            })
+          ).get(forkEntry.oid) ?? null);
     const working = await workingCopy(workspace, rel, maxBytes);
     if (forkEntry === undefined) {
       // A link or an oversize file is an addition too: listed, never followed or read.

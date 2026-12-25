@@ -1,6 +1,8 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitExec } from '../../src/repo/git-exec.js';
 import type { StepContext } from '../../src/step-engine/step-definition.js';
@@ -29,14 +31,23 @@ export async function repoFixture() {
   };
 }
 
-export function gateContext(repo: string): StepContext {
+/** With `baseBranch`, the worktree-setup read answers a row recording it. */
+export function gateContext(repo: string, baseBranch?: string): StepContext {
+  const dialect = new PgDialect();
+  let asked: unknown[] = [];
   const chain: Record<string, unknown> = {};
   Object.assign(chain, {
     from: () => chain,
     innerJoin: () => chain,
-    where: () => chain,
+    where: (condition?: SQL) => {
+      asked = condition ? dialect.sqlToQuery(condition).params : [];
+      return chain;
+    },
     orderBy: () => chain,
-    limit: async () => [],
+    limit: async () =>
+      baseBranch && asked.includes('01-worktree-setup')
+        ? [{ output: { worktreePath: repo, baseBranch } }]
+        : [],
     then: (resolve: (v: unknown) => unknown) => Promise.resolve([]).then(resolve),
   });
   return {

@@ -56,7 +56,7 @@ function context(
 async function repository(ownedPaths?: string[]) {
   const root = await mkdtemp(path.join(tmpdir(), 'haive-ownership-'));
   directories.push(root);
-  await git(root, ['init', '-q']);
+  await git(root, ['init', '-q', '-b', 'main']);
   await file(
     root,
     'composer.json',
@@ -292,13 +292,13 @@ describe('dependency ownership', () => {
   it('allows maintained sources declared on the baseline, including a contrib install path', async () => {
     const root = await repository(['web/modules/contrib/admin_toolbar']);
     await file(root, 'web/modules/contrib/admin_toolbar/admin_toolbar.module', 'owned change\n');
-    await expect(assertDependencyCommitSafe(context(), root)).resolves.toBeUndefined();
+    await expect(assertDependencyCommitSafe(context('main'), root)).resolves.toBeUndefined();
   });
 
   it('normalizes absolute findings against the actual sandbox worktree using the longest root', async () => {
     const root = await repository(['web/modules/contrib/admin_toolbar']);
     const sandboxRoot = '/haive/workdir/.haive/worktrees/feature';
-    const ctx = { ...context(undefined, sandboxRoot), sandboxWorkdir: '/haive/workdir' };
+    const ctx = { ...context('main', sandboxRoot), sandboxWorkdir: '/haive/workdir' };
     const policy = await loadDependencyPolicy(ctx, root);
     expect(policy.workspaceRoots).toContain(sandboxRoot);
     // Deliberately place the containing mount first to verify specificity, not array order.
@@ -460,7 +460,7 @@ describe('dependency ownership', () => {
     restoreGit = (
       await killGit(['--no-optional-locks', 'show'], { contains: 'dependency-ownership.json' })
     ).restore;
-    await expect(loadDependencyPolicy(context(), root)).rejects.toThrow('ownership');
+    await expect(loadDependencyPolicy(context('main'), root)).rejects.toThrow('ownership');
   });
 
   it('throws when the baseline Drupal 7 marker read gave no answer', async () => {
