@@ -39,11 +39,11 @@ if ($isChannel) {
 $usage = "usage: .\haive.ps1 up|down|logs|ps|version|upgrade -Version <v> [--replace-modified-bundle]$changeUsage"
 
 switch ($Command) {
-  'pull'    { if ($isChannel) { docker compose @files pull } else { Write-Host $usage } }
-  'up'      { docker compose @files up -d }
-  'down'    { docker compose @files down }
-  'logs'    { docker compose @files logs -f }
-  'ps'      { docker compose @files ps }
+  'pull'    { if ($isChannel) { docker compose @files pull; exit $LASTEXITCODE } else { Write-Host $usage } }
+  'up'      { docker compose @files up -d; exit $LASTEXITCODE }
+  'down'    { docker compose @files down; exit $LASTEXITCODE }
+  'logs'    { docker compose @files logs -f; exit $LASTEXITCODE }
+  'ps'      { docker compose @files ps; exit $LASTEXITCODE }
   'version' { $e = Get-DotEnv; Invoke-RestMethod "http://localhost:$($e['HAIVE_API_PORT'])/version" | ConvertTo-Json }
   'upgrade' {
     if (-not $Version) { Write-Host "usage: .\haive.ps1 upgrade -Version <v> [--replace-modified-bundle]$changeUsage"; Write-Host "For recovery, use -Version with the interrupted upgrade target (upgrade_runs.to_version in the interrupted run's journal record); it selects the updater image."; exit 2 }
@@ -105,10 +105,13 @@ switch ($Command) {
       $env:DATABASE_URL = "postgres://haive:$($e['POSTGRES_PASSWORD'])@postgres:5432/haive"
       $env:CONFIG_ENCRYPTION_KEY = $e['CONFIG_ENCRYPTION_KEY']
       & docker @dargs
+      # Without an explicit exit, `pwsh -File` reports 0 after a failed native command.
+      $code = $LASTEXITCODE
     } finally {
       $env:DATABASE_URL = $previousDatabaseUrl
       $env:CONFIG_ENCRYPTION_KEY = $previousEncryptionKey
     }
+    exit $code
   }
   default { Write-Host $usage }
 }

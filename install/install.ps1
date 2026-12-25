@@ -770,10 +770,10 @@ function Get-DotEnv {
 }
 
 switch ($Command) {
-  'up'      { docker compose @files up -d }
-  'down'    { docker compose @files down }
-  'logs'    { docker compose @files logs -f }
-  'ps'      { docker compose @files ps }
+  'up'      { docker compose @files up -d; exit $LASTEXITCODE }
+  'down'    { docker compose @files down; exit $LASTEXITCODE }
+  'logs'    { docker compose @files logs -f; exit $LASTEXITCODE }
+  'ps'      { docker compose @files ps; exit $LASTEXITCODE }
   'version' { $e = Get-DotEnv; Invoke-RestMethod "http://localhost:$($e['HAIVE_API_PORT'])/version" | ConvertTo-Json }
   'upgrade' {
     if (-not $Version) { Write-Host "usage: .\haive.ps1 upgrade -Version <v> [--replace-modified-bundle]"; Write-Host "For recovery, use -Version with the interrupted upgrade target (upgrade_runs.to_version in the interrupted run's journal record); it selects the updater image."; exit 2 }
@@ -806,10 +806,13 @@ switch ($Command) {
       $env:DATABASE_URL = "postgres://haive:$($e['POSTGRES_PASSWORD'])@postgres:5432/haive"
       $env:CONFIG_ENCRYPTION_KEY = $e['CONFIG_ENCRYPTION_KEY']
       & docker @dargs
+      # Without an explicit exit, `pwsh -File` reports 0 after a failed native command.
+      $code = $LASTEXITCODE
     } finally {
       $env:DATABASE_URL = $previousDatabaseUrl
       $env:CONFIG_ENCRYPTION_KEY = $previousEncryptionKey
     }
+    exit $code
   }
   default { Write-Host "usage: .\haive.ps1 up|down|logs|ps|version|upgrade -Version <v> [--replace-modified-bundle]" }
 }
@@ -825,7 +828,7 @@ if ($env:OS -eq 'Windows_NT' -and $env:DOCKER_CONFIG -match '^/([a-z])/(.*)$') {
   $env:DOCKER_CONFIG = $Matches[1] + ':/' + $Matches[2]
 }
 switch ($Command) {
-  'pull' { docker compose @files pull }
+  'pull' { docker compose @files pull; exit $LASTEXITCODE }
 '@)
   $haivePs1 = $haivePs1.Replace('      "$($e[''HAIVE_REGISTRY''])/haive-updater:$v",', @'
       '-e', 'DOCKER_HOST=unix:///var/run/docker.sock',
@@ -853,6 +856,8 @@ Remove THIS Haive install. Touches nothing that belongs to another install on th
   .\uninstall.ps1 -Purge     the above, plus repositories, credentials and built images
   .\uninstall.ps1 -Yes       skip the confirmation prompt
 #>
+# CmdletBinding makes an unknown switch an error: without it `-WhatIf -Yes` would remove for real.
+[CmdletBinding()]
 param([switch]$Purge, [switch]$Yes)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot

@@ -5,6 +5,8 @@ Remove THIS Haive install. Touches nothing that belongs to another install on th
   .\uninstall.ps1 -Purge     the above, plus repositories, credentials and built images
   .\uninstall.ps1 -Yes       skip the confirmation prompt
 #>
+# CmdletBinding makes an unknown switch an error: without it `-WhatIf -Yes` would remove for real.
+[CmdletBinding()]
 param([switch]$Purge, [switch]$Yes)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot

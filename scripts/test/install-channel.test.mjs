@@ -115,8 +115,13 @@ const publicSecretChanges = {
     ],
     [
       '    & docker @dargs',
-      "    $previousDatabaseUrl = $env:DATABASE_URL\n    $previousEncryptionKey = $env:CONFIG_ENCRYPTION_KEY\n    try {\n      $env:DATABASE_URL = \"postgres://haive:$($e['POSTGRES_PASSWORD'])@postgres:5432/haive\"\n      $env:CONFIG_ENCRYPTION_KEY = $e['CONFIG_ENCRYPTION_KEY']\n      & docker @dargs\n    } finally {\n      $env:DATABASE_URL = $previousDatabaseUrl\n      $env:CONFIG_ENCRYPTION_KEY = $previousEncryptionKey\n    }",
+      "    $previousDatabaseUrl = $env:DATABASE_URL\n    $previousEncryptionKey = $env:CONFIG_ENCRYPTION_KEY\n    try {\n      $env:DATABASE_URL = \"postgres://haive:$($e['POSTGRES_PASSWORD'])@postgres:5432/haive\"\n      $env:CONFIG_ENCRYPTION_KEY = $e['CONFIG_ENCRYPTION_KEY']\n      & docker @dargs\n      # Without an explicit exit, `pwsh -File` reports 0 after a failed native command.\n      $code = $LASTEXITCODE\n    } finally {\n      $env:DATABASE_URL = $previousDatabaseUrl\n      $env:CONFIG_ENCRYPTION_KEY = $previousEncryptionKey\n    }\n    exit $code",
     ],
+    // T895 PR1: a failed docker call is no longer reported as success under `pwsh -File`.
+    ...['up -d', 'down', 'logs -f', 'ps'].map((c) => [
+      `{ docker compose @files ${c} }`,
+      `{ docker compose @files ${c}; exit $LASTEXITCODE }`,
+    ]),
   ],
 };
 // The uninstaller's `--purge` of unnamed volumes, covered by the uninstall-*.test.mjs files.
@@ -1955,6 +1960,16 @@ command() (
                 "      '--snapshot-host-dir', \"$($e['HAIVE_INSTALL_DIR_HOST'])/snapshots\",\n      '-e', \"HAIVE_INSTALL_ID=$($e['HAIVE_INSTALL_ID'])\"",
                 "      '--snapshot-host-dir', \"$($e['HAIVE_INSTALL_DIR_HOST'])/snapshots\"",
               );
+            assert.notEqual(after, before);
+            bytes = Buffer.from(after);
+          }
+          if (lang === 'ps1' && name === names[2]) {
+            // T895 PR1: an unknown switch (`-WhatIf`) is an error instead of being dropped.
+            const before = bytes.toString();
+            const after = before.replace(
+              'param([switch]$Purge, [switch]$Yes)',
+              '# CmdletBinding makes an unknown switch an error: without it `-WhatIf -Yes` would remove for real.\n[CmdletBinding()]\nparam([switch]$Purge, [switch]$Yes)',
+            );
             assert.notEqual(after, before);
             bytes = Buffer.from(after);
           }

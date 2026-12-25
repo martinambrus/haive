@@ -150,6 +150,8 @@ function cases(lang, installs) {
       ],
       (r) => {
         for (let i = 0; i < r.length; i += 2) same(r[i + 1], r[i]);
+        // A failed `up` or upgrade must not read as success: both exit with docker's status.
+        for (const i of [1, 5]) assert.equal(r[i].status, 7, r[i].output);
       },
     );
     add(
@@ -573,6 +575,35 @@ for (const lang of ['sh', 'ps1']) {
         const c = list[index];
         assert.equal(c.name, name);
         c.check(c.runs.map((run) => (lang === 'ps1' ? results.get(run)() : runSh(installs, run))));
+      });
+
+    // The batch reads $LASTEXITCODE; `pwsh -File`, as a scheduled task or a wrapper runs the
+    // script, exits 0 after a failed native command unless the script calls exit itself.
+    if (lang === 'ps1')
+      it('ps1: a failed up or upgrade exits non-zero from pwsh -File', () => {
+        let n = 0;
+        for (const script of ['public/none', 'candidate'])
+          for (const args of [['up'], UPGRADE_PS1]) {
+            const ready = prepare('ps1', installs, { install: 'public/none', script, args });
+            for (const [file, text] of Object.entries(ready.files)) {
+              const path = join(ready.dir, file);
+              if (text === null) rmSync(path, { force: true });
+              else writeFileSync(path, text);
+            }
+            const out = runPwsh({
+              root,
+              bin,
+              file: join(ready.dir, ready.name),
+              args,
+              cwd: ready.dir,
+              env: {
+                STUB_EXIT: '7',
+                STUB_REC: join(root, `exit-file-${++n}.rec`),
+                DOCKER_HOST: 'unix:///nonexistent',
+              },
+            });
+            assert.equal(out.status, 7, `${script} ${args[0]}\n${out.stdout}${out.stderr}`);
+          }
       });
 
     it(`files: ${lang}: LF only${lang === 'ps1' ? ' and pure ASCII' : ''}`, () => {

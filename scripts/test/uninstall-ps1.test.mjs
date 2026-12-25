@@ -583,6 +583,23 @@ describe('the static uninstall.ps1 against the generated one', { skip: skipStati
       }
     });
 
+  // Without [CmdletBinding()] PowerShell drops an unknown switch silently, so `-WhatIf -Yes`
+  // (read as a dry run) would remove the install for real.
+  for (const args of [
+    ['-Bogus', '-Yes'],
+    ['-WhatIf', '-Yes'],
+  ])
+    it(`equivalence: ps1 public: uninstall with ${args[0]} removes nothing`, () => {
+      const install = installs.public;
+      const script = readFileSync(candidatePath('uninstall.ps1'));
+      for (const source of [install.uninstall, script]) {
+        const out = run(install, source, { args });
+        assert.notEqual(out.status, 0, out.output);
+        assert.deepEqual(out.calls, [], out.output);
+        assert.deepEqual(out.removed, [], out.output);
+      }
+    });
+
   for (const args of [['-Yes'], ['-Purge', '-Yes']])
     it(`D3: ps1 channel keys with HAIVE_CHANNEL=public: ${args[0]} still removes .docker`, () => {
       const install = installs.channel;
