@@ -2214,7 +2214,7 @@ Persona markers are rewritten syntactically, and no scrubber tells a Haive-writt
 
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
-status: MERGED and installed 2026-12-24 (items 1 and 2 as #1611 `082da79b8`, item 3 as #1612 `4ed49f794`, which also names each folder checkbox and arrow of the tree). Checked on real forms of a workflow run: the folder tree and a radio choice carry their question. Owed: a look at the bundle editor on a real form · kind: a11y · found: T803 review (2026-12-13) · priority: P4
+status: DONE 2026-12-25 (items 1 and 2 as #1611 `082da79b8`, item 3 as #1612 `4ed49f794`, which also names each folder checkbox and arrow of the tree). Checked on real forms of a workflow run: the folder tree and a radio choice carry their question. Bundle editor checked 08:57Z on a real 06_3 form (throwaway onboarding on a scratch copy, removed after): a group named by its question, every control of the git and ZIP forms named, 0 console errors · kind: a11y · found: T803 review (2026-12-13) · priority: P4
 
 1. `web/src/components/form-renderer.tsx`: a `radio` field renders bare `<input type="radio">` options (~:822-835) with no `role="radiogroup"` or `aria-labelledby` on their container, and the field `Label htmlFor={field.id}` (~:593-595) points at no element, since the radio inputs carry no id. A screen reader hears unnamed options; the translator review page now shows one such group per correction. PRE-EXISTING, host-wide. Fix: wrap options in a `role="radiogroup"` labelled by the field label's id (or a fieldset/legend), with a control.
 
