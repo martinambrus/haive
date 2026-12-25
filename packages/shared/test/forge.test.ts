@@ -360,6 +360,27 @@ describe('bitbucket cloud adapter', () => {
     expect(result.state).toBe('merged');
     expect(result).not.toHaveProperty('mergeCommit');
   });
+
+  it.each([502, 429])(
+    'leaves the merge for the next poll when the commit read answers %i',
+    async (status) => {
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse({ id: 5, state: 'MERGED', merge_commit: { hash: '0123456789ab' } }),
+        )
+        .mockResolvedValueOnce(jsonResponse({}, status));
+      await expect(cloud()).rejects.toMatchObject({ status });
+    },
+  );
+
+  it('leaves the merge for the next poll when the commit read never answers', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ id: 5, state: 'MERGED', merge_commit: { hash: '0123456789ab' } }),
+      )
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(cloud()).rejects.toThrow('fetch failed');
+  });
 });
 
 describe('bitbucket server adapter', () => {

@@ -1,6 +1,6 @@
 import { BaseForgeProvider } from './base-forge.js';
 import { assertPrNumber } from './op-args.js';
-import { ForgeConflictError, ForgeRateLimitError, fullCommitSha, mergedPr } from './types.js';
+import { ForgeConflictError, ForgeError, fullCommitSha, mergedPr } from './types.js';
 import type {
   ForgeContext,
   ForgeProviderName,
@@ -80,7 +80,8 @@ export class BitbucketCloudForgeProvider extends BaseForgeProvider {
   }
 
   /** The PR may name its merge commit by an abbreviation, so the commit is read for its full id.
-   *  The merge stands without it; a rate limit leaves the whole poll for the next tick. */
+   *  A release is written once, so a failure that may pass (no answer, 429, 5xx) leaves the whole
+   *  poll for the next tick; on any other answer the merge stands without a commit. */
   private async fullHash(ctx: ForgeContext, hash: string | undefined): Promise<unknown> {
     if (!hash || fullCommitSha(hash) || !/^[a-f0-9]{7,}$/.test(hash)) return hash;
     try {
@@ -91,7 +92,8 @@ export class BitbucketCloudForgeProvider extends BaseForgeProvider {
       );
       return commit.hash;
     } catch (err) {
-      if (err instanceof ForgeRateLimitError) throw err;
+      const status = err instanceof ForgeError ? err.status : undefined;
+      if (status === undefined || status === 429 || status >= 500) throw err;
       return undefined;
     }
   }
