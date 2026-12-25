@@ -475,36 +475,40 @@ describe('a skills README that lists the disk as it is stays Haive’s to update
   });
 });
 
-describe('a write that fails half way leaves Haive’s own skill writable (T942)', () => {
-  const failSecondDir = async (run: () => Promise<unknown>, dir: string) => {
-    await mkdir(join(repo, dir), { recursive: true });
-    await chmod(join(repo, dir), 0o555);
-    try {
-      await expect(run()).rejects.toThrow();
-    } finally {
-      await chmod(join(repo, dir), 0o755);
-    }
-  };
+// The write is failed with chmod, which root ignores, and the worker image runs as root.
+describe.skipIf(process.getuid?.() === 0)(
+  'a write that fails half way leaves Haive’s own skill writable (T942)',
+  () => {
+    const failSecondDir = async (run: () => Promise<unknown>, dir: string) => {
+      await mkdir(join(repo, dir), { recursive: true });
+      await chmod(join(repo, dir), 0o555);
+      try {
+        await expect(run()).rejects.toThrow();
+      } finally {
+        await chmod(join(repo, dir), 0o755);
+      }
+    };
 
-  it('09_5 writes it again with other bytes', async () => {
-    await failSecondDir(() => generate(['one']), '.gemini/skills');
-    expect(await read('.claude/skills/one/SKILL.md')).toContain('one Generated');
-    bundle.specs = [];
-    const out = await generate([], [], genDetected([{ ...skill('one'), title: 'Second try' }]));
-    expect(keptIds(out)).toEqual([]);
-    for (const dir of DIRS) expect(await read(`${dir}/one/SKILL.md`)).toContain('Second try');
-  });
+    it('09_5 writes it again with other bytes', async () => {
+      await failSecondDir(() => generate(['one']), '.gemini/skills');
+      expect(await read('.claude/skills/one/SKILL.md')).toContain('one Generated');
+      bundle.specs = [];
+      const out = await generate([], [], genDetected([{ ...skill('one'), title: 'Second try' }]));
+      expect(keptIds(out)).toEqual([]);
+      for (const dir of DIRS) expect(await read(`${dir}/one/SKILL.md`)).toContain('Second try');
+    });
 
-  it('09_5b repairs it again with other bytes', async () => {
-    await recorded('gen', '# Old generated\n', repo, ['.claude/skills']);
-    await failSecondDir(() => repair(['gen']), '.gemini/skills');
-    bundle.ids = ['gen'];
-    bundle.specs = [{ ...skill('gen'), title: 'Second try' }];
-    const out = await repair(['gen']);
-    expect(out.repaired).toEqual(['gen']);
-    for (const dir of DIRS) expect(await read(`${dir}/gen/SKILL.md`)).toContain('Second try');
-  });
-});
+    it('09_5b repairs it again with other bytes', async () => {
+      await recorded('gen', '# Old generated\n', repo, ['.claude/skills']);
+      await failSecondDir(() => repair(['gen']), '.gemini/skills');
+      bundle.ids = ['gen'];
+      bundle.specs = [{ ...skill('gen'), title: 'Second try' }];
+      const out = await repair(['gen']);
+      expect(out.repaired).toEqual(['gen']);
+      for (const dir of DIRS) expect(await read(`${dir}/gen/SKILL.md`)).toContain('Second try');
+    });
+  },
+);
 
 describe('a skill the onboarding upgrade wrote is Haive’s (T942)', () => {
   // Trailing blanks: the upgrade records the raw hash, which is not the normalised one.
