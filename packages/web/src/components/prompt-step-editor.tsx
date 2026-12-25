@@ -32,6 +32,9 @@ const CAPABILITY_LABELS: Record<PromptStepCapability, string> = {
 const tokenHelp = (withFields: boolean) =>
   `Tokens: \`{{task.title}}\` \`{{task.description}}\`${withFields ? ' `{{field:<id>}}`' : ''} \`{{step:<id>}}\` \`{{role:<input>}}\` \`{{agent:<id>}}\` \`{{integration:<id>.account}}\`. A \`{{step:<id>}}\` or \`{{role:<input>}}\` token must be alone on its line.`;
 
+const JUDGES_CHANGE_HELP =
+  'Reads the `{{agent:<id>}}` personas from the commit the task started from, so the change under review cannot edit them. A persona missing there fails the step.';
+
 const NO_ISSUES: readonly PromptStepIssue[] = [];
 
 interface PromptStepEditorProps {
@@ -59,6 +62,11 @@ export function PromptStepEditor({
   function setCapability(capability: PromptStepCapability, on: boolean) {
     const rest = entry.capabilities.filter((c) => c !== capability);
     onChange({ ...entry, capabilities: on ? [...rest, capability] : rest });
+  }
+
+  function setJudgesChange(on: boolean) {
+    const { judgesChange: _, ...rest } = entry;
+    onChange(on ? { ...rest, judgesChange: true } : rest);
   }
 
   function setMinutesText(raw: string) {
@@ -101,6 +109,18 @@ export function PromptStepEditor({
           body={tokenHelp(entry.paramFormSchema !== undefined)}
           className="text-xs text-neutral-500"
         />
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-200">
+          <input
+            type="checkbox"
+            checked={entry.judgesChange === true}
+            disabled={disabled}
+            onChange={(e) => setJudgesChange(e.target.checked)}
+          />
+          Judges the change
+        </label>
+        <InlineMarkdown body={JUDGES_CHANGE_HELP} className="text-xs text-neutral-500" />
       </div>
       <PromptStepRoles entry={entry} disabled={disabled} onChange={onChange} />
       <fieldset className="flex flex-wrap gap-x-4 gap-y-1">

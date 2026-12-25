@@ -280,6 +280,23 @@ describe('prompt steps in the bodies', () => {
     expect(body).not.toHaveProperty('promptSteps');
   });
 
+  it('sends the set when only a step was marked as judging the change', () => {
+    const judging = { ...step('a'), judgesChange: true };
+    const body = buildUpdateBody(
+      values,
+      fields,
+      {
+        stepIds: ['custom.t.a'],
+        loopLimits: {},
+        promptSteps: { a: judging },
+        typeSlug: 't',
+        saved: savedRow({ a: step('a') }, ['custom.t.a']),
+      },
+      { ...values },
+    );
+    expect(body.promptSteps).toEqual({ a: judging });
+  });
+
   it('sends the whole set when a step was edited, added or removed', () => {
     const run = (
       now: Record<string, ReturnType<typeof step>>,

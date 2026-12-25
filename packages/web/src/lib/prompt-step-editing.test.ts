@@ -328,6 +328,15 @@ describe('listedPromptSteps and samePromptSteps', () => {
     expect(samePromptSteps({}, {})).toBe(true);
   });
 
+  it('reports a change when only the judging flag differs', () => {
+    const judges = entry('a', { judgesChange: true });
+    expect(samePromptSteps({ a: entry('a') }, { a: judges })).toBe(false);
+    expect(samePromptSteps({ a: judges }, { a: entry('a', { judgesChange: false }) })).toBe(false);
+    expect(samePromptSteps({ a: entry('a') }, { a: entry('a', { judgesChange: false }) })).toBe(
+      true,
+    );
+  });
+
   it('W6 reports a change when only the tools differ, and none when they read the same', () => {
     const tool: CustomTool = {
       name: 'repo_status',
