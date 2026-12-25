@@ -143,6 +143,13 @@ state/reason, family, cwd, contract, opaque fingerprint (null when unavailable),
 validated source locator. Failure to record one never grants authority or fails a protected run.
 The timeline links both families’ events to the corresponding owner-only review context.
 
+## Gemini system policy helper
+
+The system policy was measured on gemini-cli 0.73.0 (`MEASURED_GEMINI_CLI_VERSION`). When the
+execution image's major or minor version differs, or cannot be read, the worker warns once per image
+id and dispatches anyway. A successful helper result is cached in process per image id and selected
+policy path, plus the task volume for the RTK merge; recreating or dropping that volume forgets it.
+
 ## Owner protocol and privacy
 
 The authenticated repository tooling router exposes:

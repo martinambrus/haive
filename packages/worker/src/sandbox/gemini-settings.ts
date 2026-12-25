@@ -1,7 +1,14 @@
-import { buildGeminiSettingsJson } from '@haive/shared';
+import { buildGeminiSettingsJson, cliAuthTaskVolumeName, logger } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.js';
+
+export const geminiSettingsLog: typeof logger = logger.child({ module: 'gemini-settings' });
+
+/** The gemini-cli release whose system policy behaviour was measured. */
+export const MEASURED_GEMINI_CLI_VERSION = '0.73.0';
+/** Carries the image's gemini-cli version beside the policy; never part of the returned settings. */
+const VERSION_KEY = 'haiveGeminiCliVersion';
 
 /** Image/helper and owned-file failures need worker repair, not repository edits. */
 export class GeminiSettingsPreparationError extends Error {
@@ -35,6 +42,23 @@ function read(file, required, trusted) {
   if (!object(value)) throw Error('Invalid settings object');
   return value;
 }
+// Read from the installed package, so the CLI itself is never started.
+function cliVersion() {
+  for (const bin of (process.env.PATH || '').split(':').filter(path.isAbsolute)) {
+    let dir;
+    try { dir = fs.realpathSync(path.join(bin, 'gemini')); } catch { continue; }
+    while (dir !== path.dirname(dir)) {
+      dir = path.dirname(dir);
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+        if (pkg.name === '@google/gemini-cli')
+          return /^[0-9]+\.[0-9]+\.[0-9A-Za-z.+-]{1,64}$/.test(pkg.version) ? pkg.version : null;
+      } catch {}
+    }
+    return null;
+  }
+  return null;
+}
 const managedHook = ${buildGeminiSettingsJson().trim()}.hooks.BeforeTool[0];
 const hookCommand = managedHook.hooks[0].command;
 const selected = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
@@ -58,7 +82,7 @@ if (process.env.HAIVE_GEMINI_RTK === 'true') {
     } finally { fs.rmSync(temp, { force: true }); }
   }
 }
-process.stdout.write(JSON.stringify(system));
+process.stdout.write(JSON.stringify({ ...system, ${VERSION_KEY}: cliVersion() }));
 `;
 }
 export const GEMINI_SETTINGS_PREPARE_SCRIPT = buildGeminiSettingsPrepareScript();
@@ -84,38 +108,90 @@ export async function withGeminiSettingsLock<T>(
   }
 }
 
+/** Successful helper results, per image id, selected policy path and merged volume. In-process,
+ *  like the lock above; never a failure. */
+const prepared = new Map<string, { volume?: string; content: string }>();
+const warnedImages = new Set<string>();
+
+/** Forget the merges into a task's gemini volumes, which were recreated or dropped. With no task,
+ *  forget everything. */
+export function forgetGeminiSettings(taskId?: string): void {
+  // Every path index of the task's gemini volumes shares this prefix.
+  const prefix = taskId && cliAuthTaskVolumeName(taskId, 'gemini', 0).slice(0, -1);
+  for (const [key, entry] of prepared) {
+    if (!prefix || entry.volume?.startsWith(prefix)) prepared.delete(key);
+  }
+}
+
+async function imageIdOf(image: string, runner: DockerRunner): Promise<string | null> {
+  if (/^sha256:[a-f0-9]{64}$/.test(image)) return image;
+  try {
+    return (await runner.inspect(image)).imageId;
+  } catch {
+    return null;
+  }
+}
+
+function warnUnmeasuredVersion(image: string, version: unknown): void {
+  const majorMinor = (v: string) => v.split('.', 2).join('.');
+  const found = typeof version === 'string' ? version : null;
+  if (found && majorMinor(found) === majorMinor(MEASURED_GEMINI_CLI_VERSION)) return;
+  if (warnedImages.has(image)) return;
+  warnedImages.add(image);
+  geminiSettingsLog.warn(
+    { image, geminiCliVersion: found, measuredGeminiCliVersion: MEASURED_GEMINI_CLI_VERSION },
+    'gemini-cli version differs from the one its system policy was measured on',
+  );
+}
+
 export async function prepareGeminiSettings(
   image: string,
   selectedPath: string | undefined,
   authMounts: DockerVolumeMount[],
   rtk: boolean,
   runner: DockerRunner = defaultDockerRunner,
+  signal?: AbortSignal,
 ): Promise<string> {
   const mounts = rtk ? authMounts.filter((m) => m.target === `${SANDBOX_USER_HOME}/.gemini`) : [];
   if (rtk && mounts.length !== 1) throw new Error('Gemini user settings mount unavailable');
+  const volume = mounts[0]?.source;
+  const imageId = await imageIdOf(image, runner);
+  const key = imageId && JSON.stringify([imageId, selectedPath ?? null, volume ?? null]);
   const work = async () => {
-    const result = await runner.run({
-      image,
-      cmd: ['node', '-e', GEMINI_SETTINGS_PREPARE_SCRIPT],
-      user: 'root',
-      entrypoint: '',
-      pull: 'never',
-      network: 'none',
-      mounts,
-      env: {
-        HOME: SANDBOX_USER_HOME,
-        HAIVE_GEMINI_RTK: String(rtk),
-        ...(selectedPath === undefined ? {} : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: selectedPath }),
-      },
-      timeoutMs: 15_000,
-      maxOutputBytes: GEMINI_SETTINGS_READ_LIMIT + 4096,
-    });
+    signal?.throwIfAborted();
+    const known = key ? prepared.get(key) : undefined;
+    if (known) return known.content;
+    let result;
+    try {
+      result = await runner.run({
+        image: imageId ?? image,
+        cmd: ['node', '-e', GEMINI_SETTINGS_PREPARE_SCRIPT],
+        user: 'root',
+        entrypoint: '',
+        pull: 'never',
+        network: 'none',
+        mounts,
+        env: {
+          HOME: SANDBOX_USER_HOME,
+          HAIVE_GEMINI_RTK: String(rtk),
+          ...(selectedPath === undefined ? {} : { GEMINI_CLI_SYSTEM_SETTINGS_PATH: selectedPath }),
+        },
+        timeoutMs: 15_000,
+        maxOutputBytes: GEMINI_SETTINGS_READ_LIMIT + 4096,
+        signal,
+      });
+    } finally {
+      // An aborted run is the abort, whatever the killed helper reported.
+      signal?.throwIfAborted();
+    }
     if (result.exitCode !== 0) throw new Error('Gemini settings preparation failed');
     // Validate the helper contract before trusting it as an effective system policy.
-    const settings = JSON.parse(result.stdout);
-    if (settings?.advanced?.ignoreLocalEnv !== true)
-      throw new Error('Gemini system policy missing');
-    return `${JSON.stringify(settings, null, 2)}\n`;
+    const { [VERSION_KEY]: version, ...settings } = JSON.parse(result.stdout) ?? {};
+    if (settings.advanced?.ignoreLocalEnv !== true) throw new Error('Gemini system policy missing');
+    warnUnmeasuredVersion(imageId ?? image, version);
+    const content = `${JSON.stringify(settings, null, 2)}\n`;
+    if (key) prepared.set(key, { volume, content });
+    return content;
   };
-  return rtk ? withGeminiSettingsLock(mounts[0]!.source, work) : work();
+  return volume ? withGeminiSettingsLock(volume, work) : work();
 }

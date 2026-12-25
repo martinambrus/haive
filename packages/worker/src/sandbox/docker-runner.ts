@@ -47,6 +47,12 @@ export interface DockerVolumeMount {
   tmpfs?: true;
   /** Size cap in bytes for a tmpfs mount; rendered as `tmpfs-size` only when set. */
   tmpfsSizeBytes?: number;
+  /** A tmpfs the given user owns and can execute from (docker's default is noexec). */
+  tmpfsExec?: { uid: number; gid: number };
+  /** The agent container gets a private writable copy: the volume is mounted read-only and the
+   *  copy is discarded at exit. Only runInSandbox honours it; a helper calling `run` keeps the
+   *  volume as `readOnly` says. */
+  privateCopy?: true;
 }
 
 /** Volume mount argv.
@@ -63,7 +69,11 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
   for (const m of mounts) {
     // Before the subpath/bind split on purpose: a tmpfs entry carries no source, and the bind
     // branch would render one as `-v :<target>`, which docker rejects.
-    if (m.tmpfs) {
+    if (m.tmpfs && m.tmpfsExec) {
+      const { uid, gid } = m.tmpfsExec;
+      const size = m.tmpfsSizeBytes === undefined ? '' : `,size=${m.tmpfsSizeBytes}`;
+      args.push('--tmpfs', `${m.target}:exec,uid=${uid},gid=${gid},mode=0700${size}`);
+    } else if (m.tmpfs) {
       const parts = ['type=tmpfs', `destination=${m.target}`];
       if (m.readOnly) parts.push('readonly');
       if (m.tmpfsSizeBytes !== undefined) parts.push(`tmpfs-size=${m.tmpfsSizeBytes}`);

@@ -8,11 +8,40 @@ import {
   resolveInvocationWorkerRoot,
   WORKER_REPO_STORAGE_ROOT,
 } from '../../repo/worktree-git-boundary.js';
+import { log } from './_shared.js';
 
 export type ProjectSettingsPolicy = 'benchmark-managed';
 
 export type ProjectSettingsRefusal =
-  'link' | 'outside mount' | 'lookup failure' | 'non-regular settings entry';
+  'link' | 'outside mount' | 'lookup failure' | 'non-regular settings entry' | 'root-invisible';
+
+/** What a live task's refusal asks of the operator. */
+export function projectSettingsRemedy(kind: ProjectSettingsRefusal): string {
+  return kind === 'root-invisible'
+    ? 'The worker cannot see the repository directory; mount repository storage in the worker and Retry'
+    : 'Repair the workspace and Retry';
+}
+
+const warnedRefusals = new Set<string>();
+
+/** One warning per family, task and kind in this worker process: a mining fan-out is refused
+ * once per agent. A benchmark dispatch has no task and always warns. */
+export function logRefusedDispatch(
+  family: 'Claude' | 'Gemini',
+  fields: { taskId: string | null; kind: string; [name: string]: unknown },
+): void {
+  const key = `${family}|${fields.taskId}|${fields.kind}`;
+  const repeated = fields.taskId !== null && warnedRefusals.has(key);
+  warnedRefusals.add(key);
+  log[repeated ? 'debug' : 'warn'](
+    fields,
+    `${family} project settings protection refused dispatch`,
+  );
+}
+
+export function resetRefusedDispatchWarnings(): void {
+  warnedRefusals.clear();
+}
 
 /** Resolve the same worker-visible invocation tree as the repository mount. Strict no-follow
  * probes never turn an invisible root, a link or an unexpected failure into absence. */
@@ -71,7 +100,7 @@ export async function probeProjectSettings(
   const rootEntry = await lstatNoFollow(root.anchor, root.rel, { strict: true });
   if (rootEntry?.kind !== 'directory')
     throw refuse(
-      'lookup failure',
+      rootEntry ? 'lookup failure' : 'root-invisible',
       Object.assign(new Error('Repository root unavailable'), {
         code: rootEntry ? 'ENOTDIR' : 'ENOENT',
       }),

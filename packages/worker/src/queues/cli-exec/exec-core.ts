@@ -1030,6 +1030,7 @@ export function createSandboxSpawner(
           }),
           snapshot: Boolean(spec.planSnapshot),
           projectSettingsPolicy,
+          signal: opts.signal,
         },
         ...(helper ? [helper] : []),
       ),

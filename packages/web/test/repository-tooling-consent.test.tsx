@@ -226,3 +226,33 @@ it('keeps a task context link only for the family it came from', async () => {
   });
   expect(await screen.findByRole('button', { name: 'Review task context' })).toBeTruthy();
 });
+
+it('keeps a Claude-origin task context link only for Claude', async () => {
+  h.get.mockImplementation(async (url: string) => ({
+    ...reply,
+    family: url.includes('family=gemini') ? 'gemini' : 'claude',
+  }));
+  window.history.replaceState(null, '', `/?toolingContext=${randomUUID()}`);
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  expect(await screen.findByRole('button', { name: 'Review task context' })).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox', { name: 'CLI family' }), {
+    target: { value: 'gemini' },
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Review task context' })).toBeNull(),
+  );
+  fireEvent.change(screen.getByRole('combobox', { name: 'CLI family' }), {
+    target: { value: 'claude' },
+  });
+  expect(await screen.findByRole('button', { name: 'Review task context' })).toBeTruthy();
+});
+
+it('a Gemini deep link never requests the Claude family', async () => {
+  h.get.mockResolvedValue({ ...reply, family: 'gemini' });
+  window.history.replaceState(null, '', '/?toolingFamily=gemini');
+  render(<RepositoryToolingConsent repositoryId="repo" />);
+  await openReview();
+  await screen.findByText('Review configuration');
+  const urls = h.get.mock.calls.map(([url]) => url as string);
+  expect(urls.filter((url) => !url.includes('family=gemini'))).toEqual([]);
+});

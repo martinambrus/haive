@@ -258,6 +258,50 @@ describe('the wrappers volume in a sandbox', () => {
   });
 });
 
+describe('a private copy of an auth volume', () => {
+  const auth = (target: string, source: string): DockerVolumeMount => ({
+    source,
+    target,
+    readOnly: false,
+    kind: 'auth',
+    privateCopy: true,
+  });
+  const mounts = [auth('/home/node/.config/gemini', 'vol_0'), auth('/home/node/.gemini', 'vol_1')];
+  const seed = (i: number, target: string) =>
+    `cp -a /haive/private-copy/${i}/. ${target}/ || ` +
+    `{ echo 'haive: could not copy ${target}' >&2; exit 97; }; `;
+  const seeds = seed(0, '/home/node/.config/gemini') + seed(1, '/home/node/.gemini');
+
+  it('becomes a read-only source plus an exec tmpfs at the target', async () => {
+    const given = await dockerGiven({ command: 'gemini', args: ['-p'] }, mounts);
+    const owner = { uid: 1000, gid: 1000 };
+    expect(given.mounts).toEqual([
+      { source: 'vol_0', target: '/haive/private-copy/0', readOnly: true },
+      { source: '', target: '/home/node/.config/gemini', tmpfs: true, tmpfsExec: owner },
+      { source: 'vol_1', target: '/haive/private-copy/1', readOnly: true },
+      { source: '', target: '/home/node/.gemini', tmpfs: true, tmpfsExec: owner },
+    ]);
+    expect(given.cmd).toEqual(['sh', '-c', `${seeds}exec "$@"`, 'sh', 'gemini', '-p']);
+  });
+
+  it('is copied before the run prelude', async () => {
+    const given = await dockerGiven({ command: 'gemini', args: [], prelude: 'echo p; ' }, mounts);
+    expect(given.cmd[2]).toBe(`${seeds}echo p; exec "$@"`);
+  });
+
+  it('leaves a run without one as it was', async () => {
+    const own: DockerVolumeMount = {
+      source: 'vol',
+      target: '/home/node/.codex',
+      readOnly: false,
+      kind: 'auth',
+    };
+    const given = await dockerGiven({ command: 'codex', args: ['x'] }, [own]);
+    expect(given.mounts).toEqual([own]);
+    expect(given.cmd).toEqual(['codex', 'x']);
+  });
+});
+
 describe('two runs at once', () => {
   const TOKENS = { A: 'token-of-the-first-run', B: 'token-of-the-second-run' } as const;
   type Who = keyof typeof TOKENS;

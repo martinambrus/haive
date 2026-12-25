@@ -360,6 +360,26 @@ describe('control 2: override channels at the spawner seam', () => {
     expect(stubs.runInSandbox).toHaveBeenCalledTimes(1);
     expect(result.transportPolicy).toMatchObject({ mcpInventory: [], enforcement: 'verified' });
   });
+  it('hands the context image to both project settings guards', async () => {
+    const image = 'haive-test:context';
+    let claudeImage: unknown;
+    let geminiImage: unknown;
+    stubs.claude = async (...a: unknown[]) => {
+      claudeImage = a[6];
+      return { args: a[5] as string[], files: [] };
+    };
+    stubs.gemini = async (...a: unknown[]) => {
+      geminiImage = a[5];
+      return { env: {}, files: [] };
+    };
+    await createSandboxSpawner(null)(
+      { command: 'cli', args: [], env: {} },
+      {},
+      { image, onPreparedSpec: async () => {} },
+    );
+    expect(claudeImage).toBe(image);
+    expect(geminiImage).toBe(image);
+  });
   it('refuses a delivered claude settings file that sets a model', async () => {
     stubs.claude = claudeProtect('{"model":"other"}');
     await expect(spawn(claudeSpec(), { files: [mcp({})] })).rejects.toMatchObject({

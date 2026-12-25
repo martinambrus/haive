@@ -6,8 +6,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { StepContext } from '../../step-definition.js';
 
-vi.hoisted(() => {
-  process.env.HOST_REPO_ROOT = '/tmp';
+await vi.hoisted(async () => {
+  const { tmpdir } = await import('node:os');
+  process.env.HOST_REPO_ROOT = tmpdir();
 });
 const hasWorkspaceEntry = vi.fn();
 const resolveDdevWorkspace = vi.fn();
@@ -16,20 +17,35 @@ const runInSandbox = vi.fn();
 const resolveInvocationRepoMount = vi.fn();
 const haiveDataBoundary = vi.fn();
 const worktreesBoundary = vi.fn();
+const providerImage = vi.fn();
+const imageRunsRtkHook = vi.fn();
 
 vi.mock('../../../sandbox/sandbox-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/sandbox-runner.js')>()),
   runInSandbox: (...args: unknown[]) => runInSandbox(...args),
 }));
-vi.mock('../../../queues/cli-exec-queue.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../queues/cli-exec-queue.js')>()),
-  resolveAuthMounts: async () => [],
-  resolveSandboxImageTag: async () => null,
-  resolveInvocationRepoMount: (...args: unknown[]) => resolveInvocationRepoMount(...args),
-}));
+vi.mock('../../../queues/cli-exec-queue.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../queues/cli-exec-queue.js')>();
+  return {
+    ...actual,
+    loadProviderRuntimeConfig: async (
+      ...args: Parameters<typeof actual.loadProviderRuntimeConfig>
+    ) => {
+      const runtime = await actual.loadProviderRuntimeConfig(...args);
+      return { ...runtime, sandboxImage: providerImage() ?? runtime.sandboxImage };
+    },
+    resolveAuthMounts: async () => [],
+    resolveSandboxImageTag: async () => null,
+    resolveInvocationRepoMount: (...args: unknown[]) => resolveInvocationRepoMount(...args),
+  };
+});
 vi.mock('../../../queues/cli-exec/images.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/images.js')>()),
   resolveSandboxImageTag: async () => null,
+}));
+vi.mock('../../../sandbox/task-auth-volume.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../sandbox/task-auth-volume.js')>()),
+  imageRunsRtkHook: (...args: unknown[]) => imageRunsRtkHook(...args),
 }));
 vi.mock('../../../queues/cli-exec/secret-mask.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../queues/cli-exec/secret-mask.js')>()),
@@ -87,6 +103,10 @@ function ctx(): Ctx {
 
 beforeEach(() => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  providerImage.mockReset();
+  providerImage.mockReturnValue(null);
+  imageRunsRtkHook.mockReset();
+  imageRunsRtkHook.mockResolvedValue(false);
   resolveInvocationRepoMount.mockReset();
   resolveInvocationRepoMount.mockResolvedValue({
     repoMount: null,
@@ -260,6 +280,45 @@ describe('01b-install-plugins apply: what the step records', () => {
       }
     },
   );
+
+  it("asks the RTK guard about the provider's own image", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'haive-plugin-image-'));
+    try {
+      providerImage.mockReturnValue('haive-test:provider');
+      vi.mocked(configService.getBoolean).mockImplementation(
+        async (key) => key === CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION,
+      );
+      const c = ctx();
+      c.db = {
+        query: {
+          ...c.db.query,
+          tasks: {
+            findFirst: async () => ({
+              userId: 'owner',
+              repositoryId: 'repo',
+              envTemplateId: null,
+            }),
+          },
+          repositories: {
+            findFirst: async () => ({ userId: 'owner', rtkEnabled: true, storagePath: root }),
+          },
+        },
+      } as never;
+      resolveInvocationRepoMount.mockResolvedValue({
+        repoMount: { source: root, target: '/haive/workdir' },
+        hasWorktree: false,
+        hasRepo: false,
+      });
+      runInSandbox.mockReset();
+      runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
+      await installPluginsStep.apply(c, detectedWith(null));
+
+      expect(imageRunsRtkHook).toHaveBeenCalledWith('haive-test:provider', 'claude');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('restores consent at the direct 01b seam and re-captures every plugin command', async () => {
     const { captureProjectTooling, toolingFingerprint, CLAUDE_LOADER_CONTRACT } =

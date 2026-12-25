@@ -227,6 +227,37 @@ export interface SandboxRunResult extends DockerRunResult {
   capturedLog?: string | null;
 }
 
+/** Replace each `privateCopy` mount with its volume read-only plus a tmpfs at the target, and
+ *  the shell that fills the tmpfs before anything else runs. A failed copy stops the run. */
+function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
+  mounts: DockerVolumeMount[];
+  seed: string;
+} {
+  const out: DockerVolumeMount[] = [];
+  let seed = '';
+  let index = 0;
+  for (const m of mounts) {
+    if (!m.privateCopy) {
+      out.push(m);
+      continue;
+    }
+    const from = `/haive/private-copy/${index++}`;
+    out.push(
+      { source: m.source, target: from, readOnly: true },
+      {
+        source: '',
+        target: m.target,
+        tmpfs: true,
+        tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
+      },
+    );
+    seed +=
+      `cp -a ${from}/. ${m.target}/ || ` +
+      `{ echo 'haive: could not copy ${m.target}' >&2; exit 97; }; `;
+  }
+  return { mounts: out, seed };
+}
+
 /**
  * Execute a command inside the haive-cli-sandbox image.
  *
@@ -434,13 +465,15 @@ export async function runInSandbox(
         ? await resolveRunnerCaps(options.taskId)
         : null;
 
+    const expanded = expandPrivateCopies(mounts);
+    const prelude = expanded.seed + (spec.prelude ?? '');
     const finalMounts = resources
-      ? mounts.map((m) =>
+      ? expanded.mounts.map((m) =>
           m.tmpfs && !m.readOnly && m.tmpfsSizeBytes === undefined
             ? { ...m, tmpfsSizeBytes: resources.tmpfsBytes }
             : m,
         )
-      : mounts;
+      : expanded.mounts;
     if (resources) {
       assertMounts(finalMounts, {
         ownedVolumes: new Set(resources.owned.volumes),
@@ -463,8 +496,8 @@ export async function runInSandbox(
     const ownedName = resources ? await resources.containers.reserve('cli') : undefined;
     const result = await runner.run({
       image,
-      cmd: spec.prelude
-        ? ['sh', '-c', `${spec.prelude}exec "$@"`, 'sh', resolvedCommand, ...spec.args]
+      cmd: prelude
+        ? ['sh', '-c', `${prelude}exec "$@"`, 'sh', resolvedCommand, ...spec.args]
         : [resolvedCommand, ...spec.args],
       env,
       ...(spec.privateEnvNames?.length ? { privateEnvNames: spec.privateEnvNames } : {}),

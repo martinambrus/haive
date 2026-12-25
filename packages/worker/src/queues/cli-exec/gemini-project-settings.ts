@@ -15,11 +15,12 @@ import {
   GeminiSettingsPreparationError,
 } from '../../sandbox/gemini-settings.js';
 import {
+  logRefusedDispatch,
   probeProjectSettings,
+  projectSettingsRemedy,
   type ProjectSettingsRefusal,
   type ProjectSettingsPolicy,
 } from './project-settings.js';
-import { log } from './_shared.js';
 
 /** The repository's Gemini project settings file, named once by the RTK template table. */
 const PROJECT_SETTINGS_REL = RTK_SETTINGS_FILES.find(
@@ -38,7 +39,7 @@ export class GeminiProjectSettingsError extends Error {
       policy === 'benchmark-managed'
         ? `Gemini benchmark project settings protection refused dispatch: ${kind}. ` +
             'The benchmark repository must be repaired before retrying.'
-        : `Gemini project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+        : `Gemini project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
             'or ask an administrator to disable "Gemini project settings protection" ' +
             '(GEMINI_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       cause === undefined ? undefined : { cause: safeErrorDetails(cause) },
@@ -60,6 +61,7 @@ export async function protectGeminiProjectSettings(
     finalEnv?: Record<string, string>;
     snapshot?: boolean;
     projectSettingsPolicy?: ProjectSettingsPolicy;
+    signal?: AbortSignal;
   } = {},
   runner?: DockerRunner,
 ): Promise<{
@@ -134,10 +136,9 @@ export async function protectGeminiProjectSettings(
         authMounts,
         rtk,
       ] as const;
-      content = await (runner
-        ? prepareGeminiSettings(...args, runner)
-        : prepareGeminiSettings(...args));
+      content = await prepareGeminiSettings(...args, runner, consent.signal);
     } catch (cause) {
+      consent.signal?.throwIfAborted();
       throw new GeminiSettingsPreparationError(cause);
     }
     return {
@@ -164,6 +165,8 @@ export async function protectGeminiProjectSettings(
       ],
     };
   } catch (cause) {
+    // A stopped run is not a refusal.
+    if (consent.signal?.aborted && cause === consent.signal.reason) throw cause;
     const error =
       cause instanceof GeminiProjectSettingsError || cause instanceof GeminiSettingsPreparationError
         ? cause
@@ -172,10 +175,12 @@ export async function protectGeminiProjectSettings(
             cause,
             consent.projectSettingsPolicy,
           );
-    log.warn(
-      { taskId, invocationId, kind: error.kind, cause: error.cause },
-      'Gemini project settings protection refused dispatch',
-    );
+    logRefusedDispatch('Gemini', {
+      taskId,
+      invocationId,
+      kind: error.kind,
+      cause: error.cause,
+    });
     throw error;
   }
 }
