@@ -1695,7 +1695,8 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
           // The agent id here is per FINDING and unbounded, so it cannot be a seat. The
           // LENS is what repeats across the wave and is what a per-seat model choice is
           // about, so that is the roleKey — namespaced so a lens id can never collide
-          // with a wave-1 reviewer id. A null lens (panel disabled) is one 'refuter' seat.
+          // with a wave-1 reviewer id. A null lens (fewer lenses than the full panel) is the
+          // one generic 'refuter' seat.
           wave.flatMap((f, i) =>
             refuteLenses.map((lens) => ({
               agentId: lensAgentId(f.agentId, lens),
