@@ -55,6 +55,11 @@ export interface DockerVolumeMount {
   privateCopy?: true;
 }
 
+export function tmpfsExecOptions(owner: { uid: number; gid: number }, sizeBytes?: number): string {
+  const size = sizeBytes === undefined ? '' : `,size=${sizeBytes}`;
+  return `exec,uid=${owner.uid},gid=${owner.gid},mode=0700${size}`;
+}
+
 /** Volume mount argv.
  *
  *  `volume-nocopy` is load-bearing on a subpath mount. Docker SEEDS an empty volume path from
@@ -70,9 +75,7 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
     // Before the subpath/bind split on purpose: a tmpfs entry carries no source, and the bind
     // branch would render one as `-v :<target>`, which docker rejects.
     if (m.tmpfs && m.tmpfsExec) {
-      const { uid, gid } = m.tmpfsExec;
-      const size = m.tmpfsSizeBytes === undefined ? '' : `,size=${m.tmpfsSizeBytes}`;
-      args.push('--tmpfs', `${m.target}:exec,uid=${uid},gid=${gid},mode=0700${size}`);
+      args.push('--tmpfs', `${m.target}:${tmpfsExecOptions(m.tmpfsExec, m.tmpfsSizeBytes)}`);
     } else if (m.tmpfs) {
       const parts = ['type=tmpfs', `destination=${m.target}`];
       if (m.readOnly) parts.push('readonly');

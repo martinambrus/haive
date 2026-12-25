@@ -108,26 +108,34 @@ describe('the collector reads the CLI authentication error code', () => {
 });
 
 describe('a run with no usable login is classified as an authentication failure', () => {
+  // A /login typed in a task terminal no longer persists (T913), so claude-code is sent to the
+  // providers page, as antigravity is.
   it.each(RECORDINGS)(
-    '%s: claude-code gets the auth headline and its login hint',
+    '%s: claude-code gets the auth headline and the providers page hint',
     async (_n, file, text) => {
       const { outcome, message } = await run(recording(file), 1, 'claude-code');
       expect(outcome.streamFailureClass).toBe('auth');
       expect(message?.startsWith(PROVIDER_FATAL_HEADLINES.auth)).toBe(true);
-      expect(message).toContain('claude /login');
+      expect(message).toContain('from the Haive providers page');
+      expect(message).not.toContain('claude /login');
       expect(message).toContain(text);
       expect(fatalClassFromMessage(message)).toBe('auth');
     },
   );
 
-  it.each(RECORDINGS)('%s: zai gets the auth headline and its own hint', async (_n, file, text) => {
-    const { message } = await run(recording(file), 1, 'zai');
-    expect(message?.startsWith(PROVIDER_FATAL_HEADLINES.auth)).toBe(true);
-    expect(message).toContain('zai login');
-    expect(message).not.toContain('claude /login');
-    expect(message).toContain(text);
-    expect(fatalClassFromMessage(message)).toBe('auth');
-  });
+  // Z.AI's key arrives through env, so there is no login command to name.
+  it.each(RECORDINGS)(
+    '%s: zai gets the auth headline and the credentials hint',
+    async (_n, file, text) => {
+      const { message } = await run(recording(file), 1, 'zai');
+      expect(message?.startsWith(PROVIDER_FATAL_HEADLINES.auth)).toBe(true);
+      expect(message).toContain("check this provider's credentials on the Haive providers page");
+      expect(message).not.toContain('zai login');
+      expect(message).not.toContain('claude /login');
+      expect(message).toContain(text);
+      expect(fatalClassFromMessage(message)).toBe('auth');
+    },
+  );
 });
 
 describe('only the structural field makes a run an authentication failure', () => {
