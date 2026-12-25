@@ -1062,7 +1062,7 @@ status: done 2026-11-22 #1319 (2c7ab90a9): new `docs/architecture/migrations.md`
 1. No doc says an applied migration must never be deleted or reverted (a database that applied a migration its code lacks is refused as a fork once a later one is pending); the rule lives only in `database/src/migrate/plan.ts` ~:33-36 and `migrate/index.ts` ~:274-281. Rollback after apply is roll-forward only. PRE-EXISTING.
 2. Dropping a baseline table needs a `DROPPED_SINCE_BASELINE` entry (`migrate/baseline.ts`, pinned by `baseline.test.ts`), or journal-less adoption refuses the database; documented only in code. AGENTS.md has 10 bytes spare, so this belongs in a new `docs/architecture/` topic file listed in its index (shrink an entry to make room). PRE-EXISTING.
 
-### T751 · FNF[gated-test-local-runner] · no local runner for the CI-only database tests
+### T751 · FNF[gated-test-local-runner] · no local runner for the CI-only database tests (+2)
 
 status: parked 2026-11-26 (session triage, not owner: low, coverage-only or inputs no current path produces); follow-ups 1-3 remain; main item DONE in #1316 (2026-11-22: `pnpm test:gated <file|package|all>`, reads the CI GATED list, throwaway containers removed on every exit) · kind: chore · found: #1313 driver 2026-11-21 · priority: P4
 
@@ -1075,6 +1075,8 @@ Follow-ups found by the #1316 driver:
 3. `scripts/lib/ci-gated.mjs` ~:3 imports the test helper `scripts/test/workflow.mjs` from non-test tooling. Harmless now. Low.
 
 (+1, 2026-12-23, T875 driver) `scripts/run-gated-tests.mjs` ~:19 (`rowS`): a test file killed at its limit leaves the redis container that test started. One from 2026-12-20 is still there, stopped. PRE-EXISTING. Fix: remove containers the killed file created.
+
+(+2, 2026-12-25, T904 driver) `packages/worker/test/benchmark-runtime-db.test.ts` takes 519 s alone against the 600 s per-file limit (`scripts/run-gated-tests.mjs` ~:19), so it times out under load; `packages/api/test/global-kb-config-audit-db.test.ts`: its `afterAll` can pass the 10 s default under load. Both pass alone. PRE-EXISTING.
 
 ### T752 · FNF[task-create-path-busy-race] · a task-create test races its sleep against the start lock's timeout
 
@@ -1770,9 +1772,26 @@ status: open 2026-12-25 · kind: security (needs a design decision) · found: T8
 
 PRE-EXISTING. Details are kept off this public board: TASKS_02 holds them in its private ledger (`SECURITY-T903.md`) and has sent the owner the fix options. Area: the app and DDEV runners' unmasked view of the repository (`docs/architecture/sandbox-masking.md` ~:288) meeting the known host-git residual described there (~:294).
 
+### T917 · design · Custom judging prompt steps read their persona from the change under review
+
+status: open 2026-12-25 · kind: design (product choice) · found: T904 driver (was T904 item 2, T811 item 3) · priority: P3
+
+A task type's prompt step that uses `{{agent:id}}` reads the persona from the mounted worktree (`worker/src/orchestrator/agent-isolation.ts` ~:340, called from `orchestrator/dispatcher.ts` ~:592), so a change under review can edit the persona of the step that judges it; built-in reviewers read personas from the fork point. Prompt steps cannot declare that they judge, and the two persona readers differ (the fork reader takes only the provider's markdown dir, no Codex TOML). PRE-EXISTING. Recommended: a per-prompt-step "judges the change" option in the task-type composer; when set, personas come from the fork point and a missing one fails strictly. Needs a fork-point version of `readTemplatePersonas`. Owner question queued.
+
+### T918 · FNF[project-state-stored-objects] · project-state git ancestry reads still honour replace refs and grafts
+
+status: open 2026-12-25 · kind: fix bundle (low) · found: T904 driver and its tester · priority: P4
+
+The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the project-state ancestry reads did not. PRE-EXISTING, all paths under `packages/worker/src/project-state/`:
+
+1. `review-watermarks.ts` ~:17 and ~:76: with a replace ref or graft, external drift answers "another history" (reproduced by the T904 tester).
+2. `branch-revert.ts` ~:122 and ~:438.
+3. `push.ts` ~:225.
+   Fix: pass `STORED_OBJECTS_GIT_ENV` (`repo/stored-objects.ts`) to these git calls, with a graft control per site.
+
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:16Z · last: 2026-12-25T00:16Z · (design and plan first, then build; handed over by TASKS_02) · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
+status: items 1 and 3 IN REVIEW PR 1675 (head `776d3d02c`; migration 0267 adds `tasks.worktree_base_branch`/`worktree_base_commit`; one resolver `resolveForkPoint` for every reader; install = backup + pull + `pnpm docker libs`; merge with no benchmark capture waiting for preparation) · item 2 moved to T917 · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:35Z · last: 2026-12-25T02:19Z · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
 
 1. The fork point still depends on refs: a moved base branch, or a tag or `refs/<name>` of the same name, moves it (`worker/src/orchestrator/fork-point-personas.ts` ~:45). Other readers still honour replace refs and grafts: `step-engine/review-diff.ts` ~:280, `steps/workflow/_impl-changes.ts` ~:175 (also scopes the judges' house rules), `_external-drift.ts` ~:122, `_change-size.ts` ~:123, `step-engine/task-claims.ts` ~:276, gate 3's credential base (`10-gate-3-commit.ts` ~:475); after T811 the review diff and the dependency policy can pick different fork points under replace refs or grafts, and nothing compares them. Proposed design: record the base commit id at worktree setup and use it everywhere. PRE-EXISTING. Includes T811 item 7 (tag-ambiguous base names).
 2. (T811 item 3) Custom judging steps (task types) still read template personas from the worktree (`orchestrator/agent-isolation.ts` ~:340): prompt steps cannot declare that they judge, and the two persona readers behave differently. PRE-EXISTING, design.
