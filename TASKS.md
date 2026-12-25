@@ -1633,13 +1633,13 @@ On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, r
 
 ### T903 · security · A runtime container can influence what the worker's own git runs
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T09:30Z · (building the decided approach; details in the private notes) · was: DECIDED 2026-12-25 (owner, decision 94): approach chosen (details in the private notes); TASKS_02 builds it · kind: security · found: T811 driver (TASKS_02) · priority: P1
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T10:11Z · (in review as PR 1697: runner mounts match the agent sandbox; existing runners are replaced on their next ensure, a DDEV runner saving its database first; restart runtime runners after install; one live check listed in the PR) · was: DECIDED 2026-12-25 (owner, decision 94): approach chosen (details in the private notes); TASKS_02 builds it · kind: security · found: T811 driver (TASKS_02) · priority: P1
 
 PRE-EXISTING. Details are kept off this public board: TASKS_02 holds them in its private ledger (`SECURITY-T903.md`) and has sent the owner the fix options. Area: the app and DDEV runners' unmasked view of the repository (`docs/architecture/sandbox-masking.md` ~:288) meeting the known host-git residual described there (~:294).
 
 ### T917 · design · Custom judging prompt steps read their persona from the change under review
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T09:30Z · (building decision 103) · was: DECIDED 2026-12-25 (owner, decision 103): a per-prompt-step "judges the change" option in the task-type composer; when ticked the persona comes from the task's starting commit and a missing one stops the step; TASKS_02 builds it · kind: feature · found: T904 driver · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T10:11Z · (in review as PR 1695: a per-prompt-step "Judges the change" option; a ticked step reads its personas from the starting commit with no fallback, needs a worktree step before it, and gate 2 lists edits to its personas; T932 filed; one owner question for the evening list: should a judging step also hide the worktree's own CLAUDE.md/AGENTS.md and agent files from the CLI, as the built-in reviewers do not today) · was: DECIDED 2026-12-25 (owner, decision 103): a per-prompt-step "judges the change" option in the task-type composer; when ticked the persona comes from the task's starting commit and a missing one stops the step; TASKS_02 builds it · kind: feature · found: T904 driver · priority: P3
 
 A task type's prompt step that uses `{{agent:id}}` reads the persona from the mounted worktree (`worker/src/orchestrator/agent-isolation.ts` ~:340, called from `orchestrator/dispatcher.ts` ~:592), so a change under review can edit the persona of the step that judges it; built-in reviewers read personas from the fork point. Prompt steps cannot declare that they judge, and the two persona readers differ (the fork reader takes only the provider's markdown dir, no Codex TOML). PRE-EXISTING. Recommended: a per-prompt-step "judges the change" option in the task-type composer; when set, personas come from the fork point and a missing one fails strictly. Needs a fork-point version of `readTemplatePersonas`. Owner question queued.
 
@@ -1755,6 +1755,16 @@ status: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (cod
 2. `api/src/routes/repos.ts` ~:1733: onboarding reset claims skills from the latest step outputs only, so the first-run skills T911 item 4 now commits are treated as the person's and kept by a reset. PRE-EXISTING (consequential since #1696). Fix direction: read the `onboarding.skill_writes` records too.
 3. (low) `worker/src/step-engine/steps/onboarding/09_6-skill-verification.ts` ~:327: the missing-skill check reads only the latest 09_5 output. PRE-EXISTING. Fix direction: the skill-write records.
 4. (low) `worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:570: the skills README is rebuilt from every skill folder on disk, so a person's uncommitted skill is listed and the committed README links a file not in HEAD. PRE-EXISTING. Fix direction: list only recorded or tracked skills.
+
+### T932 · FNF[judging-persona-followups] · Persona reads that still disagree with the starting commit
+
+status: open 2026-12-25 · kind: fix bundle (low) · found: T917 driver (TASKS_02, PR 1695) · priority: P4
+
+Paths under `packages/`:
+
+1. PRE-EXISTING: `worker/src/step-engine/steps/workflow/_reviewer-persona-edits.ts` ~:89, ~:109: a committed symlinked agents directory makes gate 2 report the persona as "added" on every run; judging prompt steps now reach it too.
+2. PRE-EXISTING (warning only): `worker/src/orchestrator/persona-start-check.ts` ~:66, ~:76: the task-start persona warning reads the clone checkout, not the starting commit.
+3. PRE-EXISTING mechanism, NEW for the flag: `web/src/lib/task-type-draft-load.ts` ~:41, ~:88: a creator draft that renames a step slug drops the "Judges the change" tick.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
