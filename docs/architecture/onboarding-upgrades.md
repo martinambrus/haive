@@ -211,7 +211,8 @@ happens (`onboarding.kb_writes`), and 07 each quarantine move and the legacy REA
 those with what the current outputs record: a page an earlier run wrote is committed whether that run
 finished or failed part-way, also when the later run does not write it again, since it stays on disk
 and in `INDEX.md`. A cancelled onboarding leaves the same pages behind, so 12 also stages a page that
-an earlier onboarding task of the same repository recorded writing, when the current `INDEX.md` links it
+an earlier onboarding task of the same repository recorded writing, or one that its 09_3 runs changed
+and apply never recorded (read from those runs' baselines, below), when the current `INDEX.md` links it
 and it is a file on disk inside the KB tree. Nothing else of that task is taken: a page it moved or
 removed stays as HEAD has it. 12's existence and absence checks give a later run's move or removal
 the last word, and a replayed quarantine move keeps the move rules above. 09_3 records every page its

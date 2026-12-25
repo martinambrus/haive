@@ -25,9 +25,11 @@ import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from '.
 import {
   loadAgentMoves,
   loadEarlierKbAdds,
+  loadEarlierKbReviewBaselines,
   loadKbReviewBaselines,
   loadKbWrites,
   loadSkillWrites,
+  type KbReviewBaseline,
 } from './_stage-record.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
@@ -176,18 +178,23 @@ async function collectRepairRemovals(
   }
 }
 
-/** The pages an earlier onboarding of the repository recorded writing that this run's KB index
- *  links: without them the committed index would dangle. */
+/** The pages an earlier onboarding of the repository recorded writing, or one of its 09_3 runs
+ *  changed and apply never recorded, that this run's KB index links: without them the committed
+ *  index would dangle. */
 async function collectEarlierPages(
   repoPath: string,
   db: Database,
   taskId: string,
   add: Set<string>,
+  warnings: string[],
 ): Promise<void> {
   const index = await readTextNoFollow(repoPath, `${KB_DIR}/INDEX.md`);
   if (index === null) return;
   const lines = index.split('\n');
-  for (const rel of rels(await loadEarlierKbAdds(db, taskId))) {
+  const baselines = await loadEarlierKbReviewBaselines(db, taskId);
+  // Only what those runs wrote: a page one removed stays as HEAD has it.
+  const reviewed = (await readReviewPages(repoPath, db, baselines, add, warnings)).add;
+  for (const rel of [...rels(await loadEarlierKbAdds(db, taskId)), ...rels(reviewed)]) {
     if (!rel.startsWith(`${KB_DIR}/`)) continue;
     const page = rel.slice(KB_DIR.length + 1);
     const safe = sanitizeKbRelPath(page);
@@ -288,18 +295,16 @@ export function decideReviewPages({
   return { add: [...added].filter((rel) => !add.has(rel)), remove: [...remove] };
 }
 
-/** Reads what `decideReviewPages` needs and merges its answer into `add` and `remove`. Called
- *  after every other write is in `add`. */
-async function collectReviewPages(
+/** Reads what `decideReviewPages` needs and gives its answer for the runs of `baselines`: nothing,
+ *  with a warning, when the runs or the knowledge base cannot be read. */
+async function readReviewPages(
   repoPath: string,
   db: Database,
-  taskId: string,
-  add: Set<string>,
-  remove: Set<string>,
+  baselines: KbReviewBaseline[],
+  add: ReadonlySet<string>,
   warnings: string[],
-): Promise<void> {
-  const baselines = await loadKbReviewBaselines(db, taskId);
-  if (baselines.length === 0) return;
+): Promise<{ add: string[]; remove: string[] }> {
+  if (baselines.length === 0) return { add: [], remove: [] };
   try {
     const invocations = await db
       .select({
@@ -335,7 +340,7 @@ async function collectReviewPages(
     if (gitGaveNoAnswer(tree)) {
       throw new Error(`could not list ${KB_DIR} in HEAD: git gave no answer`);
     }
-    const decided = decideReviewPages({
+    return decideReviewPages({
       runs: baselines.map(({ invocationId, baseline }) => {
         const run = invocations.find((r) => r.id === invocationId);
         const from = run?.startedAt;
@@ -355,11 +360,26 @@ async function collectReviewPages(
       add,
       tracked: new Set(tree.code === 0 ? tree.stdout.split('\0') : []),
     });
-    for (const rel of decided.add) add.add(rel);
-    for (const rel of decided.remove) remove.add(rel);
   } catch (err) {
     warnings.push(`knowledge base review edits were not checked: ${safeErrorMessage(err)}`);
+    return { add: [], remove: [] };
   }
+}
+
+/** Merges what this task's own 09_3 runs changed into `add` and `remove`. Called after every other
+ *  write is in `add`. */
+async function collectReviewPages(
+  repoPath: string,
+  db: Database,
+  taskId: string,
+  add: Set<string>,
+  remove: Set<string>,
+  warnings: string[],
+): Promise<void> {
+  const baselines = await loadKbReviewBaselines(db, taskId);
+  const decided = await readReviewPages(repoPath, db, baselines, add, warnings);
+  for (const rel of decided.add) add.add(rel);
+  for (const rel of decided.remove) remove.add(rel);
 }
 
 /** The paths this task's own onboarding steps recorded writing or removing, plus the pages of an
@@ -425,7 +445,7 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add);
+  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {
