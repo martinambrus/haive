@@ -4458,8 +4458,17 @@ describe('#280 fix1 claims and push', () => {
       const { parent, wt } = await setupWorktree();
       try {
         const h = makeDb();
+        // The sha the fake read reports counts only with the merge's state file.
+        if (kind === 'unreadable feature')
+          await writeFile(
+            path.join(parent, '.git', 'MERGE_HEAD'),
+            await git(parent, ['rev-parse', 'HEAD']),
+          );
         fetchProbe.intercept = (argv) => {
-          if (argv.includes('MERGE_HEAD'))
+          if (
+            argv.includes('MERGE_HEAD') &&
+            (kind === 'unreadable MERGE_HEAD' || argv.includes('--verify'))
+          )
             return kind === 'unreadable MERGE_HEAD'
               ? { code: 128, stdout: '', stderr: 'unreadable' }
               : { code: 0, stdout: 'f'.repeat(40), stderr: '' };

@@ -76,6 +76,15 @@ export function gitOperationWord(entry: string | undefined): string {
   return 'rebase';
 }
 
+/** Whether the MERGE_HEAD a `rev-parse` found in `dir` is the merge's state file, not a branch or tag
+ *  of that name. A state that cannot be read is taken as the merge. */
+export function mergeStateHeld(dir: string): Promise<boolean> {
+  return gitOperationMarker(dir, workspaceAnchor(dir).anchor).then(
+    (entry) => entry === 'MERGE_HEAD',
+    () => true,
+  );
+}
+
 /** The open operation a commit path refuses on, or null. A linked worktree's git dir is read from the
  *  repository root, and a state that cannot be read refuses too. */
 export async function openGitOperation(dir: string): Promise<string | null> {
