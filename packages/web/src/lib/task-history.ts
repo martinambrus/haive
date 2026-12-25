@@ -1,3 +1,8 @@
+import {
+  failedDimensions,
+  isCappedCoverage,
+  isContradictoryBrowserPass,
+} from '@haive/shared/review';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import type { TaskEvent, TaskStep } from './api-client';
 
@@ -68,6 +73,11 @@ function failedResult(step: HistoryStep, output: Row): boolean {
     output.passed === false &&
     (step.stepId !== '08a-browser-verify' || (output.ran === true && output.skipped !== true));
   return failedChecks(output) || failedBrowser || output.testsPassed === false;
+}
+/** A check that was capped, or whose scan of the change failed, did not cover all of it. */
+function partialCoverage(value: unknown): boolean {
+  const coverage = row(value);
+  return coverage.truncated === true || coverage.scanFailed === true || isCappedCoverage(coverage);
 }
 function findings(output: Row): Row[] {
   return [
@@ -145,11 +155,12 @@ function outcome(
     output.qaIncomplete === true ||
     output.reviewed === false ||
     output.audited === false ||
-    row(output.coverage).truncated === true
+    partialCoverage(output.coverage) ||
+    partialCoverage(output.changedFilesCoverage)
   ) {
     return {
       message: found.length
-        ? `Review incomplete; ${found.length} findings reported.`
+        ? `Review incomplete; ${found.length} ${found.length === 1 ? 'finding' : 'findings'} reported.`
         : 'Review incomplete; some changes were not checked.',
       tone: 'warning',
     };
@@ -177,6 +188,15 @@ function outcome(
     if (output.verificationIncomplete === true) {
       return { message: 'Browser verification lacks test evidence.', tone: 'warning' };
     }
+    if (isContradictoryBrowserPass(output)) {
+      const failures = list(output.failures).length;
+      return {
+        message: failures
+          ? `Browser verification incomplete; ${failures} ${failures === 1 ? 'failure' : 'failures'} listed.`
+          : 'Browser verification incomplete; the page rendered unstyled.',
+        tone: 'warning',
+      };
+    }
     if (output.method === 'manual' && output.ran === true && output.skipped === false) {
       return { message: 'A manual browser checklist was prepared.', tone: 'neutral' };
     }
@@ -200,16 +220,27 @@ function outcome(
   if (step.stepId === '08a-browser-verify' && output.ran === true && output.skipped === false) {
     return { message: 'No confirmed browser verdict was recorded.', tone: 'warning' };
   }
+  // Gate 2 and the commit stamp accept VALID over a failed dimension: name it, keep the outcome.
+  // 07b carries earlier fixes into its final result, so a fixed VALID run names it too.
+  const failed =
+    output.verdict === 'VALID'
+      ? failedDimensions(output).map((d) => text(d.name) || 'unnamed')
+      : [];
+  const failedNote = failed.length
+    ? `dimension${failed.length === 1 ? '' : 's'} ${failed.join(', ')} reported FAIL`
+    : '';
   if (fixes)
     return {
-      message: `Validation applied ${fixes} ${fixes === 1 ? 'fix' : 'fixes'}${narrowed ? '; some dimensions were excluded' : ''}.`,
+      message: `Validation applied ${fixes} ${fixes === 1 ? 'fix' : 'fixes'}${failedNote ? `; ${failedNote}` : ''}${narrowed ? '; some dimensions were excluded' : ''}.`,
       tone: narrowed ? 'warning' : 'success',
     };
   if (output.verdict === 'VALID') {
     return {
-      message: narrowed
-        ? 'Selected dimensions passed; some dimensions were excluded.'
-        : 'No issues found; nothing to fix.',
+      message: failed.length
+        ? `Valid; ${failedNote}${narrowed ? '; some dimensions were excluded' : ''}.`
+        : narrowed
+          ? 'Selected dimensions passed; some dimensions were excluded.'
+          : 'No issues found; nothing to fix.',
       tone: narrowed ? 'warning' : 'success',
     };
   }

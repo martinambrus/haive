@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { isContradictoryBrowserPass } from '../review/browser.js';
+import { isCappedCoverage } from '../review/coverage.js';
 import { REVIEW_SEVERITIES } from '../review/severity.js';
 
 /** References are the only declarations a producer may supply. The host owns the schemas. */
@@ -549,7 +551,7 @@ const validationOutputSchema = z
         o.issues.length ||
         o.dimensions.some((d) => d.status === 'FAIL') ||
         o.changedFilesCoverage?.scanFailed ||
-        (o.changedFilesCoverage && o.changedFilesCoverage.listed < o.changedFilesCoverage.total))
+        isCappedCoverage(o.changedFilesCoverage))
     )
       ctx.addIssue({
         code: 'custom',
@@ -676,11 +678,7 @@ const browserVerificationOutputSchema = z
       o.ran && !o.skipped && ['mcp', 'interactive', 'headless', 'direct'].includes(o.method);
     if (
       o.resultStatus === 'passed' &&
-      (!tested ||
-        !o.passed ||
-        o.failures.length > 0 ||
-        o.verificationIncomplete === true ||
-        o.visualVerdict === 'UNSTYLED')
+      (!tested || !o.passed || isContradictoryBrowserPass(o) || o.verificationIncomplete === true)
     )
       ctx.addIssue({
         code: 'custom',
@@ -744,7 +742,7 @@ const adversarialQaOutputSchema = z
       o.qaIncomplete ||
       o.coverage?.scanFailed ||
       o.coverage?.truncated ||
-      (o.coverage && o.coverage.listed < o.coverage.total);
+      isCappedCoverage(o.coverage);
     if (
       (o.resultStatus === 'clean' || o.resultStatus === 'findings') &&
       (!o.ran ||

@@ -26,6 +26,14 @@ const source = (stepId: string, output: object, extra: Partial<CheckSource> = {}
 });
 const qa = (output: object = {}, extra: Partial<CheckSource> = {}) =>
   source('08d-adversarial-qa', { ran: true, ...output }, extra);
+const browser = (output: object = {}) =>
+  source('08a-browser-verify', {
+    ran: true,
+    method: 'mcp',
+    passed: true,
+    failures: [],
+    ...output,
+  });
 const build = (input: Partial<VerificationInputs>) =>
   buildVerificationStamp({
     round: 0,
@@ -79,6 +87,19 @@ const rows: [string, Partial<VerificationInputs>, VerificationCheck, Verificatio
     'passed',
   ],
   ['passed', { qa: qa() }, 'qa', 'passed'],
+  ['browser pass', { browser: browser() }, 'browser', 'passed'],
+  [
+    'browser pass listing a failure',
+    { browser: browser({ failures: [{ description: 'bad' }] }) },
+    'browser',
+    'not_run',
+  ],
+  [
+    'browser pass over an unstyled page',
+    { browser: browser({ visualVerdict: 'UNSTYLED' }) },
+    'browser',
+    'not_run',
+  ],
   ['failed', { qa: qa({ blocking: true }) }, 'qa', 'failed'],
   ['NOT RUN', { qa: qa({}, { status: 'skipped' }) }, 'qa', 'not_run'],
   [

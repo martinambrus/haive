@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isCappedCoverage } from '../review/coverage.js';
 import { LINE_BREAK, fenceSafe } from './prompts.js';
 import { formatChangedLineRanges } from './review-line-ranges.js';
 
@@ -46,7 +47,7 @@ export function fileCoverage(value: MaybeFileSet): FileCoverage | null {
   return {
     listed,
     total: set.total,
-    truncated: set.truncated === true || listed < set.total,
+    truncated: set.truncated === true || isCappedCoverage({ listed, total: set.total }),
     ...(set.scanError ? { scanFailed: true } : {}),
   };
 }

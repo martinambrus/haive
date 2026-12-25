@@ -3,7 +3,6 @@ import {
   VERIFY_SKIPPED_OUTPUT,
   canonicalCheckResult,
   finalizeCanonicalCheckResult,
-  isCappedCoverage,
 } from '../src/step-engine/check-result-output.js';
 it('projects final host loop exhaustion into validation data without reading iterations downstream', () => {
   const value = { verdict: 'VALID', summary: 'checked' };
@@ -73,16 +72,6 @@ it('retains a validator verdict paired with advisory findings without declaring 
     resultStatus: 'incomplete',
     exhaustedBudget: false,
   });
-});
-
-it.each([
-  [{ listed: 2, total: 3 }, true],
-  [{ listed: 3, total: 3 }, false],
-  [{ total: 3 }, false],
-  [{ listed: 2 }, false],
-  [null, false],
-])('reads %j as capped: %s', (coverage, capped) => {
-  expect(isCappedCoverage(coverage)).toBe(capped);
 });
 
 it.each([

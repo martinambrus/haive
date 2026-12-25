@@ -438,3 +438,12 @@ it.each(cases)(
     expect(parsed).toMatchObject({ success: true });
   },
 );
+
+it('refuses a passed validation over capped coverage', () => {
+  const { contract, legacyStepId } = STEP_ROLE_REGISTRY[validation];
+  const finalized = finalizeCanonicalCheckResult(legacyStepId, validator, {}) as object;
+  expect(finalized).toMatchObject({ resultStatus: 'passed' });
+  expect(safeParseStepOutput(contract, finalized)).toMatchObject({ success: true });
+  const capped = { ...finalized, changedFilesCoverage: { listed: 1, total: 2 } };
+  expect(safeParseStepOutput(contract, capped)).toMatchObject({ success: false });
+});

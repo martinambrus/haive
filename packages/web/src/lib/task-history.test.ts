@@ -528,6 +528,137 @@ describe('implementation overview', () => {
       }).message,
     ).toBe('Adversarial QA found no issues.');
   });
+  const approved = {
+    reviewed: true,
+    peer: { verdict: 'APPROVE' },
+    security: { verdict: 'SECURE' },
+  };
+  const failedScan = { listed: 3, total: 3, truncated: false, scanFailed: true };
+  it.each([
+    [
+      '07b capped',
+      '07b-phase-4-validate',
+      { verdict: 'VALID', changedFilesCoverage: { listed: 2, total: 3 } },
+    ],
+    [
+      '07b scan failure',
+      '07b-phase-4-validate',
+      { verdict: 'VALID', changedFilesCoverage: { listed: 3, total: 3, scanFailed: true } },
+    ],
+    ['08c scan failure', '08c-code-review', { ...approved, coverage: failedScan }],
+    ['08c2 scan failure', '08c2-code-audit', { audited: true, findings: [], coverage: failedScan }],
+    [
+      '08d scan failure',
+      '08d-adversarial-qa',
+      { ran: true, qaIncomplete: false, findings: [], coverage: failedScan },
+    ],
+  ])('does not read %s as a clean result', (_kind, stepId, output) => {
+    expect(entry({ stepId, output })).toMatchObject({
+      tone: 'warning',
+      message: 'Review incomplete; some changes were not checked.',
+    });
+  });
+  it('counts findings reported over a capped validation', () => {
+    expect(
+      entry({
+        stepId: '07b-phase-4-validate',
+        output: {
+          verdict: 'VALID',
+          issues: [{ severity: 'low', description: 'Advisory.' }],
+          changedFilesCoverage: { listed: 2, total: 3 },
+        },
+      }),
+    ).toMatchObject({ tone: 'warning', message: 'Review incomplete; 1 finding reported.' });
+  });
+  it('keeps a validation that covered every changed file clean', () => {
+    expect(
+      entry({
+        stepId: '07b-phase-4-validate',
+        output: { verdict: 'VALID', changedFilesCoverage: { listed: 3, total: 3 } },
+      }),
+    ).toMatchObject({ tone: 'success', message: 'No issues found; nothing to fix.' });
+  });
+  const validWith = (...statuses: string[]) => ({
+    verdict: 'VALID',
+    dimensions: ['correctness', 'style'].map((name, i) => ({ name, status: statuses[i] })),
+    changedFilesCoverage: { listed: 3, total: 3 },
+  });
+  it.each([
+    [
+      'one failed dimension',
+      validWith('FAIL', 'PASS'),
+      'success',
+      'Valid; dimension correctness reported FAIL.',
+    ],
+    [
+      'two failed dimensions',
+      validWith('FAIL', 'FAIL'),
+      'success',
+      'Valid; dimensions correctness, style reported FAIL.',
+    ],
+    [
+      'a failed dimension among excluded ones',
+      { ...validWith('FAIL', 'PASS'), excludedDimensions: ['security'] },
+      'warning',
+      'Valid; dimension correctness reported FAIL; some dimensions were excluded.',
+    ],
+    [
+      'no failed dimension',
+      validWith('PASS', 'N/A'),
+      'success',
+      'No issues found; nothing to fix.',
+    ],
+    [
+      'a failed dimension after a fix',
+      { ...validWith('FAIL', 'PASS'), fixesApplied: ['Renamed a variable.'] },
+      'success',
+      'Validation applied 1 fix; dimension correctness reported FAIL.',
+    ],
+    [
+      'fixes and no failed dimension',
+      { ...validWith('PASS', 'PASS'), fixesApplied: ['a', 'b'] },
+      'success',
+      'Validation applied 2 fixes.',
+    ],
+    [
+      'a failed dimension over a capped list',
+      { ...validWith('FAIL', 'PASS'), changedFilesCoverage: { listed: 2, total: 3 } },
+      'warning',
+      'Review incomplete; some changes were not checked.',
+    ],
+  ])('words a VALID validation with %s', (_kind, output, tone, message) => {
+    expect(entry({ stepId: '07b-phase-4-validate', output })).toMatchObject({ tone, message });
+  });
+  const passedRun = { ran: true, skipped: false, method: 'mcp', passed: true };
+  const listed = { description: 'Save does nothing.' };
+  it.each([
+    [
+      'one listed failure',
+      { ...passedRun, failures: [listed] },
+      'warning',
+      'Browser verification incomplete; 1 failure listed.',
+    ],
+    [
+      'two listed failures after a fix',
+      { ...passedRun, failures: [listed, listed], fixesApplied: ['Repair.'] },
+      'warning',
+      'Browser verification incomplete; 2 failures listed.',
+    ],
+    [
+      'an unstyled page',
+      { ...passedRun, failures: [], visualVerdict: 'UNSTYLED' },
+      'warning',
+      'Browser verification incomplete; the page rendered unstyled.',
+    ],
+    [
+      'no failure and a styled page',
+      { ...passedRun, failures: [], visualVerdict: 'STYLED' },
+      'success',
+      'Browser verification passed.',
+    ],
+  ])('words a passed browser run with %s', (_kind, output, tone, message) => {
+    expect(entry({ stepId: '08a-browser-verify', output })).toMatchObject({ tone, message });
+  });
   it('does not invent success for absent, null, skipped or stubbed checks', () => {
     expect(entry({ output: { testsPassed: null, passed: true } }).tone).toBe('neutral');
     expect(entry({ output: { test: { ran: false, passed: true } } }).tone).toBe('neutral');

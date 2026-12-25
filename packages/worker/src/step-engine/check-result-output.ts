@@ -1,4 +1,9 @@
 import {
+  failedDimensions,
+  isCappedCoverage,
+  isContradictoryBrowserPass,
+} from '@haive/shared/review';
+import {
   CHECK_RESULT_ROLES,
   STEP_ROLE_REGISTRY,
   type CheckResultRole,
@@ -9,12 +14,6 @@ export const VERIFY_SKIPPED_OUTPUT = 'skipped';
 
 const record = (v: unknown): Record<string, any> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, any>) : {};
-/** 07b stores {listed, total} and no `truncated` flag: a list shorter than the change was capped.
- *  A record without a number for both says nothing. */
-export function isCappedCoverage(coverage: unknown): boolean {
-  const c = record(coverage);
-  return typeof c.listed === 'number' && typeof c.total === 'number' && c.listed < c.total;
-}
 /** Host compatibility adapter for the canonical producers only. Modules must
  * supply the exact contract themselves; never complete an alternate producer's data. */
 export function canonicalCheckResult(
@@ -34,8 +33,7 @@ export function canonicalCheckResult(
     // its stored verdict/routing, but never claim an unqualified role pass.
     const contradictory =
       o.verdict === 'VALID' &&
-      ((Array.isArray(o.issues) && o.issues.length > 0) ||
-        (Array.isArray(o.dimensions) && o.dimensions.some((d) => record(d).status === 'FAIL')));
+      ((Array.isArray(o.issues) && o.issues.length > 0) || failedDimensions(o).length > 0);
     const incomplete =
       contradictory ||
       exhaustedBudget ||
@@ -76,9 +74,7 @@ export function canonicalCheckResult(
       o.ran === true &&
       o.skipped !== true &&
       ['mcp', 'interactive', 'headless', 'direct'].includes(o.method);
-    const contradictory =
-      o.passed === true &&
-      ((Array.isArray(o.failures) && o.failures.length > 0) || o.visualVerdict === 'UNSTYLED');
+    const contradictory = isContradictoryBrowserPass(o);
     return {
       ...o,
       resultStatus:

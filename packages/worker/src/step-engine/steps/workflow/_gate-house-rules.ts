@@ -1,7 +1,7 @@
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
 import { checkResultOutput } from '../../read-check-result.js';
-import { isCappedCoverage } from '../../check-result-output.js';
+import { isCappedCoverage } from '@haive/shared/review';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
