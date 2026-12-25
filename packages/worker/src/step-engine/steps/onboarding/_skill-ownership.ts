@@ -256,6 +256,7 @@ export async function mayReplaceReadme(
   dir: string,
   content: string | null,
   loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
+  previous?: string,
 ): Promise<boolean> {
   const wa = workspaceAnchor(repoPath);
   const rel = `${wa.prefix}${[...dir.split('/').filter((p) => p.length > 0), 'README.md'].join('/')}`;
@@ -265,6 +266,7 @@ export async function mayReplaceReadme(
   const data = await readTextBytesUnder(wa.anchor, rel, RULES_FILE_READ_CAP);
   if (data === null) return false;
   const current = textHashes(data.toString('utf8')).normalized;
+  if (current === previous) return true;
   if (content !== null && current === textHashes(content).normalized) return true;
   return (await loadKnown()).get(dir)?.has(current) === true;
 }

@@ -1516,12 +1516,13 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           if (entry?.kind === 'file') rows.push({ id, title: id, description });
         }
         const readme = skillsReadmeMarkdown(rows, targetDir);
-        const mayWrite = await mayReplaceReadme(ctx.repoPath, targetDir, readme, async () => {
-          const known = await loadHaiveReadmeHashes(ctx.db, ctx.taskId);
-          const previous = prior?.skillReadmeHashes?.[targetDir];
-          if (previous) known.set(targetDir, (known.get(targetDir) ?? new Set()).add(previous));
-          return known;
-        });
+        const mayWrite = await mayReplaceReadme(
+          ctx.repoPath,
+          targetDir,
+          readme,
+          () => loadHaiveReadmeHashes(ctx.db, ctx.taskId),
+          prior?.skillReadmeHashes?.[targetDir],
+        );
         if (!mayWrite) {
           keptReadmeDirs.push(targetDir);
           continue;

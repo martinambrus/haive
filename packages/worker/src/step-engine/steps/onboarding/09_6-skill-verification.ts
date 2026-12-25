@@ -205,24 +205,25 @@ async function listSubSkillFiles(
  *  Returns issue strings prefixed with the filename, empty when valid. */
 async function checkSubSkillFile(repo: string, rel: string, fileName: string): Promise<string[]> {
   const text = await readTextNoFollow(repo, rel);
+  const name = codeSpan(`sub-skills/${fileName}`);
   if (text === null) {
-    return [`sub-skills/${fileName}: read failed (absent, unreadable, or reached through a link)`];
+    return [`${name}: read failed (absent, unreadable, or reached through a link)`];
   }
-  if (text.trim().length === 0) return [`sub-skills/${fileName}: empty`];
+  if (text.trim().length === 0) return [`${name}: empty`];
   const issues: string[] = [];
   const parsed = parseSkillMarkdown(text);
-  if (!parsed.name) issues.push(`sub-skills/${fileName}: frontmatter missing name`);
-  if (!parsed.description) issues.push(`sub-skills/${fileName}: frontmatter missing description`);
-  if (!parsed.hasTitle) issues.push(`sub-skills/${fileName}: missing level-1 title heading`);
+  if (!parsed.name) issues.push(`${name}: frontmatter missing name`);
+  if (!parsed.description) issues.push(`${name}: frontmatter missing description`);
+  if (!parsed.hasTitle) issues.push(`${name}: missing level-1 title heading`);
   if (!/^##\s+Identification\b/m.test(text)) {
-    issues.push(`sub-skills/${fileName}: missing ## Identification section`);
+    issues.push(`${name}: missing ## Identification section`);
   }
   // Body floor: everything after the frontmatter (title + Identification + body)
   // must carry real content. A stub/truncated leaf collapses well under this; a
   // real 100-250 line sub-skill is far above it, so no false positives.
   const afterFrontmatter = text.replace(FRONTMATTER_RE, '').trim();
   if (afterFrontmatter.length < 80) {
-    issues.push(`sub-skills/${fileName}: body is empty or truncated`);
+    issues.push(`${name}: body is empty or truncated`);
   }
   return issues;
 }
@@ -463,7 +464,7 @@ export const skillVerificationStep: StepDefinition<
       (check) => !absentIds.has(check.skillId) && !keptIds.has(check.skillId),
     );
     const body = failing
-      .map((c) => `- \`${c.skillsDir}/${c.skillId}\` — ${c.issues.join('; ')}`)
+      .map((c) => `- ${codeSpan(`${c.skillsDir}/${c.skillId}`)} — ${c.issues.join('; ')}`)
       .join('\n');
     const infoSections: InfoSection[] = [
       {

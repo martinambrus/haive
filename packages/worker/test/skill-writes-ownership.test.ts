@@ -11,6 +11,7 @@ import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-sk
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
 import { collectOnboardingStagePaths } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 import { skillSyncStep } from '../src/step-engine/steps/workflow/11d-skill-sync.js';
+import { skillVerificationStep } from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
 
 vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: async () => 2 }));
 
@@ -391,7 +392,7 @@ describe('the skills README a person wrote stays (T942)', () => {
       round: 0,
       output: out,
     });
-    const plan = await collectOnboardingStagePaths(repo, fake.db, taskId);
+    const plan = await collectOnboardingStagePaths(repo, fake.db as never, taskId);
     expect(plan.add).not.toContain(README);
     expect(plan.add).toContain('.gemini/skills/README.md');
     expect(plan.add).toContain('.claude/skills/one/SKILL.md');
@@ -560,5 +561,19 @@ describe('09_5b restores a bundle skill from its spec (T942)', () => {
     const { out } = await run();
     expect(await read('.claude/skills/shipped/SKILL.md')).toBe(MINE);
     expect(out.repaired).toEqual([]);
+  });
+});
+
+describe('09_6 shows names from the repository as text (T942)', () => {
+  it('wraps a sub-skill file name and a skill directory in code spans', async () => {
+    fake.patch(schema.tasks, taskId, { repositoryId: null });
+    const id = 'odd**id**';
+    await put(`.claude/skills/${id}/SKILL.md`, '# x\n');
+    await put(`.claude/skills/${id}/sub-skills/[link](http:__x).md`, '');
+    const detected = await skillVerificationStep.detect!(ctx());
+    const form = skillVerificationStep.form!(ctx(), detected)!;
+    const body = form.infoSections![0]!.body;
+    expect(body).toContain('- `.claude/skills/odd**id**` — ');
+    expect(body).toContain('`sub-skills/[link](http:__x).md`: empty');
   });
 });
