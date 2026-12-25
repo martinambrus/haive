@@ -153,12 +153,18 @@ export default function PricingPage() {
 
   // A row read before the last write may carry replaced tiers, so nothing saves over it.
   const [stale, setStale] = useState(false);
+  // Moved on by every read and write, so an answer from an earlier read is dropped.
+  const generation = useRef(0);
 
   const load = useCallback(async () => {
+    const read = ++generation.current;
     try {
-      setData(await api.get<PricingResponse>('/cli-pricing'));
+      const next = await api.get<PricingResponse>('/cli-pricing');
+      if (read !== generation.current) return;
+      setData(next);
       setStale(false);
     } catch (err) {
+      if (read !== generation.current) return;
       setStale(true);
       setError(err instanceof Error ? err.message : 'Failed to load pricing');
     }
@@ -168,10 +174,18 @@ export default function PricingPage() {
     void load();
   }, [load]);
 
+  async function reloadRates() {
+    setBusy(true);
+    setError(null);
+    await load();
+    setBusy(false);
+  }
+
   async function toggleProvider(name: string, autoUpdateEnabled: boolean) {
     setBusy(true);
     setError(null);
     try {
+      generation.current++;
       await api.put(`/cli-pricing/providers/${name}`, { autoUpdateEnabled });
       await load();
     } catch (err) {
@@ -226,6 +240,7 @@ export default function PricingPage() {
           ),
         };
       });
+      generation.current++;
       await api.post('/cli-pricing/prices', {
         provider: draft.provider === '' ? null : draft.provider,
         modelKey: draft.modelKey,
@@ -259,6 +274,7 @@ export default function PricingPage() {
     setBusy(true);
     setError(null);
     try {
+      generation.current++;
       await api.delete(`/cli-pricing/prices/${id}`);
       await load();
     } catch (err) {
@@ -313,15 +329,7 @@ export default function PricingPage() {
       {stale && (
         <div className="flex flex-wrap items-center gap-3 text-sm text-amber-300">
           <span>The rates could not be read. Reload them before saving a rate.</span>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              setError(null);
-              void load();
-            }}
-          >
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void reloadRates()}>
             Reload rates
           </Button>
         </div>
