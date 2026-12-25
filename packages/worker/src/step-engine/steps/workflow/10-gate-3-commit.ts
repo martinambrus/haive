@@ -794,7 +794,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const workspace = args.detected.workspacePath;
     let message = (values.commitMessage ?? generatedCommitMessage(args.llmOutput) ?? '').trim();
     if (!message) throw new Error('Enter a commit message before committing.');
-    // Before `add`, so a refused commit leaves a stopped operation's index as it was.
+    // Before `add`, so a refused commit leaves the index as it was.
     const refused = await wholeIndexRefusal(workspace);
     if (refused) throw new Error(refused);
     // Re-read at submission: a checkout may have gained or lost its first commit

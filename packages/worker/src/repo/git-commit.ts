@@ -8,12 +8,29 @@ function refusal(commit: 'commit' | 'scoped commit', open: string): string {
   return `git ${commit} refused during an open ${gitOperationWord(open)}; finish or abort it first`;
 }
 
-/** Why a whole-index commit of `dir` is refused, or null: only a lone merge is concluded by one. Ask
- *  before `add`, so a refused commit leaves the operation's index as it was: `add -A` marks a
- *  conflicted path resolved. */
+function unmergedRefusal(paths: readonly string[]): string {
+  const named = paths
+    .slice(0, 3)
+    .map((path) => JSON.stringify(path))
+    .join(', ');
+  const rest = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  const noun = paths.length === 1 ? 'path' : 'paths';
+  return `git commit refused: ${paths.length} unmerged ${noun} (${named}${rest}); resolve them first`;
+}
+
+/** Why a whole-index commit of `dir` is refused, or null: only a lone merge is concluded by one, and
+ *  only with no path left unmerged. Ask before `add`, so a refused commit leaves the index as it was:
+ *  `add -A` marks a conflicted path resolved, markers and all. */
 export async function wholeIndexRefusal(dir: string, anchor?: string): Promise<string | null> {
   const open = await openGitOperation(dir, anchor);
-  return open === null || open === 'MERGE_HEAD' ? null : refusal('commit', open);
+  if (open !== null && open !== 'MERGE_HEAD') return refusal('commit', open);
+  // Asked with nothing open too: a squash merge or a stash pop leaves conflicts and no state entry.
+  const listed = await gitRun(dir, ['diff', '--name-only', '--diff-filter=U', '-z']);
+  if (listed.code !== 0) {
+    throw new Error(`git unmerged paths read failed: ${listed.stderr || listed.stdout}`);
+  }
+  const unmerged = listed.stdout.split('\0').filter(Boolean);
+  return unmerged.length === 0 ? null : unmergedRefusal(unmerged);
 }
 
 /** Stage the safe on-disk roots plus tracked deletions, and return the commit scope.

@@ -20,6 +20,7 @@ import { gate3CommitStep } from './10-gate-3-commit.js';
 import * as credentialScans from './_staged-credentials.js';
 import * as stepWarnings from '../../../project-state/branch-revert.js';
 import { TaskCancelledError } from '../../step-definition.js';
+import { failGit } from '../../../../test/support/fake-git.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import type { StepContext } from '../../step-definition.js';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
@@ -1498,15 +1499,80 @@ describe('10-gate-3-commit while a git operation is open', () => {
     expect(await git(repo, ['ls-files', '-s'])).toBe(index);
   });
 
-  it('concludes a resolved merge', async () => {
+  const parents = async (repo: string) =>
+    (await git(repo, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(' ').length - 1;
+
+  it.each([
+    ['a conflicted merge', ['merge', 'side']],
+    // A squash leaves its conflicts with no MERGE_HEAD.
+    ['a conflicted squash merge', ['merge', '--squash', 'side']],
+  ])('refuses %s before anything is staged', async (_name, args) => {
+    const repo = await diverged();
+    await expect(git(repo, args)).rejects.toThrow();
+    await writeFile(path.join(repo, 'b.txt'), 'new work\n');
+    const head = await git(repo, ['rev-parse', 'HEAD']);
+    const index = await git(repo, ['ls-files', '-s']);
+
+    await expect(finalise(mkCtx(repo))).rejects.toThrow(
+      'git commit refused: 1 unmerged path ("a.txt"); resolve them first',
+    );
+
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(repo, ['ls-files', '-s'])).toBe(index);
+  });
+
+  it('concludes the same merge once resolved and staged', async () => {
     const repo = await diverged();
     await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
     await writeFile(path.join(repo, 'a.txt'), 'both\n');
+    await git(repo, ['add', 'a.txt']);
 
     expect((await finalise(mkCtx(repo))).committed).toBe(true);
 
-    expect(
-      (await git(repo, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(' '),
-    ).toHaveLength(3);
+    expect(await parents(repo)).toBe(2);
+  });
+
+  it('concludes a lone clean merge', async () => {
+    const repo = await diverged();
+    await git(repo, ['checkout', '-q', '-b', 'other']);
+    await writeFile(path.join(repo, 'c.txt'), 'other\n');
+    await git(repo, ['add', 'c.txt']);
+    await git(repo, ['commit', '-qm', 'other']);
+    await git(repo, ['checkout', '-q', 'main']);
+    await git(repo, ['merge', '-q', '--no-commit', '--no-ff', 'other']);
+
+    expect((await finalise(mkCtx(repo))).committed).toBe(true);
+
+    expect(await parents(repo)).toBe(2);
+  });
+
+  it('refuses when the unmerged paths cannot be listed', async () => {
+    const repo = await seedRepo();
+    await writeFile(path.join(repo, 'b.txt'), 'new work\n');
+    const ctx = mkCtx(repo);
+    const detected = await gate3CommitStep.detect!(ctx);
+    const head = await git(repo, ['rev-parse', 'HEAD']);
+    // The hardened argv puts its diff safety flags right after the subcommand.
+    const shim = await failGit([
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--name-only',
+      '--diff-filter=U',
+    ]);
+    try {
+      await expect(
+        gate3CommitStep.apply(ctx, {
+          detected,
+          formValues: { commit: true, commitMessage: 'fix: finalize' },
+          iteration: 0,
+          previousIterations: [],
+        }),
+      ).rejects.toThrow('git unmerged paths read failed');
+    } finally {
+      await shim.restore();
+    }
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('');
   });
 });

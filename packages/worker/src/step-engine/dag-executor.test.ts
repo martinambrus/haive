@@ -2848,19 +2848,22 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       },
     );
 
-    it.each(['a stopped rebase', 'a conflicted rebase'])(
+    it.each([
+      ['a stopped rebase', ['rebase', '-x', 'false', 'HEAD~1'], ' during an open rebase; finish'],
+      ['a conflicted rebase', ['rebase', 'main'], ' during an open rebase; finish'],
+      ['a conflicted merge', ['merge', 'main'], ': 1 unmerged path ("base.txt"); resolve them'],
+    ])(
       'refuses the issue commit during %s, before anything is staged',
-      async (kind) => {
+      async (kind, args, refusal) => {
         const { integrationDir, worktrees } = await setupLevel();
         const issueDir = worktrees['ISSUE-1']!;
-        if (kind === 'a conflicted rebase') {
+        if (kind !== 'a stopped rebase') {
           await writeFile(path.join(integrationDir, 'base.txt'), 'main\n', 'utf8');
           await git(integrationDir, ['commit', '-am', 'main moves']);
         }
         await writeFile(path.join(issueDir, 'base.txt'), 'issue\n', 'utf8');
         await git(issueDir, ['commit', '-am', 'issue work']);
-        const rebase = kind === 'a conflicted rebase' ? ['main'] : ['-x', 'false', 'HEAD~1'];
-        expect(await gitCode(issueDir, ['rebase', ...rebase])).not.toBe(0);
+        expect(await gitCode(issueDir, args)).not.toBe(0);
         await writeFile(path.join(issueDir, 'new.txt'), 'new work\n', 'utf8');
         const head = await out(issueDir, ['rev-parse', 'HEAD']);
         const index = await out(issueDir, ['ls-files', '-s']);
@@ -2868,11 +2871,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
 
         const err = await thrown(pass(h, integrationDir));
 
-        for (const part of [
-          'git commit refused during an open rebase; finish or abort it first',
-          'DAG issue ISSUE-1',
-          SANDBOX_WORKTREE,
-        ])
+        for (const part of [`git commit refused${refusal}`, 'DAG issue ISSUE-1', SANDBOX_WORKTREE])
           expect((err as Error).message).toContain(part);
         expect(await out(issueDir, ['rev-parse', 'HEAD'])).toBe(head);
         expect(await out(issueDir, ['ls-files', '-s'])).toBe(index);

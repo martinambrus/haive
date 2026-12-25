@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import { describe, expect, it } from 'vitest';
-import { gitCommitStaged, gitStageScopedPaths } from '../src/repo/git-commit.js';
+import { gitCommitStaged, gitStageScopedPaths, wholeIndexRefusal } from '../src/repo/git-commit.js';
 import { commitGitPreview, gitPreview } from '../src/repo/git-preview.js';
 import { commitRecorded } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 import { gitTemplate } from './support/git-template.js';
@@ -348,6 +348,23 @@ describe('a whole-index commit holds while a rebase, cherry-pick or revert is op
       expect(await head(repo)).toBe(before);
     },
   );
+
+  it('names three unmerged paths and counts the rest', async () => {
+    const repo = await fixture();
+    const write = async (body: string) => {
+      for (const name of ['f1', 'f2', 'f3', 'f4']) await writeFile(path.join(repo, name), body);
+      await git(repo, ['add', 'f1', 'f2', 'f3', 'f4']);
+      await git(repo, ['commit', '-q', '-m', body]);
+    };
+    await git(repo, ['checkout', '-q', 'side']);
+    await write('side');
+    await git(repo, ['checkout', '-q', 'main']);
+    await write('main');
+    await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+    expect(await wholeIndexRefusal(repo)).toBe(
+      'git commit refused: 5 unmerged paths ("a.md", "f1", "f2" and 2 more); resolve them first',
+    );
+  });
 
   it('a lone resolved merge is concluded', async () => {
     const repo = await fixture();
