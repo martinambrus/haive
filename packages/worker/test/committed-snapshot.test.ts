@@ -22,6 +22,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   issueCommittedSnapshot,
@@ -186,6 +187,7 @@ describe('owned committed snapshot', () => {
   });
   it('refuses to issue an inventory above the resolver byte cap before publishing it', async () => {
     expect(SNAPSHOT_LIMITS.maxInventoryBytes).toBe(16 * 1024 * 1024);
+    expect(SNAPSHOT_LIMITS.timeoutMs).toBe(300_000);
     const ref = await issueCommittedSnapshot(commitOid, options());
     const namespace = join(root, scope.userId, '_scratch', scope.taskId, 'committed-snapshots');
     const body = await readFile(join(namespace, ref.inventoryId, 'inventory.json'), 'utf8');
@@ -507,6 +509,58 @@ describe('owned committed snapshot', () => {
       ).rejects.toBe(failure);
     },
   );
+
+  it.each([
+    ['tasks', 'CONNECT_TIMEOUT'],
+    ['repositories', '53300'],
+  ])('preserves a transient %s lookup fault %s for retry', async (table, code) => {
+    const ref = await issueCommittedSnapshot(commitOid, options());
+    const driver = Object.assign(new Error('database unavailable'), { code });
+    const failure = new DrizzleQueryError('select', [], driver);
+    const found = async () => ({ userId: scope.userId, repositoryId: scope.repositoryId });
+    const fails = async () => {
+      throw failure;
+    };
+    const db = {
+      query: {
+        tasks: { findFirst: table === 'tasks' ? fails : found },
+        repositories: { findFirst: fails },
+      },
+    } as unknown as Database;
+    await expect(
+      resolveTaskCommittedSnapshots(db, scope.taskId, { snapshotRef: ref }),
+    ).rejects.toBe(failure);
+  });
+
+  it('reports a process fault coded like a socket error as an invalid snapshot', async () => {
+    const fault = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    vi.mocked(runTool).mockRejectedValueOnce(fault);
+    const error = await issueCommittedSnapshot(commitOid, options()).catch((e) => e);
+    expect(error.message).toMatch(/^SNAPSHOT_INVALID:/);
+    expect(error.cause).toBe(fault);
+  });
+
+  it('holds the Git descriptor until an abandoned object dialogue has ended', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const aborted = Object.assign(new Error('aborted'), { code: 'ABORT_ERR' });
+    vi.mocked(runTool).mockImplementationOnce(async (_cmd, _args, opts) => {
+      opts!.interact!(input, output).catch(() => undefined);
+      throw aborted;
+    });
+    let settled = false;
+    const issue = issueCommittedSnapshot(commitOid, options())
+      .catch((e) => e)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.waitFor(() => expect(input.readableLength).toBeGreaterThan(0));
+    // Each stat is one filesystem round trip, far more than closing both descriptors takes.
+    for (let i = 0; i < 50; i++) await stat(root);
+    expect(settled).toBe(false);
+    output.end();
+    expect((await issue).cause).toBe(aborted);
+  });
 
   it('uses one bounded Git batch child for issue and for resolve', async () => {
     vi.mocked(runTool).mockClear();
