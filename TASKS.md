@@ -1627,7 +1627,7 @@ Every write that changes a project-state record file creates a stage folder unde
 
 ### T900 · FNF[upgrade-retry-lost-changes] · A Retry of upgrade step 02 answered differently loses what the earlier attempt did
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T10:46Z · (built: a Retry preselects what the earlier attempt applied, an untick restores while the file holds what the upgrade wrote; the claim-file low fixed with it; in an independent third review before the PR) · was: DECIDED 2026-12-25 (owner, decision 99): a Retry of step 02 starts with the choices the earlier attempt applied ticked; an untick restores; TASKS_02 builds it · kind: fix · found: T896 driver (TASKS_02, PR 1653) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T11:09Z · (in review as PR 1702: a Retry of 02 preselects what the earlier attempt applied; an untick restores only while the file holds exactly what the upgrade wrote, rows go live, 03 leaves it out; the claim-file low fixed with it; three review rounds, the third independent; T934 filed) · was: DECIDED 2026-12-25 (owner, decision 99): a Retry of step 02 starts with the choices the earlier attempt applied ticked; an untick restores; TASKS_02 builds it · kind: fix · found: T896 driver (TASKS_02, PR 1653) · priority: P4
 
 On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, reinstates and untracks start unticked and conflicts default to skip (~:648, :673, :697, :715, :738), so an entry the first attempt already applied and the person now leaves unticked is not listed (~:223, ~:1228). Verified for a rules removal (T896 evidence `fnf-retry-unticked.log`): disk has no region, HEAD keeps it, the artifact row stays live, and a rollback has nothing to restore. The other actions are from code reading. PRE-EXISTING. Needs a decision: restore the earlier attempt's change, or list it for commit regardless. Also low, same area: a claim file removed by an attempt that dies after its record write is not listed on Retry (~:1961-1973), so HEAD keeps it and `git status` shows it deleted.
 
@@ -1780,6 +1780,19 @@ Paths under `packages/worker/src/step-engine/`; PRE-EXISTING unless marked:
 6. `07-generate-files.ts` ~:884 and `12-post-onboarding.ts` ~:1297: a 07 file a person lengthens before a Retry is left out without a warning.
 7. NEW, low: a failed `commit_bytes` event insert only warns, and 12 then judges from older records.
 8. NEW, tests only: older 07 tests use a non-uuid `taskStepId`, so they never exercise the byte record.
+
+### T934 · FNF[upgrade-retry-leftovers] · Onboarding upgrade Retry and rollback leftovers
+
+status: open 2026-12-25 (items 2-6 [parked: diminishing returns] 2026-12-25 (code read only, each needs a re-plan or a retried delete on top of a person's edit; owner rule 2026-11-14; resume on a user report or a related change)) · kind: fix bundle · found: T900 driver and its third review (TASKS_02, PR 1702) · priority: P4 · item 1 needs an owner decision
+
+Paths under `packages/worker/src/`, step files in `step-engine/steps/onboarding-upgrade/`; PRE-EXISTING unless marked:
+
+1. `02-upgrade-apply.ts` ~:1792 (also ~:1758, ~:1781): Keep on a Retry deletes the saved pre-overwrite copy even when it could not put it back, so a person who saved the file since loses their older edits. Documented as intended (onboarding-upgrades.md) and pinned by three tests: changing it needs a decision.
+2. `02-upgrade-apply.ts` ~:1601: apply, re-plan with a newer template, apply again saves the first upgrade's output as the "original"; rollback would likely restore that (code read).
+3. `02-upgrade-apply.ts` ~:1916: a delete Retry that ends up keeping the file drops the earlier attempt's copy of what it removed (code read).
+4. `04-upgrade-rollback.ts` ~:406: rollback reads only the latest step 02 output, so changes a re-plan dropped from it are not rolled back (code read).
+5. `project-state/write.ts` ~:785: removed bundle descriptors have the same not-listed-on-Retry gap the claim files had (code read).
+6. NEW, low: `step-engine/steps/onboarding/_rules-files.ts` ~:396: unticking the RTK block box reuses rollback's take-out, which ignores line endings and blank lines, so a save of `AGENTS.md` differing only in those is overwritten with the text from before the block was put back.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
