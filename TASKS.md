@@ -2126,29 +2126,6 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 - `secret-sweeper` in `CREDENTIAL_REVIEWERS` is never an 08c reviewer id, so that branch is dead in 08c. PRE-EXISTING, harmless.
 - Refuter prompt size is bounded only by reviewer output (no `.max()` on the finding arrays, ~:145-208); a snippet shared by N findings now lists N claims. Low.
 
-### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+3)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:03Z · last: 2026-12-25T03:22Z · (the three 2026-12-25 items in review as PR 1680 with T813 item 7: the spec re-review keeps its dimension scope; generic `refuter` and `qa-verify` seats; `adversarialQaRuns` hides 08d seats at QA level none or unset) · was: open (the three new items below only) · item 3 and both seat listings DONE 2026-12-25 PR #1662 (`2b303950b`, by TASKS_02); the upgrade-offer design item [parked: diminishing returns] 2026-12-25 (recording what 06_5 offered needs a design; owner rule 2026-11-14) · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
-
-Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor (the persona's positional "closing severity note" reference) was fixed in #1459 (f50c2b56a), which made the reference non-positional.
-
-- The CLI picker shows every 08c seat at every QA level, so a standard task lists a Test Quality Reviewer (and Performance, Simplicity) that never runs (`packages/api/src/routes/tasks/_helpers.ts` ~:489 `enrichStepsWithCliPreferences`, ~:1400 `buildUpcomingCliSteps`). PRE-EXISTING mechanism. Fix: level-aware seat filtering.
-- Onboarding discovery presets omit the simplicity and test-quality lenses (`06_5-agent-discovery.ts` ~:149). PRE-EXISTING. Fix: derive the presets from the lens registry.
-- `BEHAVIOUR_FIX_LINES` (`_fix-loop.ts` ~:735) tells the fixer to change a test expectation only where the spec proves it wrong; a "cannot fail" or "no-throw-only" finding needs exactly that. Unverified hesitation. Fix: a line allowing a test to be strengthened when a review finding asks for it.
-- `tamperReviewNotice` uses `Object.hasOwn(TAMPER_CLASSES, f.class)` (`_check-tamper.ts` ~:492), which coerces a non-string class; a corrupted stored flag `['coverage']` prints `coverage` instead of `unknown`. Display only. Fix: `typeof f.class === 'string' &&`.
-
-Found 2026-12-24 (T847 driver and PR #1640 review), all PRE-EXISTING:
-
-- DONE (#1641): 08d's adversary seats are listed at every QA level (`shared/src/step-engine/types.ts` ~:223), but 08d runs 2, 4 or 6 of them by level (`08d-adversarial-qa.ts` `rosterForLevel` ~:120). Same shape as item 1; needs 08d's own level semantics (whether 08d runs at all at none). Fix: a shared `adversarySeatRuns` beside `codeReviewSeatRuns`, used by 08d and the api's `taskRunsSeat`.
-- 08c's refuter seats are listed even when refuting is off or fewer refuter lenses are configured (`types.ts` ~:219, `08c-code-review.ts` ~:1648). Low; same fix shape.
-- design: a repository that recorded its agent choice before a preset existed is never offered that preset at upgrade (`buildAgentTemplateItem.applies` keeps to `acceptedAgentIds`), so the simplicity and test-quality presets reach new onboardings only. Offering newly introduced presets apart from ones the user declined needs a record of which presets existed at the choice.
-
-Added 2026-12-25 (T848/T847 driver, PR 1662), PRE-EXISTING, low; paths under `worker/src/step-engine/steps/workflow/`:
-
-- `05-phase-0b5-spec-quality.ts` ~:783: the re-review omits `dimensionScopeLines`, so a narrowed dimension set binds only the first pass.
-- `08c-code-review.ts` ~:1705, `08d-adversarial-qa.ts` ~:1183, ~:1280: the single generic refuter or verifier (fewer than 3 lenses) has no seat, so no CLI picker.
-- `08d-adversarial-qa.ts` ~:937: 08d is skipped at QA level none or unset, yet the upcoming list offers its verifier seats (pinned by `api/test/upcoming-cli-steps.test.ts` ~:172, #1641).
-
 ### T849 · FNF[ECC-P1D]: peer dimension-check leftovers (+3)
 
 status: parked 2026-12-24 [parked: diminishing returns] · kind: fix · found: ECC P1.4 reviews (PR #1460, 2026-12-16) · priority: P4
@@ -2328,24 +2305,6 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 - (slice 2 PR 8 driver, PRE-EXISTING) `shared/src/step/review.ts` ~:172 gives a misleading message for a DAG whose issues were all dropped.
 - (slice 2 PR 8, browser check) the admin card's Save button sits far right of the minutes box, because the long label sets the width of its column (`web` `admin/page.tsx`). Cosmetic.
 - (slice 3 driver, new behaviour, documented) `recordNewOverlaps` (`shared/src/task-claims.ts` ~:177) compares only the files a refresh newly added, so a peer that was not live when this task first added a file (failed, later retried) is never flagged for that file. Fix direction: on a claim turning live again, compare its actual files once against every live peer.
-
-### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:03Z · last: 2026-12-25T03:22Z · (item 7 in review as PR 1680 with T847: token windows outside 100,000-10,000,000 are not emitted; item 8 [parked: diminishing returns] 2026-12-25: rows without a setting stay unchanged by design, recommendation: keep; resume on a user report) · was: open (items 7, 8 only) · items 2 and 4 DONE 2026-12-25 PR #1660 (`9bf3156e6`, by TASKS_02); 1, 3, 5, 6 [parked: diminishing returns] 2026-12-25 · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
-
-#1430 (66e50a408, migration 0258) shipped the per-provider auto-compact window. Open items:
-
-1. Measure the window claude 2.1.332 reports (`modelUsage[<model>].contextWindow`) for a zai `glm-*` model, a muse model and an OpenRouter `anthropic/claude-*` slug (owner approved short one-prompt runs on existing rows, never on hands-off rows), then confirm or narrow the INFERRED sentence in `docs/architecture/cli-adapters.md` ~:113, the form help text (`web/src/components/cli-provider-form.tsx` ~:1179, pinned by `cli-provider-auto-compact.test.tsx` ~:52) and the warning (~:1191). Measured so far: 1,000,000 for an unrecognised Ollama model on 2.1.332, 200,000 on 2.1.220-2.1.234.
-2. The plan's settled open-questions bullet (`docs/plans/auto-compact-window.md` ~:180-184) says "not capped" without the inferred qualifier `cli-adapters.md` now carries. Cosmetic.
-3. The step context badge divides by the binary's reported window, which for a non-Anthropic model is the binary's assumed 1,000,000, not the real one. PRE-EXISTING.
-4. The codex 90% clamp is not applied to the badge denominator. LOW, cosmetic.
-5. The context-window table is best effort: claude rows 200k against a binary-reported 1M for opus-5/sonnet-5, gpt-5 400k against 272k, muse. LOW.
-6. The binary contract (env var read before settings) has no CI job; the manual binary test is documented in `cli-adapters.md`. A form warning for a `cliVersion` pin below 2.1.75 (where the env var first appears) is not built; no row is pinned below it.
-
-Added 2026-12-25 (T838/T813 driver, PR 1660), PRE-EXISTING, low:
-
-7. `worker/src/cli-adapters/base-adapter.ts` ~:250, ~:261: token windows are emitted with no range check, so a hand-edited 0 or 50 reaches the CLI and records nothing (PR 1660 range-checked only the percent lever).
-8. `worker/src/step-engine/step-context-usage.ts`, codex with no setting: codex still compacts at 90% of nominal, but the badge divides by the 95% reported window, so "left" reads a few points high. Rows without a setting are left unchanged on purpose: needs a decision.
 
 ### T812 · design · persona markers: nothing tells a Haive marker from a forged one
 
@@ -4779,6 +4738,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T813 item 7 + T847 (three 2026-12-25 items) — token compaction windows outside 100,000-10,000,000 are not emitted; the spec re-review keeps its dimension scope; generic `refuter` and `qa-verify` seats; `adversarialQaRuns` hides 08d seats where 08d is skipped; T813 items 1, 3, 5, 6, 8 and T847's upgrade-offer design item stay [parked: diminishing returns] (resume on a user report) — PR #1680 (`524361638`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
 T910 — a Retry of onboarding 08 or 09_3 before the onboarding commit keeps the earlier run's KB writes in HEAD: both record each KB write and removal in task_events (`onboarding.kb_writes`, hidden in Activity) and 12 stages them; T911 filed (TASKS_01) — PR #1668 (`85e230492`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (rebased once over an `activity-events.ts` conflict); shared touched
 
