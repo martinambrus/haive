@@ -105,6 +105,52 @@ describe('project state push into a feature worktree', () => {
     ).toBe('');
     expect(await readFile(path.join(target, 'notes'), 'utf8')).toBe('unstaged\n');
   });
+  it('holds a push while an operation is open in the worktree git dir alone', async () => {
+    const { source, target } = await fixture();
+    await state(source, ['new/**']);
+    const mark = await git(target, ['rev-parse', '--git-path', 'MERGE_HEAD']);
+    await writeFile(mark, `${await git(target, ['rev-parse', 'HEAD'])}\n`);
+    const before = await git(target, ['rev-parse', 'HEAD']);
+    await expect(
+      commitProjectStatePush(tx, {
+        repositoryId: null,
+        sourcePath: source,
+        targetPath: target,
+        identity,
+      }),
+    ).rejects.toThrow('project state push held by open git operation');
+    expect(await git(target, ['rev-parse', 'HEAD'])).toBe(before);
+  });
+  it('holds a push while a sequence is open in the worktree git dir', async () => {
+    const { source, target } = await fixture();
+    await state(source, ['new/**']);
+    await mkdir(await git(target, ['rev-parse', '--git-path', 'sequencer']));
+    const before = await git(target, ['rev-parse', 'HEAD']);
+    await expect(
+      commitProjectStatePush(tx, {
+        repositoryId: null,
+        sourcePath: source,
+        targetPath: target,
+        identity,
+      }),
+    ).rejects.toThrow('project state push held by open git operation');
+    expect(await git(target, ['rev-parse', 'HEAD'])).toBe(before);
+  });
+  it('pushes past a REBASE_HEAD left in the worktree git dir by a finished rebase', async () => {
+    const { source, target } = await fixture();
+    await state(source, ['new/**']);
+    const mark = await git(target, ['rev-parse', '--git-path', 'REBASE_HEAD']);
+    await writeFile(mark, `${await git(target, ['rev-parse', 'HEAD'])}\n`);
+    await commitProjectStatePush(tx, {
+      repositoryId: null,
+      sourcePath: source,
+      targetPath: target,
+      identity,
+    });
+    expect(
+      await git(target, ['show', 'HEAD:.haive-data/state/settings/scope-exclude-globs.json']),
+    ).toContain('new/**');
+  });
   it('refuses a feature file edited after put-back without overwriting it', async () => {
     const { source, target } = await fixture();
     await state(source, ['team/**']);

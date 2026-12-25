@@ -196,19 +196,7 @@ async function checkTreeChanges(
   );
   if (branch !== `refs/heads/${setup.branchName}`) refuse('the worktree is on a different branch');
   const marker = await gitOperationMarker(dir, ctx.repoPath);
-  // A multi-commit sequence can be between commits, without a *_HEAD pseudoref.
-  const sequencer = await command(
-    dir,
-    ['rev-parse', '--git-path', 'sequencer'],
-    'could not read Git operation state',
-  );
-  if (
-    marker ||
-    (await lstatNoFollow(ctx.repoPath, relative(ctx.repoPath, resolve(dir, sequencer)), {
-      strict: true,
-    }))
-  )
-    refuse(`a Git operation is open (${marker ?? 'sequencer'})`);
+  if (marker) refuse(`a Git operation is open (${marker})`);
   const liveHead = await gitRun(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
   if (liveHead.code === 0) {
     if (liveHead.stdout.trim() !== head) refuse('the worktree commit changed');

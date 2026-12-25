@@ -233,8 +233,7 @@ A pathspec is `:(literal)`
 and the changed list is read with `--no-renames`, since a detected rename would name only the new
 path and leave the deletion out. A merge, rebase, cherry-pick or revert in progress is refused,
 which fails the step loudly (git's own `--only` refuses only a merge or a cherry-pick). The hold
-reads the state entries `gitOperationMarker` shares with the plan mirror, except `REBASE_HEAD`:
-git can leave it behind after a finished rebase, and a live rebase has a state directory. A state
+reads the state entries `gitOperationMarker` shares with the plan mirror. A state
 that cannot be read, a git dir outside the repository among them, is refused too. The first commit
 of a repository 12 or 03 had to `git init` is the one exception, as above.
 

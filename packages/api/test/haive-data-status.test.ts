@@ -621,11 +621,11 @@ describe('the checkout', () => {
 describe('an open git operation', () => {
   it.each([
     ['MERGE_HEAD', 'file'],
-    ['REBASE_HEAD', 'file'],
     ['rebase-merge', 'directory'],
     ['rebase-apply', 'directory'],
     ['CHERRY_PICK_HEAD', 'file'],
     ['REVERT_HEAD', 'file'],
+    ['sequencer', 'directory'],
   ] as const)('holds on %s', async (entry, kind) => {
     const target = path.join(root, '.git', entry);
     if (kind === 'file') await writeFile(target, `${git('rev-parse', 'HEAD').trim()}\n`);
@@ -649,9 +649,45 @@ describe('an open git operation', () => {
     expect((await status()).holds.save).toEqual([{ code: 'git_operation' }]);
   });
 
+  it('holds nothing after a conflicted rebase that finished, though git leaves REBASE_HEAD', async () => {
+    git('checkout', '-q', '-b', 'other');
+    await put('a.txt', 'theirs\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'theirs');
+    git('checkout', '-q', 'main');
+    await put('a.txt', 'ours\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'ours');
+    expect(() => git('rebase', 'other')).toThrow();
+    await put('a.txt', 'resolved\n');
+    git('add', 'a.txt');
+    git('-c', 'core.editor=true', 'rebase', '--continue');
+    expect(git('rev-parse', '--verify', 'REBASE_HEAD')).not.toBe('');
+    expect((await status()).holds).toEqual(CLEAN_HOLDS);
+  });
+
+  it('holds between the commits of a multi-commit cherry-pick resolved with git commit', async () => {
+    git('checkout', '-q', '-b', 'other');
+    await put('a.txt', 'theirs\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'theirs');
+    await put('b.txt', 'more\n');
+    git('add', 'b.txt');
+    git('commit', '-q', '-m', 'more');
+    git('checkout', '-q', 'main');
+    await put('a.txt', 'ours\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'ours');
+    expect(() => git('cherry-pick', 'other~1', 'other')).toThrow();
+    await put('a.txt', 'resolved\n');
+    git('add', 'a.txt');
+    git('commit', '-q', '-m', 'resolved');
+    expect((await status()).holds.save).toEqual([{ code: 'git_operation' }]);
+  });
+
   it('ignores a branch or tag named like a pseudoref', async () => {
     git('branch', 'MERGE_HEAD');
-    git('tag', 'REBASE_HEAD');
+    git('tag', 'REVERT_HEAD');
     expect((await status()).holds).toEqual(CLEAN_HOLDS);
   });
 

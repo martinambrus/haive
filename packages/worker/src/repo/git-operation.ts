@@ -34,9 +34,8 @@ export async function gitOperationMarker(
   repoPath: string,
   anchor = repoPath,
   gitCwd = repoPath,
-  entries: readonly string[] = GIT_OPERATION_STATE_ENTRIES,
 ): Promise<string | null> {
-  for (const ref of entries) {
+  for (const ref of GIT_OPERATION_STATE_ENTRIES) {
     const located = await gitRun(gitCwd, ['rev-parse', '--git-path', ref]);
     if (located.code !== 0) {
       if ((await gitWorkspaceStatus(repoPath)) === 'absent') return null;

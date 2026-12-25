@@ -61,16 +61,16 @@ afterEach(async () => {
 
 it.each([
   'MERGE_HEAD',
-  'REBASE_HEAD',
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
   'rebase-merge',
   'rebase-apply',
+  'sequencer',
 ])(
   'reports the forced %s hold with outbox, lease, checkout holder and porcelain v2 branch status',
   async (marker) => {
     const entry = join(repo, '.git', marker);
-    if (marker.startsWith('rebase-')) await mkdir(entry);
+    if (marker.startsWith('rebase-') || marker === 'sequencer') await mkdir(entry);
     else await writeFile(entry, git('rev-parse', 'HEAD'));
     const refresh = { outcome: 'held', reason: 'git_operation' } as const;
     const snapshot = await projectStateSweepDiagnostic(fixture(), 'repo', refresh);
