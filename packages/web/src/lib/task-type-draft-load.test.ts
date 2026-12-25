@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { PROMPT_STEP_DRAFTABLE_KEYS, pickTaskTypeDraft } from '@haive/shared/modularity';
 import type { PromptStepEntry } from '@haive/shared/modularity';
 import {
+  droppedJudging,
   editorStateForAgent,
   loadDraftIntoEditor,
+  untickedNewSteps,
   type DraftEditorState,
 } from './task-type-draft-load';
 
@@ -360,5 +362,26 @@ describe('editorStateForAgent', () => {
       stepLoopLimitDefaults: { '07b-phase-4-validate': 5 },
     });
     expect(pickTaskTypeDraft(sent).draft.promptSteps).toEqual(draft().promptSteps);
+  });
+});
+
+describe('the "Judges the change" ticks a draft dropped', () => {
+  const ticked = (slug: string) => entry({ slug, judgesChange: true });
+  const plain = (slug: string) => entry({ slug });
+
+  it('keeps asking until as many new steps carry the box as lost it', () => {
+    const dropped = droppedJudging(
+      { a: ticked('a'), b: ticked('b') },
+      { c: plain('c'), d: plain('d') },
+    )!;
+    expect(dropped).toEqual({ lost: ['a', 'b'], added: ['c', 'd'] });
+    expect(untickedNewSteps(dropped, { c: ticked('c'), d: plain('d') })).toEqual(['d']);
+    expect(untickedNewSteps(dropped, { c: ticked('c'), d: ticked('d') })).toEqual([]);
+  });
+
+  it('is nothing without both a lost tick and a new step', () => {
+    expect(droppedJudging({ a: ticked('a') }, {})).toBeNull();
+    expect(droppedJudging({ a: plain('a') }, { c: plain('c') })).toBeNull();
+    expect(droppedJudging({ a: ticked('a') }, { a: ticked('a'), c: plain('c') })).toBeNull();
   });
 });

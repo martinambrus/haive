@@ -106,6 +106,40 @@ export function loadDraftIntoEditor(
   };
 }
 
+/** A draft names a step by its slug alone and cannot carry the "Judges the change" box, so a step
+ *  it renamed comes back unticked and nothing says which new slug was which. */
+export interface DroppedJudging {
+  lost: string[];
+  added: string[];
+}
+
+/** The ticked steps loaded drafts no longer have and the slugs they brought in, or null without
+ *  both. An earlier note that is still owed the box carries into the next load. */
+export function droppedJudging(
+  before: PromptSteps,
+  after: PromptSteps,
+  earlier: DroppedJudging | null = null,
+): DroppedJudging | null {
+  const owed = earlier && untickedNewSteps(earlier, before).length > 0 ? earlier : null;
+  const lost = Object.keys(before).filter(
+    (slug) => before[slug]!.judgesChange && !Object.hasOwn(after, slug),
+  );
+  const added = Object.keys(after).filter((slug) => !Object.hasOwn(before, slug));
+  const all = {
+    lost: [...new Set([...(owed?.lost ?? []), ...lost])],
+    added: [...new Set([...(owed?.added ?? []), ...added])],
+  };
+  return all.lost.length > 0 && all.added.length > 0 ? all : null;
+}
+
+/** The new steps that may be a renamed ticked one and still lack the box; none once as many as were
+ *  lost carry it. */
+export function untickedNewSteps(dropped: DroppedJudging, steps: PromptSteps): string[] {
+  const held = dropped.added.filter((slug) => Object.hasOwn(steps, slug));
+  const ticked = held.filter((slug) => steps[slug]!.judgesChange).length;
+  return ticked < dropped.lost.length ? held.filter((slug) => !steps[slug]!.judgesChange) : [];
+}
+
 const text = (value: unknown): string => (isText(value) ? value : '');
 
 export function editorStateForAgent(editor: DraftEditorState): Record<string, unknown> {

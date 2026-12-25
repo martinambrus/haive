@@ -5,6 +5,7 @@ import type { AdminTaskType } from '@/lib/api-client';
 import { FormRenderer } from '@/components/form-renderer';
 import { TaskTypeComposer } from '@/components/task-type-composer';
 import { Button, FormError } from '@/components/ui';
+import { InlineMarkdown } from './markdown/inline-markdown';
 import { draftStorageKey, TaskTypeCreatorPanel } from './task-type-creator-panel';
 import { TaskTypeDeleteDialog } from './task-type-delete-dialog';
 import { TaskTypeEditor } from './task-type-editor';
@@ -190,6 +191,8 @@ async function mount(slug: string | null = 'tt-x') {
     if (!el) throw new Error('no composer rendered');
     return el as unknown as ReactElement<{
       stepIds: string[];
+      promptSteps: Record<string, { judgesChange?: true }>;
+      onPromptStepsChange: (steps: Record<string, unknown>) => void;
       onStepIdsChange: (ids: string[]) => void;
       onLoopLimitsChange: (limits: Record<string, number>) => void;
     }>;
@@ -222,6 +225,10 @@ async function mount(slug: string | null = 'tt-x') {
     panel,
     failure,
     text: () => textOf(tree),
+    notes: () =>
+      flatten(tree).flatMap((e) =>
+        e.type === InlineMarkdown ? [(e.props as unknown as { body: string }).body] : [],
+      ),
     draw,
     load: (draft: Record<string, unknown>) => {
       const el = panel();
@@ -647,6 +654,87 @@ describe('TaskTypeEditor loading a draft', () => {
       displayName: 'Second',
     });
     expect(view.composer().props.stepIds).toEqual(['custom.second-draft.list']);
+  });
+});
+
+describe('TaskTypeEditor loading a draft over a step marked as judging the change', () => {
+  const JUDGING: AdminTaskType = {
+    ...WITH_TOOLS,
+    promptSteps: {
+      list: { ...WITH_TOOLS.promptSteps!.list!, tools: [], judgesChange: true },
+    },
+  };
+  const drafted = (slug: string) => ({
+    slug,
+    title: 'Drafted step',
+    template: 'List every TODO for {{task.title}}.',
+    capabilities: ['tool_use'],
+    timeoutMs: 300_000,
+  });
+  const renamed = () =>
+    promptDraft('tt-x', {
+      stepIds: ['custom.tt-x.scan'],
+      promptSteps: { scan: drafted('scan') },
+    });
+  const about = (notes: string[]) => notes.filter((n) => n.includes('Judges the change'));
+  const open = async () => {
+    api.getAdminTaskType.mockResolvedValue({
+      taskType: JUDGING,
+      availability: AVAILABLE,
+      compositionIssues: [],
+    });
+    return mount();
+  };
+
+  it('says the box was not carried to a renamed step, naming the old and the new one', async () => {
+    const view = await open();
+    expect(about(view.notes())).toEqual([]);
+    view.load(renamed());
+    expect(view.composer().props.promptSteps.scan?.judgesChange).toBeUndefined();
+    const notes = about(view.notes());
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('`list`');
+    expect(notes[0]).toContain('`scan`');
+  });
+
+  it('drops the note once the box is ticked on the new step', async () => {
+    const view = await open();
+    view.load(renamed());
+    const steps = view.composer().props.promptSteps;
+    view.composer().props.onPromptStepsChange({ scan: { ...steps.scan, judgesChange: true } });
+    view.draw();
+    expect(about(view.notes())).toEqual([]);
+  });
+
+  it('keeps the box, and says nothing, on a step the draft did not rename', async () => {
+    const view = await open();
+    view.load(promptDraft('tt-x'));
+    expect(view.composer().props.promptSteps.list?.judgesChange).toBe(true);
+    expect(about(view.notes())).toEqual([]);
+  });
+
+  it('says nothing when the draft removes the step and adds none', async () => {
+    const view = await open();
+    view.load(promptDraft('tt-x', { stepIds: [IMPLEMENT], promptSteps: {} }));
+    expect(about(view.notes())).toEqual([]);
+  });
+
+  it('keeps the note through a further load while the renamed step still lacks the box', async () => {
+    const view = await open();
+    view.load(renamed());
+    view.load(renamed());
+    const notes = about(view.notes());
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('`scan`');
+  });
+
+  it('forgets the note when the stored type is loaded again', async () => {
+    api.updateTaskType.mockRejectedValue(refusal(THEIRS));
+    const view = await open();
+    view.load(renamed());
+    await view.save({ ...FLAT, displayName: 'Drafted name' });
+    await view.clickReload();
+    expect(about(view.notes())).toEqual([]);
   });
 });
 
