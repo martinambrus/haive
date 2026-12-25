@@ -929,6 +929,7 @@ it.each([
   ['statement starts', 'it(\n'.repeat(20_000)],
   ['chains', '})->a()'.repeat(20_000)],
   ['blank space', ' '.repeat(100_000) + '\n'.repeat(100_000) + '#['.repeat(20_000)],
+  ['unclosed heredocs', '<<<A\n'.repeat(80_000)],
 ])('many Pest and attribute openings (%s) do not stall', { timeout: 5_000 }, (_, text) => {
   expect(scanCheckFile('tests/ATest.php', '', text)).toEqual([]);
 });
