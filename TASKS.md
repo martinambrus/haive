@@ -1815,7 +1815,7 @@ PRE-EXISTING. When an admin switches direct browser access off, a running app or
 
 ### T963 · bug · A pass taken over by recovery can still write its step row or send a run
 
-status: open 2026-12-25 · kind: fix · found: T961 driver (TASKS_02, PR 1740), from reading the code, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:06Z · last: 2026-12-25T23:06Z · (base main; stacked on PR 1740) · was: open 2026-12-25 · kind: fix · found: T961 driver (TASKS_02, PR 1740), from reading the code, not reproduced · priority: P3
 
 PRE-EXISTING. The runner's own row writes and run inserts (`packages/worker/src/step-engine/step-ownership.ts` ~:15 `owned`, ~:114, ~:120 `insertOwnedRun`) check the step's status only, not the task's epoch, so a pass whose task a recovery took over (new epoch, same step still `running`) could still write its row or send a CLI run. PR 1740's module guard checks the epoch; the runner's own fence does not. Fix: add the epoch to those fences where the pass has one (`taskWriteTarget`), as the guard does. Control: a pass at an old epoch on a still-running step fails its row write and run insert with `StepSupersededError`. Read `docs/architecture/worker-restarts.md` first.
 
