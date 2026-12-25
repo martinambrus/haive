@@ -68,12 +68,15 @@ const RUNNING_USAGE_INTERVAL_MS = 1500;
  *  real run's handshake also boots the task's MCP servers, hence the generous margin. */
 const CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS = 5 * 60 * 1000;
 
-/** What the CLI's own stream error code says about the failure; no key when it says nothing. */
+/** What the CLI's own stream says about the failure, from its error code or a refusal's
+ *  stop_reason; no key when it says nothing. */
 function streamFailureFlags(
   collector: ReturnType<typeof createStreamJsonCollector>,
 ): Pick<ExecutionOutcome, 'streamErrorCode' | 'streamFailureClass'> {
   const streamErrorCode = collector.getAssistantErrorCode();
-  const streamFailureClass = fatalClassFromStreamErrorCode(streamErrorCode);
+  const streamFailureClass =
+    fatalClassFromStreamErrorCode(streamErrorCode) ??
+    (collector.hadRefusal() ? 'content_filter' : null);
   return {
     ...(streamErrorCode !== null ? { streamErrorCode } : {}),
     ...(streamFailureClass ? { streamFailureClass } : {}),

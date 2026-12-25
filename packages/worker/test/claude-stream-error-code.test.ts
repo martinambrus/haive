@@ -482,3 +482,126 @@ describe('T747 failing-turn controls', () => {
     expect(outcome).not.toHaveProperty('authFailure');
   });
 });
+
+/** The API answers a refusal with HTTP 200 and `stop_reason: "refusal"`; `category` and
+ *  `explanation` may be null and the content is empty when refused before any output. */
+const reply = (content: unknown[], stopReason: string | null, extra = {}) =>
+  line({
+    type: 'assistant',
+    message: {
+      id: 'msg_1',
+      model: 'claude-opus-5-5',
+      role: 'assistant',
+      content,
+      stop_reason: stopReason,
+      stop_details:
+        stopReason === 'refusal' ? { type: 'refusal', category: null, explanation: null } : null,
+    },
+    parent_tool_use_id: null,
+    ...extra,
+  });
+const turnEnd = (text: string | undefined, stopReason: string | null, extra = {}) =>
+  line({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    stop_reason: stopReason,
+    ...(text === undefined ? {} : { result: text }),
+    ...extra,
+  });
+const textBlock = (text: string) => [{ type: 'text', text }];
+
+describe('a refusal is classified by stop_reason, on exit 0 too', () => {
+  const expectRefused = (
+    outcome: { streamFailureClass?: ProviderFatalClass },
+    message: string | null,
+  ) => {
+    expect(outcome.streamFailureClass).toBe('content_filter');
+    expect(message?.startsWith(PROVIDER_FATAL_HEADLINES.content_filter)).toBe(true);
+    expect(fatalClassFromMessage(message)).toBe('content_filter');
+  };
+
+  it.each([
+    ['the reply and the result', reply([], 'refusal') + turnEnd('', 'refusal')],
+    ['the reply alone', reply([], 'refusal') + turnEnd('', null)],
+    ['the result alone, with no reply', turnEnd('', 'refusal')],
+  ])('with no content, named by %s', async (_where, turn) => {
+    const { outcome, message } = await run(initLine + turn, 0);
+    expectRefused(outcome, message);
+  });
+
+  it('after partial text, keeping the text as raw output', async () => {
+    const stdout =
+      initLine +
+      reply(textBlock('partial'), null) +
+      reply([], 'refusal') +
+      turnEnd('partial', 'refusal');
+    const { outcome, message } = await run(stdout, 0);
+    expect(outcome.rawOutput).toBe('partial');
+    expectRefused(outcome, message);
+  });
+
+  it('with no result text, not as a stream that ended early', async () => {
+    const { outcome, message } = await run(initLine + turnEnd(undefined, 'refusal'), 0);
+    expectRefused(outcome, message);
+    expect(message).toContain('stop_reason "refusal"');
+    expect(message).not.toContain('stream ended prematurely');
+  });
+
+  it('on a failing exit', async () => {
+    const stdout = initLine + reply([], 'refusal') + turnEnd('', 'refusal', { is_error: true });
+    const { outcome, message } = await run(stdout, 1);
+    expectRefused(outcome, message);
+  });
+
+  it('when a message the CLI authored follows it', async () => {
+    const stdout = initLine + reply([], 'refusal') + assistant('API Error') + failedResult('x');
+    const { outcome, message } = await run(stdout, 1);
+    expectRefused(outcome, message);
+  });
+
+  it('when plain stdout follows the refused result', async () => {
+    const stdout = initLine + turnEnd('', 'refusal') + 'Shutting down\n';
+    const { outcome, message } = await run(stdout, 0);
+    expectRefused(outcome, message);
+  });
+
+  it('when the refused turn is a steered later one', async () => {
+    const stdout =
+      initLine +
+      reply(textBlock('first'), 'end_turn') +
+      turnEnd('first', 'end_turn') +
+      initLine +
+      reply([], 'refusal') +
+      turnEnd('', 'refusal');
+    const { outcome, message } = await run(stdout, 0);
+    expectRefused(outcome, message);
+  });
+
+  it('not when a later model reply answered', async () => {
+    const stdout =
+      initLine +
+      reply([], 'refusal') +
+      reply(textBlock('answer'), 'end_turn') +
+      turnEnd('answer', 'end_turn');
+    const { outcome, message } = await run(stdout, 0);
+    expect(outcome.streamFailureClass).toBeUndefined();
+    expect(message).toBeNull();
+  });
+
+  it('not when only a sub-agent was refused', async () => {
+    const stdout =
+      initLine +
+      reply(textBlock('main'), null) +
+      reply([], 'refusal', { parent_tool_use_id: 'toolu_sub' }) +
+      turnEnd('main', 'end_turn');
+    const { outcome, message } = await run(stdout, 0);
+    expect(outcome.streamFailureClass).toBeUndefined();
+    expect(message).toBeNull();
+  });
+
+  it.each([137, 130, 143])('not on a killed run, exit %i', async (exitCode) => {
+    const { message } = await run(initLine + reply([], 'refusal'), exitCode);
+    expect(message).toBe('CLI process was stopped before it finished (cancelled or timed out).');
+  });
+});

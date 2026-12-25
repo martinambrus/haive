@@ -42,6 +42,8 @@ interface StreamJsonCollector {
   hadResultError: () => boolean;
   /** The `error` string of the last top-level assistant event, or null. Call after getResult(). */
   getAssistantErrorCode: () => string | null;
+  /** The last turn ended in a refusal (`stop_reason: "refusal"`). */
+  hadRefusal: () => boolean;
   /** Bounded text of the latest turn's top-level assistant events, result and non-JSON stdout. */
   getFailureText: () => string;
   /** Concatenation of every text block from assistant events. Lets us cross-check
@@ -140,6 +142,9 @@ export function createStreamJsonCollector(
   // `error` of the last top-level assistant event. Every top-level assistant event overwrites it,
   // so a run that hit the error and then recovered does not carry it; a sub-agent turn is ignored.
   let lastAssistantError: string | null = null;
+  // The last top-level reply ended in `stop_reason: "refusal"`. A message the CLI authored
+  // (`<synthetic>`) is not a reply, so it never clears one.
+  let replyRefused = false;
   let failureText = '';
   // The next diagnostic event starts a new turn, even when no second init is emitted.
   let failureTurnEnded = false;
@@ -199,6 +204,7 @@ export function createStreamJsonCollector(
     clearResultFailure();
     lastRateLimit = null;
     lastAssistantError = null;
+    replyRefused = false;
     failureText = '';
   }
 
@@ -217,8 +223,8 @@ export function createStreamJsonCollector(
       // The CLI's own plain stdout is diagnostic output, unlike nested JSON tool payloads.
       // After a failed result it can also be shutdown output: keep that result's structural
       // diagnosis until a parsed event proves another turn started. A successful result's
-      // answer must not leak into a later plain stdout failure.
-      if (lastResultSubtype === 'success' && !resultIsError) beginFailureTurn();
+      // answer must not leak into a later plain stdout failure; a refused one counts as failed.
+      if (lastResultSubtype === 'success' && !resultIsError && !refused()) beginFailureTurn();
       appendFailureText(line + '\n');
       return;
     }
@@ -468,6 +474,10 @@ export function createStreamJsonCollector(
     if (type === 'assistant') {
       if (event.parent_tool_use_id == null) {
         lastAssistantError = typeof event.error === 'string' ? event.error : null;
+        const reply = record(event.message);
+        if (reply?.stop_reason === 'refusal') replyRefused = true;
+        else if (typeof reply?.model !== 'string' || !isPlaceholderModel(reply.model))
+          replyRefused = false;
       }
       const message = record(event.message);
       const id = typeof message?.id === 'string' && message.id.trim() ? message.id : null;
@@ -567,6 +577,11 @@ export function createStreamJsonCollector(
     }
   }
 
+  /** A refusal is a 200 reply, so `stop_reason` is its only signal, on a reply or on the result. */
+  function refused(): boolean {
+    return replyRefused || lastResultStopReason === 'refusal';
+  }
+
   return {
     onChunk(chunk: string): void {
       buffer += chunk;
@@ -597,6 +612,7 @@ export function createStreamJsonCollector(
       )
         return null;
       if (eventCount === 0) return null;
+      if (refused()) return 'LLM refused the request (stop_reason "refusal")';
       if (lastResultSubtype && lastResultSubtype !== 'success') {
         const cls =
           lastResultStopReason === 'max_tokens'
@@ -656,6 +672,9 @@ export function createStreamJsonCollector(
     },
     hadResultError(): boolean {
       return resultIsError;
+    },
+    hadRefusal(): boolean {
+      return refused();
     },
     getAssistantErrorCode(): string | null {
       return lastAssistantError;

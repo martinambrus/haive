@@ -190,7 +190,8 @@ export function interpretCliFailure(
       return buildProviderFatalMessage(agy.class, providerName, formatAuthDetail(agy.detail));
     }
   }
-  if (result.exitCode === 0) return existing;
+  // A refusal is a 200 reply the CLI can exit 0 on, so it alone is classified there.
+  if (result.exitCode === 0 && result.streamFailureClass !== 'content_filter') return existing;
   if (result.exitCode === null || CLI_TERMINATION_EXIT_CODES.has(result.exitCode)) {
     // A kill that already identified ITSELF keeps its headline. Both self-identified kills are
     // the same transient class as the generic sentence below, and both are distinguished from it
