@@ -165,7 +165,8 @@ it.each([
         findFirst: async () => ({
           id: PROVIDER,
           userId: USER,
-          name: 'claude-code',
+          // antigravity's config reaches the container over stdin, which this fake records.
+          name: 'antigravity',
           enabled: true,
           authMode: 'subscription',
           isolateAuth: false,

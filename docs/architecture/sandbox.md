@@ -1095,6 +1095,19 @@ This detaches the clients, preserving the normal two-minute tmux/container grace
 failure is logged after commit and does not fail the PATCH or DELETE; existing sessions can then
 remain open, while the connect gate still refuses new attachments to a disabled or deleted row.
 
+## Terminal MCP servers
+
+A new shell gets Haive's `filesystem` server, and the `git` server where the repository root has a
+`.git` directory, in the form its CLI reads without a flag (`writeMcpConfigInto`). A claude-binary
+CLI (claude-code, zai, ollama, muse, openrouter) gets them merged into `~/.claude.json`, its
+user-scope config. The agent sandbox's route does not work in a terminal: nothing passes
+`--mcp-config` to a CLI a person types, and `/haive` is root-owned in the image, so the earlier write
+to `/haive/mcp.json` failed without a word. The file is in the container's own home, outside every
+login mount. Codex and grok register the servers with their own `mcp add`, gemini merges them into
+its settings file, antigravity gets its own `mcp_config.json`, and amp takes none. A write that fails
+is logged and the shell still opens. The list carries no token: the servers that hold one (RAG, DDEV)
+and the custom-tool and integration servers are wired into agent runs only.
+
 ## The task's current worktree
 
 `tasks.worktree_branch` and `worktree_path` are written once, by 01-worktree-setup, and kept as an

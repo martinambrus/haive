@@ -7,7 +7,6 @@ import { eq } from 'drizzle-orm';
 import Docker from 'dockerode';
 import { schema, type Database } from '@haive/database';
 import {
-  CLAUDE_MCP_CONFIG_PATH,
   buildMcpAddArgv,
   buildMcpConfigForCli,
   resolveStdioMcpServers,
@@ -46,6 +45,10 @@ import { shellQuote } from '../sandbox/shell-quote.js';
 import { TerminalProviderDisabledError } from './provider-disabled-error.js';
 
 const log = logger.child({ module: 'terminal-container' });
+
+/** claude's user-scope config: its first-run state, and under `mcpServers` the servers it offers in
+ *  every directory. It is in the container's own home, outside every login mount. */
+const CLAUDE_USER_CONFIG_PATH = `${SANDBOX_USER_HOME}/.claude.json`;
 
 /** In-container path + source of the git credential helper used by repo-scope
  *  terminals. Dependency-free Node ESM. On `get`, it POSTs the repo-scoped
@@ -157,8 +160,8 @@ export interface EnsureShellContainerOpts {
    *  this carries the read-only `.git` the cli-exec sandboxes get (`repoGitDataBoundary`); a REPO
    *  shell passes none, because committing and pushing from there is what it is for. */
   nestedMounts?: DockerVolumeMount[];
-  /** MCP servers configured for this user/task. Written into the container
-   *  at /haive/mcp.json before the first attach so claude/zai pick it up. */
+  /** MCP servers configured for this user/task, put into the CLI's own config before the first
+   *  attach (see writeMcpConfigInto). */
   mcpServers: McpServerSpec[];
   /** Directories the interactive shell can start in (repo root + task
    *  worktree). Seeded as trusted for claude-family CLIs so a fresh container
@@ -692,11 +695,10 @@ async function seedClaudeInteractiveState(
   workdirs: string[],
 ): Promise<void> {
   if (getCliProviderMetadata(cliName).defaultExecutable !== 'claude') return;
-  const targetPath = `${SANDBOX_USER_HOME}/.claude.json`;
   const dirs = [...new Set(workdirs.filter((d) => d.length > 0))];
   const script = [
     'const fs = require("fs");',
-    `const p = ${JSON.stringify(targetPath)};`,
+    `const p = ${JSON.stringify(CLAUDE_USER_CONFIG_PATH)};`,
     `const dirs = ${JSON.stringify(dirs)};`,
     'let cur = {};',
     'try { cur = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (err) { cur = {}; }',
@@ -725,7 +727,9 @@ async function seedClaudeInteractiveState(
  * time a Terminal tab is opened.
  *
  * `McpConfigFile.delivery` decides which of the two paths applies, so a new provider inherits the
- * rule instead of re-deriving it.
+ * rule instead of re-deriving it. The claude binary is the exception: the sandbox hands it a file
+ * through `--mcp-config`, which nothing passes to a CLI a person types, so here it is merged into
+ * its user-scope config.
  *
  * Deliberately does NOT reconcile like the per-task merge does: removing servers here would fight
  * the user's own config. Where the home is the user volume, Haive's entries therefore persist there
@@ -739,49 +743,23 @@ async function writeMcpConfigInto(
   servers: McpServerSpec[],
 ): Promise<void> {
   const config = buildMcpConfigForCli(cliName, servers, SANDBOX_USER_HOME);
-  const targetPath = config?.path ?? CLAUDE_MCP_CONFIG_PATH;
-  const targetContent = config?.content ?? JSON.stringify({ mcpServers: {} }, null, 2);
+  // Null for amp, which takes no MCP config, and for no servers.
+  if (!config) return;
 
-  if (config?.delivery === 'cli-merge') {
+  if (getCliProviderMetadata(cliName).defaultExecutable === 'claude') {
+    await mergeMcpServersIntoJson(docker, containerName, CLAUDE_USER_CONFIG_PATH, servers);
+    return;
+  }
+  if (config.delivery === 'cli-merge') {
     await addMcpServersViaCli(docker, containerName, cliName, servers);
     return;
   }
-  if (config?.delivery === 'volume-merge') {
-    await mergeMcpServersIntoJson(docker, containerName, targetPath, servers);
+  if (config.delivery === 'volume-merge') {
+    await mergeMcpServersIntoJson(docker, containerName, config.path, servers);
     return;
   }
 
-  const container = docker.getContainer(containerName);
-  const parent = parentDir(targetPath);
-  if (parent && parent !== '/' && parent !== '') {
-    const mk = await container.exec({
-      Cmd: ['sh', '-c', `mkdir -p ${shellQuote(parent)}`],
-      AttachStdout: true,
-      AttachStderr: true,
-    });
-    const stream = await mk.start({ hijack: true, stdin: false });
-    await new Promise<void>((resolve, reject) => {
-      stream.on('end', () => resolve());
-      stream.on('error', (err) => reject(err));
-      // Critical: resume() drains the stream so 'end' fires. Without it the
-      // exec hangs forever — we hit this exact bug shipping the first cut.
-      stream.resume();
-    });
-  }
-  const write = await container.exec({
-    Cmd: ['sh', '-c', `cat > ${shellQuote(targetPath)}`],
-    AttachStdin: true,
-    AttachStdout: true,
-    AttachStderr: true,
-  });
-  const wstream = await write.start({ hijack: true, stdin: true });
-  wstream.write(targetContent);
-  wstream.end();
-  await new Promise<void>((resolve, reject) => {
-    wstream.on('end', () => resolve());
-    wstream.on('error', (err) => reject(err));
-    wstream.resume();
-  });
+  await writeFileInto(docker, containerName, config.path, config.content);
 }
 
 /** Register each server with the CLI's own `mcp add`, which merges into its config file instead
@@ -809,9 +787,9 @@ async function addMcpServersViaCli(
 }
 
 /** Deep-merge `mcpServers` into a JSON config the CLI shares with its own settings (gemini's
- *  settings.json holds `selectedAuthType` in the same file). Mirrors the per-task merge in
- *  task-auth-volume.ts; a parse failure replaces rather than throws, since a corrupt settings
- *  file would otherwise wedge every terminal for that provider. */
+ *  settings.json holds `selectedAuthType`, claude's user config its first-run state). Mirrors the
+ *  per-task merge in task-auth-volume.ts; a parse failure replaces rather than throws, since a
+ *  corrupt settings file would otherwise wedge every terminal for that provider. */
 async function mergeMcpServersIntoJson(
   docker: Docker,
   containerName: string,
