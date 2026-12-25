@@ -758,6 +758,10 @@ it.each([
     [TASK_CLI, PICKED_CLI],
   ],
   ['08d-adversarial-qa', 'qa-verify:execute', true, { verifyLensCount: 1 }, [TASK_CLI]],
+  ['08c-code-review', 'refuter', true, { refuteLensCount: 1 }, [TASK_CLI, PICKED_CLI]],
+  ['08c-code-review', 'refuter', true, { refuteLensCount: 3 }, [TASK_CLI]],
+  ['08d-adversarial-qa', 'qa-verify', true, { verifyLensCount: 3 }, [TASK_CLI, PICKED_CLI]],
+  ['08d-adversarial-qa', 'qa-verify', true, { verifyEnabled: false }, [TASK_CLI]],
 ])(
   'listing follows the panel settings %s stored at detect (%s, live on=%s)',
   async (stepId, seat, liveOn, detectOutput, expected) => {

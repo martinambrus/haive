@@ -5,6 +5,7 @@ import {
   REVIEW_LENS_SEAT_IDS,
   VERIFIER_SEAT_IDS,
   STEP_MINING_SEATS,
+  adversarialQaRuns,
   adversarySeatRuns,
   codeReviewSeatRuns,
   refuterSeatRuns,
@@ -30,6 +31,20 @@ describe('codeReviewSeatRuns', () => {
       (REVIEW_LENS_SEAT_IDS as readonly string[]).includes(id),
     );
     expect(registered).toEqual([...REVIEW_LENS_SEAT_IDS]);
+  });
+});
+
+describe('adversarialQaRuns', () => {
+  it.each([
+    ['poc', true],
+    ['standard', true],
+    ['enterprise', true],
+    ['none', false],
+    ['', false],
+    [null, false],
+    [undefined, false],
+  ] as const)('runs 08d at level %s: %s', (level, runs) => {
+    expect(adversarialQaRuns(level)).toBe(runs);
   });
 });
 
@@ -97,5 +112,36 @@ describe('verifierSeatRuns', () => {
       (id) => id.startsWith('qa-verify:'),
     );
     expect(registered).toEqual([...VERIFIER_SEAT_IDS]);
+  });
+});
+
+describe('the single generic refuter and PoC verifier', () => {
+  const ids = (stepId: string) => STEP_MINING_SEATS[stepId]!.map((seat) => seat.id);
+
+  it('are registered seats', () => {
+    expect(ids('08c-code-review')).toContain('refuter');
+    expect(ids('08d-adversarial-qa')).toContain('qa-verify');
+  });
+
+  it.each([
+    [true, 0, true],
+    [true, 1, true],
+    [true, 2, true],
+    [true, 3, false],
+    [true, 4, false],
+    [false, 1, false],
+    [false, 3, false],
+  ] as const)('lists the refuter at enabled=%s with %s lenses: %s', (enabled, lensCount, runs) => {
+    expect(refuterSeatRuns('refuter', { enabled, lensCount })).toBe(runs);
+  });
+
+  // 08d's advisory tier always asks one generic verifier, whatever the lens count.
+  it.each([
+    [true, 1, true],
+    [true, 3, true],
+    [false, 1, false],
+    [false, 3, false],
+  ] as const)('lists the verifier at enabled=%s with %s lenses: %s', (enabled, lensCount, runs) => {
+    expect(verifierSeatRuns('qa-verify', { enabled, lensCount })).toBe(runs);
   });
 });

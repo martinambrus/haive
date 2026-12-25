@@ -53,6 +53,33 @@ function failedMining(agentId: string, errorMessage: string): AgentMiningResult 
 }
 const TIMEOUT_ERR = 'CLI process exceeded its time budget (45m).';
 
+describe('shouldRun by QA level', () => {
+  const ctxAt = (adversarialQaLevel: string | null) =>
+    ({
+      taskId: 'task-1',
+      db: {
+        query: { tasks: { findFirst: async () => ({ adversarialQaLevel }) } },
+        // No 07 row and no DAG issue: the implementation was not supplied by a holder.
+        select: () => ({
+          from: () => ({
+            where: () =>
+              Object.assign(Promise.resolve([]), { orderBy: () => ({ limit: async () => [] }) }),
+          }),
+        }),
+      },
+    }) as unknown as StepContext;
+
+  it.each([
+    ['poc', true],
+    ['standard', true],
+    ['enterprise', true],
+    ['none', false],
+    [null, false],
+  ] as const)('at level %s: %s', async (level, runs) => {
+    expect(await adversarialQaStep.shouldRun!(ctxAt(level))).toBe(runs);
+  });
+});
+
 describe('adversaryIdsForLevel', () => {
   it('returns cumulative rosters of 2/4/6', () => {
     expect(adversaryIdsForLevel('poc')).toEqual(['edge-case-breaker', 'workflow-disruptor']);
@@ -300,8 +327,9 @@ describe('08d mining seats', () => {
       },
     } as never);
     const registered = STEP_MINING_SEATS['08d-adversarial-qa']!.map((s) => s.id);
-    const verifierSeats = registered.filter((id) => id.startsWith('qa-verify:'));
+    const verifierSeats = registered.filter((id) => id.startsWith('qa-verify'));
     expect(verifierSeats.sort()).toEqual([
+      'qa-verify',
       'qa-verify:execute',
       'qa-verify:linkage',
       'qa-verify:target',
@@ -1098,6 +1126,10 @@ describe('08d verifier wave dispatch and downgrade', () => {
     const dispatches = (err as MiningWaveError).dispatches;
     expect(dispatches).toHaveLength(1);
     expect(dispatches[0]!.roleKey).toBe('qa-verify');
+    // The generalist must be a seat the UI offers, or nothing can pick its model.
+    expect(STEP_MINING_SEATS['08d-adversarial-qa']!.map((s) => s.id)).toContain(
+      dispatches[0]!.roleKey,
+    );
   });
 
   it('dispatches nothing when no finding has a proof to run', async () => {
