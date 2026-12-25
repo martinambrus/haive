@@ -9,9 +9,24 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
-import { skillVerificationStep } from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
+import {
+  listSkillDirs,
+  skillVerificationStep,
+} from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
 
 vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: async () => 2 }));
+/** Runs before each `lstatNoFollow`: a person saving a file while the step works. */
+const hooks = vi.hoisted(() => ({ beforeStat: async (_rel: string): Promise<void> => {} }));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...actual,
+    lstatNoFollow: async (...args: Parameters<typeof actual.lstatNoFollow>) => {
+      await hooks.beforeStat(args[1]);
+      return actual.lstatNoFollow(...args);
+    },
+  };
+});
 const DIRS = ['.claude/skills', '.gemini/skills'];
 /** Fails verification: no frontmatter, no overview, no sub-skills. */
 const BROKEN = '# Broken\n\n(no overview)\n';
@@ -82,6 +97,7 @@ describe('skill repair rewrites only skills Haive wrote (T938)', () => {
   });
 
   afterEach(async () => {
+    hooks.beforeStat = async () => {};
     await rm(repo, { recursive: true, force: true });
   });
 
@@ -166,6 +182,8 @@ describe('skill repair rewrites only skills Haive wrote (T938)', () => {
   const expectRepaired = async (id: string) => {
     for (const dir of DIRS) {
       expect(await readFile(join(repo, dir, id, 'SKILL.md'), 'utf8')).toContain(`${id} Repaired`);
+      // No staging directory left behind.
+      expect((await readdir(join(repo, dir))).filter((n) => n.startsWith('.'))).toEqual([]);
     }
   };
 
@@ -263,6 +281,80 @@ describe('skill repair rewrites only skills Haive wrote (T938)', () => {
     expect(notRepairedIds(out)).toEqual(['gen']);
   });
 
+  /** Runs `save` once, the first time the step stats a path `when` accepts. */
+  const saveWhen = (when: (rel: string) => boolean, save: () => Promise<void>) => {
+    let done = false;
+    hooks.beforeStat = async (rel) => {
+      if (done || !when(rel)) return;
+      done = true;
+      await save();
+    };
+  };
+
+  it('keeps a file saved while the check was still reading the other mirror', async () => {
+    await haiveSkill('gen');
+    const detected = await skillRepairStep.detect!(ctx());
+    // The first mirror has been read by now, and nothing has been removed yet.
+    saveWhen(
+      (rel) => rel === '.gemini/skills/gen',
+      () => put('.claude/skills/gen/SKILL.md', 'my save\n'),
+    );
+    const out = await apply(detected, ['gen']);
+    expect(await readFile(join(repo, '.claude/skills/gen/SKILL.md'), 'utf8')).toBe('my save\n');
+    expect(out.repaired).toEqual([]);
+    expect(notRepairedIds(out)).toEqual(['gen']);
+    expect(await readdir(join(repo, '.claude/skills'))).toEqual(['gen']);
+    expect(await readdir(join(repo, '.gemini/skills'))).toEqual(['gen']);
+    expect(await readFile(join(repo, '.gemini/skills/gen/SKILL.md'), 'utf8')).toBe(BROKEN);
+  });
+
+  it('overwrites nothing saved at the old name while the skill is moved aside', async () => {
+    await haiveSkill('gen');
+    const detected = await skillRepairStep.detect!(ctx());
+    saveWhen(
+      (rel) => rel.startsWith('.claude/skills/.gen.haive-old-'),
+      () => put('.claude/skills/gen/SKILL.md', 'saved again\n'),
+    );
+    const out = await apply(detected, ['gen']);
+    expect(await readFile(join(repo, '.claude/skills/gen/SKILL.md'), 'utf8')).toBe('saved again\n');
+    expect(out.repaired).toEqual([]);
+    expect(notRepairedIds(out)).toEqual(['gen']);
+    const [kept, ...rest] = (await readdir(join(repo, '.claude/skills'))).filter(
+      (n) => n !== 'gen',
+    );
+    expect(rest).toEqual([]);
+    expect(kept).toMatch(/^gen-kept-/);
+    expect(await readFile(join(repo, '.claude/skills', kept!, 'SKILL.md'), 'utf8')).toBe(BROKEN);
+    expect(await readdir(join(repo, '.gemini/skills'))).toEqual(['gen']);
+  });
+
+  it('deletes nothing written into the moved tree after it was checked', async () => {
+    await haiveSkill('gen');
+    const detected = await skillRepairStep.detect!(ctx());
+    // The second mirror's moved tree is checked after the first one's.
+    saveWhen(
+      (rel) => rel.startsWith('.gemini/skills/.gen.haive-old-'),
+      async () => {
+        const aside = (await readdir(join(repo, '.claude/skills'))).find((n) =>
+          n.startsWith('.gen.haive-old-'),
+        );
+        await put(`.claude/skills/${aside}/SKILL.md`, 'late write\n');
+      },
+    );
+    const out = await apply(detected, ['gen']);
+    expect(out.repaired).toEqual(['gen']);
+    const [kept] = (await readdir(join(repo, '.claude/skills'))).filter((n) =>
+      n.startsWith('gen-kept-'),
+    );
+    expect(await readFile(join(repo, '.claude/skills', kept!, 'SKILL.md'), 'utf8')).toBe(
+      'late write\n',
+    );
+    expect(await readFile(join(repo, '.claude/skills/gen/SKILL.md'), 'utf8')).toContain(
+      'gen Repaired',
+    );
+    expect((out as { degradedNote?: string }).degradedNote).toContain('saved while Repair ran');
+  });
+
   it('completes an apply re-run over the bytes its first run wrote', async () => {
     await haiveSkill('gen');
     const [recorded] = fake.rows(schema.taskEvents);
@@ -294,6 +386,12 @@ describe('skill repair rewrites only skills Haive wrote (T938)', () => {
     };
     return { form, options: decision.options.map((o) => o.value) };
   };
+
+  it('takes a staging directory a dead run left for no skill', async () => {
+    await put('.claude/skills/.gen.haive-old-1/SKILL.md', BROKEN);
+    await put('.claude/skills/.gen.haive-new-1/SKILL.md', BROKEN);
+    expect(await listSkillDirs(repo, '.claude/skills')).toEqual([]);
+  });
 
   it('g) 09_6 offers no Repair for only hand-written failures, and lists them', async () => {
     await handWritten('mine');

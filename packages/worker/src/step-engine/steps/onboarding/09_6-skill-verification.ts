@@ -23,7 +23,12 @@ import { resolveParallelCap } from '../../_parallel-cap.js';
 import { readFrontmatterFields } from '../_yaml-scalar.js';
 import { isSkillPathId, loadPreviousStepOutput, resolveTaskSkillTargetDirs } from './_helpers.js';
 import { loadSkillWrites } from './_stage-record.js';
-import { codeSpan, loadHaiveSkillHashes, whyNotHaives } from './_skill-ownership.js';
+import {
+  codeSpan,
+  isRepairStagingName,
+  loadHaiveSkillHashes,
+  whyNotHaives,
+} from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 
 /** Fallback skills dir when no enabled CLI declares one — passed explicitly to
@@ -168,7 +173,7 @@ export async function listSkillDirs(repo: string, skillsDir: string): Promise<st
   if (entries === null) return [];
   // A nested repository's own `.git` is no skill, and 09_5b would delete it to repair it.
   return entries
-    .filter((e) => e.isDirectory() && isSkillPathId(e.name))
+    .filter((e) => e.isDirectory() && isSkillPathId(e.name) && !isRepairStagingName(e.name))
     .map((e) => e.name)
     .sort();
 }

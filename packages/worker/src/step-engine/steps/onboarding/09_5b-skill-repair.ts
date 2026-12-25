@@ -1,4 +1,4 @@
-import { readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { DetectResult, SkillEntry } from '@haive/shared';
@@ -19,8 +19,13 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
-import { codeSpan, loadHaiveSkillHashes, whyNotHaives } from './_skill-ownership.js';
+import { loadSkillWrites, writeNoted } from './_stage-record.js';
+import {
+  codeSpan,
+  loadHaiveSkillHashes,
+  replaceHaiveSkill,
+  whyNotHaives,
+} from './_skill-ownership.js';
 import { literal, writtenSkillPaths } from './_stage-paths.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
@@ -540,6 +545,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     const repairedReadmeHashes: Record<string, string> = {};
     const stillFailing: string[] = [];
     const refused: NotRepairedSkill[] = [];
+    const savedNotes: string[] = [];
     // Per-skill view for the loss note. `stillFailing` is carried to 09_6 for the user to
     // act on, but the step itself still ends green — the note is what says so on the step.
     const outcomes: MinedAgentOutcome[] = [];
@@ -598,37 +604,18 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
       // Asked again here, with fresh records: a person may have edited while the agent ran.
-      const reason = await whyNotHaives(
-        ctx.repoPath,
+      const { written, left } = await replaceHaiveSkill(
+        ctx,
         targetDirs,
-        failing.skillId,
         await loadHaiveSkillHashes(ctx.db, ctx.taskId),
-        new Map([
-          [`${failing.skillId}/SKILL.md`, skillHash],
-          ...renderedSubs.map(
-            (rs) => [`${failing.skillId}/sub-skills/${rs.slug}.md`, subHashes[rs.slug]!] as const,
-          ),
-        ]),
+        { id: failing.skillId, description: entry.description, skillMd, subs: renderedSubs },
       );
-      if (reason !== null) {
-        refused.push({ skillId: failing.skillId, reason, issues: failing.issues });
+      if (left !== null && written.length === 0) {
+        refused.push({ skillId: failing.skillId, reason: left, issues: failing.issues });
         continue;
       }
-
-      for (const dir of targetDirs) {
-        const parts = dir.split('/').filter((p) => p.length > 0);
-        const skillRel = [...parts, failing.skillId].join('/');
-        // Clear the dir before rewriting so stale/broken leaf files from the truncated
-        // generation don't survive and re-fail verification.
-        await removeNoFollow(ctx.repoPath, skillRel, { recursive: true });
-        await writeSkillMirror(ctx, dir, {
-          id: failing.skillId,
-          description: entry.description,
-          skillMd,
-          subs: renderedSubs,
-          repaired: true,
-        });
-      }
+      // A save that landed while the new trees went in: repaired elsewhere, so only a caveat.
+      if (left !== null) savedNotes.push(`${codeSpan(failing.skillId)}: ${left}.`);
       repaired.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
       repairedHashes[failing.skillId] = skillHash;
@@ -675,7 +662,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
             .join('; ')}`
         : '';
     const degradedNote =
-      [refusalNote, miningLossNote('skill repair', outcomes), notRepairedNote]
+      [refusalNote, miningLossNote('skill repair', outcomes), notRepairedNote, ...savedNotes]
         .filter(Boolean)
         .join(' ') || undefined;
     // Lifted verbatim into the step's "What the agent did" panel by `resolveCuratedSummary`, so

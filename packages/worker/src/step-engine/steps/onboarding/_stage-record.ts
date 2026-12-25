@@ -197,7 +197,6 @@ export async function writeSkillMirror(
     description: string;
     skillMd: string;
     subs: readonly { slug: string; content: string }[];
-    repaired?: boolean;
   },
 ): Promise<void> {
   const root = [...dir.split('/').filter((p) => p.length > 0), skill.id].join('/');
@@ -226,7 +225,6 @@ export async function writeSkillMirror(
         description: skill.description,
         skillHash: hash(skill.skillMd),
         subSkillHashes: Object.fromEntries(landed.map((sub) => [sub.slug, hash(sub.content)])),
-        ...(skill.repaired ? { repaired: true } : {}),
         ...(landed.length < skill.subs.length ? { partial: true } : {}),
       });
     }
