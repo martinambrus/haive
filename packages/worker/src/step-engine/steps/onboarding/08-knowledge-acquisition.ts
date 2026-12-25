@@ -2250,7 +2250,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
               ctx.logger,
               { signal: ctx.signal },
             );
-            if (promo && !promo.deduped && journaled) {
+            if (promo && (!promo.deduped || promo.ownDraft) && journaled) {
               await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
               removedPaths.push(`${KB_DIR}/${src.relPath}`);
               await recovery.confirmReroute(src.relPath, promo.id);

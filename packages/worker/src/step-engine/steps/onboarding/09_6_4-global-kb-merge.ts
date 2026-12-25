@@ -86,8 +86,8 @@ function buildMergePrompt(p: MergePair): string {
   ].join('\n');
 }
 
-/** This task's promoted drafts that are linked to an existing entry, paired with that
- *  entry's body. A disabled/refused store yields no pairs; a timeout fails for Retry. */
+/** This task's promoted drafts that are linked to an existing entry and that nobody edited, paired
+ *  with that entry's body. A disabled/refused store yields no pairs; a timeout fails for Retry. */
 async function loadPairs(ctx: StepContext): Promise<MergePair[]> {
   try {
     const settings = await resolveGlobalKbSettings();
@@ -102,6 +102,8 @@ async function loadPairs(ctx: StepContext): Promise<MergePair[]> {
             body: globalKbEntries.body,
             description: globalKbEntries.description,
             supersedesEntryId: globalKbEntries.supersedesEntryId,
+            createdAt: globalKbEntries.createdAt,
+            updatedAt: globalKbEntries.updatedAt,
           })
           .from(globalKbEntries)
           .where(
@@ -114,6 +116,8 @@ async function loadPairs(ctx: StepContext): Promise<MergePair[]> {
         const pairs: MergePair[] = [];
         for (const d of drafts) {
           if (!d.supersedesEntryId) continue;
+          // A person edited this one: merging would replace their text, so it stays linked for review.
+          if (d.updatedAt?.getTime() !== d.createdAt?.getTime()) continue;
           const [existing] = await gdb
             .select({ body: globalKbEntries.body, description: globalKbEntries.description })
             .from(globalKbEntries)
@@ -223,7 +227,9 @@ export const globalKbMergeStep: StepDefinition<MergeDetect, MergeApply> = {
               } else if (usable) {
                 const [hit] = await gdb
                   .update(globalKbEntries)
-                  .set({ body, embedStatus: 'pending', updatedAt: new Date() })
+                  // No updatedAt, here or below: a moved stamp marks a person's edit, which a
+                  // Retry's purge keeps.
+                  .set({ body, embedStatus: 'pending' })
                   .where(and(stillDraft, eq(globalKbEntries.body, p.draftBody)))
                   .returning({ id: globalKbEntries.id });
                 if (hit) {
@@ -249,7 +255,7 @@ export const globalKbMergeStep: StepDefinition<MergeDetect, MergeApply> = {
               if (inherited) {
                 await gdb
                   .update(globalKbEntries)
-                  .set({ description: inherited, updatedAt: new Date() })
+                  .set({ description: inherited })
                   .where(and(stillDraft, isNull(globalKbEntries.description)));
               }
               finishedDraft.add(p.draftId);

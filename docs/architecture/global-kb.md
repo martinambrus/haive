@@ -556,6 +556,19 @@ replaced as a link, never followed. If the recovery directory slot is a file or 
 cannot be safely written/synced, the step continues without deleting any local source that run;
 promotion may still add a draft. Healthy Retry replaces prior drafts without duplicates. Re-route deadlines remain coded step failures; the uncertain file stays local.
 
+A Retry (step 08 or 11) purges only the promoted drafts nobody edited. `clearTaskPromotedDrafts`
+deletes those whose `updated_at` still equals `created_at`: a person's edit bumps it (the API's
+PATCH) and the merge step `09_6_4` writes without bumping it. An edited draft is kept, so the new
+promotion is linked to it as a proposed update, or written beside it, and a person chooses. A Retry
+resets the later steps too, so `09_6_4` skips an edited draft: it would replace the person's text
+with a union, and a draft edited before the first merge likewise stays linked for review.
+
+A re-routed file whose body equals one of this task's own drafts (a kept one, with only its
+description or title edited, or the one an identical file wrote earlier in the same run) is the same
+article, so it still moves (`ownDraft` from `promoteToGlobalKbDraft`). A category or scope edit
+re-keys the topic, so the new promotion is written beside that draft. A draft merged before this rule
+has a bumped stamp and is kept too, at worst one extra draft.
+
 A journal whose complete bytes are unusable content (over the bound, not JSON, not the schema, or
 naming an invalid path) is deterministic, not an IO fault. It is renamed without replacing to
 `<journal>.unusable`, its bytes untouched, a fresh journal starts, and the run may delete local

@@ -20,6 +20,8 @@ const TASK = '00000000-0000-4000-8000-0000000000d1';
 const EXISTING = '00000000-0000-4000-8000-0000000000e1';
 const DRAFT = '00000000-0000-4000-8000-0000000000f1';
 const OTHER = '00000000-0000-4000-8000-0000000000f2';
+// A real row is stamped with one value in both columns; the fake fills only createdAt.
+const CREATED = new Date(0);
 const MERGED = `# Merged\n\n${'A union of both articles, long enough to be trusted. '.repeat(2)}`;
 
 function setup(draftDescription: string | null, existingDescription: string | null) {
@@ -29,7 +31,14 @@ function setup(draftDescription: string | null, existingDescription: string | nu
   fake.hooks.beforeUpdate = () => {
     writes += 1;
   };
-  const base = { namespace: 'default', category: 'best_practice', facets: {}, source: 'promoted' };
+  const base = {
+    namespace: 'default',
+    category: 'best_practice',
+    facets: {},
+    source: 'promoted',
+    createdAt: CREATED,
+    updatedAt: CREATED,
+  };
   fake.insert(globalKbEntries, {
     ...base,
     id: EXISTING,
@@ -77,6 +86,26 @@ describe('the merge step and descriptions', () => {
 
     expect(draft.body).toBe(MERGED.trim());
     expect(draft.description).toBe('Escape every interpolated label.');
+  });
+
+  // `updated_at` moving past `created_at` marks a person's edit, which a Retry's purge keeps.
+  it('leaves updatedAt alone when it writes the merged body and the description', async () => {
+    const draft = await run(null, 'Escape every interpolated label.');
+
+    expect(draft.body).toBe(MERGED.trim());
+    expect(draft.updatedAt).toEqual(CREATED);
+  });
+
+  it('leaves a draft a person edited before the merge for the reviewer', async () => {
+    state = setup(null, 'Escape every interpolated label.');
+    state.edit({ updatedAt: new Date(2000) });
+
+    expect(await globalKbMergeStep.shouldRun!(state.ctx)).toBe(false);
+    const detected = await globalKbMergeStep.detect!(state.ctx);
+    await globalKbMergeStep.apply!(state.ctx, { detected, agentMiningResults: merged } as never);
+
+    expect(state.draft()).toMatchObject({ body: 'draft body', description: null });
+    expect(state.writes()).toBe(0);
   });
 
   it('keeps the description the draft already has', async () => {
@@ -141,6 +170,7 @@ describe('the merge step and descriptions', () => {
           body: 'draft body',
           embedStatus: null,
           description: 'Escape every interpolated label.',
+          updatedAt: CREATED,
         });
         expect(out).toMatchObject({ merged: 0, skipped: 1 });
       },
@@ -185,7 +215,7 @@ describe('the merge step and descriptions', () => {
         body: 'draft body',
         description: null,
         embedStatus: null,
-        updatedAt: null,
+        updatedAt: CREATED,
       });
       expect(out).toMatchObject({ merged: 0, skipped: 1 });
       expect(out.degradedNote).toContain('no longer a draft');
@@ -223,7 +253,11 @@ describe('the merge step and descriptions', () => {
     it('does not take an inherited description once it is active', async () => {
       await applyAfter({ status: 'active' }, []);
 
-      expect(state.draft()).toMatchObject({ status: 'active', description: null, updatedAt: null });
+      expect(state.draft()).toMatchObject({
+        status: 'active',
+        description: null,
+        updatedAt: CREATED,
+      });
     });
 
     it.each<[string, Array<Record<string, unknown>>, string]>([
@@ -348,6 +382,8 @@ describe('the merge step and descriptions', () => {
           sourceTaskId: TASK,
           supersedesEntryId: EXISTING,
           description: null,
+          createdAt: CREATED,
+          updatedAt: CREATED,
         });
       }
       let writes = 0;
