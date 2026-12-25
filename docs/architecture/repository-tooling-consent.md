@@ -242,19 +242,23 @@ consent, or launches hooks or MCP servers. The initially unchecked acknowledgmen
 optional. A non-empty inventory or partial coverage still waits for Continue, as steps 02, 04
 and 04_5 do; leaving the checkbox unchecked does not prevent submission.
 
-| Source (tracked paths only)                                                                                   | Report coverage                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Root or nested `.claude/settings.json`, `.claude/settings.local.json`                                         | Hook commands with event, matcher and original order; prompt/agent hook type only (no prompt text); top-level and hook-local env key names; `permissions.allow`; `mcpServers` |
-| Root or nested `.gemini/settings.json`, `.gemini/settings.local.json`                                         | Command hooks and env key names; `permissions.allow` and `tools.allowed`; `mcpServers`                                                                                        |
-| Root `.mcp.json`, `.claude/mcp_settings.json`, `.cursor/mcp.json`                                             | MCP command/args, HTTP(S) URL origin only (no userinfo/path/query/fragment), transport/cwd, with env key names only                                                           |
-| Root or nested `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules` | Rules files present, by path only; no prose interpretation or verdict                                                                                                         |
-| Root or nested `.codex/config.toml`, `.cursor/rules/*`                                                        | Present, not parsed; paths only                                                                                                                                               |
-| Untracked files, ordinary source, dotenv, arbitrary imports, other config formats, scripts invoked by hooks   | Outside this inventory; no TOML or JSONC parser                                                                                                                               |
+| Source (tracked paths only)                                                                                   | Report coverage                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Root or nested `.claude/settings.json`, `.claude/settings.local.json`                                         | Hook commands with event, matcher and original order; prompt/agent hook type only (no prompt text); top-level and hook-local env key names; `permissions.allow`; `mcpServers`                                                                     |
+| Root or nested `.gemini/settings.json`, `.gemini/settings.local.json`                                         | Command hooks and env key names; `permissions.allow` and `tools.allowed`; `mcpServers`                                                                                                                                                            |
+| Root `.mcp.json`, `.claude/mcp_settings.json`, `.cursor/mcp.json`                                             | MCP command/args, HTTP(S) URL origin only (no userinfo/path/query/fragment; a URL written inside command/args is cut to it too, other schemes withheld; hook commands and permission entries are not cut), transport/cwd, with env key names only |
+| Root or nested `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.cursorrules` | Rules files present, by path only; no prose interpretation or verdict                                                                                                                                                                             |
+| Root or nested `.codex/config.toml`, `.cursor/rules/*`                                                        | Present, not parsed; paths only                                                                                                                                                                                                                   |
+| Untracked files, ordinary source, dotenv, arbitrary imports, other config formats, scripts invoked by hooks   | Outside this inventory; no TOML or JSONC parser                                                                                                                                                                                                   |
 
 Scope matches the credential aid's `git ls-files` inventory, reused through `trackedPaths`:
 tracked **working-tree bytes**, including staged additions and local edits, rather than a
 pinned commit or history scan. Files are read with bounded fs-safe operations anchored at the
-repository root; settings links are refused. Rules and unsupported files are inventoried without
+repository root; settings links are refused. A `.git` that is not a directory is still followed, because Haive imports
+submodule and linked-worktree folders; its index lives outside the root, so only paths that exist
+under the root are listed (path-only entries are never read, and would otherwise name them). A path the root
+refuses, such as one behind a symlinked directory, is not listed either; the report records one unnamed
+`unreadable` note and stays partial. Rules and unsupported files are inventoried without
 reading their bodies. A missing root `.git` entry, checked structurally through fs-safe after
 confirming the root itself exists, yields
 state `not-a-repository`: nothing is committed, so the report is empty and returns no form.
@@ -281,31 +285,40 @@ bytes, depth 64 and 512 retained entries, plus 256 source files, 2,048 character
 character operations per report (`maxEnvReplacementWork`). Individual previews are
 redacted before truncation and get a trusted truncation marker. File/entry omissions and preview
 truncations have counts; interrupted or bounded path inventories state that further omitted
-counts are unknown. Malformed, unreadable and oversized sources are partial, never clean.
+counts are unknown. An entry past the entry cap is counted and never previewed, so it spends no
+replacement work and counts no truncation. Settings and MCP files spend the file and entry caps before the path-only
+rules and unsupported files. Malformed, unreadable and oversized sources are partial, never clean.
 
-| Partial reason           | Meaning                                                                                                                                        |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `malformed`              | Invalid JSON or UTF-8; source not parsed.                                                                                                      |
-| `oversized`              | File or aggregate byte limit exceeded; source not parsed.                                                                                      |
-| `unreadable`             | Source could not be read safely.                                                                                                               |
-| `unsupported-shape`      | Unsupported settings shapes; recognizable siblings retained.                                                                                   |
-| `depth`                  | JSON depth limit exceeded; source not parsed.                                                                                                  |
-| `hold-unavailable`       | Imported-MCP comparison unavailable; all declarations shown.                                                                                   |
-| `inventory-unavailable`  | Tracked-file inventory unavailable.                                                                                                            |
-| `inventory-limited`      | Inventory interrupted or bounded; further omissions unknown.                                                                                   |
-| `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources with captured env values of at least eight characters withheld. |
+| Partial reason           | Meaning                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`              | Invalid JSON or UTF-8; source not parsed.                                                                                                               |
+| `oversized`              | File or aggregate byte limit exceeded; source not parsed.                                                                                               |
+| `unreadable`             | Source could not be read safely.                                                                                                                        |
+| `unsupported-shape`      | Unsupported settings shapes; recognizable siblings retained.                                                                                            |
+| `depth`                  | JSON depth limit exceeded; source not parsed.                                                                                                           |
+| `hold-unavailable`       | Imported-MCP comparison unavailable; all declarations shown.                                                                                            |
+| `inventory-unavailable`  | Tracked-file inventory unavailable.                                                                                                                     |
+| `inventory-limited`      | Inventory interrupted or bounded; further omissions unknown.                                                                                            |
+| `env-replacement-budget` | Shared env-replacement work budget exhausted; unfinished previews from sources of a CLI with captured env values of at least eight characters withheld. |
 
-Env values stay transient and are never inventoried as values. Commands, args and permission entries
-first merge overlapping or adjacent occurrences of captured env values of at least eight
+Env values stay transient and are never inventoried as values. They are unioned per CLI over every
+parsed source (`.cursor/mcp.json` is Cursor, a path under `.gemini/` is Gemini, the rest are
+Claude), so a preview in one file is replaced for a value set in another. Commands, args and
+permission entries first merge overlapping or adjacent occurrences of captured env values of at least eight
 characters in the raw text and replace each merged interval with `[env value]`, then pass
 through `redactCredentialText` before truncation.
 Each `indexOf` hit charges `found - from + value.length`; each final miss charges
 `text.length - from`. Checks around every search bound work to the report budget plus one
-value's scan. Exhaustion discards unfinished replacement results and uses `[withheld]`,
+value's scan. The position array and merge loop are outside the budget: linear in the previewed text
+and run a few times per preview, so the source-byte caps bound them. Exhaustion discards unfinished replacement results and uses `[withheld]`,
 including for later previews from other sources with eligible env values. Finished previews
-and sources without eligible values are unaffected. The partial reason survives stored-report
+and CLIs without eligible values are unaffected. The partial reason survives stored-report
 replay and appears in the form's partial notes.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
+MCP command/args also match each env value in its URL-cut form (at least eight characters), so an
+env URL repeated there does not show its host.
+When the cut removes shell syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the origin is
+followed by `[withheld]`.
 Command and args are checked together so private keys split across arguments are withheld. Each neighboring command is independent. Paths,
 matchers, names and env keys receive the same sanitizer. **Redaction is not a guarantee:** an
 unknown opaque or encoded credential can evade recognition. There is no reveal or secret hash.

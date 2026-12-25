@@ -237,6 +237,7 @@ import { augmentPromptWithLedger, capSummaryForLedger, recordLedgerEntry } from 
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { augmentPromptWithLearnedGuidance } from './guidance-context.js';
 import { writeStepContextUsage } from './step-context-usage.js';
+import { literal } from './markdown-literal.js';
 
 const isPromptStep = (stepDef: StepDefinition): boolean =>
   parseStepId(stepDef.metadata.id)?.kind === 'custom';
@@ -957,7 +958,7 @@ async function resolveLlmPhase(
               retryWarning(
                 await countLlmAttempts(db, current.id),
                 stepDef.loop ? null : (llmRetry?.maxAttempts ?? null),
-                message,
+                literal(message),
               ),
             ),
           });
@@ -5078,7 +5079,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
                 'llm apply failed; retrying with a fresh invocation',
               );
               await updateRow(db, current.id, {
-                warningMessage: stepWarningAppend(retryWarning(attempt, retry.maxAttempts, reason)),
+                warningMessage: stepWarningAppend(
+                  retryWarning(attempt, retry.maxAttempts, literal(reason)),
+                ),
               });
               await markLatestInvocationConsumed(db, current.id, ctx.taskId);
               const retryLlm = await resolveLlmPhase(

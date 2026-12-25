@@ -30,6 +30,7 @@ import { settleProjections, type KeptMetadata } from './merge-projections.js';
 import { findWorktreePathClaimant } from '../repo/worktree-claims.js';
 import { appendStepWarning } from './step-ownership.js';
 import type { TaskStepRow } from './step-runner.js';
+import { code, codeLine } from './markdown-literal.js';
 
 // A cancel runs no step code, so a merge a fixer was resolving stays open where it ran. The cancel
 // reports it (`recordLeftOpenMerges`), the person's confirmed click aborts it (`abortLeftMerge`),
@@ -521,7 +522,7 @@ export async function noteAbortedByNext(
     current = await appendStepWarning(
       db,
       current.id,
-      `A merge of ${merge.ref} that the cancelled task "${owner.title}" (${owner.taskId}) left open in ${dir} was aborted before this merge started.`,
+      `A merge of ${code(merge.ref)} that the cancelled task ${codeLine(owner.title)} (${owner.taskId}) left open in ${code(dir)} was aborted before this merge started.`,
     );
   }
   return current;

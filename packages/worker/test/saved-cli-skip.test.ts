@@ -28,8 +28,8 @@ describe('savedCliSkipNote', () => {
       provider: ran,
       skippedSavedPreference: { providerId: randomUUID(), label: 'Codex' },
     });
-    expect(note).toContain('("Codex")');
-    expect(note).toContain('ran on "Claude Code"');
+    expect(note).toContain('(`Codex`)');
+    expect(note).toContain('ran on `Claude Code`');
     expect(note).toContain('its language-server setup only allows another CLI');
   });
 
@@ -60,7 +60,7 @@ describe('appendStepWarning', () => {
     const { sql, params } = new PgDialect().sqlToQuery(sets[0]!.warningMessage as SQL);
     expect(sql).toContain('strpos(coalesce("task_steps"."warning_message", \'\'), $1::text)');
     expect(sql).toContain(
-      'concat_ws(\' \', nullif("task_steps"."warning_message", \'\'), $2::text)',
+      'concat_ws(E\'\\n\\n\', nullif("task_steps"."warning_message", \'\'), $2::text)',
     );
     expect(params).toEqual(['a note', 'a note']);
   });

@@ -1365,7 +1365,6 @@ describe('gate-3 staged credential attention', () => {
       for (const secret of [old, value, unstaged, late])
         expect(savedWarnings).not.toContain(secret);
       expect(savedWarnings).toContain('after-form.ts');
-      expect(savedWarnings).not.toContain('`');
       expect(savedWarnings).not.toContain('**');
     } finally {
       warning.mockRestore();

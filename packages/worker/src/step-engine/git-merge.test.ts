@@ -2543,3 +2543,14 @@ describe('nested repository merge controls', () => {
     }
   });
 });
+
+describe('the fixer leftovers warning is markdown', () => {
+  it('keeps folder names and an unchecked reason literal', () => {
+    const warning = fixerLeftoversWarning('t1', {
+      interrupted: ['.haive/__a__'],
+      unchecked: 'fatal: __b__\n  c',
+    } as unknown as Parameters<typeof fixerLeftoversWarning>[1]);
+    expect(warning).toContain('manifest.json in `.haive/__a__` names');
+    expect(warning).toContain('conflicted files: `fatal: __b__ c`.');
+  });
+});

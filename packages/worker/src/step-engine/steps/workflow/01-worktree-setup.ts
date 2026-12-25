@@ -23,6 +23,7 @@ import {
 } from '../../../repo/worktree-paths.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { isWorktreeRegistered } from '../../../repo/git-workspace.js';
+import { literal } from '../../markdown-literal.js';
 
 const FALLBACK_GIT_IDENTITY = {
   GIT_AUTHOR_NAME: 'Haive',
@@ -179,10 +180,11 @@ async function initGitRepo(
     if (after.code !== 0 || (before.code === 0 && after.stdout.trim() === before.stdout.trim())) {
       throw new Error(`git commit failed (exit ${commit.code}): ${commit.stderr || commit.stdout}`);
     }
-    const note = `The initial commit landed, but git commit exited ${commit.code}: ${scrubErrorPaths((commit.stderr || commit.stdout).trim())}`;
-    ctx.logger.warn(note);
+    const exited = `The initial commit landed, but git commit exited ${commit.code}:`;
+    const detail = scrubErrorPaths((commit.stderr || commit.stdout).trim());
+    ctx.logger.warn(`${exited} ${detail}`);
     try {
-      await warnStep(ctx, [note]);
+      await warnStep(ctx, [`${exited} ${literal(detail)}`]);
     } catch (err) {
       ctx.logger.warn({ err }, 'Could not save initial-commit outcome; continuing');
     }

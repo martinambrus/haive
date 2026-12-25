@@ -119,6 +119,7 @@ import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { MergeResolveSpec, StepContext, StepDefinition } from './step-definition.js';
 import type { AdvanceStepParams, AdvanceStepResult, TaskStepRow } from './step-runner.js';
+import { code, codeLine, literal } from './markdown-literal.js';
 
 // The 12-worktree-cleanup analogue of dag-executor's runLevelMerge: merge the
 // feature branch into its base with an LLM conflict-resolution loop. The runner
@@ -602,7 +603,7 @@ async function reachDone(
       current = await appendStepWarning(
         db,
         current.id,
-        `'${state.baseBranch}' was pushed, but git could not set its upstream: ${upstreamError}`,
+        `${code(state.baseBranch)} was pushed, but git could not set its upstream: ${literal(upstreamError)}`,
       );
     }
     state = { ...pushing, pushed: true };
@@ -627,7 +628,7 @@ async function reachDone(
         updated = await appendStepWarning(
           tx,
           current.id,
-          `The base worktree ${relUnder(ctx.repoPath, finished.mergeDir)} was kept, since git would not remove it: ${kept}.`,
+          `The base worktree ${code(relUnder(ctx.repoPath, finished.mergeDir))} was kept, since git would not remove it: ${literal(kept)}`,
         );
       }
     }
@@ -955,7 +956,7 @@ async function noteOwnFileFallbacks(
   return appendStepWarning(
     db,
     current.id,
-    `Haive's own files in the merge fell back on a side: ${warnings.join('; ')}.`,
+    `Haive's own files in the merge fell back on a side: ${warnings.map(codeLine).join('; ')}.`,
   );
 }
 
@@ -1648,12 +1649,15 @@ async function resolveMergePhaseInMove(
             ? await revParse(from.mergeDir, `${from.featureBranch}^{commit}`)
             : null;
         if (feature && (await isCommitAncestor(from.mergeDir, feature, head))) {
-          const note = `Squash skipped; merge history kept: the base tip is not the one recorded before this step's merge and already holds ${from.featureBranch}, so that merge cannot be shown to be this step's.`;
+          // The warning is markdown and the status line is plain, so the branch is passed in.
+          const skipNote = (branch: string) =>
+            `Squash skipped; merge history kept: the base tip is not the one recorded before this step's merge and already holds ${branch}, so that merge cannot be shown to be this step's.`;
+          const note = skipNote(from.featureBranch);
           ctx.logger.warn(
             { featureBranch: from.featureBranch, baseBranch: from.baseBranch, head },
             note,
           );
-          current = await appendStepWarning(tx, current.id, note);
+          current = await appendStepWarning(tx, current.id, skipNote(code(from.featureBranch)));
           await updateOwnedStep(tx, current.id, { statusMessage: note });
           recorded = { ...recorded, squashAfterMerge: false, squashSkipReason: note };
         }

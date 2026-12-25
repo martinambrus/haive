@@ -154,6 +154,52 @@ describe('tracked agent config inventory', () => {
     },
   );
 
+  it('T842 lists only paths under the root for a gitfile repository', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'haive-agent-gitfile-'));
+    const outer = join(fixture, 'outer');
+    const repo = join(fixture, 'root');
+    try {
+      await mkdir(join(outer, 'secret-name'), { recursive: true });
+      await mkdir(join(outer, 'private/.claude'), { recursive: true });
+      await mkdir(repo);
+      await writeFile(join(outer, 'AGENTS.md'), 'rules');
+      await writeFile(join(outer, 'secret-name/CLAUDE.md'), 'rules');
+      await writeFile(join(outer, 'private/.claude/settings.json'), '{}');
+      execFileSync('git', ['init', '-q', outer]);
+      execFileSync('git', ['-C', outer, 'add', '--force', '.']);
+      await writeFile(join(repo, 'AGENTS.md'), 'rules');
+      await writeFile(join(repo, '.git'), `gitdir: ${join(outer, '.git')}\n`);
+      const report = await scanAgentConfigReport(repo);
+      expect(report.entries).toEqual([{ kind: 'rules', source: 'AGENTS.md', detail: '' }]);
+      expect(JSON.stringify(report)).not.toMatch(/secret-name|private/);
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it('T842 keeps partial coverage for a path the root of a gitfile repository refuses', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'haive-agent-gitfile-link-'));
+    const outer = join(fixture, 'outer');
+    const repo = join(fixture, 'root');
+    try {
+      await mkdir(join(outer, '.claude'), { recursive: true });
+      await writeFile(join(outer, '.claude/settings.json'), '{}');
+      execFileSync('git', ['init', '-q', outer]);
+      execFileSync('git', ['-C', outer, 'add', '--force', '.']);
+      await mkdir(join(repo, 'held'), { recursive: true });
+      await writeFile(join(repo, 'held/settings.json'), '{"env":{"HELD_SETTING":"x"}}');
+      await symlink('held', join(repo, '.claude'));
+      await writeFile(join(repo, '.git'), `gitdir: ${join(outer, '.git')}\n`);
+      const report = await scanAgentConfigReport(repo);
+      expect(report.partial).toBe(true);
+      expect(report.notes).toContainEqual({ source: '', reason: 'unreadable' });
+      expect(report.entries).toEqual([]);
+      expect(JSON.stringify(report)).not.toMatch(/HELD_SETTING|settings\.json/);
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('C2 inventories tracked settings/MCP/rules and unsupported formats without reading ordinary or untracked files', async () => {
     const report = await scanAgentConfigReport(root);
     expect(report.partial).toBe(false);
@@ -179,6 +225,23 @@ describe('tracked agent config inventory', () => {
     expect(bytes.partial).toBe(true);
     expect(bytes.notes.some((n) => n.reason === 'oversized')).toBe(true);
     expect(bytes.entries.some((e) => e.kind === 'rules')).toBe(true);
+  });
+
+  it('T842 keeps a settings file when rules paths sort first and the file cap is small', async () => {
+    const capRoot = await mkdtemp(join(tmpdir(), 'haive-agent-cap-'));
+    try {
+      await mkdir(join(capRoot, 'x/.claude'), { recursive: true });
+      for (const path of ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'])
+        await writeFile(join(capRoot, path), 'rules');
+      await writeFile(join(capRoot, 'x/.claude/settings.json'), '{"env":{"KEPT":"public"}}');
+      execFileSync('git', ['init', '-q', capRoot]);
+      execFileSync('git', ['-C', capRoot, 'add', '--force', '.']);
+      const report = await scanAgentConfigReport(capRoot, undefined, { limits: { maxFiles: 2 } });
+      expect(report.entries.map((e) => e.source)).toEqual(['x/.claude/settings.json', 'AGENTS.md']);
+      expect(report).toMatchObject({ files: 2, omittedFiles: 2, partial: true });
+    } finally {
+      await rm(capRoot, { recursive: true, force: true });
+    }
   });
 
   it('C3 refuses a tracked symlink instead of following its target', async () => {

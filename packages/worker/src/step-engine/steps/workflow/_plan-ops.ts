@@ -8,6 +8,9 @@ import { fencedAgentBlock, UNTRUSTED_FENCE_LEGEND } from '../_untrusted-repo.js'
 import { renderBoundedPlanIndexParts } from '../plan/_plan-index.js';
 import { PLAN_EXPANSION_CONTEXT_MAX_CHARS } from '../plan/_plan-expansion-context.js';
 import { parsePlanPatch } from '../plan/_plan-prompt.js';
+import { code, codeBlock } from '../../markdown-literal.js';
+
+export { code, codeBlock };
 
 /**
  * Rendering and bounds for a proposed plan patch, shared by the two steps that offer one
@@ -208,25 +211,6 @@ export function describeStrippedLinks(stripped: readonly string[]): string {
  * developer and approving something they did not understand, so an op shape it
  * cannot describe must say so rather than render as an empty tick box.
  */
-/** `text` as an inline code span, so a form label can set a node title or a path
- *  apart from the prose around it. The fence is sized to the content because
- *  titles are written by people and agents: a one-backtick fence around a title
- *  that contains one ends the span early and spills markdown into the label. */
-export function code(text: string): string {
-  const fence = '`'.repeat(Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
-  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
-  return `${fence}${pad}${text}${pad}${fence}`;
-}
-
-/** `text` as a fenced block for a form body, sized like `code()`: command output and specs
- *  hold ``` lines of their own, which end a fixed fence and render the rest as markdown. */
-export function codeBlock(text: string, lang = ''): string {
-  let longest = 0;
-  for (const m of text.matchAll(/`+/g)) longest = Math.max(longest, m[0].length);
-  const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}${lang}\n${text}\n${fence}`;
-}
-
 export function describePlanOp(op: ProposedOp, titleById: Map<string, string>): string {
   // Refs arrive as the agent wrote them — `parsePlanPatch` normalises nothing,
   // and the patch contract tells the agent to quote ids as `node:<uuid>`, which

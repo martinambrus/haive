@@ -97,6 +97,10 @@ function candidate(path: string): Kind | 'claude' | 'gemini' | null {
     return 'notParsed';
   return null;
 }
+// Listed by path, never read.
+function pathOnly(kind: ReturnType<typeof candidate>): boolean {
+  return kind === 'rules' || kind === 'notParsed';
+}
 function note(report: AgentConfigReport, reason: Reason, source = '') {
   report.partial = true;
   // One fixed reason per bounded source, never exception or parser text.
@@ -117,6 +121,11 @@ function boundedJson(bytes: Buffer, limits: Limits): Record<string, unknown> {
       for (const child of Object.values(value)) stack.push([child, depth + 1]);
   }
   return raw;
+}
+// Which CLI reads a config source; env values are shared across one CLI's sources.
+function cliOf(path: string): 'claude' | 'cursor' | 'gemini' {
+  if (path === '.cursor/mcp.json') return 'cursor';
+  return /(?:^|\/)\.gemini\//.test(path) ? 'gemini' : 'claude';
 }
 /** Env values stay transient, including hook-local and MCP env. Never serialize this set. */
 function envValues(raw: Record<string, unknown>): string[] {
@@ -148,6 +157,9 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     if (!text.length) return [];
     // Both text and values come from bounded source bytes. Keep memory linear in text
     // length even when many values match at the same positions. Search raw text only.
+    // This array and the merge loop below stay outside the work budget: both are linear in the
+    // previewed text and run a few times per preview, so the source-byte caps bound them. The
+    // budget bounds what multiplies, one search per env value.
     const ends = new Uint32Array(text.length);
     for (const value of values) {
       let from = 0;
@@ -249,6 +261,26 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
+// A URL inside an argument keeps only its HTTP(S) origin: path, query and userinfo can carry a token.
+const ARG_URL = /(?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/(?:\[env value\]|\S)*/gi;
+// Already just scheme and authority. A replayed preview can hold `[env value]` there, which does not parse.
+const BARE_ORIGIN =
+  /^https?:\/\/(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$/i;
+function originsOnly(value: string): string {
+  return value.replace(ARG_URL, (url) => {
+    if (BARE_ORIGIN.test(url)) return url;
+    if (endpointPreview(url) === WITHHELD) return WITHHELD;
+    const start = url.indexOf('://') + 3;
+    const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
+    // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
+    const at = authority.lastIndexOf('@') + 1;
+    const origin = url.slice(0, start) + authority.slice(at);
+    // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
+    // The space keeps a replay on the origin.
+    const removed = authority.slice(0, at) + url.slice(start + authority.length);
+    return /[|;<>`]|&&|\$\(/.test(removed) ? `${origin} ${WITHHELD}` : origin;
+  });
+}
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
   if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
   if (object(mirror) && mirror.tooling != null && !object(mirror.tooling)) return null;
@@ -293,7 +325,23 @@ export function extractAgentConfigReport(
   const held = pendingDefinitions(mirror, limits);
   if (held === null) note(report, 'hold-unavailable');
   let totalBytes = 0;
-  for (const input of inputs) {
+  const fallbackSafe = sanitizer(report, limits, []);
+  // Parse every source before emitting any: a preview must see the env values of its whole CLI.
+  const sources: Array<{
+    input: ToolingInput;
+    kind: Kind | 'claude' | 'gemini';
+    raw?: Record<string, unknown>;
+  }> = [];
+  const cliValues = {
+    claude: new Set<string>(),
+    cursor: new Set<string>(),
+    gemini: new Set<string>(),
+  };
+  // Config sources spend the file and entry caps before path-only ones (stable sort).
+  const ordered = [...inputs].sort(
+    (a, b) => Number(pathOnly(candidate(a.path))) - Number(pathOnly(candidate(b.path))),
+  );
+  for (const input of ordered) {
     const kind = candidate(input.path);
     if (!kind) continue;
     if (report.files >= limits.maxFiles) {
@@ -302,12 +350,8 @@ export function extractAgentConfigReport(
       continue;
     }
     report.files++;
-    const fallbackSafe = sanitizer(report, limits, []);
     if (kind === 'rules' || kind === 'notParsed') {
-      if (report.entries.length >= limits.maxEntries) {
-        report.omittedEntries++;
-        report.partial = true;
-      } else report.entries.push({ kind, source: fallbackSafe(input.path), detail: '' });
+      sources.push({ input, kind });
       continue;
     }
     if (input.bytes === null) {
@@ -333,10 +377,31 @@ export function extractAgentConfigReport(
       );
       continue;
     }
-    const values = envValues(raw);
-    const safe = sanitizer(report, limits, values, false, envBudget);
+    for (const value of envValues(raw)) cliValues[cliOf(input.path)].add(value);
+    sources.push({ input, kind, raw });
+  }
+  for (const { input, kind, raw } of sources) {
+    if (!raw) {
+      if (report.entries.length >= limits.maxEntries) {
+        report.omittedEntries++;
+        report.partial = true;
+      } else
+        report.entries.push({ kind: kind as Kind, source: fallbackSafe(input.path), detail: '' });
+      continue;
+    }
+    const values = [...cliValues[cliOf(input.path)]];
+    const sanitize = sanitizer(report, limits, values, false, envBudget);
     const replaceEnv = envReplacer(values, envBudget);
-    const source = safe(input.path);
+    // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
+    // cut. Match that form too, or its host shows.
+    const cuts = values
+      .map(originsOnly)
+      .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
+    const replaceExecution = envReplacer([...values, ...cuts], envBudget);
+    const source = sanitize(input.path);
+    // An entry the cap drops spends no replacement work and counts no truncation.
+    const full = () => report.entries.length >= limits.maxEntries;
+    const safe = (value: string) => (full() ? '' : sanitize(value));
     const add = (entryKind: Kind, detail: Record<string, string | number>) => {
       if (report.entries.length >= limits.maxEntries) {
         report.omittedEntries++;
@@ -449,7 +514,7 @@ export function extractAgentConfigReport(
             (!Array.isArray(args) || args.some((a) => typeof a !== 'string'))
           )
             unsupported();
-          else if (Array.isArray(args)) {
+          else if (Array.isArray(args) && !full()) {
             const execution = replaceEnv.replace([detail.command ?? '', ...args].join('\n'));
             // Also as one argv line, so a flag and its value in separate args are read as a pair.
             const argv = replaceEnv.replace([detail.command ?? '', ...args].join(' '));
@@ -460,9 +525,10 @@ export function extractAgentConfigReport(
               detail.command = WITHHELD;
               detail.args = WITHHELD;
             } else {
-              const [command, argumentsPreview] = replaceEnv.parts([
-                String(detail.command ?? ''),
-                args.join('\n'),
+              // Display only: the checks above keep reading the raw strings.
+              const [command, argumentsPreview] = replaceExecution.parts([
+                originsOnly(String(detail.command ?? '')),
+                args.map(originsOnly).join('\n'),
               ]);
               if (detail.command !== undefined) detail.command = command!;
               detail.args = argumentsPreview!;
@@ -475,7 +541,14 @@ export function extractAgentConfigReport(
                 executionReplaced && (field === 'command' || field === 'args')
                   ? fallbackSafe
                   : safe;
-              detail[field] = previewSafe(detail[field]);
+              // The args path already cut its URLs, before env replacement.
+              detail[field] = previewSafe(
+                field === 'command' && !executionReplaced
+                  ? full()
+                    ? ''
+                    : replaceExecution.replace(originsOnly(detail[field]))
+                  : detail[field],
+              );
             }
           add('mcp', detail);
           env(definition.env, { scope: 'mcp', name: detail.name! });
@@ -494,6 +567,7 @@ export async function scanAgentConfigReport(
   const limits = limitsWith(options.limits ?? {});
   const checkCancelled = options.checkCancelled ?? (() => {});
   checkCancelled();
+  let external = false;
   try {
     if ((await lstatNoFollow(repoPath, '', { strict: true })) === null) {
       checkCancelled();
@@ -501,10 +575,13 @@ export async function scanAgentConfigReport(
       note(report, 'inventory-unavailable');
       return report;
     }
-    if ((await lstatNoFollow(repoPath, '.git', { strict: true })) === null) {
+    const git = await lstatNoFollow(repoPath, '.git', { strict: true });
+    if (git === null) {
       checkCancelled();
       return { ...emptyReport(), state: 'not-a-repository' };
     }
+    // A gitfile (submodule, linked worktree) is followed, but its index is outside the root.
+    external = git.kind !== 'directory';
   } catch {
     checkCancelled();
     const report = emptyReport();
@@ -516,6 +593,8 @@ export async function scanAgentConfigReport(
   timer.unref();
   if (!limits.timeoutMs) controller.abort();
   const inputs: ToolingInput[] = [];
+  // Held apart so that paths sorting first cannot take a config file's place under maxFiles.
+  const listed: ToolingInput[] = [];
   const failures: Array<{ source: string; reason: Reason }> = [];
   let omittedFiles = 0;
   let bytes = 0;
@@ -541,12 +620,25 @@ export async function scanAgentConfigReport(
       }
       const kind = candidate(path);
       if (!kind) continue;
-      if (inputs.length + failures.length >= limits.maxFiles) {
-        omittedFiles++;
+      // Path-only entries are never read, so an outside index must not name one the root lacks.
+      // A path the root refuses (a link in it) is not absent: the report stays partial, with no
+      // name, since that name came from the outside index.
+      if (external) {
+        try {
+          if ((await lstatNoFollow(repoPath, path, { strict: true })) === null) continue;
+        } catch {
+          if (!failures.some((f) => f.source === ''))
+            failures.push({ source: '', reason: 'unreadable' });
+          continue;
+        }
+      }
+      if (pathOnly(kind)) {
+        if (listed.length < limits.maxFiles) listed.push({ path, bytes: null });
+        else omittedFiles++;
         continue;
       }
-      if (kind === 'rules' || kind === 'notParsed') {
-        inputs.push({ path, bytes: null });
+      if (inputs.length + failures.length >= limits.maxFiles) {
+        omittedFiles++;
         continue;
       }
       const cap = Math.min(limits.fileBytes, limits.totalBytes - bytes);
@@ -592,6 +684,9 @@ export async function scanAgentConfigReport(
     clearTimeout(timer);
   }
   checkCancelled();
+  const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
+  omittedFiles += Math.max(0, listed.length - room);
+  inputs.push(...listed.slice(0, room));
   const report = extractAgentConfigReport(inputs, mirror, limits);
   const safe = sanitizer(report, limits, []);
   for (const failure of failures) note(report, failure.reason, safe(failure.source));
@@ -656,9 +751,16 @@ export function sanitizeAgentConfigReport(
             )
               fields[key] = value;
             else note(out, 'unsupported-shape');
-          } else if (typeof value === 'string')
-            fields[key] = safe(key === 'url' ? endpointPreview(value) : value);
-          else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
+          } else if (typeof value === 'string') {
+            let shown = key === 'url' ? endpointPreview(value) : value;
+            // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
+            if (entry.kind === 'mcp' && (key === 'command' || key === 'args'))
+              shown = shown
+                .split(/(\\u(?:000[9a-d]|202[89]))/)
+                .map((part, i) => (i % 2 ? part : originsOnly(part)))
+                .join('');
+            fields[key] = safe(shown);
+          } else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
         }
         detail = JSON.stringify(fields);
       } catch {
@@ -687,7 +789,7 @@ const NOTE_TEXT: Record<Reason, string> = {
   'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
   'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
   'env-replacement-budget':
-    'Environment-value replacement work limit reached; unfinished previews from sources with captured env values are withheld.',
+    'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values are withheld.',
 };
 export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
   const report = sanitizeAgentConfigReport(detected);

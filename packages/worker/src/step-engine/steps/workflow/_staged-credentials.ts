@@ -7,7 +7,7 @@ import { gitRun, GIT_TIMED_OUT, type GitRunResult } from '../../../repo/git-exec
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { withStagedIndex } from './_gitlink-registration.js';
-import { attentionPath, attentionPathText, truncateAttentionPath } from './_gate-attention.js';
+import { attentionPath, truncateAttentionPath } from './_gate-attention.js';
 
 export const STAGED_SCAN_LIMITS = {
   maxFiles: 500,
@@ -15,6 +15,8 @@ export const STAGED_SCAN_LIMITS = {
   perFileBytes: 512 * 1024,
   totalBytes: 8 * 1024 * 1024,
   inventoryBytes: 2 * 1024 * 1024,
+  binaryProbeBytes: 64 * 1024,
+  maxBinaryProbes: 200,
   timeoutMs: 20_000,
 };
 type Limits = typeof STAGED_SCAN_LIMITS;
@@ -26,12 +28,15 @@ type Reason =
   | 'byte limit'
   | 'time limit'
   | 'hit limit'
+  | 'binary probe limit'
   | 'task base unavailable';
 export interface StagedCredentialScan {
   hits: CredentialCandidate[];
   omitted: number;
   files: number;
   incomplete: Reason[];
+  /** `-` records left unread at the probe cap; absent when none. */
+  unprobed?: number;
   limits: Limits;
 }
 interface Options {
@@ -107,7 +112,9 @@ export async function scanStagedCredentials(
   let bytes = 0;
   try {
     checkCancelled(options.signal);
-    const listing = await run(workspace, [...args, '--numstat', '-z'], options.env, {
+    // A deletion adds no lines, and a deleted binary would take a probe slot.
+    const listArgs = [...args, '--diff-filter=d', '--numstat', '-z'];
+    const listing = await run(workspace, listArgs, options.env, {
       maxBuffer: limits.inventoryBytes,
       encoding: 'latin1',
       timeout: Math.max(1, deadline - Date.now()),
@@ -123,6 +130,7 @@ export async function scanStagedCredentials(
       return scan;
     }
     let candidates = 0;
+    let probes = 0;
     for (const record of listing.stdout.split('\0')) {
       if (!record) continue;
       checkCancelled(options.signal);
@@ -151,9 +159,18 @@ export async function scanStagedCredentials(
           reason('byte limit');
           break;
         }
+        // Each probe is one git spawn: unbounded, binaries spend the deadline the text files need.
+        if (binaryStat) {
+          if (probes >= limits.maxBinaryProbes) {
+            scan.unprobed = (scan.unprobed ?? 0) + 1;
+            reason('binary probe limit');
+            continue;
+          }
+          probes++;
+        }
         const cap = Math.min(
           limits.perFileBytes,
-          binaryStat ? 64 * 1024 : limits.totalBytes - bytes,
+          binaryStat ? limits.binaryProbeBytes : limits.totalBytes - bytes,
         );
         const patch = await run(
           workspace,
@@ -289,6 +306,9 @@ export async function previewStagedCredentials(
   }
 }
 
+const unprobedLine = (count: number): string =>
+  `${count} files git reported as binary were not probed.`;
+
 export function stagedCredentialsRow(
   scan: StagedCredentialScan | undefined,
 ): StatusSummaryItem | null {
@@ -313,30 +333,33 @@ export function stagedCredentialsRow(
           `- ${attentionPath(hit.file)} — line ${hit.line}: ${hit.kind}; value fully withheld.`,
       ),
       ...(omitted ? [`${omitted} more candidates omitted.`] : []),
+      ...(scan.unprobed ? [unprobedLine(scan.unprobed)] : []),
       ...(scan.incomplete.length
         ? [
             `Scan incomplete: ${scan.incomplete.join(', ')}. Unscanned content may contain credentials.`,
           ]
         : []),
-      `Limits: ${scan.limits.maxFiles} changed files; ${scan.limits.perFileBytes} bytes per patch; ${scan.limits.totalBytes} patch bytes total; ${scan.limits.inventoryBytes} inventory bytes; ${scan.limits.maxHits} candidates; ${scan.limits.timeoutMs} ms including staging preview.`,
+      `Limits: ${scan.limits.maxFiles} changed files; ${scan.limits.perFileBytes} bytes per patch; ${scan.limits.totalBytes} patch bytes total; ${scan.limits.inventoryBytes} inventory bytes; ${scan.limits.binaryProbeBytes ?? STAGED_SCAN_LIMITS.binaryProbeBytes} bytes per binary probe; ${scan.limits.maxBinaryProbes === undefined ? '' : `${scan.limits.maxBinaryProbes} binary probes; `}${scan.limits.maxHits} candidates; ${scan.limits.timeoutMs} ms including staging preview.`,
       'The actual staged index is scanned again immediately before commit; later hits or incomplete coverage are recorded as step warnings.',
     ].join('\n\n'),
     defaultOpen: true,
   };
 }
 
-/** warning_message is currently a plain-text banner; do not put Markdown formatting into it. */
+/** warning_message renders as markdown: one paragraph per note, a list item per candidate, and each
+ *  path in a code span. */
 export function stagedCredentialsWarning(scan: StagedCredentialScan): string | null {
   if (!stagedCredentialsRow(scan)) return null;
   const hits = scan.hits.slice(0, STAGED_SCAN_LIMITS.maxHits);
   const omitted = scan.omitted + scan.hits.length - hits.length;
+  const items = hits.map(
+    (hit) => `- ${attentionPath(hit.file)}: line ${hit.line}, ${hit.kind}; value fully withheld.`,
+  );
   return [
     `Staged credentials: ${scan.incomplete.length ? 'INCOMPLETE' : 'ATTENTION'}. Values fully withheld.`,
-    ...hits.map(
-      (hit) =>
-        `${attentionPathText(hit.file)}: line ${hit.line}, ${hit.kind}; value fully withheld.`,
-    ),
+    ...(items.length ? [items.join('\n')] : []),
     ...(omitted ? [`${omitted} more candidates omitted.`] : []),
+    ...(scan.unprobed ? [unprobedLine(scan.unprobed)] : []),
     ...(scan.incomplete.length
       ? [
           `Scan incomplete: ${scan.incomplete.join(', ')}. Unscanned content may contain credentials.`,
@@ -345,5 +368,5 @@ export function stagedCredentialsWarning(scan: StagedCredentialScan): string | n
     ...(scan.incomplete.includes('task base unavailable')
       ? ['Only staged added lines were scanned; committed task changes may be missing.']
       : []),
-  ].join('\n');
+  ].join('\n\n');
 }

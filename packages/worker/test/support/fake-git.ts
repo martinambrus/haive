@@ -17,6 +17,7 @@ const quote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
  * not `rev-parse --abbrev-ref HEAD`. The failure is `exit` (default 128) with a `fatal:` line, or
  * with the given `stderr` text instead of that line, or, with `hang`, a process that outlives any
  * shortened `gitTimeoutLimits` and is killed by it.
+ * `lockIndex` first leaves `$GIT_INDEX_FILE.lock` behind, as a git killed mid-write does.
  * `from` and `until` (1-based, counted over the calls that match) fail only the Nth to Mth match.
  */
 export async function failGit(
@@ -29,6 +30,7 @@ export async function failGit(
     afterRun?: boolean;
     stdout?: string;
     stderr?: string;
+    lockIndex?: boolean;
   } = {},
 ): Promise<FakeGit> {
   const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
@@ -51,6 +53,7 @@ export async function failGit(
       `  seen=$(cat ${counter} 2>/dev/null || echo 0); seen=$((seen + 1)); echo "$seen" > ${counter}`,
       `  if [ "$seen" -ge ${opts.from ?? 1} ] && [ "$seen" -le ${opts.until ?? Number.MAX_SAFE_INTEGER} ]; then`,
       ...(opts.afterRun ? [`    ${quote(real)} "$@"`] : []),
+      ...(opts.lockIndex ? ['    : > "$GIT_INDEX_FILE.lock"'] : []),
       `    ${failure}`,
       '  fi',
       'fi',

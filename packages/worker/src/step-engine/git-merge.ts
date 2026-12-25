@@ -36,6 +36,7 @@ import { HOST_REPO_ROOT } from '../repo/worktree-git-boundary.js';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
 import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 import { REPO_IS_DATA_MERGE_LINES, safeRef, safeTitle } from './steps/_untrusted-repo.js';
+import { code, codeLine } from './markdown-literal.js';
 
 // Shared git-merge / conflict-resolution core. Extracted from dag-executor.ts so
 // both the DAG executor (issue branches -> integration branch) and the
@@ -1319,7 +1320,7 @@ export async function recordFixerLeftovers(
 /** The step's warning. It names the task's folder rather than one attempt's, since every attempt
  *  adds its own. */
 export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers): string {
-  const shown = leftovers.interrupted.slice(0, 3).join(', ');
+  const shown = leftovers.interrupted.slice(0, 3).map(code).join(', ');
   const more = leftovers.interrupted.length - 3;
   const interrupted =
     leftovers.interrupted.length > 0
@@ -1327,13 +1328,13 @@ export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers)
       : '';
   if (leftovers.unchecked) {
     return [
-      `Could not check what a merge fixer changed outside the conflicted files: ${leftovers.unchecked}.`,
+      `Could not check what a merge fixer changed outside the conflicted files: ${codeLine(leftovers.unchecked)}.`,
       interrupted,
     ]
       .filter(Boolean)
       .join(' ');
   }
-  const folder = `${MERGE_LEFTOVERS_DIR}/${taskId}/`;
+  const folder = code(`${MERGE_LEFTOVERS_DIR}/${taskId}/`);
   const notes: string[] = interrupted ? [interrupted] : [];
   if (leftovers.moved.length > 0 || leftovers.left.length > 0) {
     notes.push(

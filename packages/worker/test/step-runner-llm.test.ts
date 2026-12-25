@@ -309,7 +309,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
               ...v,
               warningMessage: held?.includes(String(note))
                 ? held
-                : [held, note].filter(Boolean).join(' '),
+                : [held, note].filter(Boolean).join('\n\n'),
             };
           }
           state.taskStepRow = { ...state.taskStepRow, ...v };
@@ -730,7 +730,7 @@ describe('attempt-scoped retry warnings', () => {
         },
       ]);
       const warning = String(state.taskStepRow.warningMessage);
-      expect(warning).toContain(`${earlier} Attempt 1 of 3 was rejected:`);
+      expect(warning).toContain(`${earlier}\n\nAttempt 1 of 3 was rejected:`);
       // Replaying the same completion is the same note, not another attempt.
       state.cliInvocationRow = { ...invocation };
       expect((await run()).status).toBe('waiting_cli');
@@ -744,7 +744,7 @@ describe('attempt-scoped retry warnings', () => {
       state.cliInvocationHistory = [second, { ...invocation, consumedAt: new Date() }];
       expect((await run()).status).toBe('waiting_cli');
       expect(String(state.taskStepRow.warningMessage)).toContain(
-        `${warning} Attempt 2 of 3 was rejected:`,
+        `${warning}\n\nAttempt 2 of 3 was rejected:`,
       );
     },
   );
@@ -1815,8 +1815,8 @@ describe('a saved CLI the composed-LSP lock refuses', () => {
     expect(state.cliInvocationRow?.effort).not.toMatchObject({ source: 'step' });
     expect(first.enqueueCliInvocation.mock.calls[0]![0].effortLevel).toBeUndefined();
     const warning = String(state.taskStepRow.warningMessage);
-    expect(warning).toContain('"Codex"');
-    expect(warning).toContain('"Claude Code"');
+    expect(warning).toContain('`Codex`');
+    expect(warning).toContain('`Claude Code`');
 
     composedLock.ids = [otherClaude.id];
     state.savedPref = { cliProviderId: gemini.id, effortLevel: null };
@@ -1825,8 +1825,8 @@ describe('a saved CLI the composed-LSP lock refuses', () => {
     await runStep(state, otherClaude, [claude, otherClaude, gemini]);
     const both = String(state.taskStepRow.warningMessage);
     expect(both.startsWith(warning)).toBe(true);
-    expect(both).toContain('"Gemini"');
-    expect(both).toContain('"Claude Two"');
+    expect(both).toContain('`Gemini`');
+    expect(both).toContain('`Claude Two`');
   });
 
   it('runs the ai-fix agent on a CLI the set allows and says so', async () => {
@@ -1839,8 +1839,8 @@ describe('a saved CLI the composed-LSP lock refuses', () => {
     expect(state.cliInvocationRow?.cliProviderId).toBe(claude.id);
     expect(enqueueCliInvocation.mock.calls[0]![0].effortLevel).toBeUndefined();
     const warning = String(state.taskStepRow.warningMessage);
-    expect(warning).toContain('"Codex"');
-    expect(warning).toContain('"Claude Code"');
+    expect(warning).toContain('`Codex`');
+    expect(warning).toContain('`Claude Code`');
     const invInsert = state.inserts.find((i) => i.table === 'cli_invocations');
     expect(invInsert!.row.prompt).toContain('Diagnose the root cause');
   });

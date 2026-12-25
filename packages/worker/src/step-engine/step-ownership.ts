@@ -65,10 +65,11 @@ export async function updateOwnedStep(
   return row;
 }
 
-/** Attempt notes accumulate atomically with one space between them; an explicit reset clears them. */
+/** Attempt notes accumulate atomically, each its own markdown paragraph; an explicit reset clears
+ *  them. */
 export function stepWarningAppend(note: string) {
   const w = schema.taskSteps.warningMessage;
-  return sql`CASE WHEN strpos(coalesce(${w}, ''), ${note}::text) > 0 THEN ${w} ELSE concat_ws(' ', nullif(${w}, ''), ${note}::text) END`;
+  return sql`CASE WHEN strpos(coalesce(${w}, ''), ${note}::text) > 0 THEN ${w} ELSE concat_ws(E'\\n\\n', nullif(${w}, ''), ${note}::text) END`;
 }
 
 /** Adds `note` to the step's warning once, in one statement, so a warning another writer added since

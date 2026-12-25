@@ -169,6 +169,7 @@ import type {
 } from './step-runner.js';
 import { gitRun } from '../repo/git-exec.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
+import { code } from './markdown-literal.js';
 
 // Drives the persisted DAG (Phase 3) by logical level, or by runnable batch
 // when partial claim parking is enabled. Decisions come from task_dag_* rows so a crash
@@ -577,7 +578,7 @@ async function commitIssueWork(
   if (staged.code === 0) {
     const notes = parsePorcelainZ(pending.stdout).map(
       ({ path }) =>
-        `${JSON.stringify(path)}: its uncommitted changes are inside a nested repository, are not part of this issue's commit, and stay out unless committed inside it before a retry.`,
+        `${code(JSON.stringify(path))}: its uncommitted changes are inside a nested repository, are not part of this issue's commit, and stay out unless committed inside it before a retry.`,
     );
     try {
       await warnStep(ctx, notes);

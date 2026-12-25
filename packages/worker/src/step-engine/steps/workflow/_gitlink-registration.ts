@@ -10,6 +10,7 @@ import {
 } from '../../../repo/git-exec.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
+import { code } from '../../markdown-literal.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
 import { parsePorcelainZ } from './_commit-diff.js';
 
@@ -255,6 +256,7 @@ async function computeUnregisteredGitlinks(
     return added.filter((p) => !registered.has(p));
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);
+    await removeNoFollow(os.tmpdir(), `${name}.lock`).catch(() => false);
   }
 }
 
@@ -353,7 +355,7 @@ export async function initialGitlinkWarnings(
     const paths = await computeUnregisteredGitlinks(ctx.repoPath, status.stdout, []);
     const warnings = paths.map(
       (p) =>
-        `${JSON.stringify(p)} is a nested git repository without a registered submodule URL. The initial commit records only a commit id, so that directory will be empty in task worktrees and a clone cannot fetch it.`,
+        `${code(JSON.stringify(p))} is a nested git repository without a registered submodule URL. The initial commit records only a commit id, so that directory will be empty in task worktrees and a clone cannot fetch it.`,
     );
     for (const warning of warnings) ctx.logger.warn(warning);
     try {

@@ -8,6 +8,7 @@ import {
   type RagConnection,
 } from '@haive/shared/rag';
 import { logger } from '@haive/shared';
+import { codeLine } from '../markdown-literal.js';
 
 type Logger = ReturnType<typeof logger.child>;
 
@@ -281,7 +282,7 @@ export function ragEmbedWarning(
         'will be re-embedded on the next sync; semantic search is off until then.'
       : '';
   return (
-    `RAG embeddings are failing for this repository — ${(health.degradedReason ?? 'reason unrecorded').replace(/\.$/, '')}.` +
+    `RAG embeddings are failing for this repository — ${health.degradedReason ? codeLine(health.degradedReason.replace(/\.$/, '')) : 'reason unrecorded'}.` +
     `${skipped}${fallback} Retry or accept lexical-only search on the repository tooling page; ` +
     'raising the embedding timeout or lowering the batch size in Admin usually fixes a ' +
     'slow host.'
