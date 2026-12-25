@@ -1806,7 +1806,7 @@ All PRE-EXISTING:
 
 ### T938 · FNF[skill-repair-handwritten] · A skill repair can delete and rewrite a hand-written skill
 
-status: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T12:58Z · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
 
 PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:376-575: Repair targets every failing skill on disk, not only the skills Haive wrote. A hand-written skill that fails verification (for example, one without sub-skills) can be deleted and rewritten. Repair should touch only skills a recorded 09_5/09_5b write produced (T931 adds hash records), and list the rest as not Haive's to repair.
 
