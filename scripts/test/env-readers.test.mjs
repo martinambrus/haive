@@ -18,13 +18,20 @@ const REPO = 'HAIVE_REPO';
 const VERSION = 'HAIVE_VERSION';
 const DIR = 'HAIVE_INSTALL_DIR_HOST';
 const PORT = 'HAIVE_API_PORT';
+const SECRETS = ['POSTGRES_PASSWORD', 'CONFIG_ENCRYPTION_KEY'];
+// Kept apart so the source never holds a user:password@host string.
+const DB_HEAD = 'postgres://haive:';
+const DB_TAIL = '@postgres:5432/haive';
 
 const root = mkdtempSync(join(tmpdir(), 'haive-env-readers-'));
 const bin = join(root, 'bin');
 mkdirSync(bin);
 // No volume exists, so a run changes nothing; what it asks for is what it read.
 const STUB = `#!/bin/sh
-{ printf '%s' "\${0##*/}"; for a; do printf '\\037%s' "$a"; done; printf '\\n'; } >> "$STUB_LOG"
+{ printf '%s' "\${0##*/}"; for a; do printf '\\037%s' "$a"; done
+  [ -z "\${DATABASE_URL+x}" ] || printf '\\037env:DATABASE_URL=%s' "$DATABASE_URL"
+  [ -z "\${CONFIG_ENCRYPTION_KEY+x}" ] || printf '\\037env:CONFIG_ENCRYPTION_KEY=%s' "$CONFIG_ENCRYPTION_KEY"
+  printf '\\n'; } >> "$STUB_LOG"
 [ "$1 $2" != "volume inspect" ]
 `;
 for (const name of ['docker', 'curl']) writeFileSync(join(bin, name), STUB, { mode: 0o755 });
@@ -84,8 +91,23 @@ const volumeName = (suffix) => (list) =>
     new RegExp(`^(.*)_${suffix}$`, 's'),
   );
 const UNINSTALL = { [ID]: volumeName('repos'), [PROJECT]: volumeName('postgres_data') };
+// The updater gets these through its environment: the docker stub logs them on the run.
+const runEnv = (list, name) =>
+  list
+    .find((c) => c[1] === 'run')
+    ?.find((a) => a.startsWith(`env:${name}=`))
+    ?.slice(`env:${name}=`.length);
 const HAIVE = {
   [ID]: (list) => found(list, /^HAIVE_INSTALL_ID=(.*)$/s),
+  [SECRETS[0]]: (list) => {
+    const url = runEnv(list, 'DATABASE_URL');
+    return url?.startsWith(DB_HEAD) && url.endsWith(DB_TAIL)
+      ? url.slice(DB_HEAD.length, -DB_TAIL.length)
+      : url;
+  },
+  // PowerShell drops a variable set to '', so an empty key reaches docker unset.
+  [SECRETS[1]]: (list) =>
+    runEnv(list, SECRETS[1]) ?? (list.some((c) => c[1] === 'run') ? '' : undefined),
   [PROJECT]: (list) => found(list, /^COMPOSE_PROJECT_NAME=(.*)$/s),
   [CHANNEL]: (list) => {
     const run = list.find((c) => c[1] === 'run');
@@ -108,6 +130,8 @@ const DEFAULTS = {
     [VERSION]: '',
     [DIR]: '',
     [PORT]: '3001',
+    [SECRETS[0]]: '',
+    [SECRETS[1]]: '',
   },
   'haive.ps1': {
     [ID]: 'haive',
@@ -116,6 +140,8 @@ const DEFAULTS = {
     [REPO]: 'martinambrus/haive',
     [DIR]: '',
     [PORT]: '3001',
+    [SECRETS[0]]: '',
+    [SECRETS[1]]: '',
   },
 };
 
@@ -148,8 +174,21 @@ const VARIANTS = [
     only: [ID, PROJECT, DIR],
   },
 ];
+// The secrets take every shape of the id; their real values never appear in the corpus.
+const derived = SECRETS.flatMap((secret) =>
+  corpus
+    .filter(({ key }) => key === ID)
+    .map((entry) => ({
+      ...entry,
+      name: `${entry.name} (${secret})`,
+      oracle: entry.name,
+      key: secret,
+      text: entry.text.replaceAll(ID, secret),
+      ...(entry.refused === ID ? { refused: secret } : {}),
+    })),
+);
 const entries = (variant) =>
-  corpus.filter(
+  [...corpus, ...derived].filter(
     ({ key }) =>
       variant.read[key] &&
       (!variant.only || variant.only.includes(key)) &&
@@ -207,7 +246,7 @@ const runPs1 = (list) => {
 
 const assertRead = (variant, entry, result) => {
   const { key } = entry;
-  const oracle = values[entry.name];
+  const oracle = values[entry.oracle ?? entry.name];
   const output = result.output.replace(/\x1b\[[0-9;]*m/g, '');
   const seen = `${JSON.stringify(oracle)}\n${output}\n${JSON.stringify(result.calls)}`;
   if (result.status !== 0) {
