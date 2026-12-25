@@ -1879,13 +1879,22 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 
 
 ### T914 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:56Z · last: 2026-12-25T00:56Z · (fixing on a fixture, on top of PR 1671's branch) · was: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:56Z · last: 2026-12-25T01:19Z · (all three FIXED on `fix/t914-git-operation-state`, stacked on PR 1671; opens as a PR after 1671 merges: REBASE_HEAD dropped from the shared list (and 1671's filter), `sequencer` added (no normal finish leaves it, measured on git 2.43 and 2.56.1), push.ts reads through `gitOperationMarker`; T915 filed) · was: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
 
 All PRE-EXISTING.
 
 1. `shared/src/git-args.ts` ~:170 `GIT_OPERATION_STATE_ENTRIES` counts a lone `REBASE_HEAD`. Git leaves it behind when a conflicted rebase finishes (`git rebase --continue` on the last stop; seen on 2.43 and the worker image's 2.56.1) and after `--quit`; a live rebase always has `rebase-merge` or `rebase-apply`. After such a rebase every reader holds until another rebase runs: the plan mirror flush (`worker/src/plan/mirror.ts` ~:479), Haive data Save (`project-state/save.ts` ~:135), push (`project-state/push.ts` ~:200), no-change cleanup (`steps/workflow/12-no-change-cleanup.ts` ~:198) and the api status (`api/src/lib/haive-data-status.ts` ~:87). Fix: drop the entry, remove PR 1671's filter in `_stage-paths.ts`, update `git-operation.test.ts`, `api/test/haive-data-status.test.ts` ~:624 and `docs/architecture/plan-canvas.md` ~:434.
 2. The list misses `.git/sequencer`: a multi-commit cherry-pick (or revert) resolved with `git commit` reads as no operation, so the commit hold and the plan mirror proceed. `12-no-change-cleanup.ts` ~:199-211 already checks it. Check git's own leftovers of `sequencer` before adding it (as item 1 shows for `REBASE_HEAD`).
 3. `project-state/push.ts` ~:94 `targetOperationOpen` duplicates the reader loop; `gitOperationMarker` (git cwd and entries options since PR 1671) can replace it.
+
+### T915 · FNF[commit-operation-probe] · Other commit paths probe MERGE_HEAD by ref and go through mid-rebase
+
+status: open 2026-12-25 · kind: fix · found: T914 driver (TASKS_02), code read, not reproduced · priority: P4
+
+Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T914.
+
+1. `repo/git-commit.ts` ~:69 and `repo/git-preview.ts` ~:183 (also `plan/merge.ts` ~:334, `step-engine/steps/plan/01-plan-merge.ts` ~:216, `step-engine/merge-resolver.ts` ~:1094) probe `rev-parse -q --verify MERGE_HEAD`, which a branch or tag named `MERGE_HEAD` also satisfies. The merge paths create the merge themselves, so check each before changing it.
+2. `gitCommitStaged` (`repo/git-commit.ts` ~:50) refuses a scoped commit only during a merge (git itself refuses during a cherry-pick), so it would commit during a rebase or revert, through `step-engine/steps/workflow/_kb-commit.ts` ~:71 and `11d-skill-sync.ts` ~:558. Fix: read `gitOperationMarker` as `commitRecorded` does after PR 1671. Reproduce first.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
