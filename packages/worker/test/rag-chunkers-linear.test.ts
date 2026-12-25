@@ -27,13 +27,13 @@ function best(run: () => void): number {
   return least;
 }
 
-/** Four times the input takes about four times as long when linear and sixteen when quadratic. A
- *  ratio of two runs, so a loaded runner slows both sides alike. */
-function expectLinear(chars: number, run: (chars: number) => void): void {
+/** `growth` times the input takes about `growth` times as long when linear and `growth` squared times
+ *  when quadratic. A ratio of two runs, so a loaded runner slows both sides alike. */
+function expectLinear(chars: number, run: (chars: number) => void, growth = 4): void {
   run(chars);
   const small = best(() => run(chars));
-  const large = best(() => run(4 * chars));
-  expect(large).toBeLessThan(10 * Math.max(small, 5));
+  const large = best(() => run(growth * chars));
+  expect(large).toBeLessThan(2.5 * growth * Math.max(small, 5));
 }
 
 describe('maskNonCode on text that once took quadratic time', () => {
@@ -270,6 +270,61 @@ describe('a PHP function name', () => {
     expect(sections('<?php function f\u00a0() { return 1; }', 'a.php')).toEqual([
       ['function-f', 'function f', '<?php function f\u00a0() { return 1; }'],
     ]);
+  });
+});
+
+describe('the Ruby endless-method walk', () => {
+  it('scales linearly over regexes that never close', () => {
+    const build = (n: number) => pad('def a = ', '/[', n);
+    // Each scan stops after 20,000 characters, so the growth is measured below that.
+    expectLinear(2_500, (chars) => void extractCodeSections(build(chars), 'a.rb'), 8);
+  });
+
+  // Every block takes its outer locals, so copying them per block is quadratic.
+  it('scales linearly over blocks after many locals', () => {
+    const build = (n: number) => {
+      let src = 'def a = begin\n';
+      for (let i = 0; src.length < n / 2; i += 1) src += `v${i}=1\n`;
+      return src + rep('f{}\n', n / 2) + 'end\n';
+    };
+    expectLinear(80_000, (chars) => void extractCodeSections(build(chars), 'a.rb'));
+  });
+
+  it.each([
+    [
+      'a local that a block kept to itself',
+      'def a = begin\n  f { v1 = 1 }\n  v1 %w[\nend\n]\nend\ndef b = 2\n',
+      [
+        ['function-a', 'function a', 'def a = begin\n  f { v1 = 1 }\n  v1 %w[\nend\n]\nend\n'],
+        ['function-b', 'function b', 'def b = 2\n'],
+      ],
+    ],
+    [
+      'a regex after a command name',
+      'def a = begin\n  f { v1 = 1 }\n  v1 /\nend\n/\nend\ndef b = 2\n',
+      [
+        ['function-a', 'function a', 'def a = begin\n  f { v1 = 1 }\n  v1 /\nend\n'],
+        ['function-b', 'function b', '/\nend\ndef b = 2\n'],
+      ],
+    ],
+    [
+      'lambdas, blocks and a def inside a module',
+      'module M\n  def self.f? = [1].map { |x| y = x; y /2 }\n  def g = begin\n    h = -> z { z /3 }\n    puts /x\ny/\n    def i = h\n  end\nend\n',
+      [
+        [
+          'function-self.f?',
+          'module M > function self.f?',
+          'module M\n  def self.f? = [1].map { |x| y = x; y /2 }\n',
+        ],
+        [
+          'function-g',
+          'module M > function g',
+          '  def g = begin\n    h = -> z { z /3 }\n    puts /x\ny/\n    def i = h\n  end\nend',
+        ],
+      ],
+    ],
+  ])('reads %s as before', (_name, src, expected) => {
+    expect(sections(src, 'a.rb')).toEqual(expected);
   });
 });
 

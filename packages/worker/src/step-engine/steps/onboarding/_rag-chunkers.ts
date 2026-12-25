@@ -475,13 +475,12 @@ function phpNonCode(text: string): Span[] {
   return spans;
 }
 
-/** Index of the '/' that closes a regex, or -1 when it cannot close within the bound.
- *  JS stays on one line; Ruby explicitly permits a multiline regexp value. */
-function regexClose(text: string, open: number, java: boolean, multiline = false): number {
+/** Index of the '/' that closes a regex on its line, or -1 when it cannot close within the bound. */
+function regexClose(text: string, open: number, java: boolean): number {
   let inClass = false;
   const limit = Math.min(text.length, open + MAX_REGEX_CHARS);
   for (let i = open + 1; i < limit; i += 1) {
-    if (!multiline && isLineTerminator(text[i]!, java)) return -1;
+    if (isLineTerminator(text[i]!, java)) return -1;
     if (text[i] === '\\') i += 1;
     else if (text[i] === '[') inClass = true;
     else if (text[i] === ']') inClass = false;
@@ -1637,6 +1636,92 @@ function pythonRanges(content: string): SectionRange[] {
   return ranges;
 }
 
+/** Whether the '/' at `open` closes within the bound. Ruby permits a multiline regexp value, so a
+ *  scan from every '/' reads far past its line: the closers are instead decided once, right to
+ *  left, for a scan outside a character class and inside one. */
+function regexClosers(text: string): (open: number) => boolean {
+  let outside: Int32Array | undefined;
+  return (open) => {
+    if (!outside) {
+      outside = new Int32Array(text.length + 2).fill(-1);
+      const inside = new Int32Array(text.length + 2).fill(-1);
+      for (let i = text.length - 1; i >= 0; i -= 1) {
+        const c = text[i];
+        if (c === '\\') {
+          outside[i] = outside[i + 2]!;
+          inside[i] = inside[i + 2]!;
+        } else if (c === '[') outside[i] = inside[i] = inside[i + 1]!;
+        else if (c === ']') outside[i] = inside[i] = outside[i + 1]!;
+        else {
+          outside[i] = c === '/' ? i : outside[i + 1]!;
+          inside[i] = inside[i + 1]!;
+        }
+      }
+    }
+    const close = outside[open + 1]!;
+    return close >= 0 && close < open + MAX_REGEX_CHARS;
+  };
+}
+
+interface NameTree {
+  name: string;
+  height: number;
+  left: NameTree | null;
+  right: NameTree | null;
+}
+
+const treeHeight = (tree: NameTree | null): number => tree?.height ?? 0;
+
+function nameNode(name: string, left: NameTree | null, right: NameTree | null): NameTree {
+  return { name, left, right, height: 1 + Math.max(treeHeight(left), treeHeight(right)) };
+}
+
+/** `nameNode` with an AVL rotation where one side is two levels taller. */
+function balanced(name: string, left: NameTree | null, right: NameTree | null): NameTree {
+  if (treeHeight(left) > treeHeight(right) + 1) {
+    const l = left!;
+    if (treeHeight(l.left) >= treeHeight(l.right)) {
+      return nameNode(l.name, l.left, nameNode(name, l.right, right));
+    }
+    const m = l.right!;
+    return nameNode(m.name, nameNode(l.name, l.left, m.left), nameNode(name, m.right, right));
+  }
+  if (treeHeight(right) > treeHeight(left) + 1) {
+    const r = right!;
+    if (treeHeight(r.right) >= treeHeight(r.left)) {
+      return nameNode(r.name, nameNode(name, left, r.left), r.right);
+    }
+    const m = r.left!;
+    return nameNode(m.name, nameNode(name, left, m.left), nameNode(r.name, m.right, r.right));
+  }
+  return nameNode(name, left, right);
+}
+
+function withName(tree: NameTree | null, name: string): NameTree {
+  if (!tree) return nameNode(name, null, null);
+  if (name === tree.name) return tree;
+  return name < tree.name
+    ? balanced(tree.name, withName(tree.left, name), tree.right)
+    : balanced(tree.name, tree.left, withName(tree.right, name));
+}
+
+/** The local names of a Ruby scope. A block starts from its outer ones, and copying a set for each
+ *  block is quadratic, so the names sit in a persistent tree that a copy shares. */
+class RubyLocals {
+  constructor(private tree: NameTree | null = null) {}
+  copy(): RubyLocals {
+    return new RubyLocals(this.tree);
+  }
+  add(name: string): void {
+    this.tree = withName(this.tree, name);
+  }
+  has(name: string): boolean {
+    let at = this.tree;
+    while (at && at.name !== name) at = name < at.name ? at.left : at.right;
+    return at !== null;
+  }
+}
+
 /** Ruby names allow extended bytes and optional method punctuation. */
 const RUBY_NAME_START = /[A-Za-z_\u0080-\uFFFF]/;
 const RUBY_NAME_CHAR = /[\w\u0080-\uFFFF]/;
@@ -1683,7 +1768,7 @@ function rubyCodeToken(
   content: string,
   at: number,
   state: RubyCodeState,
-  locals: Set<string>,
+  locals: RubyLocals,
   parameters = false,
 ): number {
   const c = content[at]!;
@@ -1771,10 +1856,10 @@ interface RubyLiteralFrame {
   depth: number;
   inClass: boolean;
   body: number;
-  locals: Set<string>;
+  locals: RubyLocals;
 }
 
-function rubyPercentAt(content: string, at: number, locals: Set<string>): RubyLiteralFrame | null {
+function rubyPercentAt(content: string, at: number, locals: RubyLocals): RubyLiteralFrame | null {
   let open = at + 1;
   const type = /[qQwWiIrxs]/.test(content[open] ?? '') ? content[open++]! : '';
   const delimiter = content[open];
@@ -1800,11 +1885,11 @@ function rubyPercentAt(content: string, at: number, locals: Set<string>): RubyLi
 interface RubyBlockScope {
   close: '}' | 'end' | 'statement';
   depth: number;
-  locals: Set<string>;
+  locals: RubyLocals;
   awaitingParameters: boolean;
   method?: {
     header: 'name' | 'receiver-name' | 'signature' | 'signature-done' | 'body';
-    receiverLocals: Set<string>;
+    receiverLocals: RubyLocals;
     endingBase: number;
   };
 }
@@ -1812,7 +1897,7 @@ interface RubyCodeFrame {
   mode: 'code';
   end: '}' | ')' | '|' | 'lambda-body' | 'method-body' | 'expression';
   state: RubyCodeState;
-  locals: Set<string>;
+  locals: RubyLocals;
   scopes: RubyBlockScope[];
   endings: Array<{
     kind: 'block' | 'loop' | 'keyword' | 'method';
@@ -1820,13 +1905,13 @@ interface RubyCodeFrame {
     scope?: RubyBlockScope;
     header?: boolean;
   }>;
-  lambda?: { depth: number; locals: Set<string>; headerRead: boolean };
+  lambda?: { depth: number; locals: RubyLocals; headerRead: boolean };
   parameters: boolean;
   statementStart: boolean;
   argumentlessControl: boolean;
 }
 function rubyCodeFrame(
-  locals: Set<string>,
+  locals: RubyLocals,
   end: RubyCodeFrame['end'] = '}',
   parameters = end !== '}' && end !== 'expression',
 ): RubyCodeFrame {
@@ -1842,7 +1927,7 @@ function rubyCodeFrame(
     argumentlessControl: false,
   };
 }
-function rubyFrameLocals(frame: RubyCodeFrame): Set<string> {
+function rubyFrameLocals(frame: RubyCodeFrame): RubyLocals {
   return frame.scopes[frame.scopes.length - 1]?.locals ?? frame.locals;
 }
 function rubyCodeStart(frame: RubyCodeFrame): void {
@@ -1856,7 +1941,8 @@ function rubyCodeStart(frame: RubyCodeFrame): void {
 function rubyExpressionEnd(
   content: string,
   at: number,
-  locals: Set<string>,
+  locals: RubyLocals,
+  closesRegex: (open: number) => boolean,
   parameters = false,
 ): number {
   const frames: Array<RubyLiteralFrame | RubyCodeFrame> = [
@@ -1984,7 +2070,7 @@ function rubyExpressionEnd(
           method.header = 'body';
           if (c === '=' && !['=', '>'].includes(content[cursor + 1] ?? '')) {
             scope.close = 'statement';
-            const ending = frame.endings.findIndex((ending) => ending.scope === scope);
+            const ending = frame.endings.findLastIndex((ending) => ending.scope === scope);
             if (ending >= 0) frame.endings.splice(ending, 1);
             method.endingBase = frame.endings.length;
             cursor += 1;
@@ -2025,7 +2111,7 @@ function rubyExpressionEnd(
     if (content.startsWith('->', cursor)) {
       frame.lambda = {
         depth: frame.state.depth,
-        locals: new Set(rubyFrameLocals(frame)),
+        locals: rubyFrameLocals(frame).copy(),
         headerRead: false,
       };
       cursor += 2;
@@ -2040,7 +2126,7 @@ function rubyExpressionEnd(
       frame.state.operandExpected || rubyCommandArgument(content, cursor, frame.state);
     const percent =
       c === '%' && valueExpected ? rubyPercentAt(content, cursor, currentLocals) : null;
-    const regexp = c === '/' && valueExpected && regexClose(content, cursor, true, true) >= 0;
+    const regexp = c === '/' && valueExpected && closesRegex(cursor);
     if (percent || c === "'" || c === '"' || c === '`' || regexp) {
       const literal: RubyLiteralFrame = percent ?? {
         mode: 'literal',
@@ -2065,7 +2151,7 @@ function rubyExpressionEnd(
       frame.scopes.push({
         close: '}',
         depth: frame.state.depth + 1,
-        locals: pending?.locals ?? new Set(currentLocals),
+        locals: pending?.locals ?? currentLocals.copy(),
         awaitingParameters: !pending,
       });
       if (pending) frame.lambda = undefined;
@@ -2085,7 +2171,7 @@ function rubyExpressionEnd(
           const block: RubyBlockScope = {
             close: 'end',
             depth: previousDepth,
-            locals: pending?.locals ?? new Set(rubyFrameLocals(frame)),
+            locals: pending?.locals ?? rubyFrameLocals(frame).copy(),
             awaitingParameters: !pending,
           };
           frame.scopes.push(block);
@@ -2095,7 +2181,7 @@ function rubyExpressionEnd(
         rubyCodeStart(frame);
       } else if (wordAt === 'end') {
         const ending = frame.endings.pop();
-        if (ending?.scope) frame.scopes.splice(frame.scopes.indexOf(ending.scope), 1);
+        if (ending?.scope) frame.scopes.splice(frame.scopes.lastIndexOf(ending.scope), 1);
         rubyValue(frame.state);
       } else if (/^(?:if|unless|while|until)$/.test(wordAt)) {
         if (!controlModifier && (previousOperand || statementStart))
@@ -2111,7 +2197,7 @@ function rubyExpressionEnd(
         const method: RubyBlockScope = {
           close: 'end',
           depth: previousDepth,
-          locals: new Set(),
+          locals: new RubyLocals(),
           awaitingParameters: false,
           method: {
             header: 'name',
@@ -2157,6 +2243,7 @@ function rubyExpressionEnd(
 function rubyRanges(content: string): SectionRange[] {
   const ranges: SectionRange[] = [];
   const { lines, offsets } = sourceLines(content);
+  const closesRegex = regexClosers(content);
   const modules: Array<{ indent: number; name: string }> = [];
   for (let i = 0; i < lines.length;) {
     const line = lines[i]!;
@@ -2196,9 +2283,9 @@ function rubyRanges(content: string): SectionRange[] {
         tail.slice(close!).indexOf('=') +
         1;
       const parameters = tail.startsWith('(') ? tail.slice(1, close! - 1) : '';
-      const locals = new Set<string>();
-      rubyExpressionEnd(parameters, 0, locals, true);
-      const end = rubyExpressionEnd(content, expressionStart, locals);
+      const locals = new RubyLocals();
+      rubyExpressionEnd(parameters, 0, locals, regexClosers(parameters), true);
+      const end = rubyExpressionEnd(content, expressionStart, locals, closesRegex);
       while (i < lines.length && offsets[i]! < end) i += 1;
     }
     while (!endless && i < lines.length) {
