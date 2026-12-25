@@ -25,9 +25,10 @@ import { processTaskJob } from '../src/queues/task-queue.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 
-// A step's CLI run that fails after it is marked started and before it runs (T898): the handler
-// stamps started_at, then throws while loading provider secrets or the git identity. Both attempts
-// fail, the job is gone, the row is started and unended, and the step waits on it. The sweep ends
+// A step's CLI run that ends unrecorded after it is marked started (T898): the handler stamps
+// started_at, then throws while loading the git identity. Called with no job, it does not know the
+// attempt is the last, so it records nothing (a job's last attempt records the failure, T916) and
+// stands in for any job that dies unrecorded: the row is started and unended, and the step waits on it. The sweep ends
 // such a run as failed and resumes the step, once no cli-exec job names it, no handler of this worker
 // holds it and no sandbox carries its id. Real Postgres and the real job handlers; docker, the
 // queues, the stream and the git identity are faked.
@@ -325,7 +326,7 @@ describe.skipIf(!url)('a step run that was started and then lost, on Postgres', 
       timeoutMs: MIN,
     };
     h.gitFails = true;
-    // Both attempts, as BullMQ makes them: each stamps the start and throws before the run.
+    // Two calls with no job, as two unrecorded attempts: each stamps the start and throws before the run.
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(handleCliExecJob(db, payload)).rejects.toThrow('git identity unreadable');
     }
