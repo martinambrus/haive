@@ -65,8 +65,16 @@ export function parseLearningRecord(text: string): {
   return { content: learningContent(text), provenance };
 }
 
+/** `text` without its trailing newlines. An index loop, since `/\n+$/` backtracks quadratically on a
+ *  long newline run that text follows (80,000 of them take 2 s). */
+export function trimTrailingNewlines(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 10) end -= 1;
+  return end === text.length ? text : text.slice(0, end);
+}
+
 function canonicalContent(text: string): string {
-  return `${learningContent(text).replace(/\r\n/g, '\n').replace(/\n+$/, '')}\n`;
+  return `${trimTrailingNewlines(learningContent(text).replace(/\r\n/g, '\n'))}\n`;
 }
 
 export function renderLearningRecord(content: string, provenance: LearningProvenance): string {

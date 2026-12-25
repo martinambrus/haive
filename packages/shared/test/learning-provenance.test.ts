@@ -6,6 +6,7 @@ import {
   parseLearningRecord,
   renderLearningRecord,
   stampLearningRecord,
+  trimTrailingNewlines,
 } from '../src/learning-provenance.js';
 
 const first = { taskId: 'original-task', date: '2026-11-14T01:02:03.000Z' };
@@ -159,5 +160,30 @@ describe('learning provenance record', () => {
       expect(parseLearningRecord(text).provenance.origin).toBe('unknown');
       expect(learningContent(text)).toBe(body);
     }
+  });
+});
+
+describe('trailing newline trim', () => {
+  it.each(['', 'a', '\n\n', 'a\n\n', 'a\n b', 'a\r\n', 'a\r\n\n', ' \n'])(
+    'matches the anchored regex for %j',
+    (text) => {
+      expect(trimTrailingNewlines(text)).toBe(text.replace(/\n+$/, ''));
+    },
+  );
+  it('stays linear on a long newline run that text follows', () => {
+    const SMALL = 10_000;
+    const LARGE = 80_000;
+    const record = { version: 1 as const, origin: 'unknown' as const, updates: [] };
+    const run = (n: number) => renderLearningRecord(`a${'\n'.repeat(n)}b`, record);
+    const best = (n: number) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const start = performance.now();
+          run(n);
+          return performance.now() - start;
+        }),
+      );
+    run(SMALL);
+    expect(best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(best(SMALL), 5));
   });
 });

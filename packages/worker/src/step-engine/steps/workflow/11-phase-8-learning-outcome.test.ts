@@ -774,3 +774,24 @@ describe('behavior fixture', () => {
     expect(JSON.parse(serialized)).toMatchSnapshot();
   });
 });
+
+describe('staged investigation compare cost', () => {
+  it('stays linear on a long newline run in the staged investigation', async () => {
+    const SMALL = 10_000;
+    const LARGE = 80_000;
+    const once = async (n: number) => {
+      io.files.clear();
+      const s = setup();
+      io.files.set('.haive/learning-drafts/investigation.md', `a${'\n'.repeat(n)}b`);
+      const start = performance.now();
+      await phase8LearningStep.apply(s.ctx, s.args);
+      const elapsed = performance.now() - start;
+      expect(s.event()).toMatchObject({ investigation: { humanEdited: 1 } });
+      return elapsed;
+    };
+    const best = async (n: number) => Math.min(await once(n), await once(n), await once(n));
+    await once(SMALL);
+    const small = await best(SMALL);
+    expect(await best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(small, 5));
+  }, 120_000);
+});

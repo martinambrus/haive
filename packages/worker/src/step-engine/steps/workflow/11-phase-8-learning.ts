@@ -16,6 +16,7 @@ import {
   parseLearningRecord,
   stampLearningRecord,
   type LearningStamp,
+  trimTrailingNewlines,
 } from '@haive/shared/learning-provenance';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import path from 'node:path';
@@ -1080,12 +1081,13 @@ export async function applyStagedLearningEdits(
     }
     if (
       counts &&
-      learningContent(staged).replace(/\n+$/, '') !== learningContent(p.newBody).replace(/\n+$/, '')
+      trimTrailingNewlines(learningContent(staged)) !==
+        trimTrailingNewlines(learningContent(p.newBody))
     )
       counts.edited++;
     // applyLearningOps appends the trailing newline; keep exactly one however
     // many the editor left.
-    out.push({ ...p, newBody: staged.replace(/\n+$/, '') });
+    out.push({ ...p, newBody: trimTrailingNewlines(staged) });
   }
   return out;
 }
@@ -2006,7 +2008,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       // without that date so merely reviewing a draft is not counted as a human edit.
       if (investigation && stagedInvestigation !== null && !investigationCleared) {
         const withoutDate = (body: string) =>
-          body.replace(/^date: .*$/m, 'date: <staged>').replace(/\n+$/, '');
+          trimTrailingNewlines(body.replace(/^date: .*$/m, 'date: <staged>'));
         outcome.investigation.humanEdited = Number(
           withoutDate(stagedInvestigation) !==
             withoutDate(
