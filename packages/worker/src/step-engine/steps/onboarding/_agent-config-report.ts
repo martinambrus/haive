@@ -421,6 +421,11 @@ export function extractAgentConfigReport(
       .map(originsOnly)
       .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
     const replaceExecution = envReplacer([...values, ...cuts], envBudget);
+    // The url field shows an origin with a lowercased host, so match env values in those forms too.
+    const urlForms = values
+      .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
+      .filter((form) => form !== WITHHELD && form.length >= 8);
+    const replaceUrl = envReplacer([...new Set([...values, ...urlForms])], envBudget);
     const source = sanitize(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
@@ -560,18 +565,13 @@ export function extractAgentConfigReport(
           }
           for (const field of ['command', 'url', 'type', 'transport', 'cwd', 'args'])
             if (typeof detail[field] === 'string') {
-              const previewSafe =
-                executionReplaced && (field === 'command' || field === 'args')
-                  ? fallbackSafe
-                  : safe;
-              // The args path already cut its URLs, before env replacement.
-              detail[field] = previewSafe(
-                field === 'command' && !executionReplaced
-                  ? full()
-                    ? ''
-                    : replaceExecution.replace(originsOnly(detail[field]))
-                  : detail[field],
-              );
+              // The args path already cut the URLs in command and args, before env replacement.
+              const cut = executionReplaced && (field === 'command' || field === 'args');
+              let shown = detail[field];
+              if (field === 'url') shown = full() ? '' : replaceUrl.replace(shown);
+              else if (field !== 'args' && !cut)
+                shown = full() ? '' : replaceExecution.replace(originsOnly(shown));
+              detail[field] = (cut ? fallbackSafe : safe)(shown);
             }
           add('mcp', detail);
           env(definition.env, { scope: 'mcp', name: detail.name! });
@@ -777,7 +777,10 @@ export function sanitizeAgentConfigReport(
           } else if (typeof value === 'string') {
             let shown = key === 'url' ? endpointPreview(value) : value;
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
-            if (entry.kind === 'mcp' && (key === 'command' || key === 'args'))
+            if (
+              entry.kind === 'mcp' &&
+              ['command', 'args', 'cwd', 'type', 'transport'].includes(key)
+            )
               shown = shown
                 .split(/(\\u(?:000[9a-d]|202[89]))/)
                 .map((part, i) => (i % 2 ? part : originsOnly(part)))

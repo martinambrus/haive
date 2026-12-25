@@ -855,4 +855,57 @@ describe('agent config report', () => {
       expect(JSON.stringify(report)).not.toContain(token);
     },
   );
+
+  const mcpDetail = (definition: unknown) => {
+    const report = extractAgentConfigReport([
+      input('.mcp.json', { mcpServers: { demo: definition } }),
+    ]);
+    return { report, detail: JSON.parse(entries(report, 'mcp')[0]!.detail) };
+  };
+
+  it.each([
+    ['a whole URL env value', (t: string) => `https://${t}.Example.com/some/path`],
+    ['an upper-case host label', (t: string) => `Ab${t}`],
+  ])('T905 keeps %s out of the MCP url field', (_name, make) => {
+    const token = randomBytes(16).toString('hex');
+    const value = make(token);
+    const url = value.startsWith('https:') ? value : `https://${value}.example.com/x`;
+    const { report, detail } = mcpDetail({ url, env: { HOOK: value } });
+    expect(detail.url).toContain('[env value]');
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink).toLowerCase()).not.toContain(token);
+  });
+
+  it('T905 cuts URLs in MCP cwd, type and transport', () => {
+    const token = randomBytes(16).toString('hex');
+    const url = `https://host.example/${token}`;
+    const { report, detail } = mcpDetail({ cwd: url, type: url, transport: url });
+    for (const field of ['cwd', 'type', 'transport'])
+      expect(detail[field]).toBe('https://host.example');
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    // An env URL repeated there arrives cut, and still counts as the env value.
+    expect(mcpDetail({ cwd: url, env: { HOOK: url } }).detail.cwd).toBe('[env value]');
+  });
+
+  it('T905 cuts URLs in stored MCP cwd, type and transport', () => {
+    const token = randomBytes(16).toString('hex');
+    const url = `https://host.example/${token}`;
+    const { report } = mcpDetail({ command: 'node' });
+    report.entries[0]!.detail = JSON.stringify({
+      name: 'demo',
+      cwd: url,
+      type: url,
+      transport: url,
+    });
+    const shown = sanitizeAgentConfigReport(report);
+    expect(JSON.parse(shown.entries[0]!.detail)).toEqual({
+      name: 'demo',
+      cwd: 'https://host.example',
+      type: 'https://host.example',
+      transport: 'https://host.example',
+    });
+    expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
+  });
 });
