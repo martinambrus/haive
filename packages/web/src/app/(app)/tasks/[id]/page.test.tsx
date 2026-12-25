@@ -572,6 +572,23 @@ describe('task page: step usage stamp', () => {
     ]);
     expect(textOf(view.tree())).toContain('compacted at 390,000 tokens');
   });
+  it.each([true, false])('says the window is estimated only when flagged: %s', async (flag) => {
+    const view = await mount({ pausedAt: null }, [
+      {
+        ...stepRow(),
+        status: 'done',
+        endedAt: PAUSED_AT,
+        contextLeftPercent: 60,
+        contextTokens: 120000,
+        contextWindowSize: 204800,
+        contextWindowEstimated: flag,
+      },
+    ]);
+    const [stamp] = findAll(view.tree(), (h) =>
+      String(h.props.title).startsWith('Context window remaining'),
+    );
+    expect(String(stamp!.props.title).includes('estimated')).toBe(flag);
+  });
   it('hides the finished attempt stamp when that row is reopened', async () => {
     const step = {
       ...stepRow(),

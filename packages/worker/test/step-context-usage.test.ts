@@ -479,3 +479,45 @@ describe('grok percentage gauge denominator', () => {
     });
   });
 });
+
+describe('codex auto-compact ceiling', () => {
+  const run = async (providerName: string, extra: Partial<CliTokenUsage>) => {
+    const { db, updates } = fakeDb(
+      [
+        {
+          cliProviderId: 'p',
+          tokenUsage: {
+            inputTokens: 100000,
+            outputTokens: 1,
+            totalTokens: 100001,
+            peakPromptTokens: 100000,
+            ...extra,
+          },
+        },
+      ],
+      { providerName },
+    );
+    await writeStepContextUsage(db, 's', FINISHED_AT);
+    return updates[0]?.contextWindowSize;
+  };
+  it.each([
+    [1000000, 244800],
+    [200000, 200000],
+    [undefined, 258400],
+  ])('clamps a configured codex limit %s to %s', async (autoCompactWindow, expected) => {
+    expect(
+      await run('codex', {
+        contextWindow: 258400,
+        ...(autoCompactWindow ? { autoCompactWindow } : {}),
+      }),
+    ).toBe(expected);
+  });
+  it('leaves other CLIs unclamped', async () => {
+    expect(await run('claude-code', { contextWindow: 258400, autoCompactWindow: 250000 })).toBe(
+      250000,
+    );
+  });
+  it('does not clamp without a recorded window', async () => {
+    expect(await run('codex', { autoCompactWindow: 150000 })).toBe(150000);
+  });
+});

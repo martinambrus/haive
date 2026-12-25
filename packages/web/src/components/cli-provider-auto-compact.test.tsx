@@ -313,3 +313,34 @@ it('grok refuses invalid percent before saving', async () => {
     expect(h.patch).not.toHaveBeenCalled();
   }
 });
+
+it.each([
+  ['percent', '1.0.93', { autoCompactPercent: 80 }, true],
+  ['raw env', '1.0.93', { envVars: { GROK_AUTO_COMPACT_THRESHOLD_PERCENT: '70' } }, true],
+  ['verified', '1.0.94', { autoCompactPercent: 80 }, false],
+  ['newer', '1.0.112', { autoCompactPercent: 80 }, false],
+  ['no percent', '1.0.93', {}, false],
+] as const)('warns for an unverified grok pin: %s', async (_case, cliVersion, extra, warns) => {
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        provider={{ ...provider, name: 'grok', cliVersion, ...extra }}
+        metadata={grokMeta()}
+      />,
+    );
+  });
+  expect(screen.queryByText(/is older than 1\.0\.94/) !== null).toBe(warns);
+});
+it('does not warn about a claude version pin', async () => {
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        provider={{ ...provider, cliVersion: '1.0.93', autoCompactWindow: 400000 }}
+        metadata={meta()}
+      />,
+    );
+  });
+  expect(screen.queryByText(/is older than/)).toBeNull();
+});

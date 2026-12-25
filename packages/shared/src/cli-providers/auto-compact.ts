@@ -1,3 +1,5 @@
+import { isCliVersionBelow } from './install-metadata.js';
+
 /** The per-run lever an adapter actually implements. Null means no verified lever. */
 export type AutoCompactLever =
   | { kind: 'env'; name: string }
@@ -9,6 +11,12 @@ export const GROK_AUTO_COMPACT: AutoCompactLever = {
   name: 'GROK_AUTO_COMPACT_THRESHOLD_PERCENT',
 };
 
+export const GROK_AUTO_COMPACT_VERIFIED_VERSION = '1.0.94';
+
+export function isBelowGrokAutoCompactVerified(version: string): boolean {
+  return isCliVersionBelow(version, GROK_AUTO_COMPACT_VERIFIED_VERSION);
+}
+
 export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
   kind: 'env',
   name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
@@ -17,6 +25,12 @@ export const CODEX_AUTO_COMPACT: AutoCompactLever = {
   kind: 'config-arg',
   key: 'model_auto_compact_token_limit',
 };
+
+/** Codex caps a configured limit at 90% of the NOMINAL window, but the window it reports is
+ *  already 95% of nominal, so the cap is 90/95 of the reported figure. */
+export function codexAutoCompactCeiling(reportedWindow: number): number {
+  return Math.floor((reportedWindow * 90) / 95);
+}
 
 /** Read already-tokenized Codex argv. Repeated config keys use the last assignment.
  * Normalize provider textarea lines before calling; never tokenize a completed spec's prompt. */

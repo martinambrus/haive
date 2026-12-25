@@ -3300,7 +3300,7 @@ function StepUsageStamp({ step }: { step: TaskStep }) {
   if (step.contextLeftPercent != null) {
     const tokens =
       step.contextTokens != null && step.contextWindowSize != null
-        ? ` (${step.contextTokens.toLocaleString()} / ${step.contextWindowSize.toLocaleString()} prompt tokens)`
+        ? ` (${step.contextTokens.toLocaleString()} / ${step.contextWindowSize.toLocaleString()} prompt tokens${step.contextWindowEstimated ? ', window estimated' : ''})`
         : '';
     parts.push({
       key: 'ctx',

@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import type { Database } from '@haive/database';
+import { resolveContextWindow } from '@haive/shared';
 import { enrichStepsWithCliStats } from '../src/routes/tasks/_helpers.js';
 
 // Run the actual production aggregate + scope expression in memory. PostgreSQL's JSON
@@ -44,7 +45,9 @@ function setup() {
       }
       return proxy.select(
         Object.fromEntries(
-          Object.entries(fields).filter(([key]) => ['stepId', 'compactions'].includes(key)),
+          Object.entries(fields).filter(([key]) =>
+            ['stepId', 'compactions', 'percentRuns'].includes(key),
+          ),
         ) as never,
       );
     },
@@ -59,6 +62,8 @@ function setup() {
       summary?: string;
       mode?: string;
       superseded?: boolean;
+      peak?: number;
+      contextWindow?: number;
     } = {},
   ) => {
     store.prepare('insert into cli_invocations values (?, ?, ?, null, ?, ?, ?, ?)').run(
@@ -71,10 +76,17 @@ function setup() {
       JSON.stringify({
         ...(opts.window === undefined ? {} : { autoCompactWindow: opts.window }),
         ...(opts.percent === undefined ? {} : { autoCompactPercent: opts.percent }),
+        ...(opts.peak === undefined ? {} : { peakPromptTokens: opts.peak }),
+        ...(opts.contextWindow === undefined ? {} : { contextWindow: opts.contextWindow }),
       }),
     );
   };
-  return { store, insert, stats: () => enrichStepsWithCliStats(db, 'task', [{ id: 'step' }]) };
+  return {
+    store,
+    insert,
+    stats: (contextTokens?: number | null, contextWindowSize?: number) =>
+      enrichStepsWithCliStats(db, 'task', [{ id: 'step', contextTokens, contextWindowSize }]),
+  };
 }
 
 describe('compaction beside the context gauge', () => {
@@ -114,4 +126,77 @@ it('suppresses observed default compaction when percentage was recorded', async 
   } finally {
     store.close();
   }
+});
+
+describe('estimated context window flag', () => {
+  type Insert = ReturnType<typeof setup>['insert'];
+  // 204800 is what the worker stamps for 80% of grok's static 256000 window.
+  const estimated = async (
+    seed: (insert: Insert) => void,
+    contextTokens: number | null = 500,
+    contextWindowSize = 204800,
+  ) => {
+    const { store, insert, stats } = setup();
+    try {
+      seed(insert);
+      return (await stats(contextTokens, contextWindowSize))[0]?.contextWindowEstimated;
+    } finally {
+      store.close();
+    }
+  };
+  it('is set for the peak run that has a percentage and no window', async () => {
+    expect(await estimated((i) => i(1, { percent: 80, peak: 500 }))).toBe(true);
+  });
+  it('is clear with a recorded window, without percent, or off the peak run', async () => {
+    expect(await estimated((i) => i(1, { percent: 80, peak: 500, contextWindow: 256000 }))).toBe(
+      false,
+    );
+    expect(await estimated((i) => i(1, { peak: 500 }))).toBe(false);
+    expect(
+      await estimated((i) => {
+        i(1, { percent: 80, peak: 100 });
+        i(1, { peak: 500 });
+      }),
+    ).toBe(false);
+    expect(await estimated((i) => i(1, { percent: 80 }), null)).toBe(false);
+  });
+  const reportedAndFallback = (i: Insert) => {
+    i(1, { percent: 80, peak: 500, contextWindow: 300000 });
+    i(1, { percent: 80, peak: 500 });
+  };
+  it('follows the saved window when two runs share the peak', async () => {
+    expect(await estimated(reportedAndFallback, 500, 240000)).toBe(false);
+    expect(await estimated(reportedAndFallback, 500, 204800)).toBe(true);
+  });
+  it('is clear when a run without a percentage supplied the saved window', async () => {
+    expect(
+      await estimated(
+        (i) => {
+          i(1, { peak: 500, contextWindow: 200000 });
+          i(1, { percent: 80, peak: 500 });
+        },
+        500,
+        200000,
+      ),
+    ).toBe(false);
+  });
+  it('is clear when a reported window yields the same saved figure', async () => {
+    expect(
+      await estimated((i) => {
+        i(1, { percent: 80, peak: 500, contextWindow: 256000 });
+        i(1, { percent: 80, peak: 500 });
+      }),
+    ).toBe(false);
+  });
+  it('relies on a grok fallback window that does not depend on the model', () => {
+    expect(resolveContextWindow('grok', 'grok-4.6')).toBe(resolveContextWindow('grok', null));
+  });
+  it('ignores mining and superseded runs', async () => {
+    expect(
+      await estimated((i) => {
+        i(1, { percent: 80, peak: 500, mode: 'agent_mining' });
+        i(1, { percent: 80, peak: 500, superseded: true });
+      }),
+    ).toBe(false);
+  });
 });
