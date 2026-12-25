@@ -22,6 +22,23 @@ function fail(reason) {
   process.exit(0); // a failed login is a reported outcome, not a crashed script
 }
 
+// The login is typed only into the page it was configured for: a redirect would otherwise hand the
+// username and password to whatever it points at. The configured host upgraded to https counts.
+function assertOnLoginOrigin(page, loginUrl) {
+  const at = new URL(page.url());
+  const expected = new URL(loginUrl);
+  const web = at.protocol === 'http:' || at.protocol === 'https:';
+  const upgraded =
+    expected.protocol === 'http:' &&
+    at.protocol === 'https:' &&
+    at.hostname === expected.hostname &&
+    !at.port &&
+    !expected.port;
+  if (web && (at.origin === expected.origin || upgraded)) return;
+  const where = web ? at.origin : at.protocol;
+  throw new Error(`the login page moved to ${where}, so the login was not typed there`);
+}
+
 async function run() {
   const rawConfig = process.argv[2];
   if (!rawConfig) {
@@ -66,9 +83,12 @@ async function run() {
     await page.goto(cfg.loginUrl, { waitUntil: 'networkidle2', timeout: NAV_TIMEOUT_MS });
 
     await page.waitForSelector(cfg.usernameSelector, { timeout: SELECTOR_TIMEOUT_MS });
+    assertOnLoginOrigin(page, cfg.loginUrl);
     await page.type(cfg.usernameSelector, username, { delay: 10 });
     await page.waitForSelector(cfg.passwordSelector, { timeout: SELECTOR_TIMEOUT_MS });
+    assertOnLoginOrigin(page, cfg.loginUrl);
     await page.type(cfg.passwordSelector, password, { delay: 10 });
+    assertOnLoginOrigin(page, cfg.loginUrl);
 
     // Some apps navigate on submit, some resolve in place (SPA). Race the
     // navigation against the click so neither shape hangs the login.
