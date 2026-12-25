@@ -1,6 +1,9 @@
 /** A KB page an onboarding step wrote or removed, kept for the onboarding commit. */
 export const KB_WRITES_EVENT = 'onboarding.kb_writes';
 
+/** A skill 09_5 or 09_5b wrote, kept for the onboarding commit and the skills README. */
+export const SKILL_WRITES_EVENT = 'onboarding.skill_writes';
+
 /** A quarantine move or its README written by 07, kept for the onboarding commit. */
 export const AGENT_MOVES_EVENT = 'onboarding.agent_moves';
 
@@ -40,4 +43,5 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   GENERATED_WRITES_EVENT,
   KB_REVIEW_BASELINE_EVENT,
   UPGRADE_APPLY_PATHS_EVENT,
+  SKILL_WRITES_EVENT,
 ];

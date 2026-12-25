@@ -27,6 +27,7 @@ import {
   loadEarlierKbAdds,
   loadKbReviewBaselines,
   loadKbWrites,
+  loadSkillWrites,
 } from './_stage-record.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
@@ -111,31 +112,28 @@ async function collectLegacyMoves(repoPath: string, plan: StagePlan): Promise<vo
  *  from the disk was dropped by it, whichever step wrote it. */
 async function collectRepairRemovals(
   repoPath: string,
-  dirs: readonly string[],
-  ids: readonly string[],
+  skillRoots: ReadonlySet<string>,
   plan: StagePlan,
 ): Promise<void> {
-  for (const dir of dirs) {
-    for (const id of ids) {
-      const tree = await gitRun(repoPath, [
-        'ls-tree',
-        '-r',
-        '-z',
-        '--name-only',
-        'HEAD',
-        '--',
-        ...literal([`${dir}/${id}/`]),
-      ]);
-      if (gitGaveNoAnswer(tree)) {
-        throw new Error(`could not list ${dir}/${id} in HEAD: git gave no answer`);
-      }
-      if (tree.code !== 0) continue;
-      for (const srcRel of tree.stdout.split('\0')) {
-        const src = repoRel(srcRel);
-        if (src === null || !src.startsWith(`${dir}/${id}/`)) continue;
-        if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) === null)
-          plan.remove.push(src);
-      }
+  for (const root of skillRoots) {
+    const tree = await gitRun(repoPath, [
+      'ls-tree',
+      '-r',
+      '-z',
+      '--name-only',
+      'HEAD',
+      '--',
+      ...literal([`${root}/`]),
+    ]);
+    if (gitGaveNoAnswer(tree)) {
+      throw new Error(`could not list ${root} in HEAD: git gave no answer`);
+    }
+    if (tree.code !== 0) continue;
+    for (const srcRel of tree.stdout.split('\0')) {
+      const src = repoRel(srcRel);
+      if (src === null || !src.startsWith(`${root}/`)) continue;
+      if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) === null)
+        plan.remove.push(src);
     }
   }
 }
@@ -338,15 +336,16 @@ export async function collectOnboardingStagePaths(
 
   const repair = await loadPreviousStepOutput(db, taskId, '09_5b-skill-repair');
   const repaired = strings(field(repair?.output, 'repaired')).filter(isSkillPathId);
-  let repairDirs: string[] = [];
+  const repairRoots = new Set<string>();
   if (repaired.length > 0) {
     const targets = filterCatalogSkillDirs(strings(field(repair?.detect, 'skillTargetDirs')));
-    repairDirs = Array.isArray(field(repair?.detect, 'skillTargetDirs'))
+    const repairDirs = Array.isArray(field(repair?.detect, 'skillTargetDirs'))
       ? targets
       : [DEFAULT_SKILLS_DIR];
     for (const dir of repairDirs) {
       add.add(`${dir}/README.md`);
       for (const id of repaired) {
+        repairRoots.add(`${dir}/${id}`);
         const slugs = strings(field(field(repair?.output, 'repairedSubSkillSlugs'), id));
         add.add(`${dir}/${id}/SKILL.md`);
         for (const s of slugs) add.add(`${dir}/${id}/sub-skills/${s}.md`);
@@ -354,11 +353,27 @@ export async function collectOnboardingStagePaths(
     }
   }
 
+  // Also what an earlier run of 09_5 or 09_5b wrote before a Retry nulled its output.
+  const latest = new Map<string, string[]>();
+  for (const record of await loadSkillWrites(db, taskId)) {
+    const { id } = record;
+    if (!isSkillPathId(id)) continue;
+    for (const dir of filterCatalogSkillDirs(strings(record.dirs))) {
+      add.add(`${dir}/README.md`);
+      latest.set(`${dir}/${id}`, strings(record.slugs));
+      if (record.repaired) repairRoots.add(`${dir}/${id}`);
+    }
+  }
+  for (const [root, slugs] of latest) {
+    add.add(`${root}/SKILL.md`);
+    for (const slug of slugs) add.add(`${root}/sub-skills/${slug}.md`);
+  }
+
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
   if (knowledge) await collectLegacyMoves(repoPath, plan);
-  await collectRepairRemovals(repoPath, repairDirs, repaired, plan);
+  await collectRepairRemovals(repoPath, repairRoots, plan);
   return plan;
 }
 

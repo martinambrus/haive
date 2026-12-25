@@ -1,4 +1,10 @@
-import { readdirNoFollow, readTextNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  RESOURCE_LIMITS,
+  lstatNoFollow,
+  readdirNoFollow,
+  readTextNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -15,6 +21,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
+import { loadSkillWrites, recordSkillWrite } from './_stage-record.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { extractFencedJsonObjects, parseJsonLoose } from '../_fenced-json.js';
 import { yamlScalar } from '../_yaml-scalar.js';
@@ -1430,6 +1437,13 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         }
       }
 
+      await recordSkillWrite(ctx, {
+        dirs: targetDirs,
+        id: entry.id,
+        slugs: renderedSubs.map((rs) => rs.slug),
+        description: entry.description,
+      });
+
       newSubSkills += renderedSubs.length;
       // Hashed from the strings that were just written, which every mirror dir received
       // identically — both renders sit above the loop and neither takes a directory.
@@ -1459,13 +1473,32 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // hash would name content that no longer exists.
     const skillReadmeHashes: Record<string, string> = {};
     if (written.length > 0) {
+      // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
+      const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
+        ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
+        return [];
+      });
+      const writtenIds = new Set(written.map((w) => w.id));
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
         // Bound rather than passed inline, so the bytes that go to disk are the bytes hashed.
-        const readme = skillsReadmeMarkdown(
-          written.map((w) => ({ id: w.id, title: w.title, description: w.description })),
-          targetDir,
+        const rows = written.map((w) => ({
+          id: w.id,
+          title: w.title,
+          description: w.description,
+        }));
+        const earlier = new Map(
+          recorded
+            .filter((r) => r.dirs.includes(targetDir) && !writtenIds.has(r.id))
+            .map((r) => [r.id, r.description]),
         );
+        for (const [id, description] of earlier) {
+          if (!isSkillPathId(id)) continue;
+          const skillMdRel = [...parts, id, 'SKILL.md'].join('/');
+          const entry = await lstatNoFollow(ctx.repoPath, skillMdRel, { rethrow: RESOURCE_LIMITS });
+          if (entry?.kind === 'file') rows.push({ id, title: id, description });
+        }
+        const readme = skillsReadmeMarkdown(rows, targetDir);
         await writeFileNoFollow(ctx.repoPath, [...parts, 'README.md'].join('/'), readme, {
           createParents: true,
         });

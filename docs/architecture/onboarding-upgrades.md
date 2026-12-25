@@ -229,8 +229,10 @@ one between the failed run and it is, and a failed run with no later dispatch ta
 as `alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
 earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
 how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
-later run renders it differently. Skills an earlier run of 09_5 or 09_5b
-wrote are not recorded this way. A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
+later run renders it differently. 09_5 and 09_5b record each skill they write
+(`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
+repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
+A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there
 between our own steps). `commitRecorded` (`_stage-paths.ts`) reads `HEAD` into a private

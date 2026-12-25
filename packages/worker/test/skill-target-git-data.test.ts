@@ -49,8 +49,14 @@ const asLogger = (log: RecordingLogger) => log as unknown as StepContext['logger
 const warnedDirs = (log: RecordingLogger): string[] =>
   log.warn.mock.calls.map(([fields]) => (fields as { dir: string }).dir);
 
+/** Accepts the skill write records and holds none. */
+const noRecords = {
+  insert: () => ({ values: async () => {} }),
+  select: () => ({ from: () => ({ where: async () => [] }) }),
+};
+
 const ctxFor = (log: RecordingLogger, over: Record<string, unknown> = {}): StepContext =>
-  ({ repoPath: repo, logger: log, ...over }) as unknown as StepContext;
+  ({ repoPath: repo, logger: log, db: noRecords, ...over }) as unknown as StepContext;
 
 async function put(rel: string, text: string): Promise<void> {
   const file = path.join(repo, ...rel.split('/'));

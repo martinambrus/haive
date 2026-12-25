@@ -5,6 +5,7 @@ import {
   GENERATED_WRITES_EVENT,
   KB_REVIEW_BASELINE_EVENT,
   KB_WRITES_EVENT,
+  SKILL_WRITES_EVENT,
   UPGRADE_APPLY_PATHS_EVENT,
   normalizeContent,
   sha256Hex,
@@ -103,6 +104,28 @@ export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<s
     KB_WRITES_EVENT,
   );
   return payloads.flatMap((p) => p.add ?? []);
+}
+
+export interface SkillWrite {
+  dirs: string[];
+  id: string;
+  slugs: string[];
+  description: string;
+  /** Set by 09_5b, which clears the skill directory before writing it. */
+  repaired?: boolean;
+}
+
+export async function recordSkillWrite(ctx: StepContext, write: SkillWrite): Promise<void> {
+  await insertRecord(
+    ctx,
+    SKILL_WRITES_EVENT,
+    { ...write },
+    'skill write could not be recorded for the commit',
+  );
+}
+
+export async function loadSkillWrites(db: Database, taskId: string): Promise<SkillWrite[]> {
+  return loadRecords<SkillWrite>(db, taskId, SKILL_WRITES_EVENT);
 }
 
 export async function recordAgentMoves(

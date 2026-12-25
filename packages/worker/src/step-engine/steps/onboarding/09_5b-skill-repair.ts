@@ -19,6 +19,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
+import { recordSkillWrite } from './_stage-record.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
 import {
@@ -546,6 +547,13 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
           );
         }
       }
+      await recordSkillWrite(ctx, {
+        dirs: targetDirs,
+        id: failing.skillId,
+        slugs: renderedSubs.map((rs) => rs.slug),
+        description: entry.description,
+        repaired: true,
+      });
       repaired.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
       repairedHashes[failing.skillId] = sha256Hex(normalizeContent(skillMd));
