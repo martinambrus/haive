@@ -1785,7 +1785,7 @@ PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `220d86f52`, pushed, no PR; stacked on T911, opens after T911s PR; new shared event constants, so install = pull + libs; expect a conflict with PR 1669 in `03-upgrade-commit.ts`) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `220d86f52`, pushed, no PR; stacked on T911, opens after the T911 PR; new shared event constants, so install = pull + libs; expect a conflict with PR 1669 in `03-upgrade-commit.ts`) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
 
 All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
 
