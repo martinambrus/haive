@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
@@ -537,6 +537,22 @@ describe('verification tree stamps (observe only)', () => {
         .rows(schema.taskEvents)
         .map((e) => e.payload as { phase?: string; apply?: string; changeFingerprint?: unknown })
         .filter((p) => p.phase === 'submit');
+    const runGit = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' });
+    // One committed seed repository, copied per test (testing.md: fixtures are built once).
+    let seed = '';
+    beforeAll(async () => {
+      seed = await mkdtemp(path.join(tmpdir(), 'haive-submit-seed-'));
+      runGit(seed, 'init', '-q', '-b', 'main');
+      runGit(seed, 'config', 'user.email', 'test@test.local');
+      runGit(seed, 'config', 'user.name', 'Test');
+      await writeFile(path.join(seed, 'a.ts'), 'base');
+      runGit(seed, 'add', '-A');
+      runGit(seed, 'commit', '-q', '-m', 'base');
+    });
+    afterAll(async () => {
+      if (seed) await rm(seed, { recursive: true, force: true });
+    });
     /** A gate-3 row with a stored check stamp, and a repository holding one uncommitted edit. */
     async function submitting() {
       const f = fixture('08c-code-review');
@@ -558,14 +574,8 @@ describe('verification tree stamps (observe only)', () => {
       f.ctx.taskStepId = gate;
       const dir = await mkdtemp(path.join(tmpdir(), 'haive-submit-stamp-'));
       dirs.push(dir);
-      const git = (...args: string[]) =>
-        execFileSync('git', args, { cwd: dir, stdio: 'pipe', encoding: 'utf8' });
-      git('init', '-q', '-b', 'main');
-      git('config', 'user.email', 'test@test.local');
-      git('config', 'user.name', 'Test');
-      await writeFile(path.join(dir, 'a.ts'), 'base');
-      git('add', '-A');
-      git('commit', '-q', '-m', 'base');
+      await cp(seed, dir, { recursive: true });
+      const git = (...args: string[]) => runGit(dir, ...args);
       await writeFile(path.join(dir, 'a.ts'), 'implementation');
       const submit = (formValues: Record<string, unknown>, tree?: unknown) =>
         gate3CommitStep.apply(f.ctx, {
