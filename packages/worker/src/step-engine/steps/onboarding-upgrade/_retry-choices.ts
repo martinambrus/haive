@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 import {
   UPGRADE_APPLY_CHOICE_EVENT,
@@ -6,6 +6,7 @@ import {
   UPGRADE_APPLY_RETIRED_EVENT,
 } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
+import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import type { UpgradePlanEntry } from './01-upgrade-plan.js';
 
 export type AppliedChoice = 'apply' | 'delete' | 'strip' | 'untrack' | 'keep';
@@ -121,6 +122,48 @@ export async function forgetRemoval(ctx: StepContext, path: string): Promise<voi
     if (recorded.path === path && recorded.hash === null) {
       await ctx.db.delete(schema.taskEvents).where(eq(schema.taskEvents.id, event.id));
     }
+  }
+}
+
+/** The copies of `entries` this task saved that a Retry could still put back and no rollback reads:
+ *  a rollback takes only `used`. Set-aside copies are not listed, and stay. */
+export async function loadSavedCopyIds(
+  db: Database,
+  taskId: string,
+  entries: readonly Pick<UpgradePlanEntry, 'templateId' | 'diskPath'>[],
+  used: readonly string[],
+): Promise<string[]> {
+  if (entries.length === 0) return [];
+  const keys = new Set(entries.map(choiceKey));
+  const taken = new Set(used);
+  const rows = schema.onboardingArtifacts;
+  const saved = await db
+    .select({ id: rows.id, templateId: rows.templateId, diskPath: rows.diskPath })
+    .from(rows)
+    .where(
+      and(
+        eq(rows.taskId, taskId),
+        eq(rows.sourceStepId, '02-upgrade-apply'),
+        eq(rows.source, 'backfill'),
+        isNotNull(rows.supersededAt),
+        // A marker of a path where nothing stood holds no copy.
+        isNotNull(rows.lastObservedDiskHash),
+      ),
+    );
+  return saved.filter((r) => keys.has(choiceKey(r)) && !taken.has(r.id)).map((r) => r.id);
+}
+
+/** The upgrade `taskId` has finished, so nothing puts its saved copies back any more. */
+export async function clearSavedCopies(ctx: StepContext, taskId: string): Promise<void> {
+  try {
+    const applied = await loadPreviousStepOutput(ctx.db, taskId, '02-upgrade-apply');
+    const ids = (applied?.output as { savedCopyIds?: string[] } | null | undefined)?.savedCopyIds;
+    if (!ids?.length) return;
+    const rows = schema.onboardingArtifacts;
+    await ctx.db.delete(rows).where(and(eq(rows.taskId, taskId), inArray(rows.id, ids)));
+  } catch (err) {
+    // The upgrade is done either way, and a copy left behind is only a row.
+    ctx.logger.warn({ err }, 'saved upgrade copies not deleted');
   }
 }
 

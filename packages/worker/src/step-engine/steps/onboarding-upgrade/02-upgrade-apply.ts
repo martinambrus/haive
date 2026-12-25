@@ -115,6 +115,7 @@ import {
   loadChoices,
   loadRenders,
   loadRetired,
+  loadSavedCopyIds,
   recordChoice,
   recordRetired,
   type AppliedChoice,
@@ -122,6 +123,10 @@ import {
 } from './_retry-choices.js';
 
 const RESTORE_RTK_BLOCK_FIELD = 'restoreRtkBlock';
+
+const EARLIER_VERSION_KEPT =
+  'The earlier version is kept until the upgrade finishes and can still be restored: choose ' +
+  '"Keep my edits" while the file holds the new template.';
 
 /** The template id and kind of the record of a row a Keep moved; no manifest item has it. */
 const KEPT_ROW_RECORD = 'upgrade-kept-row';
@@ -551,6 +556,9 @@ export interface UpgradeApplyOutput {
   /** Every row this run untracked: superseded with its file left alone, so a rollback puts it back
    *  live. Optional likewise. */
   untrackedRowIds?: string[];
+  /** Saved copies of conflict files a Retry could still put back and no rollback reads: 03, or 04
+   *  for a rollback of this upgrade, deletes them once it has ended well. Optional likewise. */
+  savedCopyIds?: string[];
   /** What the project state record write did; 'failed' when it or the retire block after it threw.
    *  Optional because it is read back from a persisted output that may predate it. */
   recordWrite?: 'written' | 'failed' | 'skipped' | 'deferred';
@@ -595,6 +603,8 @@ async function resolvePlanFromStep(ctx: {
 export interface UpgradeApplyDetect extends UpgradePlanOutput {
   appliedEarlier?: Record<string, AppliedChoice>;
   rtkRestoreApplied?: boolean;
+  /** Conflicts whose saved version from before the upgrade is not what the path holds now. */
+  savedEarlierVersion?: string[];
 }
 
 /** The bytes an apply leaves at the entry's path: for a rules region, what upsertRegion actually
@@ -650,6 +660,38 @@ function preimageOf(
           !renders.has(sha256Hex(r.writtenContent))),
     )
     .at(-1);
+}
+
+/** The renders any attempt of this task wrote to the entry's path, and the current one, which an
+ *  attempt that recorded no choice wrote. */
+function rendersOf(
+  renders: ReadonlyMap<string, ReadonlySet<string>>,
+  entry: UpgradePlanEntry,
+): Set<string> {
+  const ours = new Set(renders.get(choiceKey(entry)));
+  if (entry.newContent) {
+    ours.add(sha256Hex(renderAsWritten(entry.templateKind, entry.newContent)));
+  }
+  return ours;
+}
+
+/** The conflicts whose saved version from before the upgrade a Keep can still put back. */
+async function conflictsWithSavedCopy(
+  ctx: StepContext,
+  entries: readonly UpgradePlanEntry[],
+  records: readonly TaskRecord[],
+): Promise<string[]> {
+  const renders = await loadRenders(ctx.db, ctx.taskId);
+  const found: string[] = [];
+  for (const entry of entries) {
+    if (entry.bucket !== 'conflict') continue;
+    const saved = preimageOf(records, choiceKey(entry), rendersOf(renders, entry));
+    const rel = safeDiskRel(entry.diskPath);
+    if (rel === null || !saved?.lastObservedDiskHash || saved.writtenContent === null) continue;
+    const now = await pathContent(ctx.repoPath, rel, entry.templateKind).catch(() => undefined);
+    if (now?.content !== saved.writtenContent) found.push(entry.entryId);
+  }
+  return found;
 }
 
 async function textAt(repoPath: string, rel: string): Promise<string | null> {
@@ -940,10 +982,12 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       const choice = choiceFor(choices, entry)?.choice;
       if (choice && offers(entry, choice)) appliedEarlier[entry.entryId] = choice;
     }
-    const rtkRestoreApplied = (await loadTaskRecords(ctx.db, ctx.taskId)).some(
+    const records = await loadTaskRecords(ctx.db, ctx.taskId);
+    const rtkRestoreApplied = records.some(
       (r) => r.templateKind === RTK_BLOCK_RESTORE_RECORD && r.diskPath === RTK_BLOCK_HOME,
     );
-    return { ...plan, appliedEarlier, rtkRestoreApplied };
+    const savedEarlierVersion = await conflictsWithSavedCopy(ctx, plan.entries, records);
+    return { ...plan, appliedEarlier, rtkRestoreApplied, savedEarlierVersion };
   },
 
   form(_ctx, detected): FormSchema | null {
@@ -1030,14 +1074,16 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         defaults: appliedAs(userDeleted, 'apply'),
       });
     }
+    const savedEarlier = new Set(detected.savedEarlierVersion);
     for (const c of conflicts) {
+      const why = c.liveArtifactId
+        ? 'Your copy differs from the prior baseline AND the template changed. Pick one.'
+        : 'Haive has no record of writing this file, and it differs from the template. Pick one.';
       fields.push({
         type: 'radio',
         id: conflictFieldId(c.entryId),
         label: `Conflict: ${c.diskPath}`,
-        description: c.liveArtifactId
-          ? 'Your copy differs from the prior baseline AND the template changed. Pick one.'
-          : 'Haive has no record of writing this file, and it differs from the template. Pick one.',
+        description: savedEarlier.has(c.entryId) ? `${why} ${EARLIER_VERSION_KEPT}` : why,
         details:
           c.newContent !== null
             ? {
@@ -1414,10 +1460,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
     const removalRecords: string[] = [];
     // What stood at each written path, recorded before the write.
     const preimageIds: string[] = [];
-    // A pre-image a retried Keep answered is deleted in its own statement as soon as the held file
-    // is settled, so a later failure of the apply cannot leave it for another retry to restore.
-    // Every one of this task's records for the path goes, not only the newest: an older one would be
-    // the newest the next retry finds.
+    // Every one of this task's records for the path, not only the newest.
     const preimagesOf = (entry: { templateId: string; diskPath: string }) =>
       and(
         eq(schema.onboardingArtifacts.taskId, ctx.taskId),
@@ -1435,6 +1478,17 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       db: Database | DbTx = ctx.db,
     ) =>
       db.update(schema.onboardingArtifacts).set({ source: 'rollback' }).where(preimagesOf(entry));
+    // Once a Keep's copy is back in the file it is spent. The path's older ones were not put back,
+    // so they are only set aside: no later retry writes one of them over a save.
+    const settlePreimages = async (
+      entry: { templateId: string; diskPath: string },
+      restoredId: string,
+    ) => {
+      await shelvePreimages(entry);
+      await ctx.db
+        .delete(schema.onboardingArtifacts)
+        .where(eq(schema.onboardingArtifacts.id, restoredId));
+    };
     const selections: ApplySelections = {
       selectedUpdates,
       selectedNew,
@@ -1751,11 +1805,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         // the next upgrade offers only a newer one. An untracked path gets a row claiming nothing.
         skippedCount += 1;
         const rel = safeDiskRel(entry.diskPath);
-        // The current render too: an attempt that recorded no choice wrote that one.
-        const ours = new Set(renders.get(choiceKey(entry)));
-        if (entry.newContent) {
-          ours.add(sha256Hex(renderAsWritten(entry.templateKind, entry.newContent)));
-        }
+        const ours = rendersOf(renders, entry);
         const earlier = preimageOf(taskRecords, key, ours);
         let kept: { content: string; hash: string } | null = null;
         try {
@@ -1765,7 +1815,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           // The person's edits live only in this task's pre-image: failing keeps them for a Retry.
           if (earlier?.lastObservedDiskHash) {
             throw new Error(
-              `could not read ${entry.diskPath} to put back the edits kept there (${msg}); retry once it can be read`,
+              `could not read ${entry.diskPath} to put back the edits kept there (${msg}); retry once it can be read, or answer Skip to leave it as it is`,
             );
           }
           warnings.push(`did not record keeping ${entry.diskPath}: ${msg}`);
@@ -1773,8 +1823,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           continue;
         }
         if (kept === null) {
-          // The failed attempt's write is gone from the path, so nothing may restore over it later.
-          if (earlier?.lastObservedDiskHash) await spendPreimages(entry);
+          // Not put back, so a saved copy stays for a later Retry.
           await unchose();
           continue;
         }
@@ -1796,9 +1845,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            // The render was moved off the path and something else took it: that write is gone too.
+            // The render was moved off the path and something else took it. The copy stays.
             if (err instanceof ParkedFileError) {
-              await spendPreimages(entry);
               warnings.push(`did not put back the edits kept at ${entry.diskPath}: ${msg}`);
               await unchose();
               continue;
@@ -1808,8 +1856,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
             );
           }
           const { restored, seen } = put;
-          // Either way the failed attempt's write no longer stands, so its pre-image is spent.
-          await spendPreimages(entry);
+          // Spent only once it is in the file; until then a later Retry can still put it back.
+          if (restored || seen?.content === restore) await settlePreimages(entry, earlier.id);
           if (!restored && !seen) {
             warnings.push(`did not record keeping ${entry.diskPath}: it changed while it was read`);
             await unchose();
@@ -1911,7 +1959,11 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
             .delete(schema.onboardingArtifacts)
             .where(eq(schema.onboardingArtifacts.id, id));
         };
-        const earlier = earlierRecords.get(key)?.id ?? null;
+        // A removal's record holds what Haive wrote there. A copy a Keep kept at the path does not,
+        // and taken for one it would be what a rollback of this removal puts back.
+        const newest = earlierRecords.get(key);
+        const earlier =
+          newest && newest.lastObservedDiskHash === entry.baselineWrittenHash ? newest.id : null;
         const planned =
           entry.currentContent !== null && entry.currentHash === entry.baselineWrittenHash
             ? entry.currentContent
@@ -2592,6 +2644,20 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
     );
     const before = retiredBefore();
     const retiredAt = (diskPath: string) => before.find((r) => r.diskPath === diskPath)?.id ?? null;
+    const retiredRowIds = [
+      ...before.map((r) => r.id),
+      ...created.flatMap((c) =>
+        c.provenRetired && retiredAt(c.diskPath) === null ? [c.provenRetired] : [],
+      ),
+      ...preimageIds,
+      ...removalRecords,
+    ];
+    const savedCopyIds = await loadSavedCopyIds(
+      ctx.db,
+      ctx.taskId,
+      plan.entries.filter((e) => e.bucket === 'conflict'),
+      retiredRowIds,
+    );
 
     return {
       appliedCount,
@@ -2609,14 +2675,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         fileCreated: c.fileCreated,
         retiredRowId: retiredAt(c.diskPath) ?? c.provenRetired,
       })),
-      retiredRowIds: [
-        ...before.map((r) => r.id),
-        ...created.flatMap((c) =>
-          c.provenRetired && retiredAt(c.diskPath) === null ? [c.provenRetired] : [],
-        ),
-        ...preimageIds,
-        ...removalRecords,
-      ],
+      retiredRowIds,
+      ...(savedCopyIds.length > 0 ? { savedCopyIds } : {}),
       removedPaths,
       rtkBlockStrips,
       rtkBlockRestores,
