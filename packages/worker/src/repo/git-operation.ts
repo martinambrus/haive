@@ -30,13 +30,15 @@ export async function gitOperationInProgress(
 /** The first state entry that holds this checkout, using the same read as the operation guard.
  * A caller inspecting a linked worktree may supply its trusted repository root as anchor;
  * git state outside that root is still unreadable. Never use a git-provided path as anchor.
- * `gitCwd` is a held-directory handle on `repoPath` for git to run in. */
+ * `gitCwd` is a held-directory handle on `repoPath` for git to run in, and `entries` narrows the read
+ * to some of the states. */
 export async function gitOperationMarker(
   repoPath: string,
   anchor = repoPath,
   gitCwd = repoPath,
+  entries: readonly string[] = GIT_OPERATION_STATE_ENTRIES,
 ): Promise<string | null> {
-  for (const ref of GIT_OPERATION_STATE_ENTRIES) {
+  for (const ref of entries) {
     const located = await gitRun(gitCwd, ['rev-parse', '--git-path', ref]);
     if (located.code !== 0) {
       if ((await gitWorkspaceStatus(repoPath)) === 'absent') return null;
@@ -86,10 +88,17 @@ export function mergeStateHeld(dir: string): Promise<boolean> {
 }
 
 /** The open operation a commit path refuses on, or null. A linked worktree's git dir is read from the
- *  repository root, and a state that cannot be read refuses too. */
-export async function openGitOperation(dir: string): Promise<string | null> {
+ *  repository root, and a state that cannot be read refuses too. A merge stopped inside a rebase
+ *  answers as the rebase. */
+export async function openGitOperation(
+  dir: string,
+  anchor = workspaceAnchor(dir).anchor,
+): Promise<string | null> {
   try {
-    return await gitOperationMarker(dir, workspaceAnchor(dir).anchor);
+    const open = await gitOperationMarker(dir, anchor);
+    if (open !== 'MERGE_HEAD') return open;
+    const others = GIT_OPERATION_STATE_ENTRIES.filter((entry) => entry !== 'MERGE_HEAD');
+    return (await gitOperationMarker(dir, anchor, dir, others)) ?? open;
   } catch (err) {
     if (!(err instanceof GitOperationUnreadableError)) throw err;
     throw new Error(`git ${gitOperationWord(err.entry)} read failed: ${err.message}`, {

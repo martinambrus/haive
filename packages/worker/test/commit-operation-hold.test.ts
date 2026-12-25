@@ -210,6 +210,19 @@ const HELD: [name: string, word: string, start: (repo: string) => Promise<void>]
       await git(repo, ['commit', '-q', '-m', 'resolved']);
     },
   ],
+  [
+    'a merge stopped inside a rebase',
+    'rebase',
+    async (repo) => {
+      await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+      await resolve(repo);
+      await git(repo, ['commit', '-q', '-m', 'merged']);
+      await expect(git(repo, ['rebase', '-f', '-r', 'HEAD~1'])).rejects.toThrow();
+      await access(path.join(repo, '.git', 'MERGE_HEAD'));
+      await access(path.join(repo, '.git', 'rebase-merge'));
+      await resolve(repo);
+    },
+  ],
 ];
 
 async function resolve(repo: string): Promise<void> {
@@ -314,5 +327,36 @@ describe('a pinned preview commit holds while a git operation is open', () => {
     const before = await head(repo);
     expect(await commitPreviewed(repo)).toBe(true);
     expect(await head(repo)).not.toBe(before);
+  });
+});
+
+/** What gate 3 does: `add -A`, then the whole index. Only a lone merge is concluded by it. */
+describe('a whole-index commit holds while a rebase, cherry-pick or revert is open', () => {
+  it.each(HELD.filter(([name]) => name !== 'a resolved merge'))(
+    '%s',
+    async (_name, word, start) => {
+      const repo = await fixture();
+      await start(repo);
+      await git(repo, ['add', '-A']);
+      const before = await head(repo);
+      await expect(
+        gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>),
+      ).rejects.toHaveProperty(
+        'message',
+        `git commit refused during an open ${word}; finish or abort it first`,
+      );
+      expect(await head(repo)).toBe(before);
+    },
+  );
+
+  it('a lone resolved merge is concluded', async () => {
+    const repo = await fixture();
+    await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+    await resolve(repo);
+    await git(repo, ['add', '-A']);
+    expect(await gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>)).toBe(true);
+    expect(
+      (await git(repo, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(' '),
+    ).toHaveLength(3);
   });
 });

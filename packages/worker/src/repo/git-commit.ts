@@ -2,11 +2,18 @@ import { FS_RECOVERY_EXCLUDES } from './git-stage.js';
 import { gitRun } from './git-exec.js';
 import { gitOperationWord, openGitOperation } from './git-operation.js';
 
-/** Git refuses a scoped commit only during a merge or a cherry-pick, so a rebase or revert takes it. */
-function scopedRefusal(open: string): Error {
-  return new Error(
-    `git scoped commit refused during an open ${gitOperationWord(open)}; finish or abort it first`,
-  );
+/** Git stops few of these itself: a scoped commit only during a merge or a cherry-pick, a whole-index
+ *  one only over unmerged paths. */
+function refusal(commit: 'commit' | 'scoped commit', open: string): string {
+  return `git ${commit} refused during an open ${gitOperationWord(open)}; finish or abort it first`;
+}
+
+/** Why a whole-index commit of `dir` is refused, or null: only a lone merge is concluded by one. Ask
+ *  before `add`, so a refused commit leaves the operation's index as it was: `add -A` marks a
+ *  conflicted path resolved. */
+export async function wholeIndexRefusal(dir: string, anchor?: string): Promise<string | null> {
+  const open = await openGitOperation(dir, anchor);
+  return open === null || open === 'MERGE_HEAD' ? null : refusal('commit', open);
 }
 
 /** Stage the safe on-disk roots plus tracked deletions, and return the commit scope.
@@ -47,7 +54,7 @@ export async function gitStageScopedPaths(
   if (stage.length > 0) {
     // Before `add`, so a refused commit leaves the operation's index as it was.
     const open = await openGitOperation(cwd);
-    if (open !== null) throw scopedRefusal(open);
+    if (open !== null) throw new Error(refusal('scoped commit', open));
     const add = await gitRun(cwd, ['add', '--', ...stage, ...FS_RECOVERY_EXCLUDES]);
     if (add.code !== 0) throw new Error(`git add failed: ${add.stderr || add.stdout}`);
   }
@@ -56,9 +63,9 @@ export async function gitStageScopedPaths(
 
 /** Commit the whole index, or only the supplied paths after the caller stages them.
  *  Scoped commits leave unrelated staged work alone and refuse an open merge, rebase,
- *  cherry-pick or revert: only a whole-index commit may conclude a merge. A failed read is
- *  never an empty index, and a failed commit is never a no-op, regardless of git's display
- *  copy. */
+ *  cherry-pick or revert. A whole-index commit refuses the last three and concludes a merge.
+ *  A failed read is never an empty index, and a failed commit is never a no-op, regardless of
+ *  git's display copy. */
 export async function gitCommitStaged(
   cwd: string,
   message: string,
@@ -77,12 +84,11 @@ export async function gitCommitStaged(
   if (staged.code !== 0 && staged.code !== 1) {
     throw new Error(`git staged read failed: ${staged.stderr || staged.stdout}`);
   }
-  if (paths || staged.code === 0) {
-    const open = await openGitOperation(cwd);
-    if (paths && open !== null) throw scopedRefusal(open);
-    // Git needs no staged change to conclude a merge.
-    if (staged.code === 0 && open !== 'MERGE_HEAD') return false;
-  }
+  const open = await openGitOperation(cwd);
+  if (open !== null && (paths || open !== 'MERGE_HEAD'))
+    throw new Error(refusal(paths ? 'scoped commit' : 'commit', open));
+  // Git needs no staged change to conclude a merge.
+  if (staged.code === 0 && open !== 'MERGE_HEAD') return false;
   const commit = await gitRun(
     cwd,
     ['commit', ...(paths ? ['--only'] : []), '-m', message, ...scope],

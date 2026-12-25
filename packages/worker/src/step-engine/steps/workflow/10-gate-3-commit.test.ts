@@ -1452,3 +1452,61 @@ describe('gate-3 sensitive-path inventory', () => {
     expect(row?.body).toContain('.mcp.json');
   });
 });
+
+describe('10-gate-3-commit while a git operation is open', () => {
+  const finalise = async (ctx: StepContext) =>
+    gate3CommitStep.apply(ctx, {
+      detected: await gate3CommitStep.detect!(ctx),
+      formValues: { commit: true, commitMessage: 'fix: finalize' },
+      iteration: 0,
+      previousIterations: [],
+    });
+
+  /** main and side both change a.txt, so whatever brings side's change over conflicts. */
+  async function diverged(): Promise<string> {
+    const repo = await seedRepo();
+    await git(repo, ['config', 'user.name', 'T']);
+    await git(repo, ['config', 'user.email', 't@haive.local']);
+    await git(repo, ['checkout', '-q', '-b', 'side']);
+    await writeFile(path.join(repo, 'a.txt'), 'side\n');
+    await git(repo, ['commit', '-qam', 'side']);
+    await git(repo, ['checkout', '-q', 'main']);
+    await writeFile(path.join(repo, 'a.txt'), 'main\n');
+    await git(repo, ['commit', '-qam', 'main']);
+    return repo;
+  }
+
+  it.each([
+    ['a rebase stopped at an exec', 'rebase', ['rebase', '-x', 'false', 'HEAD~1']],
+    ['a rebase stopped on a conflict', 'rebase', ['rebase', 'side']],
+    ['a cherry-pick stopped on a conflict', 'cherry-pick', ['cherry-pick', 'side']],
+    ['a revert', 'revert', ['revert', '--no-commit', 'HEAD']],
+  ])('refuses %s before anything is staged', async (name, word, args) => {
+    const repo = await diverged();
+    if (name === 'a revert') await git(repo, args);
+    else await expect(git(repo, args)).rejects.toThrow();
+    await writeFile(path.join(repo, 'b.txt'), 'new work\n');
+    const head = await git(repo, ['rev-parse', 'HEAD']);
+    // Unmerged entries included: `add -A` would mark a conflicted path resolved.
+    const index = await git(repo, ['ls-files', '-s']);
+
+    await expect(finalise(mkCtx(repo))).rejects.toThrow(
+      `git commit refused during an open ${word}; finish or abort it first`,
+    );
+
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(repo, ['ls-files', '-s'])).toBe(index);
+  });
+
+  it('concludes a resolved merge', async () => {
+    const repo = await diverged();
+    await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+    await writeFile(path.join(repo, 'a.txt'), 'both\n');
+
+    expect((await finalise(mkCtx(repo))).committed).toBe(true);
+
+    expect(
+      (await git(repo, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(' '),
+    ).toHaveLength(3);
+  });
+});
