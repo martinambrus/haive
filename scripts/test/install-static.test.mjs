@@ -196,37 +196,39 @@ function cases(lang, installs) {
   );
   // D8: `export KEY=` and an indented assignment read as the plain assignment, as compose and
   // the updater (packages/updater/src/envkeys.ts) read .env. The public helper got that by
-  // sourcing .env; the generated channel helper skipped such lines.
-  if (!ps1)
-    for (const [key, label] of [
-      [publicKey, publicLabel],
-      [channelKey, channelLabel],
-    ]) {
-      const pgKey = 'POSTGRES_PASSWORD';
-      const pgValue = randomBytes(8).toString('hex');
-      const registry = 'registry.example/indented';
-      add(
-        `D8: ${label}: an exported or indented assignment reads as the plain one`,
-        [
-          {
-            install: key,
-            script: key,
-            args: upgrade,
-            append: [`${pgKey}=${pgValue}`, `HAIVE_REGISTRY=${registry}`],
-          },
-          {
-            install: key,
-            script: 'candidate',
-            args: upgrade,
-            append: [`export ${pgKey}=${pgValue}`, `   HAIVE_REGISTRY=${registry}`],
-          },
-        ],
-        ([legacy, candidate]) => {
-          same(candidate, legacy);
-          assert.ok(JSON.stringify(candidate.calls).includes(registry), candidate.output);
+  // sourcing .env; the generated channel helper skipped such lines. The ps1 helpers read
+  // indented lines already, so for them the exported line is the registry.
+  for (const [key, label] of [
+    [publicKey, publicLabel],
+    [channelKey, channelLabel],
+  ]) {
+    const pgKey = 'POSTGRES_PASSWORD';
+    const pgValue = randomBytes(8).toString('hex');
+    const registry = 'registry.example/indented';
+    add(
+      `D8: ${label}: an exported or indented assignment reads as the plain one`,
+      [
+        {
+          install: key,
+          script: key,
+          args: upgrade,
+          append: [`${pgKey}=${pgValue}`, `HAIVE_REGISTRY=${registry}`],
         },
-      );
-    }
+        {
+          install: key,
+          script: 'candidate',
+          args: upgrade,
+          append: ps1
+            ? [`${pgKey}=${pgValue}`, `export HAIVE_REGISTRY=${registry}`]
+            : [`export ${pgKey}=${pgValue}`, `   HAIVE_REGISTRY=${registry}`],
+        },
+      ],
+      ([legacy, candidate]) => {
+        same(candidate, legacy);
+        assert.ok(JSON.stringify(candidate.calls).includes(registry), candidate.output);
+      },
+    );
+  }
   for (const [title, lines, slug] of [
     ['absent from .env', [], UPSTREAM],
     ['set in .env', ['HAIVE_REPO=acme/fork'], 'acme/fork'],

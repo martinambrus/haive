@@ -9,7 +9,7 @@ $files = @('-f','docker-compose.yml','-f','docker-compose.run.yml')
 function Get-DotEnv {
   $h = @{}
   Get-Content .env | Where-Object { $_ -match '^\s*[^#].*=' } | ForEach-Object {
-    $k,$v = $_ -split '=', 2; $h[$k.Trim()] = $v.Trim()
+    $k,$v = $_ -split '=', 2; $h[($k.Trim() -replace '\Aexport\s+', '')] = $v.Trim()
   }
   $h
 }

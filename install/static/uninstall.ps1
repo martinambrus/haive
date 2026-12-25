@@ -39,7 +39,8 @@ function Get-Listing([string[]]$Arguments) {
 
 $env_ = @{}
 Get-Content .env | Where-Object { $_ -match '^\s*[^#].*=' } | ForEach-Object {
-  $k, $v = $_ -split '=', 2; $env_[$k.Trim()] = $v.Trim()
+  # Compose reads `export KEY=` too; without this the id would fall back to `haive`.
+  $k, $v = $_ -split '=', 2; $env_[($k.Trim() -replace '\Aexport\s+', '')] = $v.Trim()
 }
 $id      = if ($env_['HAIVE_INSTALL_ID']) { $env_['HAIVE_INSTALL_ID'] } else { 'haive' }
 $project = if ($env_['COMPOSE_PROJECT_NAME']) { $env_['COMPOSE_PROJECT_NAME'] } else { $id }

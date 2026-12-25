@@ -600,6 +600,29 @@ describe('the static uninstall.ps1 against the generated one', { skip: skipStati
       }
     });
 
+  // Compose reads `export KEY=` in .env and takes the last assignment. Read otherwise, the id
+  // falls back to `haive` or an earlier value, which may be another install.
+  for (const lines of [
+    [`export HAIVE_INSTALL_ID=${ID}`],
+    [`export HAIVE_INSTALL_ID=old`, `HAIVE_INSTALL_ID=${ID}`],
+    [`HAIVE_INSTALL_ID=old`, `  export HAIVE_INSTALL_ID=${ID}`],
+  ])
+    it(`D7: ps1 public: uninstall -Yes reads '${lines.join("', '")}' as compose does`, () => {
+      const install = installs.public;
+      const project = lines.map((l) => l.replace('HAIVE_INSTALL_ID', 'COMPOSE_PROJECT_NAME'));
+      const envText = `${install.envText
+        .replace(/^HAIVE_INSTALL_ID=.*$/m, lines.join('\n'))
+        .replace(/\n?$/, '\n')}${project.join('\n')}\n`;
+      assert.notEqual(envText, install.envText);
+      const script = readFileSync(candidatePath('uninstall.ps1'));
+      const legacy = run(install, install.uninstall, { args: ['-Yes'] });
+      const candidate = run(install, script, { args: ['-Yes'] }, envText);
+      assert.ok(legacy.calls.length > 0, legacy.output);
+      const { output, ...expected } = legacy;
+      const { output: said, ...actual } = candidate;
+      assert.deepEqual(actual, expected, `${said}\n--- legacy, plain .env ---\n${output}`);
+    });
+
   for (const args of [['-Yes'], ['-Purge', '-Yes']])
     it(`D3: ps1 channel keys with HAIVE_CHANNEL=public: ${args[0]} still removes .docker`, () => {
       const install = installs.channel;

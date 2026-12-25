@@ -587,6 +587,27 @@ describe('the static uninstall.sh against the generated one', () => {
       assert.deepEqual(actual, expected, `${said}\n--- generated, plain .env ---\n${output}`);
     });
 
+  // Compose, sourcing and the updater all take the last assignment, so an earlier one, in any
+  // form, must not pick the install or its compose project.
+  for (const lines of [
+    [`export HAIVE_INSTALL_ID=old`, `HAIVE_INSTALL_ID=${ID}`],
+    [`HAIVE_INSTALL_ID=old`, `  export HAIVE_INSTALL_ID=${ID}`],
+  ])
+    it(`D7: sh: uninstall --yes takes the last of '${lines.join("', '")}'`, () => {
+      const install = installs['public/none'];
+      const project = lines.map((l) => l.replace('HAIVE_INSTALL_ID', 'COMPOSE_PROJECT_NAME'));
+      const envText = `${install.envText
+        .replace(/^HAIVE_INSTALL_ID=.*$/m, lines.join('\n'))
+        .replace(/\n?$/, '\n')}${project.join('\n')}\n`;
+      assert.notEqual(envText, install.envText);
+      const plain = run(install, install.uninstall, { args: ['--yes'] });
+      const script = readFileSync(candidatePath('uninstall.sh'));
+      const candidate = run(install, script, { args: ['--yes'] }, envText);
+      const { output, ...expected } = plain;
+      const { output: said, ...actual } = candidate;
+      assert.deepEqual(actual, expected, `${said}\n--- generated, plain .env ---\n${output}`);
+    });
+
   it('D6: sh: --help needs no .env', () => {
     const script = readFileSync(candidatePath('uninstall.sh'));
     const candidate = run(installs['public/none'], script, { args: ['--help'] }, null);
