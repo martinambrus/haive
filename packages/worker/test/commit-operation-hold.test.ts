@@ -230,7 +230,7 @@ async function resolve(repo: string): Promise<void> {
   await git(repo, ['add', 'a.md']);
 }
 
-/** What `commitKnowledgeTrees` and skill sync do. */
+/** What `commitKnowledgeTrees` does. */
 async function commitScoped(repo: string): Promise<boolean> {
   const scope = await gitStageScopedPaths(repo, ['b.md'], []);
   return gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>, scope);

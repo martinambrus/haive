@@ -21,11 +21,31 @@ vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: asyn
 const hooks = vi.hoisted(() => ({
   beforeTake: async (_rel: string): Promise<void> => {},
   beforeLand: async (_from: string, _to: string): Promise<void> => {},
+  beforeWrite: async (_rel: string): Promise<void> => {},
+  whileJudged: async (_rel: string): Promise<void> => {},
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
   return {
     ...actual,
+    writeFileNoFollow: async (...args: Parameters<typeof actual.writeFileNoFollow>) => {
+      await hooks.beforeWrite(args[1]);
+      return actual.writeFileNoFollow(...args);
+    },
+    rewriteFileIfNoFollow: async (...args: Parameters<typeof actual.rewriteFileIfNoFollow>) => {
+      const [anchor, rel, edit, opts] = args;
+      await hooks.beforeWrite(rel);
+      return actual.rewriteFileIfNoFollow(
+        anchor,
+        rel,
+        async (...judged) => {
+          const out = await edit(...judged);
+          await hooks.whileJudged(rel);
+          return out;
+        },
+        opts,
+      );
+    },
     removeNoFollow: async (...args: Parameters<typeof actual.removeNoFollow>) => {
       await hooks.beforeTake(args[1]);
       return actual.removeNoFollow(...args);
@@ -108,6 +128,8 @@ const ctx = (workspacePath = repo): StepContext =>
 beforeEach(async () => {
   hooks.beforeTake = async () => {};
   hooks.beforeLand = async () => {};
+  hooks.beforeWrite = async () => {};
+  hooks.whileJudged = async () => {};
   bundle.specs = [];
   bundle.ids = [];
   repo = await mkdtemp(join(tmpdir(), 'haive-t942-'));
@@ -853,5 +875,154 @@ describe('09_6 shows names from the repository as text (T942)', () => {
     const body = form.infoSections![0]!.body;
     expect(body).toContain('- `.claude/skills/odd**id**` — ');
     expect(body).toContain('`sub-skills/[link](http:__x).md`: empty');
+  });
+});
+
+/** Runs `save` once, right before the `nth` write call for a path ending in `suffix`. */
+const onWrite = (suffix: string, save: (rel: string) => Promise<void>, nth = 1) => {
+  let seen = 0;
+  hooks.beforeWrite = async (rel) => {
+    if (!rel.endsWith(suffix) || ++seen !== nth) return;
+    await save(rel);
+  };
+};
+
+describe('a save made between a writer’s check and its write stays (T942)', () => {
+  it.each([
+    ['an existing skill file', '.claude/skills/one/SKILL.md'],
+    ['a missing sub-skill file', '.claude/skills/one/sub-skills/alpha.md'],
+  ])('09_5 keeps %s saved just before it writes it', async (_what, rel) => {
+    await recorded('one', '# Old\n');
+    onWrite(rel, () => put(rel, MINE));
+    const out = await generate(['one']);
+    expect(await read(rel)).toBe(MINE);
+    expect(keptIds(out)).toEqual(['one']);
+    expect(out.degradedNote).toContain(`\`${rel}\``);
+    expect(await read('.gemini/skills/one/SKILL.md')).toContain('one Generated');
+  });
+
+  it('09_5 keeps a file created between finding none and creating it', async () => {
+    await recorded('one', '# Old\n');
+    const rel = '.claude/skills/one/sub-skills/alpha.md';
+    // The first call finds no file there; the second creates it.
+    onWrite(rel, () => put(rel, MINE), 2);
+    const out = await generate(['one']);
+    expect(await read(rel)).toBe(MINE);
+    expect(out.degradedNote).toContain(`\`${rel}\``);
+  });
+
+  it('09_5 keeps a save that lands while the file it replaces is judged', async () => {
+    await recorded('one', '# Old\n');
+    const rel = '.claude/skills/one/SKILL.md';
+    hooks.whileJudged = async (judged) => {
+      if (judged === rel) await put(rel, MINE);
+    };
+    const out = await generate(['one']);
+    expect(await read(rel)).toBe(MINE);
+    expect(out.degradedNote).toContain(`\`${rel}\``);
+  });
+
+  it('09_5 fails, saying where it is, when a file that is not its own cannot be put back', async () => {
+    await recorded('one', '# Old\n');
+    const rel = '.claude/skills/one/SKILL.md';
+    onWrite(rel, () => put(rel, '# First save\n'));
+    hooks.whileJudged = async (judged) => {
+      if (judged === rel) await put(rel, MINE);
+    };
+    await expect(generate(['one'])).rejects.toThrow(/could not be put back .*; it is at /);
+    expect(await read(rel)).toBe(MINE);
+  });
+
+  it.each([
+    ['09_5', () => generate(['one'])],
+    ['09_5b', () => repair(['one'])],
+    ['11d', () => sync(syncDetected(repo, ['one']))],
+  ])('%s keeps a README saved just before it writes it', async (_step, run) => {
+    await recorded('one', '# Old\n');
+    onWrite(README, () => put(README, MY_README));
+    const out = (await run()) as { keptReadmeDirs?: string[] };
+    expect(await read(README)).toBe(MY_README);
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+  });
+});
+
+describe('11d commits only the files it wrote, as it wrote them (T942)', () => {
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-C', repo, '-c', 'user.name=T', '-c', 'user.email=t@haive.local', ...args],
+      { encoding: 'utf8' },
+    );
+  const commitBase = () => {
+    git('add', '-A');
+    git('commit', '-qm', 'base', '--allow-empty');
+  };
+  type Committed = Sync & { committed: boolean };
+
+  beforeEach(() => {
+    // The commit reads the user's git identity.
+    Object.assign(fake.db, {
+      query: {
+        users: { findFirst: async () => null },
+        tasks: { findFirst: async () => ({ repositoryId }) },
+        repositories: { findFirst: async () => null },
+      },
+    });
+    git('init', '-q');
+  });
+
+  it('leaves out a file edited after it was written, and a note added beside it', async () => {
+    await recorded('one', '# Old\n');
+    commitBase();
+    onWrite(README, async () => {
+      await put('.claude/skills/one/SKILL.md', MINE);
+      await put('.claude/skills/one/NOTES.md', 'mine\n');
+    });
+    const out = (await sync(syncDetected(repo, ['one']))) as Committed;
+    expect(out.committed).toBe(true);
+    const names = git('show', '--name-only', '--format=', 'HEAD');
+    expect(names).toContain('.gemini/skills/one/SKILL.md');
+    // The skill with the edited file is left out whole, its sub-skills too.
+    expect(names).not.toContain('.claude/skills/one/');
+    expect(git('show', 'HEAD:.claude/skills/one/SKILL.md')).toBe('# Old\n');
+    expect(out.degradedNote).toContain('`.claude/skills/one/SKILL.md`');
+  });
+
+  it('keeps what an update removed while its SKILL.md, edited since, cannot be committed', async () => {
+    for (const dir of DIRS) {
+      await put(`${dir}/one/SKILL.md`, '# Old\n');
+      await put(`${dir}/one/sub-skills/old.md`, '# Stale\n');
+    }
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: DIRS,
+        id: 'one',
+        slugs: ['old'],
+        skillHash: hash('# Old\n'),
+        subSkillHashes: { old: hash('# Stale\n') },
+      },
+    });
+    commitBase();
+    onWrite(README, () => put('.claude/skills/one/SKILL.md', MINE));
+    const out = (await sync(syncDetected(repo, ['one']))) as Committed;
+    expect(out.committed).toBe(true);
+    const tree = git('ls-tree', '-r', '--name-only', 'HEAD');
+    expect(tree).toContain('.claude/skills/one/sub-skills/old.md');
+    expect(tree).not.toContain('.gemini/skills/one/sub-skills/old.md');
+  });
+
+  it('refuses to commit during an open merge', async () => {
+    await recorded('one', '# Old\n');
+    commitBase();
+    git('checkout', '-q', '-b', 'side');
+    git('commit', '-qm', 'side', '--allow-empty');
+    git('checkout', '-q', '-');
+    git('commit', '-qm', 'main', '--allow-empty');
+    git('merge', '-q', '--no-commit', '--no-ff', 'side');
+    await expect(sync(syncDetected(repo, ['one']))).rejects.toThrow(
+      'git scoped commit refused during an open merge',
+    );
   });
 });

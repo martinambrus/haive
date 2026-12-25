@@ -14,7 +14,15 @@ import {
   normalizeContent,
   sha256Hex,
 } from '@haive/shared';
-import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  ParkedFileError,
+  RESOURCE_LIMITS,
+  errno,
+  lstatNoFollow,
+  readFileNoFollow,
+  rewriteFileIfNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
 import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import type { StepContext } from '../../step-definition.js';
 
@@ -188,9 +196,48 @@ export async function recordSkillWrite(ctx: StepContext, write: SkillWrite): Pro
   );
 }
 
+/** Writes `content` at `rel` only while the file it replaces passes `accept`, judged at the moment it
+ *  is replaced, or creates it exclusively where there is none. False when what stands there is left,
+ *  a save made while it was judged included. */
+export async function writeIfAccepted(
+  anchor: string,
+  rel: string,
+  content: string,
+  accept: (data: Buffer) => boolean | Promise<boolean>,
+): Promise<boolean> {
+  // A directory there is no save of the file, so the write fails, as a plain write onto it does.
+  if ((await lstatNoFollow(anchor, rel, { rethrow: RESOURCE_LIMITS }))?.kind === 'directory') {
+    throw new Error(`${rel} is a directory, not a file`);
+  }
+  let accepted = false;
+  try {
+    const result = await rewriteFileIfNoFollow(
+      anchor,
+      rel,
+      async (data) => {
+        accepted = await accept(data);
+        return accepted ? Buffer.from(content, 'utf8') : null;
+      },
+      { maxBytes: RULES_FILE_READ_CAP },
+    );
+    if (result !== 'absent') return result === 'rewritten';
+    await writeFileNoFollow(anchor, rel, content, {
+      mode: 'create-exclusive',
+      createParents: true,
+    });
+    return true;
+  } catch (err) {
+    // The name was taken meanwhile, so the save stays there. A file that was not accepted and could
+    // not be put back stays parked, and the error that says where goes on.
+    if (err instanceof ParkedFileError ? accepted : errno(err) === 'EEXIST') return false;
+    throw err;
+  }
+}
+
 /** Writes a skill into one destination and records what landed there, also when a later write
  *  throws: 12 commits a skill file only while it holds what a record says, and the reset claims by
- *  it. */
+ *  it. A file is replaced only while it passes `accept` (`writeIfAccepted`). Returns the files left
+ *  as they are, and writes no sub-skill beside a `SKILL.md` it left. */
 export async function writeSkillMirror(
   ctx: StepContext,
   dir: string,
@@ -200,23 +247,27 @@ export async function writeSkillMirror(
     skillMd: string;
     subs: readonly { slug: string; content: string }[];
   },
-): Promise<void> {
+  accept: (key: string, data: Buffer) => boolean,
+): Promise<{ wrote: boolean; left: string[] }> {
   const root = [...dir.split('/').filter((p) => p.length > 0), skill.id].join('/');
   const hash = (text: string) => sha256Hex(normalizeContent(text));
   const landed: { slug: string; content: string }[] = [];
+  const left: string[] = [];
   let wrote = false;
+  const put = async (path: string, content: string): Promise<boolean> => {
+    const rel = `${root}/${path}`;
+    const written = await writeIfAccepted(ctx.repoPath, rel, content, (data) =>
+      accept(`${skill.id}/${path}`, data),
+    );
+    if (!written) left.push(rel);
+    return written;
+  };
   try {
-    // `createParents` replaces both `mkdir`s, which is also why the sub-skill loop needs no length
-    // guard of its own: it cannot create an empty `sub-skills/`.
-    await writeFileNoFollow(ctx.repoPath, `${root}/SKILL.md`, skill.skillMd, {
-      createParents: true,
-    });
-    wrote = true;
-    for (const sub of skill.subs) {
-      await writeFileNoFollow(ctx.repoPath, `${root}/sub-skills/${sub.slug}.md`, sub.content, {
-        createParents: true,
-      });
-      landed.push(sub);
+    wrote = await put('SKILL.md', skill.skillMd);
+    // It creates missing parents, which is also why the sub-skill loop needs no length guard of its
+    // own: it cannot create an empty `sub-skills/`.
+    for (const sub of wrote ? skill.subs : []) {
+      if (await put(`sub-skills/${sub.slug}.md`, sub.content)) landed.push(sub);
     }
   } finally {
     if (wrote) {
@@ -231,6 +282,7 @@ export async function writeSkillMirror(
       });
     }
   }
+  return { wrote, left };
 }
 
 export async function loadSkillWrites(

@@ -24,7 +24,8 @@ import {
   loadSkillWrites,
   recordSkillIndexWrite,
   recordSkillOwnership,
-  writeNoted,
+  commitBytesOf,
+  recordCommitBytes,
   writeSkillMirror,
 } from './_stage-record.js';
 import {
@@ -32,7 +33,10 @@ import {
   keptReadmeNote,
   loadHaiveReadmeHashes,
   mayReplaceReadme,
-  whyNotWritableByRecords,
+  replaceHaiveReadme,
+  skillFileAccept,
+  skillHashesFor,
+  whyNotWritable,
   writeHashes,
 } from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -1455,14 +1459,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
-      const reason = await whyNotWritableByRecords(
-        ctx.db,
-        ctx.taskId,
-        ctx.repoPath,
-        targetDirs,
-        entry.id,
-        writeHashes(entry.id, skillHash, subHashes),
-      );
+      const aboutToWrite = writeHashes(entry.id, skillHash, subHashes);
+      const known = await skillHashesFor(ctx.db, ctx.taskId, ctx.repoPath, targetDirs, entry.id);
+      const reason = await whyNotWritable(ctx.repoPath, targetDirs, entry.id, known, aboutToWrite);
       if (reason !== null) {
         notWritten.push({ skillId: entry.id, reason });
         continue;
@@ -1479,17 +1478,31 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       // Recorded first, so a write cut short is still provably Haive's.
       await recordSkillOwnership(ctx, record);
 
+      // Judged again on each file replaced: one saved since the check stays.
+      const accept = skillFileAccept(known, aboutToWrite);
+      const mirrored: string[] = [];
+      const saved: string[] = [];
       let primaryPath = '';
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
-        await writeSkillMirror(ctx, targetDir, {
-          id: entry.id,
-          description: entry.description,
-          skillMd,
-          subs: renderedSubs,
-        });
+        const { wrote, left } = await writeSkillMirror(
+          ctx,
+          targetDir,
+          { id: entry.id, description: entry.description, skillMd, subs: renderedSubs },
+          accept,
+        );
+        saved.push(...left);
+        if (!wrote) continue;
+        mirrored.push(targetDir);
         if (!primaryPath) primaryPath = path.join(ctx.repoPath, ...parts, entry.id, 'SKILL.md');
       }
+      if (saved.length > 0) {
+        notWritten.push({
+          skillId: entry.id,
+          reason: `saved while generation ran: ${saved.map(codeSpan).join(', ')}`,
+        });
+      }
+      if (mirrored.length === 0) continue;
 
       newSubSkills += renderedSubs.length;
       skillHashes[entry.id] = skillHash;
@@ -1499,7 +1512,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         title: entry.title,
         description: entry.description,
         filePath: primaryPath,
-        mirroredDirs: targetDirs,
+        mirroredDirs: mirrored,
         subSkillCount: renderedSubs.length,
         subSkillSlugs: renderedSubs.map((rs) => rs.slug),
       });
@@ -1517,6 +1530,8 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // A skill left as it is belongs in the index too, where the commit will hold it: a committed
     // index must not link a file the commit leaves out.
     const unlisted = new Set<string>();
+    let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+    const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (written.length > 0) {
       // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
       const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
@@ -1559,20 +1574,19 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           else uncommitted.push(skill.id);
         }
         const readme = skillsReadmeMarkdown(rows, targetDir);
-        const mayWrite = await mayReplaceReadme(
-          ctx.repoPath,
-          targetDir,
-          readme,
-          () => loadHaiveReadmeHashes(ctx.db, ctx.taskId),
-          [prior?.skillReadmeHashes?.[targetDir], diskIndexes.get(targetDir)],
-        );
-        if (!mayWrite) {
+        const previous = [prior?.skillReadmeHashes?.[targetDir], diskIndexes.get(targetDir)];
+        if (!(await mayReplaceReadme(ctx.repoPath, targetDir, readme, knownReadmes, previous))) {
           keptReadmeDirs.push(targetDir);
           continue;
         }
         const readmeHash = sha256Hex(normalizeContent(readme));
         await recordSkillIndexWrite(ctx, targetDir, readmeHash);
-        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5');
+        if (!(await replaceHaiveReadme(ctx.repoPath, targetDir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(targetDir);
+          continue;
+        }
+        const readmeRel = [...parts, 'README.md'].join('/');
+        await recordCommitBytes(ctx, readmeRel, commitBytesOf(readme), '09_5');
         skillReadmeHashes[targetDir] = readmeHash;
         for (const id of uncommitted) unlisted.add(id);
       }

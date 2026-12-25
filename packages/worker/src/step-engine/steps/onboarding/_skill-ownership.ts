@@ -24,6 +24,7 @@ import {
   recordSkillOwnership,
   recordSkillWrite,
   textHashes,
+  writeIfAccepted,
 } from './_stage-record.js';
 
 /** `<skill id>/<path in the skill>` -> the hashes Haive wrote there, normalised or, for an upgrade,
@@ -137,6 +138,19 @@ const acceptor =
 function holdsAccepted(accepted: Accepted, key: string, text: string): boolean {
   const { raw, normalized } = textHashes(text);
   return accepted(key, normalized) || accepted(key, raw);
+}
+
+const bytesAccepted = (accepted: Accepted, key: string, data: Buffer): boolean =>
+  isUtf8(data) && holdsAccepted(accepted, key, data.toString('utf8'));
+
+/** Whether the skill file at `key` may be replaced: it holds Haive's bytes, or already what is being
+ *  written. */
+export function skillFileAccept(
+  known: SkillHashes,
+  aboutToWrite: ReadonlyMap<string, string>,
+): (key: string, data: Buffer) => boolean {
+  const accepted = acceptor(known, aboutToWrite);
+  return (key, data) => bytesAccepted(accepted, key, data);
 }
 
 /** The first thing under `<root>/<within>` that Haive did not leave there, as a reason. */
@@ -299,8 +313,30 @@ export async function loadHaiveReadmeHashes(
   return known;
 }
 
+const readmeAt = (repoPath: string, dir: string): { anchor: string; rel: string } => {
+  const wa = workspaceAnchor(repoPath);
+  const parts = [...dir.split('/').filter((p) => p.length > 0), 'README.md'];
+  return { anchor: wa.anchor, rel: `${wa.prefix}${parts.join('/')}` };
+};
+
+/** Whether README bytes may go: one of the `previous` hashes, what `content` renders to, or what
+ *  Haive recorded writing. */
+async function isHaiveReadme(
+  data: Buffer,
+  dir: string,
+  content: string | null,
+  loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
+  previous: readonly (string | undefined)[],
+): Promise<boolean> {
+  if (!isUtf8(data)) return false;
+  const current = textHashes(data.toString('utf8')).normalized;
+  if (previous.includes(current)) return true;
+  if (content !== null && current === textHashes(content).normalized) return true;
+  return (await loadKnown()).get(dir)?.has(current) === true;
+}
+
 /** Whether `<dir>/README.md` may be replaced by `content`, or removed when `content` is null: it is
- *  absent, already holds `content` or one of the `previous` hashes, or holds what Haive wrote. `repoPath` may be a worktree. */
+ *  absent, or holds bytes that may go (`isHaiveReadme`). `repoPath` may be a worktree. */
 export async function mayReplaceReadme(
   repoPath: string,
   dir: string,
@@ -308,17 +344,27 @@ export async function mayReplaceReadme(
   loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
   previous: readonly (string | undefined)[] = [],
 ): Promise<boolean> {
-  const wa = workspaceAnchor(repoPath);
-  const rel = `${wa.prefix}${[...dir.split('/').filter((p) => p.length > 0), 'README.md'].join('/')}`;
-  const stat = await lstatNoFollow(wa.anchor, rel, { rethrow: RESOURCE_LIMITS });
+  const { anchor, rel } = readmeAt(repoPath, dir);
+  const stat = await lstatNoFollow(anchor, rel, { rethrow: RESOURCE_LIMITS });
   if (stat === null) return true;
   if (stat.kind !== 'file') return false;
-  const data = await readTextBytesUnder(wa.anchor, rel, RULES_FILE_READ_CAP);
-  if (data === null) return false;
-  const current = textHashes(data.toString('utf8')).normalized;
-  if (previous.includes(current)) return true;
-  if (content !== null && current === textHashes(content).normalized) return true;
-  return (await loadKnown()).get(dir)?.has(current) === true;
+  const data = await readTextBytesUnder(anchor, rel, RULES_FILE_READ_CAP);
+  return data !== null && isHaiveReadme(data, dir, content, loadKnown, previous);
+}
+
+/** Writes `<dir>/README.md` as `content`, judging the file it replaces as `mayReplaceReadme` does at
+ *  the moment it is replaced. False when it is left. */
+export async function replaceHaiveReadme(
+  repoPath: string,
+  dir: string,
+  content: string,
+  loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
+  previous: readonly (string | undefined)[] = [],
+): Promise<boolean> {
+  const { anchor, rel } = readmeAt(repoPath, dir);
+  return writeIfAccepted(anchor, rel, content, (data) =>
+    isHaiveReadme(data, dir, content, loadKnown, previous),
+  );
 }
 
 /** Removes `<dir>/README.md` only while it holds what Haive wrote or one of the `previous` hashes,
@@ -329,17 +375,11 @@ export async function removeHaiveReadme(
   loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
   previous: readonly (string | undefined)[] = [],
 ): Promise<boolean> {
-  const wa = workspaceAnchor(repoPath);
-  const rel = `${wa.prefix}${[...dir.split('/').filter((p) => p.length > 0), 'README.md'].join('/')}`;
-  const known = (await loadKnown()).get(dir);
+  const { anchor, rel } = readmeAt(repoPath, dir);
   const result = await removeFileIfNoFollow(
-    wa.anchor,
+    anchor,
     rel,
-    (data) => {
-      if (!isUtf8(data)) return false;
-      const current = textHashes(data.toString('utf8')).normalized;
-      return previous.includes(current) || known?.has(current) === true;
-    },
+    (data) => isHaiveReadme(data, dir, null, loadKnown, previous),
     { maxBytes: RULES_FILE_READ_CAP },
   );
   return result !== 'kept';
@@ -417,8 +457,7 @@ async function removeChecked(
       const result = await removeFileIfNoFollow(
         repoPath,
         `${root}/${inSkill}`,
-        (data) =>
-          isUtf8(data) && holdsAccepted(accepted, `${id}/${inSkill}`, data.toString('utf8')),
+        (data) => bytesAccepted(accepted, `${id}/${inSkill}`, data),
         { maxBytes: RULES_FILE_READ_CAP },
       );
       gone = result !== 'kept';

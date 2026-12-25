@@ -1,4 +1,4 @@
-import { lstatNoFollow, readTextNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { DetectResult, SkillEntry } from '@haive/shared';
 import { mapWithConcurrency, normalizeContent, sha256Hex } from '@haive/shared';
@@ -9,6 +9,7 @@ import {
   shouldRetryMiningTerminalFailure,
   type MinedAgentOutcome,
 } from '../../mining-failure.js';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import type { KbFileSummary } from '../onboarding/09-qa.js';
 import {
@@ -49,15 +50,24 @@ import {
   mayReplaceReadme,
   removeHaiveReadme,
   removeHaiveSkill,
+  replaceHaiveReadme,
   replaceHaiveSkill,
   skillHashesFor,
   whyNotWritableByRecords,
 } from '../onboarding/_skill-ownership.js';
 import { recordSkillIndexWrite } from '../onboarding/_stage-record.js';
+import {
+  collectRepairRemovals,
+  commitRecorded,
+  inHead,
+  literal,
+  savedSinceCheck,
+  type StagePlan,
+} from '../onboarding/_stage-paths.js';
 import type { SkillSyncOp } from './11-phase-8-learning.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { gitRun } from '../../../repo/git-exec.js';
-import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
+import { scopedCommitRefusal } from '../../../repo/git-commit.js';
 
 const DEFAULT_PROJECT_SKILLS_DIR = '.claude/skills';
 const STEP_ID = '11d-skill-sync';
@@ -261,6 +271,117 @@ function buildSkillSyncPrompt(opts: {
   ]
     .filter((line) => line !== '')
     .join('\n');
+}
+
+/** Those of `rels` git reports as changed. The commit adds with `-f`, and an ignored file stays out. */
+async function reportedChanged(worktree: string, rels: string[]): Promise<string[]> {
+  if (rels.length === 0) return [];
+  const status = await gitRun(worktree, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '-z',
+    '-uall',
+    '--no-renames',
+    '--',
+    ...literal(rels),
+  ]);
+  if (status.code !== 0) {
+    throw new Error(`git status read failed: ${status.stderr || status.stdout}`);
+  }
+  const reported = new Set(status.stdout.split('\0').map((entry) => entry.slice(3)));
+  return rels.filter((rel) => reported.has(rel));
+}
+
+/** Commits the files this pass wrote, as it wrote them, and those it took away, through a private
+ *  index built from HEAD (`commitRecorded`). A file changed since stays out, with the rest of its
+ *  skill. */
+async function commitSkillSync(
+  ctx: StepContext,
+  worktree: string,
+  changes: {
+    targetDirs: readonly string[];
+    /** Repo-relative path -> the content written there. */
+    wrote: ReadonlyMap<string, string>;
+    /** The `<dir>/<id>` skill directories this pass rewrote or removed. */
+    roots: readonly string[];
+    /** The dirs whose README it removed. */
+    removedIndexDirs: readonly string[];
+  },
+): Promise<{ commitSha: string | null; committed: boolean; notes: string[] }> {
+  const none = { commitSha: null, committed: false, notes: [] };
+  const wa = workspaceAnchor(worktree);
+  const linked: string[] = [];
+  for (const dir of changes.targetDirs) {
+    // A DIRECTORY check, and a link is not one: `git add` on a linked skills dir would stage
+    // whatever it points at, or fail, depending on where that lands.
+    // A refused probe is not absence and must never fall back to path-based Git.
+    const entry = await lstatNoFollow(wa.anchor, `${wa.prefix}${dir}`, { strict: true });
+    if (entry && entry.kind !== 'directory') linked.push(`${dir}/`);
+  }
+  const usable = (rel: string) => !linked.some((dir) => rel.startsWith(dir));
+  const head = await gitRun(worktree, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
+  if (head.code !== 0 && head.code !== 1) {
+    throw new Error(`git HEAD read failed: ${head.stderr || head.stdout}`);
+  }
+  const roots = changes.roots.filter((root) => usable(`${root}/`));
+  const plan: StagePlan = {
+    add: await reportedChanged(worktree, [...changes.wrote.keys()].filter(usable)),
+    remove: [],
+  };
+  if (head.code === 0) {
+    await collectRepairRemovals(worktree, new Set(roots), plan, new Set(changes.wrote.keys()), {
+      filesystemAnchor: wa.anchor,
+      strict: true,
+    });
+    for (const dir of changes.removedIndexDirs) {
+      const rel = `${dir}/README.md`;
+      if (usable(rel) && (await inHead(worktree, rel))) plan.remove.push(rel);
+    }
+  }
+  if (plan.add.length === 0 && plan.remove.length === 0) return none;
+  const refused = await scopedCommitRefusal(worktree);
+  if (refused !== null) throw new Error(refused);
+
+  const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
+  const identity = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
+  const checked = new Map(plan.add.map((rel) => [rel, Buffer.from(changes.wrote.get(rel)!)]));
+  const leftOut: string[] = [];
+  const warnings: string[] = [];
+  // A commit that fails is never a commit of nothing.
+  const names = await commitRecorded(
+    worktree,
+    plan,
+    DEFAULT_SKILL_SYNC_COMMIT_MESSAGE,
+    { ...process.env, ...identity },
+    warnings,
+    undefined,
+    {
+      filesystemAnchor: wa.anchor,
+      putBack: async (index) => {
+        const saved = await savedSinceCheck(worktree, plan.add, checked, index);
+        leftOut.push(...saved);
+        // Such a skill keeps what HEAD has of it: committed in part it would match neither version.
+        const waiting = roots.filter((root) => saved.some((rel) => rel.startsWith(`${root}/`)));
+        const held = [...plan.add, ...plan.remove].filter((rel) =>
+          waiting.some((root) => rel.startsWith(`${root}/`)),
+        );
+        return [...saved, ...held];
+      },
+    },
+  ).catch((err: unknown) => {
+    throw new Error(`git commit failed: ${safeErrorMessage(err)}`, { cause: err });
+  });
+  const notes =
+    leftOut.length > 0
+      ? [
+          `Not committed, as changed after skill sync wrote them: ${leftOut.map(codeSpan).join(', ')}. A skill with such a file is left out whole. If the change is yours, commit it yourself.`,
+          ...warnings,
+        ]
+      : warnings;
+  if (names.length === 0) return { ...none, notes };
+  const sha = await gitRun(worktree, ['rev-parse', 'HEAD']);
+  return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, notes };
 }
 
 export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
@@ -467,9 +588,10 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     const generated: string[] = [];
     const notWritten = [...(detected.notWritten ?? [])];
     const skipped: string[] = [];
-    // The skill paths this pass put in place or took away: the commit covers these and no other.
-    const landed: { dir: string; rel: string }[] = [];
-    const gone: { dir: string; rel: string }[] = [];
+    // The files this pass wrote, as it wrote them, and the skill dirs it changed: the commit holds
+    // these and no other.
+    const wrote = new Map<string, string>();
+    const roots: string[] = [];
     const savedNotes: string[] = [];
     // Per-target view for the loss note: a target is lost whether its agent DIED or ran and
     // returned nothing usable — both leave the skill unwritten, and `skipped` alone is a
@@ -531,7 +653,12 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         continue;
       }
       if (left !== null) savedNotes.push(`${codeSpan(entry.id)}: ${left}.`);
-      landed.push(...written.map((dir) => ({ dir, rel: `${dir}/${entry.id}` })));
+      for (const dir of written) {
+        const root = `${dir}/${entry.id}`;
+        roots.push(root);
+        wrote.set(`${root}/SKILL.md`, skillMd);
+        for (const sub of subs) wrote.set(`${root}/sub-skills/${sub.slug}.md`, sub.content);
+      }
       generated.push(target.skillId);
     }
 
@@ -553,21 +680,18 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         continue;
       }
       if (left !== null) savedNotes.push(`${codeSpan(skillId)}: ${left}.`);
-      gone.push(...taken.map((dir) => ({ dir, rel: `${dir}/${skillId}` })));
+      roots.push(...taken.map((dir) => `${dir}/${skillId}`));
       removed.push(skillId);
     }
 
     // Rebuild the README index from the current on-disk set so it reflects adds/removes.
     const indexRemovedDirs: string[] = [];
     const keptReadmeDirs: string[] = [];
-    const wroteReadmeDirs: string[] = [];
-    const knownReadmes = () => loadHaiveReadmeHashes(ctx.db, ctx.taskId);
+    let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+    const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (generated.length > 0 || removed.length > 0) {
       for (const dir of targetDirs) {
         const summaries = await readDiskSkillSummaries(worktree, dir);
-        const parts = dir.split('/').filter((p) => p.length > 0);
-        const wa = workspaceAnchor(worktree);
-        const readmeRel = `${wa.prefix}${[...parts, 'README.md'].join('/')}`;
         const readme = summaries.length === 0 ? null : skillsReadmeMarkdown(summaries, dir);
         const previous = [diskIndexes.get(dir)];
         if (!(await mayReplaceReadme(worktree, dir, readme, knownReadmes, previous))) {
@@ -582,70 +706,31 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
           continue;
         }
         await recordSkillIndexWrite(ctx, dir, sha256Hex(normalizeContent(readme)));
-        await writeFileNoFollow(wa.anchor, readmeRel, readme, {
-          createParents: true,
-        });
-        wroteReadmeDirs.push(dir);
+        // Judged again on the file replaced: one saved since the check stays.
+        if (!(await replaceHaiveReadme(worktree, dir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(dir);
+          continue;
+        }
+        wrote.set(`${dir}/README.md`, readme);
       }
     }
 
     // Self-commit what this apply wrote or removed onto the feature branch (the learning form already gated
     // this, so no separate confirmation). Mirrors 11b-kb-commit; a separate commit from the
     // KB one keeps 11b's KB-scoped gating untouched.
-    let committed = false;
-    let commitSha: string | null = null;
     const changed = generated.length > 0 || removed.length > 0;
     // Only probed when there is something to commit; throws on a corrupt repo so the
     // generated skills are not silently left uncommitted.
-    const hasGit = changed && (await requireUsableGit(worktree));
-    if (hasGit) {
-      const present: string[] = [];
-      const absent: string[] = [];
-      const wa = workspaceAnchor(worktree);
-      for (const dir of targetDirs) {
-        // A DIRECTORY check, and a link is not one: `git add` on a linked skills dir would stage
-        // whatever it points at, or fail, depending on where that lands.
-        // A refused probe is not absence and must never fall back to path-based Git.
-        const entry = await lstatNoFollow(wa.anchor, `${wa.prefix}${dir}`, { strict: true });
-        if (entry && entry.kind !== 'directory') continue;
-        // Never the directory itself: a person's uncommitted skill or README is not this commit's.
-        const wrote = landed.filter((p) => p.dir === dir).map((p) => p.rel);
-        if (wroteReadmeDirs.includes(dir)) wrote.push(`${dir}/README.md`);
-        for (const rel of wrote) {
-          // `commit --only` refuses a path git knows nothing of, as an ignored one is.
-          const status = await gitRun(worktree, [
-            '--no-optional-locks',
-            'status',
-            '--porcelain',
-            '-z',
-            '-uall',
-            '--',
-            rel,
-          ]);
-          if (status.code !== 0) {
-            throw new Error(`git status read failed: ${status.stderr || status.stdout}`);
-          }
-          if (status.stdout.length > 0) present.push(rel);
-        }
-        absent.push(...gone.filter((p) => p.dir === dir).map((p) => p.rel));
-        if (indexRemovedDirs.includes(dir)) absent.push(`${dir}/README.md`);
-      }
-      const scope = await gitStageScopedPaths(worktree, present, absent);
-      if (scope.length > 0) {
-        const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
-        const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-        committed = await gitCommitStaged(
-          worktree,
-          DEFAULT_SKILL_SYNC_COMMIT_MESSAGE,
-          commitEnv,
-          scope,
-        );
-        if (committed) {
-          const sha = await gitRun(worktree, ['rev-parse', 'HEAD']);
-          commitSha = sha.code === 0 ? sha.stdout.trim() : null;
-        }
-      }
-    }
+    const commit =
+      changed && (await requireUsableGit(worktree))
+        ? await commitSkillSync(ctx, worktree, {
+            targetDirs,
+            wrote,
+            roots,
+            removedIndexDirs: indexRemovedDirs,
+          })
+        : { committed: false, commitSha: null, notes: [] };
+    const { committed, commitSha } = commit;
 
     ctx.logger.info(
       { generated: generated.length, removed: removed.length, skipped: skipped.length, committed },
@@ -664,6 +749,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         keptNote,
         ...savedNotes,
         keptReadmeNote(keptReadmeDirs),
+        ...commit.notes,
       ]
         .filter(Boolean)
         .join(' ') || undefined;

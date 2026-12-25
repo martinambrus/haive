@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -262,13 +262,16 @@ export async function indexableSkillFiles(
 
 /** The repair clears a skill's whole directory, so every file HEAD tracks under it that is gone
  *  from the disk was dropped by it, whichever step wrote it. Not one the latest write lists: that
- *  one was deleted since. */
-async function collectRepairRemovals(
+ *  one was deleted since. `strict` is for a caller that knows there is a HEAD, so a listing git
+ *  refuses is a failure rather than an empty tree; `filesystemAnchor` is a worktree's repository. */
+export async function collectRepairRemovals(
   repoPath: string,
   skillRoots: ReadonlySet<string>,
   plan: StagePlan,
   written: ReadonlySet<string>,
+  options: { filesystemAnchor?: string; strict?: boolean } = {},
 ): Promise<void> {
+  const anchor = options.filesystemAnchor ?? repoPath;
   for (const root of skillRoots) {
     const tree = await gitRun(repoPath, [
       'ls-tree',
@@ -282,12 +285,20 @@ async function collectRepairRemovals(
     if (gitGaveNoAnswer(tree)) {
       throw new Error(`could not list ${root} in HEAD: git gave no answer`);
     }
-    if (tree.code !== 0) continue;
+    if (tree.code !== 0) {
+      if (options.strict) {
+        throw new Error(`git tracked paths read failed: ${tree.stderr || tree.stdout}`);
+      }
+      continue;
+    }
     for (const srcRel of tree.stdout.split('\0')) {
       const src = repoRel(srcRel);
       if (src === null || !src.startsWith(`${root}/`) || written.has(src)) continue;
-      if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) === null)
-        plan.remove.push(src);
+      const found = await lstatNoFollow(anchor, relUnder(anchor, path.join(repoPath, src)), {
+        strict: options.strict,
+        rethrow: RESOURCE_LIMITS,
+      });
+      if (found === null) plan.remove.push(src);
     }
   }
 }
@@ -915,6 +926,44 @@ async function syncRealIndex(
   }
   if (gone.length > 0) await run(['update-index', '--force-remove', '--', ...gone]);
   if ((await readHead()) !== head) throw new Error('HEAD moved while the index was synced');
+}
+
+/** The names among `names` staged as something other than git's form of the bytes their check
+ *  passed on, so saved since. Where the index already holds CRLF, git stages the bytes as they are. */
+export async function savedSinceCheck(
+  repoPath: string,
+  names: readonly string[],
+  checked: ReadonlyMap<string, Buffer>,
+  index: { GIT_INDEX_FILE: string },
+): Promise<string[]> {
+  const verify = names.filter((rel) => checked.has(rel));
+  if (verify.length === 0) return [];
+  const { stdout } = await gitExec(['ls-files', '-s', '-z', '--', ...literal(verify)], {
+    cwd: repoPath,
+    env: index,
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  const saved: string[] = [];
+  for (const line of stdout.split('\0')) {
+    const tab = line.indexOf('\t');
+    const rel = line.slice(tab + 1);
+    const bytes = tab < 0 ? undefined : checked.get(rel);
+    if (!bytes) continue;
+    const oid = line.split(' ')[1]!;
+    const asIs = createHash(oid.length === 64 ? 'sha256' : 'sha1')
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest('hex');
+    if (asIs === oid) continue;
+    const converted = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], index, {
+      input: bytes,
+    });
+    if (converted.code !== 0) {
+      throw new Error(`could not hash ${rel}: ${converted.stderr.trim()}`);
+    }
+    if (converted.stdout.trim() !== oid) saved.push(rel);
+  }
+  return saved;
 }
 
 export async function commitRecorded(

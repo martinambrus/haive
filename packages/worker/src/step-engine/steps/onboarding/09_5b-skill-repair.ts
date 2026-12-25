@@ -19,13 +19,14 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { recordSkillIndexWrite, writeNoted } from './_stage-record.js';
+import { commitBytesOf, recordCommitBytes, recordSkillIndexWrite } from './_stage-record.js';
 import {
   codeSpan,
   keptReadmeNote,
   loadHaiveReadmeHashes,
   loadHaiveSkillHashes,
   mayReplaceReadme,
+  replaceHaiveReadme,
   replaceHaiveSkill,
   whyNotHaives,
 } from './_skill-ownership.js';
@@ -614,6 +615,8 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
 
     // Rebuild the README index from the current on-disk set so descriptions stay in sync.
     const keptReadmeDirs: string[] = [];
+    let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+    const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (repaired.length > 0) {
       const indexable = await indexableSkillFiles(ctx, targetDirs, repaired);
       for (const dir of targetDirs) {
@@ -630,20 +633,20 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Per dir on BOTH counts: the render interpolates the directory, and `summaries` is
         // re-read from that directory's own tree.
         const readme = skillsReadmeMarkdown(summaries, dir);
-        const mayWrite = await mayReplaceReadme(
-          ctx.repoPath,
-          dir,
-          readme,
-          () => loadHaiveReadmeHashes(ctx.db, ctx.taskId),
-          [diskIndexes.get(dir)],
-        );
-        if (!mayWrite) {
+        const previous = [diskIndexes.get(dir)];
+        if (!(await mayReplaceReadme(ctx.repoPath, dir, readme, knownReadmes, previous))) {
           keptReadmeDirs.push(dir);
           continue;
         }
         const readmeHash = sha256Hex(normalizeContent(readme));
         await recordSkillIndexWrite(ctx, dir, readmeHash);
-        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5b');
+        // Judged again on the file replaced: one saved since the check stays.
+        if (!(await replaceHaiveReadme(ctx.repoPath, dir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(dir);
+          continue;
+        }
+        const readmeRel = [...parts, 'README.md'].join('/');
+        await recordCommitBytes(ctx, readmeRel, commitBytesOf(readme), '09_5b');
         repairedReadmeHashes[dir] = readmeHash;
       }
     }

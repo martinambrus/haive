@@ -336,9 +336,12 @@ bundle spec, never from an agent's reply, and leaves it as is when the spec itse
 check. A save made while 09_5b or 11d works is safe too. Both take a skill away through one swap
 (`replaceHaiveSkill`, `removeHaiveSkill`): each old directory is renamed aside, judged there, and
 deleted file by file only while the bytes still match. Otherwise the directory goes back, or stays
-as `<id>-kept-<time>` when the name was taken meanwhile. 09_5 removes no skill: it writes over the
-files it judged just before. A run that died leaves `.<id>.haive-old-*` (what was there) and
-`.<id>.haive-new-*` beside the skill, which no skill listing includes.
+as `<id>-kept-<time>` when the name was taken meanwhile. A run that died leaves `.<id>.haive-old-*`
+(what was there) and `.<id>.haive-new-*` beside the skill, which no skill listing includes. 09_5
+removes no skill and swaps none: it judges each file again as it replaces it (`writeIfAccepted`, a
+compare-and-swap on that file's inode) and creates a missing one exclusively, so a file saved since
+its check stays and is listed in `notWritten`, and no sub-skill is written beside a `SKILL.md` left
+that way. 09_5, 09_5b and 11d write a skills `README.md` the same way.
 
 A skills `README.md` follows the same rule by the hashes recorded for it
 (`onboarding.skill_index_writes` and the README hashes of step outputs), and one holding exactly
@@ -346,8 +349,11 @@ what the skills on disk render to is Haive's too, which is what two merged 11d b
 other is kept and listed in the step's `keptReadmeDirs`. 09_5's index lists a skill it left as it is
 only where the onboarding commit will hold it, and names the others. The onboarding commit leaves
 out, and names, a README Haive did not write and a recorded skill file that now holds something
-else, the reset drops its claim on a kept README, and 11d commits only what it wrote or removed, an
-approved removal an earlier attempt left uncommitted included. A skill written before its hashes
+else, the reset drops its claim on a kept README, and 11d commits exactly the files it wrote, as it
+wrote them, and what it removed, an approved removal an earlier attempt left uncommitted included
+(`commitRecorded`, through a private index built from `HEAD`). A file changed since it was written
+stays uncommitted with the rest of its skill and is named in `degradedNote`, and a file added beside
+it is never staged. A skill written before its hashes
 were recorded, or by another install, has no proof and is kept; so is such a README unless it
 matches the skills on disk.
 

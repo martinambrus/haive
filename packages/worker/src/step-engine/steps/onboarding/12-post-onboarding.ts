@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { stageAllArgs } from '../../../repo/git-stage.js';
 import { initialGitlinkWarnings } from '../workflow/_gitlink-registration.js';
@@ -64,7 +63,7 @@ import {
   collectOnboardingStagePaths,
   commitRecorded,
   inHead,
-  literal,
+  savedSinceCheck,
   newStageEvidence,
   stageNamed,
   stagedChanges,
@@ -170,44 +169,6 @@ async function commitVerdict(
   return text !== null && sha256Hex(normalizeContent(text)) === writtenHash
     ? read!.data
     : 'changed';
-}
-
-/** The names among `names` staged as something other than git's form of the bytes their check
- *  passed on, so saved since. Where the index already holds CRLF, git stages the bytes as they are. */
-async function savedSinceCheck(
-  repoPath: string,
-  names: readonly string[],
-  checked: ReadonlyMap<string, Buffer>,
-  index: { GIT_INDEX_FILE: string },
-): Promise<string[]> {
-  const verify = names.filter((rel) => checked.has(rel));
-  if (verify.length === 0) return [];
-  const { stdout } = await gitExec(['ls-files', '-s', '-z', '--', ...literal(verify)], {
-    cwd: repoPath,
-    env: index,
-    maxBuffer: GIT_MAX_BUFFER,
-  });
-  const saved: string[] = [];
-  for (const line of stdout.split('\0')) {
-    const tab = line.indexOf('\t');
-    const rel = line.slice(tab + 1);
-    const bytes = tab < 0 ? undefined : checked.get(rel);
-    if (!bytes) continue;
-    const oid = line.split(' ')[1]!;
-    const asIs = createHash(oid.length === 64 ? 'sha256' : 'sha1')
-      .update(`blob ${bytes.length}\0`)
-      .update(bytes)
-      .digest('hex');
-    if (asIs === oid) continue;
-    const converted = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], index, {
-      input: bytes,
-    });
-    if (converted.code !== 0) {
-      throw new Error(`could not hash ${rel}: ${converted.stderr.trim()}`);
-    }
-    if (converted.stdout.trim() !== oid) saved.push(rel);
-  }
-  return saved;
 }
 
 /** The paths not proven tracked and unchanged, all of them when git gives no answer. Status says

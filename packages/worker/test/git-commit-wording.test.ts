@@ -15,7 +15,7 @@ import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-rea
 // Claim Git/SQL and cancellation have dedicated controls; these contexts model commit decisions.
 vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
 
-const control = vi.hoisted(() => ({ result: vi.fn() }));
+const control = vi.hoisted(() => ({ result: vi.fn(), exec: vi.fn() }));
 vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/repo/git-exec.js')>();
   return {
@@ -23,6 +23,11 @@ vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
     gitRun: vi.fn(
       (...args: Parameters<typeof original.gitRun>) =>
         control.result(...args) ?? original.gitRun(...args),
+    ),
+    // Skill sync commits through `commit-tree`, which it runs with the throwing form.
+    gitExec: vi.fn(
+      (...args: Parameters<typeof original.gitExec>) =>
+        control.exec(...args) ?? original.gitExec(...args),
     ),
   };
 });
@@ -165,6 +170,7 @@ describe.each(sites)('%s commit decisions', (site) => {
   });
   beforeEach(async () => {
     control.result.mockReset();
+    control.exec.mockReset();
     skillTargetDirs = ['.claude/skills'];
     repo = (await template.copy()).dir;
     ({ ctx, writes } = context(repo));
@@ -173,6 +179,7 @@ describe.each(sites)('%s commit decisions', (site) => {
 
   afterEach(async () => {
     control.result.mockReset();
+    control.exec.mockReset();
     await rm(repo, { recursive: true, force: true });
   });
 
@@ -183,6 +190,16 @@ describe.each(sites)('%s commit decisions', (site) => {
       : site === 'skill sync'
         ? '.claude/skills/old/SKILL.md'
         : 'README.md';
+  /** What the site reads for its staged state, and how a failed read of it is reported. Skill sync
+   *  commits through a private index, so it reads the worktree's status and HEAD's tree. */
+  const readsStaged = (args: string[]) =>
+    site === 'skill sync'
+      ? args.includes('status')
+      : args[0] === 'diff' && args.includes('--cached') && args.includes('--quiet');
+  const stagedReadFailure =
+    site === 'skill sync' ? /^git status read failed:/ : /^git staged read failed:/;
+  const trackedRead = site === 'skill sync' ? 'ls-tree' : 'ls-files';
+
   const ownChange = () =>
     site === 'skill sync'
       ? rm(path.join(repo, '.claude/skills/old'), { recursive: true })
@@ -278,7 +295,7 @@ describe.each(sites)('%s commit decisions', (site) => {
     it.each([128])('rejects a failed missing-root tracked read: %i', async (code) => {
       if (site === 'skill sync') skillTargetDirs.push('.gemini/skills');
       control.result.mockImplementation((_cwd: string, args: string[]) =>
-        args[0] === 'ls-files'
+        args[0] === trackedRead
           ? { code, stdout: 'not a successful read', stderr: 'opaque diagnostic' }
           : undefined,
       );
@@ -292,12 +309,10 @@ describe.each(sites)('%s commit decisions', (site) => {
     it.each([128])('rejects a failed missing-root staged read: %i', async (code) => {
       if (site === 'skill sync') skillTargetDirs.push('.gemini/skills');
       control.result.mockImplementation((_cwd: string, args: string[]) =>
-        args[0] === 'diff' && args.includes('--cached') && args.includes('--quiet')
-          ? { code, stdout: '', stderr: 'opaque diagnostic' }
-          : undefined,
+        readsStaged(args) ? { code, stdout: '', stderr: 'opaque diagnostic' } : undefined,
       );
 
-      await expect(apply()).rejects.toThrow(/^git staged read failed:/);
+      await expect(apply()).rejects.toThrow(stagedReadFailure);
       expect(
         vi.mocked(gitRun).mock.calls.some(([, args]) => ['add', 'commit'].includes(args[0]!)),
       ).toBe(false);
@@ -451,11 +466,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       const head = await command(repo, ['rev-parse', 'HEAD']);
       control.result.mockImplementation(
         (_cwd: string, args: string[]): GitRunResult | undefined => {
-          if (
-            site === 'run-app'
-              ? args[0] === 'update-ref'
-              : args[0] === 'diff' && args.includes('--cached') && args.includes('--quiet')
-          ) {
+          if (site === 'run-app' ? args[0] === 'update-ref' : readsStaged(args)) {
             return { code, stdout: '', stderr: 'staged read failed' };
           }
           if (args[0] === 'commit') return { code: 1, stdout: 'nothing to commit', stderr: '' };
@@ -463,7 +474,7 @@ describe.each(sites)('%s commit decisions', (site) => {
         },
       );
       await expect(apply()).rejects.toThrow(
-        site === 'run-app' ? /^git update-ref failed:/ : /^git staged read failed:/,
+        site === 'run-app' ? /^git update-ref failed:/ : stagedReadFailure,
       );
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
       expect(writes).toEqual([]);
@@ -540,6 +551,13 @@ describe.each(sites)('%s commit decisions', (site) => {
         ? { code: 128, stdout: '', stderr: 'fatal: nothing to commit is not the failure here' }
         : undefined,
     );
+    if (site === 'skill sync') {
+      control.exec.mockImplementation((args: string[]) =>
+        args[0] === 'commit-tree'
+          ? Promise.reject(new Error('fatal: nothing to commit is not the failure here'))
+          : undefined,
+      );
+    }
     await expect(apply()).rejects.toThrow(
       site === 'run-app' ? /git preview commit failed/ : /git commit failed/,
     );
