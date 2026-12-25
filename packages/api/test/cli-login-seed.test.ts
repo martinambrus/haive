@@ -29,7 +29,9 @@ function transaction(candidates: ReturnType<typeof candidate>[]) {
   const set = vi.fn((_value: Record<string, unknown>) => ({
     where: () => ({ returning: async () => [{ id: 'joiner' }] }),
   }));
+  const endpointSecrets: { providerId: string; secretName: string }[] = [];
   const tx = {
+    query: { cliProviderSecrets: { findMany: async () => endpointSecrets } },
     select: () => ({
       from: () => ({
         innerJoin: () => ({ where: () => ({ orderBy: async () => candidates }) }),
@@ -38,7 +40,7 @@ function transaction(candidates: ReturnType<typeof candidate>[]) {
     insert: () => ({ values }),
     update: () => ({ set }),
   };
-  return { tx: tx as unknown as Transaction, values, set };
+  return { tx: tx as unknown as Transaction, values, set, endpointSecrets };
 }
 
 describe('login set seed without decryption', () => {
@@ -99,9 +101,19 @@ describe('login set seed without decryption', () => {
 describe("the set's token and a row that sends it elsewhere", () => {
   const gateway = { ANTHROPIC_BASE_URL: 'https://gateway.test/anthropic' };
 
-  async function seed(joinerEnv: Record<string, string>, holders: Array<[string, object | null]>) {
+  async function seed(
+    joinerEnv: Record<string, string>,
+    holders: Array<[string, object | null]>,
+    withEndpointSecret: ('joiner' | number)[] = [],
+  ) {
     const candidates = holders.map(([value]) => candidate(value));
-    const { tx, values } = transaction(candidates);
+    const { tx, values, endpointSecrets } = transaction(candidates);
+    endpointSecrets.push(
+      ...withEndpointSecret.map((at) => ({
+        providerId: at === 'joiner' ? 'joiner' : candidates[at]!.providerId,
+        secretName: 'ANTHROPIC_BASE_URL',
+      })),
+    );
     const result = await seedJoinerFromSet(tx, {
       userId: 'user',
       joinerId: 'joiner',
@@ -142,10 +154,26 @@ describe("the set's token and a row that sends it elsewhere", () => {
     expect(seeded).toBe(true);
   });
 
-  it('is given to a row that sends to Anthropic whatever the holders do', async () => {
+  it('is withheld from a row that sends to Anthropic while every holder sends it elsewhere', async () => {
     const { seeded } = await seed({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }, [
       [token(), gateway],
     ]);
+    expect(seeded).toBe(false);
+  });
+
+  it('is given to a row that sends to Anthropic by a holder that does', async () => {
+    const { seeded } = await seed({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }, [
+      [token(), gateway],
+      [token(), null],
+    ]);
     expect(seeded).toBe(true);
+  });
+
+  it.each([
+    ['holder', [0]],
+    ['joiner', ['joiner']],
+  ] as const)('is not passed by a row whose %s keeps its endpoint as a secret', async (_w, at) => {
+    const { seeded } = await seed({}, [[token(), null]], [...at]);
+    expect(seeded).toBe(false);
   });
 });

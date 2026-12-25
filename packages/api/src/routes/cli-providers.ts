@@ -1153,6 +1153,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
           userId,
           viaId: id,
           members,
+          viaEnv: split ? split.envVars : current.envVars,
           source: body.secrets?.CLAUDE_CODE_OAUTH_TOKEN ? 'manual' : 'environment',
           value: typed.CLAUDE_CODE_OAUTH_TOKEN!,
           masterKek: await secretsService.getMasterKek(),

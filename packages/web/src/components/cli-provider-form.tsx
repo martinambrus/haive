@@ -511,7 +511,8 @@ export function CliProviderForm({
   };
   const movesKey = movesDestination(state);
   const movesStoredKey = movesKey && keptSecrets(state).length > 0;
-  // A token typed here is written to every Claude provider that shares this one's login.
+  // A token typed here is written to the Claude providers that share this one's login and connect
+  // where it does.
   const movesSharedToken =
     movesKey &&
     provider?.name === 'claude-code' &&
@@ -1695,7 +1696,7 @@ export function CliProviderForm({
         {movesSharedToken && (
           <InlineMarkdown
             className="text-xs text-amber-300"
-            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login. Removing its line clears it only on this one."
+            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login and connects to the same address. Removing its line clears it only on this one."
           />
         )}
         <p className="mt-1 text-xs text-neutral-500">

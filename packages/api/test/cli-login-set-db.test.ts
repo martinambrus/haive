@@ -215,6 +215,43 @@ describe.skipIf(!url)('a Claude subscription login covers every row of its crede
     expect(await outside(['C', 'D', 'E', 'F'])).toEqual(before);
   });
 
+  const GATEWAY = { ANTHROPIC_BASE_URL: 'https://gateway.test', CLAUDE_CODE_OAUTH_TOKEN: rnd() };
+
+  it('keeps a login off a sibling that sends to a gateway', async () => {
+    await db
+      .update(schema.cliProviders)
+      .set({ envVars: GATEWAY })
+      .where(eq(schema.cliProviders.id, rows.B.id));
+    const held = await secretRows([rows.B.id]);
+    const before = await provider(rows.B.id);
+    const token = rnd();
+    await asLogin(rows.A.id, token);
+    const [a, b] = [await provider(rows.A.id), await provider(rows.B.id)];
+    expect((await plain(a.id, 'CLAUDE_CODE_OAUTH_TOKEN')) === token).toBe(true);
+    expect([a.authStatus, a.authMessage]).toEqual(['ok', 'authenticated']);
+    expect(await secretRows([rows.B.id])).toEqual(held);
+    expect(b.envVars).toEqual(GATEWAY);
+    expect([b.authStatus, b.authMessage]).toEqual([before.authStatus, before.authMessage]);
+    // The shared sign-out fence still moves for the whole set.
+    expect(b.authGeneration).toBe(a.authGeneration);
+    expect(
+      (await audits(db))
+        .filter((x) => x.action === 'cli_provider.secret.set' && ids().includes(x.targetId!))
+        .map((x) => x.targetId),
+    ).toEqual([rows.A.id]);
+  });
+
+  it('gives a login made through a gateway row to the rows that send to Anthropic too', async () => {
+    await db
+      .update(schema.cliProviders)
+      .set({ envVars: GATEWAY })
+      .where(eq(schema.cliProviders.id, rows.B.id));
+    const token = rnd();
+    await asLogin(rows.B.id, token);
+    for (const key of ['A', 'B'] as const)
+      expect((await plain(rows[key].id, 'CLAUDE_CODE_OAUTH_TOKEN')) === token, key).toBe(true);
+  });
+
   it('writes only the isolated row when it is the one that logs in', async () => {
     const before = await outside(['A', 'B', 'D', 'E', 'F']);
     const token = rnd();

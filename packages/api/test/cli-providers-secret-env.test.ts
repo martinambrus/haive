@@ -1248,6 +1248,7 @@ describe('moving where a provider sends its stored key', () => {
       label: 'sibling',
       authMode: 'subscription',
       isolateAuth: false,
+      envVars: moved,
     });
     const secrets = { CLAUDE_CODE_OAUTH_TOKEN: randomBytes(16).toString('hex') };
     expect((await send('PATCH', `/${PROVIDER}`, { envVars: moved, secrets })).status).toBe(200);

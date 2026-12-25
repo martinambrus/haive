@@ -114,6 +114,8 @@ it('says that a Claude login token is shared, typed again or removed', async () 
   await open();
   baseUrl('https://new.example');
   expect(screen.getByText(shared)).toBeTruthy();
+  // The token is written only to the providers that connect where this one does.
+  expect(screen.getByText(/connects to the same address/)).toBeTruthy();
   secrets(`CLAUDE_CODE_OAUTH_TOKEN=${randomBytes(8).toString('hex')}`);
   expect(screen.getByText(shared)).toBeTruthy();
   secrets('');

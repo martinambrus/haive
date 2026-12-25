@@ -119,19 +119,25 @@ save changes no key. Every write of a row's secrets holds the row lock (`FOR UPD
 holds, and a `POST` of a key is refused 409 if the row moved after the request read it. An endpoint
 variable is never stored as a secret (400 `cli_provider_endpoint_secret`): secrets are merged over
 env vars, so it would move the key unseen, and `splitSecretLikeEnv` leaves one in `envVars` even
-when its name looks secret. A row that joins a Claude login set by create, clone or settings save
-takes the set's token only if it sends nowhere a member holding it does not already send it
-(`seedJoinerFromSet`), and never when that save clears the row's token. The zai usage poll asks the
-first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and
-is skipped when that is not one of the row's destinations: a blank or malformed value never falls
-back to api.z.ai.
+when its name looks secret.
 
-Not covered: a token typed or signed in on one member of a shared login set still reaches every
-member (the form says so), a subscription login kept in an auth volume follows the row's base URL
-with no key to type again, an endpoint stored as a secret before it was refused can be deleted,
-which moves the other keys unchecked, a key posted after a save moved the row is taken as entered
-for the new address, a login that finishes while such a save is in flight can be replaced or
-cleared by it, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
+The shared Claude login token is written only to the set members that send nowhere it was not entered
+for (`tokenRecipients`). A typed token was entered for the row it was typed on. A login token is
+minted by Anthropic, so a login is written to the rows that send there too. The row itself always
+takes it, and every member still takes a new `authGeneration`. A row that joins a set by create,
+clone or settings save takes the newest token among the members that send everywhere it does
+(`seedJoinerFromSet`), and never when that save clears the row's token. A row that keeps an endpoint
+variable as a secret neither gives nor takes a token, because its destinations cannot be read.
+Tokens that an earlier version already copied to such a row stay until the next login or clear. The
+zai usage poll asks the first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host,
+else the vendor's, and is skipped when that is not one of the row's destinations: a blank or malformed
+value never falls back to api.z.ai.
+
+Not covered: a subscription login kept in an auth volume follows the row's base URL with no key to
+type again, an endpoint stored as a secret before it was refused can be deleted, which moves the other
+keys unchecked, a key posted after a save moved the row is taken as entered for the new address, a
+login that finishes while such a save is in flight can be replaced or cleared by it, and `cliArgs`, a
+wrapper or a proxy variable can still redirect a run.
 
 ## Auto-compact window per provider
 
