@@ -412,3 +412,16 @@ it('neutralises forged persona starts, ends and pasted markers in the ledger pre
   expect(prefix).toContain(UNTRUSTED_CLOSE);
   expect(out.endsWith(own)).toBe(true);
 });
+
+describe('cleanText trailing blank trim', () => {
+  it('trims spaces and tabs before every line end, and at the end', () => {
+    expect(cleanText('a \t\nb\t \rc  \u2028d \t', 6000)).toBe('a\nb\rc\u2028d');
+  });
+  // The old `/[ \t]+$/gm` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long space run that text follows and drops the trailing blanks', () => {
+    const line = `a${' '.repeat(240_000)}b`;
+    const cleaned = cleanText(`${line} \t\nc`, 300_000);
+    expect(cleaned.length).toBe(line.length + 2);
+    expect(cleaned === `${line}\nc`).toBe(true);
+  });
+});

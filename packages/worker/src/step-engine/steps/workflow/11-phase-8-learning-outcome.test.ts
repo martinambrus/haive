@@ -774,3 +774,14 @@ describe('behavior fixture', () => {
     expect(JSON.parse(serialized)).toMatchSnapshot();
   });
 });
+
+describe('staged investigation compare cost', () => {
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('counts a long staged investigation with a newline run as a human edit', async () => {
+    io.files.clear();
+    const s = setup();
+    io.files.set('.haive/learning-drafts/investigation.md', `a${'\n'.repeat(480_000)}b`);
+    await phase8LearningStep.apply(s.ctx, s.args);
+    expect(s.event()).toMatchObject({ investigation: { humanEdited: 1 } });
+  });
+});

@@ -43,11 +43,13 @@ const ANSI_RE = /\x1B\[[0-9;?]*[A-Za-z]/g;
 /** Strip ANSI escape codes and normalise whitespace so raw tool output reads cleanly in a
  *  prompt. Deliberately does NOT try to recognise or remove tool banners / promo text:
  *  that copy changes shape over time, so pattern-matching it is brittle and risks eating
- *  the real error. Keeps the TAIL when very long — CLI errors put the summary last. */
+ *  the real error. Keeps the TAIL when very long — CLI errors put the summary last.
+ *  The lookbehind starts a blank-trim match only at the head of a run, else each character of a run
+ *  that text follows is retried (80,000 spaces took 7.7 s). */
 export function cleanText(raw: string, tailLimit: number): string {
   const cleaned = raw
     .replace(ANSI_RE, '')
-    .replace(/[ \t]+$/gm, '')
+    .replace(/(?<![ \t])[ \t]+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return cleaned.length > tailLimit ? cleaned.slice(-tailLimit) : cleaned;

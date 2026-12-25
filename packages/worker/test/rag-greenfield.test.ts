@@ -2055,3 +2055,49 @@ describe('one RAG sync per repository at a time', () => {
     expect(repo.ragEmbedDegradedAt).toBeNull();
   });
 });
+
+describe('RAG index sync and the index row limit', () => {
+  it('skips a chunk whose path and section name exceed it, and stores the rest', async () => {
+    onboarding = { id: 'onboarding-1' };
+    repo.source = 'git_https';
+    repo.onboardingTooling = { schemaVersion: 1, tooling: { ragMode: 'internal' } };
+    const rel = `${Array(8).fill('d'.repeat(255)).join('/')}/${'f'.repeat(252)}.ts`;
+    expect(Buffer.byteLength(rel)).toBe(2303);
+    const long = `l${'o'.repeat(399)}`;
+    const pad = 'const value = 1;\n'.repeat(20);
+    await mkdir(join(root, rel, '..'), { recursive: true });
+    await writeFile(
+      join(root, rel),
+      `export function ${long}() {\n${pad}}\n\nexport function brief() {\n${pad}}\n`,
+    );
+    const connect = mocks.connect.getMockImplementation()!;
+    mocks.connect.mockImplementation(async () => {
+      const made = await connect();
+      const unsafe = made.pg.unsafe;
+      made.pg.unsafe = async (query: string, params: unknown[] = []) => {
+        if (
+          query.includes('INSERT INTO') &&
+          Buffer.byteLength(params[3] as string) + Buffer.byteLength(params[4] as string) > 2665
+        )
+          throw Object.assign(new Error('index row size exceeds'), { code: '54000' });
+        return unsafe(query, params);
+      };
+      return made;
+    });
+    const warn = vi.fn();
+    ctx.logger.warn = warn;
+    await preRagSyncStep.apply(ctx, {
+      detected: await preRagSyncStep.detect!(ctx),
+      formValues: { runSync: true },
+      iteration: 0,
+      previousIterations: [],
+    });
+    const stored = inserts.filter((row) => row[3] === rel).map((row) => String(row[4]));
+    expect(stored.some((id) => id.includes('brief'))).toBe(true);
+    expect(stored.some((id) => id.includes(long))).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ file: rel, skipped: 1 }),
+      expect.stringContaining('RAG index row limit'),
+    );
+  });
+});

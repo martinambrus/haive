@@ -6,6 +6,7 @@ import {
   parseLearningRecord,
   renderLearningRecord,
   stampLearningRecord,
+  trimTrailingNewlines,
 } from '../src/learning-provenance.js';
 
 const first = { taskId: 'original-task', date: '2026-11-14T01:02:03.000Z' };
@@ -181,5 +182,21 @@ describe('learning provenance record', () => {
       expect(parseLearningRecord(text).provenance.origin).toBe('unknown');
       expect(learningContent(text)).toBe(body);
     }
+  });
+});
+
+describe('trailing newline trim', () => {
+  it.each(['', 'a', '\n\n', 'a\n\n', 'a\n b', 'a\r\n', 'a\r\n\n', ' \n'])(
+    'matches the anchored regex for %j',
+    (text) => {
+      expect(trimTrailingNewlines(text)).toBe(text.replace(/\n+$/, ''));
+    },
+  );
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long newline run that text follows', () => {
+    const body = `a${'\n'.repeat(320_000)}b`;
+    const record = { version: 1 as const, origin: 'unknown' as const, updates: [] };
+    const rendered = renderLearningRecord(`${body}\n\n`, record);
+    expect(rendered.startsWith(`${body}\n\n<!-- haive-learning-provenance\n`)).toBe(true);
   });
 });

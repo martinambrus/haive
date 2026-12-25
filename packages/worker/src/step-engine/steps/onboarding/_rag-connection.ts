@@ -277,6 +277,30 @@ async function dedupeAndEnforceRepoUniqueness(conn: RagConnection): Promise<void
   }
 }
 
+/** Each btree over `source_path, section_id, chunk_index` (and `repository_id` in the unique one)
+ *  refuses a row past 2,704 bytes (SQLSTATE 54000), and that error fails the whole step. MEASURED on
+ *  PostgreSQL 18: an incompressible path and section id of 2,665 bytes together still insert. A longer
+ *  pair that would compress is skipped too: no real file is near this. */
+export const RAG_INDEX_KEY_MAX_BYTES = 2_600;
+
+/** The chunks of one file whose path and section id the indexes take; the rest are logged. */
+export function indexableChunks<T extends { sectionId: string }>(
+  sourcePath: string,
+  chunks: T[],
+  logger: { warn: (data: object, message: string) => void },
+  maxBytes = RAG_INDEX_KEY_MAX_BYTES,
+): T[] {
+  const pathBytes = Buffer.byteLength(sourcePath);
+  const kept = chunks.filter((c) => pathBytes + Buffer.byteLength(c.sectionId) <= maxBytes);
+  if (kept.length < chunks.length) {
+    logger.warn(
+      { file: sourcePath, pathBytes, maxBytes, skipped: chunks.length - kept.length },
+      'file path and section name exceed the RAG index row limit; chunks not indexed',
+    );
+  }
+  return kept;
+}
+
 /* ------------------------------------------------------------------ */
 /* Repository cleanup                                                  */
 /* ------------------------------------------------------------------ */

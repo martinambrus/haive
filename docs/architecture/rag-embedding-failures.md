@@ -244,3 +244,12 @@ one store (two onboardings sharing an external store, two workflow tasks of one 
 turns instead of the loser failing on a duplicate catalog key. The mode-aware protection is on the DESTRUCTIVE
 side only: `cleanupRagForRepository` drops databases and is kept off external/ddev by its
 CALLER filtering `projectNames`, not by the function itself.
+
+**A chunk the index cannot hold is skipped.** The lookup and unique btrees over `source_path` and
+`section_id` refuse a row past 2,704 bytes (SQLSTATE 54000), and that error failed the whole step.
+`indexableChunks` (`onboarding/_rag-connection.ts`) drops a chunk whose path and section id exceed
+`RAG_INDEX_KEY_MAX_BYTES` (2,600) before it is embedded, and logs the file. The bytes are counted
+raw, so a pair that would have compressed under the limit is skipped too. MEASURED on PostgreSQL 18:
+an incompressible pair of 2,665 bytes still inserts. The code walker's longest path is 2,303 bytes
+(9 components of 255) and still inserts with a short section name, so it takes a long section name
+to reach the limit.

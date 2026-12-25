@@ -43,7 +43,8 @@ function breakify(node: MdNode): void {
         if (p > 0) out.push({ type: 'break' });
         // The newline consumed the trailing spaces on the line it ended; dropping
         // them matches remark-breaks and stops a stray space before the <br>.
-        const value = p < parts.length - 1 ? parts[p]!.replace(/[ \t]+$/, '') : parts[p]!;
+        // The lookbehind starts a match only at the head of a run, which keeps this linear.
+        const value = p < parts.length - 1 ? parts[p]!.replace(/(?<![ \t])[ \t]+$/, '') : parts[p]!;
         if (value.length > 0) out.push({ type: 'text', value });
       }
       continue;

@@ -41,6 +41,7 @@ import {
   resolveRagConnection,
   resolveToolingOllamaUrl,
   ensureRagSchema,
+  indexableChunks,
   RAG_TABLE,
   type RagConnection,
   type RagMode,
@@ -722,6 +723,7 @@ async function syncRepositoryIndex(
           'file exceeded the per-file RAG chunk budget; tail not indexed',
         );
       }
+      const indexable = indexableChunks(relPath, chunks, ctx.logger);
 
       // Claim legacy onboarding rows (repository_id IS NULL) for this file into
       // the repo scope so the dedup below matches them instead of re-ingesting
@@ -772,7 +774,7 @@ async function syncRepositoryIndex(
       const seenKeys = new Set<string>();
       const toEmbed: Array<{ chunk: RagChunk; action: 'insert' | 'update' }> = [];
 
-      for (const chunk of chunks) {
+      for (const chunk of indexable) {
         const key = `${chunk.sectionId}:${chunk.chunkIndex}`;
         seenKeys.add(key);
         const existingHash = existingMap.get(key);

@@ -90,3 +90,14 @@ describe('remarkSoftBreaks', () => {
     ]);
   });
 });
+
+describe('remarkSoftBreaks trim cost', () => {
+  // The old `/[ \t]+$/` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long space run that text follows, and drops the one before the break', () => {
+    const line = `a${' '.repeat(320_000)}b`;
+    expect(run({ type: 'root', children: [para(text(`${line}  \nc`))] })).toEqual({
+      type: 'root',
+      children: [para(text(line), { type: 'break' }, text('c'))],
+    });
+  });
+});

@@ -1127,7 +1127,8 @@ function NormalProse({ text }: { text: string }) {
 // A <think> block as a collapsed disclosure (native <details>, so expand state is
 // DOM-owned and survives the constant streaming re-renders). Italic muted gray inside.
 function ThinkBlock({ text, streaming }: { text: string; streaming: boolean }) {
-  const body = text.replace(/^\n+/, '').replace(/\n+$/, '');
+  // The lookbehind starts a match only at the head of a run, which keeps the end trim linear.
+  const body = text.replace(/^\n+/, '').replace(/(?<!\n)\n+$/, '');
   if (!body.trim()) return null;
   return (
     <details className="my-2 rounded border border-neutral-800 bg-neutral-900/40">

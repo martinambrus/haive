@@ -21,6 +21,7 @@ import {
   type RagConnection,
   type RagMode,
   type RagToolingPrefs,
+  indexableChunks,
 } from './_rag-connection.js';
 import { chunkFileText, fileBudget, type RagChunk } from './_rag-chunkers.js';
 import { probeOllama, warmOllamaModel, vectorLiteral } from './_rag-embed.js';
@@ -844,13 +845,14 @@ export const ragPopulateStep: StepDefinition<RagPopulateDetect, RagPopulateApply
             );
             continue;
           }
-          const { chunks, dropped } = capped;
+          const { dropped } = capped;
           if (dropped > 0) {
             ctx.logger.warn(
-              { file: file.relPath, kept: chunks.length, dropped },
+              { file: file.relPath, kept: capped.chunks.length, dropped },
               'KB file exceeded the per-file RAG chunk budget; tail not indexed',
             );
           }
+          const chunks = indexableChunks(file.relPath, capped.chunks, ctx.logger);
           if (chunks.length === 0) continue;
           kbFileCount += 1;
           kbChunkCount += chunks.length;
@@ -905,13 +907,14 @@ export const ragPopulateStep: StepDefinition<RagPopulateDetect, RagPopulateApply
             );
             continue;
           }
-          const { chunks, dropped } = capped;
+          const { dropped } = capped;
           if (dropped > 0) {
             ctx.logger.warn(
-              { file: file.relPath, kept: chunks.length, dropped },
+              { file: file.relPath, kept: capped.chunks.length, dropped },
               'code file exceeded the per-file RAG chunk budget; tail not indexed',
             );
           }
+          const chunks = indexableChunks(file.relPath, capped.chunks, ctx.logger);
           if (chunks.length === 0) continue;
           codeFileCount += 1;
           codeChunkCount += chunks.length;

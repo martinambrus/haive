@@ -601,6 +601,23 @@ describe("learning draft staging (the gate's inline editor)", () => {
     }
   });
 
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long newline run in a staged draft and drops the trailing one', async () => {
+    const body = `a${'\n'.repeat(320_000)}b`;
+    const ws = await mkdtemp(path.join(tmpdir(), 'stage-'));
+    try {
+      await stageLearningDrafts(ws, plan, null);
+      await writeFile(draftFile(ws, 'a'), `${body}\n\n`, 'utf8');
+      const counts = { removed: 0, edited: 0, excluded: 0 };
+      const folded = await applyStagedLearningEdits(ws, plan, counts);
+      expect(folded[0]!.newBody.length).toBe(body.length);
+      expect(folded[0]!.newBody === body).toBe(true);
+      expect(counts.edited).toBe(1);
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the agent body when nothing was staged (a step from before staging)', async () => {
     const ws = await mkdtemp(path.join(tmpdir(), 'stage-'));
     try {
