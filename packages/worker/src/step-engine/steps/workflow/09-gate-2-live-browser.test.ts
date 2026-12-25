@@ -209,39 +209,57 @@ describe('gate-2 live browser bring-up', () => {
   it.each([
     [
       'the live port, keeping the page 08a recorded',
-      'https://app.ddev.site:30111/admin/reports?x=1#top',
-      'https://app.ddev.site:40222',
-      'https://app.ddev.site:40222/admin/reports?x=1#top',
+      'https://app.ddev.site:51111/admin/reports?x=1#top',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin/reports?x=1#top',
     ],
     [
       'no port once the runner serves on the default one',
-      'https://app.ddev.site:30111',
+      'https://app.ddev.site:51111',
       'https://app.ddev.site',
       'https://app.ddev.site',
+    ],
+    [
+      'the live port for a page recorded on the default one',
+      'https://app.ddev.site/admin',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin',
     ],
     [
       'the live URL in place of the localhost placeholder',
       'http://localhost',
-      'https://app.ddev.site:40222',
-      'https://app.ddev.site:40222',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222',
     ],
     [
       'the live host, whatever the recorded path holds',
-      'https://app.ddev.site:30111//elsewhere.example/x',
+      'https://app.ddev.site:51111//elsewhere.example/x',
       'https://app.ddev.site',
       'https://app.ddev.site//elsewhere.example/x',
     ],
     [
       'a host the user typed, as typed',
-      'https://admin.app.ddev.site:30111/x',
-      'https://app.ddev.site:40222',
-      'https://admin.app.ddev.site:30111/x',
+      'https://admin.app.ddev.site:51111/x',
+      'https://app.ddev.site:60222',
+      'https://admin.app.ddev.site:51111/x',
+    ],
+    [
+      "a service's own port the user typed, as typed",
+      'https://app.ddev.site:5173/x',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:5173/x',
+    ],
+    [
+      'a plain http URL the user typed, as typed',
+      'http://app.ddev.site/x',
+      'https://app.ddev.site:60222',
+      'http://app.ddev.site/x',
     ],
     [
       'the recorded URL when the live one cannot be read',
-      'https://app.ddev.site:30111/x',
+      'https://app.ddev.site:51111/x',
       null,
-      'https://app.ddev.site:30111/x',
+      'https://app.ddev.site:51111/x',
     ],
   ])('navigates to %s', async (_what, then, live, expected) => {
     recorded(then);
@@ -328,6 +346,18 @@ describe('gate-2 live browser on the app-runner', () => {
     expect(m.launchAppInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
       m.appRunnerExec.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('leaves an app that answers with an error status alone', async () => {
+    // What the strict probe calls down, the any-status one calls up.
+    m.waitForPortInRunner.mockImplementation(
+      async (_handle: unknown, _port: number, _ms: number, opts?: { anyStatus?: boolean }) =>
+        opts?.anyStatus === true,
+    );
+
+    await detect();
+
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
   });
 
   it('leaves an app that still answers alone', async () => {

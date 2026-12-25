@@ -56,6 +56,7 @@ const h = vi.hoisted(() => {
         `${label === 'haive.checkout.identity' && h.state.staleIdentity ? '1:3' : (labels[label] ?? '')}\n`,
       );
     }
+    if (verb === 'exec') return out('HAIVE_UP\n');
     if (verb === 'stop') return out('');
     if (verb === 'rm') {
       for (const name of rest.filter((arg) => !arg.startsWith('-'))) {
@@ -103,7 +104,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
   buildRunnerRepoMounts: async () => [],
 }));
 
-import { ensureAppRunnerStarted } from './app-runner.js';
+import { ensureAppRunnerStarted, waitForPortInRunner } from './app-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { RunnerProbeError } from './runner-probe.js';
 
@@ -281,5 +282,21 @@ describe('a running app runner against the browser-access setting', () => {
 
     expect(h.state.calls).toEqual([]);
     expect(h.state.containers.has(NAME)).toBe(true);
+  });
+});
+
+describe('probing the app in the runner', () => {
+  // A dev server that answers 401 or 404 still holds the port: only a silent port needs a launch.
+  it('takes any HTTP status as an answer only when asked to', async () => {
+    const handle = { container: NAME, projectDir: `/repos/${SUBPATH}` };
+
+    await waitForPortInRunner(handle, 3000, 0);
+    await waitForPortInRunner(handle, 3000, 0, { anyStatus: true });
+
+    const [strict, any] = h.state.argv
+      .filter((args) => args[0] === 'exec')
+      .map((args) => args.at(-1));
+    expect(strict).toContain('curl -fsS -o /dev/null "http://localhost:3000"');
+    expect(any).toContain('curl -sS -o /dev/null "http://localhost:3000"');
   });
 });

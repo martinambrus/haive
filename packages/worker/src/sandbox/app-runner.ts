@@ -457,19 +457,20 @@ export async function appRunnerExec(
   });
 }
 
-/** Poll the app's port from inside the app-runner until it answers (curl 2xx/3xx),
- *  or the timeout elapses. Used both to launch-and-wait and to cheaply probe
+/** Poll the app's port from inside the app-runner until it answers (curl 2xx/3xx, or any status
+ *  with `anyStatus`), or the timeout elapses. Used both to launch-and-wait and to cheaply probe
  *  whether an already-running container still serves the app. */
 export async function waitForPortInRunner(
   handle: AppRunnerHandle,
   port: number,
   timeoutMs: number,
+  opts: { anyStatus?: boolean } = {},
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   do {
     const r = await appRunnerExec(
       handle,
-      `curl -fsS -o /dev/null "http://localhost:${port}" && echo HAIVE_UP || true`,
+      `curl ${opts.anyStatus ? '-sS' : '-fsS'} -o /dev/null "http://localhost:${port}" && echo HAIVE_UP || true`,
       { timeoutMs: 10_000 },
     );
     if (r.output.includes('HAIVE_UP')) return true;

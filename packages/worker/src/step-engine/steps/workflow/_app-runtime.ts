@@ -243,9 +243,10 @@ export async function relaunchAppIfDown(
   handle: AppRunnerHandle,
   port: number | null | undefined,
   bootCommand: string | null | undefined,
+  probe?: { anyStatus?: boolean },
 ): Promise<void> {
   if (!port || !bootCommand) return;
-  if (await waitForPortInRunner(handle, port, 3000)) return;
+  if (await waitForPortInRunner(handle, port, 3000, probe)) return;
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
   if (!healthy) {

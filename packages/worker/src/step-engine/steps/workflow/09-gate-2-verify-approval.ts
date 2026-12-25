@@ -41,6 +41,7 @@ import {
   configService,
   GATE_REASON_MAX_CHARS,
   GATE_SIGNAL_NAMES,
+  TASK_HOST_PORT_MIN,
   readGateSignalMode,
   type GateSignal,
 } from '@haive/shared';
@@ -524,15 +525,23 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
-/** The page 08a recorded, at the address DDEV serves it on now: the port moves with the browser
- *  access setting, so the recorded one can be stale. A host the user typed themselves stays. */
+/** The page 08a recorded, at the address DDEV serves it on now: the router's port moves with the
+ *  browser access setting, so the recorded one can be stale. Any other address the user typed stays:
+ *  another host or scheme, or the port of a service of its own (an extra exposed port). */
 function liveAppUrl(live: string | null, recorded: string | null | undefined): string | null {
   if (!live) return recorded || null;
   if (!recorded) return live;
   try {
     const then = new URL(recorded);
     const now = new URL(live);
-    if (then.hostname !== now.hostname && then.hostname !== 'localhost') return recorded;
+    // The form's placeholder, or the project's own name on the default port or on one of the
+    // range direct access pins the router to.
+    const atRouter =
+      (then.hostname === 'localhost' && then.port === '') ||
+      (then.hostname === now.hostname &&
+        then.protocol === now.protocol &&
+        (then.port === '' || Number(then.port) >= TASK_HOST_PORT_MIN));
+    if (!atRouter) return recorded;
     const page = `${then.pathname}${then.search}${then.hash}`;
     // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
     return page === '/' ? live : new URL(`${now.origin}${page}`).href;
@@ -902,7 +911,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
               boot.port ?? undefined,
               { signal: ctx.signal },
             );
-            await relaunchAppIfDown(ctx, handle, boot.port, boot.bootCommand);
+            // Only a silent port gets the app launched: one answering an error status still
+            // serves, and a second dev server could not bind it.
+            await relaunchAppIfDown(ctx, handle, boot.port, boot.bootCommand, { anyStatus: true });
             await startAppBrowserDesktop(handle);
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);
