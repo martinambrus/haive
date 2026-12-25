@@ -108,6 +108,12 @@ describe('shouldRetryMiningTerminalFailure', () => {
     ).toBe(true);
   });
 
+  it('does NOT retry a snapshot refusal, whatever the file it names', () => {
+    const msg =
+      'SNAPSHOT_INVALID: Committed snapshot refused: "src/timeout.ts" has an unsupported git file mode.';
+    expect(shouldRetryMiningTerminalFailure(failed('a', msg))).toBe(false);
+  });
+
   it('retries the other infrastructure kills', () => {
     for (const msg of [
       'CLI invocation orphaned by a worker restart (worker exited mid-run)',

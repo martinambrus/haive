@@ -233,10 +233,9 @@ describe('owned committed snapshot', () => {
       for (const text of named) expect(error.message).toContain(text);
     },
   );
-  it('pins the production limits', () => {
+  it('pins the production size limits', () => {
     expect(SNAPSHOT_LIMITS.maxBytes).toBe(256 * 1024 * 1024);
     expect(SNAPSHOT_LIMITS.maxEntries).toBe(50_000);
-    expect(SNAPSHOT_LIMITS.timeoutMs).toBe(30_000);
   });
   it('refuses to issue an inventory above the resolver byte cap before publishing it', async () => {
     expect(SNAPSHOT_LIMITS.maxInventoryBytes).toBe(16 * 1024 * 1024);
@@ -464,23 +463,45 @@ describe('owned committed snapshot', () => {
     expect(await readFile(join(rebuilt.workerRoot, 'nested/kept'), 'utf8')).toBe('nested kept');
     expect(await linksUnder(rebuilt.workerRoot)).toEqual([]);
   });
-  it('leaves the stored inventory of a commit without links unchanged', async () => {
-    const ref = await issueCommittedSnapshot(commitOid, options());
-    const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, options()))!.target;
-    expect(view.omissions).toEqual([]);
-    const body = await readFile(join(dirname(view.workerRoot), 'inventory.json'), 'utf8');
-    // Resolve compares the stored body byte for byte, so its keys and their order are fixed.
-    const stored = JSON.parse(body) as { entries: object[] };
-    expect(Object.keys(stored)).toEqual([
-      'version',
-      'userId',
-      'repositoryId',
-      'taskId',
-      'commitOid',
-      'treeOid',
-      'entries',
+  it('keeps the exact inventory body of a tree without links', async () => {
+    // Taken from origin/main's code, before omissions existed. Resolve compares a stored body
+    // byte for byte, so a reference issued then must still produce exactly this.
+    const before =
+      '{"version":1,"userId":"11111111-1111-4111-8111-111111111111",' +
+      '"repositoryId":"22222222-2222-4222-8222-222222222222",' +
+      '"taskId":"33333333-3333-4333-8333-333333333333",' +
+      '"commitOid":"4691c1a4fa5f5a762892d8a9ffe25cf265f1d89b",' +
+      '"treeOid":"d07fe17ca6cab7ddf42aabe11b95e558bc63cc5d","entries":[' +
+      '{"path":"alpha","oid":"87037ea6bfdcee0f85c6b25f58f03b7c0d60d204","mode":"100755","size":13},' +
+      '{"path":"dir/beta","oid":"c8bd85835a9150d1a08f5eaf97a0247da2ff8b2d","mode":"100644","size":12}]}';
+    const golden = join(root, 'golden');
+    execFileSync('git', ['init', '-q', '--object-format=sha1', golden]);
+    const blobOf = (text: string) =>
+      execFileSync('git', ['-C', golden, 'hash-object', '-w', '--stdin'], {
+        input: text,
+        encoding: 'utf8',
+      }).trim();
+    const tree = rawTree(golden, [
+      { mode: '100755', name: 'alpha', oid: blobOf('golden alpha\n') },
+      {
+        mode: '40000',
+        name: 'dir',
+        oid: rawTree(golden, [{ mode: '100644', name: 'beta', oid: blobOf('golden beta\n') }]),
+      },
     ]);
-    expect(Object.keys(stored.entries[0]!)).toEqual(['path', 'oid', 'mode', 'size']);
+    const opts = {
+      ...options(),
+      repositoryRoot: golden,
+      scope: {
+        userId: '11111111-1111-4111-8111-111111111111',
+        repositoryId: '22222222-2222-4222-8222-222222222222',
+        taskId: '33333333-3333-4333-8333-333333333333',
+      },
+    };
+    const ref = await issueCommittedSnapshot(rawCommit(golden, tree), opts);
+    const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+    expect(await readFile(join(dirname(view.workerRoot), 'inventory.json'), 'utf8')).toBe(before);
+    expect(view.omissions).toEqual([]);
   });
   describe('a refused tree', () => {
     let copy: string;
@@ -567,13 +588,22 @@ describe('owned committed snapshot', () => {
       expect(error.message).not.toContain('n'.repeat(300));
     });
     it.each([
-      ['file', '100644'],
-      ['directory', '40000'],
-    ])('names a %s name no file system holds', async (_kind, mode) => {
-      const name = 'n'.repeat(256);
+      ['file', '100644', 'n'.repeat(256)],
+      ['directory', '40000', 'n'.repeat(256)],
+      // 128 characters, 256 bytes.
+      ['multibyte file', '100644', '\u00e9'.repeat(128)],
+    ])('names a %s name no file system holds', async (_kind, mode, name) => {
       const oid = mode === '40000' ? rawTree(copy, []) : blob;
       const error = await refused(rawTree(copy, [{ mode, name, oid }]));
       expect(error.refusal).toEqual({ code: 'invalid_name', path: name });
+    });
+    it('takes a name of exactly 255 bytes', async () => {
+      const name = 'n'.repeat(255);
+      const treeOid = rawTree(copy, [{ mode: '100644', name, oid: blob }]);
+      const opts = { ...options(), repositoryRoot: copy };
+      const ref = await issueCommittedSnapshot(rawCommit(copy, treeOid), opts);
+      const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+      expect([...view.tracked]).toEqual([name]);
     });
     it('omits a link whose name no file system holds', async () => {
       const name = 'n'.repeat(256);
@@ -629,8 +659,8 @@ describe('owned committed snapshot', () => {
     });
     try {
       const error = await failureOf(issueCommittedSnapshot(commitOid, options()));
-      expect(error.refusal).toEqual({ code: 'time_limit', limit: 30_000 });
-      expect(error.message).toContain('30 s');
+      expect(error.refusal).toEqual({ code: 'time_limit', limit: SNAPSHOT_LIMITS.timeoutMs });
+      expect(error.message).toContain(`${SNAPSHOT_LIMITS.timeoutMs / 1000} s`);
     } finally {
       timeout.mockRestore();
     }

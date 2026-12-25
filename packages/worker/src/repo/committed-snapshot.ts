@@ -93,9 +93,7 @@ function refused(
     refusal,
   );
 }
-export const isCommittedSnapshotFailure = (message: string | null | undefined) =>
-  message?.startsWith('SNAPSHOT_INVALID:') === true ||
-  message?.startsWith('dispatch failed before the agent was queued: SNAPSHOT_INVALID:') === true;
+export { isCommittedSnapshotFailure } from '../queues/cli-exec/failure-class.js';
 export class SnapshotReservationPredatesError extends CommittedSnapshotError {
   constructor() {
     super(

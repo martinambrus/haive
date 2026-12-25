@@ -136,6 +136,12 @@ export const CLI_PREEMPTED_HEADLINE = 'CLI run preempted for a higher-priority t
  *  exec-core, matched only by TRANSIENT_CLI_FAILURE_RE above. */
 export const CODEX_APP_SERVER_FAILED_HEADLINE = 'codex app-server transport failed';
 
+/** A committed snapshot's refusal or failure, as exec and dispatch record it. It quotes
+ *  repository file names, so no classifier may read its text as a marker phrase. */
+export const isCommittedSnapshotFailure = (message: string | null | undefined) =>
+  message?.startsWith('SNAPSHOT_INVALID:') === true ||
+  message?.startsWith('dispatch failed before the agent was queued: SNAPSHOT_INVALID:') === true;
+
 /** True when an ended invocation did not finish under its own power — it was killed,
  *  orphaned by a worker restart, cancelled, or timed out — so its "failure" is an
  *  infrastructure event, not the model's fault. The correct recovery is to RE-DISPATCH
@@ -152,9 +158,8 @@ export function isTransientCliFailure(sig: {
   return (
     killedByExit ||
     isCliAuthWaitFailure(sig) ||
-    // A snapshot refusal quotes repository file names, which must not read as a marker.
     (!!sig.errorMessage &&
-      !sig.errorMessage.startsWith('SNAPSHOT_INVALID:') &&
+      !isCommittedSnapshotFailure(sig.errorMessage) &&
       TRANSIENT_CLI_FAILURE_RE.test(sig.errorMessage))
   );
 }

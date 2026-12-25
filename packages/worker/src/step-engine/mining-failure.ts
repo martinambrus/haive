@@ -1,6 +1,7 @@
 import {
   capabilityClassFromMessage,
   fatalClassFromMessage,
+  isCommittedSnapshotFailure,
   isOutputTruncationMessage,
   isTransientCliFailure,
   isTransientProviderApiError,
@@ -146,6 +147,8 @@ const CONFIG_ACCESS_MINING_TERMINAL_ERROR_RE =
  *  re-running is a guess, and the degrade path downstream is a safe floor. */
 export function shouldRetryMiningTerminalFailure(result: AgentMiningResult): boolean {
   if (result.status !== 'failed') return false;
+  // Deterministic, and the file names it quotes must not read as a transient fault.
+  if (isCommittedSnapshotFailure(result.errorMessage)) return false;
   const diagnostic = [result.errorMessage, result.rawOutput]
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
     .join('\n');

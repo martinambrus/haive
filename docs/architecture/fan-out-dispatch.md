@@ -55,7 +55,8 @@ new analysis to choose new pins. This avoids retargeting an existing reservation
 second generation counter. A `SNAPSHOT_INVALID:` failed agent fails the step at the barrier,
 instead of becoming a degraded result that apply could pass. No structural failure-class
 column exists: the sentinel recognizes both the direct exec writer and the unsent-release
-prefix. A reservation predating snapshots says so and requires Retry. Snapshot errors
+prefix. Such a message quotes repository file names, so no classifier reads it as a transient
+CLI failure and no fan-out retries it. A reservation predating snapshots says so and requires Retry. Snapshot errors
 retain a cause and log sanitized structured diagnostics; database connection codes, including
 SQLSTATE 57P01 through a Drizzle cause, propagate unchanged for normal retry handling. They are
 classified only at the task and repository lookups (where `CONNECT_TIMEOUT` and SQLSTATE 53300 count too): the same
