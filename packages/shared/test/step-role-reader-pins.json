@@ -2968,6 +2968,38 @@
     "reason": "Loads the task's QA level only when the listed steps have seats it hides."
   },
   {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "hasPanel",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Core panel-seat filter: 08c's refuter seats follow the review panel settings."
+  },
+  {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "hasPanel",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08d-adversarial-qa",
+    "count": 1,
+    "reason": "Core panel-seat filter: 08d's verifier seats follow the QA panel settings."
+  },
+  {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "loadPanelDetects.rows",
+    "context": "inArray",
+    "value": "08c-code-review",
+    "count": 1,
+    "reason": "Reads 08c's stored detect output (the panel settings it ran with) to list its seats."
+  },
+  {
+    "file": "packages/api/src/routes/tasks/_helpers.ts",
+    "symbol": "loadPanelDetects.rows",
+    "context": "inArray",
+    "value": "08d-adversarial-qa",
+    "count": 1,
+    "reason": "Reads 08d's stored detect output (the panel settings it ran with) to list its seats."
+  },
+  {
     "file": "packages/shared/src/stats/time-cost.ts",
     "symbol": "testExecution.results",
     "context": "EqualsEqualsEqualsToken",
