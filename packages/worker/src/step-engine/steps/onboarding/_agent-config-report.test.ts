@@ -815,6 +815,27 @@ describe('agent config report', () => {
     ['JSON-escaped ftp', (t) => `ftp:\\/\\/host.example\\/${t};sh`, '[withheld];sh'],
     ['ftp before a substitution', (t) => `ftp://host.example/${t}$(id)`, '[withheld]$(id)'],
     ['glued ftp', (t) => `ftp://a.example|ftp://b.example/${t}`, '[withheld]|[withheld]'],
+    // Hosts the URL parser refuses because of the shell syntax in them.
+    [
+      'HTTP before a pipe',
+      (t) => `http://host.example|ftp://b.example/${t}`,
+      'http://host.example|[withheld]',
+    ],
+    [
+      'HTTP before a redirect',
+      () => 'https://host.example>/tmp/out',
+      'https://host.example>/tmp/out',
+    ],
+    [
+      'HTTP port before a separator',
+      () => 'http://host.example:8080;sh',
+      'http://host.example:8080;sh',
+    ],
+    [
+      'HTTP userinfo before a pipe',
+      (t) => `http://u;x@host.example/p;sig=${t}`,
+      'http://host.example [withheld]',
+    ],
   ];
 
   it.each(urlForms)('T905 cuts a %s URL in MCP args', (_name, arg, shown) => {
@@ -863,16 +884,24 @@ describe('agent config report', () => {
     expect(shownArgs(mcpArgs([arg]))).toBe(arg);
   });
 
-  it.each([';a:', '(a.io/', 'a.', '//a.', '\\/', ';ftp://', 'ftp://a;', ';a@'])(
-    'T905 returns on a long adversarial argument of repeated %s',
-    (part) => {
-      const token = hexToken();
-      const long = part.repeat(Math.ceil(160_000 / part.length));
-      const report = mcpArgs([`//host.example/${token}`, long]);
-      expect(shownArgs(report).startsWith('//host.example\\u000a')).toBe(true);
-      expect(JSON.stringify(report)).not.toContain(token);
-    },
-  );
+  it.each([
+    ';a:',
+    '(a.io/',
+    'a.',
+    '//a.',
+    '\\/',
+    ';ftp://',
+    'ftp://a;',
+    ';a@',
+    'http://a|',
+    'http://;',
+  ])('T905 returns on a long adversarial argument of repeated %s', (part) => {
+    const token = hexToken();
+    const long = part.repeat(Math.ceil(160_000 / part.length));
+    const report = mcpArgs([`//host.example/${token}`, long]);
+    expect(shownArgs(report).startsWith('//host.example\\u000a')).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(token);
+  });
 
   const mcpDetail = (definition: unknown) => {
     const report = extractAgentConfigReport([
