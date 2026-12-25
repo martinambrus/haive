@@ -10,8 +10,8 @@ endpoint) from `~/.gemini` and `~/.config/gemini`, and runs the RTK hook script 
 agy keeps settings, plugins, skills and an executable shim in `~/.gemini/antigravity-cli`.
 `runInSandbox` mounts each volume read-only at `/haive/private-copy/<n>` and copies it into an
 executable tmpfs at the usual path before the CLI starts. A writer such as 01b's plugin install can
-move a file mid-copy, so a failed copy is made once more and a second failure stops the run (exit
-97). The copy counts against the container's memory cap.
+move a file mid-copy, so a failed copy is made once more into the emptied home and a second failure
+stops the run (exit 97). The copy counts against the container's memory cap.
 
 Everything the agent writes to the home is discarded with the container, so these CLIs keep no
 memory across runs (claude `projects/*/memory` and transcripts, gemini memory, agy conversations),

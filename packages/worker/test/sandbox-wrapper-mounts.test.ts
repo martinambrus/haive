@@ -1,7 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as fsPromises from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -272,7 +280,7 @@ describe('a private copy of an auth volume', () => {
   const mounts = [auth('/home/node/.config/gemini', 'vol_0'), auth('/home/node/.gemini', 'vol_1')];
   const seed = (i: number, target: string) =>
     `cp -a /haive/private-copy/${i}/. ${target}/ 2>/dev/null || ` +
-    `cp -a --remove-destination /haive/private-copy/${i}/. ${target}/ || ` +
+    `{ find ${target}/. ! -name . -prune -exec rm -rf {} + && cp -a /haive/private-copy/${i}/. ${target}/; } || ` +
     `{ echo 'haive: could not copy ${target}' >&2; exit 97; }; `;
   const seeds = seed(0, '/home/node/.config/gemini') + seed(1, '/home/node/.gemini');
 
@@ -311,28 +319,81 @@ describe('a private copy of an auth volume', () => {
     },
   );
 
-  /** Runs the seed with a stand-in `cp` that fails its first `failures` calls, as a source a
-   *  writer changes mid-copy does. */
-  async function runSeed(failures: number): Promise<{ status: number | null; calls: number }> {
-    const given = await dockerGiven({ command: 'gemini', args: [] }, mounts);
-    const calls = join(root, 'cp-calls');
-    writeFileSync(
-      join(root, 'cp'),
-      `#!/bin/sh\necho x >> ${calls}\n[ "$(wc -l < ${calls})" -gt ${failures} ]\n`,
-      { mode: 0o755 },
-    );
-    const shell = spawnSync('sh', ['-c', given.cmd[2]!, 'sh', 'true'], {
-      env: { PATH: `${root}:/usr/bin:/bin` },
+  /** Runs the generated seed on real directories, with each command in `stubs` replaced on PATH. */
+  async function runSeed(stubs: Record<string, string>) {
+    const target = join(root, 'target');
+    const given = await dockerGiven({ command: 'gemini', args: [] }, [auth(target, 'vol_0')]);
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    mkdirSync(target, { recursive: true });
+    for (const [name, script] of Object.entries(stubs)) {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    }
+    const command = given.cmd[2]!.replaceAll('/haive/private-copy/0', join(root, 'from'));
+    return spawnSync('/bin/sh', ['-c', command, 'sh', 'true'], {
+      env: { PATH: `${bin}:/usr/bin:/bin` },
+      encoding: 'utf8',
     });
-    return { status: shell.status, calls: readFileSync(calls, 'utf8').length / 2 };
   }
 
-  it('repeats a copy that fails once', async () => {
-    expect(await runSeed(1)).toEqual({ status: 0, calls: 3 });
+  function writeSource(files: Record<string, string>): void {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, 'from', path)), { recursive: true });
+      writeFileSync(join(root, 'from', path), text);
+    }
+  }
+
+  const tree = (dir: string) =>
+    Object.fromEntries(
+      (readdirSync(dir, { recursive: true }) as string[])
+        .sort()
+        .map((path) => [
+          path,
+          statSync(join(dir, path)).isDirectory() ? null : readFileSync(join(dir, path), 'utf8'),
+        ]),
+    );
+
+  /** The first copy completes, then its source loses files and it reports failure, as a writer
+   *  moving them mid-copy does. */
+  const movedMidCopy = () =>
+    `[ -e ${root}/failed ] && exec /bin/cp "$@"\n` +
+    `/bin/cp "$@"\n` +
+    `rm -r ${root}/from/plugins/old ${root}/from/.stale\n` +
+    `: > ${root}/failed\n` +
+    `exit 1`;
+
+  const source = {
+    '.credentials': 'c',
+    '.stale': 's',
+    '..two-dots': 't',
+    'plugins/.hidden': 'h',
+    'plugins/new/index.js': 'n',
+    'plugins/old/index.js': 'o',
+  };
+
+  it('repeats a copy that fails once into an emptied home', async () => {
+    writeSource(source);
+    const shell = await runSeed({ cp: movedMidCopy() });
+    expect(shell.status).toBe(0);
+    expect(tree(join(root, 'target'))).toEqual(tree(join(root, 'from')));
+    expect(Object.keys(tree(join(root, 'target')))).toEqual([
+      '..two-dots',
+      '.credentials',
+      'plugins',
+      'plugins/.hidden',
+      'plugins/new',
+      'plugins/new/index.js',
+    ]);
   });
 
-  it('stops the run when a copy keeps failing', async () => {
-    expect(await runSeed(2)).toEqual({ status: 97, calls: 2 });
+  it.each<[string, Record<string, string>]>([
+    ['a copy keeps failing', { cp: 'exit 1' }],
+    ['the home cannot be emptied', { cp: '/bin/cp "$@"; exit 1', rm: 'exit 1' }],
+  ])('stops the run when %s', async (_why, stubs) => {
+    writeSource(source);
+    const shell = await runSeed(stubs);
+    expect(shell.status).toBe(97);
+    expect(shell.stderr).toContain(`haive: could not copy ${join(root, 'target')}`);
   });
 
   it('leaves a run without one as it was', async () => {
