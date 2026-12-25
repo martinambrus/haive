@@ -97,6 +97,7 @@ it('opens the box when the read after a save succeeds', async () => {
 
 const secretValue = () => randomBytes(12).toString('hex');
 const type = (value: string) => fireEvent.change(box(), { target: { value } });
+const lines = () => box().value.split('\n');
 const alerts = () => screen.queryAllByRole('alert').map((el) => el.textContent);
 const deleted = () => h.delete.mock.calls.map(([path]) => path);
 const posted = () => h.post.mock.calls.map(([path, body]) => [path, body]);
@@ -164,4 +165,86 @@ it('still starts the image build when the read-back fails', async () => {
   expect(posted().map(([path]) => path)).toContain('/cli-providers/provider/sandbox-image/build');
   expect(alerts()).toEqual([unread]);
   expect(box().readOnly).toBe(true);
+});
+
+it('keeps typed lines through the reload after a login', async () => {
+  const login = await mountRead();
+  const value = secretValue();
+  type(`STORED_NAME=\nTYPED_NAME=${value}`);
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  await login();
+
+  expect(lines()).toEqual(['STORED_NAME=', `TYPED_NAME=${value}`, 'CLAUDE_CODE_OAUTH_TOKEN=']);
+  expect(text()).toContain('2 secrets configured');
+  await press('Save');
+  expect(h.delete).not.toHaveBeenCalled();
+  expect(posted()).toEqual([
+    ['/cli-providers/provider/secrets', { secretName: 'TYPED_NAME', value }],
+  ]);
+});
+
+it('does not bring back a line removed before the reload', async () => {
+  serverNames = ['STORED_NAME', 'OLD_NAME'];
+  const login = await mountRead();
+  type('STORED_NAME=');
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME', 'OLD_NAME'];
+  await login();
+
+  expect(lines()).toEqual(['STORED_NAME=', 'CLAUDE_CODE_OAUTH_TOKEN=']);
+  await press('Save');
+  expect(deleted()).toEqual(['/cli-providers/provider/secrets/OLD_NAME']);
+});
+
+it('follows the stored names through a reload when nothing was typed', async () => {
+  const login = await mountRead();
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  await login();
+
+  expect(box().value).toBe('CLAUDE_CODE_OAUTH_TOKEN=\nSTORED_NAME=');
+});
+
+it('keeps typed lines when the reload fails, and after its retry', async () => {
+  const login = await mountRead();
+  const typed = `STORED_NAME=\nTYPED_NAME=${secretValue()}`;
+  type(typed);
+  refused = true;
+  await login();
+
+  expect(box().value).toBe(typed);
+  expect(box().readOnly).toBe(true);
+  refused = false;
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  await press('Retry');
+  expect(box().value).toBe(`${typed}\nCLAUDE_CODE_OAUTH_TOKEN=`);
+  expect(box().readOnly).toBe(false);
+});
+
+it('keeps a line typed while a save is in flight', async () => {
+  await mountRead();
+  const value = secretValue();
+  type(`STORED_NAME=${value}`);
+  let answer!: (body: object) => void;
+  h.patch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await press('Rebuild image');
+  type(`STORED_NAME=${value}\nLATE_NAME=${value}`);
+  await act(async () => {
+    answer({});
+  });
+
+  expect(box().value).toBe(`STORED_NAME=${value}\nLATE_NAME=${value}`);
+  expect(posted().map(([path]) => path)).toContain('/cli-providers/provider/sandbox-image/build');
+});
+
+it('lists a name again when a login stores it after a save removed it', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  const login = await mountRead();
+  type('STORED_NAME=');
+  serverNames = ['STORED_NAME'];
+  await press('Rebuild image');
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  await login();
+
+  expect(lines()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN=', 'STORED_NAME=']);
+  await press('Save');
+  expect(h.delete).toHaveBeenCalledTimes(1);
 });

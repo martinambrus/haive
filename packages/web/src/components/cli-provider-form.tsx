@@ -154,6 +154,16 @@ function secretNameLines(names: string[]): string {
   return names.map((name) => `${name}=`).join('\n');
 }
 
+// The box after the stored names are read again. Typed lines stay, and a name stored since the last
+// read is added, because a save deletes every stored secret the text does not list.
+function withStoredNames(typed: string, lastRead: string, names: string[]): string {
+  if (typed === lastRead) return secretNameLines(names);
+  const listed = { ...parseEnvVars(lastRead), ...parseEnvVars(typed) };
+  const added = names.filter((name) => !Object.hasOwn(listed, name));
+  if (added.length === 0) return typed;
+  return `${typed.trimEnd()}\n${secretNameLines(added)}`.trimStart();
+}
+
 function parseCliArgs(text: string): string[] {
   return text
     .split('\n')
@@ -240,6 +250,8 @@ export function CliProviderForm({
   const [secretsLoaded, setSecretsLoaded] = useState(mode !== 'edit');
   const [secretsError, setSecretsError] = useState<string | null>(null);
   const [secretsRetry, setSecretsRetry] = useState(0);
+  // The box as last read or saved, which tells typed lines from loaded ones.
+  const loadedSecretsText = useRef('');
   // Set when a save was written but the stored secrets could not be read back.
   const [savedUnread, setSavedUnread] = useState(false);
   const [buildState, setBuildState] = useState<BuildState>({
@@ -496,10 +508,16 @@ export function CliProviderForm({
         );
         if (cancelled) return;
         setExistingSecrets(secrets);
-        const nextSecretsText = secretNameLines(secrets.map((s) => s.secretName));
+        const names = secrets.map((s) => s.secretName);
+        const lastRead = loadedSecretsText.current;
+        const nextSecretsText = secretNameLines(names);
+        loadedSecretsText.current = nextSecretsText;
         // Auto-filled placeholder text is not a user edit, so the baseline is
         // updated in lockstep to keep the dirty flag from tripping on mount.
-        setState((prev) => ({ ...prev, secretsText: nextSecretsText }));
+        setState((prev) => ({
+          ...prev,
+          secretsText: withStoredNames(prev.secretsText, lastRead, names),
+        }));
         setSavedState((prev) => ({ ...prev, secretsText: nextSecretsText }));
         setSecretsLoaded(true);
       } catch (err) {
@@ -728,8 +746,13 @@ export function CliProviderForm({
     ];
     setExistingSecrets(stored ?? names.map((secretName) => ({ secretName })));
     const nextSecretsText = secretNameLines(names);
+    loadedSecretsText.current = nextSecretsText;
 
-    setState((prev) => ({ ...prev, secretsText: nextSecretsText }));
+    // A line typed while this save ran stays too.
+    setState((prev) => ({
+      ...prev,
+      secretsText: withStoredNames(prev.secretsText, snapshot.secretsText, names),
+    }));
     setSavedState({ ...snapshot, secretsText: nextSecretsText });
     setSecretsLoaded(stored !== null);
     setSavedUnread(stored === null);
