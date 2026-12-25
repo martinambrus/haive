@@ -12,7 +12,7 @@ import {
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INSTALL_LABEL } from '@haive/shared/naming';
 
 type RecordedCall = { cmd: string; args: string[] };
@@ -66,7 +66,7 @@ import {
 } from '../src/benchmark/child-protocol.js';
 import { runBenchmarkInvocation } from '../src/benchmark/observation-executor.js';
 import { SANDBOX_WORKDIR } from '../src/sandbox/sandbox-runner.js';
-import { SANDBOX_UID, SANDBOX_USER_HOME } from '../src/sandbox/sandbox-identity.js';
+import { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from '../src/sandbox/sandbox-identity.js';
 import { spawnAndCollect } from '../src/sandbox/docker-runner.js';
 import { JOURNAL_FILE } from '../src/benchmark/observation-scope.js';
 
@@ -689,4 +689,138 @@ describe.skipIf(!enabled)('benchmark executor additions against real docker', ()
     }
     for (const volume of v.volumes) await drop('volume', volume);
   }, 750_000);
+
+  describe('the post-run read of a login file, on a real volume', () => {
+    const LOGIN_FILE = 'auth.json';
+    const LOGIN_PATH = `${AUTH_TARGET}/${LOGIN_FILE}`;
+    const newToken = () => randomBytes(32).toString('hex');
+    const loginJson = (token: string) => JSON.stringify({ tokens: { access: token } });
+
+    // Containers first: a volume one of them still holds cannot be removed.
+    afterEach(async () => {
+      for (const e of [...ledger].sort((a, b) => a.kind.localeCompare(b.kind))) {
+        await drop(e.kind, e.ref);
+      }
+    });
+
+    /** Writes the fixture login into the throwaway volume, owned by the sandbox user, mode 0600. */
+    async function seedLogin(volume: string, content: string): Promise<void> {
+      const name = `t891-seed-${randomBytes(8).toString('hex')}`;
+      track('container', name);
+      const owner = `${SANDBOX_UID}:${SANDBOX_GID}`;
+      const r = await docker([
+        'run',
+        '--rm',
+        '--name',
+        name,
+        '--pull',
+        'never',
+        '--network',
+        'none',
+        '--user',
+        '0:0',
+        '-e',
+        `CONTENT=${content}`,
+        '-v',
+        `${volume}:/dst`,
+        '--entrypoint',
+        'sh',
+        image,
+        '-c',
+        `printf '%s' "$CONTENT" > /dst/${LOGIN_FILE} && chmod 600 /dst/${LOGIN_FILE} && chown ${owner} /dst /dst/${LOGIN_FILE}`,
+      ]);
+      expect(r.exitCode).toBe(0);
+      await drop('container', name);
+    }
+
+    /** One run of the stub CLI against a seeded login, framed as the port frames a file login. */
+    async function runWithLogin(token: string, script: string, leaseSeal: string[]) {
+      const { value, cleanup } = await inScope(async (scope, identity) => {
+        const prepared = await prepare(
+          scope,
+          identity,
+          { command: 'node', args: ['-e', script], env: {}, steerable: false },
+          newToken(),
+          true,
+        );
+        const { frame } = prepared;
+        await seedLogin(frame.authMounts![0]!.source, loginJson(token));
+        frame.leaseEnv = {};
+        frame.leaseSeal = leaseSeal;
+        const readName = await scope.containers.reserve('helper');
+        frame.leaseSealRead = { file: LOGIN_FILE, name: readName };
+        encodeRunFrame(frame);
+        const result = await run(scope, identity, frame);
+        feedController(scope, result);
+        const outDir = join(scope.dir, CHILD_OUT_DIR);
+        const files = [CHILD_RAW_FILE, CHILD_OUTCOME_FILE].map((f) => existsSync(join(outDir, f)));
+        const raw = files[0] ? await readOut(scope, CHILD_RAW_FILE) : '';
+        return { result, files, raw, readName, volumes: prepared.volumes };
+      });
+
+      // The read container was created under its reserved name, and it and the CLI's are gone.
+      const { created, cleaned } = value.result;
+      expect(created.map((c) => c.name)).toContain(value.readName);
+      expect(created).toHaveLength(2);
+      for (const c of created) {
+        expect(cleaned).toContainEqual(
+          expect.objectContaining({ status: 'verified-absent', id: c.id }),
+        );
+        expect(await exists('container', c.id)).toBe(false);
+        await drop('container', c.id);
+      }
+      expect(await exists('container', value.readName)).toBe(false);
+      expect(cleanup.report.unverified).toEqual([]);
+      expect(cleanup.report.refused).toEqual([]);
+      for (const volume of value.volumes) await drop('volume', volume);
+      return value;
+    }
+
+    const printLogin = `console.log(JSON.parse(require('fs').readFileSync('${LOGIN_PATH}', 'utf8')).tokens.access);`;
+
+    it('refuses output that prints the token in the file', async () => {
+      const token = newToken();
+      const seen = await runWithLogin(token, printLogin, []);
+      expect(seen.result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+      expect(seen.files).toEqual([false, false]);
+      expect(JSON.stringify(seen.result)).not.toContain(token);
+    }, 120_000);
+
+    it('refuses output that prints a token the CLI refreshed during the run', async () => {
+      const old = newToken();
+      const refreshed = newToken();
+      const script = [
+        "const fs = require('fs');",
+        `fs.writeFileSync('${LOGIN_PATH}.new', ${JSON.stringify(loginJson(refreshed))}, { mode: 0o600 });`,
+        `fs.renameSync('${LOGIN_PATH}.new', '${LOGIN_PATH}');`,
+        printLogin,
+      ].join('\n');
+      const seen = await runWithLogin(old, script, [old]);
+      expect(seen.result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+      expect(seen.files).toEqual([false, false]);
+      expect(JSON.stringify(seen.result)).not.toContain(refreshed);
+    }, 120_000);
+
+    it('writes the outcome when nothing secret is printed, and leaves no read container', async () => {
+      const token = newToken();
+      const seen = await runWithLogin(token, "console.log('no secret here');", [token]);
+      expect(seen.result.status).toBe('executed');
+      expect(seen.files).toEqual([true, true]);
+      expect(seen.raw).toContain('no secret here');
+    }, 120_000);
+
+    it('writes nothing when the run left a link under the file name', async () => {
+      const token = newToken();
+      // The link leads to a readable copy of the login: only the link itself can refuse it.
+      const script = [
+        "const fs = require('fs');",
+        `fs.renameSync('${LOGIN_PATH}', '${AUTH_TARGET}/moved.json');`,
+        `fs.symlinkSync('moved.json', '${LOGIN_PATH}');`,
+        "console.log('no secret here');",
+      ].join('\n');
+      const seen = await runWithLogin(token, script, [token]);
+      expect(seen.result).toMatchObject({ status: 'failed', code: 'seal_unavailable' });
+      expect(seen.files).toEqual([false, false]);
+    }, 120_000);
+  });
 });
