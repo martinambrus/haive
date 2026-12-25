@@ -261,6 +261,23 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
+/** The `url` field: the origin with env values replaced. The origin drops a default port and userinfo
+ * and IDNA-encodes the host, so an env value written there is matched in the written text too. */
+function urlPreview(value: string, replace: (text: string) => string): string {
+  const origin = endpointPreview(value);
+  if (origin === WITHHELD) return WITHHELD;
+  // As written, less what the parser strips. A URL host is case-insensitive.
+  const text = value
+    .replace(/[\t\n\r]/g, '')
+    .replace(/^[\u0000- ]+/, '')
+    .toLowerCase();
+  const [head, start, , host] = /^([^:]*:[/\\]*)([^/\\?#]*@)?([^/\\?#]*)/.exec(text)!;
+  if (replace(head).endsWith(host!)) return replace(origin);
+  const written = start + host!;
+  const shown = replace(written);
+  // A value reaching into the userinfo leaves no written text to mark.
+  return shown === written ? `${origin.split('//')[0]}//[env value]` : shown;
+}
 // A URL inside an argument keeps only its scheme and authority: path, query and userinfo can carry a
 // token. A scheme-less `host/path` stays, since Go modules and container images are named that way.
 const SLASHES = String.raw`(?:\\*\/){2}`; // `//`, also JSON-escaped `\/\/`
@@ -592,7 +609,8 @@ export function extractAgentConfigReport(
               // The args path already cut the URLs in command and args, before env replacement.
               const cut = executionReplaced && (field === 'command' || field === 'args');
               let shown = detail[field];
-              if (field === 'url') shown = full() ? '' : replaceUrl.replace(shown);
+              if (field === 'url')
+                shown = full() ? '' : urlPreview(String(definition.url), replaceUrl.replace);
               else if (field !== 'args' && !cut)
                 shown = full() ? '' : replaceExecution.replace(originsOnly(shown));
               detail[field] = (cut ? fallbackSafe : safe)(shown);

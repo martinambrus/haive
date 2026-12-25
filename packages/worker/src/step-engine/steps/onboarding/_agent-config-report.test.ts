@@ -923,6 +923,48 @@ describe('agent config report', () => {
       expect(JSON.stringify(sink).toLowerCase()).not.toContain(token);
   });
 
+  // The origin drops a default port and userinfo and IDNA-encodes a host, so these no longer match it.
+  it.each([
+    ['its default port', (t: string) => `${t}.example.com:443`, 'https'],
+    ['an http default port', (t: string) => `${t}.example.com:80`, 'http'],
+    ['a non-ASCII host', (t: string) => `bücher-${t}.example.com`, 'https'],
+    ['userinfo', (t: string) => `deploy@${t}.example.com`, 'https'],
+  ])('T905 keeps an env value written with %s out of the MCP url field', (_name, make, scheme) => {
+    const token = randomBytes(8).toString('hex');
+    const value = make(token);
+    // A URL host is case-insensitive, so the written text counts in any case.
+    for (const written of [value, value.toUpperCase()]) {
+      const url = `${scheme}://${written}/x`;
+      const { report, detail } = mcpDetail({ url, env: { HOOK: value } });
+      expect(detail.url).toBe(`${scheme}://[env value]`);
+      for (const sink of [report.entries, agentConfigReportForm(report)])
+        expect(JSON.stringify(sink).toLowerCase()).not.toContain(token);
+    }
+  });
+
+  it('T905 hides every env value written in the MCP url host', () => {
+    const tenant = `tenant-${hexToken()}`;
+    const base = `api-${hexToken()}.example.com:443`;
+    const env = { TENANT: tenant, BASE: base };
+    const { detail } = mcpDetail({ url: `https://${tenant}.${base}/x`, env });
+    expect(detail.url).toBe('https://[env value].[env value]');
+  });
+
+  it('T905 keeps the MCP url host for an env value that is only in its userinfo or path', () => {
+    const token = hexToken();
+    const definition = {
+      url: `https://user:${token}@host.example.com:443/${token}`,
+      env: { KEY: token },
+    };
+    expect(mcpDetail(definition).detail.url).toBe('https://host.example.com');
+    const spent = extractAgentConfigReport(
+      [input('.mcp.json', { mcpServers: { demo: definition } })],
+      undefined,
+      { maxEnvReplacementWork: 0 },
+    );
+    expect(JSON.parse(entries(spent, 'mcp')[0]!.detail).url).toBe('[withheld]');
+  });
+
   it('T905 cuts URLs in MCP cwd, type and transport', () => {
     const token = randomBytes(16).toString('hex');
     const url = `https://host.example/${token}`;

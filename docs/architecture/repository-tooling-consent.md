@@ -333,7 +333,9 @@ modules and container images are named that way, so a token in such a path shows
 removes shell syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the host is followed by
 `[withheld]`. These fields also match each env value in its URL-cut form (at least eight
 characters), so an env URL repeated there does not show its host; the `url` field matches env values
-lowercased and as an origin, the form it is shown in.
+lowercased and as an origin, the form it is shown in. The origin drops a default port and userinfo and
+IDNA-encodes the host, so the field also matches its scheme, host and port as written, and shows that
+text with the value replaced.
 Hook commands and permission entries are not cut: the reviewer must read what a hook sends and
 where, and cutting query values would hide an exfiltration such as `?d=$(cat …)` or a payload URL
 while leaving a webhook's path token. Redaction still withholds a userinfo password, a token-like
