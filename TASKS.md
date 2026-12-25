@@ -2369,26 +2369,6 @@ status: DONE 2026-12-18: merged and deployed (#1508, `3bae95b4b`; libs rebuilt, 
 
 Persona markers are rewritten syntactically, and no scrubber tells a Haive-written marker from one forged in change text (`worker/src/step-engine/steps/_retrieval-guidance.ts` ~:155-163, rewrite ~:366-408). #1428 closes the path for every prompt whose opening marker names a judging seat (fork-point mode for the whole prompt); prompts of seats with no marker of their own still carry change-influenced text (07b validator via `fencedAgentBlock`, 08b and 08c2 spec, `planImpact` and hints un-neutralised). Forged markers can also crowd the shared 64 KiB persona budget in marker order (`orchestrator/fork-point-personas.ts`; worst case the embedded protocol, never worktree text). PRE-EXISTING. Needs a design: an unforgeable marker (per-dispatch nonce) or neutralising marker syntax in every untrusted block.
 
-### T811 · FNF[VL-P0] · fork-point persona reads: lows and leftovers after #1428 (+12)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T22:05Z · last: 2026-12-24T23:08Z · (in review as PR 1656: items 1, 2, 8 (first half), 9 fixed; 3 needs a design, moved to T904; 4-7, 8 (second half) and the three T812 notes parked as diminishing returns) · kind: fix · found: VL-P0 reviews and PR #1428 gate (2026-11-28 to 2026-12-13) · priority: P4
-
-#1428 (24c7ec2ed) makes judging seats read their persona from the task's fork point. Open items:
-
-1. `worker/src/step-engine/steps/workflow/_dependency-policy.ts` ~:193-199 reads the fork point with its own logic: it falls back to `rev-parse HEAD` (the change itself once committed) when no base branch is recorded, and passes the base branch to `merge-base` without the `isBranchName` check `resolveForkPoint` applies (`orchestrator/fork-point-personas.ts` ~:35-48). PRE-EXISTING. Fix: one shared resolver with the strict rule.
-2. Host git reads of the fork point lack `--no-replace-objects`, so `refs/replace` in the repository can change what a fork-point read returns. PRE-EXISTING.
-3. Template personas of custom judging steps (task types) are still read from the worktree. PRE-EXISTING.
-4. Isolation turns off when the change names a persona file (existing rule), so a judging seat on such a task runs non-isolated. PRE-EXISTING.
-5. `step-runner.ts` ~:6058 skips replay of a stored prompt carrying a pasted persona; judging seats on non-isolated invocations now carry one, so worker-restart recovery leaves them where they were. Accepted consequence; a replay path that re-reads the fork point would remove it.
-6. Legacy pre-deploy prompt handling: the detector hardcodes `.claude/agents` (grok and codex pointers replay verbatim), is keyed on prompt text (a writer quoting a judging path is rewritten), and the last-occurrence rule is weaker for text appended after the marker. LOW.
-7. Edge cases: a tag-ambiguous base-branch name for `merge-base`; a fork point read after the task was reopened post-merge; root mode inferred from a missing base-branch row. LOW.
-8. Tests: the oversize control does not pin each bound alone (add a fork-only and a working-copy-only oversize control); snapshot churn in `09-gate-2` (vitest re-wraps its formatting on every run). LOW.
-9. Docs: `docs/architecture/agent-isolation.md` ~:7 names only a missing fork point for NOT CHECKED, not a failed persona tree read or a thrown error.
-
-- (T812 driver, 2026-12-18) Legacy canonical `dispatch_prompt` rows are resealed on read (`step-runner.ts` ~:3609, ~:6109 after T812), so a forged block in a row stored before the T812 deploy still resolves on a later retry. PRE-EXISTING, bounded to rows written before deploy. Recommend accepting it (the pre-T812 behaviour, shrinking as old rows age out); the alternative is a numbered data migration that defangs stored markers.
-- (T812 driver) `promptCarriesPastedPersona` reads the pasted-persona opening by syntax alone (`_retrieval-guidance.ts` ~:271, caller `step-runner.ts` ~:6123): a forged `[[HAIVE_PASTED_PERSONA:` in unfenced change text that lands in the stored prompt makes a mining retry skip that agent. Availability only; code read, not run. PRE-EXISTING. Fix: record "pasted" structurally (a column or plan field), not by prompt syntax.
-- (T812 driver) `resolveDispatch` trusts caller-supplied `agentBodies` and echoes its keys into `pastedPersonaPaths` (`dispatcher.ts` ~:1122). The only producer derives ids from the nonce-aware reader (~:690-752), so safe today. PRE-EXISTING, latent. Fix: derive the keys inside `resolveDispatch` or validate them against the sealed reader.
-
 ### T810 · FNF[T803] · host radio groups have no group semantics (+2)
 
 status: MERGED and installed 2026-12-24 (items 1 and 2 as #1611 `082da79b8`, item 3 as #1612 `4ed49f794`, which also names each folder checkbox and arrow of the tree). Checked on real forms of a workflow run: the folder tree and a radio choice carry their question. Owed: a look at the bundle editor on a real form · kind: a11y · found: T803 review (2026-12-13) · priority: P4
@@ -4824,6 +4804,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T811 — fork-point persona reads after #1428: dependency ownership comes only from a resolved fork point (a task with no recorded base reads HEAD only for framework detection and the commit guard's diff base); host fork-point reads ignore replace refs and grafts (`STORED_OBJECTS_GIT_ENV`); each persona size bound pinned on its own; every NOT CHECKED cause documented; item 3 (custom judging steps read personas from the worktree) moved to T904; 4-7, 8's second half and the three T812 notes [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change); the driver's security finding is T903 — PR #1656 (`368a100af`), 2026-12-25, by TASKS_02; Greptile 5/5
 
 T841 + T842 — ECC P0 gate attention and agent-config report leftovers: an MCP command or arg URL keeps only its http(s) origin; previews stop at the entry cap; env values are unioned per CLI; config sources spend the caps first; a gitfile repository lists only paths under its root; the binary probe cap is named and probes are capped at 200; step warnings render as markdown; the gitlink scratch index lock is removed; T841 item 5 (other `git add -A` sites scan no credentials) [parked: diminishing returns] 2026-12-25 (gate 3 already scans DAG commits late; the initial and onboarding commits have no gate to show findings: a design; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); the rest is T905 — PR #1657 (`588c5aa52`), 2026-12-25, by TASKS_02; Greptile 5/5
 
