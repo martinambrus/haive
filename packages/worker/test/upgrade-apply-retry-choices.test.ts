@@ -1189,6 +1189,7 @@ describe('a Retry of upgrade step 02', () => {
   const COMMITTED_RULES = `# Notes\n\n${OLD_REGION}\n`;
   const MY_RULES = `# Notes\n\n${MY_REGION}\n`;
 
+  const PUT_BACK = `${RULES} was put back on a Retry`;
   const asConflict = (entry: UpgradePlanEntry): UpgradePlanEntry =>
     entry.diskPath === RULES
       ? {
@@ -1220,8 +1221,9 @@ describe('a Retry of upgrade step 02', () => {
       const s = await overwrittenRules();
       const form = await s.openForm();
       await s.submit(form.detected, { ...form.defaults, [form.conflictIds.get(RULES)!]: answer });
-      await s.commit();
+      const { warnings } = await s.commit();
 
+      expect(warnings.join('\n')).not.toContain(PUT_BACK);
       expect(await s.read(RULES)).toBe(MY_RULES);
       expect(await s.head(RULES)).toBe(COMMITTED_RULES);
     },
@@ -1257,8 +1259,9 @@ describe('a Retry of upgrade step 02', () => {
 
     const form = await s.openForm();
     await s.submit(form.detected, { ...form.defaults, restoreRtkBlock: false });
-    await s.commit();
+    const { warnings } = await s.commit();
 
+    expect(warnings.join('\n')).not.toContain(PUT_BACK);
     expect(await s.read(RULES)).toBe(mine);
     expect(await s.head(RULES)).toBe(NOTES_NO_BLOCK);
   });
@@ -1325,9 +1328,10 @@ describe('a Retry of upgrade step 02', () => {
         ...form.defaults,
         [form.conflictIds.get(RULES)!]: answer,
       });
-      await s.commit();
+      const { warnings } = await s.commit();
 
       expect.soft(out.writtenPaths ?? []).not.toContain(RULES);
+      expect.soft(warnings.join('\n')).toContain(PUT_BACK);
       expect(await s.read(RULES)).toContain('MY RULES');
       expect(await s.read(RULES)).toContain(buildRtkAwarenessBlock().trim());
       expect(await s.head(RULES)).toBe(COMMITTED_RULES);
@@ -1371,9 +1375,10 @@ describe('a Retry of upgrade step 02', () => {
         ...form.defaults,
         [form.conflictIds.get(RULES)!]: answer,
       });
-      await s.commit();
+      const { warnings } = await s.commit();
 
       expect.soft(out.writtenPaths ?? []).not.toContain(RULES);
+      expect.soft(warnings.join('\n')).toContain(PUT_BACK);
       expect(await s.read(RULES)).toContain('MY RULES');
       expect(await s.head(RULES)).toBe(COMMITTED_WITH_BLOCK);
     },
@@ -1404,9 +1409,10 @@ describe('a Retry of upgrade step 02', () => {
     const form = await s.openForm();
     expect(form.defaults.selectedObsoleteRemovals).toContain(e(RULES));
     const out = await s.submit(form.detected, { ...form.defaults, restoreRtkBlock: false });
-    await s.commit();
+    const { warnings } = await s.commit();
 
     expect.soft(out.writtenPaths ?? []).not.toContain(RULES);
+    expect.soft(warnings.join('\n')).toContain(PUT_BACK);
     expect(await s.read(RULES)).toContain('## Mine');
     expect(await s.read(RULES)).not.toContain(BLOCK.trim());
     expect(await s.head(RULES)).toBe(committed);
@@ -1417,11 +1423,23 @@ describe('a Retry of upgrade step 02', () => {
 
     const form = await s.openForm();
     const out = await s.submit(form.detected, form.defaults);
-    await s.commit();
+    const { warnings } = await s.commit();
 
+    expect(warnings.join('\n')).not.toContain(PUT_BACK);
     expect(out.writtenPaths).toContain(RULES);
     expect(await s.head(RULES)).not.toContain(BLOCK.trim());
     expect(await s.head(RULES)).toContain('NEW RULES');
+  });
+
+  it('37. says nothing when the commit is the first of a new repository', async () => {
+    const s = await strippedRules();
+    const form = await s.openForm();
+    await s.submit(form.detected, { ...form.defaults, [form.conflictIds.get(RULES)!]: 'skip' });
+    await rm(join(s.root, '.git'), { recursive: true });
+    const { warnings } = await s.commit();
+
+    expect(warnings.join('\n')).not.toContain(PUT_BACK);
+    expect(await s.head(RULES)).toContain('MY RULES');
   });
 
   describe('controls', () => {

@@ -252,6 +252,14 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
     // What this apply wrote itself is the person's current choice, even in the file of an update
     // they unticked (a selected RTK restore in AGENTS.md); staging is whole-file.
     const writtenNow = appliedWrittenPaths(applied?.output);
+    // A first commit takes the whole tree, so it holds nothing back.
+    const heldBack = (applied?.output as { heldBackPaths?: unknown } | null)?.heldBackPaths;
+    for (const rel of noGit ? [] : repoPathsOf(heldBack)) {
+      if (writtenNow.includes(rel)) continue;
+      warnings.push(
+        `${rel} was put back on a Retry, so the upgrade's remaining change in it stays out of this commit; commit it by hand`,
+      );
+    }
     const stagePaths = [
       ...new Set([
         ...writtenNow,

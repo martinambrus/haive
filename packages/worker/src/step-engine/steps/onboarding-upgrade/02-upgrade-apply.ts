@@ -531,6 +531,9 @@ export interface UpgradeApplyOutput {
   /** Updates offered ticked that the person left out; 03 does not stage an earlier attempt's
    *  write of them. Optional likewise. */
   untickedPaths?: string[];
+  /** Files something was put back into that still hold a change of this upgrade, which 03 therefore
+   *  leaves out and names. */
+  heldBackPaths?: string[];
   /** Every path this run wrote where nothing stood (no file, or for the rules region no region),
    *  with the live row it retired there, so a rollback puts the absence back. Optional likewise. */
   createdPaths?: CreatedPath[];
@@ -1387,8 +1390,10 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
     };
     // An earlier attempt's change, listed again without a write. Never over a put-back: the file may
     // then hold edits the person has not committed, and only a write puts it in the commit again.
+    const heldBackPaths: string[] = [];
     const noteStanding = async (rel: string): Promise<void> => {
       if (!(await loadRestoredPaths(ctx.db, ctx.taskId)).has(rel)) await notePaths([rel]);
+      else if (!heldBackPaths.includes(rel)) heldBackPaths.push(rel);
     };
     const created: {
       diskPath: string;
@@ -2599,6 +2604,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       writtenPaths,
       deletedPaths,
       ...(untickedPaths.length > 0 ? { untickedPaths } : {}),
+      ...(heldBackPaths.length > 0 ? { heldBackPaths } : {}),
       createdPaths: created.map((c) => ({
         diskPath: c.diskPath,
         fileCreated: c.fileCreated,

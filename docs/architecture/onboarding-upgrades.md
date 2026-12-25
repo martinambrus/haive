@@ -1672,7 +1672,8 @@ A file whose upgrade change is taken back, by this, by the Keep above or by unti
 box, is recorded as taken back first (`recordRestoredPath`, also when the put-back is then refused),
 and 03 stages it on no route, the AGENTS.md rules check included, until an attempt writes it again:
 it may hold edits the person has not committed. Listing an earlier attempt's change once more without
-a write (a region, block or hook found as that attempt left it) is not writing it (`noteStanding`).
+a write (a region, block or hook found as that attempt left it) is not writing it (`noteStanding`),
+and 03 names such a file in its warnings (`heldBackPaths`).
 A later deletion of it by the person is theirs. A
 change an earlier 03 run already committed stays in HEAD. An attempt made before these events existed
 recorded no choice, and its Retry starts from the defaults. RTK block records follow the attempt's
