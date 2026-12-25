@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isContradictoryBrowserPass } from '../review/browser.js';
 import { isCappedCoverage } from '../review/coverage.js';
 import { REVIEW_SEVERITIES } from '../review/severity.js';
 
@@ -675,11 +676,7 @@ const browserVerificationOutputSchema = z
       o.ran && !o.skipped && ['mcp', 'interactive', 'headless', 'direct'].includes(o.method);
     if (
       o.resultStatus === 'passed' &&
-      (!tested ||
-        !o.passed ||
-        o.failures.length > 0 ||
-        o.verificationIncomplete === true ||
-        o.visualVerdict === 'UNSTYLED')
+      (!tested || !o.passed || isContradictoryBrowserPass(o) || o.verificationIncomplete === true)
     )
       ctx.addIssue({
         code: 'custom',

@@ -1,4 +1,8 @@
-import { failedDimensions, isCappedCoverage } from '@haive/shared/review';
+import {
+  failedDimensions,
+  isCappedCoverage,
+  isContradictoryBrowserPass,
+} from '@haive/shared/review';
 import {
   CHECK_RESULT_ROLES,
   STEP_ROLE_REGISTRY,
@@ -70,9 +74,7 @@ export function canonicalCheckResult(
       o.ran === true &&
       o.skipped !== true &&
       ['mcp', 'interactive', 'headless', 'direct'].includes(o.method);
-    const contradictory =
-      o.passed === true &&
-      ((Array.isArray(o.failures) && o.failures.length > 0) || o.visualVerdict === 'UNSTYLED');
+    const contradictory = isContradictoryBrowserPass(o);
     return {
       ...o,
       resultStatus:

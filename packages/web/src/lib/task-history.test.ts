@@ -617,6 +617,36 @@ describe('implementation overview', () => {
   ])('words a VALID validation with %s', (_kind, output, tone, message) => {
     expect(entry({ stepId: '07b-phase-4-validate', output })).toMatchObject({ tone, message });
   });
+  const passedRun = { ran: true, skipped: false, method: 'mcp', passed: true };
+  const listed = { description: 'Save does nothing.' };
+  it.each([
+    [
+      'one listed failure',
+      { ...passedRun, failures: [listed] },
+      'warning',
+      'Browser verification incomplete; 1 failure listed.',
+    ],
+    [
+      'two listed failures after a fix',
+      { ...passedRun, failures: [listed, listed], fixesApplied: ['Repair.'] },
+      'warning',
+      'Browser verification incomplete; 2 failures listed.',
+    ],
+    [
+      'an unstyled page',
+      { ...passedRun, failures: [], visualVerdict: 'UNSTYLED' },
+      'warning',
+      'Browser verification incomplete; the page rendered unstyled.',
+    ],
+    [
+      'no failure and a styled page',
+      { ...passedRun, failures: [], visualVerdict: 'STYLED' },
+      'success',
+      'Browser verification passed.',
+    ],
+  ])('words a passed browser run with %s', (_kind, output, tone, message) => {
+    expect(entry({ stepId: '08a-browser-verify', output })).toMatchObject({ tone, message });
+  });
   it('does not invent success for absent, null, skipped or stubbed checks', () => {
     expect(entry({ output: { testsPassed: null, passed: true } }).tone).toBe('neutral');
     expect(entry({ output: { test: { ran: false, passed: true } } }).tone).toBe('neutral');

@@ -1,4 +1,8 @@
-import { failedDimensions, isCappedCoverage } from '@haive/shared/review';
+import {
+  failedDimensions,
+  isCappedCoverage,
+  isContradictoryBrowserPass,
+} from '@haive/shared/review';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import type { TaskEvent, TaskStep } from './api-client';
 
@@ -183,6 +187,15 @@ function outcome(
   if (step.stepId === '08a-browser-verify') {
     if (output.verificationIncomplete === true) {
       return { message: 'Browser verification lacks test evidence.', tone: 'warning' };
+    }
+    if (isContradictoryBrowserPass(output)) {
+      const failures = list(output.failures).length;
+      return {
+        message: failures
+          ? `Browser verification incomplete; ${failures} ${failures === 1 ? 'failure' : 'failures'} listed.`
+          : 'Browser verification incomplete; the page rendered unstyled.',
+        tone: 'warning',
+      };
     }
     if (output.method === 'manual' && output.ran === true && output.skipped === false) {
       return { message: 'A manual browser checklist was prepared.', tone: 'neutral' };

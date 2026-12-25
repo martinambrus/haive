@@ -198,3 +198,17 @@ it('refuses a clean QA result over capped coverage', () => {
   const capped = { ...finalized, coverage: { listed: 1, total: 2, truncated: false } };
   expect(safeParseStepOutput(contract, capped)).toMatchObject({ success: false });
 });
+
+it('refuses a passed browser result that lists failures or rendered unstyled', () => {
+  const { contract, legacyStepId } = STEP_ROLE_REGISTRY[CHECK_RESULT_ROLES.browser];
+  const finalized = finalizeCanonicalCheckResult(legacyStepId, browser, {}) as object;
+  expect(finalized).toMatchObject({ resultStatus: 'passed' });
+  expect(safeParseStepOutput(contract, finalized)).toMatchObject({ success: true });
+  for (const contradiction of [
+    { failures: [{ description: 'bad', evidence: 'capture' }] },
+    { visualVerdict: 'UNSTYLED' },
+  ])
+    expect(safeParseStepOutput(contract, { ...finalized, ...contradiction })).toMatchObject({
+      success: false,
+    });
+});

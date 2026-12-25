@@ -6,7 +6,7 @@ import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { readRole, type RoleRead } from '../../read-role.js';
 import { checkResultOutput } from '../../read-check-result.js';
-import { isCappedCoverage } from '@haive/shared/review';
+import { isCappedCoverage, isContradictoryBrowserPass } from '@haive/shared/review';
 import type {
   VerificationCheck,
   VerificationResult,
@@ -110,8 +110,7 @@ function browserResult(o: Stored): VerificationResult {
   if (o.method === 'manual' || o.method === 'skip' || o.skipped === true || o.ran !== true)
     return 'not_run';
   if (o.verificationIncomplete === true) return 'not_run';
-  if (o.passed === true && (list(o.failures).length > 0 || o.visualVerdict === 'UNSTYLED'))
-    return 'not_run';
+  if (isContradictoryBrowserPass(o)) return 'not_run';
   if (!['mcp', 'interactive', 'headless', 'direct'].includes(o.method as string)) return 'not_run';
   return o.passed === true ? 'passed' : o.passed === false ? 'failed' : 'not_run';
 }
