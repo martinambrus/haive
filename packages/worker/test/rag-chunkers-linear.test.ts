@@ -442,13 +442,17 @@ describe('the comment above a construct', () => {
 // Each chunk repeats its section's header, so the headers of one file share an allowance.
 describe('the headers of one file', () => {
   const title = 'A'.repeat(4_000);
-  const src = `# ${title}\n${'## a\nb\n'.repeat(1_000)}`;
+  const src = `# ${title}\n${'## a\nb\n'.repeat(10_000)}`;
 
-  it('stop growing the chunk text once they have used 1,000,000 characters and 8 per character', () => {
+  it('add 1,000,000 characters and 8 per character, and a section past that has none', () => {
     const chunks = chunkFileText('doc.md', src, 'kb', [])!.chunks;
-    expect(chunks.length).toBeGreaterThanOrEqual(1_000);
-    const total = chunks.reduce((sum, c) => sum + c.content.length, 0);
-    expect(total).toBeLessThan(1_000_000 + 9 * src.length);
+    const added = chunks.reduce(
+      (sum, c) => sum + (c.content.startsWith('[') ? c.content.indexOf('\n\n') + 2 : 0),
+      0,
+    );
+    // Both sides of the allowance: it grows with the file, and it ends.
+    expect(added).toBeGreaterThan(1_000_000 + 6 * src.length);
+    expect(added).toBeLessThan(1_000_000 + 8 * src.length);
     expect(chunks[0]!.content.startsWith(`[doc.md > ${title} > a]\n\n`)).toBe(true);
     expect(chunks.at(-1)!.content.startsWith('[')).toBe(false);
   });
