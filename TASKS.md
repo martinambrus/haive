@@ -1789,7 +1789,7 @@ PRE-EXISTING. MEASURED 2026-12-25 on rs_test_gl: step 12 `create_pr` submitted o
 
 ### T955 · bug · The allowance watch announces a Claude allowance back while the limit that refused is not in the snapshot
 
-status: open · filed: 2026-12-25T21:33Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: fix · P3 · owner decision 2026-12-25 night: file it as its own fix (from T721 item 15)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:34Z · last: 2026-12-25T21:34Z · (base main) · was: open · filed: 2026-12-25T21:33Z by TASKS_01@DESKTOP-IUBG9OP · kind: fix · P3 · owner decision 2026-12-25 night: file it as its own fix (from T721 item 15)
 
 PRE-EXISTING. `worker/src/usage-window/allowance-watch.ts` ~:68-72 declares a Claude allowance back as soon as the next usage snapshot reads under 80%, even when the limit that refused the request is not in the snapshot: the Extra plan now reports only the weekly window (owner 2026-12-25), and a spend cap or any other refusal never shows there. `notify` mode then sends a false "allowance back" notice and `auto` re-runs the refused work up to 3 times. On the same rate-limit path a snapshot taken BEFORE the 429 still counts as recovery, while the server-error path already requires a newer one (~:115). Fix direction: count a recovery only from a snapshot newer than the refusal, and only when the window that refused (or, when the refusal names no window in the snapshot, a reset time the refusal itself gave) has moved; otherwise keep waiting and say so. Controls: a refusal with only a weekly window under 80% and a snapshot older than the refusal does not announce; a newer snapshot after a real reset does; the server-error path unchanged.
 
