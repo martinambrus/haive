@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { describe, it, expect } from 'vitest';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
 import type { StepContext, StepApplyArgs } from '../../step-definition.js';
 
@@ -88,6 +91,95 @@ describe('11b hasKbToCommit (shouldRun gate)', () => {
     // A global promotion writes NO file, so there is nothing on disk to commit.
     expect(hasKbToCommit({ written: [], investigationWritten: 'global-kb:abc123' })).toBe(false);
     expect(hasKbToCommit(null)).toBe(false);
+  });
+});
+
+describe('11b shouldRun', () => {
+  const KB = '.haive-data/knowledge_base';
+  // What a Retry of the learning step reports when it wrote nothing new.
+  const noChange = { written: [], deleted: [], investigationWritten: null, kbSync: null };
+  let seed: string;
+
+  // One committed page, built once; every test copies it.
+  beforeAll(async () => {
+    seed = await initRepo();
+    await mkdir(path.join(seed, KB), { recursive: true });
+    await writeFile(path.join(seed, KB, 'API_REFERENCE.md'), '# API\n', 'utf8');
+    await git(seed, ['add', '-A']);
+    await git(seed, ['commit', '-m', 'seed']);
+  });
+
+  afterAll(async () => {
+    await rm(seed, { recursive: true, force: true });
+  });
+
+  /** A repository with one committed page, and a task whose worktree it is, unless told otherwise. */
+  async function setup(opts: { worktree?: boolean } = {}) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kb-commit-'));
+    await cp(seed, dir, { recursive: true });
+    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    const taskId = randomUUID();
+    const worktree = opts.worktree === false ? {} : { worktreePath: dir };
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId,
+      stepId: '01-worktree-setup',
+      round: 0,
+      output: worktree,
+    });
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId,
+      stepId: '11-phase-8-learning',
+      round: 0,
+      output: noChange,
+    });
+    const ctx = { ...stubCtx, taskId, workspacePath: dir, db: fake.db } as unknown as StepContext;
+    return { dir, ctx };
+  }
+
+  const shouldRun = async (
+    opts: { worktree?: boolean },
+    change: (dir: string) => Promise<void>,
+  ): Promise<boolean> => {
+    const { dir, ctx } = await setup(opts);
+    try {
+      await change(dir);
+      return await kbCommitStep.shouldRun!(ctx);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('runs on an edit left in the worktree, though the learning step reports no change', async () => {
+    const edited = await shouldRun({}, (dir) =>
+      writeFile(path.join(dir, KB, 'API_REFERENCE.md'), '# API\n\nNew.\n', 'utf8'),
+    );
+    expect(edited).toBe(true);
+    const added = await shouldRun({}, async (dir) => {
+      await mkdir(path.join(dir, '.haive-data/learnings'), { recursive: true });
+      await writeFile(path.join(dir, '.haive-data/learnings/x.md'), '# x\n', 'utf8');
+    });
+    expect(added).toBe(true);
+  });
+
+  it('stays skipped when the knowledge folders are clean', async () => {
+    const outside = await shouldRun({}, (dir) =>
+      writeFile(path.join(dir, 'README.md'), '# changed\n', 'utf8'),
+    );
+    expect(outside).toBe(false);
+  });
+
+  it('stays skipped, without failing, when the worktree is already gone', async () => {
+    const gone = await shouldRun({}, (dir) => rm(dir, { recursive: true, force: true }));
+    expect(gone).toBe(false);
+  });
+
+  it('leaves the repository root alone when the task has no worktree', async () => {
+    const root = await shouldRun({ worktree: false }, (dir) =>
+      writeFile(path.join(dir, KB, 'API_REFERENCE.md'), '# Mine\n', 'utf8'),
+    );
+    expect(root).toBe(false);
   });
 });
 

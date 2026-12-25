@@ -132,8 +132,14 @@ function detectStub(
   };
 }
 
+/** Accepts the skill write records and holds none. */
+const noRecords = {
+  insert: () => ({ values: async () => {} }),
+  select: () => ({ from: () => ({ where: async () => [] }) }),
+};
+
 const ctxFor = (repo: string): StepContext =>
-  ({ repoPath: repo, logger: { info: () => {} } }) as unknown as StepContext;
+  ({ repoPath: repo, logger: { info: () => {} }, db: noRecords }) as unknown as StepContext;
 
 describe('skillRepairStep.apply', () => {
   let repo: string;

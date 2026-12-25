@@ -14,7 +14,7 @@ import { jsonrepair } from 'jsonrepair';
 import type { DetectResult, FormSchema } from '@haive/shared';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
-import { sanitizeKbRelPath } from './_kb-write.js';
+import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
 import { recordKbWrites } from './_stage-record.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
@@ -1599,32 +1599,32 @@ export function kbIndexMarkdown(routed: RoutedEntry[], projectName: string | nul
 
   if (core.length > 0) {
     lines.push('## Core Files', '');
-    for (const r of core) lines.push(`- ${r.relPath} - ${r.entry.title}`);
+    for (const r of core) lines.push(kbIndexLine(r.relPath, r.entry.title));
     lines.push('');
   }
   if (tech.length > 0) {
     lines.push('## Tech Patterns', '');
-    for (const r of tech) lines.push(`- ${r.relPath} - ${r.entry.title}`);
+    for (const r of tech) lines.push(kbIndexLine(r.relPath, r.entry.title));
     lines.push('');
   }
   if (best.length > 0) {
     lines.push('## Best Practices', '');
-    for (const r of best) lines.push(`- ${r.relPath} - ${r.entry.title}`);
+    for (const r of best) lines.push(kbIndexLine(r.relPath, r.entry.title));
     lines.push('');
   }
   if (anti.length > 0) {
     lines.push('## Anti-Patterns', '');
-    for (const r of anti) lines.push(`- ${r.relPath} - ${r.entry.title}`);
+    for (const r of anti) lines.push(kbIndexLine(r.relPath, r.entry.title));
     lines.push('');
   }
   if (quick.length > 0) {
     lines.push('## Quick References', '');
-    for (const r of quick) lines.push(`- ${r.relPath} - ${r.entry.title}`);
+    for (const r of quick) lines.push(kbIndexLine(r.relPath, r.entry.title));
     lines.push('');
   }
   if (topic.length > 0) {
     lines.push('## Topics', '');
-    for (const r of topic) lines.push(`- ${r.relPath} - ${r.entry.title}`);
+    for (const r of topic) lines.push(kbIndexLine(r.relPath, r.entry.title));
     lines.push('');
   }
   return lines.join('\n');

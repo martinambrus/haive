@@ -26,13 +26,33 @@ interface KbCommitApply {
   message: string;
 }
 
+/** The worktree 01-worktree-setup made for this task, or undefined when it has none. */
+async function loadWorktreePath(ctx: StepContext): Promise<string | undefined> {
+  const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+  return (prev?.output as { worktreePath?: string } | null)?.worktreePath;
+}
+
 /** Resolve the worktree the learning phase wrote into (mirrors 10-gate-3-commit /
  *  11-phase-8-learning): the worktree path from 01-worktree-setup, falling back to
  *  the repo workspace when there is no worktree row. */
 async function resolveWorkspace(ctx: StepContext): Promise<string> {
-  const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
-  const out = prev?.output as { worktreePath?: string } | null;
-  return out?.worktreePath ?? ctx.workspacePath;
+  return (await loadWorktreePath(ctx)) ?? ctx.workspacePath;
+}
+
+/** `git status` over the knowledge trees: modified and untracked files alike. */
+async function knowledgeStatus(workspace: string) {
+  const status = await gitRun(workspace, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '-z',
+    '--',
+    ...KB_PATHSPECS,
+  ]);
+  if (status.code !== 0) {
+    throw new Error(`git status failed in ${workspace}: ${status.stderr || status.stdout}`);
+  }
+  return parsePorcelainZ(status.stdout);
 }
 
 interface LearningCommitOutput {
@@ -73,11 +93,16 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     autoSubmitDefaults: true,
   },
 
-  // Accepted KB sync edits need a commit even when the learning list is empty.
-  // Global-only promotions and captures with no local changes skip this gate.
+  // Accepted KB sync edits need a commit even when the learning list is empty. A Retry of the
+  // learning step can report no change while an earlier run's edits are still uncommitted, so a
+  // dirty knowledge tree in the worktree runs this too. Global-only promotions and captures that
+  // leave the trees clean skip it, and a task with no worktree never looks at the repository root.
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const learning = await loadPreviousStepOutput(ctx.db, ctx.taskId, '11-phase-8-learning');
-    return hasKbToCommit((learning?.output as LearningCommitOutput | null) ?? null);
+    if (hasKbToCommit((learning?.output as LearningCommitOutput | null) ?? null)) return true;
+    const worktree = await loadWorktreePath(ctx);
+    if (worktree === undefined || !(await requireUsableGit(worktree))) return false;
+    return (await knowledgeStatus(worktree)).length > 0;
   },
 
   async detect(ctx: StepContext): Promise<KbCommitDetect> {
@@ -96,18 +121,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     // Porcelain over the KB pathspecs surfaces both modified (` M`) and untracked
     // (`??`) files — a first-time investigation file is untracked, so `git diff`
     // would miss it. The 3-char status prefix is stripped for the display path.
-    const status = await gitRun(workspacePath, [
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '-z',
-      '--',
-      ...KB_PATHSPECS,
-    ]);
-    if (status.code !== 0) {
-      throw new Error(`git status failed in ${workspacePath}: ${status.stderr || status.stdout}`);
-    }
-    const entries = parsePorcelainZ(status.stdout);
+    const entries = await knowledgeStatus(workspacePath);
     const lines = entries.map((e) =>
       e.oldPath === undefined ? `${e.x}${e.y} ${e.path}` : `${e.x}${e.y} ${e.oldPath} -> ${e.path}`,
     );

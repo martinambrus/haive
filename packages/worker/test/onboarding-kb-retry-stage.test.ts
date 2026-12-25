@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { logger } from '@haive/shared';
+import { KB_WRITES_EVENT, logger } from '@haive/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
@@ -98,15 +98,15 @@ describe('a Retry of 08 before the onboarding commit', () => {
       formValues: { selectedTopics: selected, rerouteGlobal: [] },
       llmOutput,
     } as never);
-    fake.patch(schema.taskSteps, rowId, { output });
+    fake.patch(schema.taskSteps, context.taskStepId, { output });
     return output;
   };
 
   /** What a Retry does to the row: the output of the run being discarded goes. */
   const retry = () => fake.patch(schema.taskSteps, rowId, { output: null });
 
-  const commit = () =>
-    postOnboardingStep.apply(ctx(), {
+  const commit = (context: StepContext = ctx()) =>
+    postOnboardingStep.apply(context, {
       detected: { hasGit: true },
       formValues: { commit: true, commitMessage: 'onboard' },
     } as never);
@@ -492,5 +492,75 @@ describe('a Retry of 08 before the onboarding commit', () => {
   ])('keeps a page $case', async (c) => {
     const files = await headAfter(c.run, c.before ?? (async () => undefined), c.after);
     expect(files).toContain(`${KB}/legacy-notes.md`);
+  });
+
+  /** An onboarding task of its own with an empty 08 row, `day` days into the month. */
+  const newTask = (over: { repositoryId: string; type?: string; day: number }) => {
+    const id = randomUUID();
+    const taskStepId = randomUUID();
+    fake.insert(schema.tasks, {
+      id,
+      userId,
+      repositoryId: over.repositoryId,
+      type: over.type ?? 'onboarding',
+      createdAt: new Date(Date.UTC(2026, 0, over.day)),
+    });
+    fake.insert(schema.taskSteps, {
+      id: taskStepId,
+      taskId: id,
+      stepId: '08-knowledge-acquisition',
+      round: 0,
+      output: null,
+    });
+    return ctx({ taskId: id, taskStepId });
+  };
+
+  it('commits the pages an earlier onboarding of the repository wrote and never committed', async () => {
+    const repositoryId = randomUUID();
+    const earlier = newTask({ repositoryId, day: 1 });
+    const later = newTask({ repositoryId, day: 2 });
+    const first = await acquire(firstRun, firstSelected, earlier);
+    const second = await acquire(secondRun, secondSelected, later);
+    expect((await commit(later)).commitPerformed).toBe(true);
+    const files = await headFiles();
+    const pages = [...first.written, ...second.written].map((w) =>
+      posix.relative(repo, w.filePath),
+    );
+    expect(files).toEqual(expect.arrayContaining([...pages, `${KB}/INDEX.md`]));
+    expect((await danglingIndexLinks()).filter((p) => p !== `${KB}/personal-notes.md`)).toEqual([]);
+    expect(files).not.toContain(`${KB}/personal-notes.md`);
+    // The earlier run's removal of the page it moved is not taken over.
+    expect(files).toContain(`${KB}/legacy-notes.md`);
+  });
+
+  it('takes no page of another task or one that does not qualify', async () => {
+    const repositoryId = randomUUID();
+    const record = (context: StepContext, ...add: string[]) =>
+      fake.insert(schema.taskEvents, {
+        id: randomUUID(),
+        taskId: context.taskId,
+        eventType: KB_WRITES_EVENT,
+        payload: { add, remove: [] },
+        createdAt: new Date(),
+      });
+    const earlier = newTask({ repositoryId, day: 1 });
+    const later = newTask({ repositoryId, day: 2 });
+    const linked = ['other-repo', 'not-onboarding', 'later-task', 'gone'];
+    for (const name of linked) await writeFile(join(repo, KB, `${name}.md`), `# ${name}\n`);
+    record(newTask({ repositoryId: randomUUID(), day: 1 }), `${KB}/other-repo.md`);
+    record(newTask({ repositoryId, type: 'workflow', day: 1 }), `${KB}/not-onboarding.md`);
+    record(newTask({ repositoryId, day: 3 }), `${KB}/later-task.md`);
+    await acquire(secondRun, secondSelected, later);
+    const index = await readFile(join(repo, KB, 'INDEX.md'), 'utf8');
+    for (const name of linked) expect(index).toContain(`- ${name}.md - `);
+    await rm(join(repo, KB, 'gone.md'));
+    await writeFile(join(repo, KB, 'unlinked.md'), '# Created after 08 ran\n');
+    await writeFile(join(repo, 'outside.md'), '# Outside\n');
+    record(earlier, 'outside.md', `${KB}/../../outside.md`, `${KB}/gone.md`, `${KB}/unlinked.md`);
+    expect((await commit(later)).commitPerformed).toBe(true);
+    const files = await headFiles();
+    expect(files).toContain(`${KB}/logging-notes.md`);
+    for (const name of [...linked, 'unlinked']) expect(files).not.toContain(`${KB}/${name}.md`);
+    expect(files).not.toContain('outside.md');
   });
 });

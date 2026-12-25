@@ -210,10 +210,13 @@ happens (`onboarding.kb_writes`), and 07 each quarantine move and the legacy REA
 (`onboarding.agent_moves`), both hidden from the activity feed (`_stage-record.ts`), and 12 stages
 those with what the current outputs record: a page an earlier run wrote is committed whether that run
 finished or failed part-way, also when the later run does not write it again, since it stays on disk
-and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word,
-and a replayed quarantine move keeps the move rules above. 09_3 records every page its agent changed
-before it verifies them, so an edit it refuses is committed too, also when a retried run finds it there
-and changes nothing, and a page the agent deletes is recorded as a removal. 09_3 also keeps the
+and in `INDEX.md`. A cancelled onboarding leaves the same pages behind, so 12 also stages a page that
+an earlier onboarding task of the same repository recorded writing, when the current `INDEX.md` links it
+and it is a file on disk inside the KB tree. Nothing else of that task is taken: a page it moved or
+removed stays as HEAD has it. 12's existence and absence checks give a later run's move or removal
+the last word, and a replayed quarantine move keeps the move rules above. 09_3 records every page its
+agent changed before it verifies them, so an edit it refuses is committed too, also when a retried run
+finds it there and changes nothing, and a page the agent deletes is recorded as a removal. 09_3 also keeps the
 knowledge base as it stood before each agent run (`onboarding.kb_review_baseline`, with the invocation
 id), so a run that failed or was cancelled before apply still counts: 12 stages the pages that differ
 from that baseline and were last written between the run's start and its end. Only an end the worker
@@ -226,8 +229,10 @@ one between the failed run and it is, and a failed run with no later dispatch ta
 as `alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
 earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
 how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
-later run renders it differently. Skills an earlier run of 09_5 or 09_5b
-wrote are not recorded this way. A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
+later run renders it differently. 09_5 and 09_5b record each skill they write
+(`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
+repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
+A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there
 between our own steps). `commitRecorded` (`_stage-paths.ts`) reads `HEAD` into a private
