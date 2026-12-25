@@ -1422,10 +1422,12 @@ of the step that judges it. Directories, formats, the mask policy and the 64 KiB
 an unmarked step (`pickTemplatePersonas` serves both readers), and a link or a submodule anywhere in
 the path refuses the file, as the worktree reader does. There is no fallback: a persona that is
 missing, refused, empty, unparsable, masked or over budget there fails the step, and so do a task
-with no recorded starting commit (root mode) and a base branch that no longer resolves. The pasted
-body says where it was read from. Retry does not move the recorded commit, so a persona added later
-needs a new task. Composition requires a worktree earlier in the list
-(`derivePromptStepComposable`), so a marked step without one is refused at Save and at admission.
+with no fork base recorded (root mode) and a fork point that cannot be established (a deleted base
+branch when setup recorded no commit, say). The pasted body says where it was read from. Retry does
+not move the recorded commit. The fork point moves forward only when the base branch is merged or
+rebased into the task branch, so otherwise a persona added later needs a new task. Composition
+requires a worktree earlier in the list (`derivePromptStepComposable`), so a marked step without one
+is refused at Save and at admission.
 A draft cannot set the flag. A worker that predates it ignores it and reads the worktree: deploy
 the worker before the API that stores it, and keep capable workers while a marked type or task
 exists.
