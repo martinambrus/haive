@@ -1516,9 +1516,35 @@ function commentIndex(content: string) {
     else if (c === '/' && content[i + 1] === '*') opens.push(i);
     else if (c === '*' && content[i + 1] === '/') closes.push(i);
   }
+  /** Start of the physical line containing the position just before `at`. */
+  const lineStart = (at: number): number => lines[lowerBound(lines, at + 1) - 1]!;
+  const runs = new Map<number, number>();
   return {
-    /** Start of the physical line containing the position just before `at`. */
-    lineStart: (at: number): number => lines[lowerBound(lines, at + 1) - 1]!,
+    lineStart,
+    /** The first `//` of the run of comment lines that ends with the line starting at `lineAt`, or -1
+     *  when that line is none. A line is read once, as many constructs can ask about the same one. */
+    lineRunStart: (lineAt: number): number => {
+      const walked: number[] = [];
+      let top = -1;
+      for (let at = lineAt; ;) {
+        const known = runs.get(at);
+        if (known !== undefined) {
+          if (known >= 0) top = known;
+          break;
+        }
+        const here = lineCommentAt(content, at);
+        if (here < 0) {
+          runs.set(at, -1);
+          break;
+        }
+        walked.push(at);
+        top = here;
+        if (at < 2) break;
+        at = lineStart(at - (content[at - 2] === '\r' && content[at - 1] === '\n' ? 2 : 1));
+      }
+      for (const at of walked) runs.set(at, top);
+      return top;
+    },
     /** `content.lastIndexOf('/*', at)` */
     openAtOrBefore: (at: number): number => opens[lowerBound(opens, at + 1) - 1] ?? -1,
     /** `content.indexOf('*\/', at)` */
@@ -1547,19 +1573,7 @@ function commentRunStart(
       while (before >= lineStart && /\s/.test(content[before]!)) before -= 1;
       if (before < lineStart) runStart = open;
     }
-  } else if (end > 0) {
-    let lineAt = index.lineStart(end);
-    runStart = lineCommentAt(content, lineAt);
-    while (runStart >= 0 && lineAt >= 2) {
-      const prevAt = index.lineStart(
-        lineAt - (content[lineAt - 2] === '\r' && content[lineAt - 1] === '\n' ? 2 : 1),
-      );
-      const prev = lineCommentAt(content, prevAt);
-      if (prev < 0) break;
-      runStart = prev;
-      lineAt = prevAt;
-    }
-  }
+  } else if (end > 0) runStart = index.lineRunStart(index.lineStart(end));
   return runStart < 0 || runStart === headerAt ? start : runStart;
 }
 

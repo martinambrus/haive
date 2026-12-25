@@ -414,6 +414,31 @@ describe('the names a chunk repeats', () => {
   });
 });
 
+describe('the comment above a construct', () => {
+  // Every construct asks what stands above its line, so a line's indentation, or a run of '//' lines
+  // above it, must be read once and not once for each construct on the line.
+  it('scales linearly over many functions on one indented line', () => {
+    expectLinear(
+      20_000,
+      (chars) =>
+        void extractCodeSections(' '.repeat(chars / 2) + rep('function a(){}', chars / 2), 'a.js'),
+      8,
+    );
+  });
+
+  it("scales linearly over many functions after a run of '//' lines in a block comment", () => {
+    expectLinear(
+      5_000,
+      (chars) =>
+        void extractCodeSections(
+          `/*\n${rep('//\n', chars / 2)}// */ ${rep('function a(){}', chars / 2)}`,
+          'a.ts',
+        ),
+      8,
+    );
+  });
+});
+
 // Each chunk repeats its section's header, so the headers of one file share an allowance.
 describe('the headers of one file', () => {
   const title = 'A'.repeat(4_000);
