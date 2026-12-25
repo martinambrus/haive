@@ -123,7 +123,9 @@ export async function refreshRubyVersions(db: Database): Promise<RefreshCliVersi
         target: schema.runtimeVersionCache.runtime,
         set: { fetchError: message, updatedAt: new Date() },
       })
-      .catch(() => {});
+      .catch((recordErr) =>
+        log.warn({ err: recordErr, runtime }, 'failed to record ruby version refresh error'),
+      );
     return { ok: false, refreshed: [], errors: [{ name: runtime, error: message }] };
   }
 }

@@ -34,6 +34,16 @@ describe('groupRefreshFailures', () => {
     ]);
   });
 
+  it('names a source once when several of its errors share a reason', () => {
+    const error = 'Database operation failed';
+    expect(
+      groupRefreshFailures([
+        { name: 'price:database', error },
+        { name: 'price:database', error },
+      ]),
+    ).toEqual([{ names: ['price:database'], error }]);
+  });
+
   it('keeps reasons that are not identical apart', () => {
     expect(
       groupRefreshFailures([

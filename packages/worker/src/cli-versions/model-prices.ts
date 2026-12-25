@@ -62,7 +62,11 @@ interface DesiredRow {
  *  Three feeds, not two, because the vendors publish in three incompatible shapes: a
  *  price document (LiteLLM), a catalog API (OpenRouter), and — for Ollama — nothing at
  *  all except a figure on each model's own page. */
-export async function refreshModelPrices(db: Database): Promise<RefreshCliVersionsJobResult> {
+export async function refreshModelPrices(
+  db: Database,
+  /** This run's OpenRouter catalog refresh. */
+  catalog?: RefreshCliVersionsJobResult,
+): Promise<RefreshCliVersionsJobResult> {
   // Global kill-switch. OFF means no feed is fetched at all and every stored rate stays
   // exactly as it is, which is the posture an install on negotiated rates wants once it
   // has entered its own. Deliberately a clean no-op rather than an error: nothing is
@@ -148,6 +152,11 @@ export async function refreshModelPrices(db: Database): Promise<RefreshCliVersio
       const cache = await db.query.openrouterModelCache.findFirst({
         where: eq(schema.openrouterModelCache.name, 'openrouter'),
       });
+      // A failed catalog fetch keeps the previous models, and syncing them again would report old
+      // rates as synced just now. This run's outcome decides when given: its error may not have
+      // reached the cache, and the cache's error may be another run's.
+      const catalogError = catalog ? catalog.errors[0]?.error : cache?.fetchError;
+      if (catalogError) throw new Error(catalogError);
       const models = cache?.models ?? [];
       if (models.length === 0) {
         // Not an error: an empty catalog is the documented degraded state (the picker

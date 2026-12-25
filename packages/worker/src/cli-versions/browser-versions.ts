@@ -132,7 +132,9 @@ async function refreshOne(
         target: schema.browserVersionCache.browser,
         set: { fetchError: message, updatedAt: new Date() },
       })
-      .catch(() => {});
+      .catch((recordErr) =>
+        log.warn({ err: recordErr, browser }, 'failed to record browser version refresh error'),
+      );
     return { ok: false, refreshed: [], errors: [{ name: browser, error: message }] };
   }
 }

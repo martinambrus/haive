@@ -40,8 +40,9 @@ async function refresh(path = '/pricing/refresh', role: 'admin' | 'user' | null 
   });
 }
 
+let fake: ReturnType<typeof createFakeDb>;
 beforeEach(() => {
-  const fake = createFakeDb({
+  fake = createFakeDb({
     users: schema.users,
     refreshRuns: schema.refreshRuns,
     cliModelPrices: schema.cliModelPrices,
@@ -384,5 +385,48 @@ describe('manual prompt-tier pricing', () => {
   )('refuses invalid manual tier edits %j', async (tiers) => {
     const res = await save(tiers);
     expect(res.status).toBe(400);
+  });
+});
+
+describe('concurrent manual price writes', () => {
+  it.each(['codex', null])('leave one live rate for provider %s', async (provider) => {
+    const token = await signAccessToken({ sub: ADMIN, role: 'admin', tv: 0 });
+    const save = (inputRate: number) =>
+      app.request('/pricing/prices', {
+        method: 'POST',
+        headers: { cookie: `${ACCESS_COOKIE}=${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          modelKey: 'model',
+          rates: {
+            inputRate,
+            outputRate: 1,
+            cacheReadRate: null,
+            cacheWriteRate: null,
+            cacheWrite1hRate: null,
+          },
+        }),
+      });
+    // Hold the first insert until the second request reaches the database. Unserialized, it
+    // closes rows before the first one exists; serialized, it waits on the lock.
+    let release!: () => void;
+    const secondArrived = new Promise<void>((resolve) => (release = resolve));
+    let updates = 0;
+    fake.hooks.beforeUpdate = (table) => {
+      if (table === schema.cliModelPrices && ++updates === 2) release();
+    };
+    fake.hooks.onWait = () => release();
+    fake.hooks.beforeInsert = async (table) => {
+      if (table !== schema.cliModelPrices) return;
+      fake.hooks.beforeInsert = null;
+      await secondArrived;
+    };
+
+    const responses = await Promise.all([save(1), save(2)]);
+
+    expect(responses.map((r) => r.status)).toEqual([201, 201]);
+    const rows = await fake.db.select().from(schema.cliModelPrices);
+    expect(rows.filter((r) => !r.effectiveTo)).toHaveLength(1);
+    expect(rows.filter((r) => r.effectiveTo)).toHaveLength(1);
   });
 });

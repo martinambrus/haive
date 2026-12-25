@@ -12,7 +12,7 @@ export function groupRefreshFailures(
     if (names) names.push(name);
     else byReason.set(error, [name]);
   }
-  return [...byReason].map(([error, names]) => ({ names, error }));
+  return [...byReason].map(([error, names]) => ({ names: [...new Set(names)], error }));
 }
 
 /** Which sources a refresh job could not update, and why. The error text arrives already
