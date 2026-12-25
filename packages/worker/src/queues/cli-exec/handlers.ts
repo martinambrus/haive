@@ -153,7 +153,7 @@ import {
 } from '../../sandbox/task-auth-volume.js';
 import { whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
-import { whileInvocationHeld } from '../cli-invocation-jobs.js';
+import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
 
 /** The auth volume a provider row owns. Both users here (the pre-login chown and sign-out)
  *  must agree with what a task actually mounts, so they resolve it through the same shared
@@ -1820,16 +1820,18 @@ async function enforcePauseGate(
   throw new DelayedError();
 }
 
-/** Per-task agent cap, enforced at job pickup. Counts the task's currently-running
- *  CLI invocations (started, not ended/superseded) from the DB; if at/over the
- *  admin MAX_PARALLEL_AGENTS_PER_TASK cap, move this job back to delayed so its
- *  slot frees for other tasks/users, then throw DelayedError so BullMQ treats it
- *  as deferred (not failed) and redelivers it later. The cap read fails closed
- *  on an unavailable config store (the job is deferred, since the cap cannot be checked);
- *  every other error, a missing worker token, or the step_summary helper lets the job run
- *  rather than block, and so does a defer the store keeps refusing past `deferJob`'s window.
- *  The DB count is authoritative (no counter to leak); ended_at is set on
- *  every terminal outcome, so a finished agent stops counting against the cap. */
+/** Per-task agent cap, enforced at job pickup. Counts the task's currently-running CLI
+ *  invocations (started, not ended/superseded, with a handler of this worker on them); if at/over
+ *  the admin MAX_PARALLEL_AGENTS_PER_TASK cap, move this job back to delayed so its slot frees
+ *  for other tasks/users, then throw DelayedError so BullMQ treats it as deferred (not failed) and
+ *  redelivers it later. The cap read fails closed on an unavailable config store (the job is
+ *  deferred, since the cap cannot be checked); every other error, a missing worker token, or the
+ *  step_summary helper lets the job run rather than block, and so does a defer the store keeps
+ *  refusing past `deferJob`'s window.
+ *  ended_at is set on every terminal outcome, so a finished agent stops counting. A started row no
+ *  handler holds runs no agent (one left by a throw before the run's try, or by a dead worker), and
+ *  counting it would defer its own redelivery for good. In-process, like the queue's single
+ *  worker. */
 async function enforceTaskAgentCap(
   db: Database,
   payload: CliExecJobPayload,
@@ -1871,6 +1873,7 @@ async function enforceTaskAgentCap(
           isNotNull(schema.cliInvocations.startedAt),
           isNull(schema.cliInvocations.endedAt),
           isNull(schema.cliInvocations.supersededAt),
+          inArray(schema.cliInvocations.id, heldInvocationIds()),
         ),
       );
     running = rows[0]?.n ?? 0;

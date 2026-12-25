@@ -368,6 +368,24 @@ is a step a pass of this process holds (`stepAdvanceHeld`): a continuation that 
 wave records the run, sets the workspace up and only then queues it, with the row still
 `waiting_cli`. The lost run never started, so its re-dispatch charges no orphan budget.
 
+A run that started and was then lost is ended by the same sweep (`endLostStepRuns`), before that
+recovery, which reads a started run as a live worker and would leave the step waiting until a restart
+or a Retry. The cli-exec handler stamps `started_at` and can then throw while it loads provider
+secrets or the git identity, before the `try` that records a failure: both attempts fail and the row
+stays started and unended. A job that dies without recording its run (a spent stall limit, a failed
+completion write) leaves the same row. The per-task agent cap (`enforceTaskAgentCap`) counts only the
+started rows a handler of this worker is on, so such a row cannot defer its own redelivery for good.
+For the current `waiting_cli` row of a `running` task, a run
+started before the cutoff is ended with exit -1 once no cli-exec job names it, no handler of this
+worker holds it (`invocationHeld`, asked again after docker answers) and no sandbox carries its
+`haive.invocation.id` label; a queue or docker read that fails leaves it alone. It is not
+re-dispatched: the step fails as it does when the handler records the failure, and Retry runs it
+again. The pass closes the run's terminal stream, books the time since the start as idle
+(`foldOrphanedCliParkOnBoot`) and queues the continuation (`resumeStepIfLinked`); a queue that
+refuses it leaves a row whose runs have all ended, which the re-drive above takes. Boot does not
+use this pass: every started run belongs to the dead process there, and `recoverParkedStep` ends it
+as a worker-restart orphan, which is transient and re-dispatched.
+
 A `cancelled` task with a `task.cancelled` event five minutes old and no `task.cancel_finished` (the api commits the cancel before it queues the teardown) gets a CANCEL from the same sweep (`redriveCancelledTasks`), unless one is waiting, active or delayed; a finished or failed one in history does not count, since the finish record is what says the teardown ran, and the teardown is idempotent. The sweep waits for the newest `task.cancelled` event to be five minutes old, and the CANCEL job writes one of its own on every run that is not ignored (`markTaskCancelled`), so a teardown that keeps failing is re-driven at most once per five minutes (smoke case `rerunning-cancel`, `stalled-redrive-smoke.ts`). Each re-drive is a `task.cancel_redriven` event, and a task stops being re-driven after three (`CANCEL_REDRIVE_MAX`); cancellations older than seven days are not re-driven, since many predate the finish record. A task the re-drive no longer retries but that still holds a merge dir claim or records a resolver mid-merge phase
 (`pending`, `resolving`, `awaiting-guidance`, `squashing`) or a DAG level
 `activeConflict` in its integration worktree is given up instead (`abandonCancelledTeardowns`, started by the same sweep without being awaited, one pass at a time, since its dir locks can wait behind a long merge): capped with its last re-drive older than the cutoff, or with its `task.cancelled` event older than seven days whatever its re-drive count. Giving up keeps the CANCEL teardown's guard: it supersedes the task's runs, kills its cli sandboxes and goes on only when the listing shows none left, or the task keeps its claims for the next pass. Then it reports the merges left open (a failure stops there, with nothing released, and a later pass tries again), writes a `task.cancel_finished` event with `abandoned: true` and its reason (`re-drive cap reached` or `cancelled before the re-drive window`), and only then runs the claim release, the plan-merge discard and the re-sync, each logged and passed over when it fails. The event comes before the release because it is what frees the dir: a cancelled task with that record holds no claim (`liveClaimHolder`), so a pass cut off after it leaves only stale rows that the next claimer takes over. A re-drive whose CANCEL the queue refuses gives its `task.cancel_redriven` event back, so a queue outage never counts toward the cap. A task with a CANCEL waiting, active or delayed is left to it.
@@ -1750,4 +1768,5 @@ Boot's `reconcileUnenqueuedStepSummaries` now shares `redriveStepSummaries` with
 budget holds, finite retry policy, scratch cleanup and rollback are described in
 [Step summaries](step-summaries.md). It also ends a started recap whose job and sandbox
 are both gone, and never re-runs it.
-This pass never changes recovery of a step-linked invocation.
+This pass never changes recovery of a step-linked invocation; a lost started one is ended by
+`endLostStepRuns` (above).

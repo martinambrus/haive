@@ -1168,7 +1168,7 @@ async function assertUserAuthReady(db: Database, provider: CliProviderRecord): P
 export { tryJsonParse } from './invocation-format.js';
 
 export async function resumeStepIfLinked(
-  payload: CliExecJobPayload,
+  payload: Pick<CliExecJobPayload, 'invocationId' | 'taskId' | 'taskStepId' | 'userId'>,
   _success: boolean,
   _errorMessage: string | null,
 ): Promise<void> {

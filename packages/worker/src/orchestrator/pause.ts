@@ -98,7 +98,8 @@ export function pauseParkMessage(scope: PauseScope): string {
  *  The "settled" test for a paused task's runtime. Pause deliberately lets the run in flight
  *  finish, and that run may be driving this very task's DDEV/app container, so the runner must
  *  not be reclaimed out from under it. Fail-safe — an error answers "still busy", which keeps
- *  the runner rather than risking a reap mid-run. Same predicate `enforceTaskAgentCap` counts. */
+ *  the runner rather than risking a reap mid-run. `enforceTaskAgentCap` counts these rows too, but
+ *  only those a handler of this worker is on. */
 export async function hasLiveCliInvocation(db: Database, taskId: string): Promise<boolean> {
   try {
     const rows = await db
