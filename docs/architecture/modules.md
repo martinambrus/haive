@@ -1526,6 +1526,10 @@ module applies at the next upgrade or an explicit build of the one-shot above.
   They cannot be edited or fetched from the page. Fetching an unsupported stored kind returns 400
   `module_source_kind_unsupported`. This does not change registry package installation through
   `pnpm module`, generated module provenance, or channel packaging.
+- A stored token belongs to the origin (scheme, host, port) it was entered for. An edit that moves the
+  URL to another origin with a blank token field answers 400 `module_source_token_origin` and writes
+  nothing: the dialog asks to enter the token again or clear it. A stored registry row has no URL, so
+  the same applies when its token would move to a git URL. Edits on the same origin keep the token.
 - The access token is install-wide per source, stored by `SecretsService` in `system_secrets`
   under `module_source:<id>:token`, and never returned: responses carry `hasToken`. A blank token
   on edit keeps the stored one; an explicit clear removes it. Every add, edit, delete, fetch and

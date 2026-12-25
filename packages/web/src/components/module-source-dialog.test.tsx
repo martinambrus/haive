@@ -86,6 +86,34 @@ describe('install source dialog with real React and DOM events', () => {
     );
     expect(api.updateModuleSource.mock.calls[0]![1]).not.toHaveProperty('token');
   });
+  it('asks for the token again or a clear once the URL moves to another origin', () => {
+    mount({ mode: 'edit', source });
+    const asks = () => screen.queryByText(/enter the token again or clear it/);
+    const keepHint = () => screen.getByText(/Leave blank to keep/).closest('.hidden');
+    for (const url of ['https://example.com/other.git', 'https://EXAMPLE.com:443/alpha.git', '']) {
+      change('HTTPS repository URL', url);
+      expect(asks(), url).toBeNull();
+      expect(keepHint(), url).toBeNull();
+    }
+    for (const url of [
+      'https://other.example.com/alpha.git',
+      'https://example.com:8443/alpha.git',
+    ]) {
+      change('HTTPS repository URL', url);
+      expect(asks(), url).toBeTruthy();
+      expect(keepHint(), url).toBeTruthy();
+    }
+    change('Access token', crypto.randomUUID());
+    expect(asks()).toBeNull();
+    change('Access token', '');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Clear stored token' }));
+    expect(asks()).toBeNull();
+  });
+  it('asks nothing of a source that holds no token', () => {
+    mount({ mode: 'edit', source: { ...source, hasToken: false } });
+    change('HTTPS repository URL', 'https://other.example.com/alpha.git');
+    expect(screen.queryByText(/enter the token again or clear it/)).toBeNull();
+  });
   it('offers only a Git repository when adding a source', async () => {
     mount({ mode: 'add' });
     expect(screen.queryByRole('option', { name: 'Registry package' })).toBeNull();
