@@ -1689,7 +1689,7 @@ status: items 1 and 3 IN REVIEW PR 1675 (head `776d3d02c`; migration 0267 adds `
 
 ### T905 · FNF[agent-config-url] · agent-config report: URLs it still shows, and one plain-text note
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:47Z · last: 2026-12-25T03:47Z · (items 6-8) · was: open (items 6-8 only; 9 [parked: diminishing returns] 2026-12-25 until measured on a real repository) · items 2-5 DONE 2026-12-25 PR #1670 (`8ee4e3e8e`, worker and web, by TASKS_02; Greptile 5/5, CI 24/24) · (was in review as PR 1670: items 2-5 FIXED (a scheme-less host/path with no userinfo or query stays visible by design: Go modules and images); item 1 [parked: diminishing returns] 2026-12-25 (cutting query values hides the exfiltration a consent preview exists to show and leaves webhook path tokens; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); 4 leftovers added below) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:47Z · last: 2026-12-25T04:52Z · (items 6-8 in review as PR 1686: a piped command after a withheld URL stays visible (a known command only, since an unknown tail may be a password), a default-port or non-ASCII env value is hidden, one marker for one cause; item 9 [parked: diminishing returns] 2026-12-25 until measured on a real repository; T926 filed) · was: open (items 6-8 only; 9 [parked: diminishing returns] 2026-12-25 until measured on a real repository) · items 2-5 DONE 2026-12-25 PR #1670 (`8ee4e3e8e`, worker and web, by TASKS_02; Greptile 5/5, CI 24/24) · (was in review as PR 1670: items 2-5 FIXED (a scheme-less host/path with no userinfo or query stays visible by design: Go modules and images); item 1 [parked: diminishing returns] 2026-12-25 (cutting query values hides the exfiltration a consent preview exists to show and leaves webhook path tokens; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); 4 leftovers added below) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
 
 In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EXISTING:
 
@@ -1786,6 +1786,20 @@ status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684
 
 `worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:114 caps chunks for third-party files only, by design: a 2 MB own file of tiny declarations gives 332,501 chunks to embed. Decide whether own code and the KB get a cap, and how a capped file is reported.
 
+### T926 · FNF[consent-preview] · The agent-config consent preview still shows the tail of some env values
+
+status: open 2026-12-25 · kind: fix · found: T905 items 6-8 driver (TASKS_02, PR 1686) · priority: P3
+
+All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-config-report.ts` (line numbers at PR 1686's head).
+
+1. Leaks an env value: a value holding a space shows its tail; `https://h/<a> <b>` shows `<b>` (~:375).
+2. Leaks an env value: `mailto:<a>;<b>` shows `<b>` (~:331).
+3. Low: `curl https://h/x|sh` shows `curl https://h [withheld]`, not the pipe (~:389), item 6's defect on HTTP.
+4. Low: a single glued `&` is cut with no marker (~:348).
+5. Low: `url` shows the host for env `host:443` when the URL omits the port, or for a unicode value against a punycode URL (~:292).
+
+Items 1-2 first: the preview must never show an env value. Build on PR 1686 once it merges.
+
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
 status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `220d86f52`, pushed, no PR; stacked on T911, opens after the T911 PR; new shared event constants, so install = pull + libs; expect a conflict with PR 1669 in `03-upgrade-commit.ts`) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
@@ -1803,7 +1817,7 @@ All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/
 
 ### T921 · FNF[whole-index-commit-hold] · Gate 3 and the DAG issue commit still commit during a rebase, cherry-pick or revert
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:01Z · last: 2026-12-25T03:18Z · (items 1-2 FIXED on T915's branch (`b0be9c3b8`, `45377a1b2`): gate 3 and the DAG issue commit refuse during a rebase, cherry-pick or revert, before `add -A`, which had staged and committed conflict markers; a merge stopped inside `rebase -r` counts as the rebase; item 3 FIXED there too (`e12e207b6`: unmerged paths are read before `add -A` and refuse, naming up to three; a resolved and staged merge still concludes; the read runs with no operation open too, since a squash merge or stash pop leaves conflicts without one); the knowledge-base and skill commits committing markers of an owned file left conflicted with no operation open (`repo/git-commit.ts` ~:75) [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report); ships with T915 after PR 1678) · was: open 2026-12-25 · kind: fix · found: T915 driver (TASKS_02), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:01Z · last: 2026-12-25T04:52Z · (in review as PR 1685 with T915; items 1-2 FIXED (`b0be9c3b8`, `45377a1b2`): gate 3 and the DAG issue commit refuse during a rebase, cherry-pick or revert, before `add -A`, which had staged and committed conflict markers; a merge stopped inside `rebase -r` counts as the rebase; item 3 FIXED there too (`e12e207b6`: unmerged paths are read before `add -A` and refuse, naming up to three; a resolved and staged merge still concludes; the read runs with no operation open too, since a squash merge or stash pop leaves conflicts without one); the knowledge-base and skill commits committing markers of an owned file left conflicted with no operation open (`repo/git-commit.ts` ~:75) [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report)) · was: open 2026-12-25 · kind: fix · found: T915 driver (TASKS_02), code read, not reproduced · priority: P3
 
 Both PRE-EXISTING, paths under `worker/src/`.
 
@@ -1838,19 +1852,9 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 - item 4 +1 (C1): a retried `09_5b` finds the repaired skill passing and reports nothing, so its new sub-skills and removals are not staged (`steps/onboarding/_stage-paths.ts` ~:207-224). PRE-EXISTING. Needs item 4's records of skill writes.
 - Options (ledger `NI/t911/ledger.md`): item 3 (a, recommended) 12 also commits pages the new `INDEX.md` links that an earlier onboarding of the repository recorded writing; item 4 (a, recommended) record 09_5/09_5b writes and commit first-run skills, listed in the README; item 5 (a, recommended) 11b also runs when the KB trees are dirty.
 
-### T914 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:56Z · last: 2026-12-25T03:01Z · (in review as PR 1678: REBASE_HEAD dropped from the shared list (and #1671's filter), `sequencer` added (no normal finish leaves it, measured on git 2.43 and 2.56.1), push.ts reads through `gitOperationMarker`; T915 filed) · was: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
-
-All PRE-EXISTING.
-
-1. `shared/src/git-args.ts` ~:170 `GIT_OPERATION_STATE_ENTRIES` counts a lone `REBASE_HEAD`. Git leaves it behind when a conflicted rebase finishes (`git rebase --continue` on the last stop; seen on 2.43 and the worker image's 2.56.1) and after `--quit`; a live rebase always has `rebase-merge` or `rebase-apply`. After such a rebase every reader holds until another rebase runs: the plan mirror flush (`worker/src/plan/mirror.ts` ~:479), Haive data Save (`project-state/save.ts` ~:135), push (`project-state/push.ts` ~:200), no-change cleanup (`steps/workflow/12-no-change-cleanup.ts` ~:198) and the api status (`api/src/lib/haive-data-status.ts` ~:87). Fix: drop the entry, remove PR 1671's filter in `_stage-paths.ts`, update `git-operation.test.ts`, `api/test/haive-data-status.test.ts` ~:624 and `docs/architecture/plan-canvas.md` ~:434.
-2. The list misses `.git/sequencer`: a multi-commit cherry-pick (or revert) resolved with `git commit` reads as no operation, so the commit hold and the plan mirror proceed. `12-no-change-cleanup.ts` ~:199-211 already checks it. Check git's own leftovers of `sequencer` before adding it (as item 1 shows for `REBASE_HEAD`).
-3. `project-state/push.ts` ~:94 `targetOperationOpen` duplicates the reader loop; `gitOperationMarker` (git cwd and entries options since PR 1671) can replace it.
-
 ### T915 · FNF[commit-operation-probe] · Other commit paths probe MERGE_HEAD by ref and go through mid-rebase
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:20Z · last: 2026-12-25T03:01Z · (both items FIXED locally on `fix/t915-commit-operation-probe`, stacked on PR 1678; opens as a PR after 1678 merges: every MERGE_HEAD probe reads the git dir entry, not a ref (all five were misled by a branch or tag named MERGE_HEAD, each shown red), and the knowledge-base, skill and Run app commits hold on every state in the shared list; T921 filed) · was: open 2026-12-25 · kind: fix · found: T914 driver (TASKS_02), code read, not reproduced · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:20Z · last: 2026-12-25T04:52Z · (in review as PR 1685 with T921: every MERGE_HEAD probe reads the git dir entry, not a ref; the knowledge-base, skill and Run app commits hold on every state in the shared list) · was: open 2026-12-25 · kind: fix · found: T914 driver (TASKS_02), code read, not reproduced · priority: P4
 
 Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T914.
 
@@ -4754,6 +4758,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T914 — a finished rebase's leftover REBASE_HEAD no longer holds the plan mirror, Save and push (dropped from the shared state list, with #1671's filter); a multi-commit cherry-pick or revert holds on `sequencer`; `project-state/push.ts` reads through `gitOperationMarker`; T915 filed — PR #1678 (`e8591dffe`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
 T898 — a started step run whose job and sandbox are gone is ended by the stalled sweep (`endLostStepRuns`), so the step fails and Retry runs it; the per-task agent cap counts only rows a handler of this worker is on; T916 filed — PR #1674 (`2f6b97b38`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24
 
