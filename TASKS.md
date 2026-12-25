@@ -1786,7 +1786,7 @@ PRE-EXISTING, admin-only. `packages/api/src/modules/sources.ts` ~:234: editing a
 
 ### T937 · FNF[secret-follows-destination] · Stored secrets that survive a change of the host they are sent to
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:37Z · last: 2026-12-25T12:37Z · (same rule as T936, decided by TASKS_02: a change of destination origin with the secret field blank is refused with "enter it again or clear it"; same-origin edits keep it) · was: open 2026-12-25 · kind: fix bundle · found: T936 driver (TASKS_02, PR 1707), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:37Z · last: 2026-12-25T13:27Z · (in review as PR 1709: all three FIXED with one shared origin rule in `@haive/shared`; the test browser does reach external hosts (default bridge, measured), so item 3 was a real path; T941 filed; [parked: diminishing returns] 2026-12-25: after Redis loss the mail host is reseeded from env while the stored password stays (operator input only; `shared/src/config/config.service.ts` ~:914; owner rule 2026-11-14; resume on a user report)) · (same rule as T936, decided by TASKS_02: a change of destination origin with the secret field blank is refused with "enter it again or clear it"; same-origin edits keep it) · was: open 2026-12-25 · kind: fix bundle · found: T936 driver (TASKS_02, PR 1707), code read · priority: P3
 
 All PRE-EXISTING:
 
@@ -1809,6 +1809,22 @@ Paths under `packages/worker/src/step-engine/steps/onboarding/`, all PRE-EXISTIN
 1. Reproduced: a person's knowledge page is committed with its uncommitted edits when a legacy file of the same name was moved to `legacy/` (`_stage-paths.ts` ~:150-153).
 2. Code read: 09_3's appends and 08's merges record the whole file, so a person's earlier uncommitted edits in it are committed too (`09_3-qa-review.ts` ~:546-553).
 3. Code read: 01_5 overwrites an existing `.ripgreprc` without asking (`01_5-ripgrep-config.ts` ~:263-264).
+
+### T940 · FNF[ddev-runner-replace-followups] · DDEV runner replacement leftovers from the T903 live check
+
+status: open 2026-12-25 · kind: fix bundle · found: TASKS_01 live check of PR #1697 (evidence `.claude/tmp/codex-run/NIGHT-1224/t903-live/` on DESKTOP-IUBG9OP) · priority: P3
+
+Paths under `packages/worker/src/`:
+
+1. The Browser-tab ensure passes no `emitProgress`, so the snapshot and recreate steps are invisible there (`queues/runtime-ensure-queue.ts`, runtimeContext).
+2. In a step ensure, DDEV's first snapshot line replaces "Saving the database before recreating the runner with updated mounts…" before the 2.5 s heartbeat writes it (`withDdevProgress` in `step-engine/steps/workflow/_app-runtime.ts`, `reconcileDdevAccess` in `sandbox/ddev-runner.ts`).
+3. PRE-EXISTING mechanism, more frequent since #1697: access snapshots keep one `haive-access-<task>-N` backup by design (`docs/architecture/ddev-runtime.md` ~:26) and nothing prunes it when the task is cancelled or deleted, so it stays in the repository's `.ddev/db_snapshots` (3.6 MB in the check). #1697 sends every pre-#1697 runner through this path once.
+
+### T941 · FNF[provider-key-follows-base-url] · A CLI provider's stored key follows a changed base URL
+
+status: open 2026-12-25 · kind: fix · found: T937 driver (TASKS_02, PR 1709) · priority: P3
+
+PRE-EXISTING, same class as T936/T937. Editing `ANTHROPIC_BASE_URL` (or another provider base URL) in a CLI provider's env vars keeps the stored provider key, and the next run sends it to the new host (`packages/api/src/routes/cli-providers.ts` ~:822, `packages/worker/src/queues/cli-exec/handlers.ts` ~:398). Fix with the shared origin rule from PR 1709. Connected, low: `packages/worker/docker/ddev-runner/browser-login.js` ~:66 types the app login wherever `loginUrl` redirects, and `start-browser-desktop.sh` ~:83 in the same folder ignores certificate errors.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
@@ -4715,9 +4731,9 @@ All low unless marked.
 
 ## Done
 
-T932 — reviewer persona checks compare a symlinked agents folder as a link (also under core.symlinks=false), the task-start warning reads the starting commit, and the composer names a judging step whose tick a draft dropped — PR #1704 (`f4cbe643e`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (a failed git read is not reported as a missing persona, a tick moved twice is owed once, the start check's fixture built once), CI 24/24; worker, web. Install: worker restart and web hot reload; no migration. T935 split out; one low parked (an agents directory replaced by an unrelated plain file lists every judging persona as added).
+T932 — reviewer persona checks compare a symlinked agents folder as a link (also under core.symlinks=false), the task-start warning reads the starting commit, and the composer names a judging step whose tick a draft dropped — PR #1704 (`f4cbe643e`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (a failed git read is not reported as a missing persona, a tick moved twice is owed once, the start check's fixture built once), CI 24/24; worker, web. INSTALLED 2026-12-25 13:17Z by TASKS_01 (healthy). T935 split out; one low parked (an agents directory replaced by an unrelated plain file lists every judging persona as added).
 
-T903 — security: runner mounts match the agent sandbox (existing runners are replaced on their next ensure, a DDEV runner saving its database first) — PR #1697 (`9191f9ea8`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker, docs. INSTALLED 2026-12-25 ~13:05Z by TASKS_01 (pull 47690f6c8, worker restarted, healthy). Live check (DDEV runner replacement, app runner on an old runner) in progress by TASKS_01, results by 15:30Z. A follow-up question for the in-browser IDE is with the owner.
+T903 — security: runner mounts match the agent sandbox (existing runners are replaced on their next ensure, a DDEV runner saving its database first) — PR #1697 (`9191f9ea8`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker, docs. INSTALLED 2026-12-25 ~13:05Z by TASKS_01 (pull 47690f6c8, worker restarted, healthy). LIVE CHECK 2026-12-25 by TASKS_01: data path PASSED (a pre-merge DDEV runner was replaced with `haive.runner.mounts=2` and its row survived, twice; an old app runner was replaced with its worktree gitfile masked); the "Saving the database…" status text never showed (filed as T940 item 2). A follow-up question for the in-browser IDE is with the owner.
 
 T917 — a task-type prompt step can be marked "Judges the change": it reads its `{{agent:id}}` personas from the task's starting commit with no fallback, needs a worktree step before it, and gate 2 lists edits to its personas (owner decision 103); composer LIVE CHECK PASSED 2026-12-25 ~11:33Z by TASKS_01 (steps 1-4: the option, the needs-worktree refusal with no row written, the stored key across reloads; step 5 needs a live agent run; evidence `.claude/tmp/codex-run/NIGHT-1224/t917-live/` on that PC); the browser's missing id/name warning on the prompt step's checkboxes is fixed in PR 1704; follow-ups T932; owner question on hiding the worktree's CLAUDE.md/AGENTS.md from judging steps queued with TASKS_01 — PR #1695 (`f22bd6de6`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (one stale gate 2 test fixed); shared, api, web and worker, no migration, deploy the worker with or before the api
 
