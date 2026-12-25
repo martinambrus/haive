@@ -1785,6 +1785,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 
 
 PRE-EXISTING. `packages/worker/src/sandbox/ide-runner.ts` ~:505 and `packages/worker/src/terminal/terminal-session-manager.ts` ~:457 use only part of the agent sandbox's mount rules. Details are kept off the public board.
 
+### T949 · bug · A task in manual mode without a pull request parks its last step as waiting for one
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T19:57Z · last: 2026-12-25T19:57Z · (base main) · kind: fix · found by TASKS_01 in the T817 live check
+
+PRE-EXISTING. MEASURED 2026-12-25 on a throwaway rs_test_gl task in manual mode (`auto_continue = false`) whose step 12 chose remove_only: `13-pr-wait` returns no form without a PR (`step-engine/steps/workflow/13-pr-wait.ts` ~:96-100, its comment: "a non-PR task never enters waiting_pr"), but manual mode pauses every formless step on a synthesized Continue form (`step-runner.ts` ~:4474-4481), and the `waiting_form` hand-off applies the step's `parkTaskStatus` regardless of which form parked (`queues/task-queue.ts` ~:2719-2727). The task shows as `waiting_pr` with no PR, and the PR poller picks it up every tick, records "missing repository, PR number, or credential for polling" as its poll error and logs a warning (`queues/pr-poll-queue.ts` ~:117-118, :169-175) until the person clicks Continue. Fix direction: apply `parkTaskStatus` only when the step's own form parked, never for the synthesized manual-mode confirm. Control: manual mode, no PR: step 13 parks as `waiting_user` and the poller skips it; with a PR it still parks as `waiting_pr`; auto mode unchanged.
+
 ### T948 · bug · Two pull requests opened at once on one repository fail the second step
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:30Z · last: 2026-12-25T19:30Z · (base main; handed over by TASKS_01) · was: open 2026-12-25T19:30Z · kind: fix · found by TASKS_01 in the T814 live check
