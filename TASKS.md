@@ -1803,6 +1803,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:39Z · last: 
 
 PRE-EXISTING. `packages/worker/src/terminal/terminal-container.ts` ~:771-784 writes `/haive/mcp.json` as `node` into a root-owned `/haive` in task and repository terminals of claude-family CLIs; the write fails silently, and nothing passes `--mcp-config` to the CLI there, so Haive's MCP servers are never offered in those terminals. Fix: write the file where the shell user can (or as root, then chown) and point the CLI at it the way the agent sandbox does; fail loudly if it cannot be written. Control: a claude-code terminal's CLI lists Haive's MCP servers.
 
+### T952 · bug · CI flake: onboarding swap test drops a rename made in the run's last millisecond
+
+status: open · filed: 2026-12-25T20:33Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 (T933 author; open PRs #1720/#1723 touch the same file) · kind: fix · P2 (flakes main's worker shard 1)
+
+REGRESSION of T933 (#1716). MEASURED 2026-12-25: `test/onboarding-commit-bytes.test.ts` > "a rename a 09_3 run made and never applied" > "keeps both pages of a swap while legacy-notes.md, edited since, is left out" failed in 2 of ~14 `Unit tests (worker 1/2)` runs since 18:00Z (main at 49e4a771a, run 51835138032; PR #1725, run 51837355544), same runner image 20261207.648 and git 2.56.1 as the passing runs; 5/5 local passes. Received warnings: "07-generate-files detect output missing, skipping" and "no generated files found to stage" (:864). Cause: `stampedIn` in `step-engine/steps/onboarding/_stage-paths.ts` ~:330-337 tests `at <= window.to`, where `at` is a file's `ctimeMs` (sub-millisecond fraction) and `window.to` is `endedAt.getTime()` (whole millisecond, ~:518-524). The test renames the pages and stamps `endedAt: new Date()` right after (:858-859); when both fall in the same millisecond the rename's ctime reads as after the run, so the swap is not attributed to it. Fix direction: treat `to` as covering its whole millisecond (`Math.floor(at) <= window.to`, or `at < window.to + 1`), plus a deterministic unit control with a fractional ctime in the run's last millisecond (fails before, passes after). Production exposure is small (a run's end is stamped after the CLI exits), the test flake is not.
+
 ### T951 · security · Host git hardening for nested repositories
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T20:17Z · last: 2026-12-25T20:17Z · (base main) · kind: security · found: T946 driver (TASKS_02, PR 1730), measured on git 2.43 and 2.56 · priority: P1
