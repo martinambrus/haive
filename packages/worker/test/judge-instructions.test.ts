@@ -11,6 +11,7 @@ import {
   JUDGE_LIMITS,
   judgedBlockDigest,
   judgeInstructionMounts,
+  fitAgentMirror,
   planJudgeInstructions,
   withJudgedInstructions,
   type JudgeLimits,
@@ -449,6 +450,33 @@ describe('the instruction files a judging step loads', () => {
     expect(result.startAgents.map((a) => [a.rel, a.files.map((f) => f.name)])).toEqual([
       ['.agents/agents', ['small.md']],
     ]);
+  });
+
+  it('charges the starting agent definitions only to a CLI that is given them', async () => {
+    for (const id of ['a', 'b', 'c']) await put(tree, `.agents/agents/${id}.md`, 'x'.repeat(100));
+    await asStart();
+    await put(tree, '.agents/agents/a.md', 'edited\n');
+    // The directory mount holds the 300 starting bytes and the change copy 7 more: the same
+    // definitions, kept for a CLI that reads them from its home, are not charged a second time.
+    const result = await plan({ totalBytes: 400 });
+    expect(result.startAgents[0]?.files).toHaveLength(3);
+    const mirror = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ containerPath: `/m/${i}`, content: 'x'.repeat(30) }));
+    expect(() => fitAgentMirror(result, mirror(3))).not.toThrow();
+    expect(() => fitAgentMirror(result, mirror(4))).toThrow('too large to mount');
+  });
+
+  it("counts a CLI's agent mirror toward the mount limit", async () => {
+    for (const id of ['a', 'b']) await put(tree, `.agents/agents/${id}.md`, `${id}\n`);
+    await asStart();
+    await put(tree, '.agents/agents/a.md', 'edited\n');
+    // A directory holding two starting files, and the change copy: four mounts.
+    const result = await plan({ mounts: 5 });
+    const file = (i: number) => ({ containerPath: `/m/${i}`, content: 'x' });
+    expect(() => fitAgentMirror(result, [file(0)])).not.toThrow();
+    expect(() => fitAgentMirror(result, [file(0), file(1)])).toThrow(
+      'too many instruction files to mount',
+    );
   });
 
   it('writes no path that could close the block or name a file to read', async () => {

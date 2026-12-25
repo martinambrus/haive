@@ -155,6 +155,9 @@ export interface JudgeInstructionPlan {
   /** What each changed agent directory held at the start, for a CLI that reads none from the
    *  worktree. */
   startAgents: { rel: string; files: { name: string; content: string }[] }[];
+  /** What the limits leave for an agent mirror, which only exec knows it emits: `startAgents` is
+   *  charged to neither limit until it is. */
+  budget: { bytes: number; mounts: number };
 }
 
 type Kind = 'file' | 'dir' | 'link' | 'other';
@@ -508,6 +511,7 @@ export async function planJudgeInstructions(args: {
     changed: [],
     namesAgentPath: false,
     startAgents: [],
+    budget: { bytes: 0, mounts: 0 },
   };
   let total = 0;
   const spend = (content: string): void => {
@@ -635,7 +639,10 @@ export async function planJudgeInstructions(args: {
     return parts.join('\n');
   };
 
-  /** The markdown files directly in a directory at the start, links left out. */
+  /** The markdown files directly in a directory at the start, links left out. Kept for a mirror
+   *  that a CLI may never get, so they are charged to the plan only when exec emits one
+   *  (`fitAgentMirror`); this bound only keeps what is read in hand. */
+  let agentBytes = 0;
   const ownDefinitions = async (dir: string): Promise<{ name: string; content: string }[]> => {
     const found: { name: string; content: string }[] = [];
     for (const name of await start.children(dir)) {
@@ -644,7 +651,12 @@ export async function planJudgeInstructions(args: {
       if (entry?.type !== 'blob' || entry.mode === '120000' || !name.endsWith('.md')) continue;
       if (entry.size > limits.agentFileBytes || (await masked(rel))) continue;
       const content = (await start.read(rel)).toString('utf8');
-      spend(content);
+      agentBytes += Buffer.byteLength(content);
+      if (agentBytes > limits.totalBytes) {
+        throw new JudgeInstructionsError(
+          'the instruction files that differ are too large to mount',
+        );
+      }
       found.push({ name, content });
     }
     return found;
@@ -834,7 +846,19 @@ export async function planJudgeInstructions(args: {
   if (pasted > limits.pasteBytes) {
     throw new JudgeInstructionsError('the removed instruction files are too large to quote');
   }
+  plan.budget = { bytes: limits.totalBytes - total, mounts: limits.mounts - mountCount };
   return plan;
+}
+
+/** Refuses an agent mirror that would take a plan past its limits: each file is one more mount. */
+export function fitAgentMirror(plan: JudgeInstructionPlan, files: SandboxExtraFile[]): void {
+  if (files.length > plan.budget.mounts) {
+    throw new JudgeInstructionsError('there are too many instruction files to mount');
+  }
+  const bytes = files.reduce((n, file) => n + Buffer.byteLength(file.content), 0);
+  if (bytes > plan.budget.bytes) {
+    throw new JudgeInstructionsError('the instruction files that differ are too large to mount');
+  }
 }
 
 /** What of a plan its prompt block says. Dispatch writes it into the prompt, so exec has to agree. */
@@ -1002,6 +1026,7 @@ export async function resolveJudgeInstructionMounts<
       (file) => agentMdMirrorFile(file.name, file.content, mirror.containerDir) ?? [],
     ),
   );
+  fitAgentMirror(plan, starting);
   return {
     spec: spec.repoMirrors
       ? { ...spec, repoMirrors: spec.repoMirrors.filter((mirror) => !stale.includes(mirror)) }
