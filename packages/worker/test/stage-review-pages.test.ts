@@ -172,11 +172,16 @@ describe('decideReviewPages: the millisecond a run ended', () => {
   const inLastMs = WINDOW.to + 0.5;
 
   it.each([
-    { case: 'write', page: 'fresh', atRetry: { ...old, fresh: 'F' }, at: stamp(inLastMs, BEFORE) },
+    {
+      case: 'write',
+      page: 'fresh',
+      atRetry: { ...old, fresh: 'F' } as Pages,
+      at: stamp(inLastMs, BEFORE),
+    },
     {
       case: 'rename',
       page: 'renamed',
-      atRetry: { personal: 'P', renamed: 'L' },
+      atRetry: { personal: 'P', renamed: 'L' } as Pages,
       at: stamp(BEFORE, inLastMs),
     },
   ])('counts a $case made in it', ({ page, atRetry, at }) => {
