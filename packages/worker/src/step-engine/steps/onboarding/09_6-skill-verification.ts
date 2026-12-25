@@ -11,7 +11,7 @@ import {
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, type Database } from '@haive/database';
 import type { FormSchema, InfoSection } from '@haive/shared';
 import { mapWithConcurrency, orderByDefaultPriority } from '@haive/shared';
 import {
@@ -22,11 +22,14 @@ import {
 import { resolveParallelCap } from '../../_parallel-cap.js';
 import { readFrontmatterFields } from '../_yaml-scalar.js';
 import { isSkillPathId, loadPreviousStepOutput, resolveTaskSkillTargetDirs } from './_helpers.js';
+import { loadSkillWrites } from './_stage-record.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 
 /** Fallback skills dir when no enabled CLI declares one — passed explicitly to
  *  resolveTaskSkillTargetDirs so verification always has somewhere to look. */
 const DEFAULT_PROJECT_SKILLS_DIR = '.claude/skills';
+
+const VERIFICATION_STEP_ID = '09_6-skill-verification';
 
 /** Generator step this verification re-runs when the user opts to regenerate
  *  broken/deficient skills (reviseLoop target). */
@@ -306,12 +309,28 @@ export function resolveGateCliChoice(args: {
   };
 }
 
+/** When the last Regenerate chosen at this step ended, or undefined for a task with none. */
+async function lastRegenerateAt(db: Database, taskId: string): Promise<Date | undefined> {
+  const rounds = await db
+    .select({ output: schema.taskSteps.output, endedAt: schema.taskSteps.endedAt })
+    .from(schema.taskSteps)
+    .where(
+      and(eq(schema.taskSteps.taskId, taskId), eq(schema.taskSteps.stepId, VERIFICATION_STEP_ID)),
+    );
+  const at = rounds.flatMap((row) =>
+    (row.output as { decision?: unknown } | null)?.decision === 'regenerate' && row.endedAt
+      ? [row.endedAt.getTime()]
+      : [],
+  );
+  return at.length > 0 ? new Date(Math.max(...at)) : undefined;
+}
+
 export const skillVerificationStep: StepDefinition<
   SkillVerificationDetect,
   SkillVerificationApply
 > = {
   metadata: {
-    id: '09_6-skill-verification',
+    id: VERIFICATION_STEP_ID,
     workflowType: 'onboarding',
     index: 12,
     title: 'Skill verification',
@@ -329,16 +348,25 @@ export const skillVerificationStep: StepDefinition<
     const generatedIds = Array.isArray(written)
       ? written.map((skill) => skill.id).filter(isSkillPathId)
       : [];
+    // A Retry nulls that output, so the skills an earlier run wrote are known only by record. A
+    // Regenerate replaced the library, so what was written before one is not asked about again.
+    const recordedIds = (
+      await loadSkillWrites(ctx.db, ctx.taskId, await lastRegenerateAt(ctx.db, ctx.taskId))
+    )
+      .filter((record) => record.dirs.some((dir) => skillTargetDirs.includes(dir)))
+      .map((record) => record.id)
+      .filter(isSkillPathId);
     const cap = await resolveParallelCap();
 
-    // Generation's final output is cumulative. Include its IDs even when every mirror
-    // has disappeared; discovering only from disk would silently pass an empty library.
+    // Generation's final output is cumulative. Include its IDs, and the recorded ones, even
+    // when every mirror has disappeared; discovering only from disk would silently pass an
+    // empty library.
     // Disk IDs also retain verification of pre-existing skills and legacy runs with no output.
     const idsByDir = await mapWithConcurrency(skillTargetDirs, cap, (dir) =>
       listSkillDirs(ctx.repoPath, dir),
     );
     const diskIds = new Set(idsByDir.flat());
-    const allIds = dedupe([...generatedIds, ...diskIds]).sort();
+    const allIds = dedupe([...generatedIds, ...recordedIds, ...diskIds]).sort();
     const absentSkillIds = allIds.filter((id) => !diskIds.has(id));
 
     const pairs: { dir: string; id: string }[] = [];

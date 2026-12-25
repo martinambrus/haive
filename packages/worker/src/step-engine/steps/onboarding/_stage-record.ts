@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { and, eq, inArray, lt } from 'drizzle-orm';
+import { and, eq, gt, inArray, lt } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   AGENT_MOVES_EVENT,
@@ -37,6 +37,7 @@ async function loadRecords<T>(
   db: Database,
   taskIds: string | string[],
   eventType: string,
+  after?: Date,
 ): Promise<T[]> {
   const rows = await db
     .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
@@ -45,6 +46,7 @@ async function loadRecords<T>(
       and(
         inArray(schema.taskEvents.taskId, [taskIds].flat()),
         eq(schema.taskEvents.eventType, eventType),
+        after ? gt(schema.taskEvents.createdAt, after) : undefined,
       ),
     );
   // Oldest first, so the latest record of a path wins.
@@ -132,8 +134,12 @@ export async function recordSkillWrite(ctx: StepContext, write: SkillWrite): Pro
   );
 }
 
-export async function loadSkillWrites(db: Database, taskId: string): Promise<SkillWrite[]> {
-  return loadRecords<SkillWrite>(db, taskId, SKILL_WRITES_EVENT);
+export async function loadSkillWrites(
+  db: Database,
+  taskId: string,
+  after?: Date,
+): Promise<SkillWrite[]> {
+  return loadRecords<SkillWrite>(db, taskId, SKILL_WRITES_EVENT, after);
 }
 
 export async function recordAgentMoves(

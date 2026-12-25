@@ -2,6 +2,7 @@ import type { Dirent } from 'node:fs';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { SKILL_WRITES_EVENT } from '@haive/shared';
 import { lstatNoFollow, readdirNoFollow } from '@haive/shared/fs-safe';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { verifyFilesStep } from '../src/step-engine/steps/onboarding/07_5-verify-files.js';
@@ -35,6 +36,7 @@ function world(cliTargets: string[] = ['codex']) {
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     cliProviders: schema.cliProviders,
+    taskEvents: schema.taskEvents,
   });
   fake.insert(schema.tasks, { id: TASK, userId: USER, type: 'onboarding', repositoryId: null });
   fake.insert(schema.cliProviders, {
@@ -125,6 +127,50 @@ it('09_6 checks only the latest generation round and refuses unsafe stored IDs',
     ['.agents/skills', 'current', false],
     ['.gemini/skills', 'current', false],
   ]);
+});
+
+it('09_6 flags a skill only an earlier 09_5 run of the task wrote', async () => {
+  const { ctx, generated, fake } = world(['codex', 'gemini']);
+  generated(['current']);
+  const record = (taskId: string, id: string, dirs: string[]) =>
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: SKILL_WRITES_EVENT,
+      payload: { dirs, id, slugs: [], description: id },
+    });
+  record(TASK, 'first-run', ['.agents/skills']);
+  // Not asked of: a destination no longer maintained, an id no directory can hold, another task.
+  record(TASK, 'elsewhere', ['.claude/skills']);
+  record(TASK, '../escape', ['.agents/skills']);
+  record(CLI, 'foreign', ['.agents/skills']);
+  const detected = await skillVerificationStep.detect!(ctx);
+  expect(detected.absentSkillIds).toEqual(['current', 'first-run']);
+  expect(detected.missingFileIds).toEqual(['current', 'first-run']);
+});
+
+it('09_6 asks again only about skills written since the last Regenerate', async () => {
+  const { ctx, generated, fake } = world();
+  generated(['current']);
+  fake.insert(schema.taskSteps, {
+    taskId: TASK,
+    stepId: '09_6-skill-verification',
+    round: 0,
+    output: { decision: 'regenerate' },
+    endedAt: new Date('2026-01-02T00:00:00Z'),
+  });
+  for (const [id, at] of [
+    ['replaced', '2026-01-01T00:00:00Z'],
+    ['retried-since', '2026-01-03T00:00:00Z'],
+  ]) {
+    fake.insert(schema.taskEvents, {
+      taskId: TASK,
+      eventType: SKILL_WRITES_EVENT,
+      payload: { dirs: ['.agents/skills'], id, slugs: [], description: id },
+      createdAt: new Date(at!),
+    });
+  }
+  const detected = await skillVerificationStep.detect!(ctx);
+  expect(detected.absentSkillIds).toEqual(['current', 'retried-since']);
 });
 
 it('09_6 still discovers existing skills without a generation output', async () => {

@@ -21,6 +21,7 @@ it('offers enabled fix CLIs by oldest creation, then lower id', async () => {
   const fake = createFakeDb({
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
     cliProviders: schema.cliProviders,
   });
   for (const [id, enabled, createdAt] of [
