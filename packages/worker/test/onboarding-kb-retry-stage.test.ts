@@ -390,6 +390,7 @@ describe('a Retry of 08 before the onboarding commit', () => {
     run: { exitCode: number; durationMs: number | null; errorMessage?: string },
     beforeRetry: () => Promise<unknown>,
     afterRetry: () => Promise<unknown> = async () => undefined,
+    retryRun?: { exitCode: number; durationMs: number | null },
   ): Promise<string[]> => {
     const context = ctx({ taskStepId: reviewRow() });
     const dispatch = async () => {
@@ -408,8 +409,19 @@ describe('a Retry of 08 before the onboarding commit', () => {
       ...run,
     });
     await beforeRetry();
-    await dispatch();
+    const retry = await dispatch();
+    const retryStart = new Date(Date.now() - 1_000);
     await afterRetry();
+    if (retryRun) {
+      fake.insert(schema.cliInvocations, {
+        id: retry,
+        taskId,
+        startedAt: retryStart,
+        endedAt: new Date(Date.now() + 1_000),
+        supersededAt: null,
+        ...retryRun,
+      });
+    }
     await commit();
     return headFiles();
   };
@@ -435,9 +447,10 @@ describe('a Retry of 08 before the onboarding commit', () => {
       run: failed,
       before: removeAndWrite,
       after: () => writeFile(join(repo, KB, 'run-page.md'), '# By the retry\n'),
+      retry: failed,
     },
   ])('commits the removal of a page a 09_3 run that $case deleted', async (c) => {
-    const files = await headAfter(c.run, c.before, c.after);
+    const files = await headAfter(c.run, c.before, c.after, c.retry);
     expect(files).not.toContain(`${KB}/legacy-notes.md`);
   });
 
@@ -463,6 +476,17 @@ describe('a Retry of 08 before the onboarding commit', () => {
       case: 'moved by a failed run and edited by the person after the Retry was sent',
       run: failed,
       before: moveTo('renamed.md'),
+      after: () => writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n'),
+    },
+    {
+      case: 'moved and edited by a failed run, then edited by the person after the Retry was sent',
+      run: failed,
+      before: async () => {
+        await moveTo('renamed.md')();
+        await writeFile(join(repo, KB, 'renamed.md'), '# Edited by the run\n');
+        const inRun = new Date(Date.now() - 45_000);
+        await utimes(join(repo, KB, 'renamed.md'), inRun, inRun);
+      },
       after: () => writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n'),
     },
   ])('keeps a page $case', async (c) => {
