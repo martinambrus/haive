@@ -1475,6 +1475,11 @@ describe('agent config report', () => {
       (t: string) => ['bücher.example', `s${t}.bücher.example:443`],
       (t: string) => `https://a.s${t}.bücher.example/x`,
     ],
+    [
+      'a name written with ideographic stops',
+      (t: string) => ['bücher\u3002example', `s${t}.bücher.example:443`],
+      (t: string) => `https://s${t}\u3002bücher\u3002example/x`,
+    ],
   ])(
     'T926 keeps the MCP url host of an env value with %s beside a value in its origin',
     (_name, make, write) => {
