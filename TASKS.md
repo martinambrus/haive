@@ -1773,7 +1773,7 @@ PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
 ### T924 · FNF[rag-input-limits] · Learning trim is quadratic after a newline run; a long repository path may fail the RAG unique index
 
-status: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:37Z · last: 2026-12-25T04:37Z · (both items, reproduce first) · was: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
 
 Both PRE-EXISTING, paths under `packages/`.
 
