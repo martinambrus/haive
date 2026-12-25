@@ -4,7 +4,9 @@ import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   parseCommittedSnapshotRefs,
+  type CommittedSnapshotOmission,
   type CommittedSnapshotRef,
+  type CommittedSnapshotRefusal,
   taskScratchSubpath,
 } from '@haive/shared';
 import { logger as log, serializeError } from '@haive/shared/logger';
@@ -31,14 +33,64 @@ export const SNAPSHOT_LIMITS = {
   timeoutMs: 300_000,
 };
 export class CommittedSnapshotError extends Error {
-  constructor(cause?: unknown, message?: string) {
+  readonly refusal?: CommittedSnapshotRefusal;
+  constructor(cause?: unknown, message?: string, refusal?: CommittedSnapshotRefusal) {
     super(
       message ??
         'SNAPSHOT_INVALID: Committed snapshot is unavailable or invalid. Restore its recorded objects and inventory, or use Retry to start a new analysis generation.',
       { cause },
     );
     this.name = 'CommittedSnapshotError';
+    this.refusal = refusal;
   }
+}
+/** Repository names reach messages: quoted, escaped onto one line and capped. */
+function shownPath(value: string): string {
+  const quoted = JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (found) =>
+    found
+      .split('')
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+      .join(''),
+  );
+  if (quoted.length <= 300) return quoted;
+  return `${quoted.slice(0, 296).replace(/[\uD800-\uDBFF]$/, '')}..."`;
+}
+const shownBytes = (n: number) =>
+  n >= 1024 * 1024 && n % (1024 * 1024) === 0 ? `${n / (1024 * 1024)} MiB` : `${n} bytes`;
+const shownTime = (ms: number) => (ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`);
+
+function refused(
+  code: CommittedSnapshotRefusal['code'],
+  at?: string,
+  limit?: number,
+): CommittedSnapshotError {
+  const refusal: CommittedSnapshotRefusal = {
+    code,
+    ...(at ? { path: at } : {}),
+    ...(limit === undefined ? {} : { limit }),
+  };
+  const named = at ? shownPath(at) : null;
+  const max = limit ?? 0;
+  const detail: Record<CommittedSnapshotRefusal['code'], () => string> = {
+    byte_limit: () => `file ${named} takes the snapshot past the size limit of ${shownBytes(max)}`,
+    entry_limit: () => `the snapshot exceeds the limit of ${max} tree entries`,
+    depth_limit: () => `directory ${named} is past the depth limit of ${max} levels`,
+    time_limit: () => `the work passed the time limit of ${shownTime(max)}`,
+    object_limit: () =>
+      `the git object for ${named ?? 'the commit or root tree'} is over the limit of ${shownBytes(max)}`,
+    inventory_limit: () => `the file inventory is over the limit of ${shownBytes(max)}`,
+    unsupported_entry: () => `${named} has an unsupported git file mode`,
+    invalid_name: () => `${named} is not an allowed file name`,
+    invalid_object: () =>
+      `the git object for ${named ?? 'the commit or root tree'} is missing, malformed or corrupt`,
+    tree_changed: () =>
+      `${named ?? 'the root'} in the materialized snapshot tree is missing, extra or altered`,
+  };
+  return new CommittedSnapshotError(
+    undefined,
+    `SNAPSHOT_INVALID: Committed snapshot refused: ${detail[code]()}.`,
+    refusal,
+  );
 }
 export const isCommittedSnapshotFailure = (message: string | null | undefined) =>
   message?.startsWith('SNAPSHOT_INVALID:') === true ||
@@ -101,8 +153,12 @@ function snapshotFailure(error: unknown, taskId: string, refs: object): Error {
   const commitOid = (refs as { commitOid?: unknown }).commitOid;
   if (typeof commitOid === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commitOid))
     ids.commitOid = commitOid;
-  log.warn({ err: serializeError(error), taskId, ...ids }, 'Committed snapshot resolution failed');
-  return new CommittedSnapshotError(error);
+  const refusal = error instanceof CommittedSnapshotError ? error.refusal : undefined;
+  log.warn(
+    { err: serializeError(error), taskId, ...ids, ...(refusal ? { refusal } : {}) },
+    'Committed snapshot resolution failed',
+  );
+  return new CommittedSnapshotError(error, refusal ? (error as Error).message : undefined, refusal);
 }
 type Scope = Pick<CommittedSnapshotRef, 'userId' | 'repositoryId' | 'taskId'>;
 export interface SnapshotOptions {
@@ -116,6 +172,8 @@ export interface ResolvedCommittedSnapshot {
   workerRoot: string;
   subpath: string;
   tracked: ReadonlySet<string>;
+  /** Symlinks and submodules of the commit, none of which the tree holds. */
+  omissions: readonly CommittedSnapshotOmission[];
 }
 export interface ResolvedCommittedSnapshots {
   target: ResolvedCommittedSnapshot;
@@ -150,7 +208,7 @@ function budget(opts: SnapshotOptions) {
   const maxInventoryBytes = Math.min(limits.maxInventoryBytes, limits.maxEntries * 512);
   const deadline = Date.now() + limits.timeoutMs;
   const check = () => {
-    if (Date.now() >= deadline) throw new CommittedSnapshotError();
+    if (Date.now() >= deadline) throw refused('time_limit', undefined, limits.timeoutMs);
   };
   check();
   return { limits, maxInventoryBytes, check, signal: AbortSignal.timeout(limits.timeoutMs) };
@@ -160,7 +218,9 @@ function budget(opts: SnapshotOptions) {
  * .git descriptor. Every object is independently hashed, including trees and the commit itself. */
 async function withObjects<T>(
   opts: SnapshotOptions,
-  use: (git: (kind: string, oid: string, cap: number) => Promise<Buffer>) => Promise<T>,
+  use: (
+    git: (kind: string, oid: string, cap: number, at?: string) => Promise<Buffer>,
+  ) => Promise<T>,
   b: ReturnType<typeof budget>,
 ): Promise<T> {
   const dir = await openDirNoFollow(opts.repositoryRoot, '.git');
@@ -180,7 +240,7 @@ async function withObjects<T>(
       if (await lstatNoFollow(anchor, rel, { strict: true })) throw new CommittedSnapshotError();
     }
     let value!: T;
-    await runGitTool(dir, ['cat-file', '--batch-command'], {
+    const child = runGitTool(dir, ['cat-file', '--batch-command'], {
       signal: b.signal,
       interact: tracked(async (input, output) => {
         const chunks = output[Symbol.asyncIterator]();
@@ -201,7 +261,7 @@ async function withObjects<T>(
           }
           return Buffer.concat(parts, size);
         }
-        value = await use(async (kind, oid, cap) => {
+        value = await use(async (kind, oid, cap, at) => {
           b.check();
           if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new CommittedSnapshotError();
           input.write(`${kind === '-s' ? 'info' : 'contents'} ${oid}\n`);
@@ -214,20 +274,35 @@ async function withObjects<T>(
           const match = /^([0-9a-f]+) (commit|tree|blob) ([0-9]+)$/.exec(header);
           const size = Number(match?.[3]);
           if (!match || match[1] !== oid || !Number.isSafeInteger(size) || size < 0)
-            throw new CommittedSnapshotError();
+            throw refused('invalid_object', at);
           if (kind === '-s') {
-            if (match[2] !== 'blob') throw new CommittedSnapshotError();
+            if (match[2] !== 'blob') throw refused('invalid_object', at);
             return Buffer.from(String(size));
           }
-          if (match[2] !== kind || size > cap) throw new CommittedSnapshotError();
+          if (match[2] !== kind) throw refused('invalid_object', at);
+          if (size > cap) {
+            // A blob's cap is its recorded size, so only a commit or tree meets a limit.
+            if (kind === 'blob') throw refused('invalid_object', at);
+            throw refused('object_limit', at, cap);
+          }
           const data = await read(size);
           if ((await read(1))[0] !== 10 || objectHash(kind, data, oid.length) !== oid)
-            throw new CommittedSnapshotError();
+            throw refused('invalid_object', at);
           b.check();
           return data;
         });
       }),
     });
+    try {
+      await child;
+    } catch (error) {
+      const specific =
+        error instanceof SnapshotConsumerError ||
+        (error instanceof CommittedSnapshotError && error.refusal);
+      // The deadline kills the child, which then fails as an abort or a broken stream.
+      if (!specific && b.signal.aborted) throw refused('time_limit', undefined, b.limits.timeoutMs);
+      throw error;
+    }
     return value;
   } finally {
     await dialogue?.catch(() => undefined);
@@ -238,52 +313,65 @@ async function withObjects<T>(
 async function inventory(
   commitOid: string,
   opts: SnapshotOptions,
-  git: (kind: string, oid: string, cap: number) => Promise<Buffer>,
+  git: (kind: string, oid: string, cap: number, at?: string) => Promise<Buffer>,
   b: ReturnType<typeof budget>,
 ) {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commitOid)) throw new CommittedSnapshotError();
   const commit = await git('commit', commitOid, 1024 * 1024);
   const treeOid = /^tree ([0-9a-f]+)\n/.exec(commit.toString('utf8'))?.[1];
-  if (!treeOid || treeOid.length !== commitOid.length) throw new CommittedSnapshotError();
+  if (!treeOid || treeOid.length !== commitOid.length) throw refused('invalid_object');
   const entries: Entry[] = [];
+  const omissions: CommittedSnapshotOmission[] = [];
   let count = 0,
     bytes = 0;
   async function tree(oid: string, prefix: string, depth: number): Promise<void> {
     b.check();
-    if (depth > b.limits.maxDepth) throw new CommittedSnapshotError();
-    const raw = await git('tree', oid, Math.min(16 * 1024 * 1024, b.limits.maxEntries * 512));
+    const directory = prefix.slice(0, -1);
+    if (depth > b.limits.maxDepth) throw refused('depth_limit', directory, b.limits.maxDepth);
+    const cap = Math.min(16 * 1024 * 1024, b.limits.maxEntries * 512);
+    const raw = await git('tree', oid, cap, directory);
+    const names = new Set<string>();
     let pos = 0;
     while (pos < raw.length) {
-      if (++count > b.limits.maxEntries) throw new CommittedSnapshotError();
+      if (++count > b.limits.maxEntries)
+        throw refused('entry_limit', undefined, b.limits.maxEntries);
       const space = raw.indexOf(32, pos),
         nul = raw.indexOf(0, space + 1);
       if (space < pos || nul < space || nul + 1 + oid.length / 2 > raw.length)
-        throw new CommittedSnapshotError();
+        throw refused('invalid_object', directory);
       const mode = raw.subarray(pos, space).toString('ascii');
       const nameBytes = raw.subarray(space + 1, nul),
         name = nameBytes.toString('utf8');
-      if (!Buffer.from(name).equals(nameBytes) || name.includes('/') || !validPath(name))
-        throw new CommittedSnapshotError();
       const rel = prefix + name;
+      if (!Buffer.from(name).equals(nameBytes) || name.includes('/') || !validPath(name))
+        throw refused('invalid_name', rel);
+      // One name per tree, or a file or directory could stand where a link was omitted.
+      if (names.has(name)) throw refused('invalid_object', rel);
+      names.add(name);
       const child = raw.subarray(nul + 1, nul + 1 + oid.length / 2).toString('hex');
       pos = nul + 1 + oid.length / 2;
       if (mode === '40000') {
         await tree(child, rel + '/', depth + 1);
         continue;
       }
-      // Symlinks and gitlinks have no immutable regular-file view. Refuse rather than dereference.
-      if (mode !== '100644' && mode !== '100755') throw new CommittedSnapshotError();
-      const size = Number((await git('-s', child, 64)).toString('ascii').trim());
+      // Symlinks and gitlinks have no immutable regular-file view. Omit rather than dereference.
+      if (mode === '120000' || mode === '160000') {
+        omissions.push({ path: rel, kind: mode === '120000' ? 'symlink' : 'submodule' });
+        continue;
+      }
+      if (mode !== '100644' && mode !== '100755') throw refused('unsupported_entry', rel);
+      const size = Number((await git('-s', child, 64, rel)).toString('ascii').trim());
       bytes += size;
-      if (!Number.isSafeInteger(size) || size < 0 || bytes > b.limits.maxBytes)
-        throw new CommittedSnapshotError();
+      if (!Number.isSafeInteger(size) || size < 0) throw refused('invalid_object', rel);
+      if (bytes > b.limits.maxBytes) throw refused('byte_limit', rel, b.limits.maxBytes);
       entries.push({ path: rel, oid: child, mode, size });
     }
   }
   await tree(treeOid, '', 0);
-  entries.sort((a, c) => (a.path < c.path ? -1 : a.path > c.path ? 1 : 0));
-  if (new Set(entries.map((e) => e.path)).size !== entries.length)
-    throw new CommittedSnapshotError();
+  const byPath = (a: { path: string }, c: { path: string }) =>
+    a.path < c.path ? -1 : a.path > c.path ? 1 : 0;
+  entries.sort(byPath);
+  omissions.sort(byPath);
   const body = JSON.stringify({
     version: 1,
     userId: opts.scope.userId,
@@ -292,9 +380,12 @@ async function inventory(
     commitOid,
     treeOid,
     entries,
+    // Absent when empty, so a stored inventory without links still matches byte for byte.
+    ...(omissions.length ? { omissions } : {}),
   });
-  if (Buffer.byteLength(body) > b.maxInventoryBytes) throw new CommittedSnapshotError();
-  return { treeOid, entries, body };
+  if (Buffer.byteLength(body) > b.maxInventoryBytes)
+    throw refused('inventory_limit', undefined, b.maxInventoryBytes);
+  return { treeOid, entries, omissions, body };
 }
 
 /** All artifact IO is relative to the held storage owner, never a sandbox-chosen anchor. The
@@ -340,7 +431,7 @@ async function materialize(
   anchor: string,
   artifact: string,
   entries: Entry[],
-  git: (kind: string, oid: string, cap: number) => Promise<Buffer>,
+  git: (kind: string, oid: string, cap: number, at?: string) => Promise<Buffer>,
   b: ReturnType<typeof budget>,
 ) {
   const tree = `${artifact}/tree`;
@@ -356,7 +447,8 @@ async function materialize(
   );
   async function verify(dir: string, depth: number) {
     b.check();
-    if (depth > b.limits.maxDepth) throw new CommittedSnapshotError();
+    const at = dir.slice(tree.length + 1);
+    if (depth > b.limits.maxDepth) throw refused('depth_limit', at, b.limits.maxDepth);
     const directory = await lstatNoFollow(anchor, dir, { strict: true });
     if (
       directory?.kind !== 'directory' ||
@@ -364,29 +456,29 @@ async function materialize(
       ((directory.stats.mode & 0o777) !== 0o755 &&
         !(dir === tree && (directory.stats.mode & 0o777) === 0o700))
     )
-      throw new CommittedSnapshotError();
+      throw refused('tree_changed', at);
     const listing = await readdirNoFollow(anchor, dir, { strict: true });
-    if (!listing) throw new CommittedSnapshotError();
+    if (!listing) throw refused('tree_changed', at);
     for (const item of listing) {
       b.check();
-      if (++count > b.limits.maxEntries || !validPath(item.name))
-        throw new CommittedSnapshotError();
+      if (++count > b.limits.maxEntries)
+        throw refused('entry_limit', undefined, b.limits.maxEntries);
       const rel = `${dir}/${item.name}`;
+      const name = rel.slice(tree.length + 1);
+      if (!validPath(item.name)) throw refused('tree_changed', name);
       const info = await lstatNoFollow(anchor, rel, { strict: true });
       if (info?.kind === 'directory') {
-        const prefix = rel.slice(tree.length + 1) + '/';
-        if (!directories.has(prefix)) throw new CommittedSnapshotError();
+        if (!directories.has(name + '/')) throw refused('tree_changed', name);
         await verify(rel, depth + 1);
         continue;
       }
       if (info?.kind !== 'file' || info.stats.uid !== process.getuid?.())
-        throw new CommittedSnapshotError();
+        throw refused('tree_changed', name);
       bytes += info.stats.size;
-      if (bytes > b.limits.maxBytes) throw new CommittedSnapshotError();
-      const name = rel.slice(tree.length + 1),
-        expected = tracked.get(name);
+      if (bytes > b.limits.maxBytes) throw refused('byte_limit', name, b.limits.maxBytes);
+      const expected = tracked.get(name);
       if (!expected || (info.stats.mode & 0o7777) !== (expected.mode === '100755' ? 0o555 : 0o444))
-        throw new CommittedSnapshotError();
+        throw refused('tree_changed', name);
       const read = await readFileNoFollow(anchor, rel, { strict: true, maxBytes: expected.size });
       if (
         !read ||
@@ -394,7 +486,7 @@ async function materialize(
         read.data.length !== expected.size ||
         objectHash('blob', read.data, expected.oid.length) !== expected.oid
       )
-        throw new CommittedSnapshotError();
+        throw refused('tree_changed', name);
       seen.add(name);
     }
   }
@@ -411,8 +503,8 @@ async function materialize(
   try {
     for (const entry of entries) {
       b.check();
-      const bytes = await git('blob', entry.oid, entry.size);
-      if (bytes.length !== entry.size) throw new CommittedSnapshotError();
+      const bytes = await git('blob', entry.oid, entry.size, entry.path);
+      if (bytes.length !== entry.size) throw refused('invalid_object', entry.path);
       const parent = path.posix.dirname(entry.path);
       if (parent !== '.') await ensureDirNoFollow(anchor, `${stage}/${parent}`, { mode: 0o755 });
       await writeFileNoFollow(anchor, `${stage}/${entry.path}`, bytes, {
@@ -432,7 +524,8 @@ async function materialize(
   count = 0;
   await verify(tree, 0);
   b.check();
-  if (seen.size !== entries.length) throw new CommittedSnapshotError();
+  if (seen.size !== entries.length)
+    throw refused('tree_changed', entries.find((e) => !seen.has(e.path))?.path);
 }
 
 /** Carries an error past `snapshotFailure`, unclassified. */
@@ -523,7 +616,8 @@ export async function resolveCommittedSnapshots(
               strict: true,
               maxBytes: b.maxInventoryBytes,
             });
-            if (!stored || stored.truncated || hash(stored.data) !== ref.inventorySha256)
+            if (stored?.truncated) throw refused('inventory_limit', undefined, b.maxInventoryBytes);
+            if (!stored || hash(stored.data) !== ref.inventorySha256)
               throw new CommittedSnapshotError();
             const data = await inventory(ref.commitOid, opts, git, b);
             if (data.treeOid !== ref.treeOid || data.body !== stored.data.toString('utf8'))
@@ -534,6 +628,7 @@ export async function resolveCommittedSnapshots(
               subpath,
               workerRoot: path.join(opts.storageRoot ?? storageRoot(), subpath),
               tracked: new Set(data.entries.map((e) => e.path)),
+              omissions: data.omissions,
             };
             cache?.set(ref.inventoryId, { identity, snapshot });
             return snapshot;

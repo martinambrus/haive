@@ -362,6 +362,7 @@ describe('snapshot template personas', () => {
         workerRoot: root,
         subpath: 'owned/tree',
         tracked: new Set(['.claude/agents/reviewer.md']),
+        omissions: [],
       },
       base: null,
     };
