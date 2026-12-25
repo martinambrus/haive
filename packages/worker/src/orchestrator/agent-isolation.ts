@@ -369,8 +369,10 @@ export async function pickTemplatePersonas(args: {
     remaining: number;
   }) => Promise<PersonaFileOutcome>;
   /** Says which tree was read, after a path or the directories searched, when it is not the one
-   *  mounted, and what to do about a persona that tree does not hold. */
-  source?: { where: string; missing: string };
+   *  mounted, what to do about a persona that tree does not hold (`missing`), and what to do about
+   *  one it holds in a form that cannot be pasted (`invalid`). A failed read and a path the mask
+   *  policy hides get neither: neither is fixed in that tree. */
+  source?: { where: string; missing: string; invalid: string };
 }): Promise<TemplatePersonasResult> {
   const where = args.source ? ` ${args.source.where}` : '';
   const start = args.budget ?? MAX_PERSONA_BODY_BYTES;
@@ -383,9 +385,12 @@ export async function pickTemplatePersonas(args: {
     for (const { rel, format } of candidates) {
       const outcome = await args.read({ rel, format, remaining });
       if (outcome.kind === 'absent') continue;
-      const fail = (reason: string): TemplatePersonasResult => ({
+      const fail = (reason: string, fixedInTree = true): TemplatePersonasResult => ({
         ok: false,
-        failure: templatePersonaFailure(id, reason),
+        failure: templatePersonaFailure(
+          id,
+          fixedInTree && args.source ? `${reason}. ${args.source.invalid}` : reason,
+        ),
       });
       const path = `${rel}${where}`;
       switch (outcome.kind) {
@@ -394,9 +399,9 @@ export async function pickTemplatePersonas(args: {
             `${path} is a link, lies outside the repository tree, or is not a regular file`,
           );
         case 'unreadable':
-          return fail(`${path} could not be read`);
+          return fail(`${path} could not be read`, false);
         case 'masked':
-          return fail(`${path} is hidden by the secret-mask policy`);
+          return fail(`${path} is hidden by the secret-mask policy`, false);
         case 'oversized':
           return fail(
             `${path} is ${outcome.size} bytes and does not fit the ${remaining} bytes left of the ` +

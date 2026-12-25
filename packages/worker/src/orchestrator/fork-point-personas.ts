@@ -340,6 +340,7 @@ export async function readForkPointTemplatePersonas(args: {
     source: {
       where: `at ${startingCommit}`,
       missing: 'Commit it on the base branch and start a new task',
+      invalid: 'Fix it on the base branch and start a new task',
     },
   });
   if (!result.ok) return unread ? { ...result, unread } : result;
