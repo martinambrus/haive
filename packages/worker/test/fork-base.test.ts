@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { logger } from '@haive/shared/logger';
 import { resolveForkPoint } from '../src/orchestrator/fork-point-personas.js';
@@ -54,6 +54,8 @@ const git = async (cwd: string, ...args: string[]) =>
 const PEER = '.claude/agents/peer-reviewer.md';
 const OTHER = '.claude/agents/logic-lunatic.md';
 
+/** The repository, built once; each test works on its own copy. */
+let seed: string;
 let root: string;
 let tree: string;
 let shaA: string;
@@ -102,8 +104,8 @@ function ctx(): StepContext {
 }
 
 /** main holds A then B; `feature/x`, forked at B in its own worktree, commits task.txt. */
-beforeEach(async () => {
-  root = await realpath(await mkdtemp(path.join(tmpdir(), 'haive-fork-base-')));
+beforeAll(async () => {
+  root = seed = await realpath(await mkdtemp(path.join(tmpdir(), 'haive-fork-base-seed-')));
   await git(root, 'init', '-q', '-b', 'main');
   await writeFile(path.join(root, '.git/info/exclude'), '.haive/\n');
   await put(root, 'a.txt', 'a\n');
@@ -117,6 +119,18 @@ beforeEach(async () => {
   await git(root, 'worktree', 'add', '-q', '-b', 'feature/x', tree, 'main');
   await put(tree, 'task.txt', 'task\n');
   tip = await commit(tree, 'task');
+});
+
+afterAll(async () => {
+  await rm(seed, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), 'haive-fork-base-')));
+  await cp(seed, root, { recursive: true });
+  tree = path.join(root, '.haive/worktrees/x');
+  await writeFile(path.join(tree, '.git'), `gitdir: ${root}/.git/worktrees/x\n`);
+  await writeFile(path.join(root, '.git/worktrees/x/gitdir'), `${tree}/.git\n`);
   setupOutput = { worktreePath: tree, baseBranch: 'main', baseCommit: shaB };
   m.loadPreviousStepOutput.mockImplementation(async (_db, _task, stepId: string) =>
     stepId === '01-worktree-setup' ? { output: setupOutput } : null,

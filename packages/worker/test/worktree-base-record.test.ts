@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { worktreeSetupStep } from '../src/step-engine/steps/workflow/01-worktree-setup.js';
@@ -27,6 +27,8 @@ const BRANCH = 'feature/add-ddev';
 
 type Detected = Awaited<ReturnType<NonNullable<typeof worktreeSetupStep.detect>>>;
 
+/** The repository, built once; each test works on its own copy. */
+let seed: string;
 let root: string;
 let shaA: string;
 let shaB: string;
@@ -43,13 +45,22 @@ async function commit(dir: string, file: string): Promise<string> {
   return git(dir, 'rev-parse', 'HEAD');
 }
 
+beforeAll(async () => {
+  seed = await mkdtemp(path.join(tmpdir(), 'wt-base-seed-'));
+  await git(seed, 'init', '-q', '-b', 'main');
+  shaA = await commit(seed, 'a.txt');
+  shaB = await commit(seed, 'b.txt');
+});
+
+afterAll(async () => {
+  await rm(seed, { recursive: true, force: true });
+});
+
 beforeEach(async () => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   // git reports a worktree by its realpath and apply compares that string.
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'wt-base-')));
-  await git(root, 'init', '-q', '-b', 'main');
-  shaA = await commit(root, 'a.txt');
-  shaB = await commit(root, 'b.txt');
+  await cp(seed, root, { recursive: true });
   row = {
     id: 'task1',
     title: 'Add DDEV',
