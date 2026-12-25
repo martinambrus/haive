@@ -789,7 +789,7 @@ export function TaskTypeEditor({
         <div role="status">
           <InlineMarkdown
             className="text-sm text-amber-300"
-            body={`Marked "Judges the change" before a draft dropped it: ${codeList(judgingDropped.lost)}. New and not marked: ${codeList(unticked)}. A draft names a step by its slug alone and cannot carry that box, so if one of these is the same step renamed, tick the box on it again.`}
+            body={`Marked "Judges the change" before a draft dropped it: ${codeList(judgingDropped.lost)}. New and not marked: ${codeList(unticked)}. A draft names a step by its slug alone and cannot carry that box: if one of these is that step, renamed or brought back, tick the box on it again.`}
           />
         </div>
       )}

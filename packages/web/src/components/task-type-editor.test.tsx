@@ -719,6 +719,16 @@ describe('TaskTypeEditor loading a draft over a step marked as judging the chang
     expect(about(view.notes())).toEqual([]);
   });
 
+  it('says it when the step comes back a load after the one that dropped it', async () => {
+    const view = await open();
+    view.load(promptDraft('tt-x', { stepIds: [IMPLEMENT], promptSteps: {} }));
+    view.load(renamed());
+    const notes = about(view.notes());
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('`list`');
+    expect(notes[0]).toContain('`scan`');
+  });
+
   it('keeps the note through a further load while the renamed step still lacks the box', async () => {
     const view = await open();
     view.load(renamed());

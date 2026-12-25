@@ -379,9 +379,14 @@ describe('the "Judges the change" ticks a draft dropped', () => {
     expect(untickedNewSteps(dropped, { c: ticked('c'), d: ticked('d') })).toEqual([]);
   });
 
-  it('is nothing without both a lost tick and a new step', () => {
-    expect(droppedJudging({ a: ticked('a') }, {})).toBeNull();
+  it('is nothing without a lost tick', () => {
     expect(droppedJudging({ a: plain('a') }, { c: plain('c') })).toBeNull();
     expect(droppedJudging({ a: ticked('a') }, { a: ticked('a'), c: plain('c') })).toBeNull();
+  });
+
+  it('remembers a lost tick until a later load brings a step in', () => {
+    const owed = droppedJudging({ a: ticked('a') }, {});
+    expect(untickedNewSteps(owed!, {})).toEqual([]);
+    expect(droppedJudging({}, { c: plain('c') }, owed)).toEqual({ lost: ['a'], added: ['c'] });
   });
 });

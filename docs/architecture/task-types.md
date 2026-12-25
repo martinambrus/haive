@@ -1429,8 +1429,9 @@ rebased into the task branch, so otherwise a persona added later needs a new tas
 requires a worktree earlier in the list (`derivePromptStepComposable`), so a marked step without one
 is refused at Save and at admission.
 A draft cannot set the flag, and names a step by its slug alone, so a ticked step it renames comes
-back unticked: the editor names the ticked steps a draft dropped and the new slugs until enough of
-those carry the box (no setting can follow a rename, since nothing says which new slug was which).
+back unticked: once a load brings a step in after dropping a ticked one, the editor names both until
+enough of the new ones carry the box (no setting can follow a rename, since nothing says which new
+slug was which).
 A worker that predates the flag ignores it and reads the worktree: deploy
 the worker before the API that stores it, and keep capable workers while a marked type or task
 exists.
