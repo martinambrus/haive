@@ -80,7 +80,7 @@ import {
   stopBrowserDesktop as stopAppBrowserDesktop,
   restoreAppRunnerBrowserWindow,
 } from '../../../sandbox/app-runner.js';
-import { ensureDdevWithProgress } from './_app-runtime.js';
+import { ensureDdevWithProgress, relaunchAppIfDown } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
@@ -883,6 +883,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
               boot.port ?? undefined,
               { signal: ctx.signal },
             );
+            await relaunchAppIfDown(ctx, handle, boot.port, boot.bootCommand);
             await startAppBrowserDesktop(handle);
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);

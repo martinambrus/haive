@@ -26,8 +26,8 @@ boot another one started receives no lines.
 
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.
-Every DDEV ensure compares that choice (including the global switch) with the published-port
-labels. A mismatch first snapshots the live database, then replaces the runner.
+Every DDEV ensure compares that choice (including the global switch, read past the config cache)
+with the published-port labels. A mismatch first snapshots the live database, then replaces the runner.
 Access snapshots alternate between `haive-access-<task>-0` and `-1`: clean the inactive
 slot before creation, retain the latest backup until the replacement runner has restored
 the new snapshot successfully, then prune
@@ -59,6 +59,12 @@ recovery instead of choosing from a partial listing or allocating work for every
 **The `99-run-app-ready` form prints no app address.** A parked step never re-detects, so its stored
 form outlives the runner, while a browser-access change replaces the runner on other ports, or none.
 The direct panel reads the live links through `/access-urls`.
+
+**The app runner applies a changed browser choice too.** Every ensure compares the choice with the
+ports docker was asked to publish (`HostConfig.PortBindings`): any port while access is off, or not
+the app port while it is on, replaces the runner, and unreadable bindings are a retryable probe
+error that changes nothing. A replaced runner has no dev server, so a caller that expects a running
+app relaunches it (`relaunchAppIfDown`: `ensureAppServing` and the gate 2 panel).
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see

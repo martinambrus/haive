@@ -4,7 +4,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { requireRunnerPresence } from './runner-probe.js';
+import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +92,34 @@ async function containerExists(name: string): Promise<boolean> {
 async function isRunning(name: string): Promise<boolean> {
   const presence = await requireRunnerPresence(name);
   return presence.state === 'present' && presence.running;
+}
+
+/** The container ports this runner was created to publish on the host, e.g. `3000/tcp`. */
+async function publishedContainerPorts(name: string): Promise<string[]> {
+  try {
+    const { stdout } = await exec(
+      'docker',
+      ['inspect', '-f', '{{json .HostConfig.PortBindings}}', name],
+      { timeout: 15_000 },
+    );
+    return Object.keys((JSON.parse(stdout) as Record<string, unknown> | null) ?? {});
+  } catch (err) {
+    throw new RunnerProbeError(name, err);
+  }
+}
+
+/** Whether a running runner publishes something else than the task's browser access asks for now:
+ *  any port while access is off, or not the app's port while it is on. Ports are fixed at create, so
+ *  only a new runner can fix either. */
+async function publishesForOtherAccess(
+  taskId: string,
+  name: string,
+  appPort?: number,
+): Promise<boolean> {
+  const directAccess = await resolveTaskDirectAccess(taskId);
+  if (directAccess && !appPort) return false;
+  const published = await publishedContainerPorts(name);
+  return directAccess ? !published.includes(`${appPort}/tcp`) : published.length > 0;
 }
 
 /** Copy the headed-browser desktop launcher + probe scripts into the running
@@ -337,14 +365,18 @@ async function ensureAppRunnerStartedInner(
     // Like the subpath label, a mounts label docker could not be asked for keeps the runner.
     const mounts = verdict === 'other' ? null : await readRunnerMountsVersion(name);
     const outdated = mounts !== null && mounts !== RUNNER_MOUNTS_VERSION;
-    if (verdict !== 'other' && !outdated) {
+    const mountsFit = verdict !== 'other' && !outdated;
+    const otherAccess = mountsFit && (await publishesForOtherAccess(taskId, name, appPort));
+    if (mountsFit && !otherAccess) {
       return { container: name, projectDir: `/repos/${repoSubpath}` };
     }
     log.info(
       { taskId, container: name, repoSubpath },
-      outdated
-        ? 'app runner has the previous mounts; recreating'
-        : 'app runner mounts another subpath; recreating',
+      otherAccess
+        ? 'app runner publishes for another browser access setting; recreating'
+        : outdated
+          ? 'app runner has the previous mounts; recreating'
+          : 'app runner mounts another subpath; recreating',
     );
   }
   if (await containerExists(name)) {

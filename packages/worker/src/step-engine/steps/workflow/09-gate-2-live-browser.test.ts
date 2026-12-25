@@ -24,6 +24,11 @@ const m = vi.hoisted(() => ({
   resolveScreenshotRoot: vi.fn(),
   loadTaskSimilarSites: vi.fn(),
   loadUnactedInsights: vi.fn(),
+  startAppBrowserDesktop: vi.fn(),
+  restoreAppRunnerBrowserWindow: vi.fn(),
+  appRunnerExec: vi.fn(),
+  waitForPortInRunner: vi.fn(),
+  launchAppInRunner: vi.fn(),
 }));
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
@@ -42,6 +47,11 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
 vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/app-runner.js')>()),
   ensureAppRunnerStarted: m.ensureAppRunnerStarted,
+  startBrowserDesktop: m.startAppBrowserDesktop,
+  restoreAppRunnerBrowserWindow: m.restoreAppRunnerBrowserWindow,
+  appRunnerExec: m.appRunnerExec,
+  waitForPortInRunner: m.waitForPortInRunner,
+  launchAppInRunner: m.launchAppInRunner,
 }));
 vi.mock('../../workspace-probe.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../workspace-probe.js')>()),
@@ -217,5 +227,58 @@ describe('gate-2 live browser bring-up', () => {
       appUrl: null,
       reason: 'task cancelled',
     });
+  });
+});
+
+// The ensure may replace the runner (a changed browser access, the reaper, a restart), and a new one
+// comes up without the dev server.
+describe('gate-2 live browser on the app-runner', () => {
+  const APP = { container: 'haive-apprunner-task-1', projectDir: '/repos/u/r' };
+
+  beforeEach(() => {
+    for (const fn of Object.values(m)) fn.mockReset();
+    m.loadPreviousStepOutput.mockResolvedValue(null);
+    m.getTaskEnvTemplate.mockResolvedValue({
+      status: 'ready',
+      imageTag: 'img:tag',
+      declaredDeps: { browserTesting: true },
+    });
+    m.resolveTaskDirectAccess.mockResolvedValue(false);
+    m.resolveDdevWorkspace.mockResolvedValue({ workspace: '/repos/u/r', repoSubpath: 'u/r' });
+    m.hasWorkspaceEntry.mockResolvedValue(false);
+    m.resolveScreenshotRoot.mockResolvedValue('/repos/u/r');
+    m.loadTaskSimilarSites.mockResolvedValue({ sites: [], omitted: 0 });
+    m.loadUnactedInsights.mockResolvedValue({ insights: [], omitted: 0 });
+    m.loadAppBootOutput.mockResolvedValue({
+      containerized: true,
+      runtimeContainer: APP.container,
+      port: 3000,
+      bootCommand: 'npm run dev',
+      appUrl: 'http://localhost:3000',
+    });
+    m.ensureAppRunnerStarted.mockResolvedValue(APP);
+    m.appRunnerExec.mockResolvedValue({ exitCode: 0, output: '' });
+    m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
+    warn.mockClear();
+  });
+
+  it('relaunches the app in a runner that no longer serves it, before pointing the browser at it', async () => {
+    m.waitForPortInRunner.mockResolvedValue(false);
+
+    await detect();
+
+    expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000);
+    expect(m.launchAppInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
+      m.appRunnerExec.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('leaves an app that still answers alone', async () => {
+    m.waitForPortInRunner.mockResolvedValue(true);
+
+    const detected = await detect();
+
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
+    expect(detected.liveBrowser).toMatchObject({ available: true });
   });
 });

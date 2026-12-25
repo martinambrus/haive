@@ -23,6 +23,9 @@ const h = vi.hoisted(() => {
     staleIdentity: false,
     held: false,
     argv: [] as string[][],
+    access: false,
+    bindings: new Map<string, string>(),
+    unreadableBindings: false,
   };
   const out = (stdout: string) => ({ stdout, stderr: '' });
   const docker = async (_command: string, args: string[]) => {
@@ -42,6 +45,10 @@ const h = vi.hoisted(() => {
       if (!labels) throw new Error('missing');
       if (rest[0] !== '-f') return out('[{}]');
       const format = rest[1]!;
+      if (format === '{{json .HostConfig.PortBindings}}') {
+        if (state.unreadableBindings) throw new Error('docker inspect timed out');
+        return out(`${state.bindings.get(name) ?? '{}'}\n`);
+      }
       const label = /^\{\{index \.Config\.Labels "(.+)"\}\}$/.exec(format)?.[1];
       if (label === undefined) throw new Error(`fake docker: unhandled inspect format ${format}`);
       if (label === state.unreadableLabel) throw new Error('docker inspect timed out');
@@ -77,6 +84,9 @@ vi.mock('../db.js', () => ({
     },
   }),
 }));
+vi.mock('./_browser-access.js', () => ({
+  resolveTaskDirectAccess: async () => h.state.access,
+}));
 vi.mock('./runtime-caps.js', () => ({
   RUNTIME_WEIGHT_LABEL: 'haive.runtime.weight',
   buildResourceLimitArgs: () => [],
@@ -95,6 +105,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
 
 import { ensureAppRunnerStarted } from './app-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
+import { RunnerProbeError } from './runner-probe.js';
 
 const TASK = '00000000-0000-4000-8000-0000000000c1';
 const SUBPATH = '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000b1';
@@ -112,6 +123,9 @@ beforeEach(() => {
   h.state.probeFailure = null;
   h.state.failExistenceOnly = false;
   h.state.probeReads = 0;
+  h.state.access = false;
+  h.state.bindings.clear();
+  h.state.unreadableBindings = false;
 });
 
 describe('ensureAppRunnerStarted with a runner already running', () => {
@@ -205,4 +219,67 @@ it('keeps a running app when its checkout identity label is unreadable', async (
   h.state.unreadableLabel = 'haive.checkout.identity';
   await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
   expect(h.state.calls).toEqual([]);
+});
+
+// Ports are fixed when a runner is created, so a changed browser-access setting can only be applied
+// by replacing the runner, as the DDEV runner does.
+describe('a running app runner against the browser-access setting', () => {
+  const PUBLISHED = JSON.stringify({ '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '' }] });
+  const running = (bindings: string) => {
+    h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
+    h.state.bindings.set(NAME, bindings);
+  };
+  const ensurePort = (port?: number) => ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', port);
+  const published = () => {
+    const run = h.state.argv.find((args) => args[0] === 'run') ?? [];
+    return run.filter((_, i) => run[i - 1] === '-p');
+  };
+
+  it.each([
+    ['access is off and it publishes its port', false, PUBLISHED, 3000, []],
+    [
+      'access is off and it publishes a port no caller asked about',
+      false,
+      PUBLISHED,
+      undefined,
+      [],
+    ],
+    ['access is on and it publishes nothing', true, '{}', 3000, ['127.0.0.1::3000']],
+    ['access is on and the app moved to another port', true, PUBLISHED, 4000, ['127.0.0.1::4000']],
+  ])('replaces it when %s', async (_why, access, bindings, port, flags) => {
+    h.state.access = access;
+    running(bindings);
+
+    await expect(ensurePort(port)).rejects.toThrow('cold boot reached');
+
+    expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
+    expect(published()).toEqual(flags);
+  });
+
+  it.each([
+    ['access is off and nothing is published', false, '{}', 3000],
+    ['access is off and docker reports no bindings at all', false, 'null', 3000],
+    ['access is on and the app port is published', true, PUBLISHED, 3000],
+    ['access is on and no app port is known', true, '{}', undefined],
+  ])('keeps it when %s', async (_why, access, bindings, port) => {
+    h.state.access = access;
+    running(bindings);
+
+    await expect(ensurePort(port)).resolves.toEqual({
+      container: NAME,
+      projectDir: `/repos/${SUBPATH}`,
+    });
+
+    expect(h.state.calls).toEqual([]);
+  });
+
+  it('keeps it and fails the ensure when its published ports cannot be read', async () => {
+    running(PUBLISHED);
+    h.state.unreadableBindings = true;
+
+    await expect(ensurePort(3000)).rejects.toBeInstanceOf(RunnerProbeError);
+
+    expect(h.state.calls).toEqual([]);
+    expect(h.state.containers.has(NAME)).toBe(true);
+  });
 });

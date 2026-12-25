@@ -222,18 +222,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.port ?? undefined,
       { signal: ctx.signal },
     );
-    // A cold container recreate (worker reload, daemon restart, host reboot)
-    // brings the container back as `sleep infinity` but NOT the dev server — so
-    // probe the port and relaunch the recorded boot command when it's dead.
-    if (spec.port && spec.bootCommand) {
-      const alreadyUp = await waitForPortInRunner(handle, spec.port, 3000);
-      if (!alreadyUp) {
-        await ctx.emitProgress?.('Relaunching the app inside the runner…');
-        const { healthy, logTail } = await launchAppInRunner(handle, spec.bootCommand, spec.port);
-        if (!healthy)
-          ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
-      }
-    }
+    await relaunchAppIfDown(ctx, handle, spec.port, spec.bootCommand);
     ctx.throwIfCancelled?.(); // see the ddev branch: don't resurrect a Stopped step
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');
     return { mode: 'app-runner', url, handle, port: spec.port };
@@ -244,6 +233,24 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   }
 
   return { mode: 'none', url: null };
+}
+
+/** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
+ *  comes back as `sleep infinity` without the dev server: probe the port and relaunch the recorded
+ *  boot command when it does not answer. */
+export async function relaunchAppIfDown(
+  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress'>,
+  handle: AppRunnerHandle,
+  port: number | null | undefined,
+  bootCommand: string | null | undefined,
+): Promise<void> {
+  if (!port || !bootCommand) return;
+  if (await waitForPortInRunner(handle, port, 3000)) return;
+  await ctx.emitProgress?.('Relaunching the app inside the runner…');
+  const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
+  if (!healthy) {
+    ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
+  }
 }
 
 /** Run a long-running DDEV operation while streaming live progress to the step's
