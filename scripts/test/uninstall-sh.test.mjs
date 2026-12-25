@@ -9,11 +9,13 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  readdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { RECORD, candidatePath, installSh, records, withEnv } from './static-legacy.mjs';
 
 const installer = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -27,6 +29,7 @@ const installer = join(
 // What exists is the STUB_* lists minus the names a call removed (in $STUB_STATE/removed).
 const DOCKER_STUB = `#!/bin/sh
 echo "$*" >> "$STUB_DOCKER_LOG"
+[ -z "$STUB_REC" ] || ${RECORD}
 S=\${STUB_STATE:-/nonexistent}
 if [ -n "$STUB_DAEMON_DOWN" ] || [ -e "$S/dead" ]; then
   echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
@@ -170,7 +173,7 @@ const HELD_NETWORK = { STUB_NETWORKS_HELD: NETWORKS[0], STUB_HOLDERS: 'ext-pg' }
 
 const GONE = /(Everything this install owned|The stack) is gone/;
 
-describe('the uninstall.sh that install.sh writes', () => {
+const suite = (candidate) => () => {
   let root;
   let uninstall;
   let uninstallInOtherProject;
@@ -199,6 +202,7 @@ describe('the uninstall.sh that install.sh writes', () => {
     );
     assert.equal(gen.status, 0, gen.stdout + gen.stderr);
     uninstall = join(dir, 'uninstall.sh');
+    if (candidate) writeFileSync(uninstall, readFileSync(candidatePath('uninstall.sh')));
     const other = join(root, 'install-other-project');
     mkdirSync(other);
     copyFileSync(uninstall, join(other, 'uninstall.sh'));
@@ -464,4 +468,128 @@ describe('the uninstall.sh that install.sh writes', () => {
       assert.match(out.stdout, /stopped answering/);
     });
   });
+};
+
+describe('the uninstall.sh that install.sh writes (sh public/none)', suite(false));
+describe('the static uninstall.sh (sh public/none)', suite(true));
+
+describe('the static uninstall.sh against the generated one', () => {
+  let root;
+  let env;
+  const installs = {};
+  let runs = 0;
+
+  before(() => {
+    root = mkdtempSync(join(tmpdir(), 'haive-uninstall-static-'));
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'docker'), DOCKER_STUB, { mode: 0o755 });
+    env = {
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      HOME: root,
+      DOCKER_HOST: 'unix:///nonexistent',
+      HAIVE_REGISTRY_TOKEN: randomBytes(24).toString('hex'),
+    };
+    for (const channel of [false, true])
+      for (const overlay of ['none', 'gpu', 'vulkan'])
+        installs[`${channel ? 'channel' : 'public'}/${overlay}`] = installSh(root, {
+          channel,
+          overlay,
+        });
+  });
+
+  after(() => rmSync(root, { recursive: true, force: true }));
+
+  // Both scripts run at the same path, over the same .env and the same registry credentials.
+  const run = (install, script, { args, input, stub = {} }, envText = install.envText) => {
+    const n = ++runs;
+    const state = join(root, `state-${n}`);
+    mkdirSync(state);
+    const path = join(install.dir, 'uninstall.sh');
+    writeFileSync(path, script);
+    if (envText === null) rmSync(join(install.dir, '.env'), { force: true });
+    else writeFileSync(join(install.dir, '.env'), envText);
+    const credentials = join(install.dir, '.docker');
+    mkdirSync(credentials, { recursive: true });
+    writeFileSync(join(credentials, 'config.json'), '{}');
+    const record = join(root, `run-${n}.rec`);
+    const out = spawnSync('sh', [path, ...args], {
+      encoding: 'utf8',
+      input: input ?? '',
+      timeout: 60_000,
+      env: {
+        ...env,
+        STUB_DOCKER_LOG: join(root, `run-${n}.log`),
+        STUB_REC: record,
+        STUB_STATE: state,
+        ...FIXTURE,
+        ...stub,
+      },
+    });
+    const removed = join(state, 'removed');
+    return {
+      status: out.status,
+      calls: records(record),
+      removed: existsSync(removed) ? readFileSync(removed, 'utf8').trim().split('\n').sort() : [],
+      credentials: existsSync(credentials) ? readdirSync(credentials) : null,
+      output: out.stdout + out.stderr,
+    };
+  };
+
+  const options = [
+    ['the typed install id', { args: [], input: `${ID}\n` }],
+    ['a wrong install id', { args: [], input: 'another\n' }],
+    ['--yes', { args: ['--yes'] }],
+    ['-y', { args: ['-y'] }],
+    ['--purge and the typed install id', { args: ['--purge'], input: `${ID}\n` }],
+    ['--purge --yes', { args: ['--purge', '--yes'], stub: WITH_ANONYMOUS }],
+    ['--help', { args: ['--help'] }],
+    ['an unknown option', { args: ['--bogus'] }],
+  ];
+
+  for (const channel of ['public', 'channel'])
+    for (const overlay of ['none', 'gpu', 'vulkan'])
+      for (const [title, option] of options)
+        it(`equivalence: sh ${channel}/${overlay}: uninstall with ${title}`, () => {
+          const install = installs[`${channel}/${overlay}`];
+          const legacy = run(install, install.uninstall, option);
+          const candidate = run(install, readFileSync(candidatePath('uninstall.sh')), option);
+          if (!/--help|unknown/.test(title)) assert.ok(legacy.calls.length > 0, legacy.output);
+          const { output, ...expected } = legacy;
+          const { output: said, ...actual } = candidate;
+          assert.deepEqual(actual, expected, `${said}\n--- legacy ---\n${output}`);
+        });
+
+  // Without .env the generated script went on as the install `haive`, which may be another one.
+  for (const args of [[], ['--yes'], ['--purge', '--yes']])
+    it(`D6: sh: uninstall ${args.join(' ') || 'with the typed id'} without .env removes nothing`, () => {
+      const install = installs['public/none'];
+      const script = readFileSync(candidatePath('uninstall.sh'));
+      const candidate = run(install, script, { args, input: 'haive\n' }, null);
+      assert.notEqual(candidate.status, 0, candidate.output);
+      assert.deepEqual(candidate.calls, [], candidate.output);
+      assert.deepEqual(candidate.credentials, ['config.json'], candidate.output);
+      assert.ok(candidate.output.includes(join(install.dir, '.env')), candidate.output);
+    });
+
+  it('D6: sh: --help needs no .env', () => {
+    const script = readFileSync(candidatePath('uninstall.sh'));
+    const candidate = run(installs['public/none'], script, { args: ['--help'] }, null);
+    assert.equal(candidate.status, 0, candidate.output);
+    assert.deepEqual(candidate.calls, [], candidate.output);
+  });
+
+  for (const args of [['--yes'], ['--purge', '--yes']])
+    it(`D3: sh channel/none keys with HAIVE_CHANNEL=public: ${args[0]} still removes .docker`, () => {
+      const install = installs['channel/none'];
+      const envText = withEnv(install.envText, { HAIVE_CHANNEL: 'public' });
+      const script = readFileSync(candidatePath('uninstall.sh'));
+      const candidate = run(install, script, { args }, envText);
+      assert.equal(candidate.status, 0, candidate.output);
+      assert.equal(candidate.credentials, null, candidate.output);
+      assert.ok(
+        candidate.calls.every((c) => !('HAIVE_REGISTRY_TOKEN' in c.env)),
+        'the registry token reached docker',
+      );
+    });
 });

@@ -1,0 +1,114 @@
+# Haive control script for this install. Reads its settings from .env, beside it, when it runs.
+[CmdletBinding(PositionalBinding=$false)]
+param([Parameter(Position=0)][string]$Command = 'help', [string]$Version, [switch]$ForceDrain,
+  [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs)
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$files = @('-f','docker-compose.yml','-f','docker-compose.run.yml')
+
+function Get-DotEnv {
+  $h = @{}
+  Get-Content .env | Where-Object { $_ -match '^\s*[^#].*=' } | ForEach-Object {
+    $k,$v = $_ -split '=', 2; $h[$k.Trim()] = $v.Trim()
+  }
+  $h
+}
+
+# A value as data, as the sh script reads it: a trailing comment and surrounding quotes go.
+function Read-Value([string]$Text) {
+  $Text -replace '\s+#.*\z', '' -replace '\A(["''])(.*)\1\z', '$2'
+}
+
+# A channel install is one whose .env names a channel other than public.
+$channel = ''
+if (Test-Path -LiteralPath .env) {
+  $channel = Read-Value (Get-DotEnv)['HAIVE_CHANNEL']
+}
+$isChannel = $channel -and ($channel -cne 'public')
+$changeUsage = ''
+if ($isChannel) {
+  $changeUsage = ' [--change-channel <channel>]'
+  Remove-Item Env:HAIVE_REGISTRY_TOKEN -ErrorAction SilentlyContinue
+  $installEnv = Get-DotEnv
+  $env:DOCKER_CONFIG = $installEnv['DOCKER_CONFIG']
+  # /c/... is the daemon/updater path; Windows docker needs the native client path.
+  if ($env:OS -eq 'Windows_NT' -and $env:DOCKER_CONFIG -match '^/([a-z])/(.*)$') {
+    $env:DOCKER_CONFIG = $Matches[1] + ':/' + $Matches[2]
+  }
+}
+$usage = "usage: .\haive.ps1 up|down|logs|ps|version|upgrade -Version <v> [--replace-modified-bundle]$changeUsage"
+
+switch ($Command) {
+  'pull'    { if ($isChannel) { docker compose @files pull } else { Write-Host $usage } }
+  'up'      { docker compose @files up -d }
+  'down'    { docker compose @files down }
+  'logs'    { docker compose @files logs -f }
+  'ps'      { docker compose @files ps }
+  'version' { $e = Get-DotEnv; Invoke-RestMethod "http://localhost:$($e['HAIVE_API_PORT'])/version" | ConvertTo-Json }
+  'upgrade' {
+    if (-not $Version) { Write-Host "usage: .\haive.ps1 upgrade -Version <v> [--replace-modified-bundle]$changeUsage"; Write-Host "For recovery, use -Version with the interrupted upgrade target (upgrade_runs.to_version in the interrupted run's journal record); it selects the updater image."; exit 2 }
+    $e = Get-DotEnv
+    $v = $Version -replace '^v',''
+    if (-not $isChannel) {
+      $repo = Read-Value $e['HAIVE_REPO']
+      if (-not $repo) { $repo = 'martinambrus/haive' }
+      # owner/name and nothing else: it goes into the URL of the release manifest.
+      $parts = $repo.Split('/')
+      if ($repo -cnotmatch '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z' -or $parts -contains '.' -or $parts -contains '..') {
+        Write-Host "HAIVE_REPO in .env must be owner/name, and was '$repo'."
+        exit 1
+      }
+    }
+    # The updater runs OUTSIDE this compose project: a process cannot bring itself down and
+    # survive to verify the result or roll it back.
+    $dargs = @('run','--rm')
+    # docker refuses -t when stdin is not a terminal, and the updater reads no input.
+    if (-not [Console]::IsInputRedirected) { $dargs += '-it' }
+    $dargs += @(
+      '--network', "$($e['HAIVE_INSTALL_ID'])-network",
+      '-v','/var/run/docker.sock:/var/run/docker.sock',
+      '-v', "$($e['HAIVE_INSTALL_DIR_HOST']):/install",
+      '-e', "COMPOSE_PROJECT_NAME=$($e['COMPOSE_PROJECT_NAME'])",
+      '-e', "HAIVE_INSTALL_ID=$($e['HAIVE_INSTALL_ID'])",
+      '-e', 'DATABASE_URL',
+      '-e', 'REDIS_URL=redis://redis:6379',
+      '-e', 'CONFIG_ENCRYPTION_KEY'
+    )
+    if ($isChannel) {
+      $dargs += @(
+        '-e', 'DOCKER_HOST=unix:///var/run/docker.sock',
+        '-e', 'DOCKER_CONFIG=/install/.docker',
+        '-e', "HAIVE_INSTALL_DIR_HOST=$($e['HAIVE_INSTALL_DIR_HOST'])"
+      )
+    }
+    $dargs += "$($e['HAIVE_REGISTRY'])/haive-updater:$v"
+    if ($isChannel) {
+      $dargs += @(
+        '--channel', $e['HAIVE_CHANNEL'],
+        '--manifest-image', "$($e['HAIVE_CHANNEL_REGISTRY'])/haive-$($e['HAIVE_CHANNEL'])-release:$v",
+        '--version', $v
+      )
+    } else {
+      $dargs += @('--manifest', "https://github.com/$repo/releases/download/v$v/release.json")
+    }
+    $dargs += @(
+      '--install-dir','/install',
+      '--registry', $e['HAIVE_REGISTRY'],
+      '--postgres-volume', "$($e['COMPOSE_PROJECT_NAME'])_postgres_data",
+      '--snapshot-host-dir', "$($e['HAIVE_INSTALL_DIR_HOST'])/snapshots"
+    )
+    if ($ForceDrain) { $dargs += '--force' }
+    if ($RemainingArgs.Count -gt 0) { $dargs += $RemainingArgs }
+    $previousDatabaseUrl = $env:DATABASE_URL
+    $previousEncryptionKey = $env:CONFIG_ENCRYPTION_KEY
+    try {
+      $env:DATABASE_URL = "postgres://haive:$($e['POSTGRES_PASSWORD'])@postgres:5432/haive"
+      $env:CONFIG_ENCRYPTION_KEY = $e['CONFIG_ENCRYPTION_KEY']
+      & docker @dargs
+    } finally {
+      $env:DATABASE_URL = $previousDatabaseUrl
+      $env:CONFIG_ENCRYPTION_KEY = $previousEncryptionKey
+    }
+  }
+  default { Write-Host $usage }
+}

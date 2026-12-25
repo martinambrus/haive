@@ -1,0 +1,157 @@
+#!/bin/sh
+# Haive control script for this install. Reads its settings from .env, beside it, when it runs.
+set -eu
+cd "$(dirname "$0")"
+
+# .env is data, never shell. Sets `value` from the text after `KEY=`.
+parse_value() {
+  value=${1%%[[:space:]]#*}
+  value=${value%"${value##*[![:space:]]}"}
+  case "$1" in
+    \"*\"*) quote='"' ;;
+    \'*\'*) quote="'" ;;
+    *) return ;;
+  esac
+  inner=${1#?}
+  after=${inner#*"$quote"}
+  after=${after%%[[:space:]]#*}
+  # Wrapped in quotes, with at most a comment after them: the text inside.
+  case "$after" in *[![:space:]]*) ;; *) value=${inner%%"$quote"*} ;; esac
+}
+
+# Sets `value` to the last assignment of $1 in .env; fails when there is none.
+env_get() {
+  [ -f .env ] || return 1
+  found=1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "$1="*) raw=${line#*=}; found=0 ;; esac
+  done < .env
+  [ "$found" -eq 0 ] || return 1
+  parse_value "$raw"
+}
+
+# The settings a public install passes to the updater, as shell variables that are not exported.
+load_env() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      HAIVE_INSTALL_ID=*|COMPOSE_PROJECT_NAME=*|POSTGRES_USER=*|POSTGRES_PASSWORD=*|POSTGRES_DB=*|CONFIG_ENCRYPTION_KEY=*|HAIVE_VERSION=*|HAIVE_REGISTRY=*|HAIVE_NETWORK=*|HAIVE_INSTALL_DIR_HOST=*)
+        key=${line%%=*}
+        parse_value "${line#*=}"
+        eval "$key=\$value" ;;
+    esac
+  done < .env
+}
+
+# A channel install is one whose .env names a channel other than public.
+channel=""
+change_usage=""
+if env_get HAIVE_CHANNEL && [ "$value" != public ]; then channel=$value; fi
+if [ -n "$channel" ]; then
+  change_usage=' [--change-channel <channel>]'
+  unset HAIVE_REGISTRY_TOKEN
+  while IFS= read -r line || [ -n "$line" ]; do
+    # $line is a whole KEY=value assignment, exported as it stands.
+    # shellcheck disable=SC2163
+    case "$line" in
+      HAIVE_*=*|COMPOSE_PROJECT_NAME=*|POSTGRES_*=*|CONFIG_ENCRYPTION_KEY=*|JWT_SECRET=*|DOCKER_CONFIG=*) export "$line" ;;
+    esac
+  done < .env
+fi
+
+# The GPU overlay is whichever file is installed here; NVIDIA precedes Vulkan.
+overlay=""
+if [ -f docker-compose.gpu.yml ]; then
+  overlay=docker-compose.gpu.yml
+elif [ -f docker-compose.vulkan.yml ]; then
+  overlay=docker-compose.vulkan.yml
+fi
+dc() {
+  if [ -n "$overlay" ]; then
+    docker compose -f docker-compose.yml -f docker-compose.run.yml -f "$overlay" "$@"
+  else
+    docker compose -f docker-compose.yml -f docker-compose.run.yml "$@"
+  fi
+}
+
+usage() {
+  echo "usage: ./haive up|down|logs|ps|version|upgrade --version <v> [--replace-modified-bundle]${change_usage}|recover-admin --email <addr> [--user-id <id>] [--force]" >&2
+  exit 2
+}
+case "${1:-}" in
+  pull)    [ -n "$channel" ] || usage; shift; dc pull "$@" ;;
+  up)      shift; dc up -d "$@" ;;
+  down)    shift; dc down "$@" ;;
+  logs)    shift; dc logs -f "$@" ;;
+  ps)      shift; dc ps "$@" ;;
+  version)
+    # This install's port, not the shell's: a second install on the machine would ask the first.
+    # Read, not sourced: a path with a space in .env is not valid shell.
+    port=$(sed -n 's/^HAIVE_API_PORT=[^0-9#]*\([0-9]*\).*/\1/p' .env | head -1)
+    curl -fsS "http://localhost:${port:-3001}/version"; echo ;;
+  upgrade)
+    shift
+    v=""
+    while [ $# -gt 0 ]; do case "$1" in --version) v="${2:-}"; shift 2 ;; *) break ;; esac; done
+    [ -n "$v" ] || { echo "usage: ./haive upgrade --version <v> [--replace-modified-bundle] [--force]${change_usage}" >&2; echo "For recovery, use --version with the interrupted upgrade target (upgrade_runs.to_version in the interrupted run's journal record); it selects the updater image." >&2; exit 2; }
+    # The updater runs OUTSIDE this compose project: a process cannot bring itself down and
+    # survive to verify the result or roll it back.
+    repo=""
+    if [ -z "$channel" ]; then
+      load_env
+      if env_get HAIVE_REPO; then repo=$value; fi
+      : "${repo:=martinambrus/haive}"
+      # owner/name and nothing else: it goes into the URL of the release manifest.
+      case "$repo" in
+        *[!A-Za-z0-9_./-]* | */*/* | /* | */ | ./* | ../* | */. | */..) valid=0 ;;
+        */*) valid=1 ;;
+        *) valid=0 ;;
+      esac
+      [ "$valid" -eq 1 ] || { printf '%s\n' "HAIVE_REPO in .env must be owner/name, and was '$repo'." >&2; exit 1; }
+    fi
+    set -- --install-dir /install \
+      --registry "${HAIVE_REGISTRY}" \
+      --postgres-volume "${COMPOSE_PROJECT_NAME:-${HAIVE_INSTALL_ID:-haive}}_postgres_data" \
+      --snapshot-host-dir "${HAIVE_INSTALL_DIR_HOST}/snapshots" "$@"
+    if [ -n "$channel" ]; then
+      set -- -e DOCKER_HOST=unix:///var/run/docker.sock \
+        -e DOCKER_CONFIG=/install/.docker \
+        -e HAIVE_INSTALL_DIR_HOST="${HAIVE_INSTALL_DIR_HOST}" \
+        "${HAIVE_REGISTRY}/haive-updater:${v#v}" \
+        --channel "${HAIVE_CHANNEL}" \
+        --manifest-image "${HAIVE_CHANNEL_REGISTRY}/haive-${HAIVE_CHANNEL}-release:${v#v}" \
+        --version "${v#v}" "$@"
+    else
+      set -- "${HAIVE_REGISTRY}/haive-updater:${v#v}" \
+        --manifest "https://github.com/${repo}/releases/download/v${v#v}/release.json" "$@"
+    fi
+    set -- --network "${HAIVE_NETWORK:-${HAIVE_INSTALL_ID:-haive}-network}" \
+      -v /var/run/docker.sock:/var/run/docker.sock \
+      -v "${HAIVE_INSTALL_DIR_HOST}:/install" \
+      -e COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${HAIVE_INSTALL_ID:-haive}}" \
+      -e HAIVE_INSTALL_ID="${HAIVE_INSTALL_ID:-haive}" \
+      -e DATABASE_URL \
+      -e REDIS_URL="redis://redis:6379" \
+      -e CONFIG_ENCRYPTION_KEY "$@"
+    # docker refuses -t when stdin is not a terminal, and the updater reads no input.
+    [ ! -t 0 ] || set -- -it "$@"
+    DATABASE_URL="postgres://${POSTGRES_USER:-haive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-haive}" \
+    CONFIG_ENCRYPTION_KEY="${CONFIG_ENCRYPTION_KEY}" \
+    exec docker run --rm "$@"
+    ;;
+  recover-admin)
+    shift
+    [ -n "$channel" ] || load_env
+    DATABASE_URL="postgres://${POSTGRES_USER:-haive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-haive}" \
+    CONFIG_ENCRYPTION_KEY="${CONFIG_ENCRYPTION_KEY:-}" \
+    exec docker run --rm --log-driver none -i \
+      --network "${HAIVE_NETWORK:-${HAIVE_INSTALL_ID:-haive}-network}" \
+      -e HAIVE_INSTALL_ID="${HAIVE_INSTALL_ID:-haive}" \
+      -e DATABASE_URL \
+      -e REDIS_URL="redis://redis:6379" \
+      -e CONFIG_ENCRYPTION_KEY \
+      --entrypoint node \
+      "${HAIVE_REGISTRY}/haive-updater:${HAIVE_VERSION#v}" \
+      packages/updater/dist/recover-admin-cli.js "$@"
+    ;;
+  *) usage ;;
+esac

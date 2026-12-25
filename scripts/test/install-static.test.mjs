@@ -1,0 +1,588 @@
+// install/static/haive and haive.ps1 against the scripts today's installers write: the same docker
+// calls, docker environment, HTTP calls and exit status, except for the differences D1-D5 below.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import {
+  HAS_PTY,
+  HAS_PWSH,
+  RECORD,
+  candidatePath,
+  installPs1,
+  installSh,
+  records,
+  runPwsh,
+  shellQuote,
+  withEnv,
+} from './static-legacy.mjs';
+
+const OVERLAYS = ['none', 'gpu', 'vulkan'];
+const VERSION_URL = (slug, v) => `https://github.com/${slug}/releases/download/v${v}/release.json`;
+const UPSTREAM = 'martinambrus/haive';
+const BAD_SLUGS = [
+  'owner',
+  'a/b/c',
+  'own er/x',
+  'owner/',
+  '/x',
+  'owner/..',
+  'o/r;x',
+  '../r',
+  './r',
+  'o/.',
+];
+const RECOVER = ['recover-admin', '--email', 'a@b.c', '--user-id', randomUUID(), '--force'];
+const UPGRADE = ['upgrade', '--version', '10.0.0'];
+const UPGRADE_PS1 = ['upgrade', '-Version', '10.0.0'];
+
+const RUN_STUB = `#!/bin/sh
+${RECORD}
+exit \${STUB_EXIT:-0}
+`;
+
+const root = mkdtempSync(join(tmpdir(), 'haive-install-static-'));
+const bin = join(root, 'bin');
+mkdirSync(bin);
+for (const name of ['docker', 'curl']) writeFileSync(join(bin, name), RUN_STUB, { mode: 0o755 });
+after(() => rmSync(root, { recursive: true, force: true }));
+
+// Exact argv, environment, cwd and exit status.
+const same = (actual, expected) => {
+  assert.equal(actual.status, expected.status, `exit status\n${actual.output}`);
+  assert.deepEqual(actual.calls, expected.calls, actual.output);
+};
+const argvs = (result) => result.calls.map((c) => [c.tool, ...c.argv]);
+const dockerCalls = (result) => result.calls.filter((c) => c.tool === 'docker');
+
+// The legacy calls with one argv element of the `docker run` replaced (or dropped).
+const edited = (result, find, replacement) => ({
+  ...result,
+  calls: result.calls.map((c) => {
+    if (c.tool !== 'docker' || c.argv[0] !== 'run') return c;
+    const at = c.argv.findIndex((a) => find(a));
+    assert.ok(at >= 0, `the legacy docker run has no such argument: ${c.argv.join(' ')}`);
+    const argv = [...c.argv];
+    argv.splice(at, 1, ...(replacement === undefined ? [] : [replacement]));
+    return { ...c, argv };
+  }),
+});
+const atSlug = (result, slug) =>
+  edited(result, (a) => a.endsWith('/release.json'), VERSION_URL(slug, '10.0.0'));
+
+const assertNoTerminal = (candidate, legacy) => {
+  assert.equal(candidate.status, 0, candidate.output);
+  const [run] = dockerCalls(candidate);
+  assert.ok(run, candidate.output);
+  assert.ok(!run.argv.some((a) => /^(-[it]+|--interactive|--tty)$/.test(a)), run.argv.join(' '));
+  same(
+    candidate,
+    edited(legacy, (a) => a === '-it'),
+  );
+};
+
+/*
+ * A case is a name, the runs it needs and a check over their results. A run names an install, the
+ * script (`candidate`, or the install the legacy one comes from), the arguments and what differs
+ * from the install as generated.
+ */
+function cases(lang, installs) {
+  const list = [];
+  const add = (name, runs, check) => list.push({ name, runs, check });
+  const ps1 = lang === 'ps1';
+  const variants = [false, true].flatMap((channel) =>
+    (ps1 ? ['none'] : OVERLAYS).map((overlay) => ({
+      channel,
+      key: `${channel ? 'channel' : 'public'}/${overlay}`,
+      label: `${lang} ${channel ? 'channel' : 'public'}${ps1 ? '' : `/${overlay}`}`,
+    })),
+  );
+  const upgrade = ps1 ? UPGRADE_PS1 : UPGRADE;
+  const vflag = ps1 ? '-Version' : '--version';
+  const force = ps1 ? '-ForceDrain' : '--force';
+  const commands = [
+    ['up', ['up']],
+    ['up with extra arguments', ['up', 'api', 'web']],
+    ['down', ['down']],
+    ['logs', ['logs']],
+    ['logs of a service', ['logs', 'api']],
+    ['ps', ['ps']],
+    ['version', ['version']],
+    ['upgrade without a version', ['upgrade']],
+    ['upgrade', upgrade],
+    [
+      'upgrade with a v prefix and flags',
+      ['upgrade', vflag, 'v10.0.0', '--replace-modified-bundle', force],
+    ],
+    ...(ps1 ? [] : [['recover-admin', RECOVER]]),
+    ['pull', ['pull']],
+    ['pull with an extra argument', ['pull', 'api']],
+    ['no argument', []],
+    ['unknown command', ['bogus']],
+  ].filter(([title]) => !ps1 || !/extra argument|of a service/.test(title));
+
+  const pair = (install, args, extra = {}) => [
+    { install, script: install, args, ...extra },
+    { install, script: 'candidate', args, ...extra },
+  ];
+  const equivalent = ([legacy, candidate]) => same(candidate, legacy);
+
+  for (const { key, label } of variants) {
+    for (const [title, args] of commands) {
+      // Guards against two empty records comparing equal.
+      const silent =
+        /without a version|no argument|unknown command/.test(title) ||
+        (title.startsWith('pull') && !key.startsWith('channel'));
+      add(`equivalence: ${label}: ${title}`, pair(key, args), (results) => {
+        if (!silent) assert.ok(results[0].calls.length > 0, results[0].output);
+        equivalent(results);
+      });
+    }
+    add(
+      `equivalence: ${label}: a failing docker and HTTP client`,
+      [
+        ...pair(key, ['up'], { env: { STUB_EXIT: '7' }, restFails: true }),
+        ...pair(key, ['version'], { env: { STUB_EXIT: '7' }, restFails: true }),
+        ...pair(key, upgrade, { env: { STUB_EXIT: '7' } }),
+      ],
+      (r) => {
+        for (let i = 0; i < r.length; i += 2) same(r[i + 1], r[i]);
+      },
+    );
+    add(
+      `D5: ${label}: upgrade without a terminal passes neither -i nor -t`,
+      pair(key, upgrade, { tty: false }),
+      ([legacy, candidate]) => assertNoTerminal(candidate, legacy),
+    );
+    if (!ps1)
+      add(
+        `equivalence: ${label}: recover-admin without a terminal`,
+        pair(key, RECOVER, { tty: false }),
+        equivalent,
+      );
+  }
+
+  const publicKey = 'public/none';
+  const channelKey = 'channel/none';
+  const publicLabel = variants[0].label;
+  const channelLabel = variants.find((v) => v.channel).label;
+  const withRepo = (values, args, extra = {}) => [
+    { install: publicKey, script: publicKey, args, append: values },
+    { install: publicKey, script: 'candidate', args, env: extra, append: values },
+  ];
+  const repoCases = [
+    ['a fork', ['HAIVE_REPO=acme/fork'], 'acme/fork'],
+    ['dots, dashes and underscores', ['HAIVE_REPO=A.b_c-1/.d_e-f.js'], 'A.b_c-1/.d_e-f.js'],
+    ['the last assignment', ['HAIVE_REPO=first/one', 'HAIVE_REPO=last/one'], 'last/one'],
+    ['an empty value', ['HAIVE_REPO='], UPSTREAM],
+    ['an empty last value', ['HAIVE_REPO=first/one', 'HAIVE_REPO='], UPSTREAM],
+    ['a quoted value with a comment', ['HAIVE_REPO="acme/fork" # mirror'], 'acme/fork'],
+  ];
+  for (const [title, lines, slug] of repoCases)
+    add(
+      `D1: ${publicLabel}: HAIVE_REPO changes only the manifest URL (${title})`,
+      withRepo(lines, upgrade),
+      ([legacy, candidate]) => same(candidate, atSlug(legacy, slug)),
+    );
+  add(
+    `D1: ${publicLabel}: a HAIVE_REPO on an unterminated last line counts`,
+    withRepo(['HAIVE_REPO=acme/fork'], upgrade).map((run) => ({ ...run, unterminated: true })),
+    ([legacy, candidate]) => same(candidate, atSlug(legacy, 'acme/fork')),
+  );
+  for (const [title, lines, slug] of [
+    ['absent from .env', [], UPSTREAM],
+    ['set in .env', ['HAIVE_REPO=acme/fork'], 'acme/fork'],
+  ])
+    add(
+      `D1: ${publicLabel}: a HAIVE_REPO exported by the shell is ignored (${title})`,
+      [
+        { install: publicKey, script: publicKey, args: upgrade, env: { HAIVE_REPO: 'shell/repo' } },
+        {
+          install: publicKey,
+          script: 'candidate',
+          args: upgrade,
+          env: { HAIVE_REPO: 'shell/repo' },
+          append: lines,
+        },
+      ],
+      ([legacy, candidate]) => {
+        // The environment may carry the shell's value through; only the URL is the script's choice.
+        assert.equal(candidate.status, legacy.status, candidate.output);
+        assert.deepEqual(argvs(candidate), argvs(atSlug(legacy, slug)), candidate.output);
+      },
+    );
+  for (const [title, args] of [
+    ['up', ['up']],
+    ['version', ['version']],
+    ...(ps1 ? [] : [['recover-admin', RECOVER]]),
+  ])
+    for (const slug of ['acme/fork', 'a/b/c'])
+      add(
+        `D1: ${publicLabel}: HAIVE_REPO=${slug} does not affect ${title}`,
+        withRepo([`HAIVE_REPO=${slug}`], args),
+        equivalent,
+      );
+  for (const slug of ['acme/fork', 'a/b/c'])
+    add(
+      `D1: ${channelLabel}: a channel install ignores HAIVE_REPO=${slug}`,
+      [
+        { install: channelKey, script: channelKey, args: upgrade, append: [`HAIVE_REPO=${slug}`] },
+        {
+          install: channelKey,
+          script: 'candidate',
+          args: upgrade,
+          append: [`HAIVE_REPO=${slug}`],
+        },
+      ],
+      equivalent,
+    );
+  for (const slug of BAD_SLUGS)
+    add(
+      `D2: ${publicLabel}: HAIVE_REPO=${slug} stops upgrade before docker`,
+      [
+        {
+          install: publicKey,
+          script: 'candidate',
+          args: upgrade,
+          append: [`HAIVE_REPO=${slug}`],
+        },
+      ],
+      ([candidate]) => {
+        assert.ok(!candidate.missing, candidate.output);
+        assert.notEqual(candidate.status, 0, candidate.output);
+        assert.deepEqual(candidate.calls, [], candidate.output);
+      },
+    );
+
+  for (const [title, value] of [
+    ['HAIVE_CHANNEL=public', 'public'],
+    ['an empty HAIVE_CHANNEL', ''],
+    ['no HAIVE_CHANNEL', undefined],
+    ['a quoted public HAIVE_CHANNEL with a comment', '"public" # default'],
+  ])
+    for (const [command, args] of [
+      ['upgrade', upgrade],
+      ['pull', ['pull']],
+      ['up', ['up']],
+      ['version', ['version']],
+      ...(ps1 ? [] : [['recover-admin', RECOVER]]),
+    ])
+      add(
+        `D3: ${channelLabel} keys with ${title}: ${command} behaves as public`,
+        [
+          {
+            install: channelKey,
+            script: publicKey,
+            args,
+            set: { HAIVE_CHANNEL: value },
+          },
+          { install: channelKey, script: 'candidate', args, set: { HAIVE_CHANNEL: value } },
+        ],
+        ([legacy, candidate]) => {
+          same(candidate, legacy);
+          if (command === 'upgrade') {
+            const [run] = dockerCalls(candidate);
+            assert.ok(run.argv.includes(VERSION_URL(UPSTREAM, '10.0.0')), run.argv.join(' '));
+            assert.ok(!run.argv.includes('--channel'), run.argv.join(' '));
+          }
+          if (command === 'pull') assert.deepEqual(candidate.calls, []);
+        },
+      );
+
+  if (!ps1) {
+    const spaced = { HOST_REPO_ROOT: '/home/some user' };
+    const check = [...UPGRADE, '--check'];
+    add(
+      `D4: ${publicLabel}: a value with spaces in .env does not stop upgrade`,
+      [
+        { install: publicKey, script: publicKey, args: check },
+        { install: publicKey, script: publicKey, args: check, set: spaced },
+        { install: publicKey, script: 'candidate', args: check, set: spaced },
+      ],
+      ([unspaced, legacy, candidate]) => {
+        assert.equal(legacy.status, 127, legacy.output);
+        assert.equal(unspaced.status, 0, unspaced.output);
+        same(candidate, unspaced);
+      },
+    );
+    add(
+      `equivalence: ${channelLabel}: upgrade with a value with spaces in .env`,
+      pair(channelKey, check, { set: spaced }),
+      equivalent,
+    );
+
+    const id = installs[publicKey];
+    const password = `"pa ss # ${randomBytes(8).toString('hex')}"`;
+    const handEdited = id && {
+      HAIVE_VERSION: '"9.9.9" # pinned',
+      HAIVE_REGISTRY: `'registry.example/own' # mirror`,
+      HAIVE_INSTALL_ID: '"unit"',
+      COMPOSE_PROJECT_NAME: `'unit'`,
+      CONFIG_ENCRYPTION_KEY: `'${randomBytes(32).toString('hex')}' # keep`,
+      POSTGRES_PASSWORD: password,
+      HAIVE_INSTALL_DIR_HOST: `"${id.dir}"`,
+      HAIVE_API_PORT: '3456 # moved',
+    };
+    for (const [title, args] of [
+      ['upgrade', UPGRADE],
+      ['recover-admin', RECOVER],
+      ['version', ['version']],
+      ['up', ['up']],
+    ])
+      add(
+        `equivalence: ${publicLabel}: ${title} with a hand-edited .env`,
+        pair(publicKey, args, { set: handEdited }),
+        equivalent,
+      );
+    const shell = {
+      HAIVE_REGISTRY: 'shell.example/other',
+      POSTGRES_PASSWORD: randomBytes(16).toString('hex'),
+      HAIVE_CHANNEL: 'customer',
+    };
+    for (const [title, args] of [
+      ['upgrade', UPGRADE],
+      ['recover-admin', RECOVER],
+      ['version', ['version']],
+      ['up', ['up']],
+      ['pull', ['pull']],
+    ])
+      add(
+        `equivalence: ${publicLabel}: ${title} with .env values also set in the shell`,
+        pair(publicKey, args, { env: shell }),
+        equivalent,
+      );
+
+    add(
+      `equivalence: ${publicLabel}: upgrade with shell values for keys .env does not set`,
+      pair(publicKey, UPGRADE, {
+        env: { HAIVE_NETWORK: 'shell-net', POSTGRES_USER: 'shelluser', POSTGRES_DB: 'shelldb' },
+      }),
+      equivalent,
+    );
+    for (const key of ['POSTGRES_PASSWORD', 'CONFIG_ENCRYPTION_KEY'])
+      for (const [title, args] of [
+        ['upgrade', UPGRADE],
+        ['recover-admin', RECOVER],
+      ])
+        add(
+          `equivalence: ${publicLabel}: ${title} without ${key} in .env`,
+          pair(publicKey, args, { set: { [key]: undefined } }),
+          equivalent,
+        );
+    add(
+      `equivalence: ${publicLabel}: upgrade with no newline after the last .env line`,
+      pair(publicKey, UPGRADE, {
+        set: { HAIVE_REGISTRY: undefined },
+        append: ['HAIVE_REGISTRY=registry.example/last'],
+        unterminated: true,
+      }),
+      equivalent,
+    );
+
+    const overlays = (present) => ({
+      'docker-compose.gpu.yml': present.includes('gpu'),
+      'docker-compose.vulkan.yml': present.includes('vulkan'),
+    });
+    for (const channel of [false, true]) {
+      const kind = channel ? 'channel' : 'public';
+      for (const [title, from, present, expected] of [
+        ['a gpu file added', 'none', ['gpu'], 'gpu'],
+        ['a vulkan file added', 'none', ['vulkan'], 'vulkan'],
+        ['both files', 'none', ['gpu', 'vulkan'], 'gpu'],
+        ['the gpu file removed', 'gpu', [], 'none'],
+      ])
+        add(
+          `overlay: sh ${kind}: the file present decides (${title})`,
+          [
+            {
+              install: `${kind}/${from}`,
+              script: `${kind}/${expected}`,
+              args: ['up'],
+              files: overlays(present),
+            },
+            {
+              install: `${kind}/${from}`,
+              script: 'candidate',
+              args: ['up'],
+              files: overlays(present),
+            },
+          ],
+          equivalent,
+        );
+    }
+  }
+  return list;
+}
+
+// What a run writes into the install before the script starts.
+function prepare(lang, installs, run) {
+  const install = installs[run.install];
+  const name = lang === 'sh' ? 'haive' : 'haive.ps1';
+  const candidate = candidatePath(name);
+  if (run.script === 'candidate' && !existsSync(candidate)) return { missing: candidate };
+  let envText = withEnv(install.envText, run.set ?? {});
+  for (const line of run.append ?? []) envText += `${line}\n`;
+  if (run.unterminated) envText = envText.replace(/\n$/, '');
+  const files = { '.env': envText };
+  files[name] =
+    run.script === 'candidate' ? readFileSync(candidate, 'utf8') : installs[run.script].haive;
+  for (const [file, present] of Object.entries(run.files ?? {}))
+    files[file] = present ? 'services: {}\n' : null;
+  // Every run starts from the install as generated.
+  for (const overlay of ['gpu', 'vulkan']) {
+    const file = `docker-compose.${overlay}.yml`;
+    if (!(file in files))
+      files[file] = run.install.endsWith(`/${overlay}`) ? 'services: {}\n' : null;
+  }
+  return { dir: install.dir, name, files };
+}
+
+const missing = (path) => ({
+  missing: path,
+  status: null,
+  calls: [],
+  output: `the candidate script does not exist: ${path}`,
+});
+
+let shRuns = 0;
+function runSh(installs, run) {
+  const ready = prepare('sh', installs, run);
+  if (ready.missing) return missing(ready.missing);
+  for (const [file, content] of Object.entries(ready.files)) {
+    const path = join(ready.dir, file);
+    rmSync(path, { force: true });
+    if (content !== null) writeFileSync(path, content, { mode: 0o700 });
+  }
+  const log = join(root, `sh-${++shRuns}.rec`);
+  const env = {
+    PATH: `${bin}${delimiter}${process.env.PATH}`,
+    HOME: root,
+    SHELL: '/bin/sh',
+    DOCKER_HOST: 'unix:///nonexistent',
+    STUB_REC: log,
+    ...run.env,
+  };
+  const command = ['sh', join(ready.dir, ready.name), ...run.args];
+  const options = { cwd: root, env, encoding: 'utf8', timeout: 30_000 };
+  const out =
+    run.tty === false
+      ? spawnSync(command[0], command.slice(1), { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawnSync('script', ['-qec', command.map(shellQuote).join(' '), '/dev/null'], {
+          ...options,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+  return { status: out.status, calls: records(log), output: `${out.stdout}${out.stderr}` };
+}
+
+// One PowerShell process runs a whole list of cases: a container per case is too slow.
+const PS1_DRIVER = `param([string]$CasesFile)
+$cases = Get-Content -Raw -LiteralPath $CasesFile | ConvertFrom-Json
+function Invoke-RestMethod { param($Uri)
+  [IO.File]::AppendAllText($env:STUB_REC, "@rest\`0$Uri\`0")
+  if ($env:STUB_REST_FAILS) { throw 'request failed' }
+  [pscustomobject]@{ version = '9.9.9' } }
+function Snapshot { $h = @{}; Get-ChildItem Env: | ForEach-Object { $h[$_.Name] = $_.Value }; $h }
+$clean = Snapshot
+foreach ($case in $cases) {
+  foreach ($f in $case.files.PSObject.Properties) {
+    $path = Join-Path $case.dir $f.Name
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+    if ($null -ne $f.Value) { [IO.File]::WriteAllText($path, $f.Value) }
+  }
+  foreach ($e in $case.env.PSObject.Properties) { Set-Item -LiteralPath "Env:$($e.Name)" -Value $e.Value }
+  Set-Location /
+  $global:LASTEXITCODE = 0
+  $code = $null
+  $output = try { Invoke-Expression $case.command *>&1 | Out-String }
+            catch { $code = 1; $_ | Out-String }
+  if ($null -eq $code) { $code = $global:LASTEXITCODE }
+  [IO.File]::WriteAllText($case.result, (ConvertTo-Json @{ status = $code; output = "$output" }))
+  foreach ($name in @((Snapshot).Keys)) { if (-not $clean.ContainsKey($name)) { Remove-Item -LiteralPath "Env:$name" } }
+  foreach ($name in $clean.Keys) { Set-Item -LiteralPath "Env:$name" -Value $clean[$name] }
+}
+`;
+
+function runPs1Batch(installs, runs, tty) {
+  const batch = `ps1-${tty ? 'tty' : 'notty'}`;
+  const driver = join(root, `${batch}-driver.ps1`);
+  writeFileSync(driver, PS1_DRIVER);
+  const jobs = [];
+  const results = runs.map((run, i) => {
+    const ready = prepare('ps1', installs, run);
+    if (ready.missing) return () => missing(ready.missing);
+    const record = join(root, `${batch}-${i}.rec`);
+    const result = join(root, `${batch}-${i}.json`);
+    const script = join(ready.dir, ready.name).replaceAll("'", "''");
+    const args = run.args.map((a) => (/^-[A-Za-z]/.test(a) ? a : `'${a.replaceAll("'", "''")}'`));
+    jobs.push({
+      dir: ready.dir,
+      files: ready.files,
+      command: [`& '${script}'`, ...args].join(' '),
+      env: {
+        STUB_REC: record,
+        DOCKER_HOST: 'unix:///nonexistent',
+        ...(run.restFails ? { STUB_REST_FAILS: '1' } : {}),
+        ...run.env,
+      },
+      result,
+    });
+    return () => {
+      assert.ok(existsSync(result), `PowerShell did not reach this case\n${batchOutput}`);
+      return { ...JSON.parse(readFileSync(result, 'utf8')), calls: records(record) };
+    };
+  });
+  const casesFile = join(root, `${batch}.json`);
+  writeFileSync(casesFile, JSON.stringify(jobs));
+  const out = runPwsh({ root, bin, file: driver, args: [casesFile], tty });
+  const batchOutput = `${out.stdout}${out.stderr}${out.error ?? ''}`;
+  return results;
+}
+
+const skipPwsh =
+  process.env.HAIVE_INSTALLER_SKIP_PWSH === '1' || (!process.env.CI && !HAS_PWSH)
+    ? 'pwsh unavailable or skipped'
+    : false;
+
+for (const lang of ['sh', 'ps1']) {
+  const skip = lang === 'ps1' ? skipPwsh : !HAS_PTY && 'util-linux script is not available';
+  describe(`static haive (${lang})`, { skip }, () => {
+    const installs = {};
+    const results = new Map();
+    const list = [];
+
+    // Case names and runs do not depend on the installs, except the values of a hand-edited .env.
+    before(() => {
+      for (const channel of [false, true])
+        for (const overlay of lang === 'ps1' ? ['none'] : OVERLAYS)
+          installs[`${channel ? 'channel' : 'public'}/${overlay}`] = (
+            lang === 'ps1' ? installPs1 : installSh
+          )(root, { channel, overlay });
+      list.push(...cases(lang, installs));
+      if (lang !== 'ps1') return;
+      for (const tty of [true, false]) {
+        const runs = list.flatMap((c) => c.runs).filter((r) => (r.tty !== false) === tty);
+        runPs1Batch(installs, runs, tty).forEach((result, i) => results.set(runs[i], result));
+      }
+    });
+
+    for (const [index, { name }] of cases(lang, {}).entries())
+      it(name, () => {
+        const c = list[index];
+        assert.equal(c.name, name);
+        c.check(c.runs.map((run) => (lang === 'ps1' ? results.get(run)() : runSh(installs, run))));
+      });
+
+    it(`files: ${lang}: LF only${lang === 'ps1' ? ' and pure ASCII' : ''}`, () => {
+      for (const name of lang === 'ps1'
+        ? ['haive.ps1', 'uninstall.ps1']
+        : ['haive', 'uninstall.sh']) {
+        const text = readFileSync(candidatePath(name), 'latin1');
+        assert.ok(!text.includes('\r'), `${name} has a CR`);
+        if (lang === 'ps1') assert.doesNotMatch(text, /[^\x00-\x7F]/, name);
+      }
+    });
+  });
+}

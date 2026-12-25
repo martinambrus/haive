@@ -9,11 +9,13 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  readdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { RECORD, candidatePath, installPs1, records, runPwsh, withEnv } from './static-legacy.mjs';
 
 const installer = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -50,6 +52,7 @@ const generatedUninstall = () => {
 // The same stub as uninstall-sh.test.mjs: what exists is the STUB_* lists minus what a call removed.
 const DOCKER_STUB = `#!/bin/sh
 echo "$*" >> "$STUB_DOCKER_LOG"
+[ -z "$STUB_REC" ] || ${RECORD}
 S=\${STUB_STATE:-/nonexistent}
 if [ -n "$STUB_DAEMON_DOWN" ] || [ -e "$S/dead" ]; then
   echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
@@ -178,7 +181,7 @@ const HELD_NETWORK = { STUB_NETWORKS_HELD: NETWORKS[0], STUB_HOLDERS: 'ext-pg' }
 
 const GONE = /(Everything this install owned|The stack) is gone/;
 
-describe('the uninstall.ps1 that install.ps1 writes', { skip: SKIP }, () => {
+const suite = (candidate) => () => {
   let root;
   let dir;
   let otherProjectDir;
@@ -193,7 +196,10 @@ describe('the uninstall.ps1 that install.ps1 writes', { skip: SKIP }, () => {
     mkdirSync(dir);
     writeFileSync(join(bin, 'docker'), DOCKER_STUB, { mode: 0o755 });
     writeFileSync(join(dir, '.env'), `HAIVE_INSTALL_ID=${ID}\nCOMPOSE_PROJECT_NAME=${ID}\n`);
-    writeFileSync(join(dir, 'uninstall.ps1'), generatedUninstall());
+    writeFileSync(
+      join(dir, 'uninstall.ps1'),
+      candidate ? readFileSync(candidatePath('uninstall.ps1')) : generatedUninstall(),
+    );
     otherProjectDir = join(root, 'install-other-project');
     mkdirSync(otherProjectDir);
     writeFileSync(
@@ -479,4 +485,115 @@ describe('the uninstall.ps1 that install.ps1 writes', { skip: SKIP }, () => {
       assert.doesNotMatch(out.stdout, /never cloned/);
     });
   });
+};
+
+describe('the uninstall.ps1 that install.ps1 writes (ps1 public)', { skip: SKIP }, suite(false));
+describe('the static uninstall.ps1 (ps1 public)', { skip: SKIP }, suite(true));
+
+const skipStatic = process.env.HAIVE_INSTALLER_SKIP_PWSH === '1' ? 'pwsh skipped' : SKIP;
+
+describe('the static uninstall.ps1 against the generated one', { skip: skipStatic }, () => {
+  let root;
+  let bin;
+  const installs = {};
+  const token = randomBytes(24).toString('hex');
+  let runs = 0;
+
+  before(() => {
+    root = mkdtempSync(join(tmpdir(), 'haive-uninstall-static-ps1-'));
+    bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'docker'), DOCKER_STUB, { mode: 0o755 });
+    installs.public = installPs1(root);
+    installs.channel = installPs1(root, { channel: true });
+  });
+
+  after(() => rmSync(root, { recursive: true, force: true }));
+
+  // Both scripts run at the same path, over the same .env and the same registry credentials.
+  const run = (install, script, { args, input, stub = {} }, envText = install.envText) => {
+    const n = ++runs;
+    const state = join(root, `state-${n}`);
+    mkdirSync(state);
+    const path = join(install.dir, 'uninstall.ps1');
+    writeFileSync(path, script);
+    if (envText === null) rmSync(join(install.dir, '.env'), { force: true });
+    else writeFileSync(join(install.dir, '.env'), envText);
+    const credentials = join(install.dir, '.docker');
+    mkdirSync(credentials, { recursive: true });
+    writeFileSync(join(credentials, 'config.json'), '{}');
+    const record = join(root, `run-${n}.rec`);
+    const out = runPwsh({
+      root,
+      bin,
+      file: path,
+      args,
+      cwd: install.dir,
+      input,
+      env: {
+        DOCKER_HOST: 'unix:///nonexistent',
+        HAIVE_REGISTRY_TOKEN: token,
+        STUB_DOCKER_LOG: join(root, `run-${n}.log`),
+        STUB_REC: record,
+        STUB_STATE: state,
+        ...FIXTURE,
+        ...stub,
+      },
+    });
+    const removed = join(state, 'removed');
+    return {
+      status: out.status,
+      calls: records(record),
+      removed: existsSync(removed) ? readFileSync(removed, 'utf8').trim().split('\n').sort() : [],
+      credentials: existsSync(credentials) ? readdirSync(credentials) : null,
+      output: `${out.stdout}${out.stderr}`,
+    };
+  };
+
+  const options = [
+    ['the typed install id', { args: [], input: `${ID}\n` }],
+    ['a wrong install id', { args: [], input: 'another\n' }],
+    ['-Yes', { args: ['-Yes'] }],
+    ['-Purge -Yes', { args: ['-Purge', '-Yes'], stub: WITH_ANONYMOUS }],
+  ];
+
+  for (const channel of ['public', 'channel'])
+    for (const [title, option] of options)
+      it(`equivalence: ps1 ${channel}: uninstall with ${title}`, () => {
+        const install = installs[channel];
+        const script = readFileSync(candidatePath('uninstall.ps1'));
+        const legacy = run(install, install.uninstall, option);
+        const candidate = run(install, script, option);
+        assert.ok(legacy.calls.length > 0, legacy.output);
+        const { output, ...expected } = legacy;
+        const { output: said, ...actual } = candidate;
+        assert.deepEqual(actual, expected, `${said}\n--- legacy ---\n${output}`);
+      });
+
+  for (const channel of ['public', 'channel'])
+    it(`equivalence: ps1 ${channel}: uninstall without .env removes nothing`, () => {
+      const install = installs[channel];
+      const script = readFileSync(candidatePath('uninstall.ps1'));
+      for (const source of [install.uninstall, script]) {
+        const out = run(install, source, { args: ['-Yes'] }, null);
+        assert.notEqual(out.status, 0, out.output);
+        assert.deepEqual(out.calls, [], out.output);
+        // PowerShell colours and wraps the error, so the path is matched without both.
+        assert.match(out.output.replace(/\x1b\[[0-9;]*m|[\s|]/g, ''), /[\\/]\.env/);
+      }
+    });
+
+  for (const args of [['-Yes'], ['-Purge', '-Yes']])
+    it(`D3: ps1 channel keys with HAIVE_CHANNEL=public: ${args[0]} still removes .docker`, () => {
+      const install = installs.channel;
+      const envText = withEnv(install.envText, { HAIVE_CHANNEL: 'public' });
+      const script = readFileSync(candidatePath('uninstall.ps1'));
+      const candidate = run(install, script, { args }, envText);
+      assert.equal(candidate.status, 0, candidate.output);
+      assert.equal(candidate.credentials, null, candidate.output);
+      assert.ok(
+        candidate.calls.every((c) => !('HAIVE_REGISTRY_TOKEN' in c.env)),
+        'the registry token reached docker',
+      );
+    });
 });

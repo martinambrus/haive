@@ -2,3 +2,5 @@
 # Diffs stay on, so a pack correction remains reviewable; git detects the bundles as binary by their NUL bytes.
 benchmarks/packs/*/objects/** -text
 benchmarks/captured/*/objects/** -text
+# The install scripts run on the user's machine as checked out: a CR breaks the sh ones.
+install/static/* text eol=lf
