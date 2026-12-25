@@ -1752,7 +1752,7 @@ status: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (cod
 
 ### T932 · FNF[judging-persona-followups] · Persona reads that still disagree with the starting commit
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:12Z · last: 2026-12-25T10:12Z · (all three, stacked on PR 1695) · was: open 2026-12-25 · kind: fix bundle (low) · found: T917 driver (TASKS_02, PR 1695) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:12Z · last: 2026-12-25T11:33Z · (in review as PR 1704, on main after 1695 merged: all three FIXED; gate 2 compares a persona link as a link, also under core.symlinks=false; the start warning reads the starting commit; the composer names a judging step a draft dropped the tick of; T935 filed; new low [parked: diminishing returns] 2026-12-25: an agents directory replaced by an unrelated plain file lists every judging persona as added (`_reviewer-persona-edits.ts` ~:76, ~:191); owner rule 2026-11-14; resume on a user report) · was: open 2026-12-25 · kind: fix bundle (low) · found: T917 driver (TASKS_02, PR 1695) · priority: P4
 
 Paths under `packages/`:
 
@@ -1787,6 +1787,12 @@ Paths under `packages/worker/src/`, step files in `step-engine/steps/onboarding-
 4. `04-upgrade-rollback.ts` ~:406: rollback reads only the latest step 02 output, so changes a re-plan dropped from it are not rolled back (code read).
 5. `project-state/write.ts` ~:785: removed bundle descriptors have the same not-listed-on-Retry gap the claim files had (code read).
 6. NEW, low: `step-engine/steps/onboarding/_rules-files.ts` ~:396: unticking the RTK block box reuses rollback's take-out, which ignores line endings and blank lines, so a save of `AGENTS.md` differing only in those is overwritten with the text from before the block was put back.
+
+### T935 · design · A creator draft that renames a step slug loses that step's settings
+
+status: open 2026-12-25 · kind: design · found: T932 driver (TASKS_02, PR 1704) · priority: P4
+
+PRE-EXISTING. `packages/web/src/lib/task-type-draft-load.ts` ~:46, ~:88: a task-type creator draft names steps by slug only, so a draft that renames a step's slug drops its tools, integrations, description, parameter form and agent pool (and the "Judges the change" tick, which PR 1704 now names in the editor). Carrying them needs a step identity in drafts that survives a rename; decide whether drafts get a stable step id or the editor asks which old step a new slug replaces.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
