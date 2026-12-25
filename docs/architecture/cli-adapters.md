@@ -104,27 +104,30 @@ unmeasured runs.
 ## Where a provider sends its key
 
 A provider's stored secrets go only where they were stored for. `providerKeyDestinations`
-(`shared/src/schemas/secret-destination.ts`) lists a row's destinations: the origin of every endpoint
-variable it sets (`isEndpointEnvName`), plus the vendor while the variables that pick the endpoint are
-unset. A blank value is the binary's own default, which for the claude family is api.anthropic.com.
-The address the CLI reads is also compared on its own, so a variable it ignored until now (a zai row's
-`ANTHROPIC_BASE_URL` beside `Z_AI_API_URL`) counts as new once the CLI reads it. A CLI with no known
-vendor address (grok, antigravity) has one `default` destination while no variable names one. A
-`PATCH` that adds a destination while a stored secret, other than the usage grant, is neither typed
-again (`envVars` or `secrets`) nor listed in `clearSecrets` is refused 400
+(`shared/src/schemas/secret-destination.ts`) lists a row's destinations: the origin of every
+endpoint variable it sets (`isEndpointEnvName`), plus the vendor while the variables that pick the
+endpoint are unset. A blank value is the binary's own default, which for the claude family is
+api.anthropic.com. The address the CLI reads is also compared on its own, so a variable it ignored
+until now (a zai row's `ANTHROPIC_BASE_URL` beside `Z_AI_API_URL`) counts as new once the CLI reads
+it. A CLI with no known vendor address (grok, antigravity) has one `default` destination while no
+variable names one. A `PATCH` that adds a destination while a stored secret, other than the usage
+grant, is neither typed again (`envVars` or `secrets`) nor listed in `clearSecrets` is refused 400
 `cli_provider_secret_origin`. On such a save the form sends typed values in `secrets` and removed
 lines in `clearSecrets`, which deletes this row's copies only, in the same transaction, so a refused
-save changes no key. An endpoint variable is never stored as a secret (400
-`cli_provider_endpoint_secret`): secrets are merged over env vars, so it would move the key unseen,
-and `splitSecretLikeEnv` leaves one in `envVars` even when its name looks secret. A row that joins a
-Claude login set by create, clone or settings save takes the set's token only if it sends nowhere a
-member holding it does not already send it (`seedJoinerFromSet`), and never when that save clears the row's token. The zai usage poll asks the
+save changes no key. Every write of a row's secrets holds the row lock (`FOR UPDATE`) that check
+holds, and a `POST` of a key is refused 409 if the row moved after the request read it. An endpoint
+variable is never stored as a secret (400 `cli_provider_endpoint_secret`): secrets are merged over
+env vars, so it would move the key unseen, and `splitSecretLikeEnv` leaves one in `envVars` even
+when its name looks secret. A row that joins a Claude login set by create, clone or settings save
+takes the set's token only if it sends nowhere a member holding it does not already send it
+(`seedJoinerFromSet`), and never when that save clears the row's token. The zai usage poll asks the
 host the run uses (`Z_AI_API_URL` first).
 
 Not covered: a token typed or signed in on one member of a shared login set still reaches every
-member (the form says so), a subscription login kept in an auth volume follows the row's base URL with
-no key to type again, an endpoint stored as a secret before it was refused can be deleted, which moves
-the other keys unchecked, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
+member (the form says so), a subscription login kept in an auth volume follows the row's base URL
+with no key to type again, an endpoint stored as a secret before it was refused can be deleted,
+which moves the other keys unchecked, a key posted after a save moved the row is taken as entered
+for the new address, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
 
 ## Auto-compact window per provider
 

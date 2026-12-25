@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   afterLock: undefined as (() => Promise<void>) | undefined,
   joinWaitMs: 0,
   refused: undefined as (() => void) | undefined,
+  beforeAudit: undefined as ((event: any) => Promise<void>) | undefined,
 }));
 vi.mock('@haive/database', async (original) => {
   const real = await original<any>();
@@ -56,6 +57,7 @@ vi.mock('../src/lib/audit.js', async (original) => {
     ...real,
     insertAuditEvent: async (db: any, event: any, options?: { id?: string }) => {
       h.insert(event);
+      await h.beforeAudit?.(event);
       return real.insertAuditEvent(db, event, options);
     },
     logAuditEvent: (event: any) => {
@@ -469,6 +471,7 @@ describe.skipIf(!url)(
     afterEach(async () => {
       h.loseAt = undefined;
       h.afterLock = undefined;
+      h.beforeAudit = undefined;
       h.joinWaitMs = 0;
       h.refused = undefined;
       vi.useRealTimers();
@@ -639,6 +642,45 @@ describe.skipIf(!url)(
       expect(res.status).toBe(200);
       expect(await plain(rows.C.id, TOKEN)).toBeUndefined();
       expect((await plain(rows.B.id, TOKEN)) === held).toBe(true);
+    });
+
+    it('refuses a key posted while a save moves the row to another address', async () => {
+      await db
+        .delete(schema.cliProviderSecrets)
+        .where(eq(schema.cliProviderSecrets.providerId, rows.A.id));
+      // Hold the save after its destination check and before its writes.
+      let checked!: () => void;
+      const atAudit = new Promise<void>((resolve) => (checked = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      h.beforeAudit = async (event) => {
+        if (event.action !== 'cli_provider.update') return;
+        checked();
+        await released;
+      };
+      const saving = patch('A', { envVars: { ANTHROPIC_BASE_URL: 'https://gateway.test' } });
+      await atAudit;
+      let answered = false;
+      const posting = Promise.resolve(post('A', 'ANTHROPIC_AUTH_TOKEN', rnd())).finally(() => {
+        answered = true;
+      });
+      // The key write either lands beside the held save, or waits for its row lock. A wait on
+      // database state, the exception the testing guide allows.
+      await vi.waitFor(
+        async () => {
+          const [row] = await db.execute<{ waiting: boolean }>(sql`
+            select exists (
+              select 1 from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'
+            ) as waiting`);
+          expect(answered || row?.waiting === true).toBe(true);
+        },
+        { timeout: 5000, interval: 20 },
+      );
+      release();
+      expect((await saving).status).toBe(200);
+      expect((await posting).status).toBe(409);
+      expect(await plain(rows.A.id, 'ANTHROPIC_AUTH_TOKEN')).toBeUndefined();
     });
 
     it('deletes through a row that no longer has the token when a sibling still does', async () => {

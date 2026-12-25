@@ -115,10 +115,32 @@ function secretAuditMetadata(names: Iterable<string>): {
 async function loadOwnedProvider(db: Database, userId: string, providerId: string) {
   const provider = await db.query.cliProviders.findFirst({
     where: and(eq(schema.cliProviders.id, providerId), eq(schema.cliProviders.userId, userId)),
-    columns: { id: true, userId: true, name: true, authMode: true, isolateAuth: true },
+    columns: {
+      id: true,
+      userId: true,
+      name: true,
+      authMode: true,
+      isolateAuth: true,
+      envVars: true,
+    },
   });
   if (!provider) throw new HttpError(404, 'CLI provider not found');
   return provider;
+}
+
+/** Takes the provider-row lock every writer of a row's secrets holds, so a save's destination check
+ *  never runs beside a key write, and returns the env vars the row has under it. */
+async function lockProviderRow(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  providerId: string,
+) {
+  const [row] = await tx
+    .select({ envVars: schema.cliProviders.envVars })
+    .from(schema.cliProviders)
+    .where(eq(schema.cliProviders.id, providerId))
+    .for('update');
+  if (!row) throw new HttpError(404, 'CLI provider not found');
+  return row;
 }
 
 /** The worker merges secrets over env vars, so an endpoint stored as a secret would send the key
@@ -1025,7 +1047,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
         .select()
         .from(schema.cliProviders)
         .where(and(eq(schema.cliProviders.id, id), eq(schema.cliProviders.userId, userId)))
-        .for('no key update');
+        .for('update');
       if (!current) throw new HttpError(404, 'CLI provider not found');
       // Policy reads happen before the transaction (ConfigService uses Redis).
       // A concurrent save must not substitute unchecked model inputs afterward.
@@ -1688,6 +1710,21 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
       }
       // First lock on any provider row.
       const members = setWide ? await lockLoginSet(tx, provider) : [];
+      // A save that committed since this request read the row may have moved it: the value was
+      // entered for where the row sent then.
+      const { envVars } = await lockProviderRow(tx, providerId);
+      if (
+        sendsSecretElsewhere(
+          providerKeyDestinations(provider.name, provider.envVars),
+          providerKeyDestinations(provider.name, envVars),
+        )
+      ) {
+        throw new HttpError(
+          409,
+          'The provider now connects somewhere else. Reload, then enter the key again.',
+          'cli_provider_secret_origin',
+        );
+      }
       await insertAuditEvent(tx, event);
       await assertHeld();
       const secret = await upsertProviderSecret(tx, {
@@ -1949,6 +1986,7 @@ cliProviderRoutes.delete('/:providerId/secrets/:secretName', async (c) => {
           });
         }
       } else {
+        await lockProviderRow(tx, providerId);
         const result = await tx
           .delete(schema.cliProviderSecrets)
           .where(
