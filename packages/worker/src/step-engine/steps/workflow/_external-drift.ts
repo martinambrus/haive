@@ -7,6 +7,7 @@ import { schema, type Database } from '@haive/database';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { decidedWorktreePath, loadTaskWorktreeDecision } from '../../../repo/task-worktree.js';
 
 /**
@@ -88,9 +89,15 @@ const NOTHING: Omit<ExternalDrift, 'worktreePath'> & { worktreePath: string } = 
   measured: false,
 };
 
+// Stored objects, as the watermark check reads them: a range computed over a replaced parent can
+// leave a landed commit out, and the watermark then passes it unreviewed.
 async function git(cwd: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(args, { cwd, maxBuffer: 32 * 1024 * 1024 });
+    const { stdout } = await gitExec(args, {
+      cwd,
+      env: STORED_OBJECTS_GIT_ENV,
+      maxBuffer: 32 * 1024 * 1024,
+    });
     return stdout.toString();
   } catch {
     return null;

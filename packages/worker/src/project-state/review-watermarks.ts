@@ -4,6 +4,7 @@ import {
   type ReviewWatermarks,
 } from '@haive/shared/project-state';
 import { gitRun } from '../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 
 export class ReviewWatermarkGitError extends Error {}
 export class ReviewWatermarkUnavailableError extends Error {}
@@ -14,7 +15,11 @@ export async function watermarkAncestor(
   ancestor: string,
   descendant: string,
 ): Promise<boolean> {
-  const res = await gitRun(repoPath, ['merge-base', '--is-ancestor', ancestor, descendant]);
+  const res = await gitRun(
+    repoPath,
+    ['merge-base', '--is-ancestor', ancestor, descendant],
+    STORED_OBJECTS_GIT_ENV,
+  );
   if (res.code === 0) return true;
   if (res.code === 1) return false;
   throw new ReviewWatermarkGitError(
@@ -23,7 +28,11 @@ export async function watermarkAncestor(
 }
 
 async function knownCommit(repoPath: string, sha: string): Promise<boolean> {
-  const res = await gitRun(repoPath, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
+  const res = await gitRun(
+    repoPath,
+    ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`],
+    STORED_OBJECTS_GIT_ENV,
+  );
   if (res.code === 0) return true;
   if (res.code === 1) return false;
   throw new ReviewWatermarkGitError(
@@ -73,7 +82,7 @@ export async function reviewWatermarkOrder(repoPath: string, local: unknown, inc
     // Neither ancestry direction proves an order. Retain the ordinary question for a
     // known fork; only an explicit absence of common history proves foreign stored data.
     if (order === 'incomparable') {
-      const common = await gitRun(repoPath, ['merge-base', l, i]);
+      const common = await gitRun(repoPath, ['merge-base', l, i], STORED_OBJECTS_GIT_ENV);
       if (common.code === 1)
         throw new ReviewWatermarkUnavailableError(
           `Stored review watermark ${key} belongs to another history; repair the stored watermark or checkout and retry. Incoming files and local review progress were preserved.`,

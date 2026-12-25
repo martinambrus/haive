@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { StepContext } from '../../step-definition.js';
 import { killGit } from '../../../../test/support/kill-git.js';
+import { gitTemplate } from '../../../../test/support/git-template.js';
 import {
   externalCommitBlock,
   resolveExternalDrift,
@@ -277,5 +278,78 @@ describe('resolveExternalDrift watermark check', () => {
     expect(drift.reason).toBeTruthy();
     expect(drift.branchPoint).toBe(head);
     expect(drift.since).toBe(old);
+  });
+});
+
+// base, then one and two on `main`; a replace ref or graft on `two` must not change what was landed.
+const drifted = gitTemplate(async (dir) => {
+  await git(dir, ['init', '-q', '-b', 'main']);
+  const base = await commit(dir, 'base.txt', 'base\n', 'base');
+  const one = await commit(dir, 'one.txt', 'one\n', 'one');
+  const two = await commit(dir, 'two.txt', 'two\n', 'two');
+  return { base, one, two };
+});
+
+async function driftFixture() {
+  const { dir, data } = await drifted.copy();
+  made.push(dir);
+  return { dir, ...data };
+}
+
+async function graft(dir: string, ...commits: string[]): Promise<void> {
+  await mkdir(path.join(dir, '.git/info'), { recursive: true });
+  await writeFile(path.join(dir, '.git/info/grafts'), `${commits.join(' ')}\n`);
+}
+
+/** A commit with the tree of `of` and no parents. */
+const orphanOf = async (dir: string, of: string) =>
+  (await git(dir, ['commit-tree', `${of}^{tree}`, '-m', 'orphan'])).trim();
+
+describe('resolveExternalDrift reads history from the stored objects', () => {
+  const ctxFor = (dir: string, kbSyncedCommit: string): StepContext => {
+    const query = { from: () => query, where: () => Promise.resolve([]), innerJoin: () => query };
+    return {
+      taskId: 't',
+      repoPath: dir,
+      workspacePath: dir,
+      db: {
+        query: {
+          tasks: {
+            findFirst: async () => ({ repositoryId: 'r', worktreeBranch: null, worktreePath: dir }),
+          },
+          repositories: {
+            findFirst: async () => ({ branch: 'main', kbSyncedCommit, planSyncedCommit: null }),
+          },
+        },
+        select: () => query,
+      },
+    } as unknown as StepContext;
+  };
+
+  it.each(['graft', 'replace ref'] as const)(
+    'a %s cannot cut a landed commit out of the range',
+    async (how) => {
+      const { dir, base, one, two } = await driftFixture();
+      const orphan = await orphanOf(dir, two);
+      if (how === 'graft') await graft(dir, two, orphan);
+      else {
+        const other = await git(dir, ['commit-tree', `${two}^{tree}`, '-p', orphan, '-m', 'two']);
+        await git(dir, ['replace', two, other.trim()]);
+      }
+      const drift = await resolveExternalDrift(ctxFor(dir, base), 'kb');
+      expect(drift.commits.map((c) => c.sha)).toEqual([two, one]);
+      expect(drift.measured).toBe(true);
+    },
+  );
+
+  it("a graft cannot move the branch point onto the task's own commit", async () => {
+    const { dir, two } = await driftFixture();
+    await git(dir, ['checkout', '-q', '-b', 'feature']);
+    const mine = await commit(dir, 'mine.txt', 'mine\n', 'my own work');
+    await git(dir, ['checkout', '-q', 'main']);
+    const main = await commit(dir, 'main.txt', 'main\n', 'main moved on');
+    await git(dir, ['checkout', '-q', 'feature']);
+    await graft(dir, main, two, mine);
+    expect(await resolveBranchPoint(dir, 'main')).toBe(two);
   });
 });

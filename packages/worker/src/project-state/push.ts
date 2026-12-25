@@ -2,6 +2,7 @@ import { requireCheckoutAccess, assertCheckoutMutationOwner } from '@haive/share
 import type { RootClaimHandle } from '@haive/database';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { gitRun } from '../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 import { CHECKOUT_HOLDING_TASK_STATUSES } from '@haive/shared';
 import { and, eq, isNull, inArray, ne } from 'drizzle-orm';
 import { isRootClaimLive, lockRepositoryTasksKey, schema, type Database } from '@haive/database';
@@ -222,7 +223,11 @@ export async function commitProjectStatePush(
       // The root is the pending local side, not an unconditional replacement for another
       // branch's landed record. Merge at the actual Git ancestor; an absent ancestor record
       // is an empty common record, never first-import permission to overwrite either side.
-      const common = await gitRun(gitTarget, ['merge-base', targetTip, sourceTip]);
+      const common = await gitRun(
+        gitTarget,
+        ['merge-base', targetTip, sourceTip],
+        STORED_OBJECTS_GIT_ENV,
+      );
       if (common.code !== 0 || !common.stdout.trim())
         throw new Error(
           'project state push cannot read a common history; repair the checkout before retrying',

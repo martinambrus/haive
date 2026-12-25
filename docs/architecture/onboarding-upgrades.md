@@ -1261,7 +1261,10 @@ unimported root record. Unknown names and unrelated staged blobs remain outside 
 writer, sync, answer and outbox. There is no format or schema bump. Their writers mark the outbox
 in the same transaction as the column update. A descendant watermark wins in either direction,
 proved by `git merge-base --is-ancestor`; exit 1 alone means false and unreadable Git refuses the
-import/merge. Incoming missing objects or commits outside HEAD's ancestry refuse the import while preserving
+import/merge. This and the other ancestry reads of the record answer from the objects as stored
+(`STORED_OBJECTS_GIT_ENV`, listed in [Agent isolation](agent-isolation.md)), so history stitched by a
+replace ref or graft does not count.
+Incoming missing objects or commits outside HEAD's ancestry refuse the import while preserving
 the incoming file, local columns, base and outbox. The refusal asks for a fetch or deliberate
 repair; Haive performs neither automatically. A differing nonempty incoming value must not replace
 stored proof whose object is missing either: that comparison refuses until its history is fetched
