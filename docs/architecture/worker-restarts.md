@@ -1748,5 +1748,6 @@ rollback, Redis stale-cookie limitations and anonymous versus named volume lifet
 Boot's `reconcileUnenqueuedStepSummaries` now shares `redriveStepSummaries` with
 `StalledTaskSweeper.sweep`, instead of ending every unqueued recap. Its durable claims,
 budget holds, finite retry policy, scratch cleanup and rollback are described in
-[Step summaries](step-summaries.md).
+[Step summaries](step-summaries.md). It also ends a started recap whose job and sandbox
+are both gone, and never re-runs it.
 This pass never changes recovery of a step-linked invocation.

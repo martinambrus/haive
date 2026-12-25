@@ -46,6 +46,31 @@ export async function readQueuedInvocationIds(): Promise<Set<string> | null> {
   }
 }
 
+/** Invocations this process's cli-exec handler is on, counted because a redelivery can overlap the
+ *  pass it replaces. */
+const heldInvocations = new Map<string, number>();
+
+/** Runs `run` while the invocation counts as this process's own. */
+export async function whileInvocationHeld<T>(
+  invocationId: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  heldInvocations.set(invocationId, (heldInvocations.get(invocationId) ?? 0) + 1);
+  try {
+    return await run();
+  } finally {
+    const left = (heldInvocations.get(invocationId) ?? 1) - 1;
+    if (left > 0) heldInvocations.set(invocationId, left);
+    else heldInvocations.delete(invocationId);
+  }
+}
+
+/** Whether a handler of this process is on the invocation. Recovery leaves such a run alone: its
+ *  queue read cannot see one whose job Redis lost while the handler went on, and it has no sandbox
+ *  until preparation ends. In-process, like the queue's single worker: a worker that died holds
+ *  nothing. */
+export const invocationHeld = (invocationId: string): boolean => heldInvocations.has(invocationId);
+
 /** The three inputs `fairPriority` (@haive/shared/fair-priority) turns into a BullMQ priority,
  *  read in one round trip:
  *   - `task` = this task's in-flight CLI invocations, i.e. its rank in the round-robin (the

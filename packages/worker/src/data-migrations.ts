@@ -423,7 +423,8 @@ export async function runDestructiveDataMigrations(db: Database): Promise<void> 
     throw new Error(`destructive data migrations failed: ${failed.join(', ')}`);
 }
 
-/** Boot and the minute sweep share summary recovery. Started/ended/superseded and
+/** Boot and the minute sweep share summary recovery: an unstarted recap whose job is gone is
+ * re-dispatched, a started one whose job and sandbox are gone is ended. Ended, superseded and
  * step-linked runs remain owned by their existing recovery paths. */
 async function reconcileUnenqueuedStepSummaries(db: Database): Promise<void> {
   await redriveStepSummaries(db, undefined, { staleMs: 0 });

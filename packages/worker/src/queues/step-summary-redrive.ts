@@ -8,7 +8,12 @@ import { logger, type CliExecJobPayload } from '@haive/shared';
 import { reconcileTaskBudget } from '@haive/shared/stats-server';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { cleanupTaskScratchWorkspace } from '../repo/scratch-workspace.js';
-import { enqueueCliInvocation, readQueuedInvocationIds } from './cli-invocation-jobs.js';
+import { listSandboxesForInvocation } from '../sandbox/sandbox-kill.js';
+import {
+  enqueueCliInvocation,
+  invocationHeld,
+  readQueuedInvocationIds,
+} from './cli-invocation-jobs.js';
 
 const log = logger.child({ module: 'step-summary-redrive' });
 export const SUMMARY_REDRIVE_MAX = 3;
@@ -18,12 +23,15 @@ export const SUMMARY_REDRIVEN_EVENT = 'cli.step_summary_redriven';
 export interface SummaryRedriveDeps {
   queuedInvocationIds(): Promise<Set<string> | null>;
   enqueue(payload: CliExecJobPayload, jobId: string, db: Database): Promise<void>;
+  /** Null when docker could not say. */
+  invocationSandboxes(invocationId: string): Promise<string[] | null>;
 }
 
 export const defaultSummaryRedriveDeps: SummaryRedriveDeps = {
   // The shared live-job reader retains the MEASURED BullMQ state rationale beside its list.
   queuedInvocationIds: readQueuedInvocationIds,
   enqueue: (payload, jobId, db) => enqueueCliInvocation(db, payload, jobId),
+  invocationSandboxes: (invocationId) => listSandboxesForInvocation(invocationId),
 };
 
 const inv = schema.cliInvocations;
@@ -37,7 +45,21 @@ function unstartedSummary() {
   );
 }
 
-/** Recover only unstarted recaps. The normal handler still owns execution and completion.
+/** A recap that started before `cutoff` and never ended. */
+function startedSummary(cutoff: Date) {
+  return and(
+    isNull(inv.taskStepId),
+    isNotNull(inv.summaryForStepId),
+    lt(inv.startedAt, cutoff),
+    isNull(inv.endedAt),
+    isNull(inv.supersededAt),
+  );
+}
+
+/** Recover unstarted recaps. The normal handler still owns execution and completion.
+ * A started recap whose queue job and sandbox are both gone is ended, never re-dispatched;
+ * a run this process's handler is still on is neither ended nor re-dispatched;
+ * the returned count is of re-dispatches only.
  * Claim/count under the invocation lock, then enqueue outside the transaction. An uncertain
  * add keeps its counted attempt and cooldown: Redis may already have accepted that job id.
  * Neither boot nor a second sweep can spend another attempt during the cooldown. */
@@ -51,12 +73,38 @@ export async function redriveStepSummaries(
     .select({ id: inv.id, taskId: inv.taskId })
     .from(inv)
     .where(and(unstartedSummary(), lt(inv.createdAt, cutoff)));
-  if (!candidates.length) return 0;
+  const started = await db
+    .select({ id: inv.id, taskId: inv.taskId })
+    .from(inv)
+    .where(startedSummary(cutoff));
+  if (!candidates.length && !started.length) return 0;
   const queued = await deps.queuedInvocationIds();
   if (queued === null) return 0;
+  const owed = (id: string) => queued.has(id) || invocationHeld(id);
+  for (const row of started) {
+    if (owed(row.id)) continue;
+    try {
+      const sandboxes = await deps.invocationSandboxes(row.id);
+      if (sandboxes === null || sandboxes.length > 0) continue;
+      const ended = await db
+        .update(inv)
+        .set({
+          endedAt: new Date(),
+          exitCode: -1,
+          errorMessage: 'Step summary run lost its queue job after it started',
+        })
+        .where(and(eq(inv.id, row.id), startedSummary(cutoff)))
+        .returning({ id: inv.id });
+      if (!ended.length) continue;
+      log.warn({ invocationId: row.id }, 'ended a started step summary that lost its queue job');
+      await cleanupTaskScratchWorkspace(db, row.taskId);
+    } catch (err) {
+      log.warn({ err, invocationId: row.id }, 'ending a lost step summary failed');
+    }
+  }
   let redriven = 0;
   for (const candidate of candidates) {
-    if (queued.has(candidate.id)) continue;
+    if (owed(candidate.id)) continue;
     try {
       // Same gate as pickup: recompute usage if the latch has not been written yet.
       // It runs before taking any invocation lock and fails closed on unreadable usage.
@@ -101,7 +149,10 @@ export async function redriveStepSummaries(
           !step.endedAt ||
           step.endedAt.getTime() > row.createdAt.getTime();
         const refusedTask = task.status === 'failed' || (!terminal && task.deadAt);
+        // The user's "recaps off" switch. Superseded as well as ended: not a failed recap to show.
+        const turnedOff = task.summaryLlmEnabled === false;
         if (
+          turnedOff ||
           attempts.length >= (opts.maxAttempts ?? SUMMARY_REDRIVE_MAX) ||
           staleStep ||
           refusedTask
@@ -110,12 +161,15 @@ export async function redriveStepSummaries(
             .update(inv)
             .set({
               endedAt: new Date(),
+              ...(turnedOff ? { supersededAt: new Date() } : {}),
               exitCode: -1,
-              errorMessage: staleStep
-                ? 'Step summary target was replaced before recovery'
-                : refusedTask
-                  ? 'Step summary task no longer permits execution'
-                  : 'Step summary re-dispatch limit reached before the invocation could start',
+              errorMessage: turnedOff
+                ? 'Step summaries were turned off for this task before recovery'
+                : staleStep
+                  ? 'Step summary target was replaced before recovery'
+                  : refusedTask
+                    ? 'Step summary task no longer permits execution'
+                    : 'Step summary re-dispatch limit reached before the invocation could start',
             })
             .where(and(eq(inv.id, row.id), unstartedSummary()));
           return { ended: true as const, taskId: row.taskId };
