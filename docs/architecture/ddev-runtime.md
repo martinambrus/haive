@@ -56,6 +56,10 @@ anchored filesystem primitives as other DDEV inputs. Snapshot listings iterate t
 directory with a 1,024-entry cap and stat candidates sequentially. Exceeding the cap fails
 recovery instead of choosing from a partial listing or allocating work for every entry.
 
+**The `99-run-app-ready` form prints no app address.** A parked step never re-detects, so its stored
+form outlives the runner, while a browser-access change replaces the runner on other ports, or none.
+The direct panel reads the live links through `/access-urls`.
+
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see
 [Secret and git-data masking](sandbox-masking.md)). Every ensure compares the label: a mismatch

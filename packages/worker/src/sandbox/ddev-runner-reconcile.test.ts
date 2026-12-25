@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   spawn: vi.fn(),
   acquire: vi.fn(),
   task: null as { status: string } | null,
+  direct: true,
 }));
 vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
@@ -50,12 +51,12 @@ vi.mock('./runtime-caps.js', () => ({
   buildResourceLimitArgs: vi.fn(),
 }));
 // The task now asks for direct access the running runner does not have, so it is replaced.
-vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => true }));
+vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => h.direct }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
+import { configService, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
-import { ensureDdevStarted } from './ddev-runner.js';
+import { ddevAccessUrls, ensureDdevStarted } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
 const task = 'progress-fixture';
@@ -64,6 +65,7 @@ const reached = new Error('replacement creation reached');
 
 beforeEach(() => {
   h.task = null;
+  h.direct = true;
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   let present = 'running';
@@ -152,4 +154,63 @@ it('still saves the database of a failed task before replacing its runner', asyn
   h.task = { status: 'failed' };
   await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
   expect(h.spawn).toHaveBeenCalledTimes(1);
+});
+
+// The ready step's stored form cannot follow a replacement, so its links come from the live runner:
+// after each one they carry the ports the new runner published, and none once access is off.
+it('serves each replacement runner on the ports it published, and none with access off', async () => {
+  // A docker fake that keeps the labels `docker run` stamped, which is where the ports are read back.
+  let labels = new Map([
+    [RUNNER_SUBPATH_LABEL, subpath],
+    [RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION],
+  ]);
+  let present = 'running';
+  let published: string[] = [];
+  h.exec.mockImplementation(async (_bin: string, args: string[]) => {
+    let stdout = '';
+    if (args[0] === 'ps') stdout = present;
+    else if (args[0] === 'inspect') {
+      const format = args.at(-2) ?? '';
+      stdout =
+        format === '{{.Id}}'
+          ? 'runner-id'
+          : [...format.matchAll(/Labels "([^"]+)"/g)]
+              .map(([, name]) => labels.get(name!) ?? '<no value>')
+              .join(',');
+    } else if (args[0] === 'exec') {
+      const command = args.at(-1) ?? '';
+      if (command === 'info') stdout = 'up';
+      else if (command.includes('configyaml'))
+        stdout = '# Complete processed project configuration:\nomit_containers: [db]\n';
+      else if (command.includes('ddev describe -j'))
+        stdout = JSON.stringify({
+          raw: { status: 'running', primary_url: 'https://fixture.ddev.site' },
+        });
+    } else if (args[0] === 'rm') present = '';
+    else if (args[0] === 'run') {
+      published = args.flatMap((arg, i) => (arg === '-p' ? [args[i + 1]!] : []));
+      labels = new Map(
+        args.flatMap((arg, i) =>
+          arg === '--label' ? [args[i + 1]!.split('=') as [string, string]] : [],
+        ),
+      );
+      present = 'running';
+      stdout = 'runner-id';
+    }
+    return { stdout, stderr: '' };
+  });
+  const links = async () =>
+    (await ddevAccessUrls(await ensureDdevStarted(task, subpath), task)).map((e) => e.url);
+  const [https, http] = [taskHostPort(task, 0, 0), taskHostPort(task, 1, 0)];
+  const urls = [`https://fixture.ddev.site:${https}`, `http://fixture.ddev.site:${http}`];
+  const publishes = [`127.0.0.1:${https}:${https}`, `127.0.0.1:${http}:${http}`];
+
+  expect(await links()).toEqual(urls);
+  expect(published).toEqual(expect.arrayContaining(publishes));
+  h.direct = false;
+  expect(await links()).toEqual([]);
+  expect(published).toEqual([]);
+  h.direct = true;
+  expect(await links()).toEqual(urls);
+  expect(published).toEqual(expect.arrayContaining(publishes));
 });
