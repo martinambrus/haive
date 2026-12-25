@@ -326,20 +326,29 @@ Shorter env values are not treated as secrets; entries stay visible around repla
 MCP command, args, cwd, type and transport cut each URL to its scheme and host: `scheme://…` (also
 JSON-escaped `https:\/\/…`), protocol-relative `//host/…`, and without a scheme
 `user:password@host`, `user@host/…` and `host/path?name=value`. A `mailto:` or other non-HTTP URL,
-and an HTTP URL that does not parse, is withheld; after a `mailto:` address, shell syntax stays shown.
-The other withheld URLs swallow shell syntax glued to them, and nothing tells a command there from
-the tail of a password. So only a trailing chain into a known command stays shown (`[withheld]|sh`,
-`[withheld]$(id)`), and other shell syntax is marked by a second `[withheld]`. A scheme-less
-`host/path` with neither userinfo nor query stays shown, because Go modules and container images are
-named that way, so a token in such a path shows. When the cut removes shell syntax (`| ; < > &&`, a
-backtick or `$(`) with a URL, the host is followed by `[withheld]`. These fields also match each env
-value in its URL-cut form (at least eight characters), so an env URL repeated there does not show its
-host. Env values are replaced before those markers and command names are added, and one inside an
-env value goes with it, so they never change what matches. The `url` field matches env values
-lowercased and as an origin, the form it is shown in. The origin drops a default port and userinfo and
-IDNA-encodes the host, so the field also matches its host and port as written: a value found only
-there is marked in the written text. Where origin and written text would mark different parts, or a
-report replay would not read the result, the whole URL is `scheme://[env value]`.
+and an HTTP URL that does not parse, is withheld; after a `mailto:` address, shell syntax stays
+shown. The other withheld URLs swallow shell syntax glued to them, and nothing tells a command there
+from the tail of a password. So only a trailing chain into a known command stays shown
+(`[withheld]|sh`, `[withheld]$(id)`), and other shell syntax is marked by a second `[withheld]`. A
+scheme-less `host/path` with neither userinfo nor query stays shown, because Go modules and
+container images are named that way, so a token in such a path shows. When the cut removes shell
+syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the host is followed by `[withheld]` and the
+same trailing chain (`https://host [withheld]|sh`), in which what belongs to an env value is
+replaced. A withheld URL's chain still shows a command an env value holds, because the repository
+writes that block and a value must not take a command off the preview. A single `&` that no `name=`
+follows also gets a `[withheld]`, after a `mailto:` or any other cut URL, since it sends a command
+to the background. These fields also match each env value in its URL-cut form (at least eight
+characters), so an env URL repeated there does not show its host. A cut can run through an env value
+(`https://host/<a> <b>`, `mailto:<a>;<b>`): what it leaves of a value found in the field as written
+is replaced too. That reading looks only near the cut, has its own work budget, and withholds the
+preview when it runs out. Env values are replaced before markers and command names are added, one
+added inside a replaced value goes with it, and a marker at the end of one stays. The `url` field
+matches env values lowercased and as an origin, the form it is shown in. The origin drops a default
+port and userinfo and IDNA-encodes the host, so the field also matches its host and port as written:
+a value found only there is marked in the written text. A value written with a default port or a
+non-ASCII host also matches the origin that omits or encodes it. Where origin and written text would
+mark different parts, or a report replay would not read the result, the whole URL is
+`scheme://[env value]`.
 Hook commands and permission entries are not cut: the reviewer must read what a hook sends and
 where, and cutting query values would hide an exfiltration such as `?d=$(cat …)` or a payload URL
 while leaving a webhook's path token. Redaction still withholds a userinfo password, a token-like
