@@ -1772,9 +1772,20 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:11Z · last: 
 
 If step 08 is retried before the onboarding commit, step 12 stages only the latest run's recorded writes and removals, so KB pages written and files moved by the earlier run stay out of HEAD, and task worktrees (which check out HEAD) never see them, or still see moved files (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:157, `api/src/routes/tasks/steps.ts` ~:441). PRE-EXISTING. Same family as T892 (#1650: stage what an earlier actor removed): reproduce on a fixture first, then union the earlier runs' recorded paths (or record them durably like T892's reset removals) under the same HEAD pinning. Related, test-only: the fake db stamps `createdAt` but not `updatedAt` and cannot compare two columns, so T789's purge condition is testable on real Postgres only (`database/src/testing/fake-db.ts` ~:679; T507 bundle).
 
+### T923 · FNF[onboarding-commit] · onboarding commit leftovers found by T920
+
+status: open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
+
+PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
+
+1. `onboarding/12-post-onboarding.ts` ~:436-437 records the current render's hash even when the disk holds an older render, so the upgrade later reads the file as unchanged (`onboarding-upgrade/01-upgrade-plan.ts` ~:247) and never offers the newer version.
+2. A KB page deleted by a 09_3 run that failed or was cancelled is not committed as a removal (`onboarding/_stage-paths.ts` ~:131): a deletion leaves no file time to attribute (limit of T920 item 2).
+3. Check intent: `.claude/onboarding-review.md` (`onboarding/11-final-review.ts` ~:254) is never committed by step 12, retry or not.
+   Reproduce item 1 on a fixture first.
+
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:53Z · last: 2026-12-25T02:53Z · (stacked on `fix/t911-retry-first-run`; items 1-3 first, 4-5 low) · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `220d86f52`, pushed, no PR; stacked on T911, opens after T911s PR; new shared event constants, so install = pull + libs; expect a conflict with PR 1669 in `03-upgrade-commit.ts`) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
 
 All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
 
@@ -1784,6 +1795,8 @@ All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/
 4. Low: after a Retry of 07, onboarding reset does not remove first-run files with no artifact row, such as custom agents (`packages/api/src/routes/repos.ts` ~:1596-1617).
 5. Very low: a KB page the 09_3 agent deletes is not committed as a removal (`09_3-qa-review.ts` ~:374).
    Reproduce each on a fixture first (T911's `onboarding-generate-retry-stage.test.ts` pattern).
+
+(2026-12-25, T920 driver, reviewed by a fresh Sonnet) Result: item 1 commits a skipped file only when it holds the current render or the exact bytes an earlier run recorded writing (`onboarding.generated_writes` events), so a person's edit stays out; item 2 commits KB pages changed inside the failed run's window (baseline event before dispatch, only an end the worker measured counts, so edits during a worker outage stay out); item 3 commits what the upgrade applied or removed before a Retry (exact bytes; an update unticked on the Retry stays out); item 4 the reset claims an earlier run's writes by hash; item 5 a KB page the 09_3 agent deletes is committed as a removal. Accepted risk (as the success path): items 2 and 5 cannot tell the agent from the person inside the run window. Controls: 5 red on the old code (assertion failures), green on the branch (session re-ran 126 worker + 117 api tests).
 
 ### T921 · FNF[whole-index-commit-hold] · Gate 3 and the DAG issue commit still commit during a rebase, cherry-pick or revert
 
