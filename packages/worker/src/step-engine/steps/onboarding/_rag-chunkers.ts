@@ -346,14 +346,23 @@ function quotedEnd(text: string, open: number): number {
 }
 
 /** `quotedEnd` for a JS string, which is -1 when its line ends first: such a quote is text, as an
- *  apostrophe is in markup. */
-function lineStringEnd(text: string, open: number, java: boolean): number {
-  for (let i = open + 1; i < text.length; i += 1) {
-    if (text[i] === '\\') i += text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 1;
-    else if (text[i] === text[open]) return i + 1;
-    else if (isLineTerminator(text[i]!, java)) return -1;
-  }
-  return -1;
+ *  apostrophe is in markup. A quote that reaches the line end leaves every later quote of its kind on
+ *  that stretch escaped, so they scan the same way: they are answered from that one scan. */
+function lineStringReader(text: string, java: boolean): (open: number) => number {
+  const unclosed = new Map<string, Span>();
+  return (open) => {
+    const quote = text[open]!;
+    const last = unclosed.get(quote);
+    if (last && open > last[0] && open < last[1]) return -1;
+    let i = open + 1;
+    for (; i < text.length; i += 1) {
+      if (text[i] === '\\') i += text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 1;
+      else if (text[i] === quote) return i + 1;
+      else if (isLineTerminator(text[i]!, java)) break;
+    }
+    unclosed.set(quote, [open, Math.min(i, text.length)]);
+    return -1;
+  };
 }
 
 /** Index just past the `"""` that closes the Java text block opening at `open`, else -1. */
@@ -363,6 +372,17 @@ function textBlockEnd(text: string, open: number): number {
     else if (text.startsWith('"""', i)) return i + 3;
   }
   return -1;
+}
+
+/** `textBlockEnd`, not rescanned past the first block that never closes: no later one can close. */
+function textBlockReader(text: string): (open: number) => number {
+  let unclosedFrom = text.length;
+  return (open) => {
+    if (open >= unclosedFrom) return -1;
+    const end = textBlockEnd(text, open);
+    if (end < 0) unclosedFrom = open;
+    return end;
+  };
 }
 
 /** Index just past the '}' that closes the '{' at `open`; a quoted string inside is skipped. */
@@ -545,26 +565,45 @@ function tsxGenericHead(header: string): boolean {
   return constraint !== '' && !['=', '>', '/'].includes(constraint);
 }
 
+/** A JSX or generic-arrow probe reads up to MAX_PARAMS_CHARS past its '<', so a file of '<' that no
+ *  probe can close would pay that window at each one. All probes of a file share a budget of read
+ *  characters; once it is spent, '<' is an operator. MEASURED on 11,257 JS, JSX and TSX files (61 M
+ *  characters), the highest need was 0.45 per character. */
+export const JSX_PROBE_CHARS_PER_CHAR = 8;
+export const JSX_PROBE_CHARS_BASE = 262_144;
+
+export function jsxProbeBudget(length: number): number {
+  return JSX_PROBE_CHARS_BASE + JSX_PROBE_CHARS_PER_CHAR * length;
+}
+
+interface ProbeBudget {
+  left: number;
+}
+
 /** Require structural arrow evidence instead of guessing await/yield function scope.
  *  Each type-parameter, parameter and annotation window uses the signature reader's bound. */
-function tsxGenericArrow(text: string, at: number): boolean {
+function tsxGenericArrow(text: string, at: number, budget: ProbeBudget): boolean {
   const head = text.slice(at, at + MAX_PARAMS_CHARS);
   if (!tsxGenericHead(head)) return false;
   let cursor = 1;
   let angles = 1;
   while (angles > 0) {
     const token = jsxHeadToken(head, cursor);
-    if (token.text === '') return false;
+    if (token.text === '') {
+      budget.left -= head.length;
+      return false;
+    }
     cursor = token.end;
     if (token.text === '<') angles += 1;
     else if (token.text === '>') angles -= 1;
   }
+  budget.left -= cursor;
   const parameters = text.slice(at + cursor, at + cursor + MAX_PARAMS_CHARS);
   const first = jsxHeadToken(parameters, 0);
   if (first.text !== '(') return false;
   let name = jsxHeadToken(head, 1);
   if (name.text === 'const') name = jsxHeadToken(head, name.end);
-  const end = tsxParametersEnd(parameters, first.end, name.text);
+  const end = tsxParametersEnd(parameters, first.end, name.text, budget);
   if (end === null) return false;
   const tail = text.slice(at + cursor + end, at + cursor + end + MAX_PARAMS_CHARS);
   let token: ReturnType<typeof jsxHeadToken>;
@@ -579,7 +618,9 @@ function tsxGenericArrow(text: string, at: number): boolean {
   ]);
   const stack: string[] = [];
   while (true) {
-    token = jsxHeadToken(tail, token.end);
+    const from = token.end;
+    token = jsxHeadToken(tail, from);
+    budget.left -= token.end - from;
     if (token.text === '' || (stack.length === 0 && token.text === ';')) return false;
     if (token.text === '<' && jsxHeadToken(tail, token.end).text === '/') return false;
     if (token.text === '=>' && stack.length === 0) return true;
@@ -595,23 +636,31 @@ function tsxGenericArrow(text: string, at: number): boolean {
 function jsxTagHeader(
   text: string,
   at: number,
+  budget: ProbeBudget,
 ): { name: string; end: number; selfClosing: boolean } | null {
   const header = text.slice(at, at + MAX_PARAMS_CHARS);
   const head = /^<(?:([A-Za-z][\w.:-]*)(?=[\s/>])|(?=>))/.exec(header.slice(0, 256));
   if (!head) return null;
   let braces = 0;
-  for (let i = head[0].length; i < header.length; i += 1) {
+  let close = -1;
+  let i = head[0].length;
+  for (; i < header.length; i += 1) {
     const c = header[i];
     if ((c === '"' || c === "'") && braces === 0) {
-      const close = header.indexOf(c, i + 1);
-      i = close < 0 ? header.length : close;
+      const quote = header.indexOf(c, i + 1);
+      i = quote < 0 ? header.length : quote;
     } else if (c === '"' || c === "'" || c === '`') i = quotedEnd(header, i) - 1;
     else if (c === '{') braces += 1;
     else if (c === '}') braces -= 1;
-    else if (c === '>' && braces === 0)
-      return { name: head[1] ?? '', end: at + i + 1, selfClosing: header[i - 1] === '/' };
+    else if (c === '>' && braces === 0) {
+      close = i;
+      break;
+    }
   }
-  return null;
+  budget.left -= Math.min(i, header.length);
+  return close < 0
+    ? null
+    : { name: head[1] ?? '', end: at + close + 1, selfClosing: header[close - 1] === '/' };
 }
 
 function jsxClosingTag(text: string, at: number): { name: string; end: number } | null {
@@ -620,31 +669,52 @@ function jsxClosingTag(text: string, at: number): { name: string; end: number } 
 }
 
 /** Read a bounded opening tag after testing structural generic-arrow evidence. */
-function jsxOpeningAt(text: string, at: number, tsx: boolean): boolean {
-  return !(tsx && tsxGenericArrow(text, at)) && jsxTagHeader(text, at) !== null;
+function jsxOpeningAt(text: string, at: number, tsx: boolean, budget: ProbeBudget): boolean {
+  if (budget.left <= 0) return false;
+  return !(tsx && tsxGenericArrow(text, at, budget)) && jsxTagHeader(text, at, budget) !== null;
 }
 
 /** A bounded parameter walk reuses the real JS lexer's opaque literal spans. JSX is
  *  disabled in that inner pass, so it cannot re-enter this generic-arrow guard. */
-function tsxParametersEnd(text: string, from: number, candidateName: string): number | null {
-  const literals = new Map<number, number>();
+function tsxParametersEnd(
+  text: string,
+  from: number,
+  candidateName: string,
+  budget: ProbeBudget,
+): number | null {
+  // Lexed only as far as the walk asks. The walk moves forward, so a new pass replaces the last one.
+  let literalAt: (at: number) => number | undefined = () => undefined;
   const readLiterals = (from: number, afterValue = false): void => {
-    for (const start of literals.keys()) if (start >= from) literals.delete(start);
     // A JSX text apostrophe/backtick must not determine how a later JS child is lexed.
     // Seed resumed code after a JSX value as an operand, so a slash still divides.
     const prefix = afterValue ? '0 ' : '';
     const code = prefix + text.slice(from);
-    for (const [start, end] of jsNonCode(code, false)) {
-      const delimiter = code[start - 1];
-      if (delimiter && '"\'`/'.includes(delimiter) && code[end] === delimiter) {
-        let after = end + 1;
-        if (delimiter === '/') while (/[a-z]/.test(code[after] ?? '')) after += 1;
-        literals.set(from + start - 1 - prefix.length, from + after - prefix.length);
+    const base = from - prefix.length;
+    const lexer = jsLexer(code, false);
+    const literals = new Map<number, number>();
+    let seen = 0;
+    let read = 0;
+    literalAt = (at) => {
+      lexer.lex(at - base);
+      if (lexer.position() > read) {
+        budget.left -= lexer.position() - read;
+        read = lexer.position();
       }
-    }
+      for (; seen < lexer.spans.length; seen += 1) {
+        const [start, end] = lexer.spans[seen]!;
+        const delimiter = code[start - 1];
+        if (delimiter && '"\'`/'.includes(delimiter) && code[end] === delimiter) {
+          let after = end + 1;
+          if (delimiter === '/') while (/[a-z]/.test(code[after] ?? '')) after += 1;
+          literals.set(base + start - 1, base + after);
+        }
+      }
+      return literals.get(at);
+    };
   };
   readLiterals(0);
   let cursor = from;
+  let charged = from;
   let parens = 1;
   let braces = 0;
   let prev: string | null = '(';
@@ -653,6 +723,8 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
   const elements: Array<{ name: string; resumeText: boolean }> = [];
   const expressionEnds: number[] = [];
   while (cursor < text.length) {
+    budget.left -= cursor - charged;
+    charged = cursor;
     if (jsxText) {
       if (text[cursor] === '{') {
         expressionEnds.push(braces);
@@ -671,7 +743,7 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
           if (!jsxText) readLiterals(cursor, true);
           prev = '';
         } else {
-          const open = jsxTagHeader(text, cursor);
+          const open = jsxTagHeader(text, cursor, budget);
           if (!open) return null;
           if (!open.selfClosing) elements.push({ name: open.name, resumeText: true });
           cursor = open.end;
@@ -683,7 +755,7 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
     if (token.text === '') return null;
     const start = token.end - token.text.length;
     cursor = token.end;
-    const literalEnd = literals.get(start);
+    const literalEnd = literalAt(start);
     if (literalEnd !== undefined) {
       cursor = literalEnd;
       prev = '';
@@ -700,7 +772,7 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
         prev = '';
         continue;
       }
-      const open = jsxTagHeader(text, start);
+      const open = jsxTagHeader(text, start, budget);
       if (
         open &&
         regexMayStart(prev) &&
@@ -741,15 +813,20 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
 }
 
 /** The spans of a JS, TS or Java file that are not code: comments, strings, template literals (their
- *  `${}` expressions too) and regex literals. A string that is a bare name stays: it may be a key. */
-function jsNonCode(
+ *  `${}` expressions too) and regex literals. A string that is a bare name stays: it may be a key.
+ *  `lex(upTo)` reads on until every span of a literal that starts at or before `upTo` is in `spans`,
+ *  so a probe reads no further than it needs; `lex(Infinity)` reads the whole text. */
+function jsLexer(
   text: string,
   java: boolean,
   htmlComments = false,
   module = false,
   jsxMode: boolean | 'tsx' = false,
-): Span[] {
+  budget: ProbeBudget = { left: jsxProbeBudget(text.length) },
+): { spans: Span[]; lex: (upTo: number) => void; position: () => number } {
   const spans: Span[] = [];
+  const lineString = lineStringReader(text, java);
+  const textBlock = textBlockReader(text);
   // The open template literals and `${` expressions, innermost last: -1 is template text, n >= 1
   // the braces open in an expression. Spans are recorded for the outermost template only.
   const frames: number[] = [];
@@ -766,203 +843,225 @@ function jsNonCode(
     i = close < 0 ? text.length : close;
     spans.push([2, i]);
   }
-  while (true) {
-    if (i >= text.length) {
-      if (frames.length === 0 || strayTicks >= MAX_STRAY_TICKS) break;
-      // A template that never closes is a stray backtick (JSX text, a comment's prose): lex on as text.
-      strayTicks += 1;
-      frames.length = 0;
-      i = templateOpen + 1;
-      prev = '';
-      continue;
-    }
-    const c = text[i]!;
-    const next = text[i + 1];
-    const top = frames[frames.length - 1];
-    const markup = jsx[jsx.length - 1];
-    if (top === undefined && markup && markup.mode !== 'expression') {
-      if (c === '{') {
-        markup.resume = markup.mode;
-        markup.mode = 'expression';
-        markup.braces = 1;
-        prev = '{';
-        i += 1;
-      } else if (markup.mode === 'text' && c === '<') {
-        markup.mode = 'tag';
-        markup.closing = next === '/';
-        i += next === '/' ? 2 : 1;
-      } else if (markup.mode === 'tag' && (c === '"' || c === "'")) {
-        const close = text.indexOf(c, i + 1);
-        const end = close < 0 ? text.length : close + 1;
-        spans.push([i, end]);
-        i = end;
-      } else if (markup.mode === 'tag' && c === '>') {
-        if (markup.closing) markup.depth -= 1;
-        else if (text[i - 1] !== '/') markup.depth += 1;
-        i += 1;
-        if (markup.depth === 0) {
-          jsx.pop();
-          prev = '';
-        } else markup.mode = 'text';
-      } else {
-        const from = i++;
-        while (
-          i < text.length &&
-          (markup.mode === 'text' ? text[i] !== '<' && text[i] !== '{' : !/[>{"']/.test(text[i]!))
-        )
-          i += 1;
-        spans.push([from, i]);
-      }
-      continue;
-    }
-    if (
-      jsxMode &&
-      !java &&
-      top === undefined &&
-      c === '<' &&
-      regexMayStart(prev) &&
-      jsxOpeningAt(text, i, jsxMode === 'tsx')
-    ) {
-      jsx.push({ mode: 'tag', depth: 0, closing: false, braces: 0, resume: 'text' });
-      i += 1;
-      continue;
-    }
-    if (top === -1) {
-      if (c === '\\') i += 2;
-      else if (c === '$' && next === '{') {
-        frames.push(1);
-        prev = '{';
-        i += 2;
-      } else {
-        i += 1;
-        if (c === '`') {
-          frames.pop();
-          if (frames.length === 0) {
-            spans.push([templateOpen + 1, i - 1]);
-            prev = '';
-          }
+  let done = false;
+  const lex = (upTo: number): void => {
+    while (!done) {
+      // A span is final once the lexer is past its start and outside every template.
+      if (frames.length === 0 && i > upTo) return;
+      if (i >= text.length) {
+        if (frames.length === 0 || strayTicks >= MAX_STRAY_TICKS) {
+          if (frames.length > 0) spans.push([templateOpen + 1, text.length]);
+          done = true;
+          return;
         }
-      }
-    } else if (/\s/.test(c)) {
-      i += 1;
-      if (isLineTerminator(c, java)) regexMisses = 0;
-    } else if (
-      htmlComments &&
-      ((c === '<' && text.startsWith('<!--', i)) ||
-        (c === '-' && text.startsWith('-->', i) && atLineStart(text, i)))
-    ) {
-      const from = i + (c === '<' ? 4 : 3);
-      const close = lineEnd(text, from, false);
-      const bodyEnd = close < 0 ? text.length : close;
-      if (frames.length === 0) spans.push([from, bodyEnd]);
-      i = bodyEnd;
-    } else if (c === '/' && next === '/' && isUrlScheme(text, i)) {
-      prev = '';
-      i += 2;
-    } else if (c === '/' && (next === '/' || next === '*')) {
-      const close = next === '/' ? lineEnd(text, i + 2, java) : text.indexOf('*/', i + 2);
-      if (close < 0 && next === '*' && frames.length === 0 && strayTicks < MAX_STRAY_TICKS) {
-        // An unclosed block comment is a regex like /[/*]/ read as one: lex on as code.
+        // A template that never closes is a stray backtick (JSX text, a comment's prose): lex on as text.
         strayTicks += 1;
+        frames.length = 0;
+        i = templateOpen + 1;
         prev = '';
-        i += 2;
         continue;
       }
-      const bodyEnd = close < 0 ? text.length : close;
-      if (frames.length === 0) spans.push([i + 2, bodyEnd]);
-      i = next === '*' && close >= 0 ? close + 2 : bodyEnd;
-    } else if (c === '/') {
-      const mayStart =
-        regexMayStart(prev) || ((prev === '<' || prev === '>') && spacedOperatorBefore(text, i));
-      const close = mayStart && regexMisses < MAX_REGEX_MISSES ? regexClose(text, i, java) : -1;
-      if (close < 0) {
-        if (mayStart) regexMisses += 1;
-        prev = c;
-        i += 1;
-      } else {
-        if (frames.length === 0) spans.push([i + 1, close]);
-        i = close + 1;
-        while (/[a-z]/.test(text[i] ?? '')) i += 1;
-        prev = '';
+      const c = text[i]!;
+      const next = text[i + 1];
+      const top = frames[frames.length - 1];
+      const markup = jsx[jsx.length - 1];
+      if (top === undefined && markup && markup.mode !== 'expression') {
+        if (c === '{') {
+          markup.resume = markup.mode;
+          markup.mode = 'expression';
+          markup.braces = 1;
+          prev = '{';
+          i += 1;
+        } else if (markup.mode === 'text' && c === '<') {
+          markup.mode = 'tag';
+          markup.closing = next === '/';
+          i += next === '/' ? 2 : 1;
+        } else if (markup.mode === 'tag' && (c === '"' || c === "'")) {
+          const close = text.indexOf(c, i + 1);
+          const end = close < 0 ? text.length : close + 1;
+          spans.push([i, end]);
+          i = end;
+        } else if (markup.mode === 'tag' && c === '>') {
+          if (markup.closing) markup.depth -= 1;
+          else if (text[i - 1] !== '/') markup.depth += 1;
+          i += 1;
+          if (markup.depth === 0) {
+            jsx.pop();
+            prev = '';
+          } else markup.mode = 'text';
+        } else {
+          const from = i++;
+          while (
+            i < text.length &&
+            (markup.mode === 'text' ? text[i] !== '<' && text[i] !== '{' : !/[>{"']/.test(text[i]!))
+          )
+            i += 1;
+          spans.push([from, i]);
+        }
+        continue;
       }
-    } else if (java && text.startsWith('"""', i) && textBlockEnd(text, i) >= 0) {
-      const end = textBlockEnd(text, i);
-      if (frames.length === 0) spans.push([i + 3, end - 3]);
-      prev = '';
-      i = end;
-    } else if (c === "'" || c === '"') {
-      const end = lineStringEnd(text, i, java);
-      if (end < 0) {
-        prev = c;
+      if (
+        jsxMode &&
+        !java &&
+        top === undefined &&
+        c === '<' &&
+        regexMayStart(prev) &&
+        jsxOpeningAt(text, i, jsxMode === 'tsx', budget)
+      ) {
+        jsx.push({ mode: 'tag', depth: 0, closing: false, braces: 0, resume: 'text' });
         i += 1;
-      } else {
-        const body = stringBody(text, i, end);
-        if (frames.length === 0 && !BARE_NAME.test(text.slice(body[0], body[1]))) spans.push(body);
+        continue;
+      }
+      if (top === -1) {
+        if (c === '\\') i += 2;
+        else if (c === '$' && next === '{') {
+          frames.push(1);
+          prev = '{';
+          i += 2;
+        } else {
+          i += 1;
+          if (c === '`') {
+            frames.pop();
+            if (frames.length === 0) {
+              spans.push([templateOpen + 1, i - 1]);
+              prev = '';
+            }
+          }
+        }
+      } else if (/\s/.test(c)) {
+        i += 1;
+        if (isLineTerminator(c, java)) regexMisses = 0;
+      } else if (
+        htmlComments &&
+        ((c === '<' && text.startsWith('<!--', i)) ||
+          (c === '-' && text.startsWith('-->', i) && atLineStart(text, i)))
+      ) {
+        const from = i + (c === '<' ? 4 : 3);
+        const close = lineEnd(text, from, false);
+        const bodyEnd = close < 0 ? text.length : close;
+        if (frames.length === 0) spans.push([from, bodyEnd]);
+        i = bodyEnd;
+      } else if (c === '/' && next === '/' && isUrlScheme(text, i)) {
+        prev = '';
+        i += 2;
+      } else if (c === '/' && (next === '/' || next === '*')) {
+        const close = next === '/' ? lineEnd(text, i + 2, java) : text.indexOf('*/', i + 2);
+        if (close < 0 && next === '*' && frames.length === 0 && strayTicks < MAX_STRAY_TICKS) {
+          // An unclosed block comment is a regex like /[/*]/ read as one: lex on as code.
+          strayTicks += 1;
+          prev = '';
+          i += 2;
+          continue;
+        }
+        const bodyEnd = close < 0 ? text.length : close;
+        if (frames.length === 0) spans.push([i + 2, bodyEnd]);
+        i = next === '*' && close >= 0 ? close + 2 : bodyEnd;
+      } else if (c === '/') {
+        const mayStart =
+          regexMayStart(prev) || ((prev === '<' || prev === '>') && spacedOperatorBefore(text, i));
+        const close = mayStart && regexMisses < MAX_REGEX_MISSES ? regexClose(text, i, java) : -1;
+        if (close < 0) {
+          if (mayStart) regexMisses += 1;
+          prev = c;
+          i += 1;
+        } else {
+          if (frames.length === 0) spans.push([i + 1, close]);
+          i = close + 1;
+          while (/[a-z]/.test(text[i] ?? '')) i += 1;
+          prev = '';
+        }
+      } else if (java && text.startsWith('"""', i) && textBlock(i) >= 0) {
+        const end = textBlock(i);
+        if (frames.length === 0) spans.push([i + 3, end - 3]);
         prev = '';
         i = end;
+      } else if (c === "'" || c === '"') {
+        const end = lineString(i);
+        if (end < 0) {
+          prev = c;
+          i += 1;
+        } else {
+          const body = stringBody(text, i, end);
+          if (frames.length === 0 && !BARE_NAME.test(text.slice(body[0], body[1])))
+            spans.push(body);
+          prev = '';
+          i = end;
+        }
+      } else if (c === '`') {
+        if (frames.length === 0) templateOpen = i;
+        frames.push(-1);
+        i += 1;
+      } else if (c === '{' || c === '}') {
+        if (top === undefined && markup?.mode === 'expression') {
+          markup.braces += c === '{' ? 1 : -1;
+          if (markup.braces === 0) markup.mode = markup.resume;
+        }
+        if (top !== undefined) {
+          frames[frames.length - 1] = top + (c === '{' ? 1 : -1);
+          if (frames[frames.length - 1] === 0) frames.pop();
+        }
+        prev = c;
+        i += 1;
+      } else if (WORD_START.test(codePointAt(text, i))) {
+        let end = i + codePointAt(text, i).length;
+        while (end < text.length && WORD_CHAR.test(codePointAt(text, end))) {
+          end += codePointAt(text, end).length;
+        }
+        const word = text.slice(i, end);
+        if (word === 'async' || word === 'import' || word === 'export') sawAsync = true;
+        const operandBefore: boolean = prev !== null && !regexMayStart(prev);
+        if (prev === '.' || (prev === '#' && text[i - 1] === '#')) prev = '';
+        else if (CONTEXTUAL_WORDS.has(word)) {
+          const keyword: boolean =
+            word === 'of'
+              ? operandBefore
+              : !operandBefore && (word === 'yield' ? sawGenerator : sawAsync);
+          prev = keyword ? '/' : '';
+        } else if (word === 'default' && prev === 'export') prev = ';';
+        else prev = word;
+        i = end;
+      } else if (c >= '0' && c <= '9') {
+        let end = i + 1;
+        while (end < text.length && /[\w.]/.test(text[end]!)) end += 1;
+        prev = '';
+        i = end;
+      } else if (c === '=' && next === '>') {
+        prev = '=>';
+        i += 2;
+      } else if (c === '.' && next === '.' && text[i + 2] === '.') {
+        prev = '...';
+        i += 3;
+      } else if ((c === '+' || c === '-') && next === c && prev !== null && !regexMayStart(prev)) {
+        prev = '';
+        i += 2;
+      } else if (c === '!' && next !== '=' && prev !== null && !regexMayStart(prev)) {
+        i += 1;
+      } else {
+        if (
+          c === '*' &&
+          (prev === 'function' || prev === null || ['{', '}', ',', ';'].includes(prev))
+        ) {
+          sawGenerator = true;
+        }
+        prev = c;
+        i += 1;
       }
-    } else if (c === '`') {
-      if (frames.length === 0) templateOpen = i;
-      frames.push(-1);
-      i += 1;
-    } else if (c === '{' || c === '}') {
-      if (top === undefined && markup?.mode === 'expression') {
-        markup.braces += c === '{' ? 1 : -1;
-        if (markup.braces === 0) markup.mode = markup.resume;
-      }
-      if (top !== undefined) {
-        frames[frames.length - 1] = top + (c === '{' ? 1 : -1);
-        if (frames[frames.length - 1] === 0) frames.pop();
-      }
-      prev = c;
-      i += 1;
-    } else if (WORD_START.test(codePointAt(text, i))) {
-      let end = i + codePointAt(text, i).length;
-      while (end < text.length && WORD_CHAR.test(codePointAt(text, end))) {
-        end += codePointAt(text, end).length;
-      }
-      const word = text.slice(i, end);
-      if (word === 'async' || word === 'import' || word === 'export') sawAsync = true;
-      const operandBefore: boolean = prev !== null && !regexMayStart(prev);
-      if (prev === '.' || (prev === '#' && text[i - 1] === '#')) prev = '';
-      else if (CONTEXTUAL_WORDS.has(word)) {
-        const keyword: boolean =
-          word === 'of'
-            ? operandBefore
-            : !operandBefore && (word === 'yield' ? sawGenerator : sawAsync);
-        prev = keyword ? '/' : '';
-      } else if (word === 'default' && prev === 'export') prev = ';';
-      else prev = word;
-      i = end;
-    } else if (c >= '0' && c <= '9') {
-      let end = i + 1;
-      while (end < text.length && /[\w.]/.test(text[end]!)) end += 1;
-      prev = '';
-      i = end;
-    } else if (c === '=' && next === '>') {
-      prev = '=>';
-      i += 2;
-    } else if (c === '.' && next === '.' && text[i + 2] === '.') {
-      prev = '...';
-      i += 3;
-    } else if ((c === '+' || c === '-') && next === c && prev !== null && !regexMayStart(prev)) {
-      prev = '';
-      i += 2;
-    } else if (c === '!' && next !== '=' && prev !== null && !regexMayStart(prev)) {
-      i += 1;
-    } else {
-      if (
-        c === '*' &&
-        (prev === 'function' || prev === null || ['{', '}', ',', ';'].includes(prev))
-      ) {
-        sawGenerator = true;
-      }
-      prev = c;
-      i += 1;
     }
-  }
-  if (frames.length > 0) spans.push([templateOpen + 1, text.length]);
-  return spans;
+  };
+  return { spans, lex, position: () => i };
+}
+
+function jsNonCode(
+  text: string,
+  java: boolean,
+  htmlComments = false,
+  module = false,
+  jsxMode: boolean | 'tsx' = false,
+  probeLimit = jsxProbeBudget(text.length),
+): Span[] {
+  const lexer = jsLexer(text, java, htmlComments, module, jsxMode, { left: probeLimit });
+  lexer.lex(Number.POSITIVE_INFINITY);
+  return lexer.spans;
 }
 
 /** Lexical spans for the small brace/indentation readers. Rust raw strings and nested
@@ -1037,11 +1136,13 @@ function simpleNonCode(text: string, syntax: 'go' | 'rust' | 'python'): Span[] {
 /** `content` with the body of every comment and string blanked, so that a pattern or a brace count
  *  cannot match inside one: PHP loses its inline HTML and heredocs too, JS its template and regex
  *  literals. Same length and line ends. The established PHP/JS modes keep delimiters;
- *  Go/Rust and Python strings mask delimiters too; JSX text/tag masking is opt-in. */
+ *  Go/Rust and Python strings mask delimiters too; JSX text/tag masking is opt-in, and its lookahead
+ *  is bounded by `jsxProbeLimit` characters for the whole file (see `jsxProbeBudget`). */
 export function maskNonCode(
   content: string,
   syntax: 'php' | 'js' | 'script' | 'module' | 'java' | 'go' | 'rust' | 'python',
   jsx: boolean | 'tsx' = false,
+  jsxProbeLimit = jsxProbeBudget(content.length),
 ): string {
   let masked = '';
   let cursor = 0;
@@ -1049,7 +1150,14 @@ export function maskNonCode(
     ? phpNonCode(content)
     : syntax === 'go' || syntax === 'rust' || syntax === 'python'
       ? simpleNonCode(content, syntax)
-      : jsNonCode(content, syntax === 'java', syntax === 'script', syntax === 'module', jsx)) {
+      : jsNonCode(
+          content,
+          syntax === 'java',
+          syntax === 'script',
+          syntax === 'module',
+          jsx,
+          jsxProbeLimit,
+        )) {
     masked +=
       content.slice(cursor, from) + content.slice(from, to).replace(/[^\r\n\u2028\u2029]/g, ' ');
     cursor = to;
