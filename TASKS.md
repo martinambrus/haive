@@ -1812,7 +1812,7 @@ Paths under `packages/worker/src/step-engine/steps/onboarding/`, all PRE-EXISTIN
 
 ### T940 · FNF[ddev-runner-replace-followups] · DDEV runner replacement leftovers from the T903 live check
 
-status: open 2026-12-25 · kind: fix bundle · found: TASKS_01 live check of PR #1697 (evidence `.claude/tmp/codex-run/NIGHT-1224/t903-live/` on DESKTOP-IUBG9OP) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T13:35Z · last: 2026-12-25T13:35Z · (all three items; base main) · was: open 2026-12-25 · kind: fix bundle · found: TASKS_01 live check of PR #1697 (evidence `.claude/tmp/codex-run/NIGHT-1224/t903-live/` on DESKTOP-IUBG9OP) · priority: P3
 
 Paths under `packages/worker/src/`:
 
@@ -1822,7 +1822,7 @@ Paths under `packages/worker/src/`:
 
 ### T941 · FNF[provider-key-follows-base-url] · A CLI provider's stored key follows a changed base URL
 
-status: open 2026-12-25 · kind: fix · found: T937 driver (TASKS_02, PR 1709) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T13:35Z · last: 2026-12-25T13:35Z · (stacked on PR 1709's branch for its shared origin rule; the connected login-redirect and certificate lows ride along) · was: open 2026-12-25 · kind: fix · found: T937 driver (TASKS_02, PR 1709) · priority: P3
 
 PRE-EXISTING, same class as T936/T937. Editing `ANTHROPIC_BASE_URL` (or another provider base URL) in a CLI provider's env vars keeps the stored provider key, and the next run sends it to the new host (`packages/api/src/routes/cli-providers.ts` ~:822, `packages/worker/src/queues/cli-exec/handlers.ts` ~:398). Fix with the shared origin rule from PR 1709. Connected, low: `packages/worker/docker/ddev-runner/browser-login.js` ~:66 types the app login wherever `loginUrl` redirects, and `start-browser-desktop.sh` ~:83 in the same folder ignores certificate errors.
 
