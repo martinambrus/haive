@@ -38,6 +38,8 @@ on:
       - 'scripts/test/install-static.test.mjs'
       - 'scripts/test/uninstall-ps1.test.mjs'
       - 'scripts/test/static-legacy.mjs'
+      - 'scripts/test/legacy-scripts-head.test.mjs'
+      - 'packages/updater/src/legacy-scripts.ts'
       - '.github/workflows/platform-checks.yml'
 
 permissions:
@@ -120,6 +122,18 @@ jobs:
           echo "$out"
           echo "$out" | grep -qi docker || { echo "::error::failure does not mention Docker"; exit 1; }
           [ ! -e "$HOME/should-not-exist" ] || { echo "::error::it created a directory anyway"; exit 1; }
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 3
+        if: ${{ !cancelled() && steps.checkout.conclusion == 'success' }}
+        with:
+          node-version: 26
+
+      # macOS sh is bash 3.2 and its sed is BSD: what they generate must be recognised too.
+      - name: The helper scripts this installer writes are recognised
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.checkout.conclusion == 'success' }}
+        run: node --test scripts/test/legacy-scripts-head.test.mjs
 
   macos-boot:
     name: Installer boots on macOS (item 7, Intel)
@@ -240,4 +254,4 @@ jobs:
         # Missing PowerShell or public baseline history fails under CI; this job requires both.
         env:
           CI: 'true'
-        run: node --test scripts/test/install-channel.test.mjs scripts/test/install-static.test.mjs scripts/test/uninstall-ps1.test.mjs
+        run: node --test scripts/test/install-channel.test.mjs scripts/test/install-static.test.mjs scripts/test/uninstall-ps1.test.mjs scripts/test/legacy-scripts-head.test.mjs
