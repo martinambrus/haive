@@ -166,3 +166,49 @@ describe('decideReviewPages: a page a 09_3 run moved', () => {
     });
   });
 });
+
+describe('decideReviewPages: a page a 09_3 run moved onto another (T933)', () => {
+  const baseline: Pages = { legacy: 'L', other: 'O' };
+  const inRun = (...rels: string[]) =>
+    Object.fromEntries(rels.map((rel) => [rel, stamp(BEFORE, IN_RUN)]));
+  const first = { baseline, window: WINDOW, ...SUCCEEDED };
+  const moves = (current: Pages, rels: string[]) =>
+    decideReviewPages({
+      runs: [first],
+      current,
+      times: inRun(...rels),
+      add: new Set(),
+      tracked: new Set(['legacy', 'other']),
+    });
+
+  it('takes the page it moved there, and removes its old name', () => {
+    expect(moves({ other: 'L' }, ['other'])).toEqual({ add: ['other'], remove: ['legacy'] });
+  });
+
+  it('takes the displaced page at its new name too', () => {
+    expect(moves({ other: 'L', other2: 'O' }, ['other', 'other2'])).toEqual({
+      add: ['other', 'other2'],
+      remove: ['legacy'],
+    });
+  });
+
+  it('takes both pages of a swap', () => {
+    expect(moves({ legacy: 'O', other: 'L' }, ['legacy', 'other'])).toEqual({
+      add: ['legacy', 'other'],
+      remove: [],
+    });
+  });
+
+  it('removes every earlier name of a page a later run moved on', () => {
+    const after = { baseline: { other: 'L' }, window: RETRY_WINDOW, ...FAILED };
+    expect(
+      decideReviewPages({
+        runs: [{ ...first, ...FAILED }, after],
+        current: { again: 'L' },
+        times: { again: stamp(BEFORE, 300) },
+        add: new Set(),
+        tracked: new Set(['legacy', 'other']),
+      }).remove.sort(),
+    ).toEqual(['legacy', 'other']);
+  });
+});

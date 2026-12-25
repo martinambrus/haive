@@ -1783,8 +1783,8 @@ export function collectWrittenCliContent(
         if (repaired.length > 0) entries.set(`${dir}/README.md`, repairedReadmeHashes[dir] ?? null);
       }
     } else if (step.stepId === SKILL_WRITES_EVENT) {
-      // One record per skill written. One without hashes predates them and claims nothing: a claim
-      // by path alone would remove a file the person has edited since.
+      // One record per skill and destination written. One without hashes predates them and claims
+      // nothing: a claim by path alone would remove a file the person has edited since.
       const record = step.output as {
         dirs?: unknown;
         id?: unknown;

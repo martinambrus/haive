@@ -5,7 +5,7 @@ import { loadPreviousStepOutput } from './_helpers.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { applyKbWrites, sanitizeKbRelPath, type KbWrite } from './_kb-write.js';
 import { handOverKnowledgeBase, snapshotKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbReviewBaseline, recordKbWrites } from './_stage-record.js';
+import { recordKbReviewBaseline, recordKbWrites, recordLeftBytes } from './_stage-record.js';
 import { updateOwnedStep } from '../../step-ownership.js';
 import type { KnowledgeQaResolveApply } from './09_2-qa-resolve.js';
 
@@ -373,8 +373,14 @@ async function verifiedAgentWrites(
   const after = await snapshotKnowledgeBase(ctx.repoPath);
   const changed = Object.keys(after).filter((rel) => after[rel] !== before[rel]);
   const removed = Object.keys(before).filter((rel) => !(rel in after));
+  // A page written over whose old content is now at another one: a swap, or a displaced page.
+  const over = changed.flatMap((from) =>
+    changed.filter((to) => to !== from && after[to] === before[from]).map((to) => ({ from, to })),
+  );
   // Before any check can fail: a Retry's baseline already holds these edits.
-  await recordKbWrites(ctx, { add: changed, remove: removed });
+  // A removed page may have gone into any page the agent changed.
+  await recordKbWrites(ctx, { add: changed, remove: removed, into: changed, over });
+  for (const rel of changed) await recordLeftBytes(ctx, rel, '09_3');
   const summary = parseQaReviewOutput(raw);
   const normalize = (rel: string): string => {
     const check = sanitizeKbRelPath(rel);
@@ -545,7 +551,10 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
       ctx.repoPath,
       deterministicWrites,
       new Date().toISOString(),
-      (relPath) => recordKbWrites(ctx, { add: [relPath] }),
+      async (relPath) => {
+        await recordKbWrites(ctx, { add: [relPath] });
+        await recordLeftBytes(ctx, relPath, '09_3');
+      },
     );
 
     // Deterministic appends may create files too; hand them to later KB agents.

@@ -1,4 +1,4 @@
-import { readTextNoFollow, removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { DetectResult, SkillEntry } from '@haive/shared';
@@ -19,7 +19,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, recordSkillWrite } from './_stage-record.js';
+import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
 import { literal, writtenSkillPaths } from './_stage-paths.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
@@ -573,33 +573,18 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Clear the dir before rewriting so stale/broken leaf files from the truncated
         // generation don't survive and re-fail verification.
         await removeNoFollow(ctx.repoPath, skillRel, { recursive: true });
-        await writeFileNoFollow(ctx.repoPath, `${skillRel}/SKILL.md`, skillMd, {
-          createParents: true,
+        await writeSkillMirror(ctx, dir, {
+          id: failing.skillId,
+          description: entry.description,
+          skillMd,
+          subs: renderedSubs,
+          repaired: true,
         });
-        for (const rs of renderedSubs) {
-          await writeFileNoFollow(
-            ctx.repoPath,
-            `${skillRel}/sub-skills/${rs.slug}.md`,
-            rs.content,
-            {
-              createParents: true,
-            },
-          );
-        }
       }
       const skillHash = sha256Hex(normalizeContent(skillMd));
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
-      await recordSkillWrite(ctx, {
-        dirs: targetDirs,
-        id: failing.skillId,
-        slugs: renderedSubs.map((rs) => rs.slug),
-        description: entry.description,
-        skillHash,
-        subSkillHashes: subHashes,
-        repaired: true,
-      });
       repaired.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
       repairedHashes[failing.skillId] = skillHash;
@@ -623,9 +608,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Per dir on BOTH counts: the render interpolates the directory, and `summaries` is
         // re-read from that directory's own tree.
         const readme = skillsReadmeMarkdown(summaries, dir);
-        await writeFileNoFollow(ctx.repoPath, [...parts, 'README.md'].join('/'), readme, {
-          createParents: true,
-        });
+        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5b');
         repairedReadmeHashes[dir] = sha256Hex(normalizeContent(readme));
       }
     }

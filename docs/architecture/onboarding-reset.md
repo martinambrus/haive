@@ -56,12 +56,12 @@ did not is reported as `earlierWrites` (path to hash), and claimed like `wroteFi
 `sub-skills` inside it, and the `README.md` index it rebuilds every pass. `.claude` itself needs
 no gate — it is Haive's own directory, and every `ONBOARDING_MARKERS` path lives in it.
 
-A Retry of 09_5 or 09_5b only nulls its output, so the reset also reads the record each adds per skill
-written (`onboarding.skill_writes`, `loadSkillWriteRows`), scoped by the reset epoch on the record's
-own time and replayed among the step rows in write order. A record claims its skill's files by the
-hashes it carries, and a repair's retires the earlier claims as its step row does. One without hashes
-(written before records carried them) claims nothing: a claim by path alone would delete a file the
-user has edited since. No record claims the index README.
+A Retry of 09_5 or 09_5b only nulls its output, so the reset also reads the record each adds per
+skill and destination written (`onboarding.skill_writes`, `loadSkillWriteRows`), scoped by the reset
+epoch on the record's own time and replayed among the step rows in write order. A record claims its
+skill's files by the hashes it carries, and a repair's retires the earlier claims as its step row
+does. One without hashes (written before records carried them) claims nothing: a claim by path alone
+would delete a file the user has edited since. No record claims the index README.
 
 Provenance is scoped to runs that started after `repositories.onboarding_reset_at` (migration
 0161). A reset supersedes artifact rows but CANNOT touch `task_steps`, so an older run's

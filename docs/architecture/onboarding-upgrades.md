@@ -191,7 +191,7 @@ git-ignored file beside Haive's. 12 stages (`collectOnboardingStagePaths`,
 `mergedRemoved`, plus the KB `INDEX.md` it rewrites; 09_3's `kbWritten`; 09_5's `written` for each
 `mirroredDirs` entry (SKILL.md, the `subSkillSlugs`, the dir's README) and 09_5b's repairs, whose
 removals come from git (every file HEAD tracks under a repaired skill's directory that is gone from
-disk, since the repair clears the whole directory); and the
+disk and that the latest write does not list, since the repair clears the whole directory); and the
 files 12 writes itself (the `.haive-data` plan mirror, the project state, the legacy mirrors it writes when no record was written, and the `.haive/install.json` and legacy mirrors it retires), kept
 even when a write threw after some of the files landed. The plan mirror reports what it wrote and
 removed through an accumulator (`writePlanMirror`'s `changes`), also on a throw, so a plan file the
@@ -225,11 +225,15 @@ id), so a run that failed or was cancelled before apply still counts: 12 stages 
 from that baseline and were last written between the run's start and its end. Only an end the worker
 measured counts (`duration_ms`), since a restart stamps one at boot that would take in edits made while
 the worker was down. A rename keeps the write time, so 12 reads it from the change time of the new
-name: a name the baseline lacked, changed during the run and holding the bytes of a gone page of
-Haive's (already in the commit's list, or tracked in HEAD), is staged with the old name's removal, and
-counts as the run's own in the deletion test below. A rename across two runs (a to b, then b to c) and
-a renamed directory, whose files keep their change time, are not detected. These rules are
-`decideReviewPages`, tested in `stage-review-pages.test.ts`. A deleted page has no write time, so 12
+name, or of a directory above it, since a renamed directory keeps its pages' times. A name changed
+during the run and holding bytes that another baseline name of Haive's (already in the commit's list,
+or tracked in HEAD) no longer holds, because it is gone or written over, is staged, with the old
+name's removal when it is gone, and counts as the run's own in the deletion test below. That covers a
+rename onto an existing page, the page it displaced, and a swap. A page an earlier run renamed, and a
+later one renamed again or edited, is read back through the baselines, and every gone name of it that
+is Haive's is removed. A directory a run renamed that a later run changed
+again while leaving the page alone is not detected. These rules are `decideReviewPages`, tested in
+`stage-review-pages.test.ts` and `onboarding-commit-bytes.test.ts`. A deleted page has no write time, so 12
 stages its removal only when that run
 failed, the next dispatch's baseline already lacks the page, no page that baseline changed holds its
 bytes (a move), the run wrote every changed page still standing as that baseline saw it (the person
@@ -238,25 +242,47 @@ one between the failed run and it is, and a failed run with no later dispatch ta
 as `alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
 earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
 how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
-later run renders it differently. 12 commits a file 07 wrote or found current only while it holds the
-bytes 07 left there, which 07 records per path (`onboarding.commit_bytes`, hidden). That is a separate
-record from `generated_writes`, which the reset and the artifact rows read as Haive's own writing. A
-file 07 found current keeps an earlier record unless it is exactly this run's render or an earlier
-write, so an edit made before a Retry stays out too. A file changed since, or a path only an artifact
-row names whose bytes no longer match the row's `writtenHash`, is left unstaged, and named in the step's
-warnings when git has something to commit there. `git add` reads each file again, so one saved after
-that check is left out too: a name staged as anything but git's form of the checked bytes goes back to
-`HEAD`'s entry. A by-name rules file 07 never considered, such as a
-person's CLAUDE.md when no Claude-family CLI is maintained, is not staged either. A task whose 07 ran
-before this recorded nothing and is staged as before. 09_5 and 09_5b record each skill they write
+later run renders it differently. 12 commits a file a step wrote only while it holds what that step left
+there, recorded per path (`onboarding.commit_bytes`, hidden): 07's writes, quarantine move targets and
+the files it finds current, 01_5's `.ripgreprc`, 08's pages, `INDEX.md` and legacy knowledge moves, the
+pages 09_3's agent changed and its appends, and 09_5's and 09_5b's READMEs. A skill file is checked
+against the hashes its `onboarding.skill_writes` record carries, so a change of whitespace or line
+endings alone passes. The latest record of a path decides. A page a 09_3 run's window proves it left
+(the rules above, and `INDEX.md` by its write time) decides over any record, so a failed run's changes
+are committed as it left them, and a page of an earlier onboarding is checked against that task's
+record. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
+Haive's own writing. A file 07 found current keeps an earlier record unless it is exactly this run's
+render or an earlier write, and a block 07 appends to or rewrites in `AGENTS.md` or a rules file is
+recorded only when the file it wrote over was unrecorded, still held the record, or had its changes
+committed, so an edit made before a Retry stays out too; a stub appended to a file holding such an edit
+is not recorded as Haive's writing either. A run a restart ended has no window, so a page only it
+changed is left out and warned about, since nothing tells its edits from a person's. A file changed
+since, or a path only an artifact row names whose bytes no longer match the row's `writtenHash`, is left
+unstaged, and named in the step's warnings when git has something to commit there. A removal whose
+content went to another file (a quarantine, KB or legacy move or a rename) waits while that file is left
+out, so the commit drops no content, and is named in its own warning. Where the destination is not
+known, the removal waits on every candidate: a page 09_3's agent removed on every page it changed, a
+failed run's deletion on every page changed before the next run, and a file a repair dropped on every
+file it wrote in that skill. A page written over whose old content is now at another path (a swap, or a
+page displaced to a new name, seen against the runs' baselines and recorded by 09_3's apply) goes with
+that path: if either is left out, both are, named in a warning of their own. A destination that is gone
+counts as left out, unless onboarding removed or moved it itself, or `HEAD` at that path, or another
+committed destination of the same source, holds what was left there. `git add` reads each file again, so
+one saved after that check is left out too: a name staged as anything but git's form of the checked bytes
+goes back to `HEAD`'s entry, with whatever waits on it. A by-name rules file 07 never considered, such as a person's CLAUDE.md when no
+Claude-family CLI is maintained, is not staged either. A task whose 07 recorded nothing is from before
+the records, and what no step recorded is staged by name, as before.
+09_5 and 09_5b record each skill they write, per destination and also when a later write fails
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
-09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names,
-so one gone from every destination is reported missing, unless it was written before a Regenerate,
-which replaced the library. 09_5b rebuilds the README from the skills on
-disk that the commit will hold: what HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and
-every one where there is no repository, since 12 then commits the whole tree. The record also carries
-the hashes of what was written, by which the reset claims it ([Onboarding reset](onboarding-reset.md)).
+A write cut short adds to what earlier records list instead of replacing it.
+09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names, so
+one gone from every destination is reported missing, unless it was written before a Regenerate, which
+replaced the library. 09_5b rebuilds the README from the skills on disk that the commit will hold: what
+HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and every one where there is no repository,
+since 12 then commits the whole tree. A skill a person has edited since it was written stays listed,
+while 12 leaves it out and names it. The record also carries the hashes of what was written, by which 12
+checks it and the reset claims it ([Onboarding reset](onboarding-reset.md)).
 A file an agent writes without reporting it stays uncommitted, also when it rewrites one 07 wrote. The commit is built
 in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real

@@ -24,12 +24,16 @@ import {
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
 import {
   loadAgentMoves,
+  loadEarlierCommitBytes,
   loadEarlierKbAdds,
   loadEarlierKbReviewBaselines,
   loadKbReviewBaselines,
   loadKbWrites,
   loadSkillWrites,
+  readCommitBytes,
+  type CommitBytes,
   type KbReviewBaseline,
+  type LeftContent,
 } from './_stage-record.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
@@ -42,6 +46,59 @@ export interface StagePlan {
   add: string[];
   /** Paths to take out of the index if they are gone from disk. */
   remove: string[];
+}
+
+/** What the writing steps' own traces add to their records, for the commit. */
+export interface StageEvidence {
+  /** Bytes a 09_3 run's time window proves it left, which decide over any record. */
+  proven: Map<string, CommitBytes>;
+  /** What an earlier onboarding recorded leaving at the pages added for it. */
+  earlier: Map<string, LeftContent>;
+  /** Paths whose content went to other paths: the removal of one, or a write over it, waits for
+   *  those. */
+  movedTo: Map<string, string[]>;
+  /** Paths onboarding removed or moved away: a destination among them is not lost when gone. */
+  removed: Set<string>;
+}
+
+export function newStageEvidence(): StageEvidence {
+  return { proven: new Map(), earlier: new Map(), movedTo: new Map(), removed: new Set() };
+}
+
+function addMove(movedTo: Map<string, string[]>, from: string, to: string): void {
+  if (from !== to) movedTo.set(from, [...(movedTo.get(from) ?? []), to]);
+}
+
+/** Content that moved between two paths that are both still there: both go in, or neither. */
+function addSwap(movedTo: Map<string, string[]>, a: string, b: string): void {
+  addMove(movedTo, a, b);
+  addMove(movedTo, b, a);
+}
+
+/** Those of `paths` whose content went, directly or through later moves, to one of `unready`,
+ *  each with that one. */
+export function waitingOnLeftOut(
+  paths: readonly string[],
+  movedTo: ReadonlyMap<string, readonly string[]>,
+  unready: ReadonlySet<string>,
+): Map<string, string> {
+  const waiting = new Map<string, string>();
+  for (const from of paths) {
+    // Not seeded with `from`: a swap leads back to it, and it may be the one left out.
+    const seen = new Set<string>();
+    const queue = [...(movedTo.get(from) ?? [])];
+    while (queue.length > 0) {
+      const to = queue.pop()!;
+      if (seen.has(to)) continue;
+      if (unready.has(to)) {
+        waiting.set(from, to);
+        break;
+      }
+      seen.add(to);
+      queue.push(...(movedTo.get(to) ?? []));
+    }
+  }
+  return waiting;
 }
 
 type Json = Record<string, unknown> | null | undefined;
@@ -77,7 +134,7 @@ function strings(raw: unknown): string[] {
   return list(raw).filter((s): s is string => typeof s === 'string');
 }
 
-async function inHead(repoPath: string, rel: string): Promise<boolean> {
+export async function inHead(repoPath: string, rel: string): Promise<boolean> {
   const res = await gitRun(repoPath, ['cat-file', '-e', `HEAD:${rel}`]);
   if (gitGaveNoAnswer(res)) {
     throw new Error(`could not tell whether ${rel} is in HEAD: git gave no answer`);
@@ -89,7 +146,11 @@ async function inHead(repoPath: string, rel: string): Promise<boolean> {
  *  found the move already done changes nothing. A legacy file tracked in HEAD and gone from disk
  *  was moved: its deletion is staged, and so is the file at the slot 08 gave it. An untracked one
  *  is the person's own, so its destination is left to them, as with 07's quarantine. */
-async function collectLegacyMoves(repoPath: string, plan: StagePlan): Promise<void> {
+async function collectLegacyMoves(
+  repoPath: string,
+  plan: StagePlan,
+  movedTo: Map<string, string[]>,
+): Promise<void> {
   for (const { from, to } of LEGACY_KNOWLEDGE_MIGRATIONS) {
     const tree = await gitRun(repoPath, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', from]);
     if (gitGaveNoAnswer(tree)) {
@@ -102,10 +163,15 @@ async function collectLegacyMoves(repoPath: string, plan: StagePlan): Promise<vo
       if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) !== null) continue;
       plan.remove.push(src);
       const rel = src.slice(from.length + 1);
-      for (const dest of [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`]) {
+      const slots = [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`];
+      const present: string[] = [];
+      for (const dest of slots) {
         if ((await lstatNoFollow(repoPath, dest, { rethrow: RESOURCE_LIMITS }))?.kind === 'file')
-          plan.add.push(dest);
+          present.push(dest);
       }
+      plan.add.push(...present);
+      // 08 records which slot it gave a file. Without a record it is one of those there.
+      if (!movedTo.has(src)) for (const dest of present) addMove(movedTo, src, dest);
     }
   }
 }
@@ -149,11 +215,13 @@ export function writtenSkillPaths(
 }
 
 /** The repair clears a skill's whole directory, so every file HEAD tracks under it that is gone
- *  from the disk was dropped by it, whichever step wrote it. */
+ *  from the disk was dropped by it, whichever step wrote it. Not one the latest write lists: that
+ *  one was deleted since. */
 async function collectRepairRemovals(
   repoPath: string,
   skillRoots: ReadonlySet<string>,
   plan: StagePlan,
+  written: ReadonlySet<string>,
 ): Promise<void> {
   for (const root of skillRoots) {
     const tree = await gitRun(repoPath, [
@@ -171,7 +239,7 @@ async function collectRepairRemovals(
     if (tree.code !== 0) continue;
     for (const srcRel of tree.stdout.split('\0')) {
       const src = repoRel(srcRel);
-      if (src === null || !src.startsWith(`${root}/`)) continue;
+      if (src === null || !src.startsWith(`${root}/`) || written.has(src)) continue;
       if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) === null)
         plan.remove.push(src);
     }
@@ -187,13 +255,15 @@ async function collectEarlierPages(
   taskId: string,
   add: Set<string>,
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<void> {
   const index = await readTextNoFollow(repoPath, `${KB_DIR}/INDEX.md`);
   if (index === null) return;
   const lines = index.split('\n');
   const baselines = await loadEarlierKbReviewBaselines(db, taskId);
   // Only what those runs wrote: a page one removed stays as HEAD has it.
-  const reviewed = (await readReviewPages(repoPath, db, baselines, add, warnings)).add;
+  const reviewed = (await readReviewPages(repoPath, db, baselines, add, warnings, evidence)).add;
+  const pages: string[] = [];
   for (const rel of [...rels(await loadEarlierKbAdds(db, taskId)), ...rels(reviewed)]) {
     if (!rel.startsWith(`${KB_DIR}/`)) continue;
     const page = rel.slice(KB_DIR.length + 1);
@@ -201,7 +271,15 @@ async function collectEarlierPages(
     if (!safe.ok || safe.normalized !== page || page === 'INDEX.md') continue;
     if (!lines.some((line) => line.startsWith(kbIndexLine(page, '')))) continue;
     const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
-    if (entry?.kind === 'file') add.add(rel);
+    if (entry?.kind !== 'file') continue;
+    add.add(rel);
+    pages.push(rel);
+  }
+  if (pages.length === 0) return;
+  const recorded = await loadEarlierCommitBytes(db, taskId);
+  for (const rel of pages) {
+    const left = recorded.get(rel);
+    if (left) evidence.earlier.set(rel, left);
   }
 }
 
@@ -222,26 +300,33 @@ export interface ReviewRun {
  *  already lacks it, which narrows the deletion to the time before that dispatch, and nothing says
  *  it was moved: no page that baseline changed holds its bytes, the run wrote every changed page
  *  still standing as that baseline saw it, and one edited since is committed too. A rename keeps
- *  the write time, so it is read from the change time of the new name: the same bytes under a name
- *  the baseline lacked, for a page of Haive's (in `add`, or tracked in HEAD) that is gone. `runs`
- *  are oldest first, `add` holds every other write, since the conditions above read it, and only
- *  what these runs add and remove is returned. */
+ *  the write time, so it is read from the change time of the new name, or of a directory above it:
+ *  the bytes of a baseline name that no longer holds them (gone, or written over), under a name
+ *  that did not. A page an earlier run renamed is read back through the baselines, and every name
+ *  it had that is gone and Haive's (in `add`, or tracked in HEAD) is removed. `runs` are oldest first, `add` holds every
+ *  other write, since the conditions above read it, and only what these runs add and remove is
+ *  returned. `found` is filled with every page a window proves a run left, and where pages moved. */
 export function decideReviewPages({
   runs,
   current,
   times,
   add,
   tracked,
+  found,
 }: {
   runs: readonly ReviewRun[];
   current: Record<string, string>;
   times: Record<string, { mtimeMs: number; ctimeMs: number }>;
   add: ReadonlySet<string>;
   tracked: ReadonlySet<string>;
+  /** `removed` takes only what failed runs did: a successful one's apply records its removals. */
+  found?: { written: Set<string>; movedTo: Map<string, string[]>; removed?: Set<string> };
 }): { add: string[]; remove: string[] } {
   const added = new Set(add);
   const remove = new Set<string>();
   const renamed = new Set<string>();
+  const written = found?.written ?? new Set<string>();
+  const movedTo = found?.movedTo ?? new Map<string, string[]>();
   const stampedIn = (
     window: { from: number; to: number },
     rel: string,
@@ -250,61 +335,153 @@ export function decideReviewPages({
     const at = times[rel]?.[stamp];
     return at !== undefined && at >= window.from && at <= window.to;
   };
-  for (const { baseline, window } of runs) {
+  // A renamed directory's pages keep their own times.
+  const movedIn = (window: { from: number; to: number }, rel: string): boolean => {
+    let at = rel;
+    do {
+      if (stampedIn(window, at, 'ctimeMs')) return true;
+      at = path.posix.dirname(at);
+    } while (at.startsWith(`${KB_DIR}/`));
+    return false;
+  };
+  const owned = (rel: string): boolean => added.has(rel) || tracked.has(rel);
+  /** `name`, and the names those bytes had at earlier dispatches. */
+  const namesBefore = (run: number, name: string, hash: string): string[] => {
+    const names = [name];
+    for (let i = run - 1; i >= 0; i -= 1) {
+      const { baseline } = runs[i]!;
+      const next = runs[i + 1]!.baseline;
+      const latest = names.at(-1)!;
+      if (baseline[latest] === hash || next[latest] !== hash) continue;
+      const older = Object.keys(baseline)
+        .sort()
+        .find((rel) => baseline[rel] === hash && next[rel] !== hash && !(rel in current));
+      if (older !== undefined) names.push(older);
+    }
+    return names;
+  };
+  const failed = ({ exitCode, errorMessage }: ReviewRun): boolean =>
+    exitCode !== 0 || !!errorMessage;
+  const moveAway = (run: number, names: readonly string[], to: string): void => {
+    for (const old of names) {
+      if (!owned(old)) continue;
+      // Written over rather than gone: a swap, or a page displaced to another name.
+      if (old in current) addSwap(movedTo, old, to);
+      else {
+        remove.add(old);
+        addMove(movedTo, old, to);
+        if (failed(runs[run]!)) found?.removed?.add(old);
+      }
+    }
+  };
+  for (const [run, { baseline, window }] of runs.entries()) {
     if (!window) continue;
     for (const [rel, hash] of Object.entries(current)) {
-      if (baseline[rel] !== hash && stampedIn(window, rel, 'mtimeMs')) added.add(rel);
+      const was = baseline[rel];
+      if (was === hash || !stampedIn(window, rel, 'mtimeMs')) continue;
+      added.add(rel);
+      written.add(rel);
+      // Renamed by an earlier run, edited by this one.
+      if (was !== undefined) moveAway(run, namesBefore(run, rel, was), rel);
     }
+    // Names that no longer hold those bytes: deleted, or written over.
     const gone = Object.keys(baseline)
-      .filter((rel) => !(rel in current))
+      .filter((rel) => current[rel] !== baseline[rel])
       .sort();
     for (const rel of Object.keys(current).sort()) {
-      if (rel in baseline || !stampedIn(window, rel, 'ctimeMs')) continue;
+      const hash = current[rel]!;
+      if (baseline[rel] === hash || !movedIn(window, rel)) continue;
       const at = gone.findIndex(
-        (old) => baseline[old] === current[rel] && (added.has(old) || tracked.has(old)),
+        (old) => baseline[old] === hash && namesBefore(run, old, hash).some(owned),
       );
       if (at < 0) continue;
-      const old = gone.splice(at, 1)[0]!;
+      const names = namesBefore(run, gone.splice(at, 1)[0]!, hash);
       added.add(rel);
-      remove.add(old);
+      written.add(rel);
       renamed.add(rel);
+      moveAway(run, names, rel);
     }
   }
-  for (const [i, { baseline, window, exitCode, errorMessage }] of runs.entries()) {
+  for (const [i, run] of runs.entries()) {
+    const { baseline, window } = run;
     // Only a failed run: apply records a successful one's deletions, and where apply never ran
     // one is missed rather than guessed.
     const next = runs[i + 1]?.baseline;
-    if (!window || !next || (exitCode === 0 && !errorMessage)) continue;
+    if (!window || !next || !failed(run)) continue;
     const moved = new Set(Object.entries(next).flatMap(([r, h]) => (baseline[r] === h ? [] : [h])));
     // A page changed before the next dispatch that the run did not write may be where a removed
     // one went, edited since the move (a move keeps its write time). One edited since that
     // dispatch keeps no write time from the run either, so the removal waits for it to be
     // committed.
     let unexplained = false;
+    const since: string[] = [];
     for (const [rel, hash] of Object.entries(next)) {
-      if (baseline[rel] === hash || !(rel in current) || renamed.has(rel)) continue;
-      if (current[rel] === hash ? stampedIn(window, rel, 'mtimeMs') : added.has(rel)) continue;
-      unexplained = true;
-      break;
+      if (baseline[rel] === hash) continue;
+      // One gone or renamed since may hold it too: the removal waits for where that one went.
+      if (
+        rel in current &&
+        !renamed.has(rel) &&
+        !(current[rel] === hash ? stampedIn(window, rel, 'mtimeMs') : added.has(rel))
+      ) {
+        unexplained = true;
+        break;
+      }
+      since.push(rel);
     }
     if (unexplained) continue;
     for (const [rel, hash] of Object.entries(baseline)) {
-      if (!(rel in next) && !moved.has(hash)) remove.add(rel);
+      if (rel in next || moved.has(hash)) continue;
+      remove.add(rel);
+      found?.removed?.add(rel);
+      for (const to of since) addMove(movedTo, rel, to);
     }
   }
   return { add: [...added].filter((rel) => !add.has(rel)), remove: [...remove] };
 }
 
+/** The write and change times of the pages, and of the KB directories above them. */
+async function kbTimes(
+  repoPath: string,
+  pages: readonly string[],
+): Promise<Record<string, { mtimeMs: number; ctimeMs: number }>> {
+  const times: Record<string, { mtimeMs: number; ctimeMs: number }> = {};
+  for (const page of pages) {
+    let rel = page;
+    do {
+      if (!(rel in times)) {
+        const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+        if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
+      }
+      rel = path.posix.dirname(rel);
+    } while (rel.startsWith(`${KB_DIR}/`));
+  }
+  return times;
+}
+
+/** The bytes at `rel`, or null when it was written again after `mtimeMs` was read. */
+async function bytesAsStamped(
+  repoPath: string,
+  rel: string,
+  mtimeMs: number,
+): Promise<CommitBytes | null> {
+  const left = await readCommitBytes(repoPath, rel);
+  const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+  return entry?.stats.mtimeMs === mtimeMs ? left : null;
+}
+
 /** Reads what `decideReviewPages` needs and gives its answer for the runs of `baselines`: nothing,
- *  with a warning, when the runs or the knowledge base cannot be read. */
+ *  with a warning, when the runs or the knowledge base cannot be read. What a run's window proves
+ *  it left, and where pages moved, go into `evidence`. */
 async function readReviewPages(
   repoPath: string,
   db: Database,
   baselines: KbReviewBaseline[],
   add: ReadonlySet<string>,
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<{ add: string[]; remove: string[] }> {
-  if (baselines.length === 0) return { add: [], remove: [] };
+  let decided = { add: [] as string[], remove: [] as string[] };
+  if (baselines.length === 0) return decided;
   try {
     const invocations = await db
       .select({
@@ -323,11 +500,7 @@ async function readReviewPages(
         ),
       );
     const current = await snapshotKnowledgeBase(repoPath);
-    const times: Record<string, { mtimeMs: number; ctimeMs: number }> = {};
-    for (const rel of Object.keys(current)) {
-      const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
-      if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
-    }
+    const times = await kbTimes(repoPath, Object.keys(current));
     const tree = await gitRun(repoPath, [
       'ls-tree',
       '-r',
@@ -340,30 +513,49 @@ async function readReviewPages(
     if (gitGaveNoAnswer(tree)) {
       throw new Error(`could not list ${KB_DIR} in HEAD: git gave no answer`);
     }
-    return decideReviewPages({
-      runs: baselines.map(({ invocationId, baseline }) => {
-        const run = invocations.find((r) => r.id === invocationId);
-        const from = run?.startedAt;
-        const to = run?.endedAt;
-        return {
-          baseline,
-          window:
-            run && from && to && run.durationMs !== null
-              ? { from: from.getTime(), to: to.getTime() }
-              : null,
-          exitCode: run?.exitCode ?? null,
-          errorMessage: run?.errorMessage ?? null,
-        };
-      }),
+    const runs = baselines.map(({ invocationId, baseline }) => {
+      const run = invocations.find((r) => r.id === invocationId);
+      const from = run?.startedAt;
+      const to = run?.endedAt;
+      return {
+        baseline,
+        window:
+          run && from && to && run.durationMs !== null
+            ? { from: from.getTime(), to: to.getTime() }
+            : null,
+        exitCode: run?.exitCode ?? null,
+        errorMessage: run?.errorMessage ?? null,
+      };
+    });
+    const found = {
+      written: new Set<string>(),
+      movedTo: evidence.movedTo,
+      removed: evidence.removed,
+    };
+    decided = decideReviewPages({
+      runs,
       current,
       times,
       add,
       tracked: new Set(tree.code === 0 ? tree.stdout.split('\0') : []),
+      found,
     });
+    const stamped = new Map(
+      [...found.written].flatMap((rel) => (times[rel] ? [[rel, times[rel].mtimeMs]] : [])),
+    );
+    // The index is in no baseline: a write in a run's window is read from its time alone.
+    const index = `${KB_DIR}/INDEX.md`;
+    const at = (await lstatNoFollow(repoPath, index, { rethrow: RESOURCE_LIMITS }))?.stats.mtimeMs;
+    if (at !== undefined && runs.some((r) => r.window && at >= r.window.from && at <= r.window.to))
+      stamped.set(index, at);
+    for (const [rel, mtimeMs] of stamped) {
+      const left = await bytesAsStamped(repoPath, rel, mtimeMs);
+      if (left) evidence.proven.set(rel, left);
+    }
   } catch (err) {
     warnings.push(`knowledge base review edits were not checked: ${safeErrorMessage(err)}`);
-    return { add: [], remove: [] };
   }
+  return decided;
 }
 
 /** Merges what this task's own 09_3 runs changed into `add` and `remove`. Called after every other
@@ -375,9 +567,10 @@ async function collectReviewPages(
   add: Set<string>,
   remove: Set<string>,
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<void> {
   const baselines = await loadKbReviewBaselines(db, taskId);
-  const decided = await readReviewPages(repoPath, db, baselines, add, warnings);
+  const decided = await readReviewPages(repoPath, db, baselines, add, warnings, evidence);
   for (const rel of decided.add) add.add(rel);
   for (const rel of decided.remove) remove.add(rel);
 }
@@ -390,6 +583,7 @@ export async function collectOnboardingStagePaths(
   db: Database,
   taskId: string,
   warnings: string[] = [],
+  evidence: StageEvidence = newStageEvidence(),
 ): Promise<StagePlan> {
   const add = new Set<string>();
   const remove = new Set<string>();
@@ -414,6 +608,8 @@ export async function collectOnboardingStagePaths(
     if (!(await inHead(repoPath, from))) continue;
     add.add(to);
     remove.add(from);
+    addMove(evidence.movedTo, from, to);
+    evidence.removed.add(from);
     movedReadmes.add(readme);
   }
   for (const rel of [...rels(field(generated, 'wroteFiles')), ...rels(agentMoves.wrote)]) {
@@ -445,7 +641,17 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings);
+  for (const [moves, record] of [
+    [recorded.moved, addMove],
+    [recorded.over, addSwap],
+  ] as const) {
+    for (const move of moves) {
+      const from = repoRel(move.from);
+      const to = repoRel(move.to);
+      if (from !== null && to !== null) record(evidence.movedTo, from, to);
+    }
+  }
+  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings, evidence);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {
@@ -453,7 +659,10 @@ export async function collectOnboardingStagePaths(
     const safe = typeof rel === 'string' ? sanitizeKbRelPath(rel) : null;
     if (safe?.ok) add.add(`${KB_DIR}/${safe.normalized}`);
   }
-  await collectReviewPages(repoPath, db, taskId, add, remove, warnings);
+  await collectReviewPages(repoPath, db, taskId, add, remove, warnings, evidence);
+  // The records' order decides over what the pages show now.
+  for (const rel of rels(recorded.rewritten)) evidence.removed.delete(rel);
+  for (const rel of rels(recorded.dropped)) evidence.removed.add(rel);
 
   const skills = await stepOutput('09_5-skill-generation');
   const repair = await loadPreviousStepOutput(db, taskId, '09_5b-skill-repair');
@@ -471,20 +680,36 @@ export async function collectOnboardingStagePaths(
     if (!isSkillPathId(id)) continue;
     for (const dir of filterCatalogSkillDirs(strings(record.dirs))) {
       add.add(`${dir}/README.md`);
-      latest.set(`${dir}/${id}`, strings(record.slugs));
-      if (record.repaired) repairRoots.add(`${dir}/${id}`);
+      const root = `${dir}/${id}`;
+      // A write cut short retires nothing: what it did not reach is still as listed before.
+      const kept = record.partial ? (latest.get(root) ?? []) : [];
+      latest.set(root, [...new Set([...kept, ...strings(record.slugs)])]);
+      if (record.repaired) repairRoots.add(root);
     }
   }
-  for (const [root, slugs] of latest) {
-    add.add(`${root}/SKILL.md`);
-    for (const slug of slugs) add.add(`${root}/sub-skills/${slug}.md`);
-  }
+  const latestFiles = new Map(
+    [...latest].map(([root, slugs]) => [
+      root,
+      [`${root}/SKILL.md`, ...slugs.map((slug) => `${root}/sub-skills/${slug}.md`)],
+    ]),
+  );
+  const listed = new Set([...latestFiles.values()].flat());
+  for (const rel of listed) add.add(rel);
 
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
-  if (knowledge) await collectLegacyMoves(repoPath, plan);
-  await collectRepairRemovals(repoPath, repairRoots, plan);
+  if (knowledge) await collectLegacyMoves(repoPath, plan, evidence.movedTo);
+  await collectRepairRemovals(repoPath, repairRoots, plan, listed);
+  // What a repair dropped from a skill went into what it wrote there.
+  for (const root of repairRoots) {
+    const under = (paths: readonly string[]) => paths.filter((p) => p.startsWith(`${root}/`));
+    // The record's list where there is one: an output also names files the repair removed.
+    const written = latestFiles.get(root) ?? under(plan.add);
+    for (const from of under(plan.remove)) {
+      for (const to of written) addMove(evidence.movedTo, from, to);
+    }
+  }
   return plan;
 }
 
