@@ -54,8 +54,8 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
 
   // When this step parks (a PR is open), show the task as waiting_pr rather than the
   // generic waiting_user, so the UI and the PR-status poller can key on it. Only takes
-  // effect when the step actually parks — the no-PR path returns a null form and never
-  // parks, so a non-PR task never enters waiting_pr.
+  // effect when this step's own form parks — the no-PR path returns a null form (manual
+  // mode parks it on the synthesized confirm), so a non-PR task never enters waiting_pr.
   parkTaskStatus: 'waiting_pr',
 
   async detect(ctx: StepContext): Promise<PrWaitDetect> {

@@ -2716,13 +2716,36 @@ export async function handleResult(
         await logLost('waiting_form_row');
         return;
       }
+      // A step with no form of its own also parks here, on the synthesized confirm (manual mode,
+      // apply boundary). parkTaskStatus describes the step's own form only.
+      const ownFormParked =
+        stepDef.parkTaskStatus !== undefined &&
+        stepDef.form?.(
+          buildStepContext(
+            {
+              db,
+              taskId: ctx.taskId,
+              userId: ctx.userId,
+              repoPath: ctx.repoPath,
+              workspacePath: ctx.workspacePath,
+              cliProviderId: ctx.cliProviderId,
+              stepDef,
+              round: result.row.round,
+              epoch: ctx.orchestrationEpoch,
+            },
+            result.row,
+            new AbortController().signal,
+            () => {},
+          ),
+          result.row.detectOutput,
+        ) != null;
       const parked = await markTaskWaiting(
         db,
         ctx.taskId,
         stepId,
         computeGlobalStepIndex(stepDef.metadata.workflowType, stepDef.metadata.index),
         result.row.round,
-        stepDef.parkTaskStatus,
+        ownFormParked ? stepDef.parkTaskStatus : undefined,
         { epoch: ctx.orchestrationEpoch },
       );
       if (!parked) {
