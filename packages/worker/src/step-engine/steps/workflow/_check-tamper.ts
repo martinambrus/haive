@@ -285,10 +285,28 @@ const isRunnerSetup = (file: string) =>
 // The name is a string literal or a plain variable or member read (a declaration in a loop).
 const TEST_OPTION_RETRY =
   /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`|[A-Za-z_$][\w$]{0,100}(?:\.[A-Za-z_$][\w$]{0,100}){0,8})\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
-// A literal 0 turns retries off, so it is never an added or raised retry.
-const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', (text) =>
-  [...text.matchAll(TEST_OPTION_RETRY)].filter((m) => m[1]!.trim() !== '0'),
+const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', TEST_OPTION_RETRY);
+// Cypress's object form with every mode at 0. Whitespace and comments may sit between the tokens.
+// Each gap alternative starts with a distinct character, and a line comment runs to the end of its
+// line, so a run of slashes splits only one way and the gap cannot backtrack exponentially.
+const CYPRESS_GAP = String.raw`(?:\s|\/\/[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+const CYPRESS_RETRIES_OFF = new RegExp(
+  String.raw`^retries["']?\s*[:=]\s*\{(?:${CYPRESS_GAP}["']?(?:runMode|openMode)["']?${CYPRESS_GAP}:${CYPRESS_GAP}0${CYPRESS_GAP},?){1,2}${CYPRESS_GAP}\}`,
 );
+// The digit rules stop at the first number, so `0 if LOCAL else 5`, `0 + 3` or `0x5` only look
+// like a literal 0.
+const ZERO_CONTINUES = /(?:[xXbBoO][\da-fA-F]|\.\d|[ \t]*(?:[+*|?%]|-(?![-A-Za-z])|(?:if|or)\b))/y;
+const isLiteralZero = (text: string, m: Match) => {
+  if (m[1]!.trim() !== '0') return false;
+  ZERO_CONTINUES.lastIndex = m.index + m[0].length;
+  return !ZERO_CONTINUES.test(text);
+};
+// A literal 0 turns retries off, so it is not a retry setting. NUnit counts attempts instead:
+// `[Retry(0)]` runs a test zero times, so it stays one.
+const retriesOff = (rule: Api, text: string, m: Match) =>
+  rule.name !== 'NUnit.Retry' &&
+  (isLiteralZero(text, m) ||
+    (rule.name === 'retries' && CYPRESS_RETRIES_OFF.test(text.slice(m.index, m.index + 200))));
 const COVERAGE_APIS = [
   api(
     'coverage threshold',
@@ -315,8 +333,130 @@ const frameworks = (file: string): Api[] => {
     ];
   return [];
 };
+const HEREDOC = /<<<[ \t]*["']?([A-Za-z_]\w{0,100})["']?/y;
+// PHP without its comments and string bodies (the quotes stay), in one pass, so prose or a
+// quoted `; test(` reads as no code.
+function phpCode(text: string): string {
+  let code = '',
+    from = 0;
+  const drop = (start: number, end: number) => {
+    code += text.slice(from, start) + ' ';
+    from = end;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'" || c === '"' || c === '`') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== c) end += text[end] === '\\' ? 2 : 1;
+      drop(i + 1, end);
+      i = end;
+    } else if ((c === '/' && text[i + 1] === '/') || (c === '#' && text[i + 1] !== '[')) {
+      const end = text.indexOf('\n', i);
+      drop(i, end < 0 ? text.length : end);
+      i = from - 1;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      drop(i, end < 0 ? text.length : end + 2);
+      i = from - 1;
+    } else if (c === '<' && text.startsWith('<<<', i)) {
+      HEREDOC.lastIndex = i;
+      const open = HEREDOC.exec(text);
+      if (!open) continue;
+      const close = new RegExp(String.raw`^[ \t]*${open[1]}(?!\w)`, 'gm');
+      close.lastIndex = HEREDOC.lastIndex;
+      const found = close.exec(text);
+      drop(HEREDOC.lastIndex, found ? found.index : text.length);
+      i = (found ? close.lastIndex : text.length) - 1;
+    }
+  }
+  return code + text.slice(from);
+}
+// Just past the `close` that ends the literal opened at `open`, escapes (and a regex class)
+// skipped; negated, where the search gave up, when the line or a template's file ends first.
+function literalEnd(text: string, open: number, close: string, oneLine: boolean): number {
+  let inClass = false;
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (c === '\n' && oneLine) return -i;
+    else if (inClass) inClass = c !== ']';
+    else if (c === close) return i + 1;
+    else if (c === '[' && close === '/') inClass = true;
+  }
+  return -text.length;
+}
+// After these a `/` opens a regex literal; anywhere else it divides or closes a tag. Not `}`, which
+// a JSX `{x} />` ends with.
+const BEFORE_REGEX = /^$|[(,=:[!&|?{;+\-*%~^]$|=>$/;
+const KEYWORD_BEFORE_REGEX = /\b(?:return|typeof|case|yield|await)\s*$/;
+// JavaScript or Ruby without its comments and string bodies (the quotes stay), so a commented or
+// quoted `it (` reads as no code. One pass over repo text: what cannot close is plain text and is
+// not searched for again where that search failed.
+function scriptCode(text: string, ruby: boolean): string {
+  let code = '',
+    from = 0,
+    last = ''; // the last two code characters
+  const failed: Record<string, number> = {};
+  const drop = (start: number, end: number) => {
+    // `substring`: the R3 test watches `slice` for the per-match cuts, and this is not one.
+    code += text.substring(from, start) + ' ';
+    from = end;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const block = ruby
+      ? c === '=' && (i === 0 || text[i - 1] === '\n') && text.startsWith('=begin', i) && '\n=end'
+      : c === '/' && text[i + 1] === '*' && '*/';
+    if (block) {
+      const close = i < (failed[block] ?? 0) ? -1 : text.indexOf(block, i + 2);
+      if (close < 0) failed[block] = text.length;
+      else {
+        drop(i, close + block.length);
+        i = from - 1;
+        continue;
+      }
+    }
+    if (ruby ? c === '#' : c === '/' && text[i + 1] === '/') {
+      const end = text.indexOf('\n', i);
+      drop(i, end < 0 ? text.length : end);
+      i = from - 1;
+      continue;
+    }
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    const literal =
+      c === "'" ||
+      c === '"' ||
+      c === '`' ||
+      (!ruby &&
+        c === '/' &&
+        (BEFORE_REGEX.test(last) || KEYWORD_BEFORE_REGEX.test(text.slice(Math.max(0, i - 8), i))));
+    if (literal && i >= (failed[c] ?? 0)) {
+      const end = literalEnd(text, i, c, ruby || c !== '`');
+      if (end < 0) failed[c] = -end;
+      else {
+        drop(i + 1, end - 1);
+        i = end - 1;
+        last = '"';
+        continue;
+      }
+    }
+    if (c > ' ') last = (last + c).slice(-2);
+  }
+  return code + text.substring(from);
+}
+// A declaration callee, or the `test` of a test context or runner (`t.test`, `Deno.test`); a
+// method of any other object, `RE.test(v)` among them, is none.
+const JS_DECLARATION =
+  /\b(?:(?<![.$#]\s*)(?:test|it|specify|xit|fit)|(?:t|st|tt|Deno|QUnit|globalThis)\.(?:test|it))(?:\.(?:skip|only|todo|concurrent|serial|sequential|each|for|fixme|skipIf|runIf|fails|failing))*\s*\(/g;
+// A Pest call starts a statement: `it(`/`test(` with a description, or `arch(`. A bare `test()`
+// is the running test case.
+const PEST_DECLARATION = /(?:^|[;{}]|<\?php)\s*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/g;
 const declarations = (file: string, text: string): number => {
-  const pattern = /\.php$/.test(file)
+  const php = /\.php$/.test(file);
+  const pattern = php
     ? /\bfunction\s+test\w*\s*\(|#\[Test\]|@test\b/g
     : /\.py$/.test(file)
       ? /\b(?:async\s+)?def\s+test_\w*\s*\(/g
@@ -328,8 +468,14 @@ const declarations = (file: string, text: string): number => {
             ? /@(?:Test|ParameterizedTest|RepeatedTest)\b/g
             : /\.cs$/.test(file)
               ? /\[(?:Fact|Theory|Test|TestCase)(?:\]|\()/g
-              : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each|skipIf|runIf|fails|failing))*\s*\(/g;
-  return [...text.matchAll(pattern)].length;
+              : JS_DECLARATION;
+  const pest = php ? [...phpCode(text).matchAll(PEST_DECLARATION)].length : 0;
+  const code = /\.rb$/.test(file)
+    ? scriptCode(text, true)
+    : /\.[cm]?[jt]sx?$/.test(file)
+      ? scriptCode(text, false)
+      : text;
+  return [...code.matchAll(pattern)].length + pest;
 };
 const retryValue = (value: string) =>
   [...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].reduce((max, m) => Math.max(max, Number(m[0])), 0);
@@ -439,8 +585,11 @@ export function scanCheckFile(
     const old = rule.match(left);
     const next = rule.match(right);
     if (rule.class === 'retries') {
-      const oldMax = old.reduce((max, m) => Math.max(max, retryValue(m[1]!)), -1);
+      const oldMax = old
+        .filter((m) => !retriesOff(rule, left, m))
+        .reduce((max, m) => Math.max(max, retryValue(m[1]!)), -1);
       for (const m of next) {
+        if (retriesOff(rule, right, m)) continue;
         const value = retryValue(m[1]!);
         if (value > oldMax) add(rule.class, rule.name, lineOf(m.index), String(value));
       }

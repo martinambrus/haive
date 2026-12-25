@@ -132,13 +132,57 @@ describe('fork-point check tamper evidence', () => {
   });
   it.each([
     ['playwright.config.ts', 'retries: 0'],
+    ['vitest.config.ts', 'test: { retry: 0 }'],
+    ['cypress.config.ts', 'retries: { runMode: 0, openMode: 0 }'],
+    ['cypress.config.ts', 'retries: {\n    runMode: 0,\n    openMode: 0,\n  },'],
+    ['cypress.config.ts', 'retries: { runMode: 0, // disabled\n openMode: 0 }'],
+    ['cypress.config.ts', 'retries: { /* off */ runMode: 0, openMode: /* off */ 0 }'],
     ['jest.setup.ts', 'jest.retryTimes(0)'],
+    ['vitest.setup.ts', 'vi.retryTimes(0)'],
+    ['setupTests.ts', 'this.retries(0)'],
     ['pytest.ini', 'reruns = 0'],
-  ])('an added zero-valued retry setting is still evidence in %s', (file, added) => {
-    expect(scanCheckFile(file, '', added)).toContainEqual(
+    ['pom.xml', '<rerunFailingTestsCount>0</rerunFailingTestsCount>'],
+    ['pytest.ini', 'addopts = --reruns 0 --strict-markers'],
+    ['pytest.ini', 'addopts = --reruns 0 -n 4'],
+    ['vitest.config.ts', 'retry: 0 // off'],
+  ])('a literal 0 turns retries off in %s, so adding it is no evidence', (file, added) => {
+    expect(scanCheckFile(file, '', added)).not.toContainEqual(
       expect.objectContaining({ class: 'retries' }),
     );
   });
+  it.each([
+    'retries: { runMode: 0, // disabled\n openMode: 2 }',
+    'retries: { /* off */ runMode: 3, openMode: 0 }',
+  ])('a commented Cypress object with a non-zero mode is still evidence: %s', (added) => {
+    expect(scanCheckFile('cypress.config.ts', '', added)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+  // A slash-filled line comment once matched in exponentially many ways (36 slashes took 1.6 s);
+  // 44 slashes take over a minute there (each 4 more multiply it about 7 times), past the test timeout.
+  it('a slash-filled comment before a non-zero mode is still evidence, without backtracking', () => {
+    const added = `retries: { runMode: 0, //${'/'.repeat(44)}\n openMode: 2 }`;
+    expect(scanCheckFile('cypress.config.ts', '', added)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+  it.each([
+    ['playwright.config.ts', 'retries: 0', 'retries: 2', '2'],
+    ['playwright.config.ts', 'retries: 0', 'retries: RETRIES', '0'],
+    ['cypress.config.ts', '', 'retries: { openMode: 0, runMode: isCi ? 2 : 0 }', '0'],
+    ['tests/ATests.cs', '', '[Retry(0)]', '0'],
+    ['tests/test_a.py', '', '@pytest.mark.flaky(reruns=0 if LOCAL else 5)', '0'],
+    ['jest.setup.ts', '', 'jest.retryTimes(0 + 3)', '0'],
+    ['vitest.config.ts', '', 'retry: 0 || 3', '0'],
+    ['vitest.config.ts', '', 'retry: 0x5', '0'],
+  ])(
+    '%s: a retry that is not a plain 0 is still evidence (%j to %j)',
+    (file, was, now, setting) => {
+      expect(scanCheckFile(file, was, now)).toContainEqual(
+        expect.objectContaining({ class: 'retries', setting }),
+      );
+    },
+  );
 
   it.each([
     [
@@ -845,7 +889,7 @@ it('the Cypress object form stays with the runMode rule', () => {
     '',
     "it('x', { retries: { runMode: 2, openMode: 0 } }, f);",
   );
-  expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode', 'retries.runMode/openMode']);
+  expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode']);
 });
 
 it.each([
@@ -903,6 +947,7 @@ it.each([
   ['statement starts', 'it(\n'.repeat(20_000)],
   ['chains', '})->a()'.repeat(20_000)],
   ['blank space', ' '.repeat(100_000) + '\n'.repeat(100_000) + '#['.repeat(20_000)],
+  ['unclosed heredocs', '<<<A\n'.repeat(80_000)],
 ])('many Pest and attribute openings (%s) do not stall', { timeout: 5_000 }, (_, text) => {
   expect(scanCheckFile('tests/ATest.php', '', text)).toEqual([]);
 });
@@ -931,4 +976,161 @@ it('a removed coverage threshold belongs to its first pass; a different one to t
   expect(first.records[0]!.flags).toMatchObject([{ api: 'coverage threshold: lines' }]);
   const second = boundTamperHistory(first, pass('2', 'coverage: { thresholds: {} }'));
   expect(second.records[1]!.flags).toMatchObject([{ api: 'coverage threshold: branches' }]);
+});
+
+it.each([
+  ['it', "it('a', function () {});\n", "it('b', function () {});\n"],
+  ['test', "test('a', fn () => true);\n", "test('b', fn () => true);\n"],
+  ['a variable name', 'it($a, fn () => true);\n', 'it($b, fn () => true);\n'],
+  ['an arch test', 'arch()->preset()->php();\n', 'arch()->preset()->laravel();\n'],
+  ['on the opening tag line', '<?php ', "it('a', fn () => 1);\n"],
+  ['after a comment', "<?php\nit('a', fn () => 1);\n// next\n", "it('b', fn () => 1);\n"],
+  ['after a heredoc with a quote', "$s = <<<TXT\n  don't\n  TXT;\n", "it('a', fn () => 1);\n"],
+  [
+    'a describe block',
+    "describe('d', function () {\n  it('a', fn () => 1);\n",
+    "  it('b', fn () => 1);\n",
+  ],
+  ['after a backtick with a quote', "$o = `echo it's`;\n", "it('a', fn () => 1);\n"],
+])('a removed Pest declaration is a static drop: %s', (_, kept, removed) => {
+  expect(scanCheckFile('tests/ATest.php', kept + removed, kept)).toContainEqual(
+    expect.objectContaining({ class: 'test-count-drop' }),
+  );
+  expect(scanCheckFile('tests/ATest.php', kept, kept + removed)).toEqual([]);
+});
+
+it.each([
+  'Livewire::test(CreatePost::class);',
+  "$this->test('x');",
+  'Livewire\n  ::test(Counter::class);',
+  "$page\n  ->test('x');",
+  "  test()->actingAs($user)->get('/');",
+  "// it('a', fn () => 1);",
+  ' * it (the user) opens the page',
+  '// setup; it (slow) is fine',
+  '/*\n  test (manual) notes\n*/',
+  "$js = 'a(); test(b)';",
+  '$sql = <<<SQL\n  select 1; it (x)\nSQL;',
+  'Livewire::\n    test(Counter::class);',
+])('removing %j is not a test declaration drop', (line) => {
+  expect(scanCheckFile('tests/ATest.php', `<?php\n${line}\n`, '<?php\n')).toEqual([]);
+});
+
+it('a PHPUnit test rewritten as a Pest test is not a drop', () => {
+  expect(
+    scanCheckFile('tests/ATest.php', 'public function testA() {}', "it('a', fn () => 1);"),
+  ).toEqual([]);
+});
+
+it('a Pest test wrapped in a block comment is a static drop', () => {
+  const two = "it('a', fn () => 1);\nit('b', fn () => 1);";
+  const one = "it('a', fn () => 1);\n/*\nit('b', fn () => 1);\n*/";
+  expect(scanCheckFile('tests/ATest.php', two, one)).toContainEqual(
+    expect.objectContaining({ class: 'test-count-drop' }),
+  );
+});
+
+const countDrop = expect.objectContaining({ class: 'test-count-drop' });
+
+it.each([
+  'expect(RE.test(v)).toBe(true);',
+  'if (/^a$/.test (v)) ok();',
+  'schema?.test(value);',
+  'x\n  .test(y);',
+  'this.#test(1);',
+  '$test(1);',
+  '// it (x) is fine',
+  '  // test("old", () => {});',
+  "/* it('a', () => {}) */",
+  '/**\n * test (manual) notes\n */',
+  "const s = 'a(); it (b)';",
+  'const t = `\n  test (x)\n`;',
+])('removing %j is not a JS test declaration drop', (line) => {
+  expect(scanCheckFile('tests/a.ts', `${line}\n`, '')).toEqual([]);
+});
+
+it.each([
+  ['after a comment', '// see the note\n'],
+  ['after a URL string', "const u = 'http://x';\n"],
+  ['after a glob string', "const g = 'src/**/*.ts';\n"],
+  ['after a template holding a URL', 'const u = `http://${host}`;\n'],
+  ['after a regex holding an escaped slash', "s.replace(/\\/*$/, '');\n"],
+  ['after a regex holding a comment opener', 'const r = /[/*]/;\n'],
+  ['after a regex holding a backtick', 's.split(/`/g);\n'],
+  ['after a regex behind an arrow', 'const f = () => /`/;\n'],
+  ['after JSX text with an apostrophe', "render(<p>Don't</p>);\n"],
+])('a removed JS declaration is a static drop: %s', (_, kept) => {
+  const removed = "it('a', () => {});\n";
+  // Closes whatever a misread above opened, so the misread would swallow the removed test.
+  const tail = 'const t = `t`;\n/* end */\n';
+  expect(scanCheckFile('tests/a.tsx', kept + removed + tail, kept + tail)).toContainEqual(
+    countDrop,
+  );
+  expect(scanCheckFile('tests/a.tsx', kept + tail, kept + removed + tail)).toEqual([]);
+});
+
+it.each([
+  "test.serial('a', f);",
+  "test.fixme('a', f);",
+  "it.sequential('a', f);",
+  "test.for([1])('a', f);",
+  "t.test('sub', f);",
+  't.test(c.name, f);',
+  "t.test.skip('a', f);",
+  "st.test('a', f);",
+  "Deno.test('a', f);",
+  "QUnit.test('a', f);",
+  "globalThis.it('a', f);",
+])('%s declares a test', (line) => {
+  expect(scanCheckFile('tests/a.ts', line, '')).toContainEqual(countDrop);
+  expect(scanCheckFile('tests/a.ts', "test('a', f);", line)).not.toContainEqual(countDrop);
+});
+
+it.each([
+  'const r = () => render(<Nav user={u} />, { route: `/users` });\n',
+  'const r = () => <p>{done}/{`${total}/x`}</p>;\n',
+])('a JSX slash after a brace hides no test: %s', (added) => {
+  const tests = "it('a', f);\nit(`b ${x}`, f);\n";
+  expect(scanCheckFile('tests/a.test.tsx', tests, added + tests)).toEqual([]);
+});
+
+it.each([
+  ['tests/a.ts', "it('a', f);\nit('b', f);", "it('a', f);\n// it('b', f);"],
+  ['tests/a.ts', "it('a', f);\nit('b', f);", "it('a', f);\n/*\nit('b', f);\n*/"],
+  ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end\n# it "b" do end'],
+  ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end\n=begin\nit "b" do end\n=end'],
+])('a test commented out in %s is a static drop', (file, two, one) => {
+  expect(scanCheckFile(file, two, one)).toContainEqual(countDrop);
+});
+
+it.each(['# it "x" do end', '=begin\nit "x" do end\n=end', 'puts "it \'x\'"', 'log = `it "x"`'])(
+  'removing %j is not an RSpec declaration drop',
+  (line) => {
+    expect(scanCheckFile('spec/a_spec.rb', `${line}\n`, '')).toEqual([]);
+  },
+);
+
+it.each([
+  ['after a hash in a string', "x = '#'; "],
+  ['after a hash regex', 'y = /#/\n'],
+  ['with an interpolated name', 'it "#{x} ok" do end\n'],
+])('a removed RSpec example is a static drop: %s', (_, kept) => {
+  const removed = 'it "a" do end';
+  expect(scanCheckFile('spec/a_spec.rb', kept + removed, kept)).toContainEqual(countDrop);
+});
+
+it('an escaped slash outside a detected regex opens no comment', () => {
+  const head = 'if (x) /\\/*$/.test(y);\n';
+  const two = head + "it('a', f);\n/* end */";
+  expect(scanCheckFile('tests/a.ts', two, head + '/* end */')).toContainEqual(countDrop);
+});
+
+it.each([
+  ['tests/a.ts', 'escaped quotes', "\\'".repeat(200_000)],
+  ['tests/a.ts', 'unclosed block comments', '/* '.repeat(200_000)],
+  ['tests/a.ts', 'unclosed regex classes', '=/['.repeat(100_000)],
+  ['tests/a.ts', 'blank space', ' '.repeat(200_000) + 'test;' + '\n'.repeat(200_000)],
+  ['spec/a_spec.rb', 'unclosed =begin blocks', '=begin\n'.repeat(200_000)],
+])('a %s test full of %s does not stall', { timeout: 5_000 }, (file, _, text) => {
+  expect(scanCheckFile(file, '', text)).toEqual([]);
 });
