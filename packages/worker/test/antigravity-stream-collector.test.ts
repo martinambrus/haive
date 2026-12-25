@@ -3,6 +3,7 @@ import {
   createAntigravityStreamCollector,
   extractAntigravityStreamOutput,
 } from '../src/cli-executor/antigravity-stream.js';
+import { toolUsageFromStreamLog } from '../src/queues/cli-exec/tool-usage-backfill.js';
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
@@ -191,6 +192,51 @@ const request = (index: number, input: number, output: number, cacheRead: number
 const TWO_REQUESTS = `${request(1, 100, 10, 40)}\n${request(3, 200, 20, 150)}\n`;
 const SUMMED = { inputTokens: 300, outputTokens: 30, totalTokens: 330, cacheReadTokens: 190 };
 
+const toolStep = (
+  index: number,
+  state: string,
+  name: string,
+  parameters: Record<string, unknown>,
+) =>
+  step({
+    step_index: index,
+    state,
+    step_type: 'tool',
+    tool_name: name,
+    tool_info: { name, parameters },
+  });
+
+const grep = { CommandLine: 'grep -rni "CountPages" .' };
+const rag = {
+  Arguments: { query: 'x', top_k: 8 },
+  ServerName: 'haive-rag',
+  ToolName: 'rag_search',
+};
+const TOOL_RUN = [
+  `{"event":"init","conversation_id":"c","init":{"cwd":"/haive/workdir","tools":["run_command"]}}`,
+  toolStep(2, 'DONE', 'read_file', { Path: '/haive/workdir/a.php' }),
+  toolStep(5, 'ACTIVE', 'run_command', grep),
+  toolStep(5, 'DONE', 'run_command', grep),
+  toolStep(7, 'ACTIVE', 'call_mcp_tool', rag),
+  toolStep(7, 'DONE', 'call_mcp_tool', rag),
+  toolStep(9, 'ACTIVE', 'run_command', grep),
+  toolStep(11, 'ACTIVE', 'run_command', grep),
+  toolStep(11, 'ERROR', 'run_command', grep),
+  toolStep(13, 'ACTIVE', 'call_mcp_tool', rag),
+].join('\n');
+
+const TOOL_COUNTS = {
+  coverage: 'full',
+  tools: { read_file: 1, run_command: 3 },
+  mcp: [{ server: 'haive-rag', tool: 'rag_search', calls: 2 }],
+};
+
+const record = (stdout: string) => {
+  const c = createAntigravityStreamCollector();
+  c.onChunk(`${stdout}\n`);
+  return c.getToolUsage();
+};
+
 describe('antigravity per-request usage', () => {
   it('sums the requests of a run with no result', () => {
     const c = createAntigravityStreamCollector();
@@ -210,5 +256,46 @@ describe('antigravity per-request usage', () => {
 
   it('sums in the one-shot extraction too', () => {
     expect(extractAntigravityStreamOutput(TWO_REQUESTS).tokenUsage).toEqual(SUMMED);
+  });
+});
+
+describe('antigravity tool usage', () => {
+  it('counts each call once, MCP calls apart from native tools', () => {
+    expect(record(TOOL_RUN)).toMatchObject(TOOL_COUNTS);
+  });
+
+  it('reports full coverage with empty lists for a run that called no tool', () => {
+    expect(record(REAL_RUN)).toMatchObject({ coverage: 'full', tools: {}, mcp: [] });
+  });
+
+  it('rebuilds the live record from a stored transcript', () => {
+    const rebuilt = toolUsageFromStreamLog('antigravity', `$ agy\n${TOOL_RUN}\n`, '/haive/workdir');
+    expect(rebuilt).toMatchObject(TOOL_COUNTS);
+    expect(rebuilt).toEqual({ ...record(TOOL_RUN), source: 'backfill' });
+  });
+});
+
+const skillFile = { Path: '/haive/workdir/.agents/skills/deploy/SKILL.md' };
+const catPersona = { CommandLine: 'cat .agents/agents/reviewer.md' };
+const DEFINITION_READS = [
+  toolStep(1, 'ACTIVE', 'read_file', skillFile),
+  toolStep(1, 'DONE', 'read_file', skillFile),
+  toolStep(2, 'ACTIVE', 'run_command', catPersona),
+  toolStep(3, 'ACTIVE', 'call_mcp_tool', {
+    Arguments: { path: '.agents/agents/tester.md' },
+    ServerName: 'filesystem',
+    ToolName: 'read_text_file',
+  }),
+  toolStep(4, 'ACTIVE', 'edit_file', { Path: '/haive/workdir/.agents/agents/edited.md' }),
+].join('\n');
+
+describe('antigravity definition reads', () => {
+  it('notes the skill and persona files a call opened, and no edit', () => {
+    const rebuilt = toolUsageFromStreamLog('antigravity', DEFINITION_READS, '/haive/workdir');
+    expect(rebuilt.skills.read).toEqual([{ id: 'deploy', reads: 1 }]);
+    expect(rebuilt.agents.read).toEqual([
+      { id: 'reviewer', reads: 1 },
+      { id: 'tester', reads: 1 },
+    ]);
   });
 });

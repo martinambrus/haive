@@ -101,7 +101,7 @@ fixture stderr",
         "assigned": [],
         "read": [],
       },
-      "coverage": "none",
+      "coverage": "full",
       "loaded": null,
       "mcp": [],
       "reads": {

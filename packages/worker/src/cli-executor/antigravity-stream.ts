@@ -1,5 +1,5 @@
 import type { CliTokenUsage, InvocationToolUsage } from '@haive/shared';
-import { unobservedToolUsage } from './tool-usage.js';
+import { createToolUsageTally, type ToolUsageTally } from './tool-usage.js';
 import { sumTokenUsage } from './usage-extract.js';
 
 /* ------------------------------------------------------------------ */
@@ -7,7 +7,8 @@ import { sumTokenUsage } from './usage-extract.js';
 /* ------------------------------------------------------------------ */
 /* Events, as MEASURED against the shipped binary with a live call:
  *   init        { conversation_id, init: { cwd, tools, permission_mode } }
- *   step_update { step_update: { step_index, step_type, state, text_delta?, usage? } }
+ *   step_update { step_update: { step_index, step_type, state, text_delta?, usage?,
+ *                                tool_name?, tool_info? } }
  *   result      { result: { status: 'SUCCESS'|'ERROR', response, error?,
  *                           num_turns, duration_seconds, usage } }
  *
@@ -34,8 +35,6 @@ export interface AntigravityStreamCollector {
   getNoResultReason: () => string | null;
   getMalformedLineCount: () => number;
   getEventCount: () => number;
-  /** Always `coverage: 'none'`: agy's tool events are UNMEASURED (its init names tools, its
-   *  step_update carries a step_type, and neither has been recorded from a live run). */
   getToolUsage: () => InvocationToolUsage;
 }
 
@@ -61,6 +60,7 @@ function usageFrom(raw: unknown): CliTokenUsage | null {
 
 export function createAntigravityStreamCollector(
   onText?: (text: string) => void,
+  toolUsage: ToolUsageTally = createToolUsageTally({ workdir: null }),
 ): AntigravityStreamCollector {
   let buffer = '';
   let eventCount = 0;
@@ -81,6 +81,7 @@ export function createAntigravityStreamCollector(
     }
     if (typeof event.event !== 'string') return;
     eventCount++;
+    toolUsage.antigravityEvent(event);
 
     if (event.event === 'step_update') {
       const step = event.step_update as Record<string, unknown> | undefined;
@@ -122,7 +123,7 @@ export function createAntigravityStreamCollector(
         : (errorText ??
           'antigravity stream ended without a result event (likely timeout or an aborted session)'),
     getMalformedLineCount: () => malformedLineCount,
-    getToolUsage: () => unobservedToolUsage('stream'),
+    getToolUsage: () => toolUsage.finalize('stream'),
   };
 }
 
