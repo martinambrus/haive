@@ -1872,9 +1872,22 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:11Z · last: 
 
 If step 08 is retried before the onboarding commit, step 12 stages only the latest run's recorded writes and removals, so KB pages written and files moved by the earlier run stay out of HEAD, and task worktrees (which check out HEAD) never see them, or still see moved files (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:157, `api/src/routes/tasks/steps.ts` ~:441). PRE-EXISTING. Same family as T892 (#1650: stage what an earlier actor removed): reproduce on a fixture first, then union the earlier runs' recorded paths (or record them durably like T892's reset removals) under the same HEAD pinning. Related, test-only: the fake db stamps `createdAt` but not `updatedAt` and cannot compare two columns, so T789's purge condition is testable on real Postgres only (`database/src/testing/fake-db.ts` ~:679; T507 bundle).
 
-### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD
+### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:20Z · (handed over by TASKS_02; stacked on PR 1668 `fix/t910-retry-stage-plan`; item 1 first) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
+status: open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+
+All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
+
+1. A Retry of 07 whose render differs (an earlier step rerun, or a deploy that changed templates) puts the first run's files in `leftAsIs`, so 12 never stages them (`07-generate-files.ts` ~:867).
+2. A 09_3 agent run that fails or is cancelled before apply leaves its edits unrecorded; the retried baseline holds them (`09_3-qa-review.ts` ~:376, ~:512).
+3. Upgrade flow: a Retry from the plan step after apply but before commit leaves the applied files uncommitted (`onboarding-upgrade/01-upgrade-plan.ts` ~:247, `02-upgrade-apply.ts` ~:173-193, `03-upgrade-commit.ts` ~:323).
+4. Low: after a Retry of 07, onboarding reset does not remove first-run files with no artifact row, such as custom agents (`packages/api/src/routes/repos.ts` ~:1596-1617).
+5. Very low: a KB page the 09_3 agent deletes is not committed as a removal (`09_3-qa-review.ts` ~:374).
+   Reproduce each on a fixture first (T911's `onboarding-generate-retry-stage.test.ts` pattern).
+
+### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD (+2)
+
+status: items 1 and 2 FIXED on branch `fix/t911-retry-first-run` (pushed, no PR; stacked on PR 1668, opens after it merges; adds `AGENT_MOVES_EVENT` in shared, so install = pull + libs) · items 3, 4 and 5 reproduced, owner questions queued · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:49Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
 
 All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T892 and T910: a Retry nulls a step's `output`, so 12 stages only the last run's record. Reproduce each on a fixture first.
 
@@ -1883,6 +1896,11 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 3. After a cancelled onboarding, a new onboarding never records the pages it kept, so its `INDEX.md` can link to pages HEAD lacks (`onboarding/08-knowledge-acquisition.ts` ~:2434). Needs a decision on reading records across tasks.
 4. A rerun of `onboarding/09_5-skill-generation.ts` (~:1416) leaves first-run skills it did not regenerate out of HEAD and out of the skills README. Design: commit, remove or leave them.
 5. `workflow/11b-kb-commit.ts` ~:78 decides whether to run from step 11's latest output only, so a Retry reporting no changes could leave the first run's KB edits uncommitted. Low.
+
+(+2, 2026-12-25, T911 driver) Build result: 07 records its quarantine moves as `onboarding.agent_moves` task events and 12 replays them (item 1); a Retry of 07 also dropped custom agents an earlier run wrote (files already holding the render, now `alreadyCurrent`, staged by 12): fixed; 09_3 records its changed KB pages before verification, so edits a failed run made reach the commit once a later run passes (item 2; a passing run already commits every page its agent changed). PR 1668's dangling-link test matched nothing (the index lists `- <path> - <title>`, not links): fixed on this branch. Controls: 4 red on the unfixed source, green on the branch (session re-ran both).
+
+- item 4 +1 (C1): a retried `09_5b` finds the repaired skill passing and reports nothing, so its new sub-skills and removals are not staged (`steps/onboarding/_stage-paths.ts` ~:207-224). PRE-EXISTING. Needs item 4's records of skill writes.
+- Options (ledger `NI/t911/ledger.md`): item 3 (a, recommended) 12 also commits pages the new `INDEX.md` links that an earlier onboarding of the repository recorded writing; item 4 (a, recommended) record 09_5/09_5b writes and commit first-run skills, listed in the README; item 5 (a, recommended) 11b also runs when the KB trees are dirty.
 
 ### T912 · FNF[upgrade-commit-edges] · Upgrade commit edges: a cancel at the commit form, and no hold during a rebase or revert
 
