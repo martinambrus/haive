@@ -370,10 +370,11 @@ wave records the run, sets the workspace up and only then queues it, with the ro
 
 A run that started and was then lost is ended by the same sweep (`endLostStepRuns`), before that
 recovery, which reads a started run as a live worker and would leave the step waiting until a restart
-or a Retry. The cli-exec handler stamps `started_at` and can then throw while it loads provider
-secrets or the git identity, before the `try` that records a failure: both attempts fail and the row
-stays started and unended. A job that dies without recording its run (a spent stall limit, a failed
-completion write) leaves the same row. The per-task agent cap (`enforceTaskAgentCap`) counts only the
+or a Retry. The cli-exec handler stamps `started_at` before the run. A failed load of the provider
+secrets or the git identity is recorded only on the job's last attempt (`Could not load the secrets
+or git identity for this run`, T916); a job that dies without recording its run (a spent stall
+limit, a failed completion write, a throw before the run's `try`, or a handler called with no job)
+leaves the row started and unended. The per-task agent cap (`enforceTaskAgentCap`) counts only the
 started rows a handler of this worker is on, so such a row cannot defer its own redelivery for good.
 For the current `waiting_cli` row of a `running` task, a run
 started before the cutoff is ended with exit -1 once no cli-exec job names it, no handler of this

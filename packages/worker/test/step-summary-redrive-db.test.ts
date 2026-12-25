@@ -914,7 +914,7 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
       throw new Error('git identity unreadable');
     };
     await expect(handleCliExecJob(db, queuedPayload())).rejects.toThrow('git identity unreadable');
-    // As once both attempts are spent: no job, the row started and unended, the hold released.
+    // As when the job is lost between its attempts: the row started and unended, the hold released.
     h.jobs.clear();
     expect((await run(inv.id))!.endedAt).toBeNull();
     await db
@@ -923,6 +923,27 @@ describe.skipIf(!url)('unstarted summary recovery on PostgreSQL', () => {
       .where(eq(schema.cliInvocations.id, inv.id));
     expect(await sweep()).toBe(0);
     expect((await run(inv.id))!.errorMessage).toBe(LOST);
+  });
+
+  it('S30: records the failure itself on the last attempt, leaving the sweep nothing to end', async () => {
+    const { handleCliExecJob } = await import('../src/queues/cli-exec/handlers.js');
+    const { inv } = await seed();
+    expect(await sweep()).toBe(1);
+    h.preparation = async () => {
+      throw new Error('git identity unreadable');
+    };
+    const job = {
+      id: 'job',
+      attemptsMade: 1,
+      opts: { attempts: 2 },
+      moveToDelayed: async () => {},
+    };
+    await handleCliExecJob(db, queuedPayload(), undefined, { job, token: 'token' });
+    const ended = (await run(inv.id))!;
+    expect(ended.exitCode).toBe(-1);
+    expect(ended.errorMessage).toContain('git identity unreadable');
+    expect(await sweep()).toBe(0);
+    expect((await run(inv.id))!.errorMessage).toBe(ended.errorMessage);
   });
 
   it('S29: stays held until the last of two overlapping passes ends', async () => {

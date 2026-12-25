@@ -391,14 +391,17 @@ async function runCliExecJob(
       .where(ownMiningRow(payload.agentMiningId, row.id));
   }
 
-  const providerSecrets = payload.cliProviderId
-    ? await resolveProviderSecrets(db, payload.cliProviderId)
-    : {};
-  const gitEnv = await resolveGitEnv(db, { userId: payload.userId, taskId: payload.taskId });
-  const secrets: Record<string, string> = { ...gitEnv, ...providerSecrets };
-  const startedAt = Date.now();
+  let startedAt = Date.now();
+  let inputsLoaded = false;
   let outcome: ExecutionOutcome;
   try {
+    const providerSecrets = payload.cliProviderId
+      ? await resolveProviderSecrets(db, payload.cliProviderId)
+      : {};
+    const gitEnv = await resolveGitEnv(db, { userId: payload.userId, taskId: payload.taskId });
+    const secrets: Record<string, string> = { ...gitEnv, ...providerSecrets };
+    inputsLoaded = true;
+    startedAt = Date.now();
     const result = await executeByKind(db, payload, deps, secrets);
     const durationMs = Date.now() - startedAt;
 
@@ -516,8 +519,16 @@ async function runCliExecJob(
       requestUsage: result.requestUsage ?? unknownRequestUsage(),
     };
   } catch (err) {
+    // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.
+    const job = budgetJob?.job as Partial<Pick<Job, 'attemptsMade' | 'opts'>> | undefined;
+    const attempts = job?.opts?.attempts;
+    const lastAttempt = attempts !== undefined && (job?.attemptsMade ?? 0) + 1 >= attempts;
+    if (!inputsLoaded && !lastAttempt) throw err;
     const durationMs = Date.now() - startedAt;
-    const message = scrubWorkerErrorPaths(err);
+    const safeMessage = scrubWorkerErrorPaths(err);
+    const message = inputsLoaded
+      ? safeMessage
+      : `Could not load the secrets or git identity for this run: ${safeMessage}`;
     log.error({ err, invocationId: payload.invocationId }, 'cli exec failed');
     await publishCliExit(payload.invocationId, -1);
     await db.transaction(async (tx) => {
