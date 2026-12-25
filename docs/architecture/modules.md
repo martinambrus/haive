@@ -636,7 +636,7 @@ including entries whose exports use a string.
 A module's `./steps` entry imports `StepDefinition`, its phase contracts, form and metadata
 types, and `ChatPlanRead` from `@haive/shared/step`. Define local steps with
 `satisfies StepDefinition<Detect, Apply>` and default-export a readonly array; the worker
-namespaces their ids and workflow type when it loads them. Import the ten control-error
+namespaces their ids and workflow type when it loads them. Import the eleven control-error
 constructors from this same entry so the runner receives the canonical class objects.
 A module takes `@haive/shared` as a peer and never bundles it, since class identity depends on it (see [Packaging a registry module](#packaging-a-registry-module)).
 The contract entry also exports the `ImplementationFileSet`, `ChangedLineNotes`, `FileCoverage`
@@ -694,9 +694,40 @@ entries. These entries grant no new dispatch service.
 
 Every production context supplies `ctx.host`, typed as optional `StepHostServices` so existing
 test doubles remain valid. A module requiring it checks once and fails clearly when it is absent.
-The six services capture the context's task, user and round, verify task-step ownership, and
+The six read services capture the context's task, user and round, verify task-step ownership, and
 the worktree-backed services accept only its resolved worktree, using the canonical latest setup decision (a skipped 01
 selects the repository root even with an old worktree column); a mismatch throws `StepHostBindingError`.
+
+`assertStepOwnership(tx)` fences a module's own write to the pass making it. A pass can be taken
+over while it runs: a Retry, a Skip, a Stop, a cancel, a reopened form's new attempt or a recovery at
+a new epoch. Call it in the transaction that writes, before the first write, then write through the
+same `tx`:
+
+```ts
+await ctx.db.transaction(async (tx) => {
+  await ctx.host!.assertStepOwnership(tx);
+  await tx.insert(schema.reviewFindings).values(rows);
+});
+```
+
+It locks the task's repository FOR KEY SHARE, then the step row FOR NO KEY UPDATE while that is
+`running`, `waiting_cli` or `waiting_form` at the pass's round and rerun generation, then the task row
+FOR SHARE while the task is the pass's user's, not cancelled, completed, failed or dead, still at the
+pass's epoch and pointing at this step and round; otherwise it throws `StepSupersededError` (from
+`@haive/shared/step`). A takeover therefore either commits first and is refused, or waits for the
+write. Let the error escape: the runner ends the pass without writing, and `llm.retry` never re-rolls
+it. The guard refuses a `pending` row, so call it from `detect` onwards, not `shouldRun`.
+
+The order is the one a repository delete and a Retry take (repository, step rows, then the task), so a
+write under the guard may use the repository: a foreign key, or `applyPlanPatch` on the same `tx`. Take
+an advisory lock the write needs before the call (for a plan patch that moves, deletes or links nodes,
+`lockPlanPatch` from `@haive/shared/plan`), and lock no run, step or task row ahead of it. While the
+transaction is open, an awaited write through `ctx.db` to this task or step (`ctx.emitProgress`
+included) waits on those locks and never returns. It locks the core database only: a write to the
+module's own database commits on its own connection, so run it inside the same callback, after the
+call. It is a fence, not a once-only latch: a replayed `apply`, an `llm.retry` or a later loop pass
+holds the same claim, so keep the writes idempotent.
+
 `loadPreviousStepOutput(stepId)` adapts the core helper with a ceiling of `ctx.round`;
 `collectImplementationFiles(worktreePath)` adapts the same collector used by built-in reviews,
 including its cap, changed-line notes, nested checkout boundaries and scan errors. Previous-output
@@ -965,7 +996,8 @@ sandbox (`StepContext` in `packages/shared/src/step/index.ts`; the runner passes
 handle unchanged). Modules may make owner- and task-scoped writes to intended core extension
 rows: `review_findings`, `task_dag_*` and `tasks.pre_answers`. Preserve core invariants,
 row ownership, task epochs, step ownership, dispositions and idempotency across Retry and
-recovery; the context's identity fields do not automatically scope a SQL write.
+recovery; the context's identity fields do not automatically scope a SQL write. Call
+`ctx.host.assertStepOwnership` in the write's transaction ([Step SDK](#step-sdk)).
 
 The API loader authenticates `/m/<id>` routes, but each module route must also constrain
 finding and task ids through the task's repository and the authenticated owner's repository

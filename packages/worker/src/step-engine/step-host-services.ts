@@ -15,6 +15,7 @@ import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { collectImplementationFiles } from './steps/workflow/_impl-changes.js';
 import { loadTaskWorktreeDecision, decidedWorktreePath } from '../repo/task-worktree.js';
 import { checkHostCancellation, hostCall } from './host-call.js';
+import { assertPassOwnsStep } from './step-ownership.js';
 import { stepRegistry, type StepRegistry } from './registry.js';
 import { pinnedFixTarget, resolvePinnedFixConsumer } from './fix-consumer.js';
 import { loadFixLoopRead } from './steps/workflow/_fix-loop.js';
@@ -108,6 +109,18 @@ export function createStepHostServices(
           throw new StepHostBindingError('Step is not the pinned fix consumer of this task.');
         return loadFixLoopRead(ctx);
       });
+    },
+    async assertStepOwnership(tx) {
+      // Not hostCall: an abort must not abandon a query running on the module's transaction.
+      checkHostCancellation(ctx);
+      // The runner moves the generation mid-pass (the claim, a reopened form's new attempt), so it
+      // is read live; the rest of the pass's identity stays as captured. A consumer that cleared it
+      // gets the captured one back rather than no generation fence.
+      await assertPassOwnsStep(tx, {
+        ...ctx,
+        rerunGeneration: context.rerunGeneration ?? ctx.rerunGeneration,
+      });
+      checkHostCancellation(ctx);
     },
     loadRoleOutput(input) {
       return hostCall(ctx, async () => {

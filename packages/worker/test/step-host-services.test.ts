@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { schema, type Database } from '@haive/database';
+import { schema, type Database, type DbTx } from '@haive/database';
 import { logger } from '@haive/shared/logger';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import { TaskCancelledError, type StepContext } from '@haive/shared/step';
@@ -131,6 +131,14 @@ it('refuses a foreign task step and a future context round', async () => {
   await expect(
     createStepHostServices(ctx).readReviewDiff({ worktreePath: '/elsewhere', maxBytes: 1000 }),
   ).rejects.toMatchObject({ name: 'StepHostBindingError' });
+});
+it('refuses a cancelled pass a guarded write before touching the transaction', async () => {
+  const select = vi.fn();
+  controller.abort();
+  await expect(
+    createStepHostServices(ctx).assertStepOwnership({ select } as unknown as DbTx),
+  ).rejects.toBeInstanceOf(TaskCancelledError);
+  expect(select).not.toHaveBeenCalled();
 });
 it('normalizes cancellation during an awaited read, using fake time', async () => {
   vi.useFakeTimers();

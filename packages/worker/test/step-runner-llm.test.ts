@@ -19,7 +19,7 @@ import {
 } from '../src/sandbox/cli-auth-errors.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { StepPrepareParkError } from '@haive/shared/step';
+import { StepPrepareParkError, TaskCancelledError } from '@haive/shared/step';
 vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', () => ({
   beginFixTestCapture: vi.fn(async () => undefined),
   finishFixTestCapture: vi.fn(async () => undefined),
@@ -748,6 +748,48 @@ describe('attempt-scoped retry warnings', () => {
       );
     },
   );
+});
+
+describe('a pass that lost its step is never retried', () => {
+  it.each([
+    ['refused by the ownership guard', () => new StepSupersededError('ts-1'), 'superseded'],
+    ['cancelled', () => new TaskCancelledError(), 'failed'],
+  ])('does not dispatch again when apply is %s', async (_label, refusal, expected) => {
+    const state = freshState();
+    Object.assign(state.taskStepRow, { status: 'waiting_cli', detectOutput: { ok: true } });
+    state.cliInvocationRow = {
+      id: 'run-1',
+      taskStepId: 'ts-1',
+      endedAt: new Date(),
+      consumedAt: null,
+      exitCode: 0,
+      errorMessage: null,
+      parsedOutput: {},
+      rawOutput: '{}',
+      mode: 'llm',
+    };
+    state.cliInvocationHistory = [{ ...state.cliInvocationRow }];
+    const step = baseStep();
+    step.llm!.retry = { maxAttempts: 3 };
+    step.apply = async () => {
+      throw refusal();
+    };
+    const enqueue = vi.fn();
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef: step,
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: enqueue },
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(state.cliInvocationRow?.consumedAt).toBeNull();
+    expect(result.status).toBe(expected);
+  });
 });
 
 describe('step attachment context through the real runner', () => {

@@ -112,6 +112,7 @@ describe('compiled module step SDK consumer', () => {
         producer: null,
       })),
       loadUnactedInsights: vi.fn(async () => ({ insights: [], omitted: 0 })),
+      assertStepOwnership: vi.fn(async () => {}),
       loadPreviousStepOutput: vi.fn(async () => ({
         detect: null,
         output: { worktreePath: '/fixture/tree' },

@@ -13,6 +13,7 @@ const constructors = [
   'StepPrepareParkError',
   'StepPrepareDeferredError',
   'StepPrepareFormError',
+  'StepSupersededError',
 ] as const;
 
 describe('step SDK compatibility', () => {

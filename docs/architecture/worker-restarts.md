@@ -808,6 +808,11 @@ already issued before expiry; it cannot retract that operation, but starts no fu
 call after observing transaction termination. A removal completing after rollback can therefore
 leave no `auth_volumes.destroyed` audit row (the next probe finds the volume absent).
 
+**A module's own rows are fenced by `ctx.host.assertStepOwnership`** (`assertPassOwnsStep`,
+`step-ownership.ts`), called inside the transaction that writes them: the repository (KEY SHARE), the
+step row, then the task row, in the order a repository delete and a Retry take them
+([Modules](modules.md#step-sdk)).
+
 Resource-section failures are logged and normally allow the Stop or Cancel finish marker,
 except for the Cancel safety failures below, including terminal reap exhaustion.
 A written marker acknowledges that the teardown pass ran, not that every resource disappeared.
