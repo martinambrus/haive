@@ -448,6 +448,59 @@ describe('skillSyncStep.apply commit scope (T942)', () => {
       '?? .claude/skills/mine/NOTES.md',
     ]);
   });
+
+  it('commits an approved removal that a refused commit left behind, on a Retry', async () => {
+    const main = path.join(repo, 'main');
+    await mkdir(main);
+    await git(main, 'init', '-q');
+    const md = '---\nname: gone\ndescription: gone\n---\n\n# gone\n';
+    await writeSkillDir(main, '.claude/skills', 'gone', md);
+    await git(main, 'add', '-A');
+    await git(main, 'commit', '-qm', 'base');
+    const worktree = path.join(main, '.haive/worktrees/wt');
+    await git(main, 'worktree', 'add', '-q', worktree);
+    // What a refused commit leaves: the removal made, and not committed.
+    await rm(path.join(worktree, '.claude/skills/gone'), { recursive: true });
+    const fake = newDb();
+    fake.insert(schema.taskSteps, {
+      taskId: TASK_ID,
+      stepId: '11-phase-8-learning',
+      round: 0,
+      output: {
+        skillSync: { newUpdate: [], remove: [{ skillId: 'gone' }, { skillId: 'never-was' }] },
+      },
+    });
+    fake.insert(schema.taskSteps, {
+      taskId: TASK_ID,
+      stepId: '01-worktree-setup',
+      round: 0,
+      output: { worktreePath: worktree },
+    });
+    Object.assign((fake.db as unknown as { query: object }).query, {
+      cliProviders: { findMany: async () => [] },
+    });
+    const ctx = ctxFor({
+      db: fake.db as unknown as StepContext['db'],
+      repoPath: main,
+      workspacePath: worktree,
+    });
+
+    const detected = await skillSyncStep.detect!(ctx);
+    expect(detected.removals).toEqual(['gone']);
+    const out = await skillSyncStep.apply(ctx, {
+      detected,
+      formValues: {},
+      agentMiningResults: [],
+      iteration: 0,
+      previousIterations: [],
+    } as unknown as Parameters<typeof skillSyncStep.apply>[1]);
+
+    expect(out.committed).toBe(true);
+    expect(await git(worktree, 'show', '--name-status', '--format=', 'HEAD')).toContain(
+      'D\t.claude/skills/gone/SKILL.md',
+    );
+    expect(await git(worktree, 'status', '--porcelain', '-uall')).toBe('');
+  });
 });
 
 describe('skillSyncStep.shouldRun', () => {

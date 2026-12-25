@@ -387,10 +387,19 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       });
     }
 
+    // Gone from disk but still in HEAD: an earlier attempt removed it and its commit was refused.
+    const uncommittedRemoval = async (skillId: string): Promise<boolean> => {
+      if (!isSkillPathId(skillId) || !(await requireUsableGit(worktreePath))) return false;
+      const paths = skillTargetDirs.map((dir) => `${dir}/${skillId}`);
+      const held = await gitRun(worktreePath, ['ls-tree', '--name-only', 'HEAD', '--', ...paths]);
+      return held.code === 0 && held.stdout.length > 0;
+    };
+
     const removals: string[] = [];
     for (const op of remove) {
       const skillId = (op.skillId ?? '').trim();
-      if (!skillId || !existingIds.has(skillId) || bundleSkillIds.has(skillId)) continue;
+      if (!skillId || bundleSkillIds.has(skillId)) continue;
+      if (!existingIds.has(skillId) && !(await uncommittedRemoval(skillId))) continue;
       if (removals.includes(skillId) || seen.has(skillId)) continue;
       if (!(await keep(skillId))) removals.push(skillId);
     }
