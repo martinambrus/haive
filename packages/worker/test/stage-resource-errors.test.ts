@@ -18,6 +18,10 @@ vi.mock('../src/repo/git-exec.js', async (original) => ({
     return { stdout: args[0] === 'ls-files' || args[0] === 'diff' ? 'keep.md\0' : '', stderr: '' };
   },
 }));
+vi.mock('../src/repo/git-operation.js', async (original) => ({
+  ...(await original<typeof import('../src/repo/git-operation.js')>()),
+  gitOperationMarker: async () => null,
+}));
 import { stageNamed, commitRecorded } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 beforeEach(() => {
   h.calls = [];
@@ -39,6 +43,7 @@ it.each(['EMFILE', 'ENFILE'])(
     await expect(
       commitRecorded('/repo', { add: [], remove: ['keep.md'] }, 'test', {}),
     ).rejects.toBe(h.error);
+    expect(h.calls.some((a) => a[0] === 'ls-files')).toBe(true);
     expect(h.calls.some((args) => args[0] === 'commit-tree' || args[0] === 'update-ref')).toBe(
       false,
     );

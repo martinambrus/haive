@@ -5,9 +5,11 @@ import path from 'node:path';
 import { RESOURCE_LIMITS, lstatNoFollow, relUnder, toSafeRel } from '@haive/shared/fs-safe';
 import { KB_DIR, LEGACY_KNOWLEDGE_MIGRATIONS } from '@haive/shared/knowledge-paths';
 import { namesGitData } from '@haive/shared/project-state';
+import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
 import type { Database } from '@haive/database';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { GitOperationUnreadableError, gitOperationMarker } from '../../../repo/git-operation.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
 
@@ -349,6 +351,13 @@ async function syncRealIndex(
   if ((await readHead()) !== head) throw new Error('HEAD moved while the index was synced');
 }
 
+function operationWord(entry: string | undefined): string {
+  if (entry === 'MERGE_HEAD') return 'merge';
+  if (entry === 'CHERRY_PICK_HEAD') return 'cherry-pick';
+  if (entry === 'REVERT_HEAD') return 'revert';
+  return 'rebase';
+}
+
 export async function commitRecorded(
   repoPath: string,
   plan: StagePlan,
@@ -386,12 +395,18 @@ export async function commitRecorded(
     }
     return false;
   };
-  for (const mark of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
-    const open = await gitRun(cwd, ['rev-parse', '-q', '--verify', mark]);
-    const name = mark.split('_')[0]!.toLowerCase();
-    if (open.code === 0) throw new Error(`cannot do a partial commit during a ${name}`);
-    if (open.code !== 1) throw new Error(`could not check for a ${name}: git exited ${open.code}`);
+  let open: string | null;
+  try {
+    // Git can leave REBASE_HEAD behind after a finished rebase; a live one has a state directory.
+    const entries = GIT_OPERATION_STATE_ENTRIES.filter((entry) => entry !== 'REBASE_HEAD');
+    open = await gitOperationMarker(repoPath, anchor, cwd, entries);
+  } catch (err) {
+    if (!(err instanceof GitOperationUnreadableError)) throw err;
+    throw new Error(`could not check for a ${operationWord(err.entry)}: ${err.message}`, {
+      cause: err,
+    });
   }
+  if (open !== null) throw new Error(`cannot do a partial commit during a ${operationWord(open)}`);
   const head = await gitRun(cwd, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
   if (head.code !== 0 && head.code !== 1) {
     throw new Error(
