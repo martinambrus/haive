@@ -149,6 +149,11 @@ function parseEnvVars(text: string): Record<string, string> {
   return result;
 }
 
+// The secrets box as loaded: names only, the values stay on the server.
+function secretNameLines(names: string[]): string {
+  return names.map((name) => `${name}=`).join('\n');
+}
+
 function parseCliArgs(text: string): string[] {
   return text
     .split('\n')
@@ -227,12 +232,16 @@ export function CliProviderForm({
     disableAnswer.current = null;
     setDisableImpact(null);
   }
-  const [existingSecrets, setExistingSecrets] = useState<CliProviderSecret[]>([]);
+  const [existingSecrets, setExistingSecrets] = useState<Pick<CliProviderSecret, 'secretName'>[]>(
+    [],
+  );
   // The load rewrites the text when it answers, and a save deletes every secret the text does not
   // list, so the field takes no typing until then.
   const [secretsLoaded, setSecretsLoaded] = useState(mode !== 'edit');
   const [secretsError, setSecretsError] = useState<string | null>(null);
   const [secretsRetry, setSecretsRetry] = useState(0);
+  // Set when a save was written but the stored secrets could not be read back.
+  const [savedUnread, setSavedUnread] = useState(false);
   const [buildState, setBuildState] = useState<BuildState>({
     status: provider?.sandboxImageBuildStatus ?? 'idle',
     error: provider?.sandboxImageBuildError ?? null,
@@ -487,7 +496,7 @@ export function CliProviderForm({
         );
         if (cancelled) return;
         setExistingSecrets(secrets);
-        const nextSecretsText = secrets.map((s) => `${s.secretName}=`).join('\n');
+        const nextSecretsText = secretNameLines(secrets.map((s) => s.secretName));
         // Auto-filled placeholder text is not a user edit, so the baseline is
         // updated in lockstep to keep the dirty flag from tripping on mount.
         setState((prev) => ({ ...prev, secretsText: nextSecretsText }));
@@ -614,9 +623,11 @@ export function CliProviderForm({
   // then rebases the saved-state baseline onto the just-saved snapshot so the
   // dirty flag clears. Shared between Rebuild image (stays on page) and Save
   // (redirects) so both flows persist the same payload and leave the form in
-  // a consistent "clean" state.
-  async function persistEdit(): Promise<boolean> {
-    if (mode !== 'edit' || !provider?.id) return false;
+  // a consistent "clean" state. 'cancelled': the user backed out of the disable
+  // dialog. 'unread': all was written, but the secrets could not be read back.
+  async function persistEdit(): Promise<'cancelled' | 'saved' | 'unread'> {
+    if (mode !== 'edit' || !provider?.id) return 'cancelled';
+    setSavedUnread(false);
     const snapshot = state;
     if (savedState.enabled && !snapshot.enabled) {
       // The preview is advisory: an unavailable or older API must not prevent saving.
@@ -634,7 +645,7 @@ export function CliProviderForm({
           disableAnswer.current = resolve;
           setDisableImpact(impact);
         });
-        if (!confirmed) return false;
+        if (!confirmed) return 'cancelled';
       }
     }
 
@@ -697,17 +708,32 @@ export function CliProviderForm({
       }
     }
 
-    const { secrets: freshSecrets } = await api.get<{ secrets: CliProviderSecret[] }>(
-      `/cli-providers/${provider.id}/secrets`,
-    );
-    setExistingSecrets(freshSecrets);
-    const nextSecretsText = freshSecrets.map((s) => `${s.secretName}=`).join('\n');
+    // Every write above is committed: a failed read-back is not a failed save.
+    let stored: CliProviderSecret[] | null = null;
+    try {
+      const read = await api.get<{ secrets: CliProviderSecret[] }>(
+        `/cli-providers/${provider.id}/secrets`,
+      );
+      stored = read.secrets;
+      setSecretsError(null);
+    } catch (err) {
+      setSecretsError(err instanceof Error ? err.message : 'Request failed');
+    }
+    // Unread, the box lists what this save left stored and stays closed until a read succeeds.
+    const names = stored?.map((s) => s.secretName) ?? [
+      ...new Set([
+        ...existingSecrets.map((s) => s.secretName).filter((name) => submittedNames.has(name)),
+        ...Object.keys(parsedSecrets).filter((name) => parsedSecrets[name] !== ''),
+      ]),
+    ];
+    setExistingSecrets(stored ?? names.map((secretName) => ({ secretName })));
+    const nextSecretsText = secretNameLines(names);
 
     setState((prev) => ({ ...prev, secretsText: nextSecretsText }));
     setSavedState({ ...snapshot, secretsText: nextSecretsText });
-    setSecretsError(null);
-    setSecretsLoaded(true);
-    return true;
+    setSecretsLoaded(stored !== null);
+    setSavedUnread(stored === null);
+    return stored ? 'saved' : 'unread';
   }
 
   async function handleRebuildImage() {
@@ -721,7 +747,7 @@ export function CliProviderForm({
     setBuildState((prev) => ({ ...prev, status: 'building', error: null }));
     try {
       if (formDirty) {
-        if (!(await persistEdit())) {
+        if ((await persistEdit()) === 'cancelled') {
           setBuildState(previousBuildState);
           return;
         }
@@ -814,7 +840,8 @@ export function CliProviderForm({
           throw err;
         }
       } else if (provider) {
-        if (!(await persistEdit())) return;
+        // A failed read-back keeps the form open: it says so and offers Retry.
+        if ((await persistEdit()) !== 'saved') return;
       } else {
         throw new Error('No provider context for edit mode');
       }
@@ -1689,6 +1716,12 @@ export function CliProviderForm({
         </div>
       </div>
 
+      {savedUnread && !formDirty && (
+        <p role="status" className="text-sm text-emerald-400">
+          Saved.
+          {secretsError ? ' The stored secrets could not be read back: Retry under Secrets.' : ''}
+        </p>
+      )}
       <div className="flex gap-2">
         <Button type="submit" disabled={submitting || buildRequesting || createBlocked}>
           {submitting ? 'Saving...' : mode === 'create' ? 'Create' : 'Save'}
