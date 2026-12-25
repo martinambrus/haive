@@ -16,6 +16,9 @@ export const KB_REVIEW_BASELINE_EVENT = 'onboarding.kb_review_baseline';
 /** A path the upgrade apply wrote (hash) or removed (null), kept for the upgrade commit. */
 export const UPGRADE_APPLY_PATHS_EVENT = 'upgrade.apply_paths';
 
+/** The bytes 07 left at a path, which 12 checks before committing it. */
+export const COMMIT_BYTES_EVENT = 'onboarding.commit_bytes';
+
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
@@ -44,4 +47,5 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   KB_REVIEW_BASELINE_EVENT,
   UPGRADE_APPLY_PATHS_EVENT,
   SKILL_WRITES_EVENT,
+  COMMIT_BYTES_EVENT,
 ];

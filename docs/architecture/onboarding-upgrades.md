@@ -221,7 +221,13 @@ knowledge base as it stood before each agent run (`onboarding.kb_review_baseline
 id), so a run that failed or was cancelled before apply still counts: 12 stages the pages that differ
 from that baseline and were last written between the run's start and its end. Only an end the worker
 measured counts (`duration_ms`), since a restart stamps one at boot that would take in edits made while
-the worker was down. A deleted page has no write time, so 12 stages its removal only when that run
+the worker was down. A rename keeps the write time, so 12 reads it from the change time of the new
+name: a name the baseline lacked, changed during the run and holding the bytes of a gone page of
+Haive's (already in the commit's list, or tracked in HEAD), is staged with the old name's removal, and
+counts as the run's own in the deletion test below. A rename across two runs (a to b, then b to c) and
+a renamed directory, whose files keep their change time, are not detected. These rules are
+`decideReviewPages`, tested in `stage-review-pages.test.ts`. A deleted page has no write time, so 12
+stages its removal only when that run
 failed, the next dispatch's baseline already lacks the page, no page that baseline changed holds its
 bytes (a move), the run wrote every changed page still standing as that baseline saw it (the person
 may have edited a moved one since) and it is still gone: a deletion after that dispatch is not taken,
@@ -229,10 +235,21 @@ one between the failed run and it is, and a failed run with no later dispatch ta
 as `alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
 earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
 how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
-later run renders it differently. 09_5 and 09_5b record each skill they write
+later run renders it differently. 12 commits a file 07 wrote or found current only while it holds the
+bytes 07 left there, which 07 records per path (`onboarding.commit_bytes`, hidden). That is a separate
+record from `generated_writes`, which the reset and the artifact rows read as Haive's own writing. A
+file 07 found current keeps an earlier record unless it is exactly this run's render or an earlier
+write, so an edit made before a Retry stays out too. A file changed since, or a path only an artifact
+row names whose bytes no longer match the row's `writtenHash`, is left unstaged, and named in the step's
+warnings when git has something to commit there. `git add` reads each file again, so one saved after
+that check is left out too: a name staged as anything but git's form of the checked bytes goes back to
+`HEAD`'s entry. A by-name rules file 07 never considered, such as a
+person's CLAUDE.md when no Claude-family CLI is maintained, is not staged either. A task whose 07 ran
+before this recorded nothing and is staged as before. 09_5 and 09_5b record each skill they write
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
-A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
+A file an agent writes without reporting it stays uncommitted, also when it rewrites one 07 wrote. The commit is built
+in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there
 between our own steps). `commitRecorded` (`_stage-paths.ts`) reads `HEAD` into a private
@@ -332,6 +349,30 @@ theirs; where the bytes are exactly what an earlier run of the task recorded wri
 themselves as a clean Haive file (a later edit is not claimed); the live row; else
 `backfillRecord`, which the upgrade reports as a conflict. `writtenHash` names the bytes only where
 Haive wrote them, so a reset keeps the person's file.
+
+The same rule takes two more paths. One is a path 07 wrote whose `wroteFileHashes` entry differs from
+the render 12 expands (a deploy or a bundle re-sync in between), so 07's own write is offered as a clean
+update and a file edited since as a conflict. A bundle agent's path takes that rule only when 06_5
+accepted the id from the bundle; otherwise 07 wrote another body there. The other is a custom-bundle path onboarding did not write
+(an agent not accepted, a skill not selected: not in 07's `wroteFiles` or `alreadyCurrent`, nor a skill
+file 09_5 wrote or 09_5b repaired, `writtenSkillPaths`): a person's file there is recorded as theirs, and
+with no file the row stays the render's. That holds only while 07 and the manifest render the same
+bytes for the same context, which `generate-files-manifest-parity.test.ts` checks, down to the stub the
+agents index lists for an accepted agent with no spec.
+
+Two cases are outside that, and keep the render's row unless 07 left the person's file there. An accepted
+agent id the repository's framework does not define gets a custom or stub body from 07, while the
+manifest renders another framework's agent for it. A path two renderings claim keeps the first one's row,
+and 07 may have written the other's bytes. Claiming those bytes as the template's would let the next
+upgrade pre-tick overwriting them.
+
+The live row is not carried when nothing backs its claim: its `lastObservedDiskHash` is null, every row
+of the path with its `writtenHash` came from an earlier `onboarding` task, and each of those tasks left
+the file alone by its own saved outputs. For a manifest path, 07 listed it skipped and neither wrote nor
+found it current. For a bundle path, which 07 never lists unless it considered it, none of 07, 09_5 or
+09_5b recorded writing it (a 09_5 output from before `subSkillSlugs` counts for every path in the skill's
+directory). An older 12 recorded the render over such files, and no upgrade offered them again. A task
+with no saved 07 output counts as having written.
 
 **Every backfill row claims only a render, whatever its kind.** The backfill used to record the
 disk's hash, so an edited file became its own baseline and the next template change pre-selected

@@ -24,6 +24,7 @@ import {
   buildAgentFileForTarget,
   FRAMEWORK_AGENT_SPECS,
   shouldEmitAgentsReadme,
+  stubCustomAgent,
 } from './steps/onboarding/_agent-templates.js';
 import {
   agentsIndexMarkdown,
@@ -122,7 +123,7 @@ const RTK_REFERENCE_CONTEXT: TemplateRenderContext = {
   })),
 };
 
-function findAgentSpec(id: string, framework: string | null): AgentSpec | null {
+export function findAgentSpec(id: string, framework: string | null): AgentSpec | null {
   for (const spec of BASELINE_AGENT_SPECS) {
     if (spec.id === id) return spec;
   }
@@ -191,8 +192,8 @@ function resolveAgentsForIndex(ctx: TemplateRenderContext): AgentSpec[] {
   for (const id of ctx.acceptedAgentIds) {
     if (seen.has(id)) continue;
     seen.add(id);
-    const spec = findAgentSpec(id, ctx.framework) ?? customById.get(id);
-    if (spec) out.push(spec);
+    // The same precedence as 07's `resolveAgents`, so the index lists what 07's README lists.
+    out.push(findAgentSpec(id, ctx.framework) ?? customById.get(id) ?? stubCustomAgent(id));
   }
   return out;
 }

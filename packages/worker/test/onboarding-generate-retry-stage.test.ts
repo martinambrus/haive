@@ -293,4 +293,102 @@ describe('a Retry of 07 before the onboarding commit', () => {
       expect(await headFiles()).not.toContain('CLAUDE.md');
     });
   });
+
+  /** 12 commits a file only while it holds the bytes 07 left there (T927). */
+  describe('a file changed between 07 and the commit (T927)', () => {
+    const CONFIG = '.claude/workflow-config.json';
+    const AGENT = '.claude/agents/billing-dev.md';
+    const EDITED = [CONFIG, AGENT, 'AGENTS.md'];
+
+    const run07 = () =>
+      generate({
+        acceptedAgentIds: ['billing-dev'],
+        customAgentSpecs: [stubCustomAgent('billing-dev')],
+        cliTargets: ['claude-code'],
+        unmanagedAgentFiles: [],
+      });
+
+    const edit = async (rel: string) =>
+      writeFile(join(repo, rel), `${await readFile(join(repo, rel), 'utf8')} `);
+
+    const expectLeftOut = async (rels: string[]) => {
+      const output = await commit();
+      expect(output.commitPerformed).toBe(true);
+      const files = await headFiles();
+      for (const rel of rels) {
+        expect.soft(files, rel).not.toContain(rel);
+        expect
+          .soft(
+            output.warnings.some((w) => w.startsWith('Left out of the commit') && w.includes(rel)),
+            `warning for ${rel}`,
+          )
+          .toBe(true);
+      }
+      for (const rel of ['.claude/agents/README.md', 'CLAUDE.md']) {
+        if (!rels.includes(rel)) expect.soft(files, rel).toContain(rel);
+      }
+    };
+
+    it('leaves out what the person edited after 07', async () => {
+      await run07();
+      for (const rel of EDITED) await edit(rel);
+      await expectLeftOut(EDITED);
+    });
+
+    it('leaves out a save made after the check and before the files are staged', async () => {
+      await run07();
+      // The git identity is looked up between the check and `git add`.
+      let saved = false;
+      fake.hooks.beforeRead = async (table) => {
+        if (table !== schema.users || saved) return;
+        saved = true;
+        for (const rel of EDITED) await edit(rel);
+      };
+      await expectLeftOut(EDITED);
+    });
+
+    it('leaves out an edit to a file a retried 07 found current', async () => {
+      await run07();
+      retry();
+      expect((await run07()).alreadyCurrent).toEqual(expect.arrayContaining([CONFIG, AGENT]));
+      for (const rel of EDITED) await edit(rel);
+      await expectLeftOut(EDITED);
+    });
+
+    it('leaves out a whitespace-only edit made before a Retry with the same render', async () => {
+      await run07();
+      const rels = [...EDITED, 'CLAUDE.md'];
+      // Same length: 07 reads no further than its render, so a longer file is left as is instead.
+      for (const rel of rels) {
+        const text = await readFile(join(repo, rel), 'utf8');
+        expect(text.endsWith('\n'), rel).toBe(true);
+        await writeFile(join(repo, rel), `${text.slice(0, -1)} `);
+      }
+      retry();
+      expect((await run07()).alreadyCurrent).toEqual(expect.arrayContaining([CONFIG, AGENT]));
+      await expectLeftOut(rels);
+    });
+
+    it('leaves out a rules file 07 never considered', async () => {
+      await put(repo, 'CLAUDE.md', '# Mine, not yet committed\n');
+      await generate({ cliTargets: ['codex'], unmanagedAgentFiles: [] });
+      const output = await commit();
+      expect(output.commitPerformed).toBe(true);
+      expect(await headFiles()).not.toContain('CLAUDE.md');
+      expect(output.warnings.filter((w) => w.startsWith('Left out of the commit'))).toEqual([]);
+    });
+
+    it.each([false, true])('commits an untouched run (retried: %s)', async (retried) => {
+      await run07();
+      if (retried) {
+        retry();
+        await run07();
+      }
+      const output = await commit();
+      expect(await headFiles()).toEqual(
+        expect.arrayContaining([...EDITED, '.claude/agents/README.md', 'CLAUDE.md']),
+      );
+      expect(output.warnings.filter((w) => w.startsWith('Left out of the commit'))).toEqual([]);
+    });
+  });
 });

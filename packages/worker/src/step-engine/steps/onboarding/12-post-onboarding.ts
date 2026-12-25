@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import { stageAllArgs } from '../../../repo/git-stage.js';
 import { initialGitlinkWarnings } from '../workflow/_gitlink-registration.js';
 import {
@@ -9,7 +11,14 @@ import {
 import { skillTargetDirs } from '@haive/shared/project-state';
 import { isRtkChoiceRecorded } from '@haive/shared/project-state';
 import { redactGitUrl } from '@haive/shared/schemas';
-import { RESOURCE_LIMITS, lstatNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  RESOURCE_LIMITS,
+  decodeUtf8Strict,
+  lstatNoFollow,
+  readFileNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
+import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { lockRepositoryTasksKey, schema } from '@haive/database';
 import type {
@@ -29,7 +38,9 @@ import {
   CLI_RULES_TEMPLATE_KIND,
   getHaiveVersion,
   HAIVE_DATA_FILES,
+  normalizeContent,
   ONBOARDING_EXCLUSIONS_SCHEMA_VERSION,
+  sha256Hex,
 } from '@haive/shared';
 import { toolingUnitOf, withoutMachineLocalTooling } from '@haive/shared/project-state';
 import type { StepDefinition, StepContext } from '../../step-definition.js';
@@ -52,11 +63,19 @@ import { loadPreviousStepOutput, filterCatalogSkillDirs, isAgentTargetDir } from
 import {
   collectOnboardingStagePaths,
   commitRecorded,
+  literal,
   stageNamed,
   stagedChanges,
+  writtenSkillPaths,
 } from './_stage-paths.js';
 import { backfillRecord, readDiskContent } from '../onboarding-upgrade/01-upgrade-plan.js';
-import { diskHashes, loadGeneratedWrites } from './_stage-record.js';
+import {
+  diskHashes,
+  heldCommitBytes,
+  loadCommitBytes,
+  loadGeneratedWrites,
+  type CommitBytes,
+} from './_stage-record.js';
 import {
   forgetResetRemovals,
   resetRemovalsToStage,
@@ -69,6 +88,7 @@ import {
   readAgentsRulesRegion,
 } from './_rules-files.js';
 import {
+  findAgentSpec,
   expandCustomBundlesFor,
   expandManifestFor,
   getTemplateManifest,
@@ -84,7 +104,7 @@ import {
   toolingOutsideRecord,
 } from '../../_retire-install-manifest.js';
 import type { GenerateFilesApply, GenerateFilesDetect } from './07-generate-files.js';
-import { gitExec } from '../../../repo/git-exec.js';
+import { gitExec, gitRun } from '../../../repo/git-exec.js';
 
 const DEFAULT_COMMIT_MESSAGE = [
   'add: agentic workflow setup',
@@ -113,6 +133,124 @@ const FIXED_STAGE_PATHS = ['.claude/mcp_settings.json'];
 // holds only the project-info block and is untracked.
 const EXTRA_RULES_STAGE_PATHS = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
 
+/** Which of the paths to add the step outputs name, and what the live artifact rows record. */
+interface StagePlanSources {
+  named: ReadonlySet<string>;
+  rows: ReadonlyMap<string, string>;
+}
+
+/** Whether a path may be committed, for a task whose 07 recorded the bytes it left: the bytes a
+ *  content check passed on, 'stage' for one committed whatever it holds, 'changed' when the file no
+ *  longer holds what onboarding wrote there, 'skip' for a by-name path 07 never considered. */
+async function commitVerdict(
+  repoPath: string,
+  rel: string,
+  own: ReadonlySet<string>,
+  commitBytes: ReadonlyMap<string, CommitBytes>,
+  { named, rows }: StagePlanSources,
+): Promise<Buffer | 'stage' | 'changed' | 'skip'> {
+  if (own.has(rel)) return 'stage';
+  const left = commitBytes.get(rel);
+  if (left) return (await heldCommitBytes(repoPath, rel, left)) ?? 'changed';
+  if (named.has(rel)) return 'stage';
+  const writtenHash = rows.get(rel);
+  if (writtenHash === undefined) return 'skip';
+  // One read, so the bytes returned are the ones this check passed on.
+  const read = await readFileNoFollow(repoPath, rel, {
+    strict: true,
+    maxBytes: RULES_FILE_READ_CAP,
+  }).catch(() => null);
+  const text = read && !read.truncated ? decodeUtf8Strict(read.data) : null;
+  return text !== null && sha256Hex(normalizeContent(text)) === writtenHash
+    ? read!.data
+    : 'changed';
+}
+
+/** The names among `names` staged as something other than git's form of the bytes their check
+ *  passed on, so saved since. Where the index already holds CRLF, git stages the bytes as they are. */
+async function savedSinceCheck(
+  repoPath: string,
+  names: readonly string[],
+  checked: ReadonlyMap<string, Buffer>,
+  index: { GIT_INDEX_FILE: string },
+): Promise<string[]> {
+  const verify = names.filter((rel) => checked.has(rel));
+  if (verify.length === 0) return [];
+  const { stdout } = await gitExec(['ls-files', '-s', '-z', '--', ...literal(verify)], {
+    cwd: repoPath,
+    env: index,
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  const saved: string[] = [];
+  for (const line of stdout.split('\0')) {
+    const tab = line.indexOf('\t');
+    const rel = line.slice(tab + 1);
+    const bytes = tab < 0 ? undefined : checked.get(rel);
+    if (!bytes) continue;
+    const oid = line.split(' ')[1]!;
+    const asIs = createHash(oid.length === 64 ? 'sha256' : 'sha1')
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest('hex');
+    if (asIs === oid) continue;
+    const converted = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], index, {
+      input: bytes,
+    });
+    if (converted.code !== 0) {
+      throw new Error(`could not hash ${rel}: ${converted.stderr.trim()}`);
+    }
+    if (converted.stdout.trim() !== oid) saved.push(rel);
+  }
+  return saved;
+}
+
+/** The paths not proven tracked and unchanged, all of them when git gives no answer. Status says
+ *  nothing of a file inside a submodule or nested repository, so only a path this repository
+ *  tracks can be dropped. */
+async function uncommittedOf(repoPath: string, paths: readonly string[]): Promise<string[]> {
+  const all = [...paths];
+  if (all.length === 0) return all;
+  try {
+    if (!(await requireUsableGit(repoPath))) return all;
+    const specs = all.map((rel) => `:(literal)${rel}`);
+    const options = { cwd: repoPath, maxBuffer: GIT_MAX_BUFFER };
+    const listed = await gitExec(['ls-files', '-z', '--', ...specs], options);
+    const tracked = new Set(listed.stdout.split('\0'));
+    const { stdout } = await gitExec(
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+        '--untracked-files=no',
+        '--',
+        ...specs,
+      ],
+      options,
+    );
+    const fields = stdout.split('\0');
+    const reported = new Set<string>();
+    for (let i = 0; i < fields.length; i += 1) {
+      const entry = fields[i]!;
+      if (!entry) continue;
+      reported.add(entry.slice(3));
+      // A rename or copy is followed by the path it came from.
+      if (/[RC]/.test(entry.slice(0, 2))) reported.add(fields[(i += 1)] ?? '');
+    }
+    return all.filter((rel) => !tracked.has(rel) || reported.has(rel));
+  } catch {
+    return all;
+  }
+}
+
+function changedFilesWarning(changed: readonly string[]): string {
+  const more = changed.length > 10 ? ` (+${changed.length - 10} more)` : '';
+  return (
+    'Left out of the commit, since they do not hold what onboarding wrote there: ' +
+    `${changed.slice(0, 10).join(', ')}${more}. If the change is yours, commit it yourself.`
+  );
+}
+
 /** The paths this commit may touch: what the task's own step outputs and artifact rows record,
  *  plus `ownFiles`, the files this step wrote, and what an onboarding reset removed. Never a
  *  directory. */
@@ -122,7 +260,8 @@ async function resolveStagePlan(
   ownFiles: readonly string[],
   ownRemoved: readonly string[],
   warnings: string[],
-): Promise<{ add: string[]; remove: string[]; reset: ResetRemovalPlan }> {
+): Promise<{ add: string[]; remove: string[]; reset: ResetRemovalPlan } & StagePlanSources> {
+  const rows = new Map<string, string>();
   const recorded = await collectOnboardingStagePaths(ctx.repoPath, ctx.db, ctx.taskId, warnings);
   const add = new Set<string>([
     ...FIXED_STAGE_PATHS,
@@ -135,7 +274,10 @@ async function resolveStagePlan(
   // future tracked template are committed without having to re-list them here.
   if (repositoryId) {
     const artifactRows = await ctx.db
-      .select({ diskPath: schema.onboardingArtifacts.diskPath })
+      .select({
+        diskPath: schema.onboardingArtifacts.diskPath,
+        writtenHash: schema.onboardingArtifacts.writtenHash,
+      })
       .from(schema.onboardingArtifacts)
       .where(
         and(
@@ -143,7 +285,10 @@ async function resolveStagePlan(
           isNull(schema.onboardingArtifacts.supersededAt),
         ),
       );
-    for (const r of artifactRows) add.add(r.diskPath);
+    for (const r of artifactRows) {
+      add.add(r.diskPath);
+      rows.set(r.diskPath, r.writtenHash);
+    }
   }
   const reset: ResetRemovalPlan = repositoryId
     ? await resetRemovalsToStage(ctx.repoPath, ctx.db, repositoryId, warnings)
@@ -155,7 +300,7 @@ async function resolveStagePlan(
     );
   }
   const remove = [...new Set([...recorded.remove, ...ownRemoved, ...reset.remove])];
-  return { add: [...add], remove, reset };
+  return { add: [...add], remove, reset, named: new Set(recorded.add), rows };
 }
 
 /** Used only when neither the repo's bound credential nor the user carries an identity,
@@ -289,10 +434,118 @@ interface LeftAlone {
   holdsEarlierWrite: boolean;
 }
 
+/** The paths whose live row claims bytes no onboarding put there: every row with its hash was
+ *  recorded by an earlier task whose 07 left the file alone, or, at a bundle path, which did not
+ *  write it. No saved 07 output reads as founded. */
+async function unfoundedClaimPaths(
+  tx: Parameters<Parameters<StepContext['db']['transaction']>[0]>[0],
+  taskId: string,
+  paths: readonly string[],
+  prior: ArtifactRow[],
+): Promise<Set<string>> {
+  const claims = new Map<string, ArtifactRow[]>();
+  for (const path of paths) {
+    const ofPath = prior.filter((r) => r.diskPath === path);
+    const live = ofPath.find((r) => r.supersededAt === null);
+    if (!live || live.lastObservedDiskHash !== null) continue;
+    const same = ofPath.filter((r) => r.writtenHash === live.writtenHash);
+    const suspect = same.every(
+      (r) =>
+        r.source === 'onboarding' &&
+        r.lastObservedDiskHash !== r.writtenHash &&
+        r.taskId !== null &&
+        r.taskId !== taskId,
+    );
+    if (suspect) claims.set(path, same);
+  }
+  const taskIds = [...new Set([...claims.values()].flat().map((r) => r.taskId as string))];
+  if (taskIds.length === 0) return new Set();
+  const steps = await tx
+    .select({
+      taskId: schema.taskSteps.taskId,
+      stepId: schema.taskSteps.stepId,
+      output: schema.taskSteps.output,
+      detect: schema.taskSteps.detectOutput,
+    })
+    .from(schema.taskSteps)
+    .where(
+      and(
+        inArray(schema.taskSteps.taskId, taskIds),
+        inArray(schema.taskSteps.stepId, [
+          '07-generate-files',
+          '09_5-skill-generation',
+          '09_5b-skill-repair',
+        ]),
+      ),
+    );
+  const stepsOf = (id: string, stepId: string) =>
+    steps.filter((s) => s.taskId === id && s.stepId === stepId && s.output);
+  const generatedBy = (id: string) =>
+    stepsOf(id, '07-generate-files').map((s) => s.output as Partial<GenerateFilesApply>);
+  const leftByTask = (id: string, path: string): boolean => {
+    const outputs = generatedBy(id);
+    return (
+      outputs.length > 0 &&
+      outputs.every(
+        (o) =>
+          (o.skippedFiles?.includes(path) ?? false) &&
+          !o.wroteFiles?.includes(path) &&
+          !o.alreadyCurrent?.includes(path),
+      )
+    );
+  };
+  // 07 never lists a bundle path it did not consider, so here the claim needs a recorded write.
+  const bundleUnwrittenByTask = (id: string, path: string): boolean => {
+    const outputs = generatedBy(id);
+    if (outputs.length === 0) return false;
+    if (outputs.some((o) => o.wroteFiles?.includes(path) || o.alreadyCurrent?.includes(path))) {
+      return false;
+    }
+    const skills = stepsOf(id, '09_5-skill-generation').map((s) => s.output);
+    const repairs = stepsOf(id, '09_5b-skill-repair');
+    if (
+      skills.some((o) => writtenSkillPaths(o, null).files.includes(path) || underOldWrite(o, path))
+    ) {
+      return false;
+    }
+    return !repairs.some((r) => writtenSkillPaths(null, r).files.includes(path));
+  };
+  return new Set(
+    [...claims]
+      .filter(([path, rows]) => {
+        const bundle = prior.some(
+          (r) =>
+            r.diskPath === path && r.supersededAt === null && r.templateId.startsWith('custom.'),
+        );
+        const unwritten = bundle ? bundleUnwrittenByTask : leftByTask;
+        return rows.every((r) => unwritten(r.taskId as string, path));
+      })
+      .map(([path]) => path),
+  );
+}
+
+/** A 09_5 output from before `subSkillSlugs` does not name its sub-skill files, so any path in a
+ *  directory it wrote counts as written. */
+function underOldWrite(skills: unknown, path: string): boolean {
+  const written = (skills as { written?: unknown } | null)?.written;
+  if (!Array.isArray(written)) return false;
+  return written.some((w: { id?: unknown; mirroredDirs?: unknown; subSkillSlugs?: unknown }) => {
+    const { id, mirroredDirs, subSkillSlugs } = w ?? {};
+    if (subSkillSlugs !== undefined || typeof id !== 'string' || !Array.isArray(mirroredDirs)) {
+      return false;
+    }
+    return mirroredDirs.some((dir) => path.startsWith(`${String(dir)}/${id}/`));
+  });
+}
+
 /** What the row of such a path says, from the repository's rows for it: it describes the bytes on
  *  disk, and claims them as Haive's only where Haive wrote them, since a reset deletes by
  *  `writtenHash`. */
-function leftAloneRecord({ rendering, disk, holdsEarlierWrite }: LeftAlone, prior: ArtifactRow[]) {
+function leftAloneRecord(
+  { rendering, disk, holdsEarlierWrite }: LeftAlone,
+  prior: ArtifactRow[],
+  unfoundedClaim: boolean,
+) {
   const onDisk = { writtenContent: disk.content, lastObservedDiskHash: disk.hash };
   const carry = (row: ArtifactRow) => ({
     ...onDisk,
@@ -320,7 +573,7 @@ function leftAloneRecord({ rendering, disk, holdsEarlierWrite }: LeftAlone, prio
       userModified: false,
     };
   }
-  return live ? carry(live) : backfillRecord(rendering, disk);
+  return live && !unfoundedClaim ? carry(live) : backfillRecord(rendering, disk);
 }
 
 /** Record onboarding_artifacts rows. Runs
@@ -405,8 +658,13 @@ async function recordOnboardingArtifacts(
   ).filter(recordable);
   const expanded: ExpandedRendering[] = [];
   const seenDiskPaths = new Set<string>();
+  // Paths a second rendering claimed, which the writer may have taken its bytes from instead.
+  const contestedPaths = new Set<string>();
   for (const r of haiveExpanded) {
-    if (seenDiskPaths.has(r.diskPath)) continue;
+    if (seenDiskPaths.has(r.diskPath)) {
+      contestedPaths.add(r.diskPath);
+      continue;
+    }
     seenDiskPaths.add(r.diskPath);
     expanded.push(r);
   }
@@ -416,6 +674,7 @@ async function recordOnboardingArtifacts(
         { diskPath: r.diskPath, templateId: r.templateId },
         'onboarding-artifacts: bundle rendering collides with Haive template, dropping bundle row',
       );
+      contestedPaths.add(r.diskPath);
       continue;
     }
     seenDiskPaths.add(r.diskPath);
@@ -491,6 +750,46 @@ async function recordOnboardingArtifacts(
 
   // A file 07 left alone holds other bytes than this render, so its row is not the render's.
   const leftPaths = new Set([...(generated?.leftAsIs ?? []), ...(generated?.olderWrites ?? [])]);
+  // Nor is one it wrote from other bytes than this render: another build rendered it. A bundle
+  // agent's counts only where 06_5 accepted the id from the bundle, else 07 wrote another body.
+  const discovery = await loadPreviousStepOutput(ctx.db, ctx.taskId, '06_5-agent-discovery');
+  const bundleAgentIds = new Set(
+    (discovery?.output as { accepted?: { id: string; source?: string }[] } | null)?.accepted
+      ?.filter((a) => a.source === 'bundle')
+      .map((a) => a.id),
+  );
+  for (const r of expanded) {
+    if (
+      r.templateKind === 'custom-agent' &&
+      !bundleAgentIds.has(posix.basename(r.diskPath).replace(/\.(md|toml)$/, ''))
+    )
+      continue;
+    const wrote = generated?.wroteFileHashes?.[r.diskPath];
+    if (wrote !== undefined && wrote !== r.writtenHash && !contestedPaths.has(r.diskPath)) {
+      leftPaths.add(r.diskPath);
+    }
+  }
+  // A bundle path onboarding did not write may hold the person's own file. Without 07's output
+  // nothing says what was written.
+  if (generated) {
+    const repair = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09_5b-skill-repair');
+    const ours = new Set([
+      ...(generated.wroteFiles ?? []),
+      ...(generated.alreadyCurrent ?? []),
+      ...writtenSkillPaths(generatedSkills?.output, repair).files,
+    ]);
+    for (const r of expanded) {
+      if (r.templateId.startsWith('custom.') && !ours.has(r.diskPath)) leftPaths.add(r.diskPath);
+    }
+  }
+  // The manifest renders every framework's agents, while 07 writes a custom or stub body for an id
+  // its framework does not define. There only a file 07 left alone is not the render's.
+  const leftAsIs = new Set(generated?.leftAsIs ?? []);
+  for (const r of expanded) {
+    if (r.templateKind !== 'agent' || leftAsIs.has(r.diskPath)) continue;
+    const id = r.templateId.slice('agent.'.length);
+    if (!findAgentSpec(id, renderedCtx.framework)) leftPaths.delete(r.diskPath);
+  }
   const writes = leftPaths.size > 0 ? await loadGeneratedWrites(ctx.db, ctx.taskId) : undefined;
   const leftAlone = new Map<string, LeftAlone>();
   for (const r of expanded) {
@@ -562,6 +861,7 @@ async function recordOnboardingArtifacts(
               ),
             )
         : [];
+    const unfounded = await unfoundedClaimPaths(tx, ctx.taskId, [...leftAlone.keys()], prior);
     if (supersedePaths.length > 0) {
       await tx
         .update(schema.onboardingArtifacts)
@@ -579,7 +879,7 @@ async function recordOnboardingArtifacts(
         const left = leftAlone.get(row.diskPath);
         if (!left) return row;
         const ofPath = prior.filter((r) => r.diskPath === row.diskPath);
-        return { ...row, ...leftAloneRecord(left, ofPath) };
+        return { ...row, ...leftAloneRecord(left, ofPath, unfounded.has(row.diskPath)) };
       }),
     );
     // 07's rows describe what it rendered then. The applicable set describes what renders now:
@@ -1053,11 +1353,23 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
         await forgetResetRemovals(ctx.db, repositoryId, reset, warnings, ctx.logger);
       }
     };
+    // A file changed since 07 left it is the person's. A 07 run that recorded no bytes is not checked.
+    const commitBytes = await loadCommitBytes(ctx.db, ctx.taskId);
+    const own = new Set(ownFiles);
+    const changed: string[] = [];
+    const checked = new Map<string, Buffer>();
     const existingPaths: string[] = [];
     for (const rel of plan.add) {
       if (leftAsIs.has(rel)) continue;
-      if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) !== null)
-        existingPaths.push(rel);
+      if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null) continue;
+      const verdict =
+        commitBytes.size > 0
+          ? await commitVerdict(ctx.repoPath, rel, own, commitBytes, plan)
+          : 'stage';
+      if (verdict === 'changed') changed.push(rel);
+      if (verdict === 'changed' || verdict === 'skip') continue;
+      existingPaths.push(rel);
+      if (verdict !== 'stage') checked.set(rel, verdict);
     }
     // A removal has nothing on disk to name, and only while the path is still absent.
     const removedPaths: string[] = [];
@@ -1068,6 +1380,8 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     }
 
     if (existingPaths.length === 0 && removedPaths.length === 0) {
+      const uncommitted = await uncommittedOf(ctx.repoPath, changed);
+      if (uncommitted.length > 0) warnings.push(changedFilesWarning(uncommitted));
       warnings.push('no generated files found to stage');
       ctx.logger.warn('post-onboarding: no existing paths to stage');
       return result();
@@ -1125,9 +1439,17 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
         const plan = { add: keep, remove: removedPaths };
         staged = await commitRecorded(ctx.repoPath, plan, message, commitEnv, warnings, undefined, {
           expectedHead: reset.head,
+          putBack: async (index) => {
+            const saved = await savedSinceCheck(ctx.repoPath, keep, checked, index);
+            changed.push(...saved);
+            return saved;
+          },
         });
       }
       stagedPaths.push(...staged);
+      // A new repository's first commit takes the whole tree, so there nothing is left out.
+      const uncommitted = didInit ? [] : await uncommittedOf(ctx.repoPath, changed);
+      if (uncommitted.length > 0) warnings.push(changedFilesWarning(uncommitted));
 
       if (staged.length === 0) {
         warnings.push('no changes to commit (files already committed or identical)');

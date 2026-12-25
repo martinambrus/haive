@@ -385,12 +385,11 @@ describe('a Retry of 08 before the onboarding commit', () => {
     expect(await headFiles()).not.toContain(`${KB}/legacy-notes.md`);
   });
 
-  /** A 09_3 run, what happens to the KB before and after the Retry's dispatch, and the commit. */
+  /** A 09_3 run, what happens to the KB before the Retry's dispatch, and the commit. The variants
+   *  of that decision are in stage-review-pages.test.ts. */
   const headAfter = async (
-    run: { exitCode: number; durationMs: number | null; errorMessage?: string },
+    run: { exitCode: number; durationMs: number; endedAt?: Date },
     beforeRetry: () => Promise<unknown>,
-    afterRetry: () => Promise<unknown> = async () => undefined,
-    retryRun?: { exitCode: number; durationMs: number | null },
   ): Promise<string[]> => {
     const context = ctx({ taskStepId: reviewRow() });
     const dispatch = async () => {
@@ -409,89 +408,33 @@ describe('a Retry of 08 before the onboarding commit', () => {
       ...run,
     });
     await beforeRetry();
-    const retry = await dispatch();
-    const retryStart = new Date(Date.now() - 1_000);
-    await afterRetry();
-    if (retryRun) {
-      fake.insert(schema.cliInvocations, {
-        id: retry,
-        taskId,
-        startedAt: retryStart,
-        endedAt: new Date(Date.now() + 1_000),
-        supersededAt: null,
-        ...retryRun,
-      });
-    }
+    await dispatch();
     await commit();
     return headFiles();
   };
 
   const failed = { exitCode: 1, durationMs: 30_000 };
-  const succeeded = { exitCode: 0, durationMs: 30_000 };
   const legacy = () => join(repo, KB, 'legacy-notes.md');
   const remove = () => rm(legacy());
-  const moveTo = (name: string) => () => rename(legacy(), join(repo, KB, name));
-  const removeAndWrite = async () => {
-    await remove();
-    await writeFile(join(repo, KB, 'run-page.md'), '# By the run\n');
-    const inRun = new Date(Date.now() - 45_000);
-    await utimes(join(repo, KB, 'run-page.md'), inRun, inRun);
-  };
-
-  it.each([
-    { case: 'failed by its exit code', run: failed, before: remove },
-    { case: 'reported an error', run: { ...succeeded, errorMessage: 'e' }, before: remove },
-    { case: 'also wrote a page', run: failed, before: removeAndWrite },
-    {
-      case: 'also wrote a page the Retry rewrote',
-      run: failed,
-      before: removeAndWrite,
-      after: () => writeFile(join(repo, KB, 'run-page.md'), '# By the retry\n'),
-      retry: failed,
-    },
-  ])('commits the removal of a page a 09_3 run that $case deleted', async (c) => {
-    const files = await headAfter(c.run, c.before, c.after, c.retry);
+  it('commits the removal of a page a failed 09_3 run deleted', async () => {
+    const files = await headAfter(failed, remove);
     expect(files).not.toContain(`${KB}/legacy-notes.md`);
   });
 
-  it.each([
-    { case: 'the person deleted after the retry was sent', run: failed, after: remove },
-    { case: 'gone after a run that succeeded', run: succeeded, before: remove },
-    {
-      case: 'gone in a run whose end a restart stamped',
-      run: { exitCode: -1, durationMs: null },
-      before: remove,
-    },
-    { case: 'a failed 09_3 run only moved', run: failed, before: moveTo('renamed.md') },
-    { case: 'a failed run moved onto another', run: failed, before: moveTo('personal-notes.md') },
-    {
-      case: 'moved by a failed run and edited by the person before the Retry',
-      run: failed,
-      before: async () => {
-        await moveTo('renamed.md')();
-        await writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n');
-      },
-    },
-    {
-      case: 'moved by a failed run and edited by the person after the Retry was sent',
-      run: failed,
-      before: moveTo('renamed.md'),
-      after: () => writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n'),
-    },
-    {
-      case: 'moved and edited by a failed run, then edited by the person after the Retry was sent',
-      run: failed,
-      before: async () => {
-        await moveTo('renamed.md')();
-        await writeFile(join(repo, KB, 'renamed.md'), '# Edited by the run\n');
-        const inRun = new Date(Date.now() - 45_000);
-        await utimes(join(repo, KB, 'renamed.md'), inRun, inRun);
-      },
-      after: () => writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n'),
-    },
-  ])('keeps a page $case', async (c) => {
-    const files = await headAfter(c.run, c.before ?? (async () => undefined), c.after);
-    expect(files).toContain(`${KB}/legacy-notes.md`);
+  /** A rename keeps the old write time and only sets ctime, which no test can set back, so the
+   *  run window has to hold the moment of the rename. */
+  const renameInRun = async (from: string, to: string) => {
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    await utimes(join(repo, KB, from), hourAgo, hourAgo);
+    return () => rename(join(repo, KB, from), join(repo, KB, to));
+  };
+  const stillRunning = () => ({ ...failed, endedAt: new Date(Date.now() + 60_000) });
+
+  it('commits both sides of a tracked page a failed 09_3 run renamed', async () => {
+    const move = await renameInRun('legacy-notes.md', 'renamed.md');
+    const files = await headAfter(stillRunning(), move);
+    expect(files).toContain(`${KB}/renamed.md`);
+    expect(files).not.toContain(`${KB}/legacy-notes.md`);
   });
 
   /** An onboarding task of its own with an empty 08 row, `day` days into the month. */

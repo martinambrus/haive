@@ -1,7 +1,9 @@
+import { isUtf8 } from 'node:buffer';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   AGENT_MOVES_EVENT,
+  COMMIT_BYTES_EVENT,
   GENERATED_WRITES_EVENT,
   KB_REVIEW_BASELINE_EVENT,
   KB_WRITES_EVENT,
@@ -201,6 +203,69 @@ export async function loadGeneratedWrites(
     GENERATED_WRITES_EVENT,
   );
   return new Map(payloads.map(({ path, raw, normalized }) => [path, { raw, normalized }]));
+}
+
+/** The exact bytes 07 left at a path: `raw` hashes the text, `bytes` is its length in UTF-8. It
+ *  says what the onboarding commit may take, and claims nothing as Haive's. */
+export interface CommitBytes {
+  raw: string;
+  bytes: number;
+}
+
+export function commitBytesOf(text: string): CommitBytes {
+  return { raw: sha256Hex(text), bytes: Buffer.byteLength(text, 'utf8') };
+}
+
+/** Null for anything but a regular UTF-8 file read whole under `cap`. */
+async function readTextBytesUnder(
+  repoPath: string,
+  rel: string,
+  cap: number,
+): Promise<Buffer | null> {
+  const read = await readFileNoFollow(repoPath, rel, { maxBytes: cap }).catch(() => null);
+  if (read === null || read.data.length >= cap || !isUtf8(read.data)) return null;
+  return read.data;
+}
+
+export async function readCommitBytes(repoPath: string, rel: string): Promise<CommitBytes | null> {
+  const data = await readTextBytesUnder(repoPath, rel, RULES_FILE_READ_CAP);
+  return data === null ? null : commitBytesOf(data.toString('utf8'));
+}
+
+/** The bytes `rel` holds when they are the ones `expected` records, else null. */
+export async function heldCommitBytes(
+  repoPath: string,
+  rel: string,
+  expected: CommitBytes,
+): Promise<Buffer | null> {
+  const data = await readTextBytesUnder(repoPath, rel, expected.bytes + 1);
+  return data !== null && sha256Hex(data.toString('utf8')) === expected.raw ? data : null;
+}
+
+export async function recordCommitBytes(
+  ctx: StepContext,
+  path: string,
+  value: CommitBytes,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    COMMIT_BYTES_EVENT,
+    { path, ...value },
+    'file bytes could not be recorded for the commit',
+  );
+}
+
+/** The latest bytes 07 recorded for each path. */
+export async function loadCommitBytes(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, CommitBytes>> {
+  const payloads = await loadRecords<{ path: string } & CommitBytes>(
+    db,
+    taskId,
+    COMMIT_BYTES_EVENT,
+  );
+  return new Map(payloads.map(({ path, raw, bytes }) => [path, { raw, bytes }]));
 }
 
 export async function recordKbReviewBaseline(

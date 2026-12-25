@@ -74,6 +74,11 @@ import {
   recordAgentMoves,
   recordGeneratedWrite,
   textHashes,
+  commitBytesOf,
+  loadCommitBytes,
+  readCommitBytes,
+  recordCommitBytes,
+  type CommitBytes,
 } from './_stage-record.js';
 
 export { planRulesFiles, type RulesPlan } from './_rules-files.js';
@@ -845,6 +850,25 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
 
     // Loaded before any write, so it holds only what earlier runs wrote.
     const earlier = await loadGeneratedWrites(ctx.db, ctx.taskId);
+    const noted = await loadCommitBytes(ctx.db, ctx.taskId);
+
+    /** The bytes left at a path, which 12 checks before committing it. */
+    const note = async (rel: string, value: CommitBytes | null): Promise<void> => {
+      if (value === null) return;
+      noted.set(rel, value);
+      await recordCommitBytes(ctx, rel, value);
+    };
+
+    /** A file found current, not written. An earlier record stands, so a person's edit made since
+     *  stays theirs, unless the disk is exactly this render or what an earlier run wrote. */
+    const noteFound = async (rel: string, render?: string): Promise<void> => {
+      const held = await readCommitBytes(ctx.repoPath, rel);
+      if (held === null) return;
+      const ours =
+        (render !== undefined && held.raw === commitBytesOf(render).raw) ||
+        held.raw === earlier.get(rel)?.raw;
+      if (!noted.has(rel) || ours) await note(rel, held);
+    };
 
     /** Record a path as written, with the hash of the bytes that went to disk. One helper so
      *  the two write sites cannot disagree about normalisation — the reset compares against
@@ -854,6 +878,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       const hashes = textHashes(contents);
       wroteFileHashes[rel] = hashes.normalized;
       await recordGeneratedWrite(ctx, rel, hashes);
+      await note(rel, commitBytesOf(contents));
     };
 
     const holdsRender = async (rel: string, contents: string): Promise<boolean> => {
@@ -890,7 +915,11 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
         else if (await holdsEarlierWrite(rel)) {
           alreadyCurrent.push(rel);
           olderWrites.push(rel);
-        } else leftAsIs.push(rel);
+        } else {
+          leftAsIs.push(rel);
+          return;
+        }
+        await noteFound(rel, contents);
         return;
       }
       await writeFileNoFollow(ctx.repoPath, rel, contents, { createParents: true });
@@ -920,15 +949,16 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       // One descriptor for the read AND the write: reading a path and then writing it are two
       // resolutions, and the file can become a link in between.
       let appended = false;
+      let next: string | null = null;
       const result = await updateFileNoFollow(
         ctx.repoPath,
         rel,
         (current) => {
-          if (current === null) return block;
+          if (current === null) return (next = block);
           if (!current.includes(marker)) {
             const sep = current.length === 0 || current.endsWith('\n') ? '' : '\n';
             appended = true;
-            return current + sep + block;
+            return (next = current + sep + block);
           }
           const start = current.indexOf(marker);
           const endAt = endMarker === undefined ? -1 : current.indexOf(endMarker, start);
@@ -937,13 +967,17 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
           // which is true in that second case, then took `indexOf(endMarker, start)` of -1 as a
           // position and sliced from `endMarker.length - 1` — silently mangling the file.
           if (!overwrite || endMarker === undefined || endAt === -1) return null;
-          return (
-            current.slice(0, start) + block.trimEnd() + current.slice(endAt + endMarker.length)
-          );
+          return (next =
+            current.slice(0, start) + block.trimEnd() + current.slice(endAt + endMarker.length));
         },
         { create: true, createParents: true },
       ).catch(refuseNotUtf8(rel));
       if (result === 'refused') return;
+      if (result !== 'unchanged') {
+        if (next !== null) await note(rel, commitBytesOf(next));
+      } else if (!noted.has(rel)) {
+        await noteFound(rel);
+      }
       // `wroteFiles.push`, never `recordWrite`, and that is deliberate. These are the root rules
       // files, which hold the user's own text around a Haive marker block: hashing `block` under
       // the FILE's path would record a digest that can never match the file, the same trap
@@ -1121,10 +1155,13 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
         (stub === 'created' ? wroteFiles : appendedFiles).push(rf);
         const hashes = await diskHashes(ctx.repoPath, rf);
         if (hashes !== null) await recordGeneratedWrite(ctx, rf, hashes);
+        await note(rf, await readCommitBytes(ctx.repoPath, rf));
       } else {
         skippedFiles.push(rf);
         if (stub === 'skipped-link' || !(await holdsOurs(rf, `${RULES_IMPORT_LINE}\n`))) {
           leftAsIs.push(rf);
+        } else {
+          await noteFound(rf, `${RULES_IMPORT_LINE}\n`);
         }
       }
     }
