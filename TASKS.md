@@ -1790,7 +1790,7 @@ Items 1-2 first: the preview must never show an env value. Build on PR 1686 once
 
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `b58252f3c`, rebased; the PR 1669 conflict in `03-upgrade-commit.ts` resolved onto its `provenGone` helper; pushed, no PR; opens after PR 1688 merges; new shared event constants, so install = pull + libs) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+status: IN REVIEW PR 1690 (head `a930b7730`, rebased on main `b526e4333` after T911 merged; worker/api typecheck 0, 1091 onboarding/upgrade worker tests + 117 api + 32 shared ratchet pass; install = pull + restart api worker web, no migration) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T03:20Z · last: 2026-12-25T06:54Z · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
 
 All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
 
@@ -1825,7 +1825,7 @@ All PRE-EXISTING, paths under `packages/worker/src/`; the fork-point and project
 
 ### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD (+2)
 
-status: items 1 and 2 IN REVIEW PR 1688 (head `dc746c779`, rebased onto main after 1668 merged 05:24Z; adds `AGENT_MOVES_EVENT` in shared, so install = pull + libs) · items 3, 4 and 5 reproduced, owner questions queued · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:49Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
+status: items 1 and 2 MERGED 2026-12-25 #1688 (`df03cb1fb`, 24 CI pass, Greptile 5/5, Codex unreviewed: usage limit), installed 06:54Z (pull + restart api worker web, 0 errors) · items 3, 4 and 5 reproduced, owner questions queued · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:49Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
 
 All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T892 and T910: a Retry nulls a step's `output`, so 12 stages only the last run's record. Reproduce each on a fixture first.
 
