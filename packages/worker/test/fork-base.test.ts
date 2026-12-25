@@ -209,6 +209,24 @@ describe('R4 a replace ref that makes B read as the task commit', () => {
   });
 });
 
+describe('R8 the local base branch is gone', () => {
+  beforeEach(async () => {
+    await git(root, 'update-ref', '-d', 'refs/heads/main');
+  });
+
+  it('keeps the recorded commit when a tag of the same name is at a task commit', async () => {
+    await git(root, 'tag', 'main', tip);
+    await put(tree, 'task-2.txt', 'task 2\n');
+    await commit(tree, 'task 2');
+    expect(await resolveForkPoint(tree, { branch: 'main', commit: shaB })).toBe(shaB);
+  });
+
+  it('resolves the plain name when no commit was recorded', async () => {
+    await git(root, 'tag', 'main', shaB);
+    expect(await resolveForkPoint(tree, 'main')).toBe(shaB);
+  });
+});
+
 describe('R5 the other fork-point readers with main reset back to A', () => {
   it('reads dependency ownership from B', async () => {
     await moveMain(shaA);

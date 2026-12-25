@@ -70,9 +70,9 @@ export async function resolveForkPoint(
     return result;
   };
   // By its full ref, so a tag of the same name cannot answer; a base that is not a local branch
-  // falls back to the plain name.
+  // falls back to the plain name, unless a commit was recorded.
   let merge = await run(['--end-of-options', head, `refs/heads/${branch}`]);
-  if (merge.code === 128) {
+  if (merge.code === 128 && recorded === null) {
     merge = await run(['--end-of-options', head, branch]);
   }
   if (!mergeBaseAnswered(merge)) return null;
