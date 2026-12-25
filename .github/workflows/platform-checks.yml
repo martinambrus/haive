@@ -35,6 +35,9 @@ on:
       - 'packages/worker/scripts/check-serena-launcher.ts'
       - 'install/**'
       - 'scripts/test/install-channel.test.mjs'
+      - 'scripts/test/install-static.test.mjs'
+      - 'scripts/test/uninstall-ps1.test.mjs'
+      - 'scripts/test/static-legacy.mjs'
       - '.github/workflows/platform-checks.yml'
 
 permissions:
@@ -237,4 +240,4 @@ jobs:
         # Missing PowerShell or public baseline history fails under CI; this job requires both.
         env:
           CI: 'true'
-        run: node --test scripts/test/install-channel.test.mjs
+        run: node --test scripts/test/install-channel.test.mjs scripts/test/install-static.test.mjs scripts/test/uninstall-ps1.test.mjs

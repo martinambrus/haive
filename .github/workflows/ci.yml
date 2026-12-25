@@ -98,7 +98,7 @@ jobs:
           image=koalaman/shellcheck@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
           scripts/ci-retry.sh docker pull "$image"
           docker run --rm -v "$PWD:/mnt:ro" "$image" \
-            --shell=sh install/install.sh install/test/boot-failures.sh
+            --shell=sh install/install.sh install/test/boot-failures.sh install/static/haive install/static/uninstall.sh
           docker run --rm -v "$PWD:/mnt:ro" "$image" --shell=bash scripts/dev.sh
 
       # The installer's BOOT block, which nothing else runs. `platform-checks.yml` installs with
