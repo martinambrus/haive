@@ -175,19 +175,20 @@ export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<s
   return payloads.flatMap((p) => p.add ?? []);
 }
 
-/** The moves the earlier onboarding tasks of this task's repository recorded. */
+/** The moves the earlier onboarding tasks of this task's repository recorded, and the pages they
+ *  wrote over whose content went to another. */
 export async function loadEarlierKbMoves(
   db: Database,
   taskId: string,
-): Promise<{ from: string; to: string }[]> {
+): Promise<{ moved: PageMove[]; over: PageMove[] }> {
   const earlier = await earlierOnboardingTasks(db, taskId);
-  if (earlier.length === 0) return [];
-  const payloads = await loadRecords<{ remove?: string[]; into?: string | string[] }>(
-    db,
-    earlier,
-    KB_WRITES_EVENT,
-  );
-  return payloads.flatMap(movesOf);
+  if (earlier.length === 0) return { moved: [], over: [] };
+  const payloads = await loadRecords<{
+    remove?: string[];
+    into?: string | string[];
+    over?: PageMove[];
+  }>(db, earlier, KB_WRITES_EVENT);
+  return { moved: payloads.flatMap(movesOf), over: payloads.flatMap((p) => p.over ?? []) };
 }
 
 export interface SkillWrite {

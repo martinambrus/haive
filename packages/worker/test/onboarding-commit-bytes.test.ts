@@ -264,6 +264,7 @@ describe('12 commits what each writing step left (T933)', () => {
       llmOutput: { kbWrites: [{ relPath, section: 'Why', question: 'Why?' }] },
     } as never);
     save(rows.review, output);
+    return invocationId;
   };
 
   /** A window around now, for a run whose edits happen while the test runs. */
@@ -1117,6 +1118,22 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(notRemoved(out.warnings)).toContain(notes);
     });
 
+    it.each([
+      ['the page moved aside', 'other.md'],
+      ['the page written over it', 'legacy-notes.md'],
+    ])('holds the whole group of a displacement when %s had their edits', async (_case, edited) => {
+      await add(`${KB}/${edited}`);
+      await answeredBy(async () => {
+        await rename(join(repo, other), join(repo, KB, 'kept.md'));
+        await rename(join(repo, notes), join(repo, other));
+      }, 'kept.md');
+      await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/kept.md`);
+      expect(await headText(other)).toBe('# Other\n');
+      expect(files).toContain(notes);
+    });
+
     it('a failed 09_3 run edits the page and it is left out', async () => {
       await add(other);
       const failed = await dispatch(liveWindow());
@@ -1281,6 +1298,23 @@ describe('12 commits what each writing step left (T933)', () => {
       const out = await commit();
       expect(await headText(other)).toBe('# Other\n');
       expect(leftOutWarnings(out.warnings).join()).toContain(other);
+    });
+
+    it('follows an applied run that moved their page aside for another', async () => {
+      await add(other);
+      running = earlier;
+      const invocationId = await answeredBy(async () => {
+        await rename(join(repo, other), join(repo, KB, 'kept.md'));
+        await rename(join(repo, notes), join(repo, other));
+      }, 'kept.md');
+      // No window, so only what apply recorded says where their page went.
+      fake.patch(schema.cliInvocations, invocationId, { durationMs: null });
+      running = taskId;
+      fake.patch(schema.taskSteps, rows.review, { output: null });
+      await acquire({});
+      const out = await commit();
+      expect(await headFiles()).not.toContain(`${KB}/kept.md`);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/kept.md`);
     });
 
     it('keeps guarding where an untracked page of theirs went', async () => {

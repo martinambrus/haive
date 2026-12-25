@@ -284,12 +284,13 @@ asks before its updates, placements and global re-routes, 09_3 before its agent 
 included) and before its appends, and 08's legacy move asks git about the source before moving it
 (`cleanLegacyFiles`). Such a page is recorded as holding their edits (`PERSON_EDITS`, which no file
 holds), so 12 leaves it out and names it. Where its content went, by a recorded move (a placement,
-merge or rename) or a rename read from a run's window, stays out too, and the page it came from is not
-removed from the repository, nor is one 08 moves to the global knowledge base. A failed 09_3 run that
-folds such a page into another is not followed. A later onboarding holds an earlier mark the same way
-(`personHeldPaths`) until one of its steps asks and finds the page, and all its content went to,
-committed as it stands or gone from disk and `HEAD`: that ends the mark (`SETTLED`), so what onboarding
-then writes, moves or removes there is its own.
+merge, rename, swap or displaced page) or a rename read from a run's window, stays out too, so what
+moved between these pages waits as above, and the page it came from is not removed from the
+repository, nor is one 08 moves to the global knowledge base. A failed 09_3 run that folds such a page
+into another is not followed. A later onboarding holds an earlier mark the same way (`personHeldPaths`)
+until one of its steps asks and finds the page, and all its content went to, committed as it stands or
+gone from disk and `HEAD`: that ends the mark (`SETTLED`), so what onboarding then writes, moves or
+removes there is its own.
 
 01_5 writes over a `.ripgreprc` only when it holds this run's render or what onboarding recorded
 writing there; any other file is kept, not staged, and the step's summary says so with the lines it

@@ -309,7 +309,9 @@ export async function withEarlierMoves(
   movedTo: ReadonlyMap<string, readonly string[]>,
 ): Promise<Map<string, string[]>> {
   const all = new Map([...movedTo].map(([from, to]) => [from, [...to]]));
-  for (const { from, to } of await loadEarlierKbMoves(db, taskId)) addMove(all, from, to);
+  const { moved, over } = await loadEarlierKbMoves(db, taskId);
+  for (const { from, to } of moved) addMove(all, from, to);
+  for (const { from, to } of over) addSwap(all, from, to);
   return all;
 }
 
