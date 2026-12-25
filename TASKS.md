@@ -1769,12 +1769,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 
 
 PRE-EXISTING for built-in seats. `packages/worker/src/orchestrator/dispatcher.ts` ~:346 (`agentIsolationApplies`): a ticked step still mounts the worktree, so the CLI's own CLAUDE.md/AGENTS.md and agent files (when not isolated) come from the change under review, which can steer its own judge.
 
-### T946 · security · IDE and task terminal mounts match the agent sandbox
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T20:17Z · (IN REVIEW as PR #1730: the browser IDE and the task Terminal mount git data the way agent sandboxes and runners do (PR 1697's boundary), existing containers are recreated on next open; git commands that write fail in the task Terminal and Editor, which say so; the repository Terminal is unchanged; follow-up filed as T951) · was: DECIDED 2026-12-25 (owner, evening Q&A, 19:21Z, directly to TASKS_02): the in-browser IDE and the task Terminal get the same mounts as the agent sandbox, as PR 1697 gave the runners) · kind: security · found: T903 driver (TASKS_02, PR 1697) · priority: P2
-
-PRE-EXISTING. `packages/worker/src/sandbox/ide-runner.ts` ~:505 and `packages/worker/src/terminal/terminal-session-manager.ts` ~:457 use only part of the agent sandbox's mount rules. Details are kept off the public board.
-
 ### T949 · bug · A task in manual mode without a pull request parks its last step as waiting for one
 
 status: DONE 2026-12-25T21:12Z: MERGED #1727 (`d96875f29`, CI 24/24, Greptile 5/5; Codex unreviewed: usage limit), installed (worker restart). Was: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T19:57Z · last: 2026-12-25T20:27Z · (base main) · MERGED #1727: the hand-off applies parkTaskStatus only when the step's own form() returns a form for the stored detect output, which also covers the stale-submit re-park; worker-only · kind: fix · found by TASKS_01 in the T817 live check
@@ -4771,6 +4765,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T946 — the browser IDE and the task Terminal mount git data the way agent sandboxes and runners do (PR 1697's boundary; owner decision 2026-12-25 evening, mask both); git commands that write fail in the task Terminal and Editor, which say so; the repository Terminal is unchanged; details kept off the public board — PR #1730 (`7c0171667`), 2026-12-26, by TASKS_02; Greptile 5/5, CI 24/24; worker and web; no migration. Install: worker restart and a web reload; open IDE and terminal containers keep their old mounts until they are recreated. Live check: open a worktree task's Editor and Terminal; appending to the worktree's `.git` file or to the repository's `.git/config` is refused in both; editing an ordinary file saves; in the repository Terminal `git commit` still works. Follow-up T951.
 
 T948 — two pull requests opened at once on one repository no longer fail the second step: a per-repository in-memory turn (`project-state/turn.ts`, one worker per install) is held from the record flush through the commit into the branch, taken by all 4 push sites, every other record refresh and the checkout watcher; no refusal changed — PR #1732 (`611afb5ba`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker, docs and CI gated list; no migration. Install: worker restart, with no tasks running; live check: on a throwaway repository bring two workflow tasks to the last step and submit both with `create_pr` within a second: both pull requests open, neither fails with "project settings changed". Parked from it: the record-writing steps take no turn (`12-post-onboarding.ts` ~:1350, `02-upgrade-apply.ts` ~:2472, `04-upgrade-rollback.ts` ~:1240), a plan Save re-syncing during a push fails (`plan-mirror-queue.ts` ~:491), a job waiting for a turn holds a plan-mirror slot (~:971), two load-sensitive tests (`task-claim-continuation-db.test.ts` ~:996, `project-state-writer-postgres.test.ts` ~:1874).
 
