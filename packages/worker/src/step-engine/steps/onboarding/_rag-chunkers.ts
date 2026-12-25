@@ -143,7 +143,7 @@ export function slugifyHeading(text: string): string {
  *  containing ':' would split at the wrong place and orphan the row. Normalise
  *  here rather than relying on every extractor to remember. */
 function safeSectionId(id: string): string {
-  return id.replace(/:/g, '-');
+  return clipName(id.replace(/:/g, '-'), MAX_SECTION_ID_CHARS);
 }
 
 /** Make section ids unique within one file. Extractors name a section after its
@@ -175,7 +175,34 @@ function uniqueSectionIds(sections: RagSection[]): RagSection[] {
 /* Markdown section extraction                                         */
 /* ------------------------------------------------------------------ */
 
-const HEADING_RE = /^(#{1,3})\s+(.+)$/;
+/** A name or heading title past this is cut: every chunk of its section repeats it, in its header
+ *  and its id, so one long name turned a 120 KB file into 100 MB of chunks. MEASURED: README
+ *  headings with badge links reach 627 characters. */
+const MAX_NAME_CHARS = 4000;
+
+/** A section id is part of the RAG table's unique index, whose rows end at 2,704 bytes: a longer id is
+ *  cut. MEASURED: an incompressible id of 3,000 characters fails its insert; the longest id over
+ *  204,424 real sections is 130. */
+const MAX_SECTION_ID_CHARS = 500;
+
+/** `name` cut to `max` characters, never between the halves of a surrogate pair. */
+function clipName(name: string, max = MAX_NAME_CHARS): string {
+  if (name.length <= max) return name;
+  const split = /[\uD800-\uDBFF]/.test(name[max - 1]!);
+  return name.slice(0, split ? max - 1 : max);
+}
+
+/** A heading line of level 1 to 3: the marks, a space, then a title with no U+2028 or U+2029. Read
+ *  by hand, as a pattern for it backtracks over every split of a long space run before one. */
+function headingOf(line: string): { level: number; title: string } | null {
+  const level = /^#{1,3}/.exec(line)?.[0].length ?? 0;
+  const rest = line.slice(level);
+  const space = rest.length - rest.trimStart().length;
+  const separator = Math.max(rest.lastIndexOf('\u2028'), rest.lastIndexOf('\u2029'));
+  // The title starts after the separators, within the space run, and keeps at least one character.
+  if (level === 0 || Math.max(1, separator + 1) > Math.min(space, rest.length - 1)) return null;
+  return { level, title: clipName(rest.trim()) };
+}
 
 /** True when a block of markdown holds nothing but its own heading — an H1 whose
  *  first child is an H2, or a heading at EOF.
@@ -192,7 +219,7 @@ const HEADING_RE = /^(#{1,3})\s+(.+)$/;
  *  parent heading in its breadcrumb, and therefore in its chunk context header. */
 export function isHeadingOnlyMarkdown(text: string): boolean {
   const lines = text.split(/\r\n|[\r\n]/).filter((l) => l.trim().length > 0);
-  return lines.length === 1 && HEADING_RE.test(lines[0]!.trim());
+  return lines.length === 1 && headingOf(lines[0]!.trim()) !== null;
 }
 
 /** Chunk-level counterpart: a STORED chunk carries the `[context header]` line
@@ -230,11 +257,10 @@ export function extractMarkdownSections(content: string, filePath: string): RagS
   };
 
   for (const [index, line] of lines.entries()) {
-    const m = HEADING_RE.exec(line);
-    if (m) {
+    const heading = headingOf(line);
+    if (heading) {
       flush(offsets[index]!);
-      const level = m[1]!.length;
-      const title = m[2]!.trim();
+      const { level, title } = heading;
       stack[level - 1] = title;
       for (let deeper = level; deeper < stack.length; deeper += 1) stack[deeper] = undefined;
       currentId = safeSectionId(slugifyHeading(title));
@@ -314,13 +340,6 @@ function lineEnd(text: string, from: number, lfCrOnly: boolean): number {
   return -1;
 }
 
-/** Start of the physical line containing the position just before `at`. */
-function lineStartAt(text: string, at: number): number {
-  let i = at - 1;
-  while (i >= 0 && !isLineTerminator(text[i]!, false)) i -= 1;
-  return i + 1;
-}
-
 /** Original line bodies and offsets; CRLF counts once and is never normalised. */
 function sourceLines(text: string): { lines: string[]; offsets: number[] } {
   const lines: string[] = [];
@@ -346,14 +365,23 @@ function quotedEnd(text: string, open: number): number {
 }
 
 /** `quotedEnd` for a JS string, which is -1 when its line ends first: such a quote is text, as an
- *  apostrophe is in markup. */
-function lineStringEnd(text: string, open: number, java: boolean): number {
-  for (let i = open + 1; i < text.length; i += 1) {
-    if (text[i] === '\\') i += text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 1;
-    else if (text[i] === text[open]) return i + 1;
-    else if (isLineTerminator(text[i]!, java)) return -1;
-  }
-  return -1;
+ *  apostrophe is in markup. A quote that reaches the line end leaves every later quote of its kind on
+ *  that stretch escaped, so they scan the same way: they are answered from that one scan. */
+function lineStringReader(text: string, java: boolean): (open: number) => number {
+  const unclosed = new Map<string, Span>();
+  return (open) => {
+    const quote = text[open]!;
+    const last = unclosed.get(quote);
+    if (last && open > last[0] && open < last[1]) return -1;
+    let i = open + 1;
+    for (; i < text.length; i += 1) {
+      if (text[i] === '\\') i += text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 1;
+      else if (text[i] === quote) return i + 1;
+      else if (isLineTerminator(text[i]!, java)) break;
+    }
+    unclosed.set(quote, [open, Math.min(i, text.length)]);
+    return -1;
+  };
 }
 
 /** Index just past the `"""` that closes the Java text block opening at `open`, else -1. */
@@ -363,6 +391,17 @@ function textBlockEnd(text: string, open: number): number {
     else if (text.startsWith('"""', i)) return i + 3;
   }
   return -1;
+}
+
+/** `textBlockEnd`, not rescanned past the first block that never closes: no later one can close. */
+function textBlockReader(text: string): (open: number) => number {
+  let unclosedFrom = text.length;
+  return (open) => {
+    if (open >= unclosedFrom) return -1;
+    const end = textBlockEnd(text, open);
+    if (end < 0) unclosedFrom = open;
+    return end;
+  };
 }
 
 /** Index just past the '}' that closes the '{' at `open`; a quoted string inside is skipped. */
@@ -462,13 +501,12 @@ function phpNonCode(text: string): Span[] {
   return spans;
 }
 
-/** Index of the '/' that closes a regex, or -1 when it cannot close within the bound.
- *  JS stays on one line; Ruby explicitly permits a multiline regexp value. */
-function regexClose(text: string, open: number, java: boolean, multiline = false): number {
+/** Index of the '/' that closes a regex on its line, or -1 when it cannot close within the bound. */
+function regexClose(text: string, open: number, java: boolean): number {
   let inClass = false;
   const limit = Math.min(text.length, open + MAX_REGEX_CHARS);
   for (let i = open + 1; i < limit; i += 1) {
-    if (!multiline && isLineTerminator(text[i]!, java)) return -1;
+    if (isLineTerminator(text[i]!, java)) return -1;
     if (text[i] === '\\') i += 1;
     else if (text[i] === '[') inClass = true;
     else if (text[i] === ']') inClass = false;
@@ -545,26 +583,45 @@ function tsxGenericHead(header: string): boolean {
   return constraint !== '' && !['=', '>', '/'].includes(constraint);
 }
 
+/** A JSX or generic-arrow probe reads up to MAX_PARAMS_CHARS past its '<', so a file of '<' that no
+ *  probe can close would pay that window at each one. All probes of a file share a budget of read
+ *  characters; once it is spent, '<' is an operator. MEASURED on 11,257 JS, JSX and TSX files (61 M
+ *  characters), the highest need was 0.45 per character. */
+export const JSX_PROBE_CHARS_PER_CHAR = 8;
+export const JSX_PROBE_CHARS_BASE = 262_144;
+
+export function jsxProbeBudget(length: number): number {
+  return JSX_PROBE_CHARS_BASE + JSX_PROBE_CHARS_PER_CHAR * length;
+}
+
+interface ProbeBudget {
+  left: number;
+}
+
 /** Require structural arrow evidence instead of guessing await/yield function scope.
  *  Each type-parameter, parameter and annotation window uses the signature reader's bound. */
-function tsxGenericArrow(text: string, at: number): boolean {
+function tsxGenericArrow(text: string, at: number, budget: ProbeBudget): boolean {
   const head = text.slice(at, at + MAX_PARAMS_CHARS);
   if (!tsxGenericHead(head)) return false;
   let cursor = 1;
   let angles = 1;
   while (angles > 0) {
     const token = jsxHeadToken(head, cursor);
-    if (token.text === '') return false;
+    if (token.text === '') {
+      budget.left -= head.length;
+      return false;
+    }
     cursor = token.end;
     if (token.text === '<') angles += 1;
     else if (token.text === '>') angles -= 1;
   }
+  budget.left -= cursor;
   const parameters = text.slice(at + cursor, at + cursor + MAX_PARAMS_CHARS);
   const first = jsxHeadToken(parameters, 0);
   if (first.text !== '(') return false;
   let name = jsxHeadToken(head, 1);
   if (name.text === 'const') name = jsxHeadToken(head, name.end);
-  const end = tsxParametersEnd(parameters, first.end, name.text);
+  const end = tsxParametersEnd(parameters, first.end, name.text, budget);
   if (end === null) return false;
   const tail = text.slice(at + cursor + end, at + cursor + end + MAX_PARAMS_CHARS);
   let token: ReturnType<typeof jsxHeadToken>;
@@ -579,7 +636,9 @@ function tsxGenericArrow(text: string, at: number): boolean {
   ]);
   const stack: string[] = [];
   while (true) {
-    token = jsxHeadToken(tail, token.end);
+    const from = token.end;
+    token = jsxHeadToken(tail, from);
+    budget.left -= token.end - from;
     if (token.text === '' || (stack.length === 0 && token.text === ';')) return false;
     if (token.text === '<' && jsxHeadToken(tail, token.end).text === '/') return false;
     if (token.text === '=>' && stack.length === 0) return true;
@@ -595,23 +654,31 @@ function tsxGenericArrow(text: string, at: number): boolean {
 function jsxTagHeader(
   text: string,
   at: number,
+  budget: ProbeBudget,
 ): { name: string; end: number; selfClosing: boolean } | null {
   const header = text.slice(at, at + MAX_PARAMS_CHARS);
   const head = /^<(?:([A-Za-z][\w.:-]*)(?=[\s/>])|(?=>))/.exec(header.slice(0, 256));
   if (!head) return null;
   let braces = 0;
-  for (let i = head[0].length; i < header.length; i += 1) {
+  let close = -1;
+  let i = head[0].length;
+  for (; i < header.length; i += 1) {
     const c = header[i];
     if ((c === '"' || c === "'") && braces === 0) {
-      const close = header.indexOf(c, i + 1);
-      i = close < 0 ? header.length : close;
+      const quote = header.indexOf(c, i + 1);
+      i = quote < 0 ? header.length : quote;
     } else if (c === '"' || c === "'" || c === '`') i = quotedEnd(header, i) - 1;
     else if (c === '{') braces += 1;
     else if (c === '}') braces -= 1;
-    else if (c === '>' && braces === 0)
-      return { name: head[1] ?? '', end: at + i + 1, selfClosing: header[i - 1] === '/' };
+    else if (c === '>' && braces === 0) {
+      close = i;
+      break;
+    }
   }
-  return null;
+  budget.left -= Math.min(i, header.length);
+  return close < 0
+    ? null
+    : { name: head[1] ?? '', end: at + close + 1, selfClosing: header[close - 1] === '/' };
 }
 
 function jsxClosingTag(text: string, at: number): { name: string; end: number } | null {
@@ -620,31 +687,52 @@ function jsxClosingTag(text: string, at: number): { name: string; end: number } 
 }
 
 /** Read a bounded opening tag after testing structural generic-arrow evidence. */
-function jsxOpeningAt(text: string, at: number, tsx: boolean): boolean {
-  return !(tsx && tsxGenericArrow(text, at)) && jsxTagHeader(text, at) !== null;
+function jsxOpeningAt(text: string, at: number, tsx: boolean, budget: ProbeBudget): boolean {
+  if (budget.left <= 0) return false;
+  return !(tsx && tsxGenericArrow(text, at, budget)) && jsxTagHeader(text, at, budget) !== null;
 }
 
 /** A bounded parameter walk reuses the real JS lexer's opaque literal spans. JSX is
  *  disabled in that inner pass, so it cannot re-enter this generic-arrow guard. */
-function tsxParametersEnd(text: string, from: number, candidateName: string): number | null {
-  const literals = new Map<number, number>();
+function tsxParametersEnd(
+  text: string,
+  from: number,
+  candidateName: string,
+  budget: ProbeBudget,
+): number | null {
+  // Lexed only as far as the walk asks. The walk moves forward, so a new pass replaces the last one.
+  let literalAt: (at: number) => number | undefined = () => undefined;
   const readLiterals = (from: number, afterValue = false): void => {
-    for (const start of literals.keys()) if (start >= from) literals.delete(start);
     // A JSX text apostrophe/backtick must not determine how a later JS child is lexed.
     // Seed resumed code after a JSX value as an operand, so a slash still divides.
     const prefix = afterValue ? '0 ' : '';
     const code = prefix + text.slice(from);
-    for (const [start, end] of jsNonCode(code, false)) {
-      const delimiter = code[start - 1];
-      if (delimiter && '"\'`/'.includes(delimiter) && code[end] === delimiter) {
-        let after = end + 1;
-        if (delimiter === '/') while (/[a-z]/.test(code[after] ?? '')) after += 1;
-        literals.set(from + start - 1 - prefix.length, from + after - prefix.length);
+    const base = from - prefix.length;
+    const lexer = jsLexer(code, false);
+    const literals = new Map<number, number>();
+    let seen = 0;
+    let read = 0;
+    literalAt = (at) => {
+      lexer.lex(at - base);
+      if (lexer.position() > read) {
+        budget.left -= lexer.position() - read;
+        read = lexer.position();
       }
-    }
+      for (; seen < lexer.spans.length; seen += 1) {
+        const [start, end] = lexer.spans[seen]!;
+        const delimiter = code[start - 1];
+        if (delimiter && '"\'`/'.includes(delimiter) && code[end] === delimiter) {
+          let after = end + 1;
+          if (delimiter === '/') while (/[a-z]/.test(code[after] ?? '')) after += 1;
+          literals.set(base + start - 1, base + after);
+        }
+      }
+      return literals.get(at);
+    };
   };
   readLiterals(0);
   let cursor = from;
+  let charged = from;
   let parens = 1;
   let braces = 0;
   let prev: string | null = '(';
@@ -653,6 +741,8 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
   const elements: Array<{ name: string; resumeText: boolean }> = [];
   const expressionEnds: number[] = [];
   while (cursor < text.length) {
+    budget.left -= cursor - charged;
+    charged = cursor;
     if (jsxText) {
       if (text[cursor] === '{') {
         expressionEnds.push(braces);
@@ -671,7 +761,7 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
           if (!jsxText) readLiterals(cursor, true);
           prev = '';
         } else {
-          const open = jsxTagHeader(text, cursor);
+          const open = jsxTagHeader(text, cursor, budget);
           if (!open) return null;
           if (!open.selfClosing) elements.push({ name: open.name, resumeText: true });
           cursor = open.end;
@@ -683,7 +773,7 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
     if (token.text === '') return null;
     const start = token.end - token.text.length;
     cursor = token.end;
-    const literalEnd = literals.get(start);
+    const literalEnd = literalAt(start);
     if (literalEnd !== undefined) {
       cursor = literalEnd;
       prev = '';
@@ -700,7 +790,7 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
         prev = '';
         continue;
       }
-      const open = jsxTagHeader(text, start);
+      const open = jsxTagHeader(text, start, budget);
       if (
         open &&
         regexMayStart(prev) &&
@@ -741,15 +831,20 @@ function tsxParametersEnd(text: string, from: number, candidateName: string): nu
 }
 
 /** The spans of a JS, TS or Java file that are not code: comments, strings, template literals (their
- *  `${}` expressions too) and regex literals. A string that is a bare name stays: it may be a key. */
-function jsNonCode(
+ *  `${}` expressions too) and regex literals. A string that is a bare name stays: it may be a key.
+ *  `lex(upTo)` reads on until every span of a literal that starts at or before `upTo` is in `spans`,
+ *  so a probe reads no further than it needs; `lex(Infinity)` reads the whole text. */
+function jsLexer(
   text: string,
   java: boolean,
   htmlComments = false,
   module = false,
   jsxMode: boolean | 'tsx' = false,
-): Span[] {
+  budget: ProbeBudget = { left: jsxProbeBudget(text.length) },
+): { spans: Span[]; lex: (upTo: number) => void; position: () => number } {
   const spans: Span[] = [];
+  const lineString = lineStringReader(text, java);
+  const textBlock = textBlockReader(text);
   // The open template literals and `${` expressions, innermost last: -1 is template text, n >= 1
   // the braces open in an expression. Spans are recorded for the outermost template only.
   const frames: number[] = [];
@@ -766,203 +861,225 @@ function jsNonCode(
     i = close < 0 ? text.length : close;
     spans.push([2, i]);
   }
-  while (true) {
-    if (i >= text.length) {
-      if (frames.length === 0 || strayTicks >= MAX_STRAY_TICKS) break;
-      // A template that never closes is a stray backtick (JSX text, a comment's prose): lex on as text.
-      strayTicks += 1;
-      frames.length = 0;
-      i = templateOpen + 1;
-      prev = '';
-      continue;
-    }
-    const c = text[i]!;
-    const next = text[i + 1];
-    const top = frames[frames.length - 1];
-    const markup = jsx[jsx.length - 1];
-    if (top === undefined && markup && markup.mode !== 'expression') {
-      if (c === '{') {
-        markup.resume = markup.mode;
-        markup.mode = 'expression';
-        markup.braces = 1;
-        prev = '{';
-        i += 1;
-      } else if (markup.mode === 'text' && c === '<') {
-        markup.mode = 'tag';
-        markup.closing = next === '/';
-        i += next === '/' ? 2 : 1;
-      } else if (markup.mode === 'tag' && (c === '"' || c === "'")) {
-        const close = text.indexOf(c, i + 1);
-        const end = close < 0 ? text.length : close + 1;
-        spans.push([i, end]);
-        i = end;
-      } else if (markup.mode === 'tag' && c === '>') {
-        if (markup.closing) markup.depth -= 1;
-        else if (text[i - 1] !== '/') markup.depth += 1;
-        i += 1;
-        if (markup.depth === 0) {
-          jsx.pop();
-          prev = '';
-        } else markup.mode = 'text';
-      } else {
-        const from = i++;
-        while (
-          i < text.length &&
-          (markup.mode === 'text' ? text[i] !== '<' && text[i] !== '{' : !/[>{"']/.test(text[i]!))
-        )
-          i += 1;
-        spans.push([from, i]);
-      }
-      continue;
-    }
-    if (
-      jsxMode &&
-      !java &&
-      top === undefined &&
-      c === '<' &&
-      regexMayStart(prev) &&
-      jsxOpeningAt(text, i, jsxMode === 'tsx')
-    ) {
-      jsx.push({ mode: 'tag', depth: 0, closing: false, braces: 0, resume: 'text' });
-      i += 1;
-      continue;
-    }
-    if (top === -1) {
-      if (c === '\\') i += 2;
-      else if (c === '$' && next === '{') {
-        frames.push(1);
-        prev = '{';
-        i += 2;
-      } else {
-        i += 1;
-        if (c === '`') {
-          frames.pop();
-          if (frames.length === 0) {
-            spans.push([templateOpen + 1, i - 1]);
-            prev = '';
-          }
+  let done = false;
+  const lex = (upTo: number): void => {
+    while (!done) {
+      // A span is final once the lexer is past its start and outside every template.
+      if (frames.length === 0 && i > upTo) return;
+      if (i >= text.length) {
+        if (frames.length === 0 || strayTicks >= MAX_STRAY_TICKS) {
+          if (frames.length > 0) spans.push([templateOpen + 1, text.length]);
+          done = true;
+          return;
         }
-      }
-    } else if (/\s/.test(c)) {
-      i += 1;
-      if (isLineTerminator(c, java)) regexMisses = 0;
-    } else if (
-      htmlComments &&
-      ((c === '<' && text.startsWith('<!--', i)) ||
-        (c === '-' && text.startsWith('-->', i) && atLineStart(text, i)))
-    ) {
-      const from = i + (c === '<' ? 4 : 3);
-      const close = lineEnd(text, from, false);
-      const bodyEnd = close < 0 ? text.length : close;
-      if (frames.length === 0) spans.push([from, bodyEnd]);
-      i = bodyEnd;
-    } else if (c === '/' && next === '/' && isUrlScheme(text, i)) {
-      prev = '';
-      i += 2;
-    } else if (c === '/' && (next === '/' || next === '*')) {
-      const close = next === '/' ? lineEnd(text, i + 2, java) : text.indexOf('*/', i + 2);
-      if (close < 0 && next === '*' && frames.length === 0 && strayTicks < MAX_STRAY_TICKS) {
-        // An unclosed block comment is a regex like /[/*]/ read as one: lex on as code.
+        // A template that never closes is a stray backtick (JSX text, a comment's prose): lex on as text.
         strayTicks += 1;
+        frames.length = 0;
+        i = templateOpen + 1;
         prev = '';
-        i += 2;
         continue;
       }
-      const bodyEnd = close < 0 ? text.length : close;
-      if (frames.length === 0) spans.push([i + 2, bodyEnd]);
-      i = next === '*' && close >= 0 ? close + 2 : bodyEnd;
-    } else if (c === '/') {
-      const mayStart =
-        regexMayStart(prev) || ((prev === '<' || prev === '>') && spacedOperatorBefore(text, i));
-      const close = mayStart && regexMisses < MAX_REGEX_MISSES ? regexClose(text, i, java) : -1;
-      if (close < 0) {
-        if (mayStart) regexMisses += 1;
-        prev = c;
-        i += 1;
-      } else {
-        if (frames.length === 0) spans.push([i + 1, close]);
-        i = close + 1;
-        while (/[a-z]/.test(text[i] ?? '')) i += 1;
-        prev = '';
+      const c = text[i]!;
+      const next = text[i + 1];
+      const top = frames[frames.length - 1];
+      const markup = jsx[jsx.length - 1];
+      if (top === undefined && markup && markup.mode !== 'expression') {
+        if (c === '{') {
+          markup.resume = markup.mode;
+          markup.mode = 'expression';
+          markup.braces = 1;
+          prev = '{';
+          i += 1;
+        } else if (markup.mode === 'text' && c === '<') {
+          markup.mode = 'tag';
+          markup.closing = next === '/';
+          i += next === '/' ? 2 : 1;
+        } else if (markup.mode === 'tag' && (c === '"' || c === "'")) {
+          const close = text.indexOf(c, i + 1);
+          const end = close < 0 ? text.length : close + 1;
+          spans.push([i, end]);
+          i = end;
+        } else if (markup.mode === 'tag' && c === '>') {
+          if (markup.closing) markup.depth -= 1;
+          else if (text[i - 1] !== '/') markup.depth += 1;
+          i += 1;
+          if (markup.depth === 0) {
+            jsx.pop();
+            prev = '';
+          } else markup.mode = 'text';
+        } else {
+          const from = i++;
+          while (
+            i < text.length &&
+            (markup.mode === 'text' ? text[i] !== '<' && text[i] !== '{' : !/[>{"']/.test(text[i]!))
+          )
+            i += 1;
+          spans.push([from, i]);
+        }
+        continue;
       }
-    } else if (java && text.startsWith('"""', i) && textBlockEnd(text, i) >= 0) {
-      const end = textBlockEnd(text, i);
-      if (frames.length === 0) spans.push([i + 3, end - 3]);
-      prev = '';
-      i = end;
-    } else if (c === "'" || c === '"') {
-      const end = lineStringEnd(text, i, java);
-      if (end < 0) {
-        prev = c;
+      if (
+        jsxMode &&
+        !java &&
+        top === undefined &&
+        c === '<' &&
+        regexMayStart(prev) &&
+        jsxOpeningAt(text, i, jsxMode === 'tsx', budget)
+      ) {
+        jsx.push({ mode: 'tag', depth: 0, closing: false, braces: 0, resume: 'text' });
         i += 1;
-      } else {
-        const body = stringBody(text, i, end);
-        if (frames.length === 0 && !BARE_NAME.test(text.slice(body[0], body[1]))) spans.push(body);
+        continue;
+      }
+      if (top === -1) {
+        if (c === '\\') i += 2;
+        else if (c === '$' && next === '{') {
+          frames.push(1);
+          prev = '{';
+          i += 2;
+        } else {
+          i += 1;
+          if (c === '`') {
+            frames.pop();
+            if (frames.length === 0) {
+              spans.push([templateOpen + 1, i - 1]);
+              prev = '';
+            }
+          }
+        }
+      } else if (/\s/.test(c)) {
+        i += 1;
+        if (isLineTerminator(c, java)) regexMisses = 0;
+      } else if (
+        htmlComments &&
+        ((c === '<' && text.startsWith('<!--', i)) ||
+          (c === '-' && text.startsWith('-->', i) && atLineStart(text, i)))
+      ) {
+        const from = i + (c === '<' ? 4 : 3);
+        const close = lineEnd(text, from, false);
+        const bodyEnd = close < 0 ? text.length : close;
+        if (frames.length === 0) spans.push([from, bodyEnd]);
+        i = bodyEnd;
+      } else if (c === '/' && next === '/' && isUrlScheme(text, i)) {
+        prev = '';
+        i += 2;
+      } else if (c === '/' && (next === '/' || next === '*')) {
+        const close = next === '/' ? lineEnd(text, i + 2, java) : text.indexOf('*/', i + 2);
+        if (close < 0 && next === '*' && frames.length === 0 && strayTicks < MAX_STRAY_TICKS) {
+          // An unclosed block comment is a regex like /[/*]/ read as one: lex on as code.
+          strayTicks += 1;
+          prev = '';
+          i += 2;
+          continue;
+        }
+        const bodyEnd = close < 0 ? text.length : close;
+        if (frames.length === 0) spans.push([i + 2, bodyEnd]);
+        i = next === '*' && close >= 0 ? close + 2 : bodyEnd;
+      } else if (c === '/') {
+        const mayStart =
+          regexMayStart(prev) || ((prev === '<' || prev === '>') && spacedOperatorBefore(text, i));
+        const close = mayStart && regexMisses < MAX_REGEX_MISSES ? regexClose(text, i, java) : -1;
+        if (close < 0) {
+          if (mayStart) regexMisses += 1;
+          prev = c;
+          i += 1;
+        } else {
+          if (frames.length === 0) spans.push([i + 1, close]);
+          i = close + 1;
+          while (/[a-z]/.test(text[i] ?? '')) i += 1;
+          prev = '';
+        }
+      } else if (java && text.startsWith('"""', i) && textBlock(i) >= 0) {
+        const end = textBlock(i);
+        if (frames.length === 0) spans.push([i + 3, end - 3]);
         prev = '';
         i = end;
+      } else if (c === "'" || c === '"') {
+        const end = lineString(i);
+        if (end < 0) {
+          prev = c;
+          i += 1;
+        } else {
+          const body = stringBody(text, i, end);
+          if (frames.length === 0 && !BARE_NAME.test(text.slice(body[0], body[1])))
+            spans.push(body);
+          prev = '';
+          i = end;
+        }
+      } else if (c === '`') {
+        if (frames.length === 0) templateOpen = i;
+        frames.push(-1);
+        i += 1;
+      } else if (c === '{' || c === '}') {
+        if (top === undefined && markup?.mode === 'expression') {
+          markup.braces += c === '{' ? 1 : -1;
+          if (markup.braces === 0) markup.mode = markup.resume;
+        }
+        if (top !== undefined) {
+          frames[frames.length - 1] = top + (c === '{' ? 1 : -1);
+          if (frames[frames.length - 1] === 0) frames.pop();
+        }
+        prev = c;
+        i += 1;
+      } else if (WORD_START.test(codePointAt(text, i))) {
+        let end = i + codePointAt(text, i).length;
+        while (end < text.length && WORD_CHAR.test(codePointAt(text, end))) {
+          end += codePointAt(text, end).length;
+        }
+        const word = text.slice(i, end);
+        if (word === 'async' || word === 'import' || word === 'export') sawAsync = true;
+        const operandBefore: boolean = prev !== null && !regexMayStart(prev);
+        if (prev === '.' || (prev === '#' && text[i - 1] === '#')) prev = '';
+        else if (CONTEXTUAL_WORDS.has(word)) {
+          const keyword: boolean =
+            word === 'of'
+              ? operandBefore
+              : !operandBefore && (word === 'yield' ? sawGenerator : sawAsync);
+          prev = keyword ? '/' : '';
+        } else if (word === 'default' && prev === 'export') prev = ';';
+        else prev = word;
+        i = end;
+      } else if (c >= '0' && c <= '9') {
+        let end = i + 1;
+        while (end < text.length && /[\w.]/.test(text[end]!)) end += 1;
+        prev = '';
+        i = end;
+      } else if (c === '=' && next === '>') {
+        prev = '=>';
+        i += 2;
+      } else if (c === '.' && next === '.' && text[i + 2] === '.') {
+        prev = '...';
+        i += 3;
+      } else if ((c === '+' || c === '-') && next === c && prev !== null && !regexMayStart(prev)) {
+        prev = '';
+        i += 2;
+      } else if (c === '!' && next !== '=' && prev !== null && !regexMayStart(prev)) {
+        i += 1;
+      } else {
+        if (
+          c === '*' &&
+          (prev === 'function' || prev === null || ['{', '}', ',', ';'].includes(prev))
+        ) {
+          sawGenerator = true;
+        }
+        prev = c;
+        i += 1;
       }
-    } else if (c === '`') {
-      if (frames.length === 0) templateOpen = i;
-      frames.push(-1);
-      i += 1;
-    } else if (c === '{' || c === '}') {
-      if (top === undefined && markup?.mode === 'expression') {
-        markup.braces += c === '{' ? 1 : -1;
-        if (markup.braces === 0) markup.mode = markup.resume;
-      }
-      if (top !== undefined) {
-        frames[frames.length - 1] = top + (c === '{' ? 1 : -1);
-        if (frames[frames.length - 1] === 0) frames.pop();
-      }
-      prev = c;
-      i += 1;
-    } else if (WORD_START.test(codePointAt(text, i))) {
-      let end = i + codePointAt(text, i).length;
-      while (end < text.length && WORD_CHAR.test(codePointAt(text, end))) {
-        end += codePointAt(text, end).length;
-      }
-      const word = text.slice(i, end);
-      if (word === 'async' || word === 'import' || word === 'export') sawAsync = true;
-      const operandBefore: boolean = prev !== null && !regexMayStart(prev);
-      if (prev === '.' || (prev === '#' && text[i - 1] === '#')) prev = '';
-      else if (CONTEXTUAL_WORDS.has(word)) {
-        const keyword: boolean =
-          word === 'of'
-            ? operandBefore
-            : !operandBefore && (word === 'yield' ? sawGenerator : sawAsync);
-        prev = keyword ? '/' : '';
-      } else if (word === 'default' && prev === 'export') prev = ';';
-      else prev = word;
-      i = end;
-    } else if (c >= '0' && c <= '9') {
-      let end = i + 1;
-      while (end < text.length && /[\w.]/.test(text[end]!)) end += 1;
-      prev = '';
-      i = end;
-    } else if (c === '=' && next === '>') {
-      prev = '=>';
-      i += 2;
-    } else if (c === '.' && next === '.' && text[i + 2] === '.') {
-      prev = '...';
-      i += 3;
-    } else if ((c === '+' || c === '-') && next === c && prev !== null && !regexMayStart(prev)) {
-      prev = '';
-      i += 2;
-    } else if (c === '!' && next !== '=' && prev !== null && !regexMayStart(prev)) {
-      i += 1;
-    } else {
-      if (
-        c === '*' &&
-        (prev === 'function' || prev === null || ['{', '}', ',', ';'].includes(prev))
-      ) {
-        sawGenerator = true;
-      }
-      prev = c;
-      i += 1;
     }
-  }
-  if (frames.length > 0) spans.push([templateOpen + 1, text.length]);
-  return spans;
+  };
+  return { spans, lex, position: () => i };
+}
+
+function jsNonCode(
+  text: string,
+  java: boolean,
+  htmlComments = false,
+  module = false,
+  jsxMode: boolean | 'tsx' = false,
+  probeLimit = jsxProbeBudget(text.length),
+): Span[] {
+  const lexer = jsLexer(text, java, htmlComments, module, jsxMode, { left: probeLimit });
+  lexer.lex(Number.POSITIVE_INFINITY);
+  return lexer.spans;
 }
 
 /** Lexical spans for the small brace/indentation readers. Rust raw strings and nested
@@ -1037,11 +1154,13 @@ function simpleNonCode(text: string, syntax: 'go' | 'rust' | 'python'): Span[] {
 /** `content` with the body of every comment and string blanked, so that a pattern or a brace count
  *  cannot match inside one: PHP loses its inline HTML and heredocs too, JS its template and regex
  *  literals. Same length and line ends. The established PHP/JS modes keep delimiters;
- *  Go/Rust and Python strings mask delimiters too; JSX text/tag masking is opt-in. */
+ *  Go/Rust and Python strings mask delimiters too; JSX text/tag masking is opt-in, and its lookahead
+ *  is bounded by `jsxProbeLimit` characters for the whole file (see `jsxProbeBudget`). */
 export function maskNonCode(
   content: string,
   syntax: 'php' | 'js' | 'script' | 'module' | 'java' | 'go' | 'rust' | 'python',
   jsx: boolean | 'tsx' = false,
+  jsxProbeLimit = jsxProbeBudget(content.length),
 ): string {
   let masked = '';
   let cursor = 0;
@@ -1049,7 +1168,14 @@ export function maskNonCode(
     ? phpNonCode(content)
     : syntax === 'go' || syntax === 'rust' || syntax === 'python'
       ? simpleNonCode(content, syntax)
-      : jsNonCode(content, syntax === 'java', syntax === 'script', syntax === 'module', jsx)) {
+      : jsNonCode(
+          content,
+          syntax === 'java',
+          syntax === 'script',
+          syntax === 'module',
+          jsx,
+          jsxProbeLimit,
+        )) {
     masked +=
       content.slice(cursor, from) + content.slice(from, to).replace(/[^\r\n\u2028\u2029]/g, ' ');
     cursor = to;
@@ -1061,27 +1187,46 @@ export function maskNonCode(
 /* Code section extraction (regex fallback)                            */
 /* ------------------------------------------------------------------ */
 
-/** Index just past the '}' that closes the block opening at `start` (which must
- *  be a '{'), or null when it is not. An unclosed block runs to EOF — the
- *  section is still emitted whole rather than cut at an arbitrary offset. */
-function braceBlockEnd(content: string, start: number): number | null {
-  if (start < 0 || content[start] !== '{') return null;
-  let depth = 0;
-  for (let i = start; i < content.length; i += 1) {
-    if (content[i] === '{') depth += 1;
-    else if (content[i] === '}') {
-      depth -= 1;
-      if (depth === 0) return i + 1;
-    }
+/** For a '{' in `code`, the index just past the '}' that closes it, or the end of the text when
+ *  none does: the section is then emitted whole rather than cut at an arbitrary offset. Null when
+ *  `start` is no '{'. One pass, so a file of unclosed blocks is not rescanned from each. */
+function braceBlocks(code: string): (start: number) => number | null {
+  const ends = new Map<number, number>();
+  const open: number[] = [];
+  for (let i = 0; i < code.length; i += 1) {
+    if (code[i] === '{') open.push(i);
+    else if (code[i] === '}' && open.length > 0) ends.set(open.pop()!, i + 1);
   }
-  return content.length;
+  return (start) => (code[start] === '{' ? (ends.get(start) ?? code.length) : null);
 }
 
-/** End offset of the brace block a match opens. Every pattern below ends AT its
- *  opening '{', so that brace is the last character of the match. */
-function blockEndFromMatch(content: string, m: RegExpExecArray): number | null {
-  const braceStart = content.indexOf('{', m.index + m[0].length - 1);
-  return braceBlockEnd(content, braceStart);
+/** Index of the first of the ascending `sorted` that is at least `at`, else its length. */
+function lowerBound(sorted: readonly number[], at: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid]! < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** `text.indexOf(ch, from)` from positions collected once, so a stretch with no `ch` ahead is not
+ *  searched again from every position in it. */
+function indexesOf(text: string, ch: string): (from: number) => number {
+  const at: number[] = [];
+  for (let i = text.indexOf(ch); i >= 0; i = text.indexOf(ch, i + 1)) at.push(i);
+  return (from) => at[lowerBound(at, from)] ?? -1;
+}
+
+/** `find` keeping its last answer: heads that reach one '>' ask again from the same place. */
+function lastOnly<T>(find: (at: number) => T): (at: number) => T {
+  let last: { at: number; found: T } | undefined;
+  return (at) => {
+    if (last?.at !== at) last = { at, found: find(at) };
+    return last.found;
+  };
 }
 
 /** A longer parameter list is not read as a signature: a '(' inside a string would otherwise
@@ -1109,9 +1254,10 @@ function parenEnd(content: string, open: number): number | null {
 // An optional ': Type' that ends in a name, a bracket or a quote. A '{' after one of the excluded
 // last characters opens a type literal, so such a signature is skipped rather than cut short. No
 // parenthesis: after a call, ': function (a)' is the else branch of a ternary, not a return type.
-const RETURN_TYPE = String.raw`(?::[^;{}=()]*[^\s;{}=:<,()|&?])?`;
-const BLOCK_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}\s*\{`, 'y');
-const ARROW_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}\s*=>\s*\{`, 'y');
+// The space after the type is inside the group: outside, a run of spaces would be split every way.
+const RETURN_TYPE = String.raw`(?::[^;{}=()]*[^\s;{}=:<,()|&?]\s*)?`;
+const BLOCK_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}\{`, 'y');
+const ARROW_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}=>\s*\{`, 'y');
 
 /** Index of the '{' that opens the body of the function whose parameter list opens at `open`, with
  *  `tail` saying what may sit between the list and the brace. Null for a declaration with no body. */
@@ -1124,7 +1270,82 @@ function bodyAfterParams(content: string, open: number, tail: RegExp): number | 
 }
 
 // A docblock attaches to the construct it is directly followed by. '/**/' opens nothing.
-const PHP_FUNCTION_HEAD = String.raw`(\/\*\*(?!\/)(?:(?!\*\/)[\s\S])*\*\/\s*)?(?:(?:public|protected|private|static|abstract|final)\s+)*function\s+&?\s*(${PHP_LABEL})\s*\(`;
+const PHP_MODIFIERS = ['public', 'protected', 'private', 'static', 'abstract', 'final'];
+// A function name takes no Unicode space: a name and the `\s` around it could else split a run of
+// them every way.
+const PHP_NAME = String.raw`(?!\s)[A-Za-z_\u0080-\uFFFF](?:(?!\s)[\w\u0080-\uFFFF])*`;
+const PHP_FUNCTION_CORE = String.raw`function\s+(?:&\s*)?(${PHP_NAME})\s*\(`;
+const PHP_FUNCTION_HEAD = String.raw`(\/\*\*(?!\/)(?:(?!\*\/)[\s\S])*\*\/\s*)?(?:(?:${PHP_MODIFIERS.join('|')})\s+)*${PHP_FUNCTION_CORE}`;
+
+/** Where the leftmost match of PHP_FUNCTION_HEAD starts for the `function` at `at`: over the modifiers
+ *  before it and the docblock before those, never back past `floor`. Walked backwards, as searching
+ *  forward tries every position of a long modifier run. */
+function phpHeadStart(code: string, at: number, floor: number): number {
+  const spaceBefore = (end: number): number => {
+    while (end > floor && /\s/.test(code[end - 1]!)) end -= 1;
+    return end;
+  };
+  let start = at;
+  while (true) {
+    const end = spaceBefore(start);
+    if (end === start) break;
+    const word = PHP_MODIFIERS.find(
+      (w) => end - w.length >= floor && code.slice(end - w.length, end).toLowerCase() === w,
+    );
+    if (!word) break;
+    start = end - word.length;
+  }
+  const close = spaceBefore(start) - 2;
+  if (close < floor || !code.startsWith('*/', close)) return start;
+  // The docblock is the first '/**' (not '/**/') after the previous '*/' that this one closes.
+  const from = Math.max(floor, code.lastIndexOf('*/', close - 1) - 2);
+  const within = code.slice(from, close);
+  for (let open = within.indexOf('/**'); open >= 0; open = within.indexOf('/**', open + 1)) {
+    if (code[from + open + 3] !== '/') return from + open;
+  }
+  return start;
+}
+
+interface Extent {
+  start: number;
+  end: number;
+}
+
+/** The latest-starting of `classes` (in start order) holding [start, end], for queries in start
+ *  order. Kept: the ones whose end no later class reaches, ends falling from bottom to top. */
+function innermostHolding<T extends Extent>(
+  classes: T[],
+): (start: number, end: number) => T | undefined {
+  const stack: T[] = [];
+  let next = 0;
+  return (start, end) => {
+    while (next < classes.length && classes[next]!.start < start) {
+      const added = classes[next++]!;
+      while (stack.length > 0 && stack[stack.length - 1]!.end <= added.end) stack.pop();
+      stack.push(added);
+    }
+    let lo = 0;
+    let hi = stack.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (stack[mid]!.end >= end) lo = mid + 1;
+      else hi = mid;
+    }
+    return stack[lo - 1];
+  };
+}
+
+/** The earliest-starting of `classes` (in start order) holding [start, end]. */
+function outermostHolding<T extends Extent>(
+  classes: T[],
+): (start: number, end: number) => T | undefined {
+  const reach: number[] = [];
+  for (const c of classes) reach.push(Math.max(reach[reach.length - 1] ?? 0, c.end));
+  return (start, end) => {
+    const found = classes[lowerBound(reach, end)];
+    return found && found.start < start ? found : undefined;
+  };
+}
 
 function phpRanges(content: string): SectionRange[] {
   const ranges: SectionRange[] = [];
@@ -1147,50 +1368,65 @@ function phpRanges(content: string): SectionRange[] {
   // sits within, so a chunk can say which class it belongs to.
   const classes: Array<{ name?: string; kind: string; start: number; end: number }> = [];
   // An anonymous class is an owner boundary too, but contributes no invented name.
+  // A block opens where the next of '{' '}' ';' after a keyword is '{': one forward search, where
+  // a pattern would scan from every keyword.
   const classRe = new RegExp(
-    String.raw`\b(class|trait|interface|enum)\b(?:\s+(${PHP_LABEL}))?[^{};]*\{`,
+    String.raw`\b(class|trait|interface|enum)\b(?:\s+(${PHP_LABEL}))?`,
     'gi',
   );
+  const stopRe = /[{};]/g;
+  const blockEnd = braceBlocks(code);
   let match: RegExpExecArray | null;
   while ((match = classRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
+    stopRe.lastIndex = classRe.lastIndex;
+    const stop = stopRe.exec(code)?.index ?? code.length;
+    const end = blockEnd(stop);
     if (end !== null) {
       const name = match[2];
       classes.push({
-        name: name && !/^(?:extends|implements)$/i.test(name) ? name : undefined,
+        name: name && !/^(?:extends|implements)$/i.test(name) ? clipName(name) : undefined,
         kind: match[1]!.toLowerCase(),
         start: match.index,
         end,
       });
     }
+    // No keyword before `stop` opens another block.
+    classRe.lastIndex = stop + 1;
   }
 
   // Functions (standalone and methods)
   const fileDoc = ranges.find((r) => r.sectionId === 'file-docblock');
-  const funcRe = new RegExp(PHP_FUNCTION_HEAD, 'gi');
-  while ((match = funcRe.exec(code)) !== null) {
+  const ownerOf = innermostHolding(classes);
+  const coreRe = new RegExp(PHP_FUNCTION_CORE, 'gi');
+  const funcRe = new RegExp(PHP_FUNCTION_HEAD, 'giy');
+  let floor = 0;
+  let core: RegExpExecArray | null;
+  while ((core = coreRe.exec(code)) !== null) {
+    funcRe.lastIndex = phpHeadStart(code, core.index, floor);
+    match = funcRe.exec(code)!;
+    floor = funcRe.lastIndex;
     const brace = bodyAfterParams(code, match.index + match[0].length - 1, BLOCK_TAIL);
     // Interface methods have signatures ending at ';', without a body.
     const close = parenEnd(code, match.index + match[0].length - 1);
-    const declaration = close === null ? null : new RegExp(String.raw`\s*${RETURN_TYPE}\s*;`, 'y');
+    const declaration = close === null ? null : new RegExp(String.raw`\s*${RETURN_TYPE};`, 'y');
     if (declaration && close !== null) declaration.lastIndex = close;
     const signature = declaration?.exec(code);
     const end =
       brace !== null
-        ? braceBlockEnd(code, brace)
+        ? blockEnd(brace)
         : signature && close !== null
           ? close + signature[0].length
           : null;
     if (end === null) continue;
-    const name = match[2]!;
+    const name = clipName(match[2]!);
     // The file docblock stays its own section even when the function follows it directly.
     const start = match.index === fileDoc?.start ? match.index + match[1]!.length : match.index;
-    const owner = classes
-      .filter((c) => start > c.start && end <= c.end)
-      .sort((a, b) => b.start - a.start)[0];
+    const owner = ownerOf(start, end);
     if (brace === null && owner?.kind !== 'interface') continue;
     ranges.push({
-      sectionId: owner?.name ? `method-${owner.name}-${name}` : `function-${name}`,
+      // The class name is in the id of each of its methods: cut before the parts are joined, or every
+      // id first copies all of it.
+      sectionId: owner?.name ? `method-${clipName(owner.name, 200)}-${name}` : `function-${name}`,
       start,
       end,
       breadcrumb: owner?.name
@@ -1203,7 +1439,9 @@ function phpRanges(content: string): SectionRange[] {
 }
 
 const JS_NAME = String.raw`[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*`;
-const JS_GENERICS = String.raw`(?:<[^(){};]*>\s*)?`;
+// A list or annotation past MAX_PARAMS_CHARS is not read, as a parameter list is not: each '<' or
+// ':' would otherwise send the scan on to its next stop character from every match.
+const JS_GENERICS = String.raw`(?:<[^(){};]{0,${MAX_PARAMS_CHARS}}>\s*)?`;
 const JS_MEMBER_START = String.raw`(?:^|(?<=[{,;}]))[ \t]*`;
 // A member key: a name, bare or in matching quotes. Any other quoted key ("my-key") is not read.
 const JS_KEY = String.raw`(?:"(?=${JS_NAME}"\s*:)|'(?=${JS_NAME}'\s*:)|(?=${JS_NAME}\s*:))(${JS_NAME})["']?`;
@@ -1219,7 +1457,7 @@ const JS_CONTROL_NAMES = new Set([
 ]);
 
 // After '=>', '{ key: Type' is an object type, not a function body.
-const TYPE_MEMBER = /\s*(?:readonly\s+)?(?:[A-Za-z_$][\w$]*|'[^'\n]*'|"[^"\n]*")\s*\??\s*:/y;
+const TYPE_MEMBER = /\s*(?:readonly\s+)?(?:[A-Za-z_$][\w$]*|'[^'\n]*'|"[^"\n]*")\s*(?:\?\s*)?:/y;
 
 // Every pattern captures the name first and ends at the '(' of the parameter list, or at the '{' of
 // an arrow with one bare parameter. The last three read a member of an object literal or a class.
@@ -1232,19 +1470,20 @@ const JS_FORMS: Array<{ source: string; arrow: boolean; member: boolean }> = [
   },
   {
     // const|let|var name[: Type] = [async] (...) => {
-    source: String.raw`(?:const|let|var)\s+(${JS_NAME})\s*(?::[^=;{}\n]+)?=\s*(?:async\s+)?${JS_GENERICS}(?:\(|${JS_NAME}\s*=>\s*\{)`,
+    source: String.raw`(?:const|let|var)\s+(${JS_NAME})\s*(?::[^=;{}\n]{1,${MAX_PARAMS_CHARS}})?=\s*(?:async\s+)?${JS_GENERICS}(?:\(|${JS_NAME}\s*=>\s*\{)`,
     arrow: true,
     member: false,
   },
   {
     // [modifiers] name(...) {
-    source: String.raw`${JS_MEMBER_START}(?:(?:static|async|get|set|public|private|protected|readonly|abstract|override)\s+)*(?:\*\s*)?(${JS_NAME})\s*${JS_GENERICS}\(`,
+    // Bounded: unbounded, a run of modifier lines was read again from each line in it.
+    source: String.raw`${JS_MEMBER_START}(?:(?:static|async|get|set|public|private|protected|readonly|abstract|override)\s+){0,16}(?:\*\s*)?(${JS_NAME})\s*${JS_GENERICS}\(`,
     arrow: false,
     member: true,
   },
   {
     // name: [async] function [*] [id](...) {
-    source: String.raw`${JS_MEMBER_START}${JS_KEY}\s*:\s*(?:async\s+)?function\b\s*\*?\s*(?:${JS_NAME}\s*)?${JS_GENERICS}\(`,
+    source: String.raw`${JS_MEMBER_START}${JS_KEY}\s*:\s*(?:async\s+)?function\b\s*(?:\*\s*)?(?:${JS_NAME}\s*)?${JS_GENERICS}\(`,
     arrow: false,
     member: true,
   },
@@ -1265,34 +1504,76 @@ function lineCommentAt(content: string, lineStart: number): number {
   return m ? lineStart + m[0].length - 2 : -1;
 }
 
+/** Line starts and block-comment delimiters of a file, so the comment above a construct is found
+ *  without walking back to the start of its line, or of the file, from each one. */
+function commentIndex(content: string) {
+  const lines = [0];
+  const opens: number[] = [];
+  const closes: number[] = [];
+  for (let i = 0; i < content.length; i += 1) {
+    const c = content[i]!;
+    if (isLineTerminator(c, false)) lines.push(i + 1);
+    else if (c === '/' && content[i + 1] === '*') opens.push(i);
+    else if (c === '*' && content[i + 1] === '/') closes.push(i);
+  }
+  /** Start of the physical line containing the position just before `at`. */
+  const lineStart = (at: number): number => lines[lowerBound(lines, at + 1) - 1]!;
+  const runs = new Map<number, number>();
+  return {
+    lineStart,
+    /** The first `//` of the run of comment lines that ends with the line starting at `lineAt`, or -1
+     *  when that line is none. A line is read once, as many constructs can ask about the same one. */
+    lineRunStart: (lineAt: number): number => {
+      const walked: number[] = [];
+      let top = -1;
+      for (let at = lineAt; ;) {
+        const known = runs.get(at);
+        if (known !== undefined) {
+          if (known >= 0) top = known;
+          break;
+        }
+        const here = lineCommentAt(content, at);
+        if (here < 0) {
+          runs.set(at, -1);
+          break;
+        }
+        walked.push(at);
+        top = here;
+        if (at < 2) break;
+        at = lineStart(at - (content[at - 2] === '\r' && content[at - 1] === '\n' ? 2 : 1));
+      }
+      for (const at of walked) runs.set(at, top);
+      return top;
+    },
+    /** `content.lastIndexOf('/*', at)` */
+    openAtOrBefore: (at: number): number => opens[lowerBound(opens, at + 1) - 1] ?? -1,
+    /** `content.indexOf('*\/', at)` */
+    closeAtOrAfter: (at: number): number => closes[lowerBound(closes, at)] ?? -1,
+  };
+}
+
 /** Start of the comment run directly above the construct at `start` (consecutive `//` lines, or one block
  *  that opens its line), or `start`. The run that opens the file is its header and stays out. */
-function commentRunStart(content: string, start: number, headerAt: number): number {
+function commentRunStart(
+  content: string,
+  index: ReturnType<typeof commentIndex>,
+  start: number,
+  headerAt: number,
+): number {
   const prefix = DECLARATION_PREFIX.exec(content.slice(Math.max(0, start - 64), start));
   let end = start - (prefix ? prefix[0].length : 0);
   while (end > 0 && /\s/.test(content[end - 1]!)) end -= 1;
 
   let runStart = -1;
   if (end >= 2 && content.startsWith('*/', end - 2)) {
-    const open = content.lastIndexOf('/*', end - 2);
-    if (open >= 0 && content.indexOf('*/', open + 2) === end - 2) {
-      const before = content.slice(lineStartAt(content, open), open);
-      if (before.trim() === '') runStart = open;
+    const open = index.openAtOrBefore(end - 2);
+    if (open >= 0 && index.closeAtOrAfter(open + 2) === end - 2) {
+      const lineStart = index.lineStart(open);
+      let before = open - 1;
+      while (before >= lineStart && /\s/.test(content[before]!)) before -= 1;
+      if (before < lineStart) runStart = open;
     }
-  } else if (end > 0) {
-    let lineAt = lineStartAt(content, end);
-    runStart = lineCommentAt(content, lineAt);
-    while (runStart >= 0 && lineAt >= 2) {
-      const prevAt = lineStartAt(
-        content,
-        lineAt - (content[lineAt - 2] === '\r' && content[lineAt - 1] === '\n' ? 2 : 1),
-      );
-      const prev = lineCommentAt(content, prevAt);
-      if (prev < 0) break;
-      runStart = prev;
-      lineAt = prevAt;
-    }
-  }
+  } else if (end > 0) runStart = index.lineRunStart(index.lineStart(end));
   return runStart < 0 || runStart === headerAt ? start : runStart;
 }
 
@@ -1306,9 +1587,11 @@ function jsRanges(
   const code = maskNonCode(content, members ? flavour : 'java', jsx);
   let match: RegExpExecArray | null;
   const headerAt = content.search(/\S/);
+  const comments = commentIndex(content);
+  const blockEnd = braceBlocks(code);
   // Java shares this reader but is read as before: no members, no comment join.
   const withComments = (start: number): number =>
-    members ? commentRunStart(content, start, headerAt) : start;
+    members ? commentRunStart(content, comments, start, headerAt) : start;
 
   // Classes. Their extents also name the class a member sits in.
   const classes: Array<{ name: string; start: number; end: number }> = [];
@@ -1317,24 +1600,26 @@ function jsRanges(
     'gu',
   );
   while ((match = classRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
+    const end = blockEnd(match.index + match[0].length - 1);
     if (end !== null) {
-      classes.push({ name: match[1]!, start: match.index, end });
+      const name = clipName(match[1]!);
+      classes.push({ name, start: match.index, end });
       ranges.push({
-        sectionId: `class-${match[1]!}`,
+        sectionId: `class-${name}`,
         start: match.index,
         commentStart: withComments(match.index),
         end,
-        breadcrumb: [`class ${match[1]!}`],
+        breadcrumb: [`class ${name}`],
       });
     }
   }
 
+  const ownerOf = outermostHolding(classes);
   for (const { source, arrow, member } of JS_FORMS) {
     if (member && !members) continue;
     const formRe = new RegExp(source, 'gmu');
     while ((match = formRe.exec(code)) !== null) {
-      const name = match[1]!;
+      const name = clipName(match[1]!);
       if (JS_CONTROL_NAMES.has(name)) continue;
       const last = match.index + match[0].length - 1;
       const brace =
@@ -1344,10 +1629,10 @@ function jsRanges(
         TYPE_MEMBER.lastIndex = brace + 1;
         if (TYPE_MEMBER.test(code)) continue;
       }
-      const end = braceBlockEnd(code, brace);
+      const end = blockEnd(brace);
       if (end === null) continue;
       const start = match.index + match[0].search(/\S/);
-      const owner = member ? classes.find((c) => start > c.start && end <= c.end) : undefined;
+      const owner = member ? ownerOf(start, end) : undefined;
       ranges.push({
         sectionId: `function-${name}`,
         start,
@@ -1377,7 +1662,7 @@ function pythonRanges(content: string): SectionRange[] {
     }
     const indent = m[1]!.length;
     const kind = m[2] === 'class' ? 'class' : 'function';
-    const name = m[3]!;
+    const name = clipName(m[3]!);
     const startLine = i++;
     while (i < codeLines.length) {
       const line = codeLines[i]!;
@@ -1392,6 +1677,92 @@ function pythonRanges(content: string): SectionRange[] {
     });
   }
   return ranges;
+}
+
+/** Whether the '/' at `open` closes within the bound. Ruby permits a multiline regexp value, so a
+ *  scan from every '/' reads far past its line: the closers are instead decided once, right to
+ *  left, for a scan outside a character class and inside one. */
+function regexClosers(text: string): (open: number) => boolean {
+  let outside: Int32Array | undefined;
+  return (open) => {
+    if (!outside) {
+      outside = new Int32Array(text.length + 2).fill(-1);
+      const inside = new Int32Array(text.length + 2).fill(-1);
+      for (let i = text.length - 1; i >= 0; i -= 1) {
+        const c = text[i];
+        if (c === '\\') {
+          outside[i] = outside[i + 2]!;
+          inside[i] = inside[i + 2]!;
+        } else if (c === '[') outside[i] = inside[i] = inside[i + 1]!;
+        else if (c === ']') outside[i] = inside[i] = outside[i + 1]!;
+        else {
+          outside[i] = c === '/' ? i : outside[i + 1]!;
+          inside[i] = inside[i + 1]!;
+        }
+      }
+    }
+    const close = outside[open + 1]!;
+    return close >= 0 && close < open + MAX_REGEX_CHARS;
+  };
+}
+
+interface NameTree {
+  name: string;
+  height: number;
+  left: NameTree | null;
+  right: NameTree | null;
+}
+
+const treeHeight = (tree: NameTree | null): number => tree?.height ?? 0;
+
+function nameNode(name: string, left: NameTree | null, right: NameTree | null): NameTree {
+  return { name, left, right, height: 1 + Math.max(treeHeight(left), treeHeight(right)) };
+}
+
+/** `nameNode` with an AVL rotation where one side is two levels taller. */
+function balanced(name: string, left: NameTree | null, right: NameTree | null): NameTree {
+  if (treeHeight(left) > treeHeight(right) + 1) {
+    const l = left!;
+    if (treeHeight(l.left) >= treeHeight(l.right)) {
+      return nameNode(l.name, l.left, nameNode(name, l.right, right));
+    }
+    const m = l.right!;
+    return nameNode(m.name, nameNode(l.name, l.left, m.left), nameNode(name, m.right, right));
+  }
+  if (treeHeight(right) > treeHeight(left) + 1) {
+    const r = right!;
+    if (treeHeight(r.right) >= treeHeight(r.left)) {
+      return nameNode(r.name, nameNode(name, left, r.left), r.right);
+    }
+    const m = r.left!;
+    return nameNode(m.name, nameNode(name, left, m.left), nameNode(r.name, m.right, r.right));
+  }
+  return nameNode(name, left, right);
+}
+
+function withName(tree: NameTree | null, name: string): NameTree {
+  if (!tree) return nameNode(name, null, null);
+  if (name === tree.name) return tree;
+  return name < tree.name
+    ? balanced(tree.name, withName(tree.left, name), tree.right)
+    : balanced(tree.name, tree.left, withName(tree.right, name));
+}
+
+/** The local names of a Ruby scope. A block starts from its outer ones, and copying a set for each
+ *  block is quadratic, so the names sit in a persistent tree that a copy shares. */
+class RubyLocals {
+  constructor(private tree: NameTree | null = null) {}
+  copy(): RubyLocals {
+    return new RubyLocals(this.tree);
+  }
+  add(name: string): void {
+    this.tree = withName(this.tree, name);
+  }
+  has(name: string): boolean {
+    let at = this.tree;
+    while (at && at.name !== name) at = name < at.name ? at.left : at.right;
+    return at !== null;
+  }
 }
 
 /** Ruby names allow extended bytes and optional method punctuation. */
@@ -1440,7 +1811,7 @@ function rubyCodeToken(
   content: string,
   at: number,
   state: RubyCodeState,
-  locals: Set<string>,
+  locals: RubyLocals,
   parameters = false,
 ): number {
   const c = content[at]!;
@@ -1528,10 +1899,10 @@ interface RubyLiteralFrame {
   depth: number;
   inClass: boolean;
   body: number;
-  locals: Set<string>;
+  locals: RubyLocals;
 }
 
-function rubyPercentAt(content: string, at: number, locals: Set<string>): RubyLiteralFrame | null {
+function rubyPercentAt(content: string, at: number, locals: RubyLocals): RubyLiteralFrame | null {
   let open = at + 1;
   const type = /[qQwWiIrxs]/.test(content[open] ?? '') ? content[open++]! : '';
   const delimiter = content[open];
@@ -1557,11 +1928,11 @@ function rubyPercentAt(content: string, at: number, locals: Set<string>): RubyLi
 interface RubyBlockScope {
   close: '}' | 'end' | 'statement';
   depth: number;
-  locals: Set<string>;
+  locals: RubyLocals;
   awaitingParameters: boolean;
   method?: {
     header: 'name' | 'receiver-name' | 'signature' | 'signature-done' | 'body';
-    receiverLocals: Set<string>;
+    receiverLocals: RubyLocals;
     endingBase: number;
   };
 }
@@ -1569,7 +1940,7 @@ interface RubyCodeFrame {
   mode: 'code';
   end: '}' | ')' | '|' | 'lambda-body' | 'method-body' | 'expression';
   state: RubyCodeState;
-  locals: Set<string>;
+  locals: RubyLocals;
   scopes: RubyBlockScope[];
   endings: Array<{
     kind: 'block' | 'loop' | 'keyword' | 'method';
@@ -1577,13 +1948,13 @@ interface RubyCodeFrame {
     scope?: RubyBlockScope;
     header?: boolean;
   }>;
-  lambda?: { depth: number; locals: Set<string>; headerRead: boolean };
+  lambda?: { depth: number; locals: RubyLocals; headerRead: boolean };
   parameters: boolean;
   statementStart: boolean;
   argumentlessControl: boolean;
 }
 function rubyCodeFrame(
-  locals: Set<string>,
+  locals: RubyLocals,
   end: RubyCodeFrame['end'] = '}',
   parameters = end !== '}' && end !== 'expression',
 ): RubyCodeFrame {
@@ -1599,7 +1970,7 @@ function rubyCodeFrame(
     argumentlessControl: false,
   };
 }
-function rubyFrameLocals(frame: RubyCodeFrame): Set<string> {
+function rubyFrameLocals(frame: RubyCodeFrame): RubyLocals {
   return frame.scopes[frame.scopes.length - 1]?.locals ?? frame.locals;
 }
 function rubyCodeStart(frame: RubyCodeFrame): void {
@@ -1613,7 +1984,8 @@ function rubyCodeStart(frame: RubyCodeFrame): void {
 function rubyExpressionEnd(
   content: string,
   at: number,
-  locals: Set<string>,
+  locals: RubyLocals,
+  closesRegex: (open: number) => boolean,
   parameters = false,
 ): number {
   const frames: Array<RubyLiteralFrame | RubyCodeFrame> = [
@@ -1741,7 +2113,7 @@ function rubyExpressionEnd(
           method.header = 'body';
           if (c === '=' && !['=', '>'].includes(content[cursor + 1] ?? '')) {
             scope.close = 'statement';
-            const ending = frame.endings.findIndex((ending) => ending.scope === scope);
+            const ending = frame.endings.findLastIndex((ending) => ending.scope === scope);
             if (ending >= 0) frame.endings.splice(ending, 1);
             method.endingBase = frame.endings.length;
             cursor += 1;
@@ -1782,7 +2154,7 @@ function rubyExpressionEnd(
     if (content.startsWith('->', cursor)) {
       frame.lambda = {
         depth: frame.state.depth,
-        locals: new Set(rubyFrameLocals(frame)),
+        locals: rubyFrameLocals(frame).copy(),
         headerRead: false,
       };
       cursor += 2;
@@ -1797,7 +2169,7 @@ function rubyExpressionEnd(
       frame.state.operandExpected || rubyCommandArgument(content, cursor, frame.state);
     const percent =
       c === '%' && valueExpected ? rubyPercentAt(content, cursor, currentLocals) : null;
-    const regexp = c === '/' && valueExpected && regexClose(content, cursor, true, true) >= 0;
+    const regexp = c === '/' && valueExpected && closesRegex(cursor);
     if (percent || c === "'" || c === '"' || c === '`' || regexp) {
       const literal: RubyLiteralFrame = percent ?? {
         mode: 'literal',
@@ -1822,7 +2194,7 @@ function rubyExpressionEnd(
       frame.scopes.push({
         close: '}',
         depth: frame.state.depth + 1,
-        locals: pending?.locals ?? new Set(currentLocals),
+        locals: pending?.locals ?? currentLocals.copy(),
         awaitingParameters: !pending,
       });
       if (pending) frame.lambda = undefined;
@@ -1842,7 +2214,7 @@ function rubyExpressionEnd(
           const block: RubyBlockScope = {
             close: 'end',
             depth: previousDepth,
-            locals: pending?.locals ?? new Set(rubyFrameLocals(frame)),
+            locals: pending?.locals ?? rubyFrameLocals(frame).copy(),
             awaitingParameters: !pending,
           };
           frame.scopes.push(block);
@@ -1852,7 +2224,7 @@ function rubyExpressionEnd(
         rubyCodeStart(frame);
       } else if (wordAt === 'end') {
         const ending = frame.endings.pop();
-        if (ending?.scope) frame.scopes.splice(frame.scopes.indexOf(ending.scope), 1);
+        if (ending?.scope) frame.scopes.splice(frame.scopes.lastIndexOf(ending.scope), 1);
         rubyValue(frame.state);
       } else if (/^(?:if|unless|while|until)$/.test(wordAt)) {
         if (!controlModifier && (previousOperand || statementStart))
@@ -1868,7 +2240,7 @@ function rubyExpressionEnd(
         const method: RubyBlockScope = {
           close: 'end',
           depth: previousDepth,
-          locals: new Set(),
+          locals: new RubyLocals(),
           awaitingParameters: false,
           method: {
             header: 'name',
@@ -1909,11 +2281,16 @@ function rubyExpressionEnd(
   return content.length;
 }
 
+/** Modules named in a breadcrumb, the innermost kept: modules that never close would otherwise put
+ *  every one of them on every method. */
+const MAX_MODULE_DEPTH = 32;
+
 /** Ruby's module is ancestry, while classes keep their established whole-class section.
  *  Indentation bounds these heuristic ranges; an endless def has no closing end of its own. */
 function rubyRanges(content: string): SectionRange[] {
   const ranges: SectionRange[] = [];
   const { lines, offsets } = sourceLines(content);
+  const closesRegex = regexClosers(content);
   const modules: Array<{ indent: number; name: string }> = [];
   for (let i = 0; i < lines.length;) {
     const line = lines[i]!;
@@ -1929,7 +2306,7 @@ function rubyRanges(content: string): SectionRange[] {
     }
     const module = /^[ \t]*module[ \t]+([\w:]+)/.exec(line);
     if (module) {
-      modules.push({ indent, name: module[1]! });
+      modules.push({ indent, name: clipName(module[1]!) });
       i += 1;
       continue;
     }
@@ -1939,7 +2316,7 @@ function rubyRanges(content: string): SectionRange[] {
       continue;
     }
     const kind = m[1] === 'class' ? 'class' : 'function';
-    const name = m[2]!;
+    const name = clipName(m[2]!);
     const tail = line.slice(m[0].length).trimStart();
     const close = tail.startsWith('(') ? parenEnd(tail, 0) : 0;
     const endless = kind === 'function' && close !== null && /^\s*=(?!=|>)/.test(tail.slice(close));
@@ -1953,9 +2330,9 @@ function rubyRanges(content: string): SectionRange[] {
         tail.slice(close!).indexOf('=') +
         1;
       const parameters = tail.startsWith('(') ? tail.slice(1, close! - 1) : '';
-      const locals = new Set<string>();
-      rubyExpressionEnd(parameters, 0, locals, true);
-      const end = rubyExpressionEnd(content, expressionStart, locals);
+      const locals = new RubyLocals();
+      rubyExpressionEnd(parameters, 0, locals, regexClosers(parameters), true);
+      const end = rubyExpressionEnd(content, expressionStart, locals, closesRegex);
       while (i < lines.length && offsets[i]! < end) i += 1;
     }
     while (!endless && i < lines.length) {
@@ -1980,7 +2357,10 @@ function rubyRanges(content: string): SectionRange[] {
       sectionId: `${kind}-${name}`,
       start: offsets[startLine]!,
       end: offsets[i] ?? content.length,
-      breadcrumb: [...modules.map((owner) => `module ${owner.name}`), `${kind} ${name}`],
+      breadcrumb: [
+        ...modules.slice(-MAX_MODULE_DEPTH).map((owner) => `module ${owner.name}`),
+        `${kind} ${name}`,
+      ],
     });
   }
   return ranges;
@@ -1989,54 +2369,135 @@ function rubyRanges(content: string): SectionRange[] {
 function goRanges(content: string): SectionRange[] {
   const code = maskNonCode(content, 'go');
   const ranges: SectionRange[] = [];
-  const funcRe = /func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)\s*\([^)]*\)[^{]*\{/g;
+  const blockEnd = braceBlocks(code);
+  // A signature is `\([^)]*\)[^{]*\{`: the next ')' and the next '{' after it, found by position,
+  // as matching that from every head scans to the next of each.
+  const funcRe = /func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)\s*\(/g;
+  const closeParen = indexesOf(code, ')');
+  const openBrace = indexesOf(code, '{');
   let match: RegExpExecArray | null;
   while ((match = funcRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
-    if (end !== null) {
-      ranges.push({
-        sectionId: `function-${match[1]!}`,
-        start: match.index,
-        end,
-        breadcrumb: [`function ${match[1]!}`],
-      });
-    }
+    const close = closeParen(funcRe.lastIndex);
+    const brace = close < 0 ? -1 : openBrace(close + 1);
+    // No later head can close either.
+    if (brace < 0) break;
+    const name = clipName(match[1]!);
+    ranges.push({
+      sectionId: `function-${name}`,
+      start: match.index,
+      end: blockEnd(brace)!,
+      breadcrumb: [`function ${name}`],
+    });
+    funcRe.lastIndex = brace + 1;
   }
   return ranges;
+}
+
+/** Where a `fn` head with its optional `pub ` and `async ` starts, never back past `floor`. */
+function rustFnStart(code: string, at: number, floor: number): number {
+  let start = at;
+  for (const word of ['async', 'pub']) {
+    let end = start;
+    while (end > floor && /\s/.test(code[end - 1]!)) end -= 1;
+    if (end < start && end - word.length >= floor && code.startsWith(word, end - word.length)) {
+      start = end - word.length;
+    }
+  }
+  return start;
+}
+
+/** Index after the whitespace that starts at `at`. */
+function skipSpace(code: string, at: number): number {
+  while (/\s/.test(code[at] ?? '')) at += 1;
+  return at;
 }
 
 function rustRanges(content: string): SectionRange[] {
   const code = maskNonCode(content, 'rust');
   const ranges: SectionRange[] = [];
+  const blockEnd = braceBlocks(code);
   let match: RegExpExecArray | null;
 
-  const fnRe = /(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\s*\([^)]*\)[^{]*\{/g;
+  // `fn name<..>(..)..{`, read by position for the reason given in goRanges.
+  const fnRe = /fn\s+(\w+)\s*/g;
+  const closeAngle = indexesOf(code, '>');
+  const closeParen = indexesOf(code, ')');
+  const openBrace = indexesOf(code, '{');
+  const afterSpace = lastOnly((at: number) => skipSpace(code, at));
+  let floor = 0;
   while ((match = fnRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
-    if (end !== null) {
-      ranges.push({
-        sectionId: `function-${match[1]!}`,
-        start: match.index,
-        end,
-        breadcrumb: [`function ${match[1]!}`],
-      });
+    let at = fnRe.lastIndex;
+    if (code[at] === '<') {
+      const angle = closeAngle(at + 1);
+      if (angle >= 0) at = afterSpace(angle + 1);
     }
+    const close = code[at] === '(' ? closeParen(at + 1) : -1;
+    const brace = close < 0 ? -1 : openBrace(close + 1);
+    if (brace < 0) {
+      // A later head may start inside this one, and its generics end before this one's do.
+      fnRe.lastIndex = match.index + 1;
+      continue;
+    }
+    const name = clipName(match[1]!);
+    ranges.push({
+      sectionId: `function-${name}`,
+      start: rustFnStart(code, match.index, floor),
+      end: blockEnd(brace)!,
+      breadcrumb: [`function ${name}`],
+    });
+    floor = brace + 1;
+    fnRe.lastIndex = floor;
   }
 
-  const implRe = /impl\s+(?:<[^>]*>\s+)?(\w+)(?:\s+for\s+\w+)?\s*\{/g;
+  const implRe = /impl\s+/g;
+  const tailRe = /(\w+)(?:\s+for\s+\w+)?\s*\{/y;
+  const implTail = lastOnly((at: number) => {
+    tailRe.lastIndex = at;
+    const tail = tailRe.exec(code);
+    return tail ? { name: tail[1]!, end: tailRe.lastIndex } : null;
+  });
   while ((match = implRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
-    if (end !== null) {
-      ranges.push({
-        sectionId: `impl-${match[1]!}`,
-        start: match.index,
-        end,
-        breadcrumb: [`impl ${match[1]!}`],
-      });
+    let at = implRe.lastIndex;
+    if (code[at] === '<') {
+      const angle = closeAngle(at + 1);
+      if (angle >= 0 && /\s/.test(code[angle + 1] ?? '')) at = afterSpace(angle + 1);
     }
+    const tail = implTail(at);
+    if (!tail) {
+      implRe.lastIndex = match.index + 1;
+      continue;
+    }
+    const name = clipName(tail.name);
+    ranges.push({
+      sectionId: `impl-${name}`,
+      start: match.index,
+      end: blockEnd(tail.end - 1)!,
+      breadcrumb: [`impl ${name}`],
+    });
+    implRe.lastIndex = tail.end;
   }
 
   return ranges;
+}
+
+/** The ranges holding a finer one: a range starting later that ends no later, or one from the same
+ *  start that ends sooner. Sorted once, as comparing every pair is quadratic in the matches. */
+function holdingRanges(ranges: SectionRange[]): Set<SectionRange> {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  const holding = new Set<SectionRange>();
+  let laterEnd = Infinity;
+  for (let hi = sorted.length; hi > 0;) {
+    let lo = hi - 1;
+    while (lo > 0 && sorted[lo - 1]!.start === sorted[lo]!.start) lo -= 1;
+    let sameEnd = Infinity;
+    for (let i = lo; i < hi; i += 1) sameEnd = Math.min(sameEnd, sorted[i]!.end);
+    for (let i = lo; i < hi; i += 1) {
+      if (laterEnd <= sorted[i]!.end || sameEnd < sorted[i]!.end) holding.add(sorted[i]!);
+    }
+    laterEnd = Math.min(laterEnd, sameEnd);
+    hi = lo;
+  }
+  return holding;
 }
 
 /** Turn matched ranges into a section list that COVERS the whole file: matched
@@ -2053,13 +2514,8 @@ function rustRanges(content: string): SectionRange[] {
  *  line, holds no word character or ends the file, else the section after it, bar
  *  the closing lines it starts with, which stay with the section they close. */
 export function assembleSections(content: string, ranges: SectionRange[]): RagSection[] {
-  const kept = ranges.filter(
-    (r) =>
-      !ranges.some(
-        (s) =>
-          s !== r && s.start >= r.start && s.end <= r.end && (s.start > r.start || s.end < r.end),
-      ),
-  );
+  const holding = holdingRanges(ranges);
+  const kept = ranges.filter((r) => !holding.has(r));
   kept.sort((a, b) => a.start - b.start || a.end - b.end);
 
   const slices: Array<{ sectionId: string; breadcrumb: string[]; from: number; to: number }> = [];
@@ -2171,31 +2627,15 @@ export interface ChunkOptions {
   overlap?: number;
 }
 
-export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagChunk[] {
-  const maxSize = opts.maxSize ?? DEFAULT_MAX_SIZE;
-  const overlap = opts.overlap ?? DEFAULT_OVERLAP;
-  // The header rides INSIDE content: it is what the agent reads in a hit, and it
-  // is indexed into content_tsv, so the lexical half of the RRF fusion can match
-  // a heading or path term the body itself never spells out.
-  const header = opts.header ? `[${opts.header}]\n\n` : '';
+const headerLine = (header: string | undefined): string => (header ? `[${header}]\n\n` : '');
+
+/** The text of a section's chunks, without headers: windows of `maxSize` that overlap. */
+function sectionBodies(section: RagSection, maxSize: number, overlap: number): string[] {
   const trimmed = section.content.trim();
   if (trimmed.length === 0) return [];
+  if (trimmed.length <= maxSize) return [trimmed];
 
-  const emit = (body: string, chunkIndex: number): RagChunk => {
-    const content = header + body;
-    return {
-      sectionId: section.sectionId,
-      chunkIndex,
-      content,
-      chunkHash: computeChunkHash(content),
-    };
-  };
-
-  if (trimmed.length <= maxSize) {
-    return [emit(trimmed, 0)];
-  }
-
-  const chunks: RagChunk[] = [];
+  const bodies: string[] = [];
   const lineBreaks: Span[] = [];
   const paragraphBreaks: Span[] = [];
   let previous: Span | undefined;
@@ -2216,7 +2656,6 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
     return breaks[lo - 1];
   };
   let start = 0;
-  let idx = 0;
   while (start < trimmed.length) {
     const end = Math.min(trimmed.length, start + maxSize);
     let splitAt = end;
@@ -2227,15 +2666,17 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
       if (paragraph && paragraph[0] > start + maxSize / 2) splitAt = paragraph[1];
       else if (line && line[0] > start + maxSize / 2) splitAt = line[1];
       else {
-        const sentBreak = trimmed.lastIndexOf('. ', end);
-        if (sentBreak > start + maxSize / 2) splitAt = sentBreak + 2;
+        // Searched only where it may cut: a backward search of the whole text from each chunk is
+        // quadratic on one long line.
+        const from = Math.floor(start + maxSize / 2) + 1;
+        const sentBreak = trimmed.slice(from, end + 2).lastIndexOf('. ');
+        if (sentBreak >= 0) splitAt = from + sentBreak + 2;
       }
       // Never put half of a CRLF on either side of a cut.
       if (trimmed[splitAt - 1] === '\r' && trimmed[splitAt] === '\n') splitAt -= 1;
     }
 
-    chunks.push(emit(trimmed.slice(start, splitAt), idx));
-    idx += 1;
+    bodies.push(trimmed.slice(start, splitAt));
 
     if (splitAt >= trimmed.length) break;
     // Step back by `overlap`, but never to or before the current start. The old
@@ -2246,6 +2687,50 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
     if (trimmed[start - 1] === '\r' && trimmed[start] === '\n') start += 1;
   }
 
+  return bodies;
+}
+
+// The header rides INSIDE content: it is what the agent reads in a hit, and it
+// is indexed into content_tsv, so the lexical half of the RRF fusion can match
+// a heading or path term the body itself never spells out.
+function toChunks(sectionId: string, header: string, bodies: string[]): RagChunk[] {
+  return bodies.map((body, chunkIndex) => {
+    const content = header + body;
+    return { sectionId, chunkIndex, content, chunkHash: computeChunkHash(content) };
+  });
+}
+
+export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagChunk[] {
+  const bodies = sectionBodies(
+    section,
+    opts.maxSize ?? DEFAULT_MAX_SIZE,
+    opts.overlap ?? DEFAULT_OVERLAP,
+  );
+  return toChunks(section.sectionId, headerLine(opts.header), bodies);
+}
+
+/** A file's chunks each repeat their section's header, so one long name over many small sections is
+ *  far more text than the file: what a file's headers may add is capped, and the sections past the
+ *  cap are chunked without one. MEASURED: of 25,364 source and markdown files, none had headers of 8
+ *  characters for each of its own, so real files do not reach the base. */
+const HEADER_CHARS_BASE = 1_000_000;
+const HEADER_CHARS_PER_CHAR = 8;
+
+/** The chunks of one file's sections, each under its context header rooted at `root`. */
+export function chunkSections(root: string, sections: RagSection[]): RagChunk[] {
+  let spare = HEADER_CHARS_BASE;
+  for (const section of sections) spare += HEADER_CHARS_PER_CHAR * section.content.length;
+  const chunks: RagChunk[] = [];
+  for (const section of sections) {
+    const bodies = sectionBodies(section, DEFAULT_MAX_SIZE, DEFAULT_OVERLAP);
+    let header = '';
+    if (spare > 0) {
+      const line = headerLine(contextHeader(root, section.breadcrumb));
+      spare -= line.length * bodies.length;
+      if (spare >= 0) header = line;
+    }
+    chunks.push(...toChunks(section.sectionId, header, bodies));
+  }
   return chunks;
 }
 
@@ -2287,9 +2772,5 @@ export function chunkFileText(
   if (Buffer.byteLength(text, 'utf8') > budget.maxBytes) return null;
   const sections =
     kind === 'kb' ? extractMarkdownSections(text, rel) : extractCodeSections(text, rel);
-  const built: RagChunk[] = [];
-  for (const section of sections) {
-    built.push(...chunkSection(section, { header: contextHeader(rel, section.breadcrumb) }));
-  }
-  return capChunks(built, budget.maxChunks);
+  return capChunks(chunkSections(rel, sections), budget.maxChunks);
 }

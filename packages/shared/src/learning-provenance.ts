@@ -30,15 +30,21 @@ export type LearningProvenance = z.infer<typeof provenanceSchema>;
 const BLOCK = /<!--\s*haive-learning-provenance\b([\s\S]*?)(?:-->|$)/gi;
 const WITH_SEPARATOR = /(?:\r?\n){0,2}<!--\s*haive-learning-provenance\b[\s\S]*?(?:-->|$)/gi;
 
+/** Removing a block can assemble another, so a body nested thousands deep takes a pass for each
+ *  level, quadratic in all. Real records nest none. */
+const MAX_STRIP_PASSES = 8;
+
 /** Byte-identical on legacy files; a canonical footer strips back to the original final newline. */
 export function learningContent(text: string): string {
-  let previous: string;
-  do {
-    previous = text;
+  for (let pass = 0; pass < MAX_STRIP_PASSES; pass += 1) {
+    const previous = text;
     // Removing an inner block can assemble another reserved marker. Every match shrinks text.
     text = text.replace(WITH_SEPARATOR, '');
-  } while (text !== previous);
-  return text;
+    if (text === previous) return text;
+  }
+  // Nested past the limit: nothing from the first marker on is kept.
+  const marker = text.search(WITH_SEPARATOR);
+  return marker < 0 ? text : text.slice(0, marker);
 }
 
 export function parseLearningRecord(text: string): {

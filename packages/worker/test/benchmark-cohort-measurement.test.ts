@@ -2,6 +2,7 @@ import { link, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256 } from '@haive/module-benchmarks/pack-codec';
+import { EARLIER_CHUNKER_SOURCE_HASHES } from '../src/benchmark/recipe-hashes.js';
 import { buildCohort } from '../src/benchmark/cohort.js';
 import { buildRuntimePlan } from '../src/benchmark/runtime-plan.js';
 import { deriveRuntimeCohort } from '../src/benchmark/runtime-cohort.js';
@@ -225,6 +226,30 @@ describe('cohort measurement', () => {
     s.preparation.readSet.retrieval.corpus = ref;
     s.reseal();
     await expect(measured(s)).rejects.toMatchObject({ code: 'cohort_measurement_unavailable' });
+  });
+  it('accepts a corpus captured with the pre-T919 chunker and records its own hash', async () => {
+    const earlier = '13fd30be087b0971e69c98be3606c9cbefab5b3c15471af8a34539ad003d9631';
+    const s = await setup();
+    s.runtime.retrieval = true;
+    s.runtime.contestant.transportPolicy.mcp = 'inherit';
+    s.preparation.readSet.runtime.ragMode = 'internal';
+    const index = JSON.parse(
+      s.pack.objects.get(s.pack.manifest.inputs.retrieval.sha256)!.toString(),
+    );
+    index.recipe.chunkerSourceHash = earlier;
+    const ref = putObject(s.pack.objects, index);
+    s.pack.manifest.inputs.retrieval = ref;
+    s.preparation.readSet.retrieval.corpus = ref;
+    s.reseal();
+    const m = await measured(s);
+    expect(m.cohort.retrieval.chunkerHash).toBe(earlier);
+    const list = EARLIER_CHUNKER_SOURCE_HASHES as Set<string>;
+    list.delete(earlier);
+    try {
+      await expect(measured(s)).rejects.toMatchObject({ code: 'cohort_measurement_unavailable' });
+    } finally {
+      list.add(earlier);
+    }
   });
   it.each([
     ['internal', false],
