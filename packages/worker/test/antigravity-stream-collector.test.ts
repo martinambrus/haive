@@ -171,3 +171,44 @@ describe('antigravity adapter invocation', () => {
     expect(spec.captureFile).toBeTruthy();
   });
 });
+
+const step = (fields: Record<string, unknown>) =>
+  JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c', ...fields } });
+
+const request = (index: number, input: number, output: number, cacheRead: number) =>
+  step({
+    step_index: index,
+    state: 'DONE',
+    step_type: 'agent_response',
+    usage: {
+      input_tokens: input,
+      output_tokens: output,
+      cache_read_tokens: cacheRead,
+      total_tokens: input + output,
+    },
+  });
+
+const TWO_REQUESTS = `${request(1, 100, 10, 40)}\n${request(3, 200, 20, 150)}\n`;
+const SUMMED = { inputTokens: 300, outputTokens: 30, totalTokens: 330, cacheReadTokens: 190 };
+
+describe('antigravity per-request usage', () => {
+  it('sums the requests of a run with no result', () => {
+    const c = createAntigravityStreamCollector();
+    c.onChunk(TWO_REQUESTS);
+    expect(c.getTokenUsage()).toEqual(SUMMED);
+  });
+
+  it('gives way to the result’s usage once it arrives', () => {
+    const c = createAntigravityStreamCollector();
+    c.onChunk(TWO_REQUESTS);
+    expect(c.getTokenUsage()).toEqual(SUMMED);
+    c.onChunk(
+      '{"event":"result","result":{"status":"SUCCESS","response":"OK","usage":{"input_tokens":310,"output_tokens":31,"total_tokens":341}}}\n',
+    );
+    expect(c.getTokenUsage()).toEqual({ inputTokens: 310, outputTokens: 31, totalTokens: 341 });
+  });
+
+  it('sums in the one-shot extraction too', () => {
+    expect(extractAntigravityStreamOutput(TWO_REQUESTS).tokenUsage).toEqual(SUMMED);
+  });
+});

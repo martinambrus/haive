@@ -1,5 +1,6 @@
 import type { CliTokenUsage, InvocationToolUsage } from '@haive/shared';
 import { unobservedToolUsage } from './tool-usage.js';
+import { sumTokenUsage } from './usage-extract.js';
 
 /* ------------------------------------------------------------------ */
 /* NDJSON parser for `agy --output-format stream-json`                 */
@@ -16,7 +17,7 @@ import { unobservedToolUsage } from './tool-usage.js';
  * `init` names no model, which is why antigravity's model identity still comes
  * from its --log-file rather than from this stream.
  *
- * Lives in cli-executor (no deps) so exec-core and the sequential sub-agent
+ * Lives in cli-executor (no queue deps) so exec-core and the sequential sub-agent
  * runner can both import it without a layering cycle — same reason as
  * codex-jsonl.ts beside it. */
 
@@ -86,9 +87,8 @@ export function createAntigravityStreamCollector(
       if (step && typeof step.text_delta === 'string' && step.text_delta.length > 0) {
         onText?.(step.text_delta);
       }
-      // A step's usage is superseded by the result's own total, so it is read
-      // only as a running figure while the run is still going.
-      if (step && !response) usage = usageFrom(step.usage) ?? usage;
+      // A step's usage is one request's; the result's total supersedes the running sum.
+      if (step && !response) usage = sumTokenUsage(usage, usageFrom(step.usage));
       return;
     }
 
