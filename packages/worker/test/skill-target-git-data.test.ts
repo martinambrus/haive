@@ -31,6 +31,16 @@ const STORED = [...REFUSED, ORDINARY];
 const HOOK = '#!/bin/sh\nexit 0\n';
 const KEEP = 'keep me\n';
 
+// The db stubs here answer no bundle query, so there are no bundle skills.
+vi.mock('../src/step-engine/steps/onboarding/09_5-skill-generation.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkills: async () => [],
+}));
+vi.mock('../src/step-engine/steps/onboarding/09_6-skill-verification.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkillIds: async () => new Set(),
+}));
+
 let repo: string;
 beforeEach(async () => {
   haiveOutputs.length = 0;
@@ -266,6 +276,7 @@ describe('11d skillSyncStep.apply with a stored git-data target dir', () => {
     await put('.git/hooks/old/keep.txt', KEEP);
     await put('.git/hooks/conventions/keep.txt', KEEP);
     await put(`${ORDINARY}/old/SKILL.md`, '# Old\n');
+    recordAsHaives('old', '# Old\n');
     const before = await snapshot('.git/hooks');
     const log = recordingLogger();
 
@@ -273,7 +284,7 @@ describe('11d skillSyncStep.apply with a stored git-data target dir', () => {
       skillSyncStep.apply(
         ctxFor(log, {
           userId: 'u',
-          db: { query: { users: { findFirst: async () => null } } },
+          db: { ...records, query: { users: { findFirst: async () => null } } },
         }),
         {
           detected: {
@@ -450,13 +461,14 @@ describe('11d skillSyncStep.apply with a skill id that names git data', () => {
     await execFileP('git', ['-C', repo, 'init', '-q']);
     await put(`${ORDINARY}/.git/keep.txt`, KEEP);
     await put(`${ORDINARY}/old/SKILL.md`, '# Old\n');
+    recordAsHaives('old', '# Old\n');
     const log = recordingLogger();
 
     const settled = await settle(
       skillSyncStep.apply(
         ctxFor(log, {
           userId: 'u',
-          db: { query: { users: { findFirst: async () => null } } },
+          db: { ...records, query: { users: { findFirst: async () => null } } },
         }),
         {
           detected: {

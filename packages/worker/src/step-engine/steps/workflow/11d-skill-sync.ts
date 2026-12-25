@@ -43,11 +43,14 @@ import {
 } from '../onboarding/09_5-skill-generation.js';
 import { listSkillDirs, loadBundleSkillIds } from '../onboarding/09_6-skill-verification.js';
 import {
+  codeSpan,
   keptReadmeNote,
   loadHaiveReadmeHashes,
   mayReplaceReadme,
+  whyNotWritableByRecords,
+  writeHashes,
 } from '../onboarding/_skill-ownership.js';
-import { recordSkillIndexWrite } from '../onboarding/_stage-record.js';
+import { recordSkillIndexWrite, recordWorkflowSkillWrite } from '../onboarding/_stage-record.js';
 import { readDiskSkillSummaries } from '../onboarding/09_5b-skill-repair.js';
 import type { SkillSyncOp } from './11-phase-8-learning.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
@@ -90,6 +93,9 @@ interface SkillSyncDetect {
   skillTargetDirs: string[];
   /** The feature-branch worktree the pipeline operates in (from 01-worktree-setup). */
   worktreePath: string;
+  /** Ops dropped because the skill is not only what Haive wrote. Optional: detect payloads are
+   *  persisted. */
+  notWritten?: { skillId: string; reason: string }[];
   framework: string | null;
   language: string | null;
   kbFiles: KbFileSummary[];
@@ -111,6 +117,8 @@ interface SkillSyncApply {
   indexRemovedDirs?: string[];
   /** Target dirs whose `README.md` was left because it is not Haive's. */
   keptReadmeDirs?: string[];
+  /** Skill ids left as they are because Haive cannot show it wrote them. */
+  notWritten?: { skillId: string; reason: string }[];
   /** Skill ids whose agent returned nothing usable — left untouched (an update keeps
    *  the prior skill; a new one is simply not created). */
   skipped: string[];
@@ -253,32 +261,29 @@ function buildSkillSyncPrompt(opts: {
     .join('\n');
 }
 
-/** Write one skill (SKILL.md + sub-skills) into every mirror dir, clearing the dir first
- *  so stale leaf files never survive. Mirrors the 09_5 / 09_5b write loop. */
+/** Write one rendered skill into every mirror dir, clearing the dir first so stale leaf files
+ *  never survive. Mirrors the 09_5 / 09_5b write loop. */
 async function writeSkillTree(
   worktree: string,
   targetDirs: string[],
-  entry: SkillEntry,
+  id: string,
+  skillMd: string,
+  subs: { slug: string; content: string }[],
 ): Promise<void> {
-  const skillMd = skillToMarkdown(entry);
-  const subs = sanitizeSubSkills(entry);
   for (const dir of targetDirs) {
     const parts = dir.split('/').filter((p) => p.length > 0);
     // The anchor is the REPOSITORY ROOT, never the worktree: a worktree sits under `.haive/`, which
     // the sandbox mounts read-write, so its own components are the ones an agent can redirect.
     const wa = workspaceAnchor(worktree);
-    const skillRel = `${wa.prefix}${[...parts, entry.id].join('/')}`;
+    const skillRel = `${wa.prefix}${[...parts, id].join('/')}`;
     await removeNoFollow(wa.anchor, skillRel, { recursive: true });
     // `createParents` replaces both `mkdir`s, which is also why the sub-skill loop no longer needs
     // its own length guard — that existed only to avoid creating an empty `sub-skills/`.
     await writeFileNoFollow(wa.anchor, `${skillRel}/SKILL.md`, skillMd, { createParents: true });
     for (const sub of subs) {
-      await writeFileNoFollow(
-        wa.anchor,
-        `${skillRel}/sub-skills/${sub.slug}.md`,
-        subSkillToMarkdown(entry.id, sub),
-        { createParents: true },
-      );
+      await writeFileNoFollow(wa.anchor, `${skillRel}/sub-skills/${sub.slug}.md`, sub.content, {
+        createParents: true,
+      });
     }
   }
 }
@@ -334,6 +339,20 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       return null;
     };
 
+    const notWritten: { skillId: string; reason: string }[] = [];
+    const keep = async (skillId: string): Promise<boolean> => {
+      if (!isSkillPathId(skillId)) return false;
+      const reason = await whyNotWritableByRecords(
+        ctx.db,
+        ctx.taskId,
+        worktreePath,
+        skillTargetDirs,
+        skillId,
+      );
+      if (reason !== null) notWritten.push({ skillId, reason });
+      return reason !== null;
+    };
+
     const targets: SkillSyncTarget[] = [];
     const seen = new Set<string>();
     for (const op of newUpdate) {
@@ -354,6 +373,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       // Never auto-touch a user-supplied bundle skill, and de-dup ops targeting the same id.
       if (bundleSkillIds.has(skillId) || seen.has(skillId)) continue;
       seen.add(skillId);
+      if (await keep(skillId)) continue;
       targets.push({
         kind,
         skillId,
@@ -367,7 +387,8 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     for (const op of remove) {
       const skillId = (op.skillId ?? '').trim();
       if (!skillId || !existingIds.has(skillId) || bundleSkillIds.has(skillId)) continue;
-      if (!removals.includes(skillId) && !seen.has(skillId)) removals.push(skillId);
+      if (removals.includes(skillId) || seen.has(skillId)) continue;
+      if (!(await keep(skillId))) removals.push(skillId);
     }
 
     // Generation grounding context (same sources as 09_5b.detect).
@@ -388,6 +409,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     return {
       targets,
       removals,
+      ...(notWritten.length > 0 ? { notWritten } : {}),
       skillTargetDirs,
       worktreePath,
       framework,
@@ -456,6 +478,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     const results = args.agentMiningResults ?? [];
 
     const generated: string[] = [];
+    const notWritten = [...(detected.notWritten ?? [])];
     const skipped: string[] = [];
     // Per-target view for the loss note: a target is lost whether its agent DIED or ran and
     // returned nothing usable — both leave the skill unwritten, and `skipped` alone is a
@@ -499,7 +522,38 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         errorMessage: null,
       });
       const entry: SkillEntry = { ...match, id: target.skillId };
-      await writeSkillTree(worktree, targetDirs, entry);
+      const skillMd = skillToMarkdown(entry);
+      const subs = sanitizeSubSkills(entry).map((sub) => ({
+        slug: sub.slug,
+        content: subSkillToMarkdown(entry.id, sub),
+      }));
+      const skillHash = sha256Hex(normalizeContent(skillMd));
+      const subHashes = Object.fromEntries(
+        subs.map((sub) => [sub.slug, sha256Hex(normalizeContent(sub.content))]),
+      );
+      // Asked again here: a person may have edited while the agent ran.
+      const reason = await whyNotWritableByRecords(
+        ctx.db,
+        ctx.taskId,
+        worktree,
+        targetDirs,
+        entry.id,
+        writeHashes(entry.id, skillHash, subHashes),
+      );
+      if (reason !== null) {
+        notWritten.push({ skillId: entry.id, reason });
+        continue;
+      }
+      // Recorded first, so a write cut short is still provably Haive's.
+      await recordWorkflowSkillWrite(ctx, {
+        dirs: targetDirs,
+        id: entry.id,
+        slugs: subs.map((sub) => sub.slug),
+        description: entry.description,
+        skillHash,
+        subSkillHashes: subHashes,
+      });
+      await writeSkillTree(worktree, targetDirs, entry.id, skillMd, subs);
       generated.push(target.skillId);
     }
 
@@ -507,6 +561,17 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     for (const skillId of detected.removals) {
       // Same reason as the targets above: the id is removed recursively as a directory name.
       if (!isSkillPathId(skillId)) {
+        continue;
+      }
+      const reason = await whyNotWritableByRecords(
+        ctx.db,
+        ctx.taskId,
+        worktree,
+        targetDirs,
+        skillId,
+      );
+      if (reason !== null) {
+        notWritten.push({ skillId, reason });
         continue;
       }
       for (const dir of targetDirs) {
@@ -588,8 +653,14 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       { generated: generated.length, removed: removed.length, skipped: skipped.length, committed },
       'skill sync apply complete',
     );
+    const keptNote =
+      notWritten.length > 0
+        ? `Skills left as they are, not written by Haive: ${notWritten
+            .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
+            .join('; ')}.`
+        : '';
     const degradedNote =
-      [refusalNote, miningLossNote('skill', outcomes), keptReadmeNote(keptReadmeDirs)]
+      [refusalNote, miningLossNote('skill', outcomes), keptNote, keptReadmeNote(keptReadmeDirs)]
         .filter(Boolean)
         .join(' ') || undefined;
     return {
@@ -597,6 +668,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       removed,
       indexRemovedDirs,
       ...(keptReadmeDirs.length > 0 ? { keptReadmeDirs } : {}),
+      ...(notWritten.length > 0 ? { notWritten } : {}),
       skipped,
       committed,
       commitSha,

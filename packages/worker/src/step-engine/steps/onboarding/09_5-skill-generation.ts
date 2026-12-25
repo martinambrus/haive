@@ -30,9 +30,8 @@ import {
   codeSpan,
   keptReadmeNote,
   loadHaiveReadmeHashes,
-  loadHaiveSkillHashes,
   mayReplaceReadme,
-  whyNotWritable,
+  whyNotWritableByRecords,
   writeHashes,
 } from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -1442,24 +1441,14 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
-      const aboutToWrite = writeHashes(entry.id, skillHash, subHashes);
-      // Records are read only when something on disk is not already what would be written.
-      let reason = await whyNotWritable(
+      const reason = await whyNotWritableByRecords(
+        ctx.db,
+        ctx.taskId,
         ctx.repoPath,
         targetDirs,
         entry.id,
-        new Map(),
-        aboutToWrite,
+        writeHashes(entry.id, skillHash, subHashes),
       );
-      if (reason !== null) {
-        reason = await whyNotWritable(
-          ctx.repoPath,
-          targetDirs,
-          entry.id,
-          await loadHaiveSkillHashes(ctx.db, ctx.taskId),
-          aboutToWrite,
-        );
-      }
       if (reason !== null) {
         notWritten.push({ skillId: entry.id, reason });
         continue;

@@ -194,6 +194,21 @@ export async function whyNotWritable(
   return reason !== null && !hasRecord(known, id) ? 'Haive has no record of writing it' : reason;
 }
 
+/** `whyNotWritable` against the repository's records, read only when something on disk is not
+ *  already what would be written. */
+export async function whyNotWritableByRecords(
+  db: Database,
+  taskId: string,
+  repoPath: string,
+  dirs: readonly string[],
+  id: string,
+  aboutToWrite: ReadonlyMap<string, string> = new Map(),
+): Promise<string | null> {
+  if ((await whyNotWritable(repoPath, dirs, id, new Map(), aboutToWrite)) === null) return null;
+  const known = await loadHaiveSkillHashes(db, taskId);
+  return whyNotWritable(repoPath, dirs, id, known, aboutToWrite);
+}
+
 /** The hashes `whyNotWritable` compares a write against. */
 export function writeHashes(
   id: string,

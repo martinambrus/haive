@@ -14,6 +14,17 @@ import { skillSyncStep } from '../src/step-engine/steps/workflow/11d-skill-sync.
 
 vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: async () => 2 }));
 
+// The fake db joins nothing, so the repository's bundle skills come from here.
+const bundle = vi.hoisted(() => ({ specs: [] as unknown[], ids: [] as string[] }));
+vi.mock('../src/step-engine/steps/onboarding/09_6-skill-verification.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkillIds: async () => new Set(bundle.ids),
+}));
+vi.mock('../src/step-engine/steps/onboarding/09_5-skill-generation.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkills: async () => bundle.specs,
+}));
+
 const DIRS = ['.claude/skills', '.gemini/skills'];
 const MINE = '# Mine\n\nby hand\n';
 const hash = (text: string) => sha256Hex(normalizeContent(text));
@@ -67,6 +78,8 @@ const ctx = (workspacePath = repo): StepContext =>
   }) as unknown as StepContext;
 
 beforeEach(async () => {
+  bundle.specs = [];
+  bundle.ids = [];
   repo = await mkdtemp(join(tmpdir(), 'haive-t942-'));
   fake = newDb();
   taskId = randomUUID();
@@ -382,5 +395,104 @@ describe('the skills README a person wrote stays (T942)', () => {
     expect(plan.add).not.toContain(README);
     expect(plan.add).toContain('.gemini/skills/README.md');
     expect(plan.add).toContain('.claude/skills/one/SKILL.md');
+  });
+});
+
+describe('11d changes only skills Haive wrote (T942)', () => {
+  let worktree: string;
+
+  beforeEach(async () => {
+    worktree = join(repo, '.haive/worktrees/x');
+    await mkdir(worktree, { recursive: true });
+    fake.insert(schema.taskSteps, {
+      taskId,
+      stepId: '01-worktree-setup',
+      round: 0,
+      output: { worktreePath: worktree },
+    });
+    fake.insert(schema.taskSteps, {
+      taskId,
+      stepId: '11-phase-8-learning',
+      round: 0,
+      output: {
+        skillSync: {
+          newUpdate: [
+            { op: 'feature_update', skillId: 'mine' },
+            { op: 'feature_update', skillId: 'gen' },
+          ],
+          remove: [{ skillId: 'theirs' }],
+        },
+      },
+    });
+  });
+
+  const hand = async (id: string) => {
+    for (const dir of DIRS) await put(`${dir}/${id}/SKILL.md`, MINE, worktree);
+  };
+
+  it('keeps a hand-written update target and removal target, and updates a Haive one', async () => {
+    await hand('mine');
+    await hand('theirs');
+    await recorded('gen', '# Old generated\n', worktree);
+    const detected = await skillSyncStep.detect!(ctx(worktree));
+    expect(detected.targets.map((t) => t.skillId)).toEqual(['gen']);
+    expect(detected.removals).toEqual([]);
+    const agents = await skillSyncStep.agentMining!.selectAgents({
+      ctx: ctx(worktree),
+      detected,
+      formValues: {},
+    } as never);
+    expect(agents.map((a) => a.agentId)).toEqual(['gen']);
+    const out = (await skillSyncStep.apply(ctx(worktree), {
+      detected,
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      agentMiningResults: ['mine', 'gen'].map((id) => ({
+        agentId: id,
+        status: 'done',
+        output: { skills: [skill(id)] },
+      })),
+    } as never)) as Sync;
+    expect(await read('.claude/skills/mine/SKILL.md', worktree)).toBe(MINE);
+    expect(await read('.claude/skills/theirs/SKILL.md', worktree)).toBe(MINE);
+    expect(await read('.gemini/skills/gen/SKILL.md', worktree)).toContain('gen Generated');
+    expect(out.generated).toEqual(['gen']);
+    expect(out.removed).toEqual([]);
+    expect(keptIds(out)).toEqual(['mine', 'theirs']);
+    expect(out.degradedNote).toContain('left as they are, not written by Haive: `mine` (');
+    const records = fake
+      .rows(schema.taskEvents)
+      .filter((e) => e.eventType === 'workflow.skill_writes')
+      .map((e) => e.payload as { id: string; skillHash: string });
+    expect(records.map((r) => r.id)).toEqual(['gen']);
+    expect(records[0]!.skillHash).toBe(hash(await read('.claude/skills/gen/SKILL.md', worktree)));
+  });
+
+  it('checks again at apply time', async () => {
+    await recorded('gen', '# Old generated\n', worktree);
+    await recorded('theirs', '# Old theirs\n', worktree);
+    const detected = await skillSyncStep.detect!(ctx(worktree));
+    await put('.claude/skills/gen/SKILL.md', MINE, worktree);
+    await put('.claude/skills/theirs/SKILL.md', MINE, worktree);
+    const out = await sync(detected as never);
+    expect(await read('.claude/skills/gen/SKILL.md', worktree)).toBe(MINE);
+    expect(await read('.claude/skills/theirs/SKILL.md', worktree)).toBe(MINE);
+    expect(out.generated).toEqual([]);
+    expect(out.removed).toEqual([]);
+    expect(keptIds(out)).toEqual(['gen', 'theirs']);
+  });
+
+  it('writes a skill a later repair accepts', async () => {
+    await sync(syncDetected(worktree, ['fresh']));
+    for (const dir of DIRS) {
+      await put(`${dir}/fresh/SKILL.md`, await read(`${dir}/fresh/SKILL.md`, worktree));
+      for (const slug of ['alpha', 'beta', 'gamma']) {
+        const rel = `${dir}/fresh/sub-skills/${slug}.md`;
+        await put(rel, await read(rel, worktree));
+      }
+    }
+    const out = await repair(['fresh']);
+    expect(out.repaired).toEqual(['fresh']);
   });
 });
