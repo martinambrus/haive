@@ -1743,7 +1743,7 @@ All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-co
 
 ### T930 · FNF[global-kb-settings] · A failed Global KB settings load shows defaults, and Save writes them over the stored settings
 
-status: open 2026-12-25 · kind: fix · found: T589 item 38 driver (TASKS_02, PR 1694), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:02Z · last: 2026-12-25T10:02Z · (reproduce first) · was: open 2026-12-25 · kind: fix · found: T589 item 38 driver (TASKS_02, PR 1694), code read · priority: P3
 
 PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and ~:660: when the config load fails, the page renders its default settings as if loaded, and Save then sends them all, overwriting the stored configuration. Reproduce first (a failing load in a component test, then Save); fix: no Save while the stored config is unknown (show the load error with a retry), or send only the fields the person changed.
 
