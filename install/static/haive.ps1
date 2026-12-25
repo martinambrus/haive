@@ -6,23 +6,55 @@ $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $files = @('-f','docker-compose.yml','-f','docker-compose.run.yml')
 
+function Stop-Env([string]$Name, [string]$Why) {
+  Write-Host "Cannot read $Name in .env as Docker Compose would ($Why). Nothing was changed."
+  exit 1
+}
+
+# Each name .env assigns, with its text after `=`; a line Compose would read otherwise stops here.
 function Get-DotEnv {
-  $h = @{}
-  Get-Content .env | Where-Object { $_ -match '^\s*[^#].*=' } | ForEach-Object {
-    $k,$v = $_ -split '=', 2; $h[($k.Trim() -replace '\Aexport\s+', '')] = $v.Trim()
+  $h = [System.Collections.Hashtable]::new([StringComparer]::Ordinal)
+  $number = 0
+  foreach ($line in [IO.File]::ReadAllText((Join-Path $PSScriptRoot '.env')) -split "`n") {
+    $number++
+    $line = ($line -replace '\r\z', '').TrimStart()
+    if (-not $line -or $line[0] -eq '#') { continue }
+    $line = $line -creplace '\Aexport\s+', ''
+    if ($line -cnotmatch '\A([A-Za-z0-9_.-]+)\s*=\s*(.*)\z') {
+      $name = $line -replace '[^A-Za-z0-9_.-].*\z', ''
+      if (-not $name) { $name = 'a key' }
+      Stop-Env $name "line $number is not KEY=value"
+    }
+    $name, $text = $Matches[1], $Matches[2]
+    if ($text -match '\A["'']' -and $text -notmatch '\A(["''])(?:\\.|(?!\1)[^\\])*\1\s*(#.*)?\z') {
+      Stop-Env $name "its quote does not close cleanly on line $number"
+    }
+    $h[$name] = $text
   }
   $h
 }
 
-# A value as data, as the sh script reads it: a trailing comment and surrounding quotes go.
-function Read-Value([string]$Text) {
-  $Text -replace '\s+#.*\z', '' -replace '\A(["''])(.*)\1\z', '$2'
+# The value Compose reads for $Name; nothing when .env does not assign it.
+function Read-Value($DotEnv, [string]$Name) {
+  if (-not $DotEnv.ContainsKey($Name)) { return }
+  $text = $DotEnv[$Name]
+  if ($text.StartsWith('"')) {
+    $value = $text.Substring(1).Split('"')[0]
+    if ($value -match '[\\$]') { Stop-Env $Name 'a backslash or $ inside double quotes' }
+  } elseif ($text.StartsWith("'")) {
+    $value = $text.Substring(1).Split("'")[0]
+    if ($value -match '(?<!\\)\\(\\\\)*\z') { Stop-Env $Name 'an escaped quote inside single quotes' }
+  } else {
+    $value = ($text -split ' #', 2)[0].TrimEnd()
+    if ($value.Contains('$')) { Stop-Env $Name 'a $ outside single quotes' }
+  }
+  $value
 }
 
 # A channel install is one whose .env names a channel other than public.
 $channel = ''
 if (Test-Path -LiteralPath .env) {
-  $channel = Read-Value (Get-DotEnv)['HAIVE_CHANNEL']
+  $channel = Read-Value (Get-DotEnv) 'HAIVE_CHANNEL'
 }
 $isChannel = $channel -and ($channel -cne 'public')
 $changeUsage = ''
@@ -30,7 +62,7 @@ if ($isChannel) {
   $changeUsage = ' [--change-channel <channel>]'
   Remove-Item Env:HAIVE_REGISTRY_TOKEN -ErrorAction SilentlyContinue
   $installEnv = Get-DotEnv
-  $env:DOCKER_CONFIG = $installEnv['DOCKER_CONFIG']
+  $env:DOCKER_CONFIG = Read-Value $installEnv 'DOCKER_CONFIG'
   # /c/... is the daemon/updater path; Windows docker needs the native client path.
   if ($env:OS -eq 'Windows_NT' -and $env:DOCKER_CONFIG -match '^/([a-z])/(.*)$') {
     $env:DOCKER_CONFIG = $Matches[1] + ':/' + $Matches[2]
@@ -44,13 +76,21 @@ switch ($Command) {
   'down'    { docker compose @files down; exit $LASTEXITCODE }
   'logs'    { docker compose @files logs -f; exit $LASTEXITCODE }
   'ps'      { docker compose @files ps; exit $LASTEXITCODE }
-  'version' { $e = Get-DotEnv; Invoke-RestMethod "http://localhost:$($e['HAIVE_API_PORT'])/version" | ConvertTo-Json }
+  'version' { $port = Read-Value (Get-DotEnv) 'HAIVE_API_PORT'; if (-not $port) { $port = '3001' }; Invoke-RestMethod "http://localhost:$port/version" | ConvertTo-Json }
   'upgrade' {
     if (-not $Version) { Write-Host "usage: .\haive.ps1 upgrade -Version <v> [--replace-modified-bundle]$changeUsage"; Write-Host "For recovery, use -Version with the interrupted upgrade target (upgrade_runs.to_version in the interrupted run's journal record); it selects the updater image."; exit 2 }
-    $e = Get-DotEnv
+    $dotEnv = Get-DotEnv
+    $e = @{}
+    foreach ($name in 'HAIVE_INSTALL_ID', 'COMPOSE_PROJECT_NAME', 'HAIVE_INSTALL_DIR_HOST', 'HAIVE_REGISTRY',
+      'HAIVE_CHANNEL', 'HAIVE_CHANNEL_REGISTRY', 'POSTGRES_PASSWORD', 'CONFIG_ENCRYPTION_KEY') {
+      $e[$name] = Read-Value $dotEnv $name
+    }
+    # The defaults the compose files and the sh script use.
+    if (-not $e['HAIVE_INSTALL_ID']) { $e['HAIVE_INSTALL_ID'] = 'haive' }
+    if (-not $e['COMPOSE_PROJECT_NAME']) { $e['COMPOSE_PROJECT_NAME'] = $e['HAIVE_INSTALL_ID'] }
     $v = $Version -replace '^v',''
     if (-not $isChannel) {
-      $repo = Read-Value $e['HAIVE_REPO']
+      $repo = Read-Value $dotEnv 'HAIVE_REPO'
       if (-not $repo) { $repo = 'martinambrus/haive' }
       # owner/name and nothing else: it goes into the URL of the release manifest.
       $parts = $repo.Split('/')
