@@ -314,7 +314,8 @@ Pest's `->skip()`, `->skipOn…()`, `->skipLocally()`, `->todo()` and argument-l
 only in a Pest declaration chain (after a closure end, or an `it`/`test`/`describe` statement), so a
 query's `->skip(10)` or a collection's `->only([...])` does not flag. A PHP test declaration is a
 PHPUnit method or annotation, or a Pest `it()`/`test()` call with a description or an `arch()` call
-at the start of a statement; a bare `test()` is the running test case and is not counted.
+at the start of a statement, comments and string bodies aside; a bare `test()` is the running test
+case and is not counted.
 Occurrences compare as multisets of the fork side against the working side, so moving or removing
 an existing marker never flags; retry settings compare by their maxima and a value stops at a
 comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are

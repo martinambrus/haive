@@ -329,11 +329,51 @@ const frameworks = (file: string): Api[] => {
     ];
   return [];
 };
-// A PHP test is a PHPUnit method or annotation, or a Pest call at the start of a statement:
-// `it(`/`test(` with a description, or `arch(`. A bare `test()` is the running test case.
+const HEREDOC = /<<<[ \t]*["']?([A-Za-z_]\w{0,100})["']?/y;
+// PHP without its comments and string bodies (the quotes stay), in one pass, so prose or a
+// quoted `; test(` reads as no code.
+function phpCode(text: string): string {
+  let code = '',
+    from = 0;
+  const drop = (start: number, end: number) => {
+    code += text.slice(from, start) + ' ';
+    from = end;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== c) end += text[end] === '\\' ? 2 : 1;
+      drop(i + 1, end);
+      i = end;
+    } else if ((c === '/' && text[i + 1] === '/') || (c === '#' && text[i + 1] !== '[')) {
+      const end = text.indexOf('\n', i);
+      drop(i, end < 0 ? text.length : end);
+      i = from - 1;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      drop(i, end < 0 ? text.length : end + 2);
+      i = from - 1;
+    } else if (c === '<' && text.startsWith('<<<', i)) {
+      HEREDOC.lastIndex = i;
+      const open = HEREDOC.exec(text);
+      if (!open) continue;
+      const close = new RegExp(String.raw`^[ \t]*${open[1]}(?!\w)`, 'gm');
+      close.lastIndex = HEREDOC.lastIndex;
+      const found = close.exec(text);
+      drop(HEREDOC.lastIndex, found ? found.index : text.length);
+      i = (found ? close.lastIndex : text.length) - 1;
+    }
+  }
+  return code + text.slice(from);
+}
+// A Pest call starts a statement: `it(`/`test(` with a description, or `arch(`. A bare `test()`
+// is the running test case.
+const PEST_DECLARATION = /(?:^|[;{}]|<\?php)\s*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/g;
 const declarations = (file: string, text: string): number => {
-  const pattern = /\.php$/.test(file)
-    ? /\bfunction\s+test\w*\s*\(|#\[Test\]|@test\b|(?:^|[;{}])[ \t]*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/gm
+  const php = /\.php$/.test(file);
+  const pattern = php
+    ? /\bfunction\s+test\w*\s*\(|#\[Test\]|@test\b/g
     : /\.py$/.test(file)
       ? /\b(?:async\s+)?def\s+test_\w*\s*\(/g
       : /\.go$/.test(file)
@@ -345,7 +385,8 @@ const declarations = (file: string, text: string): number => {
             : /\.cs$/.test(file)
               ? /\[(?:Fact|Theory|Test|TestCase)(?:\]|\()/g
               : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each|skipIf|runIf|fails|failing))*\s*\(/g;
-  return [...text.matchAll(pattern)].length;
+  const pest = php ? [...phpCode(text).matchAll(PEST_DECLARATION)].length : 0;
+  return [...text.matchAll(pattern)].length + pest;
 };
 const retryValue = (value: string) =>
   [...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].reduce((max, m) => Math.max(max, Number(m[0])), 0);

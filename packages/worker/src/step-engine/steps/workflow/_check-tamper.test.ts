@@ -964,6 +964,9 @@ it.each([
   ['test', "test('a', fn () => true);\n", "test('b', fn () => true);\n"],
   ['a variable name', 'it($a, fn () => true);\n', 'it($b, fn () => true);\n'],
   ['an arch test', 'arch()->preset()->php();\n', 'arch()->preset()->laravel();\n'],
+  ['on the opening tag line', '<?php ', "it('a', fn () => 1);\n"],
+  ['after a comment', "<?php\nit('a', fn () => 1);\n// next\n", "it('b', fn () => 1);\n"],
+  ['after a heredoc with a quote', "$s = <<<TXT\n  don't\n  TXT;\n", "it('a', fn () => 1);\n"],
   [
     'a describe block',
     "describe('d', function () {\n  it('a', fn () => 1);\n",
@@ -984,6 +987,11 @@ it.each([
   "  test()->actingAs($user)->get('/');",
   "// it('a', fn () => 1);",
   ' * it (the user) opens the page',
+  '// setup; it (slow) is fine',
+  '/*\n  test (manual) notes\n*/',
+  "$js = 'a(); test(b)';",
+  '$sql = <<<SQL\n  select 1; it (x)\nSQL;',
+  'Livewire::\n    test(Counter::class);',
 ])('removing %j is not a test declaration drop', (line) => {
   expect(scanCheckFile('tests/ATest.php', `<?php\n${line}\n`, '<?php\n')).toEqual([]);
 });
@@ -992,4 +1000,12 @@ it('a PHPUnit test rewritten as a Pest test is not a drop', () => {
   expect(
     scanCheckFile('tests/ATest.php', 'public function testA() {}', "it('a', fn () => 1);"),
   ).toEqual([]);
+});
+
+it('a Pest test wrapped in a block comment is a static drop', () => {
+  const two = "it('a', fn () => 1);\nit('b', fn () => 1);";
+  const one = "it('a', fn () => 1);\n/*\nit('b', fn () => 1);\n*/";
+  expect(scanCheckFile('tests/ATest.php', two, one)).toContainEqual(
+    expect.objectContaining({ class: 'test-count-drop' }),
+  );
 });
