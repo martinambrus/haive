@@ -1795,13 +1795,14 @@ Added 2026-12-25 by the T905 driver (PR 1670), all PRE-EXISTING, paths under `wo
 
 ### T906 · FNF[history-coverage] · Task history reads a capped or scan-failed 07b as "No issues found"
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:50Z · (items 1-2 FIXED locally, stacked on PR 1659; items 3-4 being fixed; opens as a PR after 1659 merges) · was: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:01Z · (items 1, 2, 3, 5 FIXED locally on `fix/t906-history-coverage`, stacked on PR 1659; opens as a PR after 1659 merges; item 4 [parked: diminishing returns] 2026-12-25: the stamp follows gate 2 by a documented decision, `docs/architecture/workflow-commits.md` ~:397-398 (T876, #1600), so item 3 names the failed dimension while keeping VALID; resume on an owner decision to change gate 2's predicate) · was: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
 
 1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
 2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
 
 3. (added 2026-12-25 by the T906 driver, confirmed with a probe) `web/src/lib/task-history.ts` ~:215: a VALID 07b with a FAIL dimension and no issues shows "No issues found; nothing to fix." as success, while the worker treats that row as incomplete (`worker/src/step-engine/check-result-output.ts` ~:30-33). PRE-EXISTING.
 4. (same) `worker/src/step-engine/steps/workflow/_commit-verification.ts` ~:98-106: `validationResult` ignores dimensions, so that row would be stamped `passed` on the commit. PRE-EXISTING, read in code.
+5. (added 2026-12-25 by the T906 driver, confirmed with a probe) `web/src/lib/task-history.ts` ~:197-204: a browser check marked passed that lists failures shows "Browser verification passed." as success, while the worker reads it as incomplete (`check-result-output.ts` ~:73-75) and the commit stamp as `not_run` (`_commit-verification.ts` ~:113). PRE-EXISTING.
 
 ### T913 · design · Task terminals mount the permanent CLI login volumes writable
 
