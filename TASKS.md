@@ -1793,7 +1793,7 @@ PRE-EXISTING. MEASURED 2026-12-25 on rs_test_gl: step 12 `create_pr` submitted o
 
 ### T949 · FNF[terminal-mcp] · Claude-family terminals never get Haive's MCP servers
 
-status: open 2026-12-25 · kind: fix · found: T947 driver (TASKS_02, PR 1726), measured in both sandbox images · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:39Z · last: 2026-12-25T19:39Z · (base main) · was: open 2026-12-25 · kind: fix · found: T947 driver (TASKS_02, PR 1726), measured in both sandbox images · priority: P4
 
 PRE-EXISTING. `packages/worker/src/terminal/terminal-container.ts` ~:771-784 writes `/haive/mcp.json` as `node` into a root-owned `/haive` in task and repository terminals of claude-family CLIs; the write fails silently, and nothing passes `--mcp-config` to the CLI there, so Haive's MCP servers are never offered in those terminals. Fix: write the file where the shell user can (or as root, then chown) and point the CLI at it the way the agent sandbox does; fail loudly if it cannot be written. Control: a claude-code terminal's CLI lists Haive's MCP servers.
 
