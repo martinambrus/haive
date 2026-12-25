@@ -8,9 +8,12 @@
 set -eu
 cd "$(dirname "$0")"
 
+# A key as compose reads .env: leading blanks and an `export ` before it count.
+LEAD='^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}'
+
 # Only a channel install writes this key; its registry login is in .docker.
 CHANNEL_INSTALL=0
-if grep -q '^HAIVE_CHANNEL_REGISTRY=' .env 2>/dev/null; then
+if grep -q "${LEAD}HAIVE_CHANNEL_REGISTRY=" .env 2>/dev/null; then
   unset HAIVE_REGISTRY_TOKEN
   CHANNEL_INSTALL=1
 fi
@@ -37,8 +40,8 @@ if [ ! -f .env ] || [ ! -r .env ]; then
 fi
 
 DC="docker compose -f docker-compose.yml -f docker-compose.run.yml"
-ID="$(sed -n 's/^HAIVE_INSTALL_ID=//p' .env | head -1)"; : "${ID:=haive}"
-PROJECT="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"; : "${PROJECT:=$ID}"
+ID="$(sed -n "s/${LEAD}HAIVE_INSTALL_ID=//p" .env | head -1)"; : "${ID:=haive}"
+PROJECT="$(sed -n "s/${LEAD}COMPOSE_PROJECT_NAME=//p" .env | head -1)"; : "${PROJECT:=$ID}"
 
 # Runtime state: recreated from scratch on the next install. Losing it loses no work.
 RUNTIME_VOLUMES="postgres_data redis_data mailpit_data ollama_data"

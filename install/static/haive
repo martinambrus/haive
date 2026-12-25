@@ -19,11 +19,20 @@ parse_value() {
   case "$after" in *[![:space:]]*) ;; *) value=${inner%%"$quote"*} ;; esac
 }
 
+# Drops what sourcing .env ignored before a key: leading blanks and an `export `.
+strip_line() {
+  line=${line#"${line%%[![:space:]]*}"}
+  case "$line" in
+    export[[:space:]]*) line=${line#export}; line=${line#"${line%%[![:space:]]*}"} ;;
+  esac
+}
+
 # Sets `value` to the last assignment of $1 in .env; fails when there is none.
 env_get() {
   [ -f .env ] || return 1
   found=1
   while IFS= read -r line || [ -n "$line" ]; do
+    strip_line
     case "$line" in "$1="*) raw=${line#*=}; found=0 ;; esac
   done < .env
   [ "$found" -eq 0 ] || return 1
@@ -33,6 +42,7 @@ env_get() {
 # The settings a public install passes to the updater, as shell variables that are not exported.
 load_env() {
   while IFS= read -r line || [ -n "$line" ]; do
+    strip_line
     case "$line" in
       HAIVE_INSTALL_ID=*|COMPOSE_PROJECT_NAME=*|POSTGRES_USER=*|POSTGRES_PASSWORD=*|POSTGRES_DB=*|CONFIG_ENCRYPTION_KEY=*|HAIVE_VERSION=*|HAIVE_REGISTRY=*|HAIVE_NETWORK=*|HAIVE_INSTALL_DIR_HOST=*)
         key=${line%%=*}
@@ -50,6 +60,7 @@ if [ -n "$channel" ]; then
   change_usage=' [--change-channel <channel>]'
   unset HAIVE_REGISTRY_TOKEN
   while IFS= read -r line || [ -n "$line" ]; do
+    strip_line
     # $line is a whole KEY=value assignment, exported as it stands.
     # shellcheck disable=SC2163
     case "$line" in

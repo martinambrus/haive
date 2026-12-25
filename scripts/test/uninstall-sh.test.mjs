@@ -572,6 +572,21 @@ describe('the static uninstall.sh against the generated one', () => {
       assert.ok(candidate.output.includes(join(install.dir, '.env')), candidate.output);
     });
 
+  // Compose reads `export KEY=` and an indented assignment in .env, so the install id must be
+  // read the same way: otherwise it falls back to `haive`, which may be another install.
+  for (const form of [`export HAIVE_INSTALL_ID=${ID}`, `  HAIVE_INSTALL_ID=${ID}`])
+    it(`D7: sh: uninstall --yes reads '${form}' as compose does`, () => {
+      const install = installs['public/none'];
+      const envText = install.envText.replace(/^HAIVE_INSTALL_ID=.*$/m, form);
+      assert.notEqual(envText, install.envText);
+      const plain = run(install, install.uninstall, { args: ['--yes'] });
+      const script = readFileSync(candidatePath('uninstall.sh'));
+      const candidate = run(install, script, { args: ['--yes'] }, envText);
+      const { output, ...expected } = plain;
+      const { output: said, ...actual } = candidate;
+      assert.deepEqual(actual, expected, `${said}\n--- generated, plain .env ---\n${output}`);
+    });
+
   it('D6: sh: --help needs no .env', () => {
     const script = readFileSync(candidatePath('uninstall.sh'));
     const candidate = run(installs['public/none'], script, { args: ['--help'] }, null);
