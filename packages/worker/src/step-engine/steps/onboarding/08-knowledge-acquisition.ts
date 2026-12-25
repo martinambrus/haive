@@ -2284,6 +2284,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
               { signal: ctx.signal },
             );
             if (promo && (!promo.deduped || promo.ownDraft) && journaled) {
+              // Their edits went to the draft with the body, so the commit keeps the page.
+              if (edited.has(`${KB_DIR}/${src.relPath}`)) {
+                await recordCommitBytes(ctx, `${KB_DIR}/${src.relPath}`, PERSON_EDITS, '08');
+              }
               await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
               removedPaths.push(`${KB_DIR}/${src.relPath}`);
               await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });

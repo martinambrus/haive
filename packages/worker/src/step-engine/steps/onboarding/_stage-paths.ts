@@ -233,19 +233,19 @@ export async function personEditedPaths(
   }
   const uncommitted = await uncommittedOf(repoPath, files);
   if (uncommitted.length === 0) return edited;
-  const records = new Map([
-    ...(await loadEarlierCommitBytes(db, taskId)),
-    ...(await loadCommitBytes(db, taskId)),
-  ]);
+  const earlier = await loadEarlierCommitBytes(db, taskId);
+  const own = await loadCommitBytes(db, taskId);
+  const records = new Map([...earlier, ...own]);
   const runs = [
     ...(await loadEarlierKbReviewBaselines(db, taskId)),
     ...(await loadKbReviewBaselines(db, taskId)),
   ];
   const evidence = newStageEvidence();
   await readReviewPages(repoPath, db, runs, new Set(), [], evidence);
+  const held = personHeldPaths(own, earlier, evidence.movedTo);
   for (const rel of uncommitted) {
-    const left = records.get(rel);
-    if (!isPersonEdits(left)) {
+    if (!held.has(rel)) {
+      const left = records.get(rel);
       if (left && (await heldCommitBytes(repoPath, rel, left)) !== null) continue;
       if (evidence.proven.has(rel)) continue;
     }
@@ -254,14 +254,24 @@ export async function personEditedPaths(
   return edited;
 }
 
-/** The paths a record says carry a person's edits, and wherever their content went. */
+/** The paths carrying a person's edits, and wherever their content went: what this task marked
+ *  (`own`), and on a path this task recorded nothing at, what an earlier onboarding marked. A path
+ *  this task recorded was asked about before it was written (`personEditedPaths`). */
 export function personHeldPaths(
-  records: ReadonlyMap<string, LeftContent>,
+  own: ReadonlyMap<string, LeftContent>,
+  earlier: ReadonlyMap<string, LeftContent>,
   movedTo: ReadonlyMap<string, readonly string[]>,
 ): Set<string> {
-  const held = new Set([...records].filter(([, left]) => isPersonEdits(left)).map(([rel]) => rel));
-  // A Set walks what is added while it is walked, so every chain of moves is followed.
-  for (const rel of held) for (const to of movedTo.get(rel) ?? []) held.add(to);
+  const marked = (records: ReadonlyMap<string, LeftContent>): Set<string> => {
+    const held = new Set(
+      [...records].filter(([, left]) => isPersonEdits(left)).map(([rel]) => rel),
+    );
+    // A Set walks what is added while it is walked, so every chain of moves is followed.
+    for (const rel of held) for (const to of movedTo.get(rel) ?? []) held.add(to);
+    return held;
+  };
+  const held = marked(own);
+  for (const rel of marked(new Map([...earlier, ...own]))) if (!own.has(rel)) held.add(rel);
   return held;
 }
 

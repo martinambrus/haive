@@ -78,6 +78,7 @@ import {
   diskHashes,
   heldCommitBytes,
   holdsContent,
+  loadEarlierCommitBytes,
   loadCommitBytes,
   loadGeneratedWrites,
   PERSON_EDITS,
@@ -265,8 +266,8 @@ function changedFilesWarning(changed: readonly string[]): string {
 
 function heldRemovalsWarning(held: readonly string[]): string {
   return (
-    'Not removed from the repository, since the files holding their content were left out: ' +
-    `${firstTen(held)}. Commit their removal together with those files.`
+    'Not removed from the repository, as they held your uncommitted changes or their content is ' +
+    `in files left out: ${firstTen(held)}. Commit their removal once you have checked that content.`
   );
 }
 
@@ -1448,7 +1449,8 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const commitBytes = await loadCommitBytes(ctx.db, ctx.taskId);
     const byName = [...commitBytes.values()].some((r) => r.writer === undefined);
     const own = new Set(ownFiles);
-    const personHeld = personHeldPaths(commitBytes, evidence.movedTo);
+    const earlierBytes = await loadEarlierCommitBytes(ctx.db, ctx.taskId);
+    const personHeld = personHeldPaths(commitBytes, earlierBytes, evidence.movedTo);
     // A path holding a person's edits reads as changed, whatever a record or a run's window says.
     const leftAt = (rel: string): LeftContent | undefined =>
       personHeld.has(rel)

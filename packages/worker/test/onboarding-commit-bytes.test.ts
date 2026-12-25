@@ -10,10 +10,12 @@ import { COMMIT_BYTES_EVENT, KB_WRITES_EVENT, SKILL_WRITES_EVENT, logger } from 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
+const promote = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+
 vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/step-engine/steps/_global-kb-promote.js')>()),
   clearTaskPromotedDrafts: async () => 0,
-  promoteToGlobalKbDraft: async () => null,
+  promoteToGlobalKbDraft: promote,
 }));
 
 import type { AgentRenderTarget } from '../src/step-engine/steps/onboarding/_agent-templates.js';
@@ -44,6 +46,8 @@ describe('12 commits what each writing step left (T933)', () => {
   let fake: ReturnType<typeof newDb>;
   const taskId = randomUUID();
   const userId = randomUUID();
+  /** The task the steps run as: `taskId`, unless a test plays an earlier onboarding. */
+  let running = taskId;
   const rows = {
     ripgrep: randomUUID(),
     generate: randomUUID(),
@@ -78,7 +82,7 @@ describe('12 commits what each writing step left (T933)', () => {
 
   const ctx = (taskStepId: string): StepContext =>
     ({
-      taskId,
+      taskId: running,
       taskStepId,
       userId,
       repoPath: repo,
@@ -166,7 +170,12 @@ describe('12 commits what each writing step left (T933)', () => {
     sections: [{ heading: 'Overview', body: `About ${id}.` }],
   });
 
-  const acquire = async (llmOutput: Record<string, unknown>, selected: string[] = []) => {
+  const acquire = async (
+    llmOutput: Record<string, unknown>,
+    selected: string[] = [],
+    stack: { framework: string; frameworkMajor: string } | null = null,
+    rerouteGlobal: string[] = [],
+  ) => {
     const output = await knowledgeAcquisitionStep.apply(ctx(rows.knowledge), {
       iteration: 0,
       previousIterations: [],
@@ -181,8 +190,9 @@ describe('12 commits what each writing step left (T933)', () => {
         dbMajor: null,
         packages: [],
         customCode: { include: [], exclude: [] },
+        ...stack,
       },
-      formValues: { selectedTopics: selected, rerouteGlobal: [] },
+      formValues: { selectedTopics: selected, rerouteGlobal },
       llmOutput,
     } as never);
     save(rows.knowledge, output);
@@ -218,7 +228,7 @@ describe('12 commits what each writing step left (T933)', () => {
     });
     fake.insert(schema.cliInvocations, {
       id: invocationId,
-      taskId,
+      taskId: running,
       supersededAt: null,
       durationMs: 1000,
       ...invocation,
@@ -382,6 +392,9 @@ describe('12 commits what each writing step left (T933)', () => {
     repo = await mkdtemp(join(tmpdir(), 'haive-t933-'));
     await cp(seed, repo, { recursive: true });
     fake = newDb();
+    running = taskId;
+    promote.mockReset();
+    promote.mockResolvedValue(null);
     fake.insert(schema.tasks, { id: taskId, userId, repositoryId: null });
     for (const [id, stepId] of [
       [rows.ripgrep, '01_5-ripgrep-config'],
@@ -1052,6 +1065,30 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(leftOutWarnings(out.warnings).join()).toContain(slot);
     });
 
+    const reroute = (rel: string) =>
+      acquire(
+        { placements: [{ path: rel, category: 'anti_pattern', tech: 'drupal' }] },
+        [],
+        { framework: 'drupal', frameworkMajor: '11' },
+        [rel],
+      );
+
+    it('08 moves a clean page to the global KB, and the removal is committed', async () => {
+      promote.mockResolvedValue({ id: randomUUID(), deduped: false });
+      await reroute('other.md');
+      await commit();
+      expect(await headFiles()).not.toContain(other);
+    });
+
+    it('08 moves the page to the global KB, and it stays in the repository', async () => {
+      await add(other);
+      promote.mockResolvedValue({ id: randomUUID(), deduped: false });
+      await reroute('other.md');
+      const out = await commit();
+      expect(await headText(other)).toBe('# Other\n');
+      expect(notRemoved(out.warnings)).toContain(other);
+    });
+
     it('a 09_3 run edits the page and it is left out', async () => {
       await add(other);
       await answeredBy(() => add(other, 'the run wrote this'), 'other.md');
@@ -1099,6 +1136,85 @@ describe('12 commits what each writing step left (T933)', () => {
       await commit();
       expect(await headFiles()).not.toContain(index);
       expect(await headText(other)).toContain('the run wrote this');
+    });
+  });
+
+  describe("a page an earlier, cancelled onboarding found holding a person's edits (T939)", () => {
+    const earlier = randomUUID();
+    const renamed = `${KB}/notes.md`;
+
+    beforeEach(() => {
+      const repositoryId = randomUUID();
+      fake.patch(schema.tasks, taskId, { repositoryId, createdAt: new Date(2026, 0, 2) });
+      fake.insert(schema.tasks, {
+        id: earlier,
+        userId,
+        repositoryId,
+        type: 'onboarding',
+        createdAt: new Date(2026, 0, 1),
+      });
+    });
+
+    /** A 09_3 run of that onboarding that made `edit` and was cancelled before its apply. */
+    const cancelledRun = async (edit: () => Promise<void>) => {
+      running = earlier;
+      const { invocationId } = await dispatch(liveWindow());
+      await edit();
+      fake.patch(schema.cliInvocations, invocationId, { endedAt: new Date() });
+      await tick();
+      running = taskId;
+    };
+
+    it('leaves out a page that run wrote into', async () => {
+      await add(other);
+      await cancelledRun(() => add(other, 'the run wrote this'));
+      await acquire({});
+      const out = await commit();
+      expect(await headText(other)).toBe('# Other\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(other);
+    });
+
+    it('leaves out the name that run moved the page to', async () => {
+      await add(notes);
+      await cancelledRun(() => rename(join(repo, notes), join(repo, renamed)));
+      await acquire({});
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(renamed);
+      expect(files).toContain(notes);
+      expect(leftOutWarnings(out.warnings).join()).toContain(renamed);
+    });
+
+    it('leaves out the page this onboarding moves that name into', async () => {
+      await add(notes);
+      await cancelledRun(() => rename(join(repo, notes), join(repo, renamed)));
+      await acquire({ placements: [{ path: 'notes.md', canonical: 'ARCHITECTURE' }] });
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/ARCHITECTURE.md`);
+      expect(files).toContain(notes);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/ARCHITECTURE.md`);
+    });
+
+    it('commits what this onboarding writes once they committed their edits', async () => {
+      await add(notes);
+      await add(other);
+      await cancelledRun(async () => {
+        await rename(join(repo, notes), join(repo, renamed));
+        await add(other, 'the run wrote this');
+      });
+      await commitAll('mine');
+      const update = (path: string) => ({
+        path,
+        title: 'Notes',
+        sections: [{ heading: 'Overview', body: 'Improved.' }],
+        sourceFiles: [],
+      });
+      await acquire({ updates: [update('notes.md'), update('other.md')] });
+      const out = await commit();
+      expect(await headText(renamed)).toContain('Improved.');
+      expect(await headText(other)).toContain('Improved.');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
     });
   });
 
