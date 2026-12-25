@@ -57,7 +57,14 @@ describe('gitOperationInProgress', () => {
     expect(await gitOperationInProgress(repo)).toBe(false);
   });
 
-  it.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'])(
+  it.each([
+    'MERGE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'rebase-merge',
+    'rebase-apply',
+    'sequencer',
+  ])(
     'reads linked-worktree %s only under an explicitly supplied repository anchor',
     async (marker) => {
       const checkout = join(repo, '.haive', 'worktrees', 'linked');
@@ -67,7 +74,7 @@ describe('gitOperationInProgress', () => {
       });
       expect(await gitOperationInProgress(checkout, repo)).toBe(false);
       const entry = git(checkout, 'rev-parse', '--git-path', marker).trim();
-      if (marker.startsWith('rebase-')) mkdirSync(entry);
+      if (marker.startsWith('rebase-') || marker === 'sequencer') mkdirSync(entry);
       else writeFileSync(entry, git(checkout, 'rev-parse', 'HEAD'));
       expect(await gitOperationMarker(checkout, repo)).toBe(marker);
       expect(await gitOperationInProgress(checkout, repo)).toBe(true);
@@ -103,16 +110,20 @@ describe('gitOperationInProgress', () => {
     expect(await gitOperationInProgress(repo)).toBe(true);
   });
 
-  it.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'])(
-    'names the exact %s marker for diagnostics',
-    async (marker) => {
-      const entry = join(repo, '.git', marker);
-      if (marker.startsWith('rebase-')) mkdirSync(entry);
-      else writeFileSync(entry, git(repo, 'rev-parse', 'HEAD'));
-      expect(await gitOperationMarker(repo)).toBe(marker);
-      expect(await gitOperationInProgress(repo)).toBe(true);
-    },
-  );
+  it.each([
+    'MERGE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'rebase-merge',
+    'rebase-apply',
+    'sequencer',
+  ])('names the exact %s marker for diagnostics', async (marker) => {
+    const entry = join(repo, '.git', marker);
+    if (marker.startsWith('rebase-') || marker === 'sequencer') mkdirSync(entry);
+    else writeFileSync(entry, git(repo, 'rev-parse', 'HEAD'));
+    expect(await gitOperationMarker(repo)).toBe(marker);
+    expect(await gitOperationInProgress(repo)).toBe(true);
+  });
 
   it('sees a merge left open by a conflict', async () => {
     openMerge(repo);
@@ -176,6 +187,55 @@ describe('gitOperationMarker across a real rebase', () => {
     const { dir } = await diverged.copy();
     expect(() => git(dir, 'rebase', '--apply', 'side')).toThrow();
     expect(await gitOperationMarker(dir)).toBe('rebase-apply');
+  });
+});
+
+/** `side` holds a change to `a.txt` then a new file; `main` changes `a.txt` twice then adds one. */
+const sequenced = gitTemplate(async (dir) => {
+  const commit = (file: string, body: string) => {
+    writeFileSync(join(dir, file), `${body}\n`);
+    git(dir, 'add', file);
+    git(dir, 'commit', '-q', '-m', body);
+  };
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@example.com');
+  git(dir, 'config', 'user.name', 'T');
+  git(dir, 'config', 'gc.auto', '0');
+  commit('a.txt', 'base');
+  git(dir, 'checkout', '-q', '-b', 'side');
+  commit('a.txt', 'side');
+  commit('b.txt', 'side file');
+  git(dir, 'checkout', '-q', 'main');
+  commit('a.txt', 'one');
+  commit('a.txt', 'two');
+  commit('c.txt', 'main file');
+});
+
+describe('gitOperationMarker across a multi-commit sequence resolved with git commit', () => {
+  const resolveAndCommit = (dir: string) => {
+    git(dir, 'checkout', '--theirs', 'a.txt');
+    git(dir, 'add', 'a.txt');
+    git(dir, 'commit', '-q', '-m', 'resolved');
+  };
+
+  it.each([
+    ['cherry-pick', ['cherry-pick', 'side~1', 'side']],
+    ['revert', ['revert', '--no-edit', 'HEAD~2', 'HEAD']],
+  ])('reads sequencer between the commits of a %s', async (_name, args) => {
+    const { dir } = await sequenced.copy();
+    expect(() => git(dir, ...args)).toThrow();
+    resolveAndCommit(dir);
+    expect(await gitOperationMarker(dir)).toBe('sequencer');
+  });
+
+  it.each([
+    ['cherry-pick', ['cherry-pick', 'side', 'side~1']],
+    ['revert', ['revert', '--no-edit', 'HEAD', 'HEAD~2']],
+  ])('reads none once the last conflict of a %s is committed', async (_name, args) => {
+    const { dir } = await sequenced.copy();
+    expect(() => git(dir, ...args)).toThrow();
+    resolveAndCommit(dir);
+    expect(await gitOperationMarker(dir)).toBeNull();
   });
 });
 

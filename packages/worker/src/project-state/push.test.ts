@@ -121,6 +121,21 @@ describe('project state push into a feature worktree', () => {
     ).rejects.toThrow('project state push held by open git operation');
     expect(await git(target, ['rev-parse', 'HEAD'])).toBe(before);
   });
+  it('holds a push while a sequence is open in the worktree git dir', async () => {
+    const { source, target } = await fixture();
+    await state(source, ['new/**']);
+    await mkdir(await git(target, ['rev-parse', '--git-path', 'sequencer']));
+    const before = await git(target, ['rev-parse', 'HEAD']);
+    await expect(
+      commitProjectStatePush(tx, {
+        repositoryId: null,
+        sourcePath: source,
+        targetPath: target,
+        identity,
+      }),
+    ).rejects.toThrow('project state push held by open git operation');
+    expect(await git(target, ['rev-parse', 'HEAD'])).toBe(before);
+  });
   it('pushes past a REBASE_HEAD left in the worktree git dir by a finished rebase', async () => {
     const { source, target } = await fixture();
     await state(source, ['new/**']);

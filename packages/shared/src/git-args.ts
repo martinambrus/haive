@@ -164,7 +164,8 @@ export function isBranchName(name: string): boolean {
  *  order they are read. Each is located with `git rev-parse --git-path <entry>` and looked up
  *  directly: `rev-parse --verify` would also resolve a branch or tag of the same name. A live rebase
  *  always has `rebase-merge` or `rebase-apply`, one stopped at an `exec` included, so REBASE_HEAD is
- *  not read: git leaves it behind after a finished rebase. The worker's check and the api's Haive
+ *  not read: git leaves it behind after a finished rebase. `sequencer` covers a multi-commit cherry-pick
+ *  or revert between its commits, where no *_HEAD entry exists. The worker's check and the api's Haive
  *  data status both read this list, so they cannot disagree about what counts as open. */
 export const GIT_OPERATION_STATE_ENTRIES: readonly string[] = [
   'MERGE_HEAD',
@@ -172,4 +173,5 @@ export const GIT_OPERATION_STATE_ENTRIES: readonly string[] = [
   'rebase-apply',
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
+  'sequencer',
 ];

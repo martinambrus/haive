@@ -92,6 +92,21 @@ describe('a partial commit holds while a git operation is open', () => {
     expect(await head(repo)).toBe(before);
   });
 
+  it('a multi-commit cherry-pick resolved with git commit still holds', async () => {
+    const repo = await fixture();
+    await expect(git(repo, ['cherry-pick', 'side', 'HEAD'])).rejects.toThrow();
+    await git(repo, ['checkout', '--theirs', 'a.md']);
+    await git(repo, ['add', 'a.md']);
+    await git(repo, ['commit', '-q', '-m', 'resolved']);
+    await access(path.join(repo, '.git', 'sequencer'));
+    const before = await head(repo);
+    await expect(commitRecorded(repo, PLAN, 'chore: x', GIT_ENV)).rejects.toHaveProperty(
+      'message',
+      'cannot do a partial commit during a cherry-pick or revert',
+    );
+    expect(await head(repo)).toBe(before);
+  });
+
   it('a branch named MERGE_HEAD is not a merge', async () => {
     const repo = await fixture();
     await git(repo, ['branch', 'MERGE_HEAD']);

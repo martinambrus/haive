@@ -354,6 +354,7 @@ function operationWord(entry: string | undefined): string {
   if (entry === 'MERGE_HEAD') return 'merge';
   if (entry === 'CHERRY_PICK_HEAD') return 'cherry-pick';
   if (entry === 'REVERT_HEAD') return 'revert';
+  if (entry === 'sequencer') return 'cherry-pick or revert';
   return 'rebase';
 }
 
