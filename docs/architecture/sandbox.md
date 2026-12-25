@@ -79,7 +79,8 @@ made through connects, plus the vendor that issued it, except for amp, which sig
 that its login reaches that server only (`loginDestinations`, `sandbox/login-destinations.ts`). A volume
 with no label, made before this, counts as the vendor's only, so a row with a custom address logs in
 once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal refuse
-and ask for a new login. Logging in through a row whose addresses differ from the label first removes
+and ask for a new login. Only subscription rows are checked: an `api_key` row still mounts the stored
+login, whatever it connects to. Logging in through a row whose addresses differ from the label first removes
 the volume and makes a labelled one, and is refused while something still mounts it. A task copy
 carries the label too. It is recreated for a row it does not cover, never reused while Docker holds it
 (`cli_auth_busy`), and never synced back into a volume whose label reaches further than its own.

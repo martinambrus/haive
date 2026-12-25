@@ -576,6 +576,17 @@ describe.skipIf(!url)('a login token an older release copied, on PostgreSQL', ()
     ]);
   });
 
+  it('is kept through any number of joins at one address', async () => {
+    let last = await row(GATEWAY);
+    for (let day = 1; day <= 8; day++) {
+      const joined = await row(GATEWAY);
+      const from = { source: 'join', secretName: TOKEN, viaProviderId: last };
+      await wrote(joined, from, `2026-11-2${day}`);
+      last = joined;
+    }
+    expect(await held(last)).toBe(true);
+  });
+
   it('is sent when the row, or one connecting where it does, had it entered', async () => {
     const vendor = await row();
     await copy(vendor, await row(GATEWAY));

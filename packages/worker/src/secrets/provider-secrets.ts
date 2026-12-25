@@ -68,7 +68,8 @@ async function isStrayLogin(
   row: typeof schema.cliProviders.$inferSelect,
   secrets: Record<string, string>,
   before?: Date,
-  hops = 0,
+  // Audit events already followed: every join adds a link, so the path has no natural limit.
+  seen = new Set<string>(),
 ): Promise<boolean> {
   const reaches = (r: typeof row, s: Record<string, string>) =>
     providerKeyDestinations('claude-code', { ...providerPlainEnv(r), ...s });
@@ -86,14 +87,15 @@ async function isStrayLogin(
   });
   const meta = written?.metadata as Record<string, string | undefined> | undefined;
   const from = meta?.viaProviderId ?? meta?.sourceProviderId;
-  if (!written || !from || from === row.id) return false;
+  if (!written || !from || from === row.id || seen.has(written.id)) return false;
   const source = await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, from) });
-  if (!source || hops === 4) return true;
+  if (!source) return true;
   const held = await storedSecrets(db, from, source.authMode);
   const entered = loginDestinations('claude-code', reaches(source, held));
   if (sendsSecretElsewhere(entered, reached)) return true;
   // Then the source's own copy, as it stood when this one was made from it.
-  return isStrayLogin(db, source, held, new Date(written.createdAt.getTime() + 1), hops + 1);
+  const then = new Date(written.createdAt.getTime() + 1);
+  return isStrayLogin(db, source, held, then, seen.add(written.id));
 }
 
 async function storedSecrets(
