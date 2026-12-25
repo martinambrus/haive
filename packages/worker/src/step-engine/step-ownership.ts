@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { CLEAR_STEP_USAGE_STAMP, schema, type Database } from '@haive/database';
@@ -18,6 +19,48 @@ const owned = (id: string) =>
     notInArray(schema.taskSteps.status, ['pending', 'skipped', 'failed']),
   );
 
+type PassFence = { taskId: string; epoch: number };
+
+const passFence = new AsyncLocalStorage<PassFence>();
+
+/** Run a pass so that each owned write it makes also requires its task to be at `epoch`. Without an
+ *  epoch the writes are fenced on the row alone. */
+export function runFencedPass<T>(
+  taskId: string,
+  epoch: number | null | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return epoch == null ? run() : passFence.run({ taskId, epoch }, run);
+}
+
+/** A fenced pass takes the row and then the task in one transaction, so a refused write leaves
+ *  nothing behind. */
+function withPassFence<T>(
+  db: Database | DbHandle,
+  write: (handle: Database | DbHandle, fence: PassFence | undefined) => Promise<T>,
+): Promise<T> {
+  const fence = passFence.getStore();
+  return fence ? db.transaction((tx) => write(tx, fence)) : write(db, undefined);
+}
+
+/** Read FOR SHARE after the row is taken: a Retry takes the step rows before the task, so this order
+ *  cannot cross one, and it waits an epoch bump out before answering. A transaction that holds the
+ *  task row exclusively must therefore not await an owned write on another connection. The epoch
+ *  only: a Cancel moves it, and what a Stop does to a row is the row status's to refuse. */
+async function passHoldsTask(
+  db: Database | DbHandle,
+  rowTaskId: string,
+  fence: PassFence | undefined,
+): Promise<boolean> {
+  if (!fence || fence.taskId !== rowTaskId) return true;
+  const held = await db
+    .select({ id: schema.tasks.id })
+    .from(schema.tasks)
+    .where(and(eq(schema.tasks.id, rowTaskId), eq(schema.tasks.orchestrationEpoch, fence.epoch)))
+    .for('share');
+  return held.length > 0;
+}
+
 /** A terminal transition belongs to this attempt even when it has no usage figures.
  *  Leave an existing finished stamp alone on non-status writes (recaps, warnings, etc.). */
 function stepPatch(patch: PgUpdateSetSource<typeof schema.taskSteps>) {
@@ -32,30 +75,33 @@ function stepPatch(patch: PgUpdateSetSource<typeof schema.taskSteps>) {
 
 /** Every write a pass makes to its row. It lands only while the row is still the pass's own, not
  *  `pending` (a Retry reset it), `skipped` (a Skip took it) or `failed` (a Stop or a cancel ended
- *  it, or the pass already failed it); otherwise it throws StepSupersededError, which
- *  `advanceStep` turns into `superseded`. A new durable attempt also compares the generation
- *  it read, since a Retry and its next claim can restore an owned status in the meantime. */
+ *  it, or the pass already failed it), and, inside a fenced pass, while its task is at the pass's
+ *  epoch; otherwise it throws StepSupersededError, which `advanceStep` turns into `superseded`. A
+ *  new durable attempt also compares the generation it read, since a Retry and its next claim can
+ *  restore an owned status in the meantime. */
 export async function updateOwnedStep(
   db: Database | DbHandle,
   id: string,
   patch: PgUpdateSetSource<typeof schema.taskSteps>,
   expectedGeneration?: number,
 ): Promise<TaskStepRow> {
-  const rows = await db
-    .update(schema.taskSteps)
-    .set(stepPatch(patch))
-    .where(
-      and(
-        owned(id),
-        expectedGeneration == null
-          ? undefined
-          : eq(schema.taskSteps.rerunGeneration, expectedGeneration),
-      ),
-    )
-    .returning();
-  const row = rows[0];
-  if (!row) throw new StepSupersededError(id);
-  return row;
+  return withPassFence(db, async (handle, fence) => {
+    const [row] = await handle
+      .update(schema.taskSteps)
+      .set(stepPatch(patch))
+      .where(
+        and(
+          owned(id),
+          expectedGeneration == null
+            ? undefined
+            : eq(schema.taskSteps.rerunGeneration, expectedGeneration),
+        ),
+      )
+      .returning();
+    if (!row || !(await passHoldsTask(handle, row.taskId, fence)))
+      throw new StepSupersededError(id);
+    return row;
+  });
 }
 
 /** Attempt notes accumulate atomically, each its own markdown paragraph; an explicit reset clears
@@ -98,15 +144,17 @@ export async function appendInvocationStepWarning(
 }
 
 /** Hold a pass's row for the rest of a transaction while it is still the pass's own; false once a
- *  Retry, a Skip or a Stop took it. A Retry writes the steps before the task's epoch, so a hand-off
- *  fenced on the epoch alone can land inside one. */
+ *  Retry, a Skip or a Stop took it, or a fenced pass's task moved to a newer epoch. A Retry writes
+ *  the steps before the task's epoch, so a hand-off fenced on the epoch alone can land inside one. */
 export async function lockOwnedStep(db: Database | DbHandle, id: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: schema.taskSteps.id })
-    .from(schema.taskSteps)
-    .where(owned(id))
-    .for('update');
-  return rows.length > 0;
+  return withPassFence(db, async (handle, fence) => {
+    const [row] = await handle
+      .select({ id: schema.taskSteps.id, taskId: schema.taskSteps.taskId })
+      .from(schema.taskSteps)
+      .where(owned(id))
+      .for('update');
+    return row !== undefined && (await passHoldsTask(handle, row.taskId, fence));
+  });
 }
 
 /** A Retry or Resume supersedes a step's runs in the transaction that takes the step, so a pass

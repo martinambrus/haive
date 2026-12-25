@@ -645,6 +645,13 @@ codex fallback and merge notes stay beside "Attempt 2 ..."), and only a new atte
 switch) clears the column. A RAG index banner still sets or clears the whole column on purpose: it is a snapshot of
 the repository's embedding state, and a healthy run must clear a stale one; it is still an owned write, so a
 superseded pass's banner (after a Retry, Stop or Skip) is refused rather than landing on the row that replaced it.
+The row status alone does not cover a reopen that sets the row `running` again under a new epoch with no new
+generation (a loop Resume, `retry_ai`, a fan-out Resume, the allowance auto-resume) while the pass it replaces
+still runs, so inside a pass that has an epoch (`runFencedPass`, set by `advanceStep`) each owned write and
+`lockOwnedStep` take the row and then read the task FOR SHARE at that epoch, in one transaction (the order a
+Retry takes them). A write that meets a reset in flight holds its row while it waits, so a late sweep that wants
+that row answers 503. A write made for no pass, or for another task's row, is fenced on the status alone, and a
+transaction that holds the task row exclusively must not await an owned write on another connection.
 A run a pass records for its row goes
 the same way (`insertOwnedRun`, at every insert site in step-runner, the merge resolver and the DAG
 executor), and so does a fan-out's reservation: the row is locked while it is still the pass's own,

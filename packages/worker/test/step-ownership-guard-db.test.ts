@@ -9,7 +9,13 @@ import {
   type DbTx,
 } from '@haive/database';
 import type { StepContext } from '@haive/shared/step';
-import { StepSupersededError } from '../src/step-engine/step-ownership.js';
+import {
+  appendStepWarning,
+  insertOwnedRun,
+  lockOwnedStep,
+  StepSupersededError,
+  updateOwnedStep,
+} from '../src/step-engine/step-ownership.js';
 import { advanceStep, buildStepContext } from '../src/step-engine/step-runner.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 
@@ -399,5 +405,235 @@ describe.skipIf(!url)('a module write fenced to the pass making it, on Postgres'
     expect(await writes()).toBe(0);
     const row = await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, stepRowId) });
     expect(row).toMatchObject({ status: 'running', endedAt: null, errorMessage: null });
+  });
+
+  /** The runner's own writes (its row, its runs), which a module never sees. */
+  describe('the writes the runner makes for itself', () => {
+    const run = async (
+      apply: NonNullable<StepDefinition['apply']>,
+      over: { epoch?: number | null } = {},
+    ) => {
+      await setStep({ status: 'pending' });
+      return advanceStep({
+        db,
+        taskId,
+        userId,
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: null,
+        providers: [],
+        runSeq: 0,
+        epoch: 'epoch' in over ? over.epoch : EPOCH,
+        stepDef: stepDef({ apply }),
+      });
+    };
+    const rowNow = async (id = stepRowId) =>
+      (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, id) }))!;
+    const runsNow = async () =>
+      db.select().from(schema.cliInvocations).where(eq(schema.cliInvocations.taskId, taskId));
+    const sendRun = (ctx: StepContext) =>
+      insertOwnedRun(ctx.db, ctx.taskStepId, {
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        mode: 'cli',
+        prompt: 'x',
+      });
+    const refused = (write: Promise<unknown>) =>
+      write.then(
+        () => 'written',
+        (error: unknown) => (error instanceof StepSupersededError ? 'refused' : error),
+      );
+
+    /** A Stop, then a loop Resume or `retry_ai`: the row is `running` again under a new epoch with
+     *  no new generation, while the pass the Stop cut off has not yet noticed. */
+    const stopThenResume = async () => {
+      await setStep({ status: 'failed', endedAt: new Date(), errorMessage: 'stopped' });
+      await setTask({ status: 'failed' });
+      await setStep({ status: 'running', endedAt: null, errorMessage: null });
+      await setTask({ status: 'running', orchestrationEpoch: EPOCH + 1 });
+    };
+
+    it('lets a pass at its task epoch write its row and send its run', async () => {
+      const outcome: unknown[] = [];
+      const result = await run(async (ctx) => {
+        outcome.push(
+          await refused(updateOwnedStep(ctx.db, ctx.taskStepId, { statusMessage: 'on' })),
+        );
+        outcome.push(await refused(sendRun(ctx)));
+        outcome.push(await ctx.db.transaction((tx) => lockOwnedStep(tx, ctx.taskStepId)));
+        return {};
+      });
+      expect(outcome).toEqual(['written', 'written', true]);
+      expect(result.status).toBe('done');
+      expect(await runsNow()).toHaveLength(1);
+    });
+
+    it('refuses every write of a pass whose reopened row is running at a newer epoch', async () => {
+      const outcome: unknown[] = [];
+      const result = await run(async (ctx) => {
+        await stopThenResume();
+        outcome.push(
+          await refused(updateOwnedStep(ctx.db, ctx.taskStepId, { statusMessage: 'x' })),
+        );
+        outcome.push(await refused(appendStepWarning(ctx.db, ctx.taskStepId, 'stale note')));
+        outcome.push(await refused(sendRun(ctx)));
+        outcome.push(await lockOwnedStep(ctx.db, ctx.taskStepId));
+        // A step that takes its row inside its own transaction is fenced the same.
+        outcome.push(await ctx.db.transaction((tx) => lockOwnedStep(tx, ctx.taskStepId)));
+        return {};
+      });
+      expect(outcome).toEqual(['refused', 'refused', 'refused', false, false]);
+      expect(result.status).toBe('superseded');
+      expect(await runsNow()).toHaveLength(0);
+      expect(await rowNow()).toMatchObject({
+        status: 'running',
+        statusMessage: null,
+        warningMessage: null,
+        endedAt: null,
+        output: null,
+      });
+    });
+
+    it.each([
+      ['finishes', async () => ({})],
+      [
+        'fails',
+        async () => {
+          throw new Error('the run the pass was waiting on failed');
+        },
+      ],
+    ])('leaves a reopened row open when the pass it replaced %s', async (_label, end) => {
+      const result = await run(async () => {
+        await stopThenResume();
+        return end();
+      });
+      expect(result.status).toBe('superseded');
+      expect(await rowNow()).toMatchObject({
+        status: 'running',
+        errorMessage: null,
+        endedAt: null,
+        output: null,
+      });
+    });
+
+    it('waits out a Resume in flight, holding only the row it writes, and is refused', async () => {
+      let outcome: unknown;
+      await run(async (ctx) => {
+        let go!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          go = resolve;
+        });
+        let locked!: (pid: number) => void;
+        const holder = new Promise<number>((resolve) => {
+          locked = resolve;
+        });
+        const resume = peer.transaction(async (tx) => {
+          await tx
+            .update(schema.taskSteps)
+            .set({ status: 'running' })
+            .where(eq(schema.taskSteps.id, stepRowId));
+          locked(await backendPid(tx));
+          await gate;
+          // The order a Retry and a Resume take: the step rows, then the task. A write that held
+          // the task while it waited for the row would deadlock here.
+          await tx
+            .update(schema.tasks)
+            .set({ orchestrationEpoch: EPOCH + 1 })
+            .where(eq(schema.tasks.id, taskId));
+        });
+        const pid = await holder;
+        const write = refused(updateOwnedStep(ctx.db, ctx.taskStepId, { statusMessage: 'x' }));
+        try {
+          await waitsOn(pid);
+        } finally {
+          go();
+          await resume;
+        }
+        outcome = await write;
+        return {};
+      });
+      expect(outcome).toBe('refused');
+      expect(await rowNow()).toMatchObject({ statusMessage: null });
+    });
+
+    it('waits out an epoch bump that writes no step row, and is refused', async () => {
+      let outcome: unknown;
+      await run(async (ctx) => {
+        let go!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          go = resolve;
+        });
+        let locked!: (pid: number) => void;
+        const holder = new Promise<number>((resolve) => {
+          locked = resolve;
+        });
+        const bump = peer.transaction(async (tx) => {
+          await tx
+            .update(schema.tasks)
+            .set({ orchestrationEpoch: EPOCH + 1 })
+            .where(eq(schema.tasks.id, taskId));
+          locked(await backendPid(tx));
+          await gate;
+        });
+        const pid = await holder;
+        const write = refused(updateOwnedStep(ctx.db, ctx.taskStepId, { statusMessage: 'x' }));
+        try {
+          await waitsOn(pid);
+        } finally {
+          go();
+          await bump;
+        }
+        outcome = await write;
+        return {};
+      });
+      expect(outcome).toBe('refused');
+      expect(await rowNow()).toMatchObject({ statusMessage: null });
+    });
+
+    it('leaves a write made for no pass, or for another task, to the row status', async () => {
+      const [other] = await db
+        .insert(schema.tasks)
+        .values({
+          userId,
+          type: 'workflow',
+          title: 'other task',
+          status: 'running',
+          orchestrationEpoch: EPOCH + 5,
+        })
+        .returning();
+      const [otherRow] = await db
+        .insert(schema.taskSteps)
+        .values({
+          taskId: other!.id,
+          stepId: STEP_ID,
+          stepIndex: 100,
+          title: STEP_ID,
+          status: 'running',
+        })
+        .returning();
+      let elsewhere: unknown;
+      const unfenced = await run(
+        async (ctx) => {
+          await setTask({ orchestrationEpoch: EPOCH + 1 });
+          await updateOwnedStep(ctx.db, ctx.taskStepId, { statusMessage: 'unfenced' });
+          return {};
+        },
+        { epoch: null },
+      );
+      expect(unfenced.status).toBe('done');
+      await setTask({ orchestrationEpoch: EPOCH });
+      await run(async (ctx) => {
+        elsewhere = await refused(
+          updateOwnedStep(ctx.db, otherRow!.id, { statusMessage: 'theirs' }),
+        );
+        return {};
+      });
+      expect(elsewhere).toBe('written');
+      // A route or a job that runs no pass is fenced on the row alone.
+      await setStep({ status: 'running' });
+      await setTask({ orchestrationEpoch: EPOCH + 1 });
+      await updateOwnedStep(db, stepRowId, { statusMessage: 'no pass' });
+      expect(await rowNow()).toMatchObject({ statusMessage: 'no pass' });
+    });
   });
 });
