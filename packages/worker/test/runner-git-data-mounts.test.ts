@@ -1,5 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lutimesSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -18,6 +27,7 @@ const h = vi.hoisted(() => {
     runs: [] as string[][],
     unreadable: null as string | null,
     snapshotExit: 0,
+    listFails: false,
   };
 });
 
@@ -29,6 +39,10 @@ vi.mock('node:child_process', async (original) => {
   const docker = async (_bin: string, args: string[]) => {
     const [verb, ...rest] = args;
     if (verb === 'ps') {
+      if (!rest.includes('--filter')) {
+        if (h.listFails) throw new Error('docker ps timed out');
+        return reply([...h.containers.keys()].join('\n'));
+      }
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
       return reply(h.containers.has(name) ? 'running\n' : '');
     }
@@ -138,6 +152,7 @@ import { ensureAppRunnerStarted, startAppRunner } from '../src/sandbox/app-runne
 import { ensureDdevStarted, startDdevRunner } from '../src/sandbox/ddev-runner.js';
 import { runDdevControl } from '../src/queues/ddev-control-queue.js';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
+import { RuntimeRunnerReaper } from '../src/sandbox/runtime-runner-reaper.js';
 
 const TASK = '00000000-0000-4000-8000-0000000000d1';
 const ROOT_SUBPATH = 'user-1/repo-1';
@@ -156,6 +171,7 @@ beforeEach(() => {
   h.runs.length = 0;
   h.unreadable = null;
   h.snapshotExit = 0;
+  h.listFails = false;
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
 });
 
@@ -247,5 +263,55 @@ describe('a running runner created with the previous mounts', () => {
       'Saving the database before recreating the runner with updated mounts…',
     );
     expect(lines).toContain('Recreating DDEV with updated runner mounts…');
+  });
+});
+
+describe('the reaper sweep and the mask files of runners', () => {
+  const maskRoot = `${h.root}/wrappers/runner-masks`;
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+  /** A runner's mask directory, last written two hours ago unless `fresh`. */
+  const seed = (name: string, fresh = false) => {
+    mkdirSync(`${maskRoot}/${name}`, { recursive: true });
+    writeFileSync(`${maskRoot}/${name}/0`, '');
+    if (!fresh) utimesSync(`${maskRoot}/${name}`, twoHoursAgo, twoHoursAgo);
+  };
+  const sweep = async () => {
+    const reaper = new RuntimeRunnerReaper({ db: {} as never });
+    const inner = reaper as unknown as { listRunnerContainers: () => Promise<[]> };
+    vi.spyOn(inner, 'listRunnerContainers').mockResolvedValue([]);
+    vi.spyOn(configService, 'getNumber').mockResolvedValue(180);
+    await reaper.sweep();
+  };
+
+  beforeEach(() => {
+    rmSync(maskRoot, { recursive: true, force: true });
+    mkdirSync(maskRoot, { recursive: true });
+  });
+
+  it('removes those of a runner docker no longer has, once an hour old', async () => {
+    seed('haive-gone');
+    seed('haive-kept');
+    seed('haive-booting', true);
+    h.containers.set('haive-kept', {});
+    await sweep();
+    expect(readdirSync(maskRoot).sort()).toEqual(['haive-booting', 'haive-kept']);
+  });
+
+  it('removes a link among them without following it', async () => {
+    const outside = `${h.root}/outside`;
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(`${outside}/0`, 'kept');
+    symlinkSync(outside, `${maskRoot}/haive-link`);
+    lutimesSync(`${maskRoot}/haive-link`, twoHoursAgo, twoHoursAgo);
+    await sweep();
+    expect(readdirSync(maskRoot)).toEqual([]);
+    expect(readFileSync(`${outside}/0`, 'utf8')).toBe('kept');
+  });
+
+  it('removes nothing when docker cannot list its containers', async () => {
+    seed('haive-gone');
+    h.listFails = true;
+    await sweep();
+    expect(readdirSync(maskRoot)).toEqual(['haive-gone']);
   });
 });

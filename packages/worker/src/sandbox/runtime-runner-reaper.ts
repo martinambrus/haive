@@ -14,6 +14,7 @@ import { hasLiveCliInvocation } from '../orchestrator/pause.js';
 import { runnerExecLive, taskRunnerBusy, withRunnersFenced } from './runner-activity.js';
 import { markPreempted } from '../queues/cli-exec/preempt-mark.js';
 import { ownsRuntimeRunner, ownsTaskRunner } from './runtime-runner-ownership.js';
+import { sweepRunnerMaskFiles } from './runner-mounts.js';
 
 const exec = promisify(execFile);
 const log = logger.child({ module: 'runtime-runner-reaper' });
@@ -373,6 +374,7 @@ export class RuntimeRunnerReaper {
       log.info({ id: c.id, taskId: c.taskId, reason }, 'reaped leaked runtime runner');
       reaped += 1;
     }
+    await sweepRunnerMaskFiles().catch((err) => log.warn({ err }, 'runner mask sweep failed'));
     return { scanned: containers.length, reaped };
   }
 

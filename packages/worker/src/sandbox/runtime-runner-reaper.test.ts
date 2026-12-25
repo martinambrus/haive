@@ -9,6 +9,9 @@ import {
   type RunnerContainer,
 } from './runtime-runner-reaper.js';
 
+// The sweep of mask files lists containers; it has its own tests with the mounts.
+vi.mock('./runner-mounts.js', () => ({ sweepRunnerMaskFiles: async () => {} }));
+
 vi.mock('./runner-activity.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   runnerExecLive: async () => false,

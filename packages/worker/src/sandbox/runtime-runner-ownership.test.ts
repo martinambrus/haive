@@ -2,6 +2,7 @@
 vi.mock('./runner-mounts.js', async (original) => ({
   ...(await original<typeof import('./runner-mounts.js')>()),
   buildRunnerRepoMounts: async () => [],
+  sweepRunnerMaskFiles: async () => {},
 }));
 vi.mock('./checkout-identity.js', () => ({
   CHECKOUT_IDENTITY_LABEL: 'haive.checkout.identity',

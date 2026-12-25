@@ -2,7 +2,13 @@ import { execFile } from 'node:child_process';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import { SHARED_VOLUME, logger, volumeName } from '@haive/shared';
-import { ensureDirNoFollow, removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  ensureDirNoFollow,
+  lstatNoFollow,
+  readdirNoFollow,
+  removeNoFollow,
+  writeFileNoFollow,
+} from '@haive/shared/fs-safe';
 import { repoGitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
 import { worktreesBoundary } from '../queues/cli-exec/worktrees-boundary.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
@@ -20,7 +26,10 @@ export const RUNNER_MOUNTS_LABEL = 'haive.runner.mounts';
 /** Bump when the mounts below change: a running runner with another value is replaced. */
 export const RUNNER_MOUNTS_VERSION = '2';
 
-const maskDir = (container: string): string => `runner-masks/${container}`;
+const MASK_ROOT = 'runner-masks';
+const maskDir = (container: string): string => `${MASK_ROOT}/${container}`;
+/** A boot writes its mask files right before `docker run`, so a younger directory may be its. */
+const MASK_SWEEP_MIN_AGE_MS = 60 * 60_000;
 
 /** Every repository mount of the runner `container`. Call it after any previous runner of that name
  *  is removed: it writes the empty files the new one mounts. */
@@ -76,5 +85,25 @@ export async function removeRunnerMaskFiles(container: string): Promise<void> {
     await removeNoFollow(wrapperWorkerRoot(), maskDir(container), { recursive: true });
   } catch (err) {
     log.warn({ err, container }, 'runner mask files could not be removed');
+  }
+}
+
+/** Drop the mask files of runners docker no longer has: the reaper removes a container without
+ *  them, and a task that never ends is never torn down. Rejects, removing nothing, when docker
+ *  cannot list its containers. */
+export async function sweepRunnerMaskFiles(): Promise<void> {
+  const root = wrapperWorkerRoot();
+  const entries = (await readdirNoFollow(root, MASK_ROOT)) ?? [];
+  if (entries.length === 0) return;
+  const { stdout } = await exec('docker', ['ps', '-a', '--format', '{{.Names}}'], {
+    timeout: 15_000,
+  });
+  const present = new Set(stdout.split(/[\s,]+/));
+  for (const { name } of entries) {
+    if (present.has(name)) continue;
+    const entry = await lstatNoFollow(root, maskDir(name));
+    if (entry && Date.now() - entry.stats.mtimeMs >= MASK_SWEEP_MIN_AGE_MS) {
+      await removeRunnerMaskFiles(name);
+    }
   }
 }
