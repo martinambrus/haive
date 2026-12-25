@@ -55,6 +55,8 @@ import {
   stageNamed,
   stagedChanges,
 } from './_stage-paths.js';
+import { backfillRecord, readDiskContent } from '../onboarding-upgrade/01-upgrade-plan.js';
+import { diskHashes, loadGeneratedWrites } from './_stage-record.js';
 import {
   forgetResetRemovals,
   resetRemovalsToStage,
@@ -277,19 +279,63 @@ async function completeLegacyOnboardingContext(
   return result as unknown as TemplateRenderContext;
 }
 
+type ArtifactRow = typeof schema.onboardingArtifacts.$inferSelect;
+
+/** A manifest path 07 did not write: what is there, and whether it is exactly what an earlier run
+ *  of the task wrote. */
+interface LeftAlone {
+  rendering: ExpandedRendering;
+  disk: { content: string; hash: string };
+  holdsEarlierWrite: boolean;
+}
+
+/** What the row of such a path says, from the repository's rows for it: it describes the bytes on
+ *  disk, and claims them as Haive's only where Haive wrote them, since a reset deletes by
+ *  `writtenHash`. */
+function leftAloneRecord({ rendering, disk, holdsEarlierWrite }: LeftAlone, prior: ArtifactRow[]) {
+  const onDisk = { writtenContent: disk.content, lastObservedDiskHash: disk.hash };
+  const carry = (row: ArtifactRow) => ({
+    ...onDisk,
+    templateContentHash: row.templateContentHash,
+    templateSchemaVersion: row.templateSchemaVersion,
+    writtenHash: row.writtenHash,
+    userModified: row.writtenHash !== disk.hash,
+  });
+  const live = prior.find((r) => r.supersededAt === null);
+  // The live row first: it holds what the person decided about these bytes ("Keep my edits").
+  if (live && (live.writtenHash === disk.hash || live.lastObservedDiskHash === disk.hash)) {
+    return carry(live);
+  }
+  // Other sources may name bytes Haive did not write in `writtenHash`.
+  const [written] = prior
+    .filter((r) => r.source === 'onboarding' || r.source === 'upgrade')
+    .filter((r) => r.writtenHash === disk.hash)
+    .sort((a, b) => b.generatedAt.getTime() - a.generatedAt.getTime());
+  if (written) return carry(written);
+  if (holdsEarlierWrite) {
+    return {
+      ...onDisk,
+      templateContentHash: disk.hash,
+      writtenHash: disk.hash,
+      userModified: false,
+    };
+  }
+  return live ? carry(live) : backfillRecord(rendering, disk);
+}
+
 /** Record onboarding_artifacts rows. Runs
  *  always (not gated by the commit checkbox) so versioning is in place even
  *  when the user defers committing. Idempotent on re-runs: upstream step
  *  machine guarantees 12-post-onboarding.apply runs once per task. `renderCtx` is
  *  built from `detect`, step 07's output; both are null where 07 left none.
- *  `agentRulesOverride` is the override 07 wrote the AGENTS.md region from (its
- *  apply output; absent reads as the default rules). */
+ *  `generated` is 07's apply output: the paths it left alone, and the override it wrote the
+ *  AGENTS.md region from (absent reads as the default rules). */
 async function recordOnboardingArtifacts(
   ctx: StepContext,
   detect: GenerateFilesDetect | null,
   renderCtx: TemplateRenderContext | null,
   renderedCtx: TemplateRenderContext | null = renderCtx,
-  agentRulesOverride?: string | null,
+  generated: GenerateFilesApply | null = null,
 ): Promise<{
   rowsWritten: number;
   warnings: string[];
@@ -385,7 +431,7 @@ async function recordOnboardingArtifacts(
   // artifact row. diskPath 'AGENTS.md' carries no other live artifact row, so the
   // (repository_id, disk_path) unique index stays satisfied. The row records the
   // region on disk, which 07 leaves alone when it exists and overwrite is off.
-  const cliRulesBlock = buildRepoCliRulesBlock(agentRulesOverride);
+  const cliRulesBlock = buildRepoCliRulesBlock(generated?.agentRulesOverride);
   let retireCliRulesRow = false;
   if (cliRulesBlock) {
     const read = await readAgentsRulesRegion(ctx.repoPath);
@@ -443,6 +489,24 @@ async function recordOnboardingArtifacts(
     bundleItemId: extractBundleItemId(r.templateId),
   }));
 
+  // A file 07 left alone holds other bytes than this render, so its row is not the render's.
+  const leftPaths = new Set([...(generated?.leftAsIs ?? []), ...(generated?.olderWrites ?? [])]);
+  const writes = leftPaths.size > 0 ? await loadGeneratedWrites(ctx.db, ctx.taskId) : undefined;
+  const leftAlone = new Map<string, LeftAlone>();
+  for (const r of expanded) {
+    if (r.templateKind === CLI_RULES_TEMPLATE_KIND || !leftPaths.has(r.diskPath)) continue;
+    const { content, hash } = await readDiskContent(ctx.repoPath, r.diskPath);
+    if (content === null || hash === null || hash === r.writtenHash) continue;
+    // 12 runs long after 07, so only the exact bytes of a recorded write are still Haive's.
+    const written = writes?.get(r.diskPath)?.raw;
+    leftAlone.set(r.diskPath, {
+      rendering: r,
+      disk: { content, hash },
+      holdsEarlierWrite:
+        written !== undefined && (await diskHashes(ctx.repoPath, r.diskPath))?.raw === written,
+    });
+  }
+
   // Defensive supersede + insert, the same shape and for the same reason as `02-upgrade-apply`:
   // a live row already standing at one of these paths collides on the
   // `(repository_id, disk_path) WHERE superseded_at IS NULL` unique index and fails the step.
@@ -486,6 +550,18 @@ async function recordOnboardingArtifacts(
       throw new Error(
         'Repository context changed after onboarding files were planned. Retry generation.',
       );
+    const prior =
+      leftAlone.size > 0
+        ? await tx
+            .select()
+            .from(schema.onboardingArtifacts)
+            .where(
+              and(
+                eq(schema.onboardingArtifacts.repositoryId, repositoryId),
+                inArray(schema.onboardingArtifacts.diskPath, [...leftAlone.keys()]),
+              ),
+            )
+        : [];
     if (supersedePaths.length > 0) {
       await tx
         .update(schema.onboardingArtifacts)
@@ -498,7 +574,14 @@ async function recordOnboardingArtifacts(
           ),
         );
     }
-    await tx.insert(schema.onboardingArtifacts).values(rows);
+    await tx.insert(schema.onboardingArtifacts).values(
+      rows.map((row) => {
+        const left = leftAlone.get(row.diskPath);
+        if (!left) return row;
+        const ofPath = prior.filter((r) => r.diskPath === row.diskPath);
+        return { ...row, ...leftAloneRecord(left, ofPath) };
+      }),
+    );
     // 07's rows describe what it rendered then. The applicable set describes what renders now:
     // a person's intervening RTK choice takes precedence at this actual, row-locked write.
     const current =
@@ -809,7 +892,6 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     try {
       const genPrev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '07-generate-files');
       const detect = genPrev?.detect ? (genPrev.detect as GenerateFilesDetect) : null;
-      const generatedOverride = (genPrev?.output as GenerateFilesApply | null)?.agentRulesOverride;
       // Derived ahead of the recording, which the project state record below must not depend on.
       renderContext = detect ? buildRenderContext(detect) : null;
       const renderedContext = renderContext;
@@ -838,7 +920,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
         detect,
         renderContext,
         renderedContext,
-        generatedOverride,
+        genPrev?.output as GenerateFilesApply | null,
       );
       artifactRowsWritten = res.rowsWritten;
       warnings.push(...res.warnings);

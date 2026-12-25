@@ -278,6 +278,9 @@ export interface GenerateFilesApply {
   /** Files this run skipped because they already held what it renders, or what an earlier run
    *  recorded writing (12 commits them). Never in `wroteFiles`. */
   alreadyCurrent?: string[];
+  /** The part of `alreadyCurrent` holding what an earlier run wrote rather than this render, so 12
+   *  records what is there. */
+  olderWrites?: string[];
   agentCount: number;
   /** Unmanaged agent definitions moved out of the pick list, when the user asked.
    *  Present only when something moved — a step output is what a later reader has,
@@ -835,6 +838,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
     const skippedFiles: string[] = [];
     const leftAsIs: string[] = [];
     const alreadyCurrent: string[] = [];
+    const olderWrites: string[] = [];
     const appendedFiles: string[] = [];
     const quarantinedAgentFiles: { from: string; to: string }[] = [];
     const wroteFileHashes: Record<string, string> = {};
@@ -859,10 +863,12 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       return normalizeContent(read.data.toString('utf8')) === normalizeContent(contents);
     };
 
+    const holdsEarlierWrite = async (rel: string): Promise<boolean> =>
+      earlier.has(rel) && (await diskHashes(ctx.repoPath, rel))?.raw === earlier.get(rel)?.raw;
+
     /** Whether the disk holds this render, or what an earlier run recorded writing. */
     const holdsOurs = async (rel: string, contents: string): Promise<boolean> =>
-      (await holdsRender(rel, contents)) ||
-      (earlier.has(rel) && (await diskHashes(ctx.repoPath, rel))?.raw === earlier.get(rel)?.raw);
+      (await holdsRender(rel, contents)) || (await holdsEarlierWrite(rel));
 
     const writeIfAllowed = async (rel: string, contents: string): Promise<void> => {
       // A target dir comes from the stored detect payload, which nothing validated.
@@ -880,8 +886,11 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       ) {
         skippedFiles.push(rel);
         // A file holding this render or an earlier run's write is not the person's.
-        if (await holdsOurs(rel, contents)) alreadyCurrent.push(rel);
-        else leftAsIs.push(rel);
+        if (await holdsRender(rel, contents)) alreadyCurrent.push(rel);
+        else if (await holdsEarlierWrite(rel)) {
+          alreadyCurrent.push(rel);
+          olderWrites.push(rel);
+        } else leftAsIs.push(rel);
         return;
       }
       await writeFileNoFollow(ctx.repoPath, rel, contents, { createParents: true });
@@ -1190,6 +1199,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       ...(quarantinedAgentFiles.length > 0 ? { quarantinedAgentFiles } : {}),
       agentRulesOverride,
       ...(alreadyCurrent.length > 0 ? { alreadyCurrent } : {}),
+      ...(olderWrites.length > 0 ? { olderWrites } : {}),
       // LAST on purpose. `maybeEnqueueStepSummary` hands the step-summary model
       // `JSON.stringify(output, null, 2).slice(0, 4000)`, and ~90 paths against a 64-char digest
       // is more than twice that budget on its own — declared last, the slice cuts the hashes and
