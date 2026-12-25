@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { and, eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService, logger } from '@haive/shared';
-import { taskClaimsLockKey } from '@haive/shared/task-claims';
+import { recordTaskClaimRelease, taskClaimsLockKey } from '@haive/shared/task-claims';
 import { selectClaimBatch } from '../src/step-engine/dag-claim-batches.js';
 import { pollLockBarrier } from './support/benchmark-lock-barrier.js';
 import {
@@ -353,6 +353,28 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
       (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, ctx.taskStepId) }))!
         .statusMessage,
     ).toContain('landing');
+  });
+  it('resumes after holders whose pull requests merged, on the commit the forge named', async () => {
+    for (const holder of holders) {
+      await db.insert(schema.taskClaims).values({
+        taskId: holder.taskId,
+        repositoryId: repo,
+        claimedAt: holder.claimedAt,
+      });
+      await db.insert(schema.taskEvents).values({
+        taskId: holder.taskId,
+        eventType: 'task.pr_merged',
+        payload: {
+          version: 1,
+          prUrl: 'https://forge.example/pr/1',
+          claimTenure: holder.claimedAt,
+          mergeCommit: LANDING,
+        },
+      });
+      expect(await recordTaskClaimRelease(db, holder.taskId)).toBe(true);
+    }
+    expect((await advance()).status).toBe('waiting_cli');
+    expect(merge).toHaveBeenCalledTimes(1);
   });
   it('no-landing endings skip sync and still revisit once', async () => {
     await release(0, 'ended_without_landing');

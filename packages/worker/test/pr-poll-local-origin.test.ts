@@ -165,7 +165,11 @@ it('commits the tenure-bound merged observation with PR state before manual fina
     prRemoteUrl: 'https://github.com/acme/app.git',
     resetStep: true,
   });
-  h.state.mockResolvedValue({ state: 'merged', mergedAt: new Date('2026-01-02T00:00:00Z') });
+  h.state.mockResolvedValue({
+    state: 'merged',
+    mergedAt: new Date('2026-01-02T00:00:00Z'),
+    mergeCommit: 'a'.repeat(40),
+  });
   await runPrPollTick(db as never);
   expect(writes[0]).toMatchObject({ prState: 'merged' });
   expect(events).toMatchObject([
@@ -175,6 +179,7 @@ it('commits the tenure-bound merged observation with PR state before manual fina
         version: 1,
         prUrl: 'https://github.com/acme/app/pull/7',
         claimTenure: '2026-01-01 00:00:00.123456',
+        mergeCommit: 'a'.repeat(40),
       },
     },
   ]);

@@ -36,6 +36,22 @@ describe('claim release outcome (Release table)', () => {
       ]),
     ).toMatchObject({ landedCommit: 'c'.repeat(40) });
   });
+  it('create_pr observed merged names the commit the forge landed', () => {
+    const merged = (mergeCommit: unknown) => ({
+      eventType: 'task.pr_merged',
+      payload: { version: 1, prUrl: 'https://forge.example/pr/1', mergeCommit },
+    });
+    expect(claims.deriveTaskClaimRelease('completed', [merged('d'.repeat(40))])).toEqual({
+      outcome: 'landed',
+      landedCommit: 'd'.repeat(40),
+      landedBase: null,
+    });
+    for (const unproven of ['0123456789ab', 'HEAD', 7])
+      expect(claims.deriveTaskClaimRelease('completed', [merged(unproven)])).toMatchObject({
+        outcome: 'landed',
+        landedCommit: null,
+      });
+  });
   it('create_pr observed merged lands even when SHA/base are unavailable', () => {
     expect(
       claims.deriveTaskClaimRelease('completed', [
