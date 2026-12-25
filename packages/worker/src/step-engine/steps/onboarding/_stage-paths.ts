@@ -6,11 +6,14 @@ import { RESOURCE_LIMITS, lstatNoFollow, relUnder, toSafeRel } from '@haive/shar
 import { KB_DIR, LEGACY_KNOWLEDGE_MIGRATIONS } from '@haive/shared/knowledge-paths';
 import { namesGitData } from '@haive/shared/project-state';
 import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { inArray } from 'drizzle-orm';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { GitOperationUnreadableError, gitOperationMarker } from '../../../repo/git-operation.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
-import { loadAgentMoves, loadKbWrites } from './_stage-record.js';
+import { loadAgentMoves, loadKbReviewBaselines, loadKbWrites } from './_stage-record.js';
+import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
 
 const DEFAULT_SKILLS_DIR = '.claude/skills';
@@ -122,12 +125,60 @@ async function collectRepairRemovals(
   }
 }
 
+/** The KB pages a 09_3 agent run changed, for a run that failed or was cancelled before apply
+ *  could record them: a page that differs from the run's baseline and was last written while the
+ *  run was live. Only a run whose end the worker measured (`durationMs`) counts: a restart stamps
+ *  `endedAt` at boot, so its window would take in edits made while the worker was down. */
+async function collectReviewPages(
+  repoPath: string,
+  db: Database,
+  taskId: string,
+  add: Set<string>,
+  warnings: string[],
+): Promise<void> {
+  const baselines = await loadKbReviewBaselines(db, taskId);
+  if (baselines.length === 0) return;
+  try {
+    const runs = await db
+      .select({
+        id: schema.cliInvocations.id,
+        startedAt: schema.cliInvocations.startedAt,
+        endedAt: schema.cliInvocations.endedAt,
+        durationMs: schema.cliInvocations.durationMs,
+      })
+      .from(schema.cliInvocations)
+      .where(
+        inArray(
+          schema.cliInvocations.id,
+          baselines.map((b) => b.invocationId),
+        ),
+      );
+    const current = await snapshotKnowledgeBase(repoPath);
+    for (const { invocationId, baseline } of baselines) {
+      const run = runs.find((r) => r.id === invocationId);
+      const from = run?.startedAt;
+      const to = run?.endedAt;
+      if (!from || !to || run.durationMs === null) continue;
+      for (const [rel, hash] of Object.entries(current)) {
+        if (baseline[rel] === hash) continue;
+        const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+        const written = entry?.stats.mtimeMs;
+        if (written !== undefined && written >= from.getTime() && written <= to.getTime())
+          add.add(rel);
+      }
+    }
+  } catch (err) {
+    warnings.push(`knowledge base review edits were not checked: ${safeErrorMessage(err)}`);
+  }
+}
+
 /** The paths this task's own onboarding steps recorded writing or removing. A directory is never
  *  named: a person's untracked or ignored file beside Haive's is not in any record. */
 export async function collectOnboardingStagePaths(
   repoPath: string,
   db: Database,
   taskId: string,
+  warnings: string[] = [],
 ): Promise<StagePlan> {
   const add = new Set<string>();
   const remove = new Set<string>();
@@ -183,6 +234,7 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
+  await collectReviewPages(repoPath, db, taskId, add, warnings);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {

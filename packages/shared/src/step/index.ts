@@ -270,7 +270,9 @@ export interface LlmInvocationSpec {
    *  the race, it defers one second and prepares a fresh pass, once per checkpoint.
    *  StepPrepareFormError requires allowPreFormDecisionFallback and refuses only this
    *  fresh unqueued reservation, retaining its charge and requiring a real form. */
-  prepareWorkspace?: (args: LlmBuildArgs & { ctx: StepContext }) => Promise<void>;
+  prepareWorkspace?: (
+    args: LlmBuildArgs & { ctx: StepContext; invocationId?: string },
+  ) => Promise<void>;
   /** Retry the LLM phase when apply() throws — for steps whose output is a strict
    *  JSON contract a flaky model intermittently misses (emits prose, an empty turn,
    *  or unparseable JSON). On an apply throw the runner re-enqueues a FRESH cli

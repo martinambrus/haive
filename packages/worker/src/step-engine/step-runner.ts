@@ -1407,7 +1407,12 @@ async function resolveLlmPhase(
   let inPrepareWorkspace = true;
   try {
     if (llmSpec.prepareWorkspace)
-      await llmSpec.prepareWorkspace({ ctx, detected, formValues: formValues ?? {} });
+      await llmSpec.prepareWorkspace({
+        ctx,
+        detected,
+        formValues: formValues ?? {},
+        invocationId: invRow.id,
+      });
     if (params.capturePreparedDispatch)
       await params.capturePreparedDispatch({
         stepId: stepDef.metadata.id,

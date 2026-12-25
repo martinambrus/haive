@@ -3,6 +3,7 @@ import { schema, type Database } from '@haive/database';
 import {
   AGENT_MOVES_EVENT,
   GENERATED_WRITES_EVENT,
+  KB_REVIEW_BASELINE_EVENT,
   KB_WRITES_EVENT,
   normalizeContent,
   sha256Hex,
@@ -141,4 +142,24 @@ export async function loadGeneratedWrites(
     GENERATED_WRITES_EVENT,
   );
   return new Map(payloads.map(({ path, raw, normalized }) => [path, { raw, normalized }]));
+}
+
+export async function recordKbReviewBaseline(
+  ctx: StepContext,
+  invocationId: string,
+  baseline: Record<string, string>,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    KB_REVIEW_BASELINE_EVENT,
+    { invocationId, baseline },
+    'kb baseline could not be recorded for the commit',
+  );
+}
+
+export async function loadKbReviewBaselines(
+  db: Database,
+  taskId: string,
+): Promise<{ invocationId: string; baseline: Record<string, string> }[]> {
+  return loadRecords(db, taskId, KB_REVIEW_BASELINE_EVENT);
 }

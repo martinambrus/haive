@@ -121,7 +121,7 @@ async function resolveStagePlan(
   ownRemoved: readonly string[],
   warnings: string[],
 ): Promise<{ add: string[]; remove: string[]; reset: ResetRemovalPlan }> {
-  const recorded = await collectOnboardingStagePaths(ctx.repoPath, ctx.db, ctx.taskId);
+  const recorded = await collectOnboardingStagePaths(ctx.repoPath, ctx.db, ctx.taskId, warnings);
   const add = new Set<string>([
     ...FIXED_STAGE_PATHS,
     ...EXTRA_RULES_STAGE_PATHS,

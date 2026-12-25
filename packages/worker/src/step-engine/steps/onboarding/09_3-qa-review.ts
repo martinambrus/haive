@@ -5,7 +5,7 @@ import { loadPreviousStepOutput } from './_helpers.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { applyKbWrites, sanitizeKbRelPath, type KbWrite } from './_kb-write.js';
 import { handOverKnowledgeBase, snapshotKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbWrites } from './_stage-record.js';
+import { recordKbReviewBaseline, recordKbWrites } from './_stage-record.js';
 import { updateOwnedStep } from '../../step-ownership.js';
 import type { KnowledgeQaResolveApply } from './09_2-qa-resolve.js';
 
@@ -505,11 +505,12 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
 
   llm: {
     requiredCapabilities: ['tool_use'],
-    prepareWorkspace: async ({ ctx, detected }) => {
+    prepareWorkspace: async ({ ctx, detected, invocationId }) => {
       ctx.throwIfCancelled();
       await handOverKnowledgeBase(ctx.repoPath);
       const d = detected as QaReviewDetect;
       d.kbBefore = await snapshotKnowledgeBase(ctx.repoPath);
+      if (invocationId) await recordKbReviewBaseline(ctx, invocationId, d.kbBefore);
       ctx.throwIfCancelled();
       await updateOwnedStep(ctx.db, ctx.taskStepId, { detectOutput: d });
     },

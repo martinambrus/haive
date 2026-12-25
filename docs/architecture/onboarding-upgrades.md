@@ -205,7 +205,12 @@ finished or failed part-way, also when the later run does not write it again, si
 and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word,
 and a replayed quarantine move keeps the move rules above. 09_3 records every page its agent changed
 before it verifies them, so an edit it refuses is committed too, also when a retried run finds it there
-and changes nothing; an agent run that fails before 09_3's apply records nothing. 07 also lists as
+and changes nothing. 09_3 also keeps the
+knowledge base as it stood before each agent run (`onboarding.kb_review_baseline`, with the invocation
+id), so a run that failed or was cancelled before apply still counts: 12 stages the pages that differ
+from that baseline and were last written between the run's start and its end. Only an end the worker
+measured counts (`duration_ms`), since a restart stamps one at boot that would take in edits made while
+the worker was down, and a page such a run deleted is not attributed. 07 also lists as
 `alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
 earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
 how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
