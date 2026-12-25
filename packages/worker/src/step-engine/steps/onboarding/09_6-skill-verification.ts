@@ -230,10 +230,16 @@ async function listSubSkillFiles(
  *  Returns issue strings prefixed with the filename, empty when valid. */
 async function checkSubSkillFile(repo: string, rel: string, fileName: string): Promise<string[]> {
   const text = await readTextNoFollow(repo, rel);
-  const name = codeSpan(`sub-skills/${fileName}`);
   if (text === null) {
+    const name = codeSpan(`sub-skills/${fileName}`);
     return [`${name}: read failed (absent, unreadable, or reached through a link)`];
   }
+  return subSkillIssues(text, fileName);
+}
+
+/** The issues of a leaf doc's own text. */
+function subSkillIssues(text: string, fileName: string): string[] {
+  const name = codeSpan(`sub-skills/${fileName}`);
   if (text.trim().length === 0) return [`${name}: empty`];
   const issues: string[] = [];
   const parsed = parseSkillMarkdown(text);
@@ -251,6 +257,28 @@ async function checkSubSkillFile(repo: string, rel: string, fileName: string): P
     issues.push(`${name}: body is empty or truncated`);
   }
   return issues;
+}
+
+/** The issues of a SKILL.md's own text. */
+function skillMdIssues(text: string): string[] {
+  const issues: string[] = [];
+  const parsed = parseSkillMarkdown(text);
+  if (!parsed.name) issues.push('frontmatter missing name');
+  if (!parsed.description) issues.push('frontmatter missing description');
+  if (!parsed.hasTitle) issues.push('missing level-1 title heading');
+  if (!parsed.hasOverviewSection) issues.push('missing ## Overview section');
+  return issues;
+}
+
+/** What `checkSkill` would find in a bundle skill holding exactly these bytes. */
+export function renderedSkillIssues(
+  skillMd: string,
+  subSkills: readonly { slug: string; content: string }[],
+): string[] {
+  return [
+    ...skillMdIssues(skillMd),
+    ...subSkills.flatMap((s) => subSkillIssues(s.content, `${s.slug}.md`)),
+  ];
 }
 
 export async function checkSkill(
@@ -289,12 +317,7 @@ export async function checkSkill(
       subSkillCount: 0,
     };
   }
-  const issues: string[] = [];
-  const parsed = parseSkillMarkdown(text);
-  if (!parsed.name) issues.push('frontmatter missing name');
-  if (!parsed.description) issues.push('frontmatter missing description');
-  if (!parsed.hasTitle) issues.push('missing level-1 title heading');
-  if (!parsed.hasOverviewSection) issues.push('missing ## Overview section');
+  const issues = skillMdIssues(text);
 
   const subSkillFiles = await listSubSkillFiles(repo, skillsDir, skillId);
   const subSkillCount = subSkillFiles.length;

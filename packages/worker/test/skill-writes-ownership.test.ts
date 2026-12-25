@@ -699,6 +699,18 @@ describe('09_5b restores a bundle skill from its spec (T942)', () => {
     expect(out.degradedNote).toContain('`shipped` (its bundle source cannot be read)');
   });
 
+  it('leaves a skill whose bundle source fails the check itself, and says so', async () => {
+    await recorded('shipped', '# Broken\n');
+    bundle.ids = ['shipped'];
+    bundle.specs = [{ ...skill('shipped'), description: '' }];
+    const { out } = await run();
+    for (const dir of DIRS) expect(await read(`${dir}/shipped/SKILL.md`)).toBe('# Broken\n');
+    expect(out.repaired).toEqual([]);
+    expect(out.stillFailing).toEqual(['shipped']);
+    expect(out.degradedNote).toContain('`shipped` (bundle source fails verification: left as is)');
+    expect(out.summary).not.toContain('restored');
+  });
+
   it('keeps a hand-written skill of a bundle id', async () => {
     await put('.claude/skills/shipped/SKILL.md', MINE);
     bundle.ids = ['shipped'];

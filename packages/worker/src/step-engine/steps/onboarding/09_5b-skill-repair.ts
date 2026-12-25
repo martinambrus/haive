@@ -56,6 +56,7 @@ import {
   listSkillDirs,
   loadBundleSkillIds,
   readDiskSkillSummaries,
+  renderedSkillIssues,
 } from './09_6-skill-verification.js';
 
 const DEFAULT_PROJECT_SKILLS_DIR = '.claude/skills';
@@ -541,6 +542,22 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     const bundleSpecs = new Map((await loadBundleSkills(ctx)).map((s) => [s.id, s]));
     const restored: string[] = [];
     const unreadable: string[] = [];
+    const sourceFails: string[] = [];
+    // A bundle skill left unrestored: one that is not Haive's is reported as that first.
+    const leaveBundle = async (failing: FailingSkill, into: string[]): Promise<void> => {
+      const reason = await whyNotHaives(
+        ctx.repoPath,
+        targetDirs,
+        failing.skillId,
+        await loadHaiveSkillHashes(ctx.db, ctx.taskId),
+      );
+      if (reason !== null) {
+        refused.push({ skillId: failing.skillId, reason, issues: failing.issues });
+        return;
+      }
+      stillFailing.push(failing.skillId);
+      into.push(failing.skillId);
+    };
 
     // Before the first write: what each index must hold to have nobody's edit in it.
     const diskIndexes = new Map<string, string | undefined>();
@@ -562,18 +579,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       if (isBundle) {
         const spec = bundleSpecs.get(failing.skillId);
         if (!spec) {
-          const reason = await whyNotHaives(
-            ctx.repoPath,
-            targetDirs,
-            failing.skillId,
-            await loadHaiveSkillHashes(ctx.db, ctx.taskId),
-          );
-          if (reason !== null) {
-            refused.push({ skillId: failing.skillId, reason, issues: failing.issues });
-          } else {
-            stillFailing.push(failing.skillId);
-            unreadable.push(failing.skillId);
-          }
+          await leaveBundle(failing, unreadable);
           continue;
         }
         entry = spec;
@@ -620,6 +626,11 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
+      // Restoring bytes that fail the check would only fail verification again.
+      if (isBundle && renderedSkillIssues(skillMd, renderedSubs).length > 0) {
+        await leaveBundle(failing, sourceFails);
+        continue;
+      }
       // Asked again here, with fresh records: a person may have edited while the agent ran.
       const { written, left } = await replaceHaiveSkill(
         ctx,
@@ -693,17 +704,17 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
             .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
             .join('; ')}`
         : '';
+    const notRestored = [
+      ...unreadable.map((id) => `${codeSpan(id)} (its bundle source cannot be read)`),
+      ...sourceFails.map((id) => `${codeSpan(id)} (bundle source fails verification: left as is)`),
+    ];
     const degradedNote =
       [
         refusalNote,
         miningLossNote('skill repair', outcomes),
         notRepairedNote,
         ...savedNotes,
-        unreadable.length > 0
-          ? `Not restored: ${unreadable
-              .map((id) => `${codeSpan(id)} (its bundle source cannot be read)`)
-              .join('; ')}.`
-          : '',
+        notRestored.length > 0 ? `Not restored: ${notRestored.join('; ')}.` : '',
         keptReadmeNote(keptReadmeDirs),
       ]
         .filter(Boolean)

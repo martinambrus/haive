@@ -332,11 +332,12 @@ upgrade recorded). For 09_5 and 11d a skill nothing stands at, or one already ho
 to be written, needs no record. Any other skill is left as it is and reported: 09_5 lists it in
 `notWritten` and counts its capability as covered, 09_5b and the 09_6 gate list it as not written by
 Haive, and 11d drops it before it asks an agent. 09_5b restores a failing bundle skill from its
-bundle spec, never from an agent's reply. A save made while 09_5b works is safe too: it renames each
-old directory aside, judges what it moved, and deletes it file by file only while the bytes still
-match. Otherwise the directory goes back, or stays as `<id>-kept-<time>` when the name was taken
-meanwhile. A run that died leaves `.<id>.haive-old-*` (what was there) and `.<id>.haive-new-*`
-beside the skill, which no skill listing includes.
+bundle spec, never from an agent's reply, and leaves it as is when the spec itself would fail the
+check. A save made while 09_5b works is safe too: it renames each old directory aside, judges what
+it moved, and deletes it file by file only while the bytes still match. Otherwise the directory goes
+back, or stays as `<id>-kept-<time>` when the name was taken meanwhile. A run that died leaves
+`.<id>.haive-old-*` (what was there) and `.<id>.haive-new-*` beside the skill, which no skill
+listing includes.
 
 A skills `README.md` follows the same rule by the hashes recorded for it
 (`onboarding.skill_index_writes` and the README hashes of step outputs), and one holding exactly what
