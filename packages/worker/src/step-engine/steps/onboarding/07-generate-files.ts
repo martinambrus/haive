@@ -299,6 +299,8 @@ export interface GenerateFilesApply {
    *  existed must still be readable. It then carries no hash and the reset falls back to the
    *  path claim, which is exactly the behaviour that shipped before this field. */
   wroteFileHashes?: Record<string, string>;
+  /** What earlier runs recorded writing at paths this run did not; the reset claims them. */
+  earlierWrites?: Record<string, string>;
   /** The repository's rules override this run rendered the AGENTS.md region from: read live when it
    *  wrote it, null for none (the default rules), '' for an empty one (no region). 12 records the
    *  region from it, so what it records is what was written even if the override moved since.
@@ -1175,6 +1177,11 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       },
       'generate-files apply complete',
     );
+    const earlierWrites = Object.fromEntries(
+      [...earlier]
+        .filter(([rel]) => !(rel in wroteFileHashes))
+        .map(([rel, hashes]) => [rel, hashes.normalized]),
+    );
     return {
       wroteFiles: [...wroteFiles, ...appendedFiles],
       skippedFiles,
@@ -1188,6 +1195,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       // is more than twice that budget on its own — declared last, the slice cuts the hashes and
       // keeps the fields the recap is actually about.
       ...(Object.keys(wroteFileHashes).length > 0 ? { wroteFileHashes } : {}),
+      ...(Object.keys(earlierWrites).length > 0 ? { earlierWrites } : {}),
     };
   },
 };

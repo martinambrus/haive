@@ -1615,6 +1615,9 @@ export function collectWrittenCliContent(
           claimPath(rel, typeof hash === 'string' ? hash : null);
         }
       }
+      // What a run of 07 before a Retry wrote, and the last one only skipped.
+      const earlier = (step.output as { earlierWrites?: unknown } | null)?.earlierWrites;
+      for (const [rel, hash] of Object.entries(hashTable(earlier))) claimPath(rel, hash);
     } else if (step.stepId === WORKFLOW_SKILL_STEP_ID) {
       // Only for a task whose worktree was MERGED — until then these writes live in the
       // worktree and the repository root still holds what onboarding put there.
