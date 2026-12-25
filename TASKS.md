@@ -1762,7 +1762,7 @@ If step 08 is retried before the onboarding commit, step 12 stages only the late
 
 ### T923 · FNF[onboarding-commit] · onboarding commit leftovers found by T920
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:05Z · (stacked on `fix/t920-retry-paths`) · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
+status: BUILT, pushed `fix/t923-onboarding-commit` head `4ca6ec23a`, no PR yet (stacked: main <- 1668 <- T911 <- T920 <- T923) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:54Z · item 1 fixed (a file 07 left alone gets a row for the bytes on disk; upgrade then offers the newer render), item 2 fixed with limits (removal staged only when the failed run has a measured window and the next dispatch already lacks the page), item 3 CLOSED by design (a local review note); session red 12/77 on unfixed source, green 77/77; follow-ups in T927 · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
 
 PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
@@ -1770,6 +1770,19 @@ PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 2. A KB page deleted by a 09_3 run that failed or was cancelled is not committed as a removal (`onboarding/_stage-paths.ts` ~:131): a deletion leaves no file time to attribute (limit of T920 item 2).
 3. Check intent: `.claude/onboarding-review.md` (`onboarding/11-final-review.ts` ~:254) is never committed by step 12, retry or not.
    Reproduce item 1 on a fixture first.
+
+### T927 · FNF[onboarding-record] · onboarding artifact rows and stage list leftovers found by T923
+
+status: open · open 2026-12-25 · kind: fix bundle · found: T923 driver (code read; items 1-3 connected, 4-6 not reproduced) · priority: P4 · ships after T923
+
+Paths under `packages/worker/src/step-engine/steps/`; all PRE-EXISTING against main or the T911/T920 stack:
+
+1. `onboarding/12-post-onboarding.ts` ~:323: repositories recorded by the old code keep a row naming the current render over an older file; with no history row, re-onboarding carries it forward and nothing repairs it.
+2. `onboarding/_stage-paths.ts` ~:238 (T911 stack): 12 stages `alreadyCurrent` files without re-checking their bytes, so a person's edit between 07 and 12 is committed. Main does the same for `wroteFiles` (~:154), so fix both together: stage only bytes 07 rendered or recorded.
+3. `onboarding/_stage-paths.ts` ~:178 (T920 stack): a failed 09_3 run's rename is not committed; on a first onboarding with untracked pages neither name reaches HEAD.
+4. `onboarding/12-post-onboarding.ts` ~:401: rows are recorded for bundle items onboarding never writes, so a person's file there is never offered the bundle version.
+5. `onboarding/12-post-onboarding.ts` ~:472: rows use the render at step 12, so a deploy between 07 and 12 marks an older written file as current.
+6. `template-manifest.ts` ~:187 (low): the agents index render drops unknown agent ids while 07 writes a stub, so the README row can differ from the file.
 
 ### T924 · FNF[rag-input-limits] · Learning trim is quadratic after a newline run; a long repository path may fail the RAG unique index
 
