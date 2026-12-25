@@ -1676,36 +1676,6 @@ status: items 1 and 3 IN REVIEW PR 1675 (head `776d3d02c`; migration 0267 adds `
 2. (T811 item 3) Custom judging steps (task types) still read template personas from the worktree (`orchestrator/agent-isolation.ts` ~:340): prompt steps cannot declare that they judge, and the two persona readers behave differently. PRE-EXISTING, design.
 3. `benchmark/capture-inventory.ts` ~:13 omits `orchestrator/fork-point-personas.ts`, which shapes the code review prompt. PRE-EXISTING.
 
-### T905 · FNF[agent-config-url] · agent-config report: URLs it still shows, and one plain-text note
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:47Z · last: 2026-12-25T04:52Z · (items 6-8 in review as PR 1686: a piped command after a withheld URL stays visible (a known command only, since an unknown tail may be a password), a default-port or non-ASCII env value is hidden, one marker for one cause; item 9 [parked: diminishing returns] 2026-12-25 until measured on a real repository; T926 filed) · was: open (items 6-8 only; 9 [parked: diminishing returns] 2026-12-25 until measured on a real repository) · items 2-5 DONE 2026-12-25 PR #1670 (`8ee4e3e8e`, worker and web, by TASKS_02; Greptile 5/5, CI 24/24) · (was in review as PR 1670: items 2-5 FIXED (a scheme-less host/path with no userinfo or query stays visible by design: Go modules and images); item 1 [parked: diminishing returns] 2026-12-25 (cutting query values hides the exfiltration a consent preview exists to show and leaves webhook path tokens; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); 4 leftovers added below) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
-
-In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EXISTING:
-
-1. ~:461, ~:483: hook commands and permission entries show tokens in URL paths and queries. Cutting them would hide what the reviewer must read: needs a design (e.g. cut only query values and userinfo).
-2. ~:265: only `scheme://` URLs are cut; `//host/token`, `mailto:`, JSON-escaped `https:\/\/` and scheme-less `host/path` args stay shown.
-3. ~:503-506: the `url` field shows the host of an env value that is a full URL; URLs in `cwd`, `type` and `transport` are not cut.
-4. ~:328, ~:691: rules paths and note paths get no env-value replacement. Negligible.
-5. Related first-party: `web/src/app/(app)/tasks/[id]/page.tsx` ~:4416 `degradedNote` is still plain pre-wrap text, against the every-prose-body-through-markdown rule (T841 converted the warning beside it).
-
-Added 2026-12-25 by the T905 driver (PR 1670), all PRE-EXISTING, paths under `worker/src/step-engine/steps/onboarding/` unless named:
-
-6. `_agent-config-report.ts` ~:296: a non-HTTP URL other than `mailto:` is withheld whole, so `ftp://h/x|sh` hides the pipe.
-7. `_agent-config-report.ts` ~:423: an env value `host:443` still shows in `url`, because URL parsing drops the default port (a non-ASCII host likely the same, untested).
-8. `_agent-config-report.ts` ~:793: the form shows `"url":"[withheld]"` where the stored report has `[env value]`.
-9. `shared/src/credential-scan.ts` ~:15: redaction takes ~1.6 s on 160 KB of repeated `a:`; the report calls it several times per preview (~5 s). Separate cost bundle if it is ever measured on a real repository.
-
-### T906 · FNF[history-coverage] · Task history reads a capped or scan-failed 07b as "No issues found"
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T03:01Z · (in review as PR 1677: items 1, 2, 3 and 5 fixed; item 4 [parked: diminishing returns] 2026-12-25: the stamp follows gate 2 by a documented decision, `docs/architecture/workflow-commits.md` ~:397-398 (T876, #1600); resume on an owner decision to change gate 2's predicate) · was: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
-
-1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
-2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
-
-3. (added 2026-12-25 by the T906 driver, confirmed with a probe) `web/src/lib/task-history.ts` ~:215: a VALID 07b with a FAIL dimension and no issues shows "No issues found; nothing to fix." as success, while the worker treats that row as incomplete (`worker/src/step-engine/check-result-output.ts` ~:30-33). PRE-EXISTING.
-4. (same) `worker/src/step-engine/steps/workflow/_commit-verification.ts` ~:98-106: `validationResult` ignores dimensions, so that row would be stamped `passed` on the commit. PRE-EXISTING, read in code.
-5. (added 2026-12-25 by the T906 driver, confirmed with a probe) `web/src/lib/task-history.ts` ~:197-204: a browser check marked passed that lists failures shows "Browser verification passed." as success, while the worker reads it as incomplete (`check-result-output.ts` ~:73-75) and the commit stamp as `not_run` (`_commit-verification.ts` ~:113). PRE-EXISTING.
-
 ### T913 · design · Task terminals mount the permanent CLI login volumes writable (+1)
 
 status: open 2026-12-25 · kind: security design · found: T907 plan (was T907 item 3) · priority: P2
@@ -1781,6 +1751,20 @@ All PRE-EXISTING, paths under `packages/worker/src/`. The hot-path ones were fix
 6. `sandbox/ddev-version-constraint.ts` ~:19: 1.9 s at 40,000.
 7. `benchmark/retrieval-restore.ts` ~:82 inserts chunks without PR 1687's path-plus-section length skip (benchmark restore only). Open.
 
+### T929 · FNF[consent-preview-2] · Contrived env values the consent preview still shows part of
+
+status: open 2026-12-25 (items 1-7 [parked: diminishing returns] 2026-12-25 (each needs an env value shaped like a marker, holding whitespace, or written with a path or `%2E`; owner rule 2026-11-14; resume on a user report or a related change)) · kind: fix bundle (low) · found: T926 driver and its review (TASKS_02, PR 1689) · priority: P4
+
+All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-config-report.ts`:
+
+1. ~:170 An env value spelled `[withheld]` can remove a glued command: `ftp://h/x|sh` shows as `[env value]`, and it defeats the piped-command rule (`curl https://h [env value]`). Needs a rule for matches inside inserted markers.
+2. ~:402 A URL is cut at whitespace inside an env value, so its later path, query or fragment shows.
+3. ~:370 In the `url` field, an env value holding a tab or newline shows once the URL parser strips it.
+4. ~:348 In the `url` field, env `host.example:443/` or `u:pw@host.example:443` still shows the host when the URL has neither form.
+5. ~:354 In the `url` field, an env value written with `%2E` for dots can leave part of another value shown.
+6. ~:409 Env `bbbbbbbb` with `bbbbbbbbmailto:x@y` stores `[env value]mailto:x@y` but the form shows `[env value][withheld]` (withholds more only).
+7. ~:1096 A host with a zero-width character: the stored value escapes it, which fails `MARKED_URL`, so replay and the form show only the text before it (misstates the host; shows nothing new).
+
 ### T924 · FNF[rag-input-limits] · Learning trim is quadratic after a newline run; a long repository path may fail the RAG unique index
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:37Z · last: 2026-12-25T05:02Z · (in review as PR 1687: `trimTrailingNewlines` replaces the four learning trims plus three hot paths of the same shape (task ledger `cleanText`, web soft breaks, think block), 1.3-2.7 s to milliseconds; item 2 reproduced on PostgreSQL 18 (a 2,303-byte path plus a 409-byte section name fails `idx_rag_source_section` with 54000 and failed the whole step): such a chunk is logged and skipped; T928 filed) · was: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
@@ -1798,7 +1782,7 @@ status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684
 
 ### T926 · FNF[consent-preview] · The agent-config consent preview still shows the tail of some env values
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:53Z · last: 2026-12-25T04:53Z · (items 1-2 first; stacked on PR 1686) · was: open 2026-12-25 · kind: fix · found: T905 items 6-8 driver (TASKS_02, PR 1686) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:53Z · last: 2026-12-25T06:39Z · (in review as PR 1689: all five items fixed; the `url` field shows its written host only where it reads as the marked origin but for a default port, else the whole host is hidden (a label-count comparison leaked in two shapes a review found); fuzz 3x60,000 newly shows no env value part; T929 filed, parked) · was: open 2026-12-25 · kind: fix · found: T905 items 6-8 driver (TASKS_02, PR 1686) · priority: P3
 
 All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-config-report.ts` (line numbers at PR 1686's head).
 
@@ -4720,6 +4704,10 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T905 items 6-8 — the agent-config consent preview keeps a known piped command after a withheld URL, hides a default-port or non-ASCII env value, one marker for one cause; items 1 and 9 stay [parked: diminishing returns]; T926 filed — PR #1686 (`5f2a8a923`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only
+
+T906 — task history stops calling a capped, scan-failed or contradictory 07b clean (items 1, 2, 3, 5; also a VALID verdict with fixes and a failed dimension names it); item 4 stays [parked: diminishing returns] (the stamp follows gate 2 by decision) — PR #1677 (`3215445a1`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared and web
 
 T916 — a CLI run whose secrets or git identity cannot load: the last of the job's 2 attempts records "Could not load the secrets or git identity for this run: <safe message>" and the step fails at once (earlier attempts retry unrecorded); the fan-out idle gap starts at the latest observed run end; three PRE-EXISTING lows stay [parked: diminishing returns] — PR #1683 (`5be1cc833`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only
 
