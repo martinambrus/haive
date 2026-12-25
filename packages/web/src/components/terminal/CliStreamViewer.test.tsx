@@ -79,29 +79,20 @@ describe('CliStreamViewer empty Stop result (#395)', () => {
 });
 
 describe('CliStreamViewer think body cost', () => {
-  it('stays linear on a long newline run inside a think block', () => {
-    const SMALL = 10_000;
-    const LARGE = 80_000;
-    const draw = (n: number) =>
-      createRenderer(() => (
-        <CliStreamViewer
-          taskId="t1"
-          invocationId="i1"
-          staticOutput="x"
-          staticCleanOutput={`<think>a${'\n'.repeat(n)}b</think>`}
-        />
-      ));
-    const best = (n: number) =>
-      Math.min(
-        ...[0, 1, 2].map(() => {
-          const start = performance.now();
-          draw(n);
-          return performance.now() - start;
-        }),
-      );
-    const shown = textOf(draw(SMALL).tree());
-    expect(shown).toContain('Thinking');
-    expect(shown).toContain(`a${'\n'.repeat(SMALL)}b`);
-    expect(best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(best(SMALL), 5));
-  }, 120_000);
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long newline run inside a think block and drops the trailing one', () => {
+    const body = `a${'\n'.repeat(320_000)}b`;
+    const view = createRenderer(() => (
+      <CliStreamViewer
+        taskId="t1"
+        invocationId="i1"
+        staticOutput="x"
+        staticCleanOutput={`<think>${body}\n\n</think>`}
+      />
+    ));
+    const shown = textOf(view.tree());
+    expect(shown.includes('Thinking')).toBe(true);
+    expect(shown.includes(body)).toBe(true);
+    expect(shown.includes(`${body}\n`)).toBe(false);
+  });
 });

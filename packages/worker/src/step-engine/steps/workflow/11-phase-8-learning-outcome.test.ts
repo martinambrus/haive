@@ -776,22 +776,12 @@ describe('behavior fixture', () => {
 });
 
 describe('staged investigation compare cost', () => {
-  it('stays linear on a long newline run in the staged investigation', async () => {
-    const SMALL = 10_000;
-    const LARGE = 80_000;
-    const once = async (n: number) => {
-      io.files.clear();
-      const s = setup();
-      io.files.set('.haive/learning-drafts/investigation.md', `a${'\n'.repeat(n)}b`);
-      const start = performance.now();
-      await phase8LearningStep.apply(s.ctx, s.args);
-      const elapsed = performance.now() - start;
-      expect(s.event()).toMatchObject({ investigation: { humanEdited: 1 } });
-      return elapsed;
-    };
-    const best = async (n: number) => Math.min(await once(n), await once(n), await once(n));
-    await once(SMALL);
-    const small = await best(SMALL);
-    expect(await best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(small, 5));
-  }, 120_000);
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('counts a long staged investigation with a newline run as a human edit', async () => {
+    io.files.clear();
+    const s = setup();
+    io.files.set('.haive/learning-drafts/investigation.md', `a${'\n'.repeat(480_000)}b`);
+    await phase8LearningStep.apply(s.ctx, s.args);
+    expect(s.event()).toMatchObject({ investigation: { humanEdited: 1 } });
+  });
 });

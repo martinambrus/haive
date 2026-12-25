@@ -601,25 +601,18 @@ describe("learning draft staging (the gate's inline editor)", () => {
     }
   });
 
-  it('stays linear on a long newline run in a staged draft', async () => {
-    const SMALL = 5_000;
-    const LARGE = 40_000;
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long newline run in a staged draft and drops the trailing one', async () => {
+    const body = `a${'\n'.repeat(320_000)}b`;
     const ws = await mkdtemp(path.join(tmpdir(), 'stage-'));
     try {
       await stageLearningDrafts(ws, plan, null);
-      const best = async (n: number) => {
-        await writeFile(draftFile(ws, 'a'), `a${'\n'.repeat(n)}b`, 'utf8');
-        const times: number[] = [];
-        for (let i = 0; i < 3; i += 1) {
-          const start = performance.now();
-          await applyStagedLearningEdits(ws, plan, { removed: 0, edited: 0, excluded: 0 });
-          times.push(performance.now() - start);
-        }
-        return Math.min(...times);
-      };
-      await best(SMALL);
-      const small = await best(SMALL);
-      expect(await best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(small, 5));
+      await writeFile(draftFile(ws, 'a'), `${body}\n\n`, 'utf8');
+      const counts = { removed: 0, edited: 0, excluded: 0 };
+      const folded = await applyStagedLearningEdits(ws, plan, counts);
+      expect(folded[0]!.newBody.length).toBe(body.length);
+      expect(folded[0]!.newBody === body).toBe(true);
+      expect(counts.edited).toBe(1);
     } finally {
       await rm(ws, { recursive: true, force: true });
     }

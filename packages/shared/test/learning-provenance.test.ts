@@ -170,20 +170,11 @@ describe('trailing newline trim', () => {
       expect(trimTrailingNewlines(text)).toBe(text.replace(/\n+$/, ''));
     },
   );
-  it('stays linear on a long newline run that text follows', () => {
-    const SMALL = 10_000;
-    const LARGE = 80_000;
+  // The old `/\n+$/` was quadratic on this run; at this size it would time the test out.
+  it('keeps a long newline run that text follows', () => {
+    const body = `a${'\n'.repeat(320_000)}b`;
     const record = { version: 1 as const, origin: 'unknown' as const, updates: [] };
-    const run = (n: number) => renderLearningRecord(`a${'\n'.repeat(n)}b`, record);
-    const best = (n: number) =>
-      Math.min(
-        ...[0, 1, 2].map(() => {
-          const start = performance.now();
-          run(n);
-          return performance.now() - start;
-        }),
-      );
-    run(SMALL);
-    expect(best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(best(SMALL), 5));
+    const rendered = renderLearningRecord(`${body}\n\n`, record);
+    expect(rendered.startsWith(`${body}\n\n<!-- haive-learning-provenance\n`)).toBe(true);
   });
 });
