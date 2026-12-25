@@ -520,3 +520,50 @@ it('a failed stat cannot silently skip hand-back before a merge', async () => {
     asRoot.mockRestore();
   }
 });
+
+describe('a branch or tag named MERGE_HEAD is no merge', () => {
+  it.each(['branch', 'tag'])('revParse answers absent for a %s of that name', async (kind) => {
+    const dir = await conflict();
+    await git(dir, [kind, 'MERGE_HEAD']);
+    expect(await revParse(dir, 'MERGE_HEAD')).toBeNull();
+  });
+
+  it('abortOtherMerge has nothing to abort before the step opens its merge', async () => {
+    const dir = await clean();
+    await git(dir, ['tag', 'MERGE_HEAD']);
+    await expect(abortOtherMerge(dir, 'feature/x')).resolves.toEqual({ ok: true });
+  });
+
+  it('mergeCommitted sees a finished merge', async () => {
+    const dir = await clean();
+    await git(dir, ['merge', '-q', '--no-ff', '--no-edit', 'feature/x']);
+    await git(dir, ['tag', 'MERGE_HEAD']);
+    expect(await mergeCommitted(dir, 'feature/x')).toBe(true);
+  });
+
+  it('openMerge reports a merge git refused as refused, not as a conflict', async () => {
+    const dir = await clean();
+    await git(dir, ['tag', 'MERGE_HEAD', 'feature/x']);
+    await write(dir, 'one.txt', 'in the way\n');
+    const opened = await openMerge(dir, 'feature/x', ['--no-edit'], IDENTITY);
+    expect(opened.kind).toBe('refused');
+  });
+
+  it('GUARD an open merge is still seen beside a tag of the name', async () => {
+    const dir = await conflictOpen();
+    const merged = await sha(dir, 'feature/x');
+    await git(dir, ['tag', 'MERGE_HEAD', 'main']);
+    expect(await revParse(dir, 'MERGE_HEAD')).toBe(merged);
+    expect(await mergeOpenFor(dir, 'feature/x')).toBe(true);
+  });
+
+  it('GUARD an open merge is still seen where the git dir cannot be read from the checkout', async () => {
+    const dir = await conflict();
+    const worktree = `${dir}-wt`;
+    dirs.push(worktree);
+    await git(dir, ['checkout', '-q', '--detach']);
+    await git(dir, ['worktree', 'add', '-q', worktree, 'main']);
+    await gitCode(worktree, ['merge', '--no-ff', '--no-edit', 'feature/x']);
+    expect(await revParse(worktree, 'MERGE_HEAD')).toBe(await sha(dir, 'feature/x'));
+  });
+});

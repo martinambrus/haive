@@ -451,6 +451,11 @@ baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step stat
   its pre-move HEAD and changed-path list: a failed read is reported rather than accepted as no
   files to return. Projection conflict readers likewise distinguish a missing tree entry from a
   failed tree/blob read, so an unreadable side cannot silently become a deletion.
+  A sha under `MERGE_HEAD` is not a merge on its own: a branch or tag of that name answers the spec with
+  no merge open (MEASURED on git 2.43 and 2.56). It counts only when the merge's state file exists in the
+  git dir (`mergeStateHeld`, which takes a state it cannot read as the merge), and the resolver's halt
+  applies the same test to its own read. Without it `abortOtherMerge` refused before every merge and
+  `openMerge` called a refused merge a conflict.
 
 Haive's own files merge before any fixer or person sees a conflict. Right after the merge opens, and
 again when a Retry reopens it, the resolver runs `resolveHaiveProjectionConflicts` (the plan merge's

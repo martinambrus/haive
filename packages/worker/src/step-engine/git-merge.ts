@@ -32,6 +32,7 @@ import {
 import { ensureGitExcludeEntry } from '../repo/git-init.js';
 import { gitRun, type GitRunResult } from '../repo/git-push.js';
 import { GIT_NO_EXIT } from '../repo/git-exec.js';
+import { mergeStateHeld } from '../repo/git-operation.js';
 import { HOST_REPO_ROOT } from '../repo/worktree-git-boundary.js';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
 import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
@@ -97,7 +98,11 @@ export async function revParse(
   env?: Record<string, string>,
 ): Promise<string | null> {
   const res = await gitRun(dir, ['rev-parse', '-q', '--verify', spec], env);
-  if (res.code === 0) return res.stdout.trim();
+  if (res.code === 0) {
+    // A branch or tag named MERGE_HEAD answers that spec too.
+    if (spec === 'MERGE_HEAD' && !(await mergeStateHeld(dir))) return null;
+    return res.stdout.trim();
+  }
   if (res.code === 1) return null;
   if (res.code === GIT_NO_EXIT && res.noExit === 'ENOENT') {
     const { anchor, prefix } = workspaceAnchor(dir);

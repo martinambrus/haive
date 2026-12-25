@@ -210,6 +210,8 @@ describe('hand-back decisions with fake I/O', () => {
       expect(fault.run.mock.calls.map(([, args]) => args)).toEqual([
         ['rev-parse', '-q', '--verify', 'HEAD'],
         ['rev-parse', '-q', '--verify', 'MERGE_HEAD'],
+        // A sha under that name counts only with the merge's state file.
+        ['rev-parse', '--git-path', 'MERGE_HEAD'],
       ]);
       expect(fault.write).not.toHaveBeenCalled();
       expect(chownNoFollow).not.toHaveBeenCalled();
