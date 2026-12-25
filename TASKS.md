@@ -1758,16 +1758,6 @@ Paths under `packages/worker/src/`, step files in `step-engine/steps/onboarding-
 5. `project-state/write.ts` ~:785: removed bundle descriptors have the same not-listed-on-Retry gap the claim files had (code read).
 6. NEW, low: `step-engine/steps/onboarding/_rules-files.ts` ~:396: unticking the RTK block box reuses rollback's take-out, which ignores line endings and blank lines, so a save of `AGENTS.md` differing only in those is overwritten with the text from before the block was put back.
 
-### T937 · FNF[secret-follows-destination] · Stored secrets that survive a change of the host they are sent to
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:37Z · last: 2026-12-25T13:27Z · (in review as PR 1709: all three FIXED with one shared origin rule in `@haive/shared`; the test browser does reach external hosts (default bridge, measured), so item 3 was a real path; T941 filed; [parked: diminishing returns] 2026-12-25: after Redis loss the mail host is reseeded from env while the stored password stays (operator input only; `shared/src/config/config.service.ts` ~:914; owner rule 2026-11-14; resume on a user report)) · (same rule as T936, decided by TASKS_02: a change of destination origin with the secret field blank is refused with "enter it again or clear it"; same-origin edits keep it) · was: open 2026-12-25 · kind: fix bundle · found: T936 driver (TASKS_02, PR 1707), code read · priority: P3
-
-All PRE-EXISTING:
-
-1. Admin-only, most serious: a stored SMTP password survives a mail host change, so "Send test mail" sends it to the new host (`api/src/routes/admin.ts` ~:656-680, `api/src/lib/mailer.ts` ~:96-110).
-2. A user's Git credential secret survives an edit of its host (`api/src/routes/repo-credentials.ts` ~:271, ~:346-353).
-3. A repository's app-login password survives a `loginUrl` change, and the test browser types it there (`api/src/routes/tooling-upgrades.ts` ~:977-984, ~:1094-1098; `worker/src/step-engine/steps/workflow/_app-auth.ts` ~:139-175).
-
 ### T938 · FNF[skill-repair-handwritten] · A skill repair can delete and rewrite a hand-written skill
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T13:47Z · (built and committed, stacked on T931: a skill counts as Haive's only while every file in it, in every destination, still matches a hash Haive recorded (`_skill-ownership.ts`); 09_5b repairs only those and 09_6 lists the rest as "not written by Haive: not repaired"; v0.2.0 outputs hold no hashes, so their skills are not repaired; PR opens after T931; T942 filed) · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
@@ -1776,7 +1766,7 @@ PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/
 
 ### T939 · FNF[onboarding-person-edits] · Onboarding still commits or overwrites some of a person's edits
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T14:35Z · last: 2026-12-25T14:35Z · (stacked on the T933 branch, whose staging records it builds on) · was: open 2026-12-25 · kind: fix bundle · found: T933 driver (TASKS_02) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T14:35Z · last: 2026-12-25T15:30Z · (all three built, stacked on T933: step 12 stages only the slot 08 moved a legacy file to; a page holding uncommitted or untracked edits before 08 or 09_3 writes it is left out with a warning, and so is wherever its content moved; 01_5 writes `.ripgreprc` only when absent, equal to its render, or holding its own recorded write; behaviour change: an uncommitted page with no onboarding record is now left out with a warning when a step writes it; PR opens after T933; [parked: diminishing returns] 2026-12-25: with no record, 07 records the whole of `AGENTS.md` or a rules file so earlier uncommitted edits are committed (`07-generate-files.ts` ~:879); a failed, unretried 09_3 run that folds an edited page into another commits the person's lines (`_stage-paths.ts` ~:480); rebuilding `INDEX.md` overwrites uncommitted edits to it (`08-knowledge-acquisition.ts` ~:2524) (owner rule 2026-11-14; each narrow, the fourth round of onboarding-commit edge cases; resume on a user report)) · (stacked on the T933 branch, whose staging records it builds on) · was: open 2026-12-25 · kind: fix bundle · found: T933 driver (TASKS_02) · priority: P3
 
 Paths under `packages/worker/src/step-engine/steps/onboarding/`, all PRE-EXISTING:
 
@@ -4735,6 +4725,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T937 — stored mail, Git credential and app-login secrets are no longer sent to a host they were not entered for: a change of destination origin with the secret field blank is refused (`mail_password_origin`, `credential-secret-origin`, `app_login_origin`), one shared origin rule in `@haive/shared`; app-login secret names use the repository's own id — PR #1709 (`f1bceca4d`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (an uppercase or hyphen-less route id bypassed the app-login check), CI 24/24; shared, api, web, docs; no migration. Install: `pnpm docker libs`, api restart, web reload. Live check steps in the PR. Follow-ups T941, T943.
 
 T935 — a task-type draft that renames a prompt step asks which removed step it replaces and carries that step's settings and input bindings over on confirmation; a draft that moves one step's template onto another asks whose settings to keep; a changed slug renames its data role bindings (decided by TASKS_02 under the owner's standing rule) — PR #1708 (`00acfd3d8`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (later carry-overs copy current preset answers; taken-over answers count as unsaved), CI 24/24; web, docs; no migration. INSTALLED 2026-12-25 by TASKS_01 (pull 05af2b3a3); LIVE CHECK PASSED 3/3 15:22-15:27Z (slug rename carries the binding, rename question and carry-over, move question and take-over; drafts stubbed in the page; evidence `.claude/tmp/codex-run/NIGHT-1224/t935-live/` on that PC); T944 filed from it. Parked lows: a remembered CLI choice keyed by step id is lost on a rename (needs a schema change); a new slug taking a kept step's text is offered only removed steps; a step copied into a new slug and then dropped is never asked about.
 
