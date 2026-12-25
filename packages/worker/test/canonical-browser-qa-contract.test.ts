@@ -189,3 +189,12 @@ it.each(cases)(
     expect(safeParseStepOutput(entry.contract, result)).toMatchObject({ success: true });
   },
 );
+
+it('refuses a clean QA result over capped coverage', () => {
+  const { contract, legacyStepId } = STEP_ROLE_REGISTRY[CHECK_RESULT_ROLES.adversarialQa];
+  const finalized = finalizeCanonicalCheckResult(legacyStepId, qa, {}) as object;
+  expect(finalized).toMatchObject({ resultStatus: 'clean' });
+  expect(safeParseStepOutput(contract, finalized)).toMatchObject({ success: true });
+  const capped = { ...finalized, coverage: { listed: 1, total: 2, truncated: false } };
+  expect(safeParseStepOutput(contract, capped)).toMatchObject({ success: false });
+});

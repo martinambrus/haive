@@ -4,7 +4,7 @@ import { canonicalUuid, schema, type Database, type DbTx } from '@haive/database
 import { logger, type FormSchema } from '@haive/shared';
 import type { StepContext } from '../../step-definition.js';
 import { StepSupersededError, taskWriteTarget } from '../../step-ownership.js';
-import { isCappedCoverage } from '../../check-result-output.js';
+import { isCappedCoverage } from '@haive/shared/review';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { balanceFences, collapseToLine, fencedAgentBlock } from '../_untrusted-repo.js';
 import { recurrenceKey, splitLocation } from './_review-findings.js';

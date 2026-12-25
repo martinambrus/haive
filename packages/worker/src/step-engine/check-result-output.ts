@@ -1,3 +1,4 @@
+import { isCappedCoverage } from '@haive/shared/review';
 import {
   CHECK_RESULT_ROLES,
   STEP_ROLE_REGISTRY,
@@ -9,12 +10,6 @@ export const VERIFY_SKIPPED_OUTPUT = 'skipped';
 
 const record = (v: unknown): Record<string, any> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, any>) : {};
-/** 07b stores {listed, total} and no `truncated` flag: a list shorter than the change was capped.
- *  A record without a number for both says nothing. */
-export function isCappedCoverage(coverage: unknown): boolean {
-  const c = record(coverage);
-  return typeof c.listed === 'number' && typeof c.total === 'number' && c.listed < c.total;
-}
 /** Host compatibility adapter for the canonical producers only. Modules must
  * supply the exact contract themselves; never complete an alternate producer's data. */
 export function canonicalCheckResult(

@@ -18,7 +18,7 @@ import {
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
 import { CHECK_RESULT_ROLES } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
-import { isCappedCoverage } from '../../check-result-output.js';
+import { isCappedCoverage } from '@haive/shared/review';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
 import { STEP_ROLES, type CodeReviewOutput } from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
