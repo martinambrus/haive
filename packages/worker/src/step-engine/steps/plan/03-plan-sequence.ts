@@ -45,6 +45,7 @@ import {
   fencedAgentBlock,
   safeTitle,
 } from '../_untrusted-repo.js';
+import { codeLine } from '../../markdown-literal.js';
 
 /**
  * Put the plan in BUILD ORDER.
@@ -817,7 +818,7 @@ export function collectDisagreements(
 export function tooWideNote(runs: SequenceTarget[]): string {
   const named = runs
     .slice(0, 5)
-    .map((r) => `${safeTitle(r.parentTitle)} (${r.childCount} children)`);
+    .map((r) => `${codeLine(safeTitle(r.parentTitle))} (${r.childCount} children)`);
   const more = runs.length > named.length ? `, and ${runs.length - named.length} more` : '';
   return (
     `${runs.length} group(s) have more than ${SEQUENCE_MAX_RUN_CHILDREN} children, more than one ` +

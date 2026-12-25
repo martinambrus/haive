@@ -170,3 +170,18 @@ it('keeps replacement failures out of the dropped-member diagnosis by structural
   expect(out.degradedNote).toContain('Dropped 1 symlink.');
   expect(out.degradedNote).not.toContain('Latest replacement');
 });
+
+it('shows the bundle name and the dropped paths as literal code, one paragraph per bundle', async () => {
+  const note = 'dropped: __init__.py, a_b*c*, <tok>, back`tick\nnext';
+  const ctx = makeCtx({ ...baseRow, name: 'my_*bundle*', lastSyncNote: note }, [
+    ...READS,
+    [{ kind: 'agent' }],
+  ]);
+  const out = (await customBundlesStep.apply!(
+    ctx,
+    applyArgs(['bundle-1', 'bundle-1']),
+  )) as CustomBundlesApply;
+  const line =
+    'bundle `my_*bundle*` (bundle-1): ``dropped: __init__.py, a_b*c*, <tok>, back`tick next``';
+  expect(out.degradedNote).toBe(`${line}\n\n${line}`);
+});

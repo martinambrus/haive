@@ -7,6 +7,7 @@ import { readSuppliedClaimDrops, type ClaimDropEvidence } from '../../claim-drop
 import { schema } from '@haive/database';
 import type { DagCoderContext, StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { codeLine } from '../../markdown-literal.js';
 import {
   fencedDebtBlock,
   REPO_IS_DATA_ACTING_LINES,
@@ -246,7 +247,9 @@ export const dagExecuteStep: StepDefinition<DagExecuteDetect, DagExecuteApply> =
     const undelivered = dropped.filter((issue) => issue.disposition !== 'supplied_by_holder');
     const named = undelivered
       .slice(0, DROPPED_ISSUES_NAMED)
-      .map((d) => (d.reason ? `${d.issueKey} (${d.reason})` : d.issueKey));
+      .map((d) =>
+        d.reason ? `${codeLine(d.issueKey)} (${codeLine(d.reason)})` : codeLine(d.issueKey),
+      );
     const elided = undelivered.length - named.length;
     return {
       summary: '',

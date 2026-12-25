@@ -216,8 +216,10 @@ describe('08b: the reported test paths a selective run is built from, by how the
     const host = await apply(false, ['/etc/x.spec.ts']);
     const ddev = await apply(true, ['/etc/x.spec.ts']);
     expect(host.degradedNote).toContain('relative');
-    expect(host.degradedNote).not.toContain('"._/@+-"');
-    expect(ddev.degradedNote).toContain('"._/@+-"');
+    expect(host.degradedNote).not.toContain('`._/@+-`');
+    expect(host.degradedNote).toContain('a `..` segment, a segment starting with `-`');
+    expect(ddev.degradedNote).toContain('the characters `._/@+-`');
+    expect(ddev.degradedNote).toContain('a `..` segment or one starting with `-`');
   });
 
   it('runs a project root below the worktree from that directory, in the sandbox', async () => {

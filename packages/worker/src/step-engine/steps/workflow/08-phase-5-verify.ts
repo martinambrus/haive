@@ -50,6 +50,7 @@ import { codeBlock } from './_plan-ops.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { recordCheckRun } from './_check-runs.js';
 import { runtimeSmokeVerdict } from './_runtime-smoke-verdict.js';
+import { codeLine } from '../../markdown-literal.js';
 import { DRUPAL_CORE_MARKER, type TestFramework } from './08b-test-management.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { collectChangedLineMap, type ChangedLineMap } from './_impl-changes.js';
@@ -152,7 +153,7 @@ export function buildVerifyDegradedNote(
       ? `The test suite could not be run: ${blocker.reason}. The suite is NOT known to be ` +
         `green, and ` +
         (blocker.repair
-          ? `no fix round can repair this. Repair with: ${blocker.repair}`
+          ? `no fix round can repair this. Repair with: ${codeLine(blocker.repair)}`
           : `no fix round was started for it. Check that the change still lets the app start.`)
       : '',
     unverified,
@@ -234,7 +235,7 @@ export function withToolingHint(sentence: string): string {
 /** What gate 2 and the unverified note say about the configs one level down that were not used. */
 export function declinedConfigsSentence(declined: string[] | undefined): string {
   if (!declined || declined.length === 0) return '';
-  return `Searched: the repository root. Found one level below it and not used: ${declined.join(', ')}. Verify runs only the project's own root tooling.`;
+  return `Searched: the repository root. Found one level below it and not used: ${declined.map(codeLine).join(', ')}. Verify runs only the project's own root tooling.`;
 }
 
 /** A package-script slot a detect from before DDEV routing persisted as `host` is re-resolved, so
@@ -1158,13 +1159,15 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       (args.detected.lint === null && !off.includes('lint')) ||
       (args.detected.typecheck === null && !off.includes('typecheck'));
     const slotNotes = [
-      ...new Set([test.note, lint.note, phpLint?.note, typecheck.note]),
+      ...[...new Set([test.note, lint.note, phpLint?.note, typecheck.note])].map(
+        (note) => note && codeLine(note),
+      ),
       anyRan && slotUndetected
         ? withToolingHint(declinedConfigsSentence(args.detected.declinedConfigs))
         : '',
     ]
       .filter(Boolean)
-      .join('\n');
+      .join('\n\n');
     const degradedNote = [
       depsFailure?.block,
       buildVerifyDegradedNote(testEnvBlocker, unverified, slotNotes),

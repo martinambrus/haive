@@ -627,6 +627,13 @@ const ROUND3_BROWSER_MISSING = [
 ].join('\n');
 
 describe('classifyTestEnvFailure', () => {
+  it('shows the raw web server line as literal code', () => {
+    const line = 'Error: __init__.py a_b*c* <tok> `x` from config.webServer';
+    expect(classifyTestEnvFailure('playwright', `${line}\n`)?.reason).toContain(
+      '(``Error: __init__.py a_b*c* <tok> `x` from config.webServer``)',
+    );
+  });
+
   it('names the environment failure the enumerate guard cannot see', () => {
     const b = classifyTestEnvFailure('playwright', ROUND3_BROWSER_MISSING);
     expect(b).not.toBeNull();

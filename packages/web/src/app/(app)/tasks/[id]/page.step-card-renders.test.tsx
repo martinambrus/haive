@@ -223,3 +223,13 @@ describe('task page: a step warning is markdown', () => {
     expect(card('s1').querySelectorAll('li')).toHaveLength(2);
   });
 });
+
+describe('task page: a degraded note is markdown', () => {
+  it('renders code spans and list items', async () => {
+    await mount([stepRow(1, { degradedNote: 'Skipped `__init__.py`.\n\n- one\n- two' })]);
+    expect([...card('s1').querySelectorAll('code')].map((el) => el.textContent)).toContain(
+      '__init__.py',
+    );
+    expect(card('s1').querySelectorAll('li')).toHaveLength(2);
+  });
+});

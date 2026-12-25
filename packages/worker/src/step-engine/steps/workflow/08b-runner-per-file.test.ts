@@ -27,6 +27,7 @@ vi.mock('../../../sandbox/ddev-playwright.js', async (importOriginal) => ({
 
 import { scanTestInfra, testManagementStep } from './08b-test-management.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
+import { code, codeBlock } from '../../markdown-literal.js';
 
 const ctx = {
   taskId: 'aaaaaaaa-0000-4000-8000-000000000001',
@@ -355,4 +356,94 @@ describe('a web server that cannot start is not a test failure', () => {
 it('stays linear on an error line of unclosed project labels', () => {
   const output = `Error: ${'projects['.repeat(30_000)}`;
   expect(classifyTestEnvFailure('playwright', output)).toBeNull();
+});
+
+describe('08b: the not-run note shows data as literal markdown', () => {
+  const FILE = 'packages/api/test/__init__.test.ts';
+  const HOSTILE = 'not run: __init__.py a_b*c* <tok> back`tick\nnext';
+  const HOSTILE_LINE = 'not run: __init__.py a_b*c* <tok> back`tick next';
+  const repo = async () => {
+    await haive();
+    await put(FILE, "import { it } from 'vitest';\n");
+  };
+  const command = 'cd packages/api && npx vitest run test/__init__.test.ts';
+
+  it('fences the root of a project the files are outside of', async () => {
+    await put('py/test_x.py');
+    const out = await apply(['py/test_x.py'], {
+      primary: 'pytest',
+      frameworkRoots: { pytest: 'a_b*c*' },
+    });
+    expect(out.degradedNote).toContain('project root (`a_b*c*/`)');
+  });
+
+  it('fences the reason a run was not started', async () => {
+    await repo();
+    m.run.mockResolvedValue({ ran: false, note: HOSTILE });
+    const out = await apply([FILE]);
+    expect(out.degradedNote).toContain(`could not be run (${code(HOSTILE_LINE)}).`);
+    expect(out.testRun!.output).toBe(HOSTILE);
+  });
+
+  it('fences the command of a killed run', async () => {
+    await repo();
+    m.run.mockResolvedValue({ ran: true, exitCode: 137, output: 'x' });
+    const out = await apply([FILE]);
+    expect(out.degradedNote).toContain(`${code(command)} was killed`);
+  });
+
+  it('fences the dependency failure that blocked a run', async () => {
+    await repo();
+    await put('pnpm-lock.yaml');
+    await rm(path.join(ws, 'node_modules'), { recursive: true });
+    m.run.mockResolvedValue({ ran: true, exitCode: 1, output: 'boom __init__.py' });
+    const out = await apply([FILE]);
+    expect(out.degradedNote).toMatch(
+      /could not be run: `dependency install failed [^`\n]*`\. They were/,
+    );
+    expect(out.degradedNote).toContain(codeBlock('boom __init__.py'));
+  });
+
+  it('fences the command, repair, output and provisioning note of a blocked run', async () => {
+    await put('playwright.config.ts');
+    await put('tests/__init__.spec.ts');
+    const output = "browserType.launch: Executable doesn't exist at /x\n```\n<tok> a_b*c*";
+    m.ensureBrowsers.mockResolvedValue({ attempted: true, ok: false, note: 'no __net__\n<tok>' });
+    m.ddevExec.mockResolvedValue({ exitCode: 1, output });
+    const out = await apply(['tests/__init__.spec.ts'], { ddev: true });
+    expect(out.degradedNote).toContain(`Run: ${code(out.testRun!.command)}`);
+    expect(out.degradedNote).toContain(
+      `Repair with:\n\n${codeBlock('ddev exec npx playwright install --with-deps')}\n\n`,
+    );
+    expect(out.degradedNote).toContain(`\n\n${codeBlock(output)}`);
+    expect(out.degradedNote).toContain(codeBlock('no __net__\n<tok>'));
+    expect(out.testRun!.output).toBe(output);
+  });
+
+  it('fences both commands and the output of a run that enumerates nothing', async () => {
+    await haive();
+    m.run
+      .mockResolvedValueOnce({ ran: true, exitCode: 1, output: 'boom' })
+      .mockResolvedValueOnce({ ran: true, exitCode: 1, output: 'no __init__.py\n<tok>' });
+    const out = await apply(['tests/e2e/login.spec.ts'], { iteration: 1 });
+    expect(out.degradedNote).toContain(
+      `\n\nRun: ${code('npx playwright test tests/e2e/login.spec.ts')}\n\nEnumerate: \``,
+    );
+    expect(out.degradedNote).toContain(codeBlock('no __init__.py\n<tok>'));
+  });
+
+  it('fences the group labels and a skipped group output', async () => {
+    await repo();
+    await put('py/test_x.py');
+    m.run
+      .mockResolvedValueOnce({ ran: true, exitCode: 0, output: 'ok' })
+      .mockResolvedValueOnce({ ran: false, note: HOSTILE });
+    const out = await apply([FILE, 'py/test_x.py'], {
+      primary: 'pytest',
+      frameworkRoots: { pytest: '' },
+    });
+    expect(out.degradedNote).toContain(
+      `${code('pytest in the workspace root (py/test_x.py)')}:\n\n`,
+    );
+  });
 });

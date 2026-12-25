@@ -1,4 +1,5 @@
 import type { TestFramework } from './08b-test-management.js';
+import { codeLine } from '../../markdown-literal.js';
 
 /**
  * Classifier for a test run that failed because the ENVIRONMENT cannot run tests, as
@@ -94,7 +95,7 @@ export function classifyTestEnvFailure(
   const webServer = PLAYWRIGHT_WEB_SERVER_ERROR.exec(plain);
   if (webServer && !PLAYWRIGHT_SUMMARY.test(plain)) {
     return {
-      reason: `the Playwright web server could not start, so no test ran (${webServer[0].trim()})`,
+      reason: `the Playwright web server could not start, so no test ran (${codeLine(webServer[0])})`,
     };
   }
   return null;

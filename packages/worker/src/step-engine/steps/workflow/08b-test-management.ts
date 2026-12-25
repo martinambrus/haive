@@ -45,6 +45,7 @@ import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { runStepCommandInSandbox } from '../../../sandbox/step-command.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
+import { codeBlock, codeLine, literal } from '../../markdown-literal.js';
 import { recordCheckRun } from './_check-runs.js';
 import {
   findMissingEnvFiles,
@@ -701,12 +702,12 @@ function notRunNote(runs: GroupRun[]): string | undefined {
   for (const r of runs) {
     if (r.result.ran) continue;
     // Skipping a plain test script is routine on its own, but not beside groups that ran.
-    const note = r.note ?? (runs.length > 1 ? r.result.output : undefined);
+    const note = r.note ?? (runs.length > 1 ? literal(r.result.output) : undefined);
     if (note === undefined) continue;
     byNote.set(note, [...(byNote.get(note) ?? []), groupLabel(r.group)]);
   }
   const parts = [...byNote].map(([note, labels]) =>
-    runs.length === 1 ? note : `${labels.join('; ')}:\n${note}`,
+    runs.length === 1 ? note : `${labels.map(codeLine).join('; ')}:\n\n${note}`,
   );
   return parts.length > 0 ? parts.join('\n\n') : undefined;
 }
@@ -715,16 +716,18 @@ function notRunNote(runs: GroupRun[]): string | undefined {
  *  mean the tests were WRITTEN and could not be run — a caveat a human has to see. */
 function noCommand(group: TestGroup): GroupRun {
   const scriptOnly = group.framework === 'pkg-script' || group.framework === 'composer-script';
+  const why = (root: string): string =>
+    group.root === null
+      ? `no ${group.framework} configuration file was found in the workspace, so the related tests could not be run — they were written but never executed`
+      : `none of the changed test files are inside the ${group.framework} project root (${root}), so the related tests could not be run — they were written but never executed`;
   const output = scriptOnly
     ? 'selective run unsupported for plain test scripts (would run the full suite) — skipped'
-    : group.root === null
-      ? `no ${group.framework} configuration file was found in the workspace, so the related tests could not be run — they were written but never executed`
-      : `none of the changed test files are inside the ${group.framework} project root (${group.root}/), so the related tests could not be run — they were written but never executed`;
+    : why(`${group.root}/`);
   return {
     group,
     cmd: null,
     result: { ran: false, passed: false, command: '', output },
-    ...(scriptOnly ? {} : { note: output }),
+    ...(scriptOnly ? {} : { note: why(codeLine(`${group.root}/`)) }),
   };
 }
 
@@ -768,7 +771,7 @@ async function runGroup(
       cmd,
       result,
       note:
-        `${killedNote(run.command, run.exitCode)}. The related tests were written, and the suite is ` +
+        `${killedNote(codeLine(run.command), run.exitCode)}. The related tests were written, and the suite is ` +
         `NOT known to be green.`,
     };
   }
@@ -778,7 +781,7 @@ async function runGroup(
       cmd,
       result,
       note:
-        `The related tests could not be run (${run.notRun}). They were written but never ` +
+        `The related tests could not be run (${codeLine(run.notRun ?? '')}). They were written but never ` +
         `executed, and the suite is NOT known to be green.`,
     };
   }
@@ -793,7 +796,7 @@ async function runGroup(
   const blocked = classifyTestEnvFailure(group.framework, run.output);
   if (blocked) {
     const repair = blocked.repair
-      ? `Repair with:\n${repairInvocation(d, blocked.repair, group.root ?? '')}\n\n`
+      ? `Repair with:\n\n${codeBlock(repairInvocation(d, blocked.repair, group.root ?? ''))}\n\n`
       : '';
     return {
       group,
@@ -806,8 +809,11 @@ async function runGroup(
           ? `. No fix pass can repair this from inside the sandbox.`
           : `, and no fix round was started for it. Check that the change still lets the app ` +
             `start.`) +
-        `\n\nRun: ${result.command}\n\n${repair}${run.output}` +
-        (provisionNote ? `\n\nProvisioning it automatically also failed:\n${provisionNote}` : ''),
+        `\n\nRun: ${codeLine(result.command)}\n\n${repair}` +
+        (run.output ? codeBlock(run.output) : '') +
+        (provisionNote
+          ? `\n\nProvisioning it automatically also failed:\n\n${codeBlock(provisionNote)}`
+          : ''),
     };
   }
 
@@ -839,8 +845,9 @@ async function runGroup(
         note:
           `The ${group.framework} runner could not enumerate any of the tests this step wrote, ` +
           `so none of them were executed and further fix passes were stood down. The suite is ` +
-          `NOT known to be green.\n\nRun: ${result.command}\nEnumerate: ${listed.command}` +
-          `\n\n${listed.output}`,
+          `NOT known to be green.\n\nRun: ${codeLine(result.command)}` +
+          `\n\nEnumerate: ${codeLine(listed.command)}` +
+          (listed.output ? `\n\n${codeBlock(listed.output)}` : ''),
       };
     }
   }
@@ -935,7 +942,7 @@ async function runSelectiveTests(
               group,
               cmd,
               depsFailure!.output,
-              `The related tests could not be run: ${depsFailure!.note}. They were written but never ` +
+              `The related tests could not be run: ${codeLine(depsFailure!.note)}. They were written but never ` +
                 `executed, and the suite is NOT known to be green.\n\n${depsFailure!.block}`,
             ),
           );
@@ -1503,8 +1510,8 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
 
       if (dropped.size > 0) {
         const rule = d.ddev
-          ? 'may hold only letters, digits and the characters "._/@+-", must be relative, and may not have a ".." segment or one starting with "-"'
-          : 'must be relative, and may not have a ".." segment, a segment starting with "-", or a control character';
+          ? 'may hold only letters, digits and the characters `._/@+-`, must be relative, and may not have a `..` segment or one starting with `-`'
+          : 'must be relative, and may not have a `..` segment, a segment starting with `-`, or a control character';
         const note =
           `${dropped.size} reported test file${dropped.size === 1 ? ' was' : 's were'} dropped ` +
           `and did not run. A test path ${rule}.`;

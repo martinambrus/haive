@@ -9,6 +9,7 @@ import type {
   FormValues,
 } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { codeLine } from '../../markdown-literal.js';
 
 export interface CustomBundleSummary {
   id: string;
@@ -239,7 +240,9 @@ export const customBundlesStep: StepDefinition<CustomBundlesDetect, CustomBundle
       if (summary.lastSyncNote) {
         const line = `bundle ${summary.name} (${summary.id}): ${summary.lastSyncNote}`;
         warnings.push(line);
-        dropNotes.push(line);
+        dropNotes.push(
+          `bundle ${codeLine(summary.name)} (${summary.id}): ${codeLine(summary.lastSyncNote)}`,
+        );
       }
       if (summary.lastReplacementNote) {
         warnings.push(`bundle ${summary.name} (${summary.id}): ${summary.lastReplacementNote}`);
@@ -260,7 +263,7 @@ export const customBundlesStep: StepDefinition<CustomBundlesDetect, CustomBundle
     // invisible as the log it replaces — the reading this repo already applied to
     // `task_attachments.expansion_note`. `degradedNote` is the column step-runner persists for
     // "succeeded, with caveats" and renders to the person.
-    const degradedNote = dropNotes.length > 0 ? dropNotes.join('; ') : null;
+    const degradedNote = dropNotes.length > 0 ? dropNotes.join('\n\n') : null;
     return { bundles, bundleIds: ids, warnings, ...(degradedNote ? { degradedNote } : {}) };
   },
 };

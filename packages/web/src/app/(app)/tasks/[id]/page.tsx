@@ -4413,9 +4413,10 @@ function StepCardImpl({
       )}
 
       {step.degradedNote && (
-        <div className="whitespace-pre-wrap rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
-          {step.degradedNote}
-        </div>
+        <InlineMarkdown
+          body={step.degradedNote}
+          className="rounded-md border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-300 [overflow-wrap:anywhere]"
+        />
       )}
 
       {step.errorHint?.type === 'cli_login_required' && step.status === 'failed' && !taskDead && (
