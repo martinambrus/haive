@@ -1747,6 +1747,15 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:02Z · last: 
 
 PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and ~:660: when the config load fails, the page renders its default settings as if loaded, and Save then sends them all, overwriting the stored configuration. Reproduce first (a failing load in a component test, then Save); fix: no Save while the stored config is unknown (show the load error with a retry), or send only the fields the person changed.
 
+### T931 · FNF[onboarding-history] · Onboarding steps that read only the latest run of a step miss what an earlier run or task wrote
+
+status: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (code read) · priority: P4 · do after T927 lands (both touch `_stage-paths.ts`)
+
+1. `worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:172: only this task's 09_3 baseline is read, so pages a cancelled earlier 09_3 run wrote but never applied are not committed even when `INDEX.md` links them. PRE-EXISTING. Fix direction: read every recorded 09_3 baseline of the task, as item 3 of T911 now reads earlier tasks' KB records.
+2. `api/src/routes/repos.ts` ~:1733: onboarding reset claims skills from the latest step outputs only, so the first-run skills T911 item 4 now commits are treated as the person's and kept by a reset. PRE-EXISTING (consequential since #1696). Fix direction: read the `onboarding.skill_writes` records too.
+3. (low) `worker/src/step-engine/steps/onboarding/09_6-skill-verification.ts` ~:327: the missing-skill check reads only the latest 09_5 output. PRE-EXISTING. Fix direction: the skill-write records.
+4. (low) `worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:570: the skills README is rebuilt from every skill folder on disk, so a person's uncommitted skill is listed and the committed README links a file not in HEAD. PRE-EXISTING. Fix direction: list only recorded or tracked skills.
+
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
 status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684) · priority: P4
@@ -1781,7 +1790,7 @@ All PRE-EXISTING, paths under `packages/worker/src/`; the fork-point and project
 
 ### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD (+2)
 
-status: items 1 and 2 MERGED 2026-12-25 #1688 (`df03cb1fb`, 24 CI pass, Greptile 5/5, Codex unreviewed: usage limit), installed 06:54Z (pull + restart api worker web, 0 errors) · items 3, 4 and 5 DECIDED 2026-12-25 (owner, decision 102): 3 commit the pages the new index links that an earlier onboarding of the same repository recorded writing; 4 commit first-run skills the rerun did not regenerate and list them in the skills README; 5 the knowledge commit step also runs when the knowledge folders have uncommitted changes; building · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T09:28Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
+status: items 1 and 2 MERGED 2026-12-25 #1688 (`df03cb1fb`, 24 CI pass, Greptile 5/5, Codex unreviewed: usage limit), installed 06:54Z (pull + restart api worker web, 0 errors) · items 3, 4 and 5 in review PR 1696 since 2026-12-25T10:09Z (owner TASKS_01@DESKTOP-IUBG9OP; full worker suite green; installing needs the shared libraries rebuilt) · was: items 3, 4 and 5 DECIDED 2026-12-25 (owner, decision 102): 3 commit the pages the new index links that an earlier onboarding of the same repository recorded writing; 4 commit first-run skills the rerun did not regenerate and list them in the skills README; 5 the knowledge commit step also runs when the knowledge folders have uncommitted changes; building · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T09:28Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
 
 All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T892 and T910: a Retry nulls a step's `output`, so 12 stages only the last run's record. Reproduce each on a fixture first.
 
