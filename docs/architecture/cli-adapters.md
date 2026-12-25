@@ -115,11 +115,13 @@ variable names one. A `PATCH` that adds a destination while a stored secret, oth
 grant, is neither typed again (`envVars` or `secrets`) nor listed in `clearSecrets` is refused 400
 `cli_provider_secret_origin`. On such a save the form sends typed values in `secrets` and removed
 lines in `clearSecrets`, which deletes this row's copies only, in the same transaction, so a refused
-save changes no key. An endpoint variable is never stored as a secret (400
-`cli_provider_endpoint_secret`): secrets are merged over env vars, so it would move the key unseen,
-and `splitSecretLikeEnv` leaves one in `envVars` even when its name looks secret. One that an older
-version stored that way can only be deleted. The delete is refused `cli_provider_secret_origin` while
-it moves where the stored keys are sent, or cannot be read; the form deletes it after the keys.
+save changes no key. Every write of a row's secrets holds the row lock (`FOR UPDATE`) that check
+holds, and a `POST` of a key is refused 409 if the row moved after the request read it. An endpoint
+variable is never stored as a secret (400 `cli_provider_endpoint_secret`): secrets are merged over
+env vars, so it would move the key unseen, and `splitSecretLikeEnv` leaves one in `envVars` even when
+its name looks secret. One that an older version stored that way can only be deleted. The delete is
+refused `cli_provider_secret_origin` while it moves where the stored keys are sent, or cannot be read;
+the form deletes it after the keys.
 
 The shared Claude login token is written only to the set members that send nowhere it was not entered
 for (`tokenRecipients`). A typed token was entered for the row it was typed on. A login token is
@@ -132,9 +134,10 @@ that an earlier version already copied to a row that sends elsewhere stays store
 `resolveProviderSecrets` follows the audit of a row connecting past the vendor back to the row its
 token was entered on, drops the token unless each row on that path still exists and connects where
 this one does, and marks the row `auth_expired` until a login or a typed token on it. A copy with no
-audit event (a clone from before clones were audited) is kept. The zai usage poll asks the first of `Z_AI_API_URL` and
-`ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and is skipped when that is not
-one of the row's destinations: a blank or malformed value never falls back to api.z.ai.
+audit event (a clone from before clones were audited) is kept. The zai usage poll asks the first of
+`Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and is skipped
+when that is not one of the row's destinations: a blank or malformed value never falls back to
+api.z.ai.
 
 A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
 rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made
