@@ -78,7 +78,14 @@ const COMMIT_ENV = {
   GIT_COMMITTER_NAME: 'T',
   GIT_COMMITTER_EMAIL: 't@haive.local',
 };
-const LISTING = ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--diff-filter=U'];
+const LISTING = [
+  'diff',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--ignore-submodules=dirty',
+  '--name-only',
+  '--diff-filter=U',
+];
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', networkGitArgs(args), { cwd, env: ENV, encoding: 'utf8' }).trim();
 

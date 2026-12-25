@@ -24,12 +24,18 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { gitOperationMarker } from '../../../repo/git-operation.js';
 import { isWorktreeLocked, worktreesHoldingBranch } from '../../../repo/git-workspace.js';
+import { NESTED_ENV, nestedCheckoutDirty } from '../../../repo/nested-repository.js';
 import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
 import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 
-const command = async (dir: string, args: string[], reason: string) => {
-  const result = await gitRun(dir, args);
+const command = async (
+  dir: string,
+  args: string[],
+  reason: string,
+  env?: Record<string, string>,
+) => {
+  const result = await gitRun(dir, args, env);
   if (result.code !== 0) refuse(reason);
   return result.stdout.trim();
 };
@@ -110,10 +116,50 @@ async function removedBranchHead(ctx: StepContext, dir: string, tailBytes = 4096
   }
 }
 
+/** Each initialized submodule of `dir`: its HEAD against the index, then its own index and files,
+ *  which `nestedCheckoutDirty` reads without git comparing anything inside it. */
+async function checkNestedCheckouts(ctx: StepContext, dir: string, entries: string): Promise<void> {
+  for (const entry of entries.split('\0')) {
+    const gitlink = /^160000 ([a-f0-9]{40,64}) 0\t([\s\S]+)$/.exec(entry);
+    if (!gitlink) continue;
+    const child = resolve(dir, gitlink[2]!);
+    const gitfile = await lstatNoFollow(ctx.repoPath, relative(ctx.repoPath, `${child}/.git`), {
+      strict: true,
+    });
+    // Git permits uninitialized submodules. Their absent gitfile owes no nested index check.
+    if (!gitfile) continue;
+    if (gitfile.kind !== 'file' && gitfile.kind !== 'directory')
+      refuse('the submodule gitfile is unreadable');
+    // Relative gitfiles rely on equal depth: .haive/no-change-cleanup/<uuid> vs .haive/worktrees/<name>.
+    const childHead = await command(
+      child,
+      [`--work-tree=${child}`, 'rev-parse', '--verify', 'HEAD^{commit}'],
+      'the submodule HEAD is unreadable',
+      NESTED_ENV,
+    );
+    if (childHead !== gitlink[1]) refuse('the worktree holds uncommitted changes');
+    const flags = await command(
+      child,
+      ['--no-optional-locks', `--work-tree=${child}`, 'ls-files', '-v', '-z'],
+      'the worktree index is unreadable',
+      NESTED_ENV,
+    );
+    if (flags.split('\0').some((entry) => /^([a-z]|S) /.test(entry)))
+      refuse('the worktree index is unreadable');
+    const dirty = await nestedCheckoutDirty(
+      ctx.repoPath,
+      relative(ctx.repoPath, child),
+      gitlink[1]!,
+    );
+    if (dirty === null) refuse('the worktree is unreadable');
+    if (dirty) refuse('the worktree holds uncommitted changes');
+  }
+}
+
 /** A moved submodule's core.worktree still names its old location. Check each index
  *  separately at its relocated path, overriding core.worktree for this command only.
  *  Superproject diffs ignore submodule working directories; the cached diff still checks
- *  gitlink changes, and recursion checks each initialized submodule's HEAD, index and files.
+ *  gitlink changes, and `checkNestedCheckouts` covers each initialized submodule.
  *  No repository config is rewritten, including on a failed check or crash recovery. */
 async function checkRelocatedTree(ctx: StepContext, dir: string, head: string): Promise<void> {
   const prefix = [
@@ -154,26 +200,7 @@ async function checkRelocatedTree(ctx: StepContext, dir: string, head: string): 
     [...prefix, 'ls-files', '--stage', '-z'],
     'the worktree index is unreadable',
   );
-  for (const entry of entries.split('\0')) {
-    const gitlink = /^160000 ([a-f0-9]{40,64}) 0\t([\s\S]+)$/.exec(entry);
-    if (!gitlink) continue;
-    const child = resolve(dir, gitlink[2]!);
-    const gitfile = await lstatNoFollow(ctx.repoPath, relative(ctx.repoPath, `${child}/.git`), {
-      strict: true,
-    });
-    // Git permits uninitialized submodules. Their absent gitfile owes no nested index check.
-    if (!gitfile) continue;
-    if (gitfile.kind !== 'file' && gitfile.kind !== 'directory')
-      refuse('the submodule gitfile is unreadable');
-    // Relative gitfiles rely on equal depth: .haive/no-change-cleanup/<uuid> vs .haive/worktrees/<name>.
-    const childHead = await command(
-      child,
-      [`--work-tree=${child}`, 'rev-parse', '--verify', 'HEAD^{commit}'],
-      'the submodule HEAD is unreadable',
-    );
-    if (childHead !== gitlink[1]) refuse('the worktree holds uncommitted changes');
-    await checkRelocatedTree(ctx, child, childHead);
-  }
+  await checkNestedCheckouts(ctx, dir, entries);
 }
 
 async function checkTreeChanges(
@@ -217,13 +244,6 @@ async function checkTreeChanges(
   );
   if (flags.split('\0').some((entry) => /^([a-z]|S) /.test(entry)))
     refuse('the worktree index is unreadable');
-  const nested = await command(
-    dir,
-    ['--no-optional-locks', 'submodule', 'foreach', '--quiet', '--recursive', 'git ls-files -v -z'],
-    'the submodule index is unreadable',
-  );
-  if (nested.split('\0').some((entry) => /^([a-z]|S) /.test(entry)))
-    refuse('the submodule index is unreadable');
   const staged = await gitRun(dir, [
     '--no-optional-locks',
     'diff',
@@ -259,6 +279,12 @@ async function checkTreeChanges(
     )
   )
     refuse('the worktree holds uncommitted changes');
+  const entries = await command(
+    dir,
+    ['--no-optional-locks', 'ls-files', '--stage', '-z'],
+    'the worktree index is unreadable',
+  );
+  await checkNestedCheckouts(ctx, dir, entries);
 }
 
 /** Pruning a worktree also drops its submodule admin dirs, including every ref, stash
@@ -266,12 +292,17 @@ async function checkTreeChanges(
  *  Remote-tracking refs are the local evidence; no network or persistent config writes.
  *  A base gitlink is no evidence: it records a commit id, not the objects, and the only
  *  copy of that commit can be the object store this prune deletes. */
-async function checkSubmoduleHistory(ctx: StepContext, dir: string): Promise<void> {
+async function checkSubmoduleHistory(
+  ctx: StepContext,
+  dir: string,
+  env?: Record<string, string>,
+): Promise<void> {
   const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
   const entries = await command(
     dir,
     [...prefix, 'ls-files', '--stage', '-z'],
     'the submodule index is unreadable',
+    env,
   );
   if (!entries.split('\0').some((entry) => entry.startsWith('160000 '))) return;
   for (const entry of entries.split('\0')) {
@@ -289,16 +320,18 @@ async function checkSubmoduleHistory(ctx: StepContext, dir: string): Promise<voi
       child,
       [...childPrefix, 'remote'],
       'the submodule remotes are unreadable',
+      NESTED_ENV,
     );
     if (!remotes) refuse('the submodule has no remote to retain its commits');
     const unretained = await command(
       child,
       [...childPrefix, 'rev-list', '--max-count=1', '--all', 'HEAD', '--not', '--remotes'],
       'the submodule history is unreadable',
+      NESTED_ENV,
     );
     if (unretained)
       refuse('the submodule holds commits not reachable from its remote-tracking refs');
-    await checkSubmoduleHistory(ctx, child);
+    await checkSubmoduleHistory(ctx, child, NESTED_ENV);
   }
 }
 

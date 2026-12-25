@@ -144,7 +144,10 @@ process.exit(result.status ?? 1);
 }
 
 async function ran(sub: string): Promise<boolean> {
-  return (await readFile(logFile, 'utf8')).split('\n').some((line) => line.includes(sub));
+  // Every argv opens with `-c key=value` overrides, one of which names `status`.
+  return (await readFile(logFile, 'utf8'))
+    .split('\n')
+    .some((line) => line.replace(/-c \S+/g, '').includes(sub));
 }
 
 describe('the plan snapshot git state', () => {

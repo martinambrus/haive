@@ -26,7 +26,8 @@ import {
   buildCredentialHelper,
   scrubSecret,
 } from '../repo/git-push.js';
-import { worktreeDirPaths, worktreeDirName } from '../repo/worktree-paths.js';
+import { worktreeDirPaths, worktreeDirName, workspaceAnchor } from '../repo/worktree-paths.js';
+import { nestedCheckoutDirty } from '../repo/nested-repository.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
 import { findWorktreePathClaimant } from '../repo/worktree-claims.js';
@@ -96,6 +97,18 @@ const records = (db: DbHandle, taskId: string) =>
 
 const sha = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{40}$/.test(v);
 
+/** Whether the gitlink at `file` is unpopulated, or holds nothing its recorded commit does not. */
+async function submoduleClean(checkout: string, file: string, head: string): Promise<boolean> {
+  const { anchor, prefix } = workspaceAnchor(checkout);
+  const rel = `${prefix}${file}`;
+  try {
+    if (!(await lstatNoFollow(anchor, `${rel}/.git`, { strict: true }))) return true;
+  } catch {
+    return false;
+  }
+  return (await nestedCheckoutDirty(anchor, rel, head)) === false;
+}
+
 /** EOF can abort the ref transaction after read-tree has already moved the checkout.
  * Prove that exact index and the touched files before finishing only the ref move.
  * Never roll files back: unrelated local edits must keep their bytes. */
@@ -143,7 +156,7 @@ async function interruptedCheckoutMove(checkout: string, m: LeftCommittedMerge):
   }
   batches.push(batch);
   for (const paths of batches) {
-    const checked = await gitRun(checkout, ['ls-files', '-v', '-z', '--', ...paths]);
+    const checked = await gitRun(checkout, ['ls-files', '-v', '-s', '-z', '--', ...paths]);
     if (checked.code !== 0)
       throw new UndoGitError(
         gitFailureReason('Cannot read the Undo recovery index flags', checked.stderr),
@@ -167,6 +180,11 @@ async function interruptedCheckoutMove(checkout: string, m: LeftCommittedMerge):
       throw new UndoGitError(
         gitFailureReason('Cannot read local changes for Undo recovery', local.stderr),
       );
+    // That diff compares a gitlink's commit id only; what a submodule holds is read apart.
+    for (const entry of checked.stdout.split('\0')) {
+      const link = /^\S 160000 ([0-9a-f]+) 0\t([\s\S]+)$/.exec(entry);
+      if (link && !(await submoduleClean(checkout, link[2]!, link[1]!))) return false;
+    }
     // A removed path recreated as untracked (including ignored) is no longer the moved checkout.
     const untracked = await gitRun(checkout, ['ls-files', '--others', '-z', '--', ...paths]);
     if (untracked.code !== 0)

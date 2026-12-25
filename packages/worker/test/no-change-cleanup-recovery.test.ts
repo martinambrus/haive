@@ -370,7 +370,8 @@ describe('no-change cleanup race and recovery controls', () => {
       await expect(run()).rejects.toThrow(
         'submodule holds commits not reachable from its remote-tracking refs',
       );
-      expect(remove).not.toHaveBeenCalled();
+      // Comparing a checkout removes its own scratch git dir; nothing else is removed.
+      expect(remove.mock.calls.filter(([, rel]) => !rel.startsWith('nested-git-'))).toEqual([]);
       expect(git(join(tree, 'mod'), 'rev-parse', 'refs/heads/private-work')).toBe(tip);
       expect(readFileSync(join(tree, 'mod/a'), 'utf8')).toBe('base\n');
       expect(existsSync(stage())).toBe(false);
@@ -425,6 +426,58 @@ describe('no-change cleanup race and recovery controls', () => {
     writeFileSync(join(tree, 'mod/a'), 'dirty');
     await preserved(/the worktree holds uncommitted changes/);
   });
+  it.each(['its history is listed', 'its HEAD is read after the move'] as const)(
+    'leaves no marker for a missing submodule commit when %s',
+    async (when) => {
+      await initializeSubmodule();
+      const child = join(tree, 'mod');
+      const admin = git(child, 'rev-parse', '--absolute-git-dir');
+      const mark = join(admin, 'MARK');
+      const moved = when === 'its HEAD is read after the move';
+      if (!moved) {
+        git(child, 'checkout', '-qb', 'side');
+        git(
+          child,
+          '-c',
+          'user.name=T',
+          '-c',
+          'user.email=t@e',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          's',
+        );
+      }
+      const missing = git(child, 'rev-parse', 'HEAD');
+      if (!moved) git(child, 'checkout', '-q', '--detach', 'HEAD~1');
+      const corrupt = () => {
+        const at = moved ? [`--work-tree=${join(root, stagedRel, 'mod')}`] : [];
+        const cwd = moved ? join(root, stagedRel, 'mod') : child;
+        for (const [key, value] of [
+          ['core.repositoryformatversion', '1'],
+          ['extensions.partialclone', 'origin'],
+          ['remote.origin.promisor', 'true'],
+          ['remote.origin.url', 'zz'],
+          ['remote.origin.vcs', 'ssh'],
+          ['alias.remote-ssh', `!echo alias >> ${mark}`],
+        ]) {
+          git(cwd, ...at, 'config', key!, value!);
+        }
+        rmSync(join(admin, 'objects', missing.slice(0, 2), missing.slice(2)));
+      };
+      let stagedRel = '';
+      if (moved) {
+        const rename = fsSafe.renameNoFollow;
+        vi.spyOn(fsSafe, 'renameNoFollow').mockImplementationOnce(async (...args) => {
+          await rename(...args);
+          stagedRel = args[2];
+          corrupt();
+        });
+      } else corrupt();
+      await expect(run()).rejects.toThrow(/submodule|worktree/);
+      expect(existsSync(mark)).toBe(false);
+    },
+  );
   it.each(['tracked', 'staged', 'head', 'hidden'] as const)(
     'restores a submodule with %s changes after relocation without changing config',
     async (kind) => {

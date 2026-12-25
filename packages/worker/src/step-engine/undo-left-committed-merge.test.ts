@@ -333,6 +333,45 @@ describe('explicit undo of a cancel-left committed merge', () => {
     expect(leftCommittedMerges(f.events)[0]?.settled).toBeNull();
   });
 
+  it.each([false, true])(
+    'finishes an interrupted gitlink move only when the submodule is clean, dirty=%s',
+    async (dirty) => {
+      const f = await fixture();
+      const lib = path.join(f.dir, 'lib');
+      await git(f.dir, 'init', '-q', '-b', 'main', 'lib');
+      await writeFile(path.join(lib, 'f'), 'one');
+      await git(lib, 'add', 'f');
+      await git(lib, 'commit', '-qm', 'one');
+      const one = await git(lib, 'rev-parse', 'HEAD');
+      await writeFile(path.join(lib, 'f'), 'two');
+      await git(lib, 'commit', '-qam', 'two');
+      const two = await git(lib, 'rev-parse', 'HEAD');
+      // The merge moved the gitlink from one to two; Undo had moved the index back.
+      await git(f.dir, 'read-tree', f.before);
+      await git(f.dir, 'update-index', '--add', '--cacheinfo', `160000,${one},lib`);
+      const before = await git(f.dir, 'commit-tree', await git(f.dir, 'write-tree'), '-m', 'b');
+      await git(f.dir, 'read-tree', f.after);
+      await git(f.dir, 'update-index', '--add', '--cacheinfo', `160000,${two},lib`);
+      const tree = await git(f.dir, 'write-tree');
+      const after = await git(
+        f.dir,
+        ...['commit-tree', tree, '-p', before, '-p', f.feature, '-m', 'merge'],
+      );
+      await git(f.dir, 'update-ref', 'refs/heads/main', after, f.after);
+      Object.assign(f.payload, { baseShaBefore: before, baseShaAfter: after });
+      f.job.baseShaAfter = after;
+      await git(f.dir, 'update-ref', `refs/haive/undo-left-merge/t/${after}`, after);
+      await git(f.dir, 'read-tree', before);
+      await rm(path.join(f.dir, 'feature'));
+      await git(lib, 'checkout', '-q', one);
+      if (dirty) await writeFile(path.join(lib, 'f'), 'person edited this');
+
+      await f.run();
+
+      expect(await git(f.dir, 'rev-parse', 'main')).toBe(dirty ? after : before);
+    },
+  );
+
   it('refuses new bytes on a path removed by an interrupted checkout move', async () => {
     const f = await fixture();
     await interruptAfterCheckoutMove(f);

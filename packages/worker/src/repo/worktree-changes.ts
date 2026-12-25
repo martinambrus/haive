@@ -1,7 +1,8 @@
-import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { decodeUtf8Strict, lstatNoFollow } from '@haive/shared/fs-safe';
 import { parsePorcelainZ } from '../step-engine/steps/workflow/_commit-diff.js';
 import { gitRun } from './git-exec.js';
-import { splitWorktreePath } from './worktree-paths.js';
+import { nestedCheckoutDirty } from './nested-repository.js';
+import { splitWorktreePath, workspaceAnchor } from './worktree-paths.js';
 
 export interface UncommittedChanges {
   /** What `git status` lists; a wholly untracked directory is one entry. */
@@ -25,22 +26,47 @@ async function worktreeGone(worktreePath: string): Promise<boolean> {
 }
 
 /** Whether git was told not to check some tracked file (assume-unchanged, which core.ignoreStat
- *  sets, or skip-worktree): status never sees an edit there. null when git cannot list them. */
+ *  sets, or skip-worktree): status never sees an edit there. null when git cannot list them. A
+ *  checked-out submodule's own listing is read with the rest of it, by `nestedCheckoutDirty`. */
 async function hasUncheckedEntries(worktreePath: string): Promise<boolean | null> {
   const listed = await gitRun(worktreePath, ['--no-optional-locks', 'ls-files', '-v', '-z']);
-  // A checked-out submodule keeps an index of its own, which the superproject's listing does not show.
-  const nested = await gitRun(worktreePath, [
-    '--no-optional-locks',
-    'submodule',
-    'foreach',
-    '--quiet',
-    '--recursive',
-    'git ls-files -v -z',
-  ]);
-  if (listed.code !== 0 || nested.code !== 0) return null;
-  return `${listed.stdout}\0${nested.stdout}`
-    .split('\0')
-    .some((entry) => /^([a-z]|S) /.test(entry));
+  if (listed.code !== 0) return null;
+  return listed.stdout.split('\0').some((entry) => /^([a-z]|S) /.test(entry));
+}
+
+/** The populated gitlinks holding changes of their own, those `known` names aside: status compares
+ *  only their commit ids, and the ones it adds to a listing are those it could read. null when one
+ *  of them cannot be read. */
+async function dirtyGitlinks(
+  worktreePath: string,
+  known: ReadonlySet<string>,
+): Promise<string[] | null> {
+  const listed = await gitRun(
+    worktreePath,
+    ['--no-optional-locks', 'ls-files', '-s', '-z'],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  if (listed.code !== 0) return null;
+  const { anchor, prefix } = workspaceAnchor(worktreePath);
+  const dirty: string[] = [];
+  for (const entry of listed.stdout.split('\0')) {
+    const link = /^160000 ([0-9a-f]+) 0\t([\s\S]+)$/.exec(entry);
+    if (!link) continue;
+    const file = decodeUtf8Strict(Buffer.from(link[2]!, 'latin1'));
+    if (file === null) return null;
+    if (known.has(file)) continue;
+    const rel = `${prefix}${file}`;
+    try {
+      if (!(await lstatNoFollow(anchor, `${rel}/.git`, { strict: true }))) continue;
+    } catch {
+      return null;
+    }
+    const state = await nestedCheckoutDirty(anchor, rel, link[1]!);
+    if (state === null) return null;
+    if (state) dirty.push(file);
+  }
+  return dirty;
 }
 
 /** The worktree's changes no commit holds; null when git cannot say, which is not a clean tree.
@@ -68,9 +94,9 @@ export async function readUncommittedChanges(
     return (await worktreeGone(worktreePath)) ? { count: 0, paths: [] } : null;
   }
   if ((await hasUncheckedEntries(worktreePath)) !== false) return null;
-  const entries = parsePorcelainZ(status.stdout);
-  return {
-    count: entries.length,
-    paths: entries.slice(0, listLimit).map((entry) => entry.path),
-  };
+  const listed = parsePorcelainZ(status.stdout).map((entry) => entry.path);
+  const nested = await dirtyGitlinks(worktreePath, new Set(listed));
+  if (nested === null) return null;
+  const paths = [...listed, ...nested];
+  return { count: paths.length, paths: paths.slice(0, listLimit) };
 }
