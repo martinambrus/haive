@@ -6,8 +6,8 @@ import {
   rewriteFileIfNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { and, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
-import { lockRepositoryTasksKey, schema } from '@haive/database';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { lockRepositoryTasksKey, schema, type Database } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import {
   CLI_RULES_END,
@@ -48,6 +48,7 @@ import {
   failIfCheckoutUnavailable,
   failIfColumnStale,
   ProjectStateImportDeferredError,
+  ProjectStateWriteError,
   lockProjectState,
   refuseMovedColumn,
   refuseReleasedCheckout,
@@ -73,6 +74,56 @@ import {
   type RtkBlockStrip,
   type UpgradeApplyOutput,
 } from './02-upgrade-apply.js';
+import { repoPathsOf } from './_upgrade-commit.js';
+
+/** What one attempt did to the repository's files, which 05 commits from. Kept as events because a
+ *  Retry nulls the step's output, and after the rows committed it finds nothing left to revert. */
+export const ROLLBACK_PATHS_EVENT = 'upgrade.rollback_paths';
+
+export interface RollbackPaths {
+  written: string[];
+  deleted: string[];
+  /** Judged and left as the person has them, which overrides what earlier attempts recorded. */
+  kept: string[];
+}
+
+async function recordRollbackPaths(ctx: StepContext, paths: RollbackPaths): Promise<void> {
+  if (paths.written.length + paths.deleted.length + paths.kept.length === 0) return;
+  await ctx.db.insert(schema.taskEvents).values({
+    taskId: ctx.taskId,
+    taskStepId: ctx.taskStepId,
+    eventType: ROLLBACK_PATHS_EVENT,
+    payload: { ...paths },
+  });
+}
+
+/** Every attempt's records folded in order. */
+export async function rollbackPaths(
+  db: Database,
+  taskId: string,
+): Promise<{ written: string[]; deleted: string[] }> {
+  const events = await db
+    .select({ payload: schema.taskEvents.payload })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        eq(schema.taskEvents.taskId, taskId),
+        eq(schema.taskEvents.eventType, ROLLBACK_PATHS_EVENT),
+      ),
+    )
+    .orderBy(asc(schema.taskEvents.createdAt));
+  const written = new Set<string>();
+  const deleted = new Set<string>();
+  for (const { payload } of events) {
+    for (const path of repoPathsOf(payload?.kept)) {
+      written.delete(path);
+      deleted.delete(path);
+    }
+    for (const path of repoPathsOf(payload?.written)) written.add(path);
+    for (const path of repoPathsOf(payload?.deleted)) deleted.add(path);
+  }
+  return { written: [...written], deleted: [...deleted] };
+}
 
 export class UpgradeRollbackImportedError extends Error {
   constructor() {
@@ -495,6 +546,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
     const warnings = [...detected.warnings];
     const manifest = getTemplateManifest();
     let revertedCount = 0;
+    const paths: RollbackPaths = { written: [], deleted: [], kept: [] };
 
     // Re-render using whichever snapshot the prior baseline carried, else the repository's own context.
     const snapshot =
@@ -771,6 +823,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         continue;
       }
       if (back.outcome === 'restored' || back.outcome === 'standing') {
+        paths.written.push(strip.file);
         revertedCount += 1;
         if (strip.file === RTK_BLOCK_HOME) {
           const held = back.outcome === 'restored' ? back.held : record.writtenContent;
@@ -780,6 +833,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         continue;
       }
       const why = back.outcome === 'absent' ? 'it was removed after the upgrade' : back.reason;
+      paths.kept.push(strip.file);
       warnings.push(`did not put back the RTK block in ${strip.file}: ${why}`);
     }
 
@@ -813,6 +867,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         continue;
       }
       if (back.outcome === 'removed' || back.outcome === 'already') {
+        paths.written.push(restore.file);
         revertedCount += 1;
         const held = back.outcome === 'removed' ? back.held : record.writtenContent;
         const left = back.outcome === 'removed' ? back.left : record.writtenContent;
@@ -820,6 +875,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         continue;
       }
       const why = back.outcome === 'absent' ? 'it was removed after the upgrade' : back.reason;
+      paths.kept.push(restore.file);
       warnings.push(`did not take the RTK block back out of ${restore.file}: ${why}`);
     }
 
@@ -854,6 +910,7 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
       if (target.removed) {
         const back = await restoreRemoved(ctx.repoPath, rel, restoreTemplateKind, restoreContent);
         if (back !== 'restored') {
+          paths.kept.push(rel);
           warnings.push(
             back === 'unread'
               ? `did not put back ${target.diskPath}: it could not be compared with what the upgrade removed (a link, not a regular file, or larger than ${RULES_FILE_READ_CAP} bytes)`
@@ -873,12 +930,16 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
           restoreContent,
         );
         if (restore.outcome !== 'restored') {
+          paths.kept.push(rel);
           warnings.push(restoreRefusal(target.diskPath, restoreTemplateKind, restore));
           putBack = false;
           observedHash = restore.outcome === 'edited' ? restore.hash : null;
         }
       }
-      if (putBack) revertedCount += 1;
+      if (putBack) {
+        revertedCount += 1;
+        paths.written.push(rel);
+      }
 
       if (target.upgradeArtifactId) upgradeRowIds.push(target.upgradeArtifactId);
 
@@ -925,14 +986,25 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         }
         if (removal.outcome === 'kept') {
           // The upgrade's row is still undone; what stands there now stays.
+          paths.kept.push(rel);
           warnings.push(removal.refusal);
           undoneNewArtifactIds.push(item.upgradeArtifactId);
           continue;
         }
         undoneNewArtifactIds.push(item.upgradeArtifactId);
         revertedCount += 1;
+        // A rules file loses its region and stays, or goes whole where the upgrade created it.
+        if (item.templateKind === CLI_RULES_TEMPLATE_KIND) {
+          // An absent region was not this attempt's write, and the file may hold the person's edits.
+          if (removal.outcome === 'removed') paths.written.push(rel);
+          if (item.fileCreated) paths.deleted.push(rel);
+        } else {
+          paths.deleted.push(rel);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const judged = safeDiskRel(item.diskPath);
+        if (judged !== null) paths.kept.push(judged);
         warnings.push(`failed to delete ${item.diskPath}: ${msg}`);
       }
     }
@@ -1008,6 +1080,9 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         row.formValuesSnapshot = snapshot as unknown as Record<string, unknown>;
       }
     }
+    // Ahead of the rows: once they commit, a Retry finds nothing left that names these files.
+    await recordRollbackPaths(ctx, paths);
+
     const allRowsToSupersede = [...upgradeRowIds, ...undoneNewArtifactIds, ...rewriteIds];
     if (allRowsToSupersede.length > 0 || insertPaths.length > 0) {
       await ctx.db.transaction(async (tx) => {
@@ -1117,9 +1192,10 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
     }
 
     let recordWrite: RollbackOutput['recordWrite'] = recorded ? 'written' : 'skipped';
+    const recordFiles: RollbackPaths = { written: [], deleted: [], kept: [] };
     try {
       if (recorded) {
-        await writeProjectStateRecord(ctx.db, {
+        const state = await writeProjectStateRecord(ctx.db, {
           repositoryId: detected.repositoryId,
           repoPath: ctx.repoPath,
           context: recorded as unknown as TemplateRenderContext,
@@ -1127,9 +1203,29 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
           expectedColumns,
           holdingTaskId: ctx.taskId,
         });
-        await retireInstallManifest(ctx, warnings);
+        recordFiles.written = state.written;
+        recordFiles.deleted = state.removed;
+        // Recorded before the file is parked, and taken back if it is not removed.
+        await retireInstallManifest(ctx, warnings, async (path) => {
+          const [event] = await ctx.db
+            .insert(schema.taskEvents)
+            .values({
+              taskId: ctx.taskId,
+              taskStepId: ctx.taskStepId,
+              eventType: ROLLBACK_PATHS_EVENT,
+              payload: { written: [], deleted: [path], kept: [] },
+            })
+            .returning({ id: schema.taskEvents.id });
+          return async () => {
+            await ctx.db.delete(schema.taskEvents).where(eq(schema.taskEvents.id, event!.id));
+          };
+        });
       }
     } catch (err) {
+      // Ahead of the rethrows: these files stand on disk whatever the step does next.
+      if (err instanceof ProjectStateWriteError) {
+        await recordRollbackPaths(ctx, { written: err.written, deleted: err.removed, kept: [] });
+      }
       failIfColumnStale(err);
       failIfCheckoutUnavailable(err);
       recordWrite = err instanceof ProjectStateImportDeferredError ? 'deferred' : 'failed';
@@ -1142,6 +1238,8 @@ export const upgradeRollbackStep: StepDefinition<RollbackDetect, RollbackOutput>
         ctx.logger.warn({ err }, 'project state record write failed');
       }
     }
+
+    await recordRollbackPaths(ctx, recordFiles);
 
     ctx.logger.info(
       { revertedCount, warnings, rolledBackFromTaskId: detected.rolledBackFromTaskId },

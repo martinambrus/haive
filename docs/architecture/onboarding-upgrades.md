@@ -436,6 +436,25 @@ rollback also puts back, live, every row the upgrade untracked (02's `untrackedR
 live row records that path, touching nothing on disk, except one at a path that names git data,
 which it skips with a warning.
 
+**A rollback offers the same commit.** A workflow task checks out HEAD, so a rollback left
+uncommitted never reaches one. `04-upgrade-rollback` commits nothing itself;
+`05-upgrade-rollback-commit` (a rollback task only) asks the commit-or-skip question 03 asks and
+stages exactly what 04 recorded writing or deleting, by name and under 03's rules (both go through
+`_upgrade-commit.ts`): `git add -f` for a deliverable under an ignored path, an ignored rules or
+RTK settings file left out, `git rm --cached` for a deletion still proven absent, an in-progress
+merge or cherry-pick refused, `git init` first for a repository with no history. It takes nothing
+else: no reset removals, no AGENTS.md region verdict, no path 04 refused to put back. A file is
+staged whole, as 03 stages one, so a person's other uncommitted edit in the same file goes in with
+it. 04 records the paths as `upgrade.rollback_paths` task events, not in its output: a Retry clears
+the output, and once the rows have committed the next detect finds no live upgrade row, so a
+retried rollback would leave its first attempt's files uncommitted. Each event carries `written`,
+`deleted` and `kept`, and the reader applies `kept` first, so a later attempt's refusal (a file
+edited between attempts) withdraws an earlier attempt's write. The disk event is written before the
+row transaction, the project state files' after the record write. An attempt that finds a rules
+region already gone records no write for it, since it changed nothing and the file may hold the
+person's own edits; a process that dies between removing a region and writing the event therefore
+leaves that file uncommitted. With nothing recorded the step is skipped.
+
 **One upgrade or rollback runs at a time, and a rollback undoes the newest upgrade once.** Both are
 `onboarding_upgrade` tasks, and two side by side apply and revert the same files: an upgrade parked
 on 02's form applied over a rollback that ran meanwhile, and a second Roll back click queued a
@@ -817,8 +836,8 @@ previous `base_snapshot` that no local bundle holds is kept while a claim's temp
 `custom:<encodeURIComponent(source)>:`, and removed (reported in `removed`) once none does; a
 descriptor file the base never named is not touched, like a claim file. A descriptor for a bundle
 that has no installed item can flap across pushes between two installs that disagree on holding the
-bundle: each write adds or removes it. The removal is reported in `removed` like any other, so 12
-and 03 stage it when their commit box is ticked (the sweep and the checkout watcher never commit), and
+bundle: each write adds or removes it. The removal is reported in `removed` like any other, so 12,
+03 and the rollback's commit step stage it when their commit box is ticked (the sweep and the checkout watcher never commit), and
 the install that holds the bundle writes the file again only at its next record write. The ledger is
 unaffected. A git conflict in the state directory is another matter: the conflict resolver merges
 descriptors three-way by source (`projection-merge.ts`). The sync reads the descriptors
@@ -1031,7 +1050,7 @@ merge that opened and was given up while it waited cannot pass its intermediate 
 nothing and keeps the row dirty with `last_error` when the sync was refused (a record in a
 newer format included), deferred (a live onboarding task) or superseded, and otherwise writes with
 `expectedColumns` set to the column it read, a column that moved waiting for the next tick. It
-writes and never commits; 12, 03 or the person carries the files. `writeProjectStateRecord` keeps
+writes and never commits; 12, 03, the rollback's commit step or the person carries the files. `writeProjectStateRecord` keeps
 its signature and is the column check around `writeProjectStateColumn`. The writer reads a file
 through fs-safe and does not rewrite one holding the bytes, but still lists it in `written`, since a
 commit step stages from that list and the file may never have been staged.
@@ -1223,8 +1242,8 @@ plan without pushing still commits only the plan. The plan push carries state in
 pre-push tail, after a successful integration has released its transaction, so a held/conflicted
 integration leaves pending state uncommitted as before. A push with no integration still needs a
 valid record: malformed state now holds that push instead of being ignored. A resumed plan-merge confirmation repeats the
-state commit before its push. Onboarding 12 and upgrade 03 default Commit on only when their origin
-is usable; Push remains an explicit opt-in. An absent or unreadable origin preserves the existing
+state commit before its push. Onboarding 12, upgrade 03 and the rollback's 05 default Commit on only when
+their origin is usable; Push remains an explicit opt-in. An absent or unreadable origin preserves the existing
 no-push outcome and warning behavior, and no-history repositories keep their initial-commit form.
 
 `project-state/push.ts` uses the existing project-state, task-creation and plan locks, refuses an
@@ -1420,7 +1439,8 @@ a removal that failed) is taken back by its id, a failed take-back reported as a
 killed between the event and the removal leaves the event standing, so a Retry that finds the file
 gone, because the person deleted that judged Haive file meanwhile, stages the deletion the removal
 would have made; 03 stages it like any removal.
-04 writes no commit, so a tracked copy is left as an unstaged deletion. A reset still removes the
+04 records it with the paths it deleted, so the rollback's commit step stages the removal when its
+box is ticked. A reset still removes the
 file, for installs that hold one.
 
 **The legacy `.haive-data/environment.json`, `exclusions.json` and `tooling.json` are retired per

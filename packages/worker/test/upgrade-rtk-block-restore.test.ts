@@ -41,7 +41,6 @@ async function setup(agents: string = AGENTS_LEFT, offered: string[] = ['AGENTS.
     customBundles: schema.customBundles,
     customBundleItems: schema.customBundleItems,
     cliProviders: schema.cliProviders,
-    taskEvents: schema.taskEvents,
     ...ROLLBACK_RECORD_WRITE_TABLES,
   });
   fake.insert(schema.repositories, {

@@ -227,7 +227,18 @@ async function main(): Promise<void> {
       async function rollback(): Promise<string | null> {
         const rollbackTask = await task('onboarding_upgrade', 'running', { mode: 'rollback' });
         try {
-          const ctx = ctxFor(rollbackTask);
+          // 04 records what it wrote against its own step row.
+          const [step] = await db
+            .insert(schema.taskSteps)
+            .values({
+              taskId: rollbackTask,
+              stepId: '04-upgrade-rollback',
+              stepIndex: 4,
+              title: 'rollback',
+              status: 'running',
+            })
+            .returning({ id: schema.taskSteps.id });
+          const ctx = ctxFor(rollbackTask, step!.id);
           const detected = await upgradeRollbackStep.detect!(ctx);
           lastWarnings = detected.warnings;
           const out = (await upgradeRollbackStep.apply(ctx, {

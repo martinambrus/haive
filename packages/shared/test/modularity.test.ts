@@ -70,6 +70,7 @@ const CORE_STEP_IDS = [
   '04_5-global-kb',
   '04a-spec-audit',
   '05-phase-0b5-spec-quality',
+  '05-upgrade-rollback-commit',
   '05a-resolve-spec-warnings',
   '06-gate-1-spec-approval',
   '06-run-config',
@@ -130,8 +131,8 @@ const CORE_STEP_IDS = [
 
 describe('step id grammar', () => {
   it('has the full core fixture', () => {
-    expect(CORE_STEP_IDS).toHaveLength(105);
-    expect(new Set(CORE_STEP_IDS).size).toBe(105);
+    expect(CORE_STEP_IDS).toHaveLength(106);
+    expect(new Set(CORE_STEP_IDS).size).toBe(106);
   });
 
   it.each(CORE_STEP_IDS)('parses core id %s', (id) => {
