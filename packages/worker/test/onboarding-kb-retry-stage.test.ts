@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
@@ -383,5 +383,90 @@ describe('a Retry of 08 before the onboarding commit', () => {
     expect((await commit()).commitPerformed).toBe(true);
     expect(await headFiles()).toContain(`${KB}/why.md`);
     expect(await headFiles()).not.toContain(`${KB}/legacy-notes.md`);
+  });
+
+  /** A 09_3 run, what happens to the KB before and after the Retry's dispatch, and the commit. */
+  const headAfter = async (
+    run: { exitCode: number; durationMs: number | null; errorMessage?: string },
+    beforeRetry: () => Promise<unknown>,
+    afterRetry: () => Promise<unknown> = async () => undefined,
+  ): Promise<string[]> => {
+    const context = ctx({ taskStepId: reviewRow() });
+    const dispatch = async () => {
+      const invocationId = randomUUID();
+      const args = { ctx: context, detected: { ...newAnswer }, formValues: {}, invocationId };
+      await knowledgeQaReviewStep.llm!.prepareWorkspace!(args);
+      return invocationId;
+    };
+    const first = await dispatch();
+    fake.insert(schema.cliInvocations, {
+      id: first,
+      taskId,
+      startedAt: new Date(Date.now() - 60_000),
+      endedAt: new Date(Date.now() - 30_000),
+      supersededAt: null,
+      ...run,
+    });
+    await beforeRetry();
+    await dispatch();
+    await afterRetry();
+    await commit();
+    return headFiles();
+  };
+
+  const failed = { exitCode: 1, durationMs: 30_000 };
+  const succeeded = { exitCode: 0, durationMs: 30_000 };
+  const legacy = () => join(repo, KB, 'legacy-notes.md');
+  const remove = () => rm(legacy());
+  const moveTo = (name: string) => () => rename(legacy(), join(repo, KB, name));
+  const removeAndWrite = async () => {
+    await remove();
+    await writeFile(join(repo, KB, 'run-page.md'), '# By the run\n');
+    const inRun = new Date(Date.now() - 45_000);
+    await utimes(join(repo, KB, 'run-page.md'), inRun, inRun);
+  };
+
+  it.each([
+    { case: 'failed by its exit code', run: failed, before: remove },
+    { case: 'reported an error', run: { ...succeeded, errorMessage: 'e' }, before: remove },
+    { case: 'also wrote a page', run: failed, before: removeAndWrite },
+    {
+      case: 'also wrote a page the Retry rewrote',
+      run: failed,
+      before: removeAndWrite,
+      after: () => writeFile(join(repo, KB, 'run-page.md'), '# By the retry\n'),
+    },
+  ])('commits the removal of a page a 09_3 run that $case deleted', async (c) => {
+    const files = await headAfter(c.run, c.before, c.after);
+    expect(files).not.toContain(`${KB}/legacy-notes.md`);
+  });
+
+  it.each([
+    { case: 'the person deleted after the retry was sent', run: failed, after: remove },
+    { case: 'gone after a run that succeeded', run: succeeded, before: remove },
+    {
+      case: 'gone in a run whose end a restart stamped',
+      run: { exitCode: -1, durationMs: null },
+      before: remove,
+    },
+    { case: 'a failed 09_3 run only moved', run: failed, before: moveTo('renamed.md') },
+    { case: 'a failed run moved onto another', run: failed, before: moveTo('personal-notes.md') },
+    {
+      case: 'moved by a failed run and edited by the person before the Retry',
+      run: failed,
+      before: async () => {
+        await moveTo('renamed.md')();
+        await writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n');
+      },
+    },
+    {
+      case: 'moved by a failed run and edited by the person after the Retry was sent',
+      run: failed,
+      before: moveTo('renamed.md'),
+      after: () => writeFile(join(repo, KB, 'renamed.md'), '# Edited by the person\n'),
+    },
+  ])('keeps a page $case', async (c) => {
+    const files = await headAfter(c.run, c.before ?? (async () => undefined), c.after);
+    expect(files).toContain(`${KB}/legacy-notes.md`);
   });
 });

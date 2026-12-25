@@ -217,8 +217,12 @@ knowledge base as it stood before each agent run (`onboarding.kb_review_baseline
 id), so a run that failed or was cancelled before apply still counts: 12 stages the pages that differ
 from that baseline and were last written between the run's start and its end. Only an end the worker
 measured counts (`duration_ms`), since a restart stamps one at boot that would take in edits made while
-the worker was down, and a page such a run deleted is not attributed. 07 also lists as
-`alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
+the worker was down. A deleted page has no write time, so 12 stages its removal only when that run
+failed, the next dispatch's baseline already lacks the page, no page that baseline changed holds its
+bytes (a move), the run wrote every changed page still standing as that baseline saw it (the person
+may have edited a moved one since) and it is still gone: a deletion after that dispatch is not taken,
+one between the failed run and it is, and a failed run with no later dispatch takes none. 07 also lists
+as `alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
 earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
 how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
 later run renders it differently. Skills an earlier run of 09_5 or 09_5b

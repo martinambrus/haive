@@ -132,12 +132,17 @@ async function collectRepairRemovals(
 /** The KB pages a 09_3 agent run changed, for a run that failed or was cancelled before apply
  *  could record them: a page that differs from the run's baseline and was last written while the
  *  run was live. Only a run whose end the worker measured (`durationMs`) counts: a restart stamps
- *  `endedAt` at boot, so its window would take in edits made while the worker was down. */
+ *  `endedAt` at boot, so its window would take in edits made while the worker was down. A deleted
+ *  page has no write time: it is taken from a failed run only when the next dispatch's baseline
+ *  already lacks it, which narrows the deletion to the time before that dispatch, and nothing says
+ *  it was moved: no page that baseline changed holds its bytes, and the run wrote every changed
+ *  page still standing as that baseline saw it. */
 async function collectReviewPages(
   repoPath: string,
   db: Database,
   taskId: string,
   add: Set<string>,
+  remove: Set<string>,
   warnings: string[],
 ): Promise<void> {
   const baselines = await loadKbReviewBaselines(db, taskId);
@@ -149,6 +154,8 @@ async function collectReviewPages(
         startedAt: schema.cliInvocations.startedAt,
         endedAt: schema.cliInvocations.endedAt,
         durationMs: schema.cliInvocations.durationMs,
+        exitCode: schema.cliInvocations.exitCode,
+        errorMessage: schema.cliInvocations.errorMessage,
       })
       .from(schema.cliInvocations)
       .where(
@@ -158,17 +165,37 @@ async function collectReviewPages(
         ),
       );
     const current = await snapshotKnowledgeBase(repoPath);
-    for (const { invocationId, baseline } of baselines) {
+    for (const [i, { invocationId, baseline }] of baselines.entries()) {
       const run = runs.find((r) => r.id === invocationId);
       const from = run?.startedAt;
       const to = run?.endedAt;
       if (!from || !to || run.durationMs === null) continue;
-      for (const [rel, hash] of Object.entries(current)) {
-        if (baseline[rel] === hash) continue;
+      const writtenInRun = async (rel: string): Promise<boolean> => {
         const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
         const written = entry?.stats.mtimeMs;
-        if (written !== undefined && written >= from.getTime() && written <= to.getTime())
-          add.add(rel);
+        return written !== undefined && written >= from.getTime() && written <= to.getTime();
+      };
+      for (const [rel, hash] of Object.entries(current)) {
+        if (baseline[rel] !== hash && (await writtenInRun(rel))) add.add(rel);
+      }
+      // Only a failed run: apply records a successful one's deletions, and where apply never ran
+      // one is missed rather than guessed.
+      const next = baselines[i + 1]?.baseline;
+      if (!next || (run.exitCode === 0 && !run.errorMessage)) continue;
+      const moved = new Set(
+        Object.entries(next).flatMap(([r, h]) => (baseline[r] === h ? [] : [h])),
+      );
+      // A page changed before the next dispatch that the run did not write may be where a removed
+      // one went, edited since the move (a move keeps its write time).
+      let unexplained = false;
+      for (const [rel, hash] of Object.entries(next)) {
+        if (baseline[rel] === hash || current[rel] !== hash || (await writtenInRun(rel))) continue;
+        unexplained = true;
+        break;
+      }
+      if (unexplained) continue;
+      for (const [rel, hash] of Object.entries(baseline)) {
+        if (!(rel in next) && !moved.has(hash)) remove.add(rel);
       }
     }
   } catch (err) {
@@ -238,7 +265,7 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  await collectReviewPages(repoPath, db, taskId, add, warnings);
+  await collectReviewPages(repoPath, db, taskId, add, remove, warnings);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {
