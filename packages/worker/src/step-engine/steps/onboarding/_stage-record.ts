@@ -442,6 +442,10 @@ export type LeftContent = CommitBytes | NormalizedHash;
 /** A record no file holds: the path carries what a person left there, so 12 leaves it out. */
 export const PERSON_EDITS: CommitBytes = { raw: '', bytes: 0 };
 
+/** A record that ends an earlier onboarding's mark: nothing uncommitted is left at the path, or where
+ *  its content went. No file holds it either. */
+export const SETTLED: CommitBytes = { raw: 'settled', bytes: 0 };
+
 export function isPersonEdits(left: LeftContent | undefined): boolean {
   return left !== undefined && 'raw' in left && left.raw === '';
 }

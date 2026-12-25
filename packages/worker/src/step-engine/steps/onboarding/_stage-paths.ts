@@ -28,6 +28,8 @@ import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from '.
 import {
   heldCommitBytes,
   isPersonEdits,
+  recordCommitBytes,
+  SETTLED,
   loadAgentMoves,
   loadCommitBytes,
   loadEarlierCommitBytes,
@@ -40,10 +42,10 @@ import {
   PERSON_EDITS,
   readCommitBytes,
   type CommitBytes,
+  type CommitWriter,
   type KbReviewBaseline,
   type LeftContent,
 } from './_stage-record.js';
-import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import type { StepContext } from '../../step-definition.js';
 import {
   isEditedSkillFile,
@@ -215,16 +217,28 @@ export async function cleanLegacyFiles(repoPath: string): Promise<Set<string> | 
   }
 }
 
+/** Whether each path is committed as it stands, or is neither on disk nor in HEAD. */
+async function nothingUncommitted(repoPath: string, paths: Iterable<string>): Promise<boolean> {
+  const present: string[] = [];
+  for (const rel of paths) {
+    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+    if (entry !== null) present.push(rel);
+    else if (await inHead(repoPath, rel)) return false;
+  }
+  return (await uncommittedOf(repoPath, present)).length === 0;
+}
+
 /** The files among `rels` holding what a person left uncommitted: not what git has, not what a
  *  record says onboarding left there, and not what a 09_3 run's time window proves a run wrote. A
- *  step asks before it writes, so what it adds never takes the person's edits into the commit. None
- *  where there is no repository, since the first commit there takes the whole tree. */
+ *  step asks before it writes, so what it adds never takes the person's edits into the commit, and
+ *  the first ask ends each earlier mark whose page, and all it went to, is committed. None where
+ *  there is no repository, since the first commit there takes the whole tree. */
 export async function personEditedPaths(
-  db: Database,
-  taskId: string,
-  repoPath: string,
+  ctx: StepContext,
   rels: readonly string[],
+  writer: CommitWriter,
 ): Promise<Set<string>> {
+  const { db, taskId, repoPath } = ctx;
   const edited = new Set<string>();
   if ((await gitWorkspaceStatus(repoPath)) === 'absent') return edited;
   const files: string[] = [];
@@ -233,10 +247,12 @@ export async function personEditedPaths(
     if (entry?.kind === 'file') files.push(rel);
   }
   const uncommitted = await uncommittedOf(repoPath, files);
-  if (uncommitted.length === 0) return edited;
   const earlier = await loadEarlierCommitBytes(db, taskId);
   const own = await loadCommitBytes(db, taskId);
-  const records = new Map([...earlier, ...own]);
+  const marks = [...earlier].flatMap(([rel, left]) =>
+    isPersonEdits(left) && !own.has(rel) ? [rel] : [],
+  );
+  if (uncommitted.length === 0 && marks.length === 0) return edited;
   const runs = [
     ...(await loadEarlierKbReviewBaselines(db, taskId)),
     ...(await loadKbReviewBaselines(db, taskId)),
@@ -244,6 +260,14 @@ export async function personEditedPaths(
   const evidence = newStageEvidence();
   await readReviewPages(repoPath, db, runs, new Set(), [], evidence);
   const movedTo = await withEarlierMoves(db, taskId, evidence.movedTo);
+  for (const mark of marks) {
+    const went = new Set([mark]);
+    for (const rel of went) for (const to of movedTo.get(rel) ?? []) went.add(to);
+    if (!(await nothingUncommitted(repoPath, went))) continue;
+    await recordCommitBytes(ctx, mark, SETTLED, writer);
+    own.set(mark, SETTLED);
+  }
+  const records = new Map([...earlier, ...own]);
   const held = personHeldPaths(own, earlier, movedTo);
   for (const rel of uncommitted) {
     if (!held.has(rel)) {

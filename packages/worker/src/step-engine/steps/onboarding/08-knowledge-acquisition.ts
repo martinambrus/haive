@@ -2130,10 +2130,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // Read before any write: a page holding a person's uncommitted edits stays out of the commit,
     // and so does a page they are folded into or moved to.
     const edited = await personEditedPaths(
-      ctx.db,
-      ctx.taskId,
-      ctx.repoPath,
+      ctx,
       existing.map((f) => `${KB_DIR}/${f.relPath}`),
+      '08',
     );
     const carries = (...pages: string[]) => pages.some((p) => edited.has(`${KB_DIR}/${p}`));
     const takenDest = new Set<string>();

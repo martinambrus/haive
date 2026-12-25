@@ -533,10 +533,11 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
       d.kbBefore = await snapshotKnowledgeBase(ctx.repoPath);
       // Marked before the agent runs, the index included: what it writes into a page holding a
       // person's uncommitted edits does not make them part of the commit.
-      const edited = await personEditedPaths(ctx.db, ctx.taskId, ctx.repoPath, [
-        ...Object.keys(d.kbBefore),
-        `${KB_DIR}/INDEX.md`,
-      ]);
+      const edited = await personEditedPaths(
+        ctx,
+        [...Object.keys(d.kbBefore), `${KB_DIR}/INDEX.md`],
+        '09_3',
+      );
       d.kbPersonEdits = [...edited];
       for (const rel of edited) await recordCommitBytes(ctx, rel, PERSON_EDITS, '09_3');
       if (invocationId) await recordKbReviewBaseline(ctx, invocationId, d.kbBefore);
@@ -571,13 +572,12 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
     const deterministicWrites: KbWrite[] = [...review.confirmedWrites, ...detected.passthrough];
     // Read before the appends: a page already holding a person's uncommitted edits stays out.
     const edited = await personEditedPaths(
-      ctx.db,
-      ctx.taskId,
-      ctx.repoPath,
+      ctx,
       deterministicWrites.flatMap((write) => {
         const check = sanitizeKbRelPath(write.relPath);
         return check.ok ? [posix.join(KB_DIR, check.normalized)] : [];
       }),
+      '09_3',
     );
     const { written, skipped } = await applyKbWrites(
       ctx.repoPath,

@@ -199,6 +199,15 @@ describe('12 commits what each writing step left (T933)', () => {
     return output;
   };
 
+  /** 08 moving `rel` to the global KB, on a stack its facets can be anchored to. */
+  const reroute = (rel: string) =>
+    acquire(
+      { placements: [{ path: rel, category: 'anti_pattern', tech: 'drupal' }] },
+      [],
+      { framework: 'drupal', frameworkMajor: '11' },
+      [rel],
+    );
+
   const answer = async (relPath: string) => {
     const output = await knowledgeQaReviewStep.apply(ctx(rows.review), {
       detected: {
@@ -1065,14 +1074,6 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(leftOutWarnings(out.warnings).join()).toContain(slot);
     });
 
-    const reroute = (rel: string) =>
-      acquire(
-        { placements: [{ path: rel, category: 'anti_pattern', tech: 'drupal' }] },
-        [],
-        { framework: 'drupal', frameworkMajor: '11' },
-        [rel],
-      );
-
     it('08 moves a clean page to the global KB, and the removal is committed', async () => {
       promote.mockResolvedValue({ id: randomUUID(), deduped: false });
       await reroute('other.md');
@@ -1142,9 +1143,10 @@ describe('12 commits what each writing step left (T933)', () => {
   describe("a page an earlier, cancelled onboarding found holding a person's edits (T939)", () => {
     const earlier = randomUUID();
     const renamed = `${KB}/notes.md`;
+    let repositoryId: string;
 
     beforeEach(() => {
-      const repositoryId = randomUUID();
+      repositoryId = randomUUID();
       fake.patch(schema.tasks, taskId, { repositoryId, createdAt: new Date(2026, 0, 2) });
       fake.insert(schema.tasks, {
         id: earlier,
@@ -1185,21 +1187,6 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(leftOutWarnings(out.warnings).join()).toContain(renamed);
     });
 
-    it('leaves out a page that onboarding recorded folding it into', async () => {
-      await add(notes);
-      running = earlier;
-      await answeredBy(async () => {
-        await add(other, await readFile(join(repo, notes), 'utf8'));
-        await rm(join(repo, notes));
-      }, 'other.md');
-      running = taskId;
-      fake.patch(schema.taskSteps, rows.review, { output: null });
-      await acquire({});
-      const out = await commit();
-      expect(await headText(other)).toBe('# Other\n');
-      expect(leftOutWarnings(out.warnings).join()).toContain(other);
-    });
-
     it('leaves out the page this onboarding moves that name into', async () => {
       await add(notes);
       await cancelledRun(() => rename(join(repo, notes), join(repo, renamed)));
@@ -1209,6 +1196,101 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(files).not.toContain(`${KB}/ARCHITECTURE.md`);
       expect(files).toContain(notes);
       expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/ARCHITECTURE.md`);
+    });
+
+    it('commits the move of a page whose edits they committed', async () => {
+      await add(other);
+      await cancelledRun(() => add(other, 'the run wrote this'));
+      await commitAll('mine');
+      await acquire({ placements: [{ path: 'other.md', canonical: 'ARCHITECTURE' }] });
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/ARCHITECTURE.md`);
+      expect(files).not.toContain(other);
+      expect(notRemoved(out.warnings)).toBe('');
+    });
+
+    it('commits the global re-route of a page whose edits they committed', async () => {
+      await add(other);
+      await cancelledRun(() => add(other, 'the run wrote this'));
+      await commitAll('mine');
+      promote.mockResolvedValue({ id: randomUUID(), deduped: false });
+      await reroute('other.md');
+      const out = await commit();
+      expect(await headFiles()).not.toContain(other);
+      expect(notRemoved(out.warnings)).toBe('');
+    });
+
+    it('commits what a failed run writes into a page whose edits they committed', async () => {
+      await add(other);
+      await cancelledRun(() => add(other, 'the run wrote this'));
+      await commitAll('mine');
+      const failed = await dispatch(liveWindow());
+      await add(other, 'this run wrote this');
+      fake.patch(schema.cliInvocations, failed.invocationId, { endedAt: new Date() });
+      const out = await commit();
+      expect(await headText(other)).toContain('this run wrote this');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    /** That onboarding's applied run folding `page` into `other.md`. */
+    const foldedByEarlierRun = async (page: string) => {
+      running = earlier;
+      await answeredBy(async () => {
+        await add(other, await readFile(join(repo, page), 'utf8'));
+        await rm(join(repo, page));
+      }, 'other.md');
+      running = taskId;
+      fake.patch(schema.taskSteps, rows.review, { output: null });
+    };
+
+    it('lets a later onboarding commit where their committed edits went', async () => {
+      await add(notes);
+      await foldedByEarlierRun(notes);
+      await commitAll('mine');
+      const middle = randomUUID();
+      fake.insert(schema.tasks, {
+        id: middle,
+        userId,
+        repositoryId,
+        type: 'onboarding',
+        createdAt: new Date(2026, 0, 1, 12),
+      });
+      running = middle;
+      await acquire({
+        updates: [
+          {
+            path: 'other.md',
+            title: 'Other',
+            sections: [{ heading: 'Overview', body: 'Improved.' }],
+            sourceFiles: [],
+          },
+        ],
+      });
+      running = taskId;
+      await acquire({});
+      const out = await commit();
+      expect(await headText(other)).toContain('Improved.');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    it('leaves out a page that onboarding recorded folding it into', async () => {
+      await add(notes);
+      await foldedByEarlierRun(notes);
+      await acquire({});
+      const out = await commit();
+      expect(await headText(other)).toBe('# Other\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(other);
+    });
+
+    it('keeps guarding where an untracked page of theirs went', async () => {
+      const mine = `${KB}/mine.md`;
+      await put(repo, mine, '# Mine\n');
+      await foldedByEarlierRun(mine);
+      await acquire({});
+      const out = await commit();
+      expect(await headText(other)).toBe('# Other\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(other);
     });
 
     it('commits what this onboarding writes once they committed their edits', async () => {
