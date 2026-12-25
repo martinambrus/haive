@@ -1758,7 +1758,7 @@ status: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (cod
 
 ### T932 · FNF[judging-persona-followups] · Persona reads that still disagree with the starting commit
 
-status: open 2026-12-25 · kind: fix bundle (low) · found: T917 driver (TASKS_02, PR 1695) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:12Z · last: 2026-12-25T10:12Z · (all three, stacked on PR 1695) · was: open 2026-12-25 · kind: fix bundle (low) · found: T917 driver (TASKS_02, PR 1695) · priority: P4
 
 Paths under `packages/`:
 
