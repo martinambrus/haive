@@ -1,0 +1,205 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { logger } from '@haive/shared';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+import type { AgentRenderTarget } from '../src/step-engine/steps/onboarding/_agent-templates.js';
+import {
+  findUnmanagedAgentFiles,
+  generateFilesStep,
+  type GenerateFilesDetect,
+} from '../src/step-engine/steps/onboarding/07-generate-files.js';
+import { postOnboardingStep } from '../src/step-engine/steps/onboarding/12-post-onboarding.js';
+
+const run = promisify(execFile);
+const CLAUDE: AgentRenderTarget = { dir: '.claude/agents', format: 'markdown', supportsLsp: true };
+
+/** A Retry of 07 before the onboarding commit (T911): the reset nulls the row's output, and the
+ *  second run records only what it did itself. 12 must still commit what the first run did. */
+describe('a Retry of 07 before the onboarding commit', () => {
+  let seed: string;
+  let repo: string;
+  let fake: ReturnType<typeof newDb>;
+  const taskId = randomUUID();
+  const userId = randomUUID();
+  const rowId = randomUUID();
+
+  function newDb() {
+    return createFakeDb({
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+      tasks: schema.tasks,
+      cliInvocations: schema.cliInvocations,
+      onboardingArtifacts: schema.onboardingArtifacts,
+      repositories: schema.repositories,
+      cliProviders: schema.cliProviders,
+      users: schema.users,
+    });
+  }
+
+  const gitIn = async (dir: string, ...args: string[]) =>
+    (await run('git', ['-C', dir, ...args])).stdout;
+  const git = (...args: string[]) => gitIn(repo, ...args);
+
+  const put = async (root: string, rel: string, contents: string) => {
+    await mkdir(dirname(join(root, rel)), { recursive: true });
+    await writeFile(join(root, rel), contents);
+  };
+
+  const ctx = (): StepContext =>
+    ({
+      taskId,
+      taskStepId: rowId,
+      userId,
+      repoPath: repo,
+      workspacePath: repo,
+      cliProviderId: null,
+      db: fake.db,
+      logger: logger.child({ test: 'onboarding-generate-retry-stage' }),
+      emitProgress: async () => {},
+      sandboxWorkdir: '/haive/workdir',
+      round: 0,
+      signal: new AbortController().signal,
+      throwIfCancelled: () => {},
+    }) as unknown as StepContext;
+
+  const generate = async (over: Partial<GenerateFilesDetect> = {}) => {
+    const detected: GenerateFilesDetect = {
+      framework: null,
+      language: null,
+      projectName: 'demo',
+      projectInfo: {
+        name: 'demo',
+        framework: null,
+        primaryLanguage: null,
+        description: null,
+        localUrl: null,
+        databaseType: null,
+        databaseVersion: null,
+        webserver: null,
+        docroot: null,
+        runtimeVersions: {},
+        testFrameworks: [],
+        testPaths: [],
+        buildTool: null,
+        commands: [],
+        containerType: null,
+      },
+      acceptedAgentIds: [],
+      customAgentSpecs: [],
+      lspLanguages: [],
+      mcpSettingsJson: '',
+      cliProviders: [],
+      agentTargets: [CLAUDE],
+      plannedAgents: [],
+      existingFiles: [],
+      unmanagedAgentFiles: await findUnmanagedAgentFiles(repo, [CLAUDE], [], new Set()),
+      rtkEnabled: false,
+      enabledCliProviders: [],
+      ...over,
+    };
+    const output = await generateFilesStep.apply(ctx(), {
+      iteration: 0,
+      previousIterations: [],
+      detected,
+      formValues: { quarantineUnmanagedAgents: true },
+    });
+    fake.patch(schema.taskSteps, rowId, { output });
+    return output;
+  };
+
+  /** What a Retry does to the row: the output of the run being discarded goes. */
+  const retry = () => fake.patch(schema.taskSteps, rowId, { output: null });
+
+  const commit = () =>
+    postOnboardingStep.apply(ctx(), {
+      detected: { hasGit: true },
+      formValues: { commit: true, commitMessage: 'onboard' },
+    } as never);
+
+  const headFiles = async (): Promise<string[]> =>
+    (await git('ls-tree', '-r', '--name-only', 'HEAD')).split('\n').filter(Boolean);
+
+  beforeAll(async () => {
+    seed = await mkdtemp(join(tmpdir(), 'haive-t911-seed-'));
+    await gitIn(seed, 'init', '-q');
+    await gitIn(seed, 'config', 'user.email', 't@example.com');
+    await gitIn(seed, 'config', 'user.name', 'T');
+    await gitIn(seed, 'config', 'gc.auto', '0');
+    await put(seed, 'README.md', 'hi\n');
+    await put(seed, '.claude/agents/old-helper.md', 'old helper\n');
+    await gitIn(seed, 'add', '-A');
+    await gitIn(seed, 'commit', '-qm', 'seed');
+    // The person's own definition, never tracked: its move is theirs to commit.
+    await put(seed, '.claude/agents/mine.md', 'mine\n');
+  });
+
+  afterAll(async () => {
+    await rm(seed, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'haive-t911-'));
+    await cp(seed, repo, { recursive: true });
+    fake = newDb();
+    fake.insert(schema.tasks, { id: taskId, userId, repositoryId: null });
+    fake.insert(schema.taskSteps, {
+      id: rowId,
+      taskId,
+      stepId: '07-generate-files',
+      round: 0,
+      output: null,
+    });
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  const expectMoveCommitted = async () => {
+    const files = await headFiles();
+    expect(files).toContain('.claude/agents-legacy/old-helper.md');
+    expect(files).toContain('.claude/agents-legacy/README.md');
+    expect(files).not.toContain('.claude/agents/old-helper.md');
+    expect(files).not.toContain('.claude/agents/mine.md');
+    expect(files).not.toContain('.claude/agents-legacy/mine.md');
+  };
+
+  it('commits the quarantine moves of a completed first run', async () => {
+    expect((await generate()).quarantinedAgentFiles).toHaveLength(2);
+    retry();
+    expect((await generate()).quarantinedAgentFiles).toBeUndefined();
+    expect((await commit()).commitPerformed).toBe(true);
+    await expectMoveCommitted();
+  });
+
+  it('commits the quarantine moves of a first run that failed after moving', async () => {
+    await mkdir(join(repo, 'AGENTS.md'));
+    await expect(generate()).rejects.toThrow();
+    await rm(join(repo, 'AGENTS.md'), { recursive: true });
+    retry();
+    await generate();
+    expect((await commit()).commitPerformed).toBe(true);
+    await expectMoveCommitted();
+  });
+
+  it('does not stage a move the person reversed before the commit', async () => {
+    await generate();
+    retry();
+    await generate();
+    await rename(
+      join(repo, '.claude/agents-legacy/old-helper.md'),
+      join(repo, '.claude/agents/old-helper.md'),
+    );
+    await commit();
+    const files = await headFiles();
+    expect(files).toContain('.claude/agents/old-helper.md');
+    expect(files).not.toContain('.claude/agents-legacy/old-helper.md');
+  });
+});

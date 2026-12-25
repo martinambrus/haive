@@ -69,6 +69,7 @@ import {
   planRulesFiles,
   RULES_IMPORT_LINE,
 } from './_rules-files.js';
+import { recordAgentMoves } from './_stage-record.js';
 
 export { planRulesFiles, type RulesPlan } from './_rules-files.js';
 
@@ -1012,6 +1013,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
             throw err;
           }
           quarantinedAgentFiles.push({ from, to });
+          await recordAgentMoves(ctx, { moved: [{ from, to }] });
         }
         if (quarantinedAgentFiles.some((q) => q.to.startsWith(`${destDir}/`))) {
           const readmeRel = `${destDir}/README.md`;
@@ -1023,6 +1025,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
             createParents: true,
           });
           recordWrite(readmeRel, readmeBody);
+          await recordAgentMoves(ctx, { wrote: [readmeRel] });
         }
       }
     }

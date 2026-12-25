@@ -10,7 +10,7 @@ import type { Database } from '@haive/database';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { GitOperationUnreadableError, gitOperationMarker } from '../../../repo/git-operation.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
-import { loadKbWrites } from './_kb-stage-record.js';
+import { loadAgentMoves, loadKbWrites } from './_stage-record.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
 
 const DEFAULT_SKILLS_DIR = '.claude/skills';
@@ -140,7 +140,9 @@ export async function collectOnboardingStagePaths(
   const generated = await stepOutput('07-generate-files');
   const quarantineReadmes = new Set<string>();
   const movedReadmes = new Set<string>();
-  for (const q of list(field(generated, 'quarantinedAgentFiles'))) {
+  // Also what an earlier run moved before a Retry nulled its output.
+  const agentMoves = await loadAgentMoves(db, taskId);
+  for (const q of [...list(field(generated, 'quarantinedAgentFiles')), ...agentMoves.moved]) {
     const from = repoRel(field(q, 'from'));
     const to = repoRel(field(q, 'to'));
     if (from === null || to === null) continue;
@@ -152,7 +154,7 @@ export async function collectOnboardingStagePaths(
     remove.add(from);
     movedReadmes.add(readme);
   }
-  for (const rel of rels(field(generated, 'wroteFiles'))) {
+  for (const rel of [...rels(field(generated, 'wroteFiles')), ...rels(agentMoves.wrote)]) {
     if (!quarantineReadmes.has(rel) || movedReadmes.has(rel)) add.add(rel);
   }
 

@@ -5,7 +5,7 @@ import { loadPreviousStepOutput } from './_helpers.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { applyKbWrites, sanitizeKbRelPath, type KbWrite } from './_kb-write.js';
 import { handOverKnowledgeBase, snapshotKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbWrites } from './_kb-stage-record.js';
+import { recordKbWrites } from './_stage-record.js';
 import { updateOwnedStep } from '../../step-ownership.js';
 import type { KnowledgeQaResolveApply } from './09_2-qa-resolve.js';
 
