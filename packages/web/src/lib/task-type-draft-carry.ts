@@ -389,6 +389,7 @@ export function answeredReplacements(
   pending: PendingReplacements,
   asked: readonly string[],
   replacements: ReadonlyMap<string, string>,
+  taken: Presets,
 ): PendingReplacements | null {
   const used = new Set(replacements.values());
   const removed = Object.entries(pending.removed).filter(([slug]) => !used.has(slug));
@@ -404,9 +405,22 @@ export function answeredReplacements(
     texts: Object.fromEntries(
       Object.entries(pending.texts ?? {}).filter(([slug]) => !asked.includes(slug)),
     ),
-    held: pending.held,
+    // A later question copies what each step holds after this answer.
+    held: { ...pending.held, ...taken },
     ...(moved.length > 0 ? { moved: Object.fromEntries(moved) } : {}),
   };
+}
+
+/** The preset answers a save must send because a step took another's, or null when it need not. */
+export function takenPresetChange(
+  saved: Presets,
+  taken: Presets,
+  stepIds: readonly string[],
+): Presets | null {
+  const carried = carriedPresets(saved, taken, stepIds);
+  return JSON.stringify(carried) === JSON.stringify(carriedPresets(saved, {}, stepIds))
+    ? null
+    : carried;
 }
 
 /** The preset answers to store: a listed step keeps its own saved ones unless it took another's.

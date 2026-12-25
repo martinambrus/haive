@@ -73,11 +73,11 @@ import {
 import {
   answeredReplacements,
   applyReplacements,
-  carriedPresets,
   carryBindings,
   pendingReplacements,
   presetsBySlug,
   replacementQuestion,
+  takenPresetChange,
   type PendingReplacements,
 } from '@/lib/task-type-draft-carry';
 import { ReplacedStepsQuestion } from './task-type-replaced-steps';
@@ -421,12 +421,17 @@ export function TaskTypeEditor({
     () => (creating ? NEW_TYPE_DEFAULTS : row ? initialValuesOf(row) : undefined),
     [creating, row],
   );
+  const presetsToSend =
+    row !== null && !derived && editableFields.includes('preAnswerDefaults')
+      ? takenPresetChange(row.preAnswerDefaults, takenPresets, stepIds)
+      : null;
   const dirty =
     initialValues !== undefined &&
     (Object.keys(values).some((k) => values[k] !== initialValues[k]) ||
       bindingsEdited ||
       compositionChanged({ stepIds, loopLimits, promptSteps }, row ?? NO_COMPOSITION) ||
-      overlayEdited);
+      overlayEdited ||
+      presetsToSend !== null);
   const leaveDialog = useUnsavedChangesGuard(dirty && !leaving);
 
   function leaveTo(path: string) {
@@ -527,7 +532,7 @@ export function TaskTypeEditor({
       (dropped) => dropped && carriedJudging(dropped, replacements, next.promptSteps),
     );
     const asked = [...question.added, ...(question.moved ?? []).map((m) => m.slug)];
-    setReplaceable(answeredReplacements(replaceable, asked, replacements));
+    setReplaceable(answeredReplacements(replaceable, asked, replacements, next.taken));
   }
 
   async function refreshAvailability(forSlug: string) {
@@ -593,11 +598,7 @@ export function TaskTypeEditor({
           );
       if (bindingsEdited && editableFields.includes('dataRoleBindings'))
         body.dataRoleBindings = dataRoleBindings;
-      if (!derived && editableFields.includes('preAnswerDefaults')) {
-        const carried = carriedPresets(row!.preAnswerDefaults, takenPresets, stepIds);
-        const stored = carriedPresets(row!.preAnswerDefaults, {}, stepIds);
-        if (JSON.stringify(carried) !== JSON.stringify(stored)) body.preAnswerDefaults = carried;
-      }
+      if (presetsToSend) body.preAnswerDefaults = presetsToSend;
       const res = await updateTaskType(row!.slug, { ...body, expectedUpdatedAt: row!.updatedAt });
       applyRow(res.taskType);
       setSaved(true);

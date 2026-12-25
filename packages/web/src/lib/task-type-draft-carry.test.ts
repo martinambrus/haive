@@ -168,11 +168,11 @@ describe('answers', () => {
       added: ['b', 'c'],
       presets: { a: { n: 1 }, x: { n: 2 } },
     };
-    const left = answeredReplacements(pending, ['b'], new Map([['b', 'a']]));
+    const left = answeredReplacements(pending, ['b'], new Map([['b', 'a']]), {});
     expect(Object.keys(left!.removed)).toEqual(['x']);
     expect(left!.added).toEqual(['c']);
     expect(left!.presets).toEqual({ x: { n: 2 } });
-    expect(answeredReplacements(left!, ['c'], new Map([['c', 'x']]))).toBeNull();
+    expect(answeredReplacements(left!, ['c'], new Map([['c', 'x']]), {})).toBeNull();
   });
 
   it('keeps a listed step its stored answers unless it took others, and lists no other step', () => {
@@ -324,7 +324,7 @@ describe('a step moved onto a kept slug', () => {
       ['a', 'b'],
     ]);
     const done = applyReplacements({ promptSteps: swapped, taken: {} }, pending, choice);
-    const left = answeredReplacements(pending, ['b', 'a'], choice)!;
+    const left = answeredReplacements(pending, ['b', 'a'], choice, {})!;
     const undone = steps(
       { ...done.promptSteps.a!, template: 'A' },
       { ...done.promptSteps.b!, template: 'B' },
@@ -430,7 +430,7 @@ describe('a step moved onto a kept slug', () => {
     expect(next.promptSteps.b).toEqual({ ...onto.b, agentPool: undefined, description: 'of a' });
     expect(next.promptSteps.b).not.toHaveProperty('agentPool');
     expect(next.taken).toEqual({ b: { n: 1 } });
-    expect(answeredReplacements(pending, ['b'], new Map([['b', 'a']]))).toBeNull();
+    expect(answeredReplacements(pending, ['b'], new Map([['b', 'a']]), {})).toBeNull();
   });
 
   it('stores no answers for a slug that took an empty set', () => {

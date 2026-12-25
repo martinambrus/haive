@@ -1400,6 +1400,67 @@ describe('TaskTypeEditor loading a draft that moves a step onto another slug', (
     expect(judging()).toEqual([]);
   });
 
+  it('copies the preset answers a source holds after an earlier confirmation', async () => {
+    const noted = (slug: string, template: string, description: string) => ({
+      ...bare,
+      slug,
+      template,
+      description,
+    });
+    const THIRD = 'custom.tt-x.third';
+    const THREE: AdminTaskType = {
+      ...TWO,
+      stepIds: [LISTED, KEPT, THIRD],
+      preAnswerDefaults: { [LISTED]: { depth: 1 }, [KEPT]: { depth: 2 }, [THIRD]: { depth: 1 } },
+      promptSteps: {
+        list: noted('list', A, 'shared'),
+        kept: noted('kept', B, 'other'),
+        third: noted('third', 'Count the files.', 'shared'),
+      },
+    };
+    const { view, confirm, savedBody } = await open(THREE);
+    // third holds what list holds, so it is asked only once the swap has changed list.
+    view.load(draftOf({ list: B, kept: A, third: A }));
+    confirm([
+      ['kept', 'list'],
+      ['list', 'kept'],
+    ]);
+    confirm([['third', 'list']]);
+    expect((await savedBody()).preAnswerDefaults).toEqual({
+      [LISTED]: { depth: 2 },
+      [KEPT]: { depth: 1 },
+      [THIRD]: { depth: 2 },
+    });
+  });
+
+  it('warns before leaving while only the preset answers taken over are unsaved', async () => {
+    const plain = (slug: string, template: string) => ({
+      slug,
+      title: slug,
+      template,
+      capabilities: [],
+      tools: [],
+      timeoutMs: 300_000,
+    });
+    const alike = { ...TWO, promptSteps: { list: plain('list', A), kept: plain('kept', B) } };
+    const { view, confirm } = await open(alike);
+    const backAsSaved = () => {
+      view.load(draftOf({ list: A, kept: B }));
+      view.edit({ ...FLAT, displayName: 'Type X' });
+    };
+    backAsSaved();
+    expect(guard.dirty.at(-1)).toBe(false);
+    view.load(draftOf({ list: B, kept: A }));
+    confirm([
+      ['kept', 'list'],
+      ['list', 'kept'],
+    ]);
+    backAsSaved();
+    // The templates are back and each slug keeps its own, so the swapped answers are what differs.
+    confirm([]);
+    expect(guard.dirty.at(-1)).toBe(true);
+  });
+
   it('asks nothing when a kept step is rewritten with text no step had', async () => {
     const { view, asked } = await open();
     view.load(draftOf({ list: A, kept: 'Something new.' }));
