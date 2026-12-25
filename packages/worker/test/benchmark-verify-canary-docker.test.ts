@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runBenchCommand } from '../src/benchmark/bench-commands.js';
+import { productionDockerPort } from '../src/benchmark/docker-context.js';
 import { snapshotVendor } from '../src/benchmark/protected-materialize.js';
 import { BENCHMARK_LABEL } from '../src/benchmark/resource-owner.js';
 import type { ReplayDeps } from '../src/benchmark/replay.js';
@@ -132,17 +133,31 @@ describe.skipIf(!enabled)('bench verify-canary against local Docker', () => {
     };
     const out: string[] = [];
     const err: string[] = [];
+    const prunes: Array<number | null> = [];
     const code = await runBenchCommand(
       ['verify-canary', '--pack', packDir, '--unit', IMPLEMENT_UNIT, '--vendor-dir', vendorDir],
       {
         now: () => NOW,
         stdout: (line) => out.push(line),
         stderr: (line) => err.push(line),
-        authoring: { repoRoot: repo, restoreBase },
+        authoring: {
+          repoRoot: repo,
+          restoreBase,
+          docker: async () => {
+            const port = await productionDockerPort({ env: process.env });
+            return async (args, opts) => {
+              const result = await port(args, opts);
+              if (args[1] === 'prune') prunes.push(result.exitCode);
+              return result;
+            };
+          },
+        },
       },
     );
     expect(err).toEqual([]);
     expect(out).toHaveLength(1);
+    // A real daemon accepts the sweep of a killed canary's stopped containers.
+    expect(prunes).toEqual([0]);
     const line = JSON.parse(out[0]!);
     expect(code).toBe(0);
     expect(line).toMatchObject({

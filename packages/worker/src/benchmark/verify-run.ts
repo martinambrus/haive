@@ -180,6 +180,8 @@ export function verifyDockerArgs(input: {
     grading,
     image: input.image,
     command: invocation.php,
+    // The port reads the finished container's State; the run's cleanup removes it.
+    autoRemove: false,
   });
   return [
     run!,

@@ -534,6 +534,6 @@ describe('assertJudgeEvidence on diffs', () => {
 
 describe('VERIFIER_BUILD', () => {
   it('names the diff-recording verifier', () => {
-    expect(VERIFIER_BUILD).toBe('verifier-v2');
+    expect(VERIFIER_BUILD).toBe('verifier-v3');
   });
 });

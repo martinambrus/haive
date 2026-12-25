@@ -366,8 +366,8 @@ async function runPlan(
       result.exitCode !== null &&
       !NOT_RUN_EXIT_CODES.has(result.exitCode);
     // Only a launched, unaborted run that ran out of time, flooded its output or exited with docker's
-    // codes after the daemon reported it started is the candidate's; a refusal, an abort and a port
-    // that returned nothing are the verifier's.
+    // codes after the daemon's record shows it started is the candidate's; a refusal, an abort and a
+    // port that returned nothing are the verifier's.
     let fault: FaultOrigin | undefined = completed
       ? undefined
       : argv !== null &&
@@ -476,7 +476,8 @@ function canaryOf(run: ProtectedVerifyResult): CanaryEvidence {
  * The journal passed in must be dedicated to this run (see `ProtectedVerifyInput`), the
  * `Materialized` is used once, and a caller whose signal aborts after an `ok` result re-checks it.
  * Ordering on timeout: the docker client timeout only kills the CLI, so the container is removed
- * by the same awaited cleanup before the next invocation starts.
+ * by the same awaited cleanup before the next invocation starts. That cleanup also removes a
+ * container that finished by itself: verification runs without `--rm`.
  *
  * With a `reference` the canary runs first; an unverified canary cleanup ends the verification
  * there, and an abort stops the candidate run before it launches anything (the signal is checked

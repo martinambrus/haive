@@ -78,6 +78,8 @@ export type Behavior = {
   /** Passed through to the port result as given, so a test can hand over a non-boolean. */
   started?: unknown;
   outputLimited?: unknown;
+  /** The daemon created the container and never started it. */
+  neverStarted?: boolean;
   hang?: boolean;
   throws?: boolean;
   garbage?: boolean;
@@ -96,6 +98,8 @@ interface Box {
   name: string;
   labels: Record<string, string>;
   release?: () => void;
+  /** The daemon's State, set once the run has returned. */
+  state?: { Status: string; Running: boolean; ExitCode: number; StartedAt: string };
 }
 
 /**
@@ -153,6 +157,10 @@ export class FakeDocker {
           .join('\n'),
       );
     }
+    if (args[0] === 'inspect') {
+      const state = this.table.get(args.at(-1)!)?.state;
+      return state === undefined ? out('', 1) : out(`${JSON.stringify(state)}\n`);
+    }
     if (args[0] !== 'run') return out();
     const index = this.runs++;
     this.ordering.push(`run:${index}`);
@@ -205,6 +213,14 @@ export class FakeDocker {
       return { exitCode: 137, stdout: '', stderr: '', timedOut: false };
     }
     this.settled.push(index);
+    const unfinished = behavior.timedOut === true || behavior.nullExit === true;
+    box.state = {
+      Status: behavior.neverStarted ? 'created' : unfinished ? 'running' : 'exited',
+      Running: unfinished,
+      ExitCode: behavior.exit ?? 0,
+      StartedAt: behavior.neverStarted ? '0001-01-01T00:00:00Z' : '2026-12-25T10:00:00.123456789Z',
+    };
+    if (args.includes('--rm')) this.table.delete(box.name);
     return {
       exitCode: behavior.timedOut || behavior.nullExit ? null : (behavior.exit ?? 0),
       stdout: behavior.stdout ?? '',

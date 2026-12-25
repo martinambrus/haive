@@ -3,6 +3,7 @@ import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { createDockerPort } from '../src/benchmark/docker-port.js';
 import { snapshotTree } from '../src/benchmark/mutation.js';
 import {
   materializeVerification,
@@ -147,7 +148,11 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
       image: imageId,
       restore: { 'tests/ProbeTest.php': publicTest },
       protectedDirs: ['tests'],
-      hidden: { 'hidden/ProbeTest.php': HIDDEN_PROBES, 'flood/FloodTest.php': FLOOD },
+      hidden: {
+        'hidden/ProbeTest.php': HIDDEN_PROBES,
+        'flood/FloodTest.php': FLOOD,
+        'exit/ExitTest.php': '<?php\nexit(127);\n',
+      },
       vendor: { path: 'vendor', treeSha256: tree.hash },
       runner: 'vendor/phpunit/phpunit/phpunit',
       lint: [],
@@ -177,6 +182,12 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
           target: 'flood',
           expect: ['flood/FloodTest.php::testFlood'],
         },
+        {
+          id: 'exit',
+          mount: 'grading',
+          target: 'exit',
+          expect: ['exit/ExitTest.php::testExit'],
+        },
       ],
       commands: [],
       forbidden: {},
@@ -193,13 +204,10 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
     );
     const journal = new ResourceJournal(identity);
     const created: string[] = [];
+    const port = createDockerPort({ env: process.env });
     const docker: DockerPort = async (args, opts) => {
       if (args[0] === 'run') created.push(args[args.indexOf('--name') + 1]!);
-      const r = await spawnAndCollect('docker', args, {
-        timeoutMs: opts?.timeoutMs ?? 60_000,
-        env: { ...(process.env as Record<string, string>), ...opts?.env },
-      });
-      return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut };
+      return port(args, opts);
     };
 
     const result = await runProtectedVerification({
@@ -227,9 +235,18 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
     // The flood is the one suite meant not to pass: it fills the report past what is read, and with
     // no canary here that is an unavailable outcome, not a recorded failure.
     const flood = 'flood/FloodTest.php::testFlood';
+    // The exit suite ends its own started container with one of docker's codes.
+    const exit = 'exit/ExitTest.php::testExit';
     expect(
-      result.recorded.tests.filter((t) => t.id !== flood).every((t) => t.status === 'passed'),
+      result.recorded.tests
+        .filter((t) => t.id !== flood && t.id !== exit)
+        .every((t) => t.status === 'passed'),
     ).toBe(true);
+    expect(result.recorded.tests.find((t) => t.id === exit)?.status).toBe('unavailable');
+    expect(result.evidence.invocations.find((row) => row.id === 'exit')).toMatchObject({
+      exitCode: 127,
+      fault: 'candidate',
+    });
     expect(result.recorded.tests.find((t) => t.id === flood)?.status).toBe('unavailable');
     expect(result.recorded.tests.length).toBe(plan.suites.flatMap((suite) => suite.expect).length);
     expect(result.evidence.invocations.find((row) => row.id === 'flood')).toMatchObject({
@@ -242,8 +259,8 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
     ]);
     expect(result.recorded.touchedTests).toEqual(['tests/ProbeTest.php']);
     expect(result.evidence.cleanup).toBe('verified');
-    expect(created.length).toBe(5);
-    expect(journal.entries().length).toBe(5);
+    expect(created.length).toBe(6);
+    expect(journal.entries().length).toBe(6);
     expect(journal.entries().every((e) => e.status === 'removed')).toBe(true);
     for (const row of result.evidence.invocations)
       expect(row.containerId).toMatch(/^[0-9a-f]{64}$/);
@@ -251,7 +268,7 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
     // What the run left in the report root is the host's own files: owner and mode unchanged by the
     // containers, none past the fsize limit, and the flood one cut by it.
     const slots = await readdir(mat.report);
-    expect(slots.length).toBe(3);
+    expect(slots.length).toBe(4);
     const sizes: number[] = [];
     for (const slot of slots) {
       const st = await lstat(path.join(mat.report, slot));
@@ -287,4 +304,31 @@ describe.skipIf(!enabled)('protected verification against local Docker', () => {
         expect(after.stdout.trim()).toBe('');
       }
   }, 240_000);
+
+  it('reports started only for a container the daemon really started', async () => {
+    if (imageId === null) throw new Error(`${IMAGE_TAG} is not local; this control never pulls`);
+    const port = createDockerPort({ env: process.env });
+    const never = `bench-never-${randomUUID()}`;
+    const ran = `bench-ran-${randomUUID()}`;
+    try {
+      const missing = `/nonexistent-${randomUUID()}`;
+      const refused = await port(['run', '--name', never, '--entrypoint', missing, imageId]);
+      expect(refused.exitCode).toBe(127);
+      expect('started' in refused).toBe(false);
+      const own = await port([
+        'run',
+        '--name',
+        ran,
+        '--entrypoint',
+        'php',
+        imageId,
+        '-r',
+        'exit(126);',
+      ]);
+      expect(own.exitCode).toBe(126);
+      expect(own.started).toBe(true);
+    } finally {
+      for (const name of [never, ran]) await port(['rm', '-f', name]);
+    }
+  }, 120_000);
 });

@@ -20,11 +20,17 @@ import { changedFiles, readTreeBlobs, snapshotTree, underViolation } from './mut
 import { restoreBaseFromPack } from './pack-restore.js';
 import { materializeVerification, type Materialized } from './protected-materialize.js';
 import {
+  VERIFY_ROLE,
   runProtectedVerification,
   type ProtectedVerifyResult,
   type VerificationEvidence,
 } from './protected-verify.js';
-import { ResourceJournal, resolveIdentity, type DockerPort } from './resource-owner.js';
+import {
+  BENCHMARK_LABEL,
+  ResourceJournal,
+  resolveIdentity,
+  type DockerPort,
+} from './resource-owner.js';
 import type { ReplayDeps } from './replay.js';
 import { loadVerificationSource, VerificationSourceRefusal } from './verification-source.js';
 
@@ -164,6 +170,20 @@ export async function runVerifyCanary(input: VerifyCanaryInput): Promise<CanaryR
   if (!(await imagePresent(docker, source.image))) throw new AuthoringRefusal('image_absent');
   if (!(await vendorMatches(input.vendorDir, source.plan.vendor.treeSha256)))
     throw new AuthoringRefusal('vendor_mismatch');
+
+  // A killed canary leaves stopped containers and no journal outlives it. One invocation lasts
+  // minutes, so a stopped one older than an hour is no live run's.
+  await docker([
+    'container',
+    'prune',
+    '--force',
+    '--filter',
+    `label=${BENCHMARK_LABEL.owner}=verify-canary`,
+    '--filter',
+    `label=${BENCHMARK_LABEL.role}=${VERIFY_ROLE}`,
+    '--filter',
+    'until=1h',
+  ]).catch(() => undefined);
 
   const name = `.verify-canary-${randomBytes(8).toString('hex')}`;
   try {

@@ -504,12 +504,12 @@ describe('VERIFIER_BUILD', () => {
   it('names the members the writer produces and the argv a verification container runs', () => {
     // Bump VERIFIER_BUILD and both digests together on any change to either: the build name enters the
     // cohort identity, so a silent change would pool runs that were verified differently.
-    expect(VERIFIER_BUILD).toBe('verifier-v2');
+    expect(VERIFIER_BUILD).toBe('verifier-v3');
     expect(sha256(canonicalJson(writerOutputs()))).toBe(
       'ec9f40d9266714119a3f573d01009c02c870a0be02e158000de260c3f44aa2d8',
     );
     expect(sha256(canonicalJson(argv()))).toBe(
-      'c0ec7eb48cab9ed25316a226c23e35fc97606d1fbb5bbe4dee1cfb2b2056d15c',
+      'ce452e2486a0069ef9b5997a49a82f1d2ba209aca6e9a4e8a509ad2553acbbef',
     );
   });
 

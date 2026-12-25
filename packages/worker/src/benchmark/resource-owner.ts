@@ -33,7 +33,8 @@ export type DockerPort = (
   stdout: string;
   stderr: string;
   timedOut: boolean;
-  /** The daemon reported the container started; absent means unknown, never "not started". */
+  /** The daemon's record of the run's container shows it started and stopped with this exit code;
+   *  absent means unknown, never "not started". */
   started?: boolean;
   /** The port killed the command because its output passed the cap. */
   outputLimited?: boolean;
