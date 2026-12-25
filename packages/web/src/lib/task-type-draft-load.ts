@@ -106,6 +106,45 @@ export function loadDraftIntoEditor(
   };
 }
 
+/** A draft names a step by its slug alone and cannot carry the "Judges the change" box, so a step
+ *  it renamed comes back unticked and nothing says which new slug was which. */
+export interface DroppedJudging {
+  lost: string[];
+  added: string[];
+}
+
+const tickedAmong = (slugs: readonly string[], steps: PromptSteps): number =>
+  slugs.filter((slug) => Object.hasOwn(steps, slug) && steps[slug]!.judgesChange).length;
+
+/** The ticked steps loaded drafts no longer have and the slugs they brought in, or null when no
+ *  box is owed. `added` stays empty until a load brings a step in, so the loss is kept for then. */
+export function droppedJudging(
+  before: PromptSteps,
+  after: PromptSteps,
+  earlier: DroppedJudging | null = null,
+): DroppedJudging | null {
+  const owed = earlier && tickedAmong(earlier.added, before) < earlier.lost.length ? earlier : null;
+  // While a box is owed, a tick on a step a draft brought in repays one: losing it adds no loss.
+  const lost = Object.keys(before).filter(
+    (slug) =>
+      before[slug]!.judgesChange && !Object.hasOwn(after, slug) && !owed?.added.includes(slug),
+  );
+  const added = Object.keys(after).filter((slug) => !Object.hasOwn(before, slug));
+  const all = {
+    lost: [...new Set([...(owed?.lost ?? []), ...lost])],
+    added: [...new Set([...(owed?.added ?? []), ...added])],
+  };
+  return all.lost.length > 0 ? all : null;
+}
+
+/** The new steps that may be a ticked one, renamed or brought back, and still lack the box; none
+ *  once as many as were lost carry it. */
+export function untickedNewSteps(dropped: DroppedJudging, steps: PromptSteps): string[] {
+  return tickedAmong(dropped.added, steps) < dropped.lost.length
+    ? dropped.added.filter((slug) => Object.hasOwn(steps, slug) && !steps[slug]!.judgesChange)
+    : [];
+}
+
 const text = (value: unknown): string => (isText(value) ? value : '');
 
 export function editorStateForAgent(editor: DraftEditorState): Record<string, unknown> {

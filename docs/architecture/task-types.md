@@ -1428,7 +1428,11 @@ not move the recorded commit. The fork point moves forward only when the base br
 rebased into the task branch, so otherwise a persona added later needs a new task. Composition
 requires a worktree earlier in the list (`derivePromptStepComposable`), so a marked step without one
 is refused at Save and at admission.
-A draft cannot set the flag. A worker that predates it ignores it and reads the worktree: deploy
+A draft cannot set the flag, and names a step by its slug alone, so a ticked step it renames comes
+back unticked: once a load brings a step in after dropping a ticked one, the editor names both until
+enough of the new ones carry the box (no setting can follow a rename, since nothing says which new
+slug was which).
+A worker that predates the flag ignores it and reads the worktree: deploy
 the worker before the API that stores it, and keep capable workers while a marked type or task
 exists.
 
@@ -1458,7 +1462,7 @@ lines — `REPO_IS_DATA_ACTING_LINES` for a file-writing step, else the ANSWER v
 has no findings channel. Personas, house rules for prompt steps and the start-time persona check are in
 [Prompt containment](prompt-containment.md) and [Global knowledge base](global-kb.md): only the
 step's own template ids resolve, dispatch fails closed on a missing persona, and the start check only
-records `agent_persona.unresolved` (a persona may exist only on the base branch).
+records `agent_persona.unresolved` (the base can still change after the start).
 
 **Role inputs and structured output.** A prompt input is
 `{input, role, contract: {id, version}, optional}`. The own-line token names `input`, not a

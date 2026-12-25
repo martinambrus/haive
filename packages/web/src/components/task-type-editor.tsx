@@ -61,7 +61,13 @@ import { useDerivedPreview } from '@/lib/use-derived-preview';
 import { TaskTypeDuplicateAction } from './task-type-duplicate-action';
 import { DerivedTaskTypeChanges } from './derived-task-type-changes';
 import { InlineMarkdown } from './markdown/inline-markdown';
-import { editorStateForAgent, loadDraftIntoEditor } from '@/lib/task-type-draft-load';
+import {
+  droppedJudging,
+  editorStateForAgent,
+  loadDraftIntoEditor,
+  untickedNewSteps,
+  type DroppedJudging,
+} from '@/lib/task-type-draft-load';
 import { useComposerIntegrations } from '@/lib/use-composer-integrations';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useUnsavedChangesGuard } from '@/lib/use-unsaved-changes-guard';
@@ -119,6 +125,8 @@ function initialValuesOf(row: AdminTaskType): FormValues {
   };
 }
 
+const codeList = (slugs: readonly string[]) => slugs.map((s) => `\`${s}\``).join(', ');
+
 export function TaskTypeEditor({
   slug,
   duplicateBaseSlug = null,
@@ -160,6 +168,7 @@ export function TaskTypeEditor({
   const [formRevision, setFormRevision] = useState(0);
   const [changesRevision, setChangesRevision] = useState(0);
   const [loadedValues, setLoadedValues] = useState<FormValues | null>(null);
+  const [judgingDropped, setJudgingDropped] = useState<DroppedJudging | null>(null);
   const [changedRow, setChangedRow] = useState<AdminTaskType | null>(null);
   const [leaving, setLeaving] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -176,6 +185,7 @@ export function TaskTypeEditor({
     setPromptSteps(readPromptSteps(taskType.promptSteps ?? {}));
     setValues(initialValuesOf(taskType));
     setLoadedValues(null);
+    setJudgingDropped(null);
     setFormRevision((n) => n + 1);
   }, []);
 
@@ -241,6 +251,7 @@ export function TaskTypeEditor({
   const composable = !derived && editableFields.includes('stepIds');
   const entries = useMemo(() => (catalog ? catalogEntries(catalog) : null), [catalog]);
   const requiresRepository = values.requiresRepository === true;
+  const unticked = judgingDropped ? untickedNewSteps(judgingDropped, promptSteps) : [];
   const promptEditable = editableFields.includes('promptSteps');
   const typeSlug = creating ? String(values.slug ?? '').trim() : (row?.slug ?? '');
   const withPrompts = useMemo(
@@ -453,6 +464,7 @@ export function TaskTypeEditor({
       slug: typeSlug,
     });
     touch();
+    setJudgingDropped((earlier) => droppedJudging(promptSteps, next.promptSteps, earlier));
     setStepIds(next.stepIds);
     setLoopLimits(next.loopLimits);
     setPromptSteps(next.promptSteps);
@@ -772,6 +784,14 @@ export function TaskTypeEditor({
           })}
           onLoad={loadDraft}
         />
+      )}
+      {judgingDropped && unticked.length > 0 && (
+        <div role="status">
+          <InlineMarkdown
+            className="text-sm text-amber-300"
+            body={`Marked "Judges the change" before a draft dropped it: ${codeList(judgingDropped.lost)}. New and not marked: ${codeList(unticked)}. A draft names a step by its slug alone and cannot carry that box: if one of these is that step, renamed or brought back, tick the box on it again.`}
+          />
+        </div>
       )}
       {derived && derivedEvaluation && (
         <Card>

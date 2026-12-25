@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -131,7 +131,7 @@ describe('checkReviewerPersonas', () => {
     await symlink('/etc/hostname', join(tree, SECURITY));
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({
       state: 'edited',
-      edits: [{ id: 'security-code-reviewer', rel: SECURITY, change: 'added' }],
+      edits: [{ id: 'security-code-reviewer', rel: SECURITY, change: 'added', link: true }],
     });
   });
 
@@ -212,6 +212,152 @@ describe('checkReviewerPersonas', () => {
     for (const base of [null, 'gone', '--bad']) {
       expect(await checkReviewerPersonas(tree, base), String(base)).toEqual({ state: 'unknown' });
     }
+  });
+});
+
+describe('checkReviewerPersonas with persona paths committed as links', () => {
+  const DIR = '.claude/agents';
+  const SHARED = 'shared-agents';
+
+  /** A base where `link` is a committed link to `target`, checked out in the worktree. */
+  async function linkBase(link: string, target: string, ...also: string[]): Promise<void> {
+    await rm(join(root, link), { recursive: true, force: true });
+    await mkdir(dirname(join(root, link)), { recursive: true });
+    await symlink(target, join(root, link));
+    await git(root, 'add', '-A', '--', link, ...also);
+    await git(root, 'commit', '-qm', 'linked persona path');
+    await git(tree, 'reset', '--hard', 'main');
+  }
+
+  /** `.claude/agents` linked to a directory of the repository that holds a judging persona. */
+  async function linkAgentsDir(): Promise<void> {
+    await put(`${SHARED}/peer-reviewer.md`, persona('BEFORE'), root);
+    await linkBase(DIR, `../${SHARED}`, SHARED);
+  }
+
+  const relink = async (link: string, target: string) => {
+    await rm(join(tree, link), { recursive: true, force: true });
+    await symlink(target, join(tree, link));
+  };
+
+  it('says nothing about a linked agents directory the change left alone', async () => {
+    await linkAgentsDir();
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+  });
+
+  it('says nothing about a linked persona file the change left alone', async () => {
+    await put(`${SHARED}/peer-reviewer.md`, persona('BEFORE'), root);
+    await linkBase(PEER, `../../${SHARED}/peer-reviewer.md`, SHARED);
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+  });
+
+  it.each([
+    ['agents directory', () => linkAgentsDir(), DIR],
+    [
+      'persona file',
+      async () => {
+        await put(`${SHARED}/peer-reviewer.md`, persona('BEFORE'), root);
+        await linkBase(PEER, `../../${SHARED}/peer-reviewer.md`, SHARED);
+      },
+      PEER,
+    ],
+  ])(
+    'says nothing about a linked %s checked out as a file, as core.symlinks=false does',
+    async (_label, link, at) => {
+      await link();
+      await git(root, 'config', 'core.symlinks', 'false');
+      await rm(join(tree, at));
+      await git(tree, 'checkout', '--', at);
+      expect((await lstat(join(tree, at))).isFile()).toBe(true);
+      expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+    },
+  );
+
+  it('follows no link out of the repository', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'haive-persona-edits-outside-'));
+    try {
+      await put('peer-reviewer.md', persona('BEFORE'), outside);
+      await linkBase(DIR, outside);
+      await put('peer-reviewer.md', persona('AFTER'), outside);
+      expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('names a linked directory the change points elsewhere, once', async () => {
+    await linkAgentsDir();
+    await put('other-agents/peer-reviewer.md', persona('AFTER'));
+    await relink(DIR, '../other-agents');
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ rel: DIR, change: 'edited', link: true }],
+    });
+  });
+
+  it('names the link and the new personas when the change puts a directory in its place', async () => {
+    await linkAgentsDir();
+    await rm(join(tree, DIR));
+    await put(PEER, persona('AFTER'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [
+        { id: 'peer-reviewer', rel: PEER, change: 'added' },
+        { rel: DIR, change: 'edited', link: true },
+      ],
+    });
+  });
+
+  it('names the link and the fork-point copies when the change puts a link over them', async () => {
+    await put(`${SHARED}/peer-reviewer.md`, persona('AFTER'));
+    await relink(DIR, `../${SHARED}`);
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [
+        { id: 'peer-reviewer', rel: PEER, change: 'edited' },
+        { rel: DIR, change: 'edited', link: true },
+      ],
+    });
+  });
+
+  it('names a linked directory the change added once, not each persona id', async () => {
+    await mkdir(join(tree, '.grok'), { recursive: true });
+    await symlink('/etc', join(tree, '.grok/agents'));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ rel: '.grok/agents', change: 'added', link: true }],
+    });
+  });
+
+  it('names a linked directory the change removed', async () => {
+    await linkAgentsDir();
+    await rm(join(tree, DIR));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ rel: DIR, change: 'removed', link: true }],
+    });
+  });
+
+  it('marks a linked persona file the change removed as a link', async () => {
+    await put(`${SHARED}/peer-reviewer.md`, persona('BEFORE'), root);
+    await linkBase(PEER, `../../${SHARED}/peer-reviewer.md`, SHARED);
+    await rm(join(tree, PEER));
+    expect(await checkReviewerPersonas(tree, 'main')).toEqual({
+      state: 'edited',
+      edits: [{ id: 'peer-reviewer', rel: PEER, change: 'removed', link: true }],
+    });
+  });
+
+  it('promises no fork-point copy behind a link, and calls it a path', () => {
+    const row = reviewerPersonasRow({
+      state: 'edited',
+      edits: [{ rel: DIR, change: 'removed', link: true }],
+    });
+    expect(row?.detail).toBe('1 reviewer persona path differs from the fork point');
+    expect(row?.body).toContain(
+      '`.claude/agents` (a link): removed. Judging seats follow no link, so nothing behind it judged this change.',
+    );
+    expect(row?.body).not.toContain('removed. Judging seats receive the fork-point copy');
   });
 });
 

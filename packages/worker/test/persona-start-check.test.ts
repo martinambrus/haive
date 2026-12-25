@@ -1,16 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import type { Database } from '@haive/database';
 import { CONFIG_KEYS, configService, type CliProviderName } from '@haive/shared';
+import * as gitExec from '../src/repo/git-exec.js';
 import type { PromptStepEntry } from '@haive/shared/modularity';
 import { MAX_PERSONA_BODY_BYTES } from '../src/orchestrator/agent-isolation.js';
 import {
   checkPinnedStepPersonas,
   type UnresolvedPersona,
 } from '../src/orchestrator/persona-start-check.js';
+import { rolePlan } from './replacement-fixtures.js';
 
+const WORKTREE = '01-worktree-setup';
+const exec = promisify(execFile);
 const persona = (body: string) => `---\nname: x\ndescription: d\n---\n\n${body}\n`;
 const toml = (instructions: string) =>
   `name = "reviewer"\ndescription = "d"\ndeveloper_instructions = """\n${instructions}\n"""\n`;
@@ -25,6 +31,10 @@ interface FakeOpts {
   providerName?: CliProviderName | null;
   providerNames?: Record<string, CliProviderName>;
   repoThrows?: boolean;
+  /** The task row's recorded worktree columns. */
+  task?: Record<string, string>;
+  runList?: string[];
+  derivedRunPlan?: unknown;
 }
 
 function fakeDb(opts: FakeOpts = {}) {
@@ -34,7 +44,10 @@ function fakeDb(opts: FakeOpts = {}) {
       tasks: {
         findFirst: async () => {
           calls.tasks += 1;
-          return { repositoryId: opts.repositoryId === undefined ? 'r1' : opts.repositoryId };
+          return {
+            repositoryId: opts.repositoryId === undefined ? 'r1' : opts.repositoryId,
+            ...opts.task,
+          };
         },
       },
       repositories: {
@@ -68,6 +81,8 @@ async function run(
     taskId: 'task-1',
     repoPath: repo,
     customSteps: steps,
+    runList: opts.runList ?? [WORKTREE, ...Object.keys(steps)],
+    derivedRunPlan: opts.derivedRunPlan,
     providerNameFor: async (id) => {
       calls.providers += 1;
       return opts.providerNames?.[id] ?? opts.providerName ?? null;
@@ -166,6 +181,7 @@ describe('start-time check of prompt-step personas', () => {
       taskId: 'task-1',
       repoPath: repo,
       customSteps: undefined,
+      runList: [],
       providerNameFor: async () => {
         calls.providers += 1;
         return null;
@@ -257,5 +273,156 @@ describe('start-time check of prompt-step personas', () => {
     await run(one());
     await run(one());
     expect(events).toHaveLength(2);
+  });
+});
+
+describe('start-time check of a step that runs in the task worktree', () => {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 't@example.test',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 't@example.test',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  const gitIn = async (cwd: string, ...args: string[]) =>
+    (await exec('git', ['-c', 'gc.auto=0', ...args], { cwd, env })).stdout.trim();
+  const git = (...args: string[]) => gitIn(repo, ...args);
+  const commit = async (message: string) => {
+    await git('add', '-A');
+    await git('commit', '-qm', message);
+  };
+  const REL = '.claude/agents/reviewer.md';
+  const recorded = (baseCommit: string) => ({
+    worktreeBranch: 'feature/x',
+    worktreeBaseBranch: 'main',
+    worktreeBaseCommit: baseCommit,
+  });
+
+  /** One base commit, copied into each test's repository. */
+  let base: string;
+
+  beforeAll(async () => {
+    base = await mkdtemp(join(tmpdir(), 'persona-start-base-'));
+    await gitIn(base, 'init', '-q', '-b', 'main');
+    await writeFile(join(base, 'README.md'), 'x');
+    await gitIn(base, 'add', '-A');
+    await gitIn(base, 'commit', '-qm', 'base');
+  });
+
+  afterAll(async () => {
+    await rm(base, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    await cp(base, repo, { recursive: true });
+  });
+
+  it('warns for a persona only the checkout holds, which the worktree will not', async () => {
+    await put(REL, persona('Uncommitted.'));
+    await run(one());
+    expect(events).toHaveLength(1);
+    expect(events[0]!.reason).toContain("at the checkout's HEAD commit (");
+  });
+
+  it('says nothing for a committed persona the checkout no longer holds', async () => {
+    await put(REL, persona('Committed.'));
+    await commit('persona');
+    await rm(join(repo, REL));
+    await run(one());
+    expect(events).toEqual([]);
+  });
+
+  it('reads the checkout for a step before the worktree is set up, or with no setup', async () => {
+    await put(REL, persona('Uncommitted.'));
+    await run(one(), { runList: [stepId('s1'), WORKTREE] });
+    await run(one(), { runList: [stepId('s1')] });
+    expect(events).toEqual([]);
+  });
+
+  it("reads it for a step any of a derived task's paths runs after the setup", async () => {
+    const plan = rolePlan();
+    const derivedRunPlan = {
+      ...plan,
+      candidates: plan.candidates.map((c) =>
+        c.executionPath === 'full_workflow'
+          ? { ...c, stepIds: [...plan.commonPrefix, WORKTREE, stepId('s1')] }
+          : c,
+      ),
+    };
+    await put(REL, persona('Uncommitted.'));
+    await run(one(), { runList: plan.commonPrefix, derivedRunPlan });
+    expect(events).toHaveLength(1);
+  });
+
+  it('reads the recorded base of a retried task, not the base branch as it is now', async () => {
+    const started = await git('rev-parse', 'HEAD');
+    await git('branch', 'feature/x');
+    await put(REL, persona('Added to the base later.'));
+    await commit('persona');
+    await run(one(), { task: recorded(started) });
+    expect(events).toHaveLength(1);
+    expect(events[0]!.reason).toContain(
+      `the commit this task started from (${started.slice(0, 7)})`,
+    );
+  });
+
+  it('reads the worktree a retried task kept, for a step that does not judge the change', async () => {
+    const started = await git('rev-parse', 'HEAD');
+    const kept = join(repo, '.haive/worktrees/feature-x');
+    await git('worktree', 'add', '-q', '-b', 'feature/x', kept);
+    await put(`.haive/worktrees/feature-x/${REL}`, persona('Added by the task.'));
+    const steps = {
+      ...one(),
+      [stepId('s2')]: { ...entry('s2', 'Judge as {{agent:reviewer}}.'), judgesChange: true },
+    };
+    await run(steps, { task: { ...recorded(started), worktreePath: kept } });
+    expect(events.map((e) => e.stepIds)).toEqual([[stepId('s2')]]);
+  });
+
+  /** Makes every git call that names `command` time out. */
+  const timeOut = (command: string) => {
+    const real = gitExec.gitRun;
+    vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args, ...rest) =>
+      args.includes(command)
+        ? { code: 124, stdout: '', stderr: 'timed out' }
+        : real(cwd, args, ...rest),
+    );
+  };
+
+  it('records nothing when git cannot say where a retried task forked from', async () => {
+    const started = await git('rev-parse', 'HEAD');
+    await git('branch', 'feature/x');
+    timeOut('merge-base');
+    await run(one(), { task: recorded(started) });
+    expect(events).toEqual([]);
+  });
+
+  it.each(['ls-tree', 'cat-file'])(
+    'records nothing when %s does not answer for a persona the commit holds',
+    async (command) => {
+      await put(REL, persona('Committed.'));
+      await commit('persona');
+      timeOut(command);
+      await run(one());
+      expect(events).toEqual([]);
+    },
+  );
+
+  it("reads the checkout's HEAD when the recorded task branch is gone", async () => {
+    const started = await git('rev-parse', 'HEAD');
+    await put(REL, persona('Added to the base later.'));
+    await commit('persona');
+    await run(one(), { task: recorded(started) });
+    expect(events).toEqual([]);
+  });
+
+  it('reads the checkout of a repository with no commit yet', async () => {
+    await rm(join(repo, '.git'), { recursive: true, force: true });
+    await git('init', '-q', '-b', 'main');
+    await put(REL, persona('Committed by the setup step.'));
+    await run(one());
+    expect(events).toEqual([]);
   });
 });

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { PROMPT_STEP_DRAFTABLE_KEYS, pickTaskTypeDraft } from '@haive/shared/modularity';
 import type { PromptStepEntry } from '@haive/shared/modularity';
 import {
+  droppedJudging,
   editorStateForAgent,
   loadDraftIntoEditor,
+  untickedNewSteps,
   type DraftEditorState,
 } from './task-type-draft-load';
 
@@ -360,5 +362,46 @@ describe('editorStateForAgent', () => {
       stepLoopLimitDefaults: { '07b-phase-4-validate': 5 },
     });
     expect(pickTaskTypeDraft(sent).draft.promptSteps).toEqual(draft().promptSteps);
+  });
+});
+
+describe('the "Judges the change" ticks a draft dropped', () => {
+  const ticked = (slug: string) => entry({ slug, judgesChange: true });
+  const plain = (slug: string) => entry({ slug });
+
+  it('keeps asking until as many new steps carry the box as lost it', () => {
+    const dropped = droppedJudging(
+      { a: ticked('a'), b: ticked('b') },
+      { c: plain('c'), d: plain('d') },
+    )!;
+    expect(dropped).toEqual({ lost: ['a', 'b'], added: ['c', 'd'] });
+    expect(untickedNewSteps(dropped, { c: ticked('c'), d: plain('d') })).toEqual(['d']);
+    expect(untickedNewSteps(dropped, { c: ticked('c'), d: ticked('d') })).toEqual([]);
+  });
+
+  it('is nothing without a lost tick', () => {
+    expect(droppedJudging({ a: plain('a') }, { c: plain('c') })).toBeNull();
+    expect(droppedJudging({ a: ticked('a') }, { a: ticked('a'), c: plain('c') })).toBeNull();
+  });
+
+  it('counts a box once when the step it was moved to is renamed again', () => {
+    const owed = droppedJudging(
+      { a: ticked('a'), b: ticked('b') },
+      { c: plain('c'), d: plain('d'), extra: plain('extra') },
+    )!;
+    const next = droppedJudging(
+      { c: ticked('c'), d: plain('d'), extra: plain('extra') },
+      { d: plain('d'), e: plain('e'), extra: plain('extra') },
+      owed,
+    )!;
+    expect(
+      untickedNewSteps(next, { d: ticked('d'), e: ticked('e'), extra: plain('extra') }),
+    ).toEqual([]);
+  });
+
+  it('remembers a lost tick until a later load brings a step in', () => {
+    const owed = droppedJudging({ a: ticked('a') }, {});
+    expect(untickedNewSteps(owed!, {})).toEqual([]);
+    expect(droppedJudging({}, { c: plain('c') }, owed)).toEqual({ lost: ['a'], added: ['c'] });
   });
 });

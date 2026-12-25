@@ -152,7 +152,7 @@ export async function listForkPointEntries(
   return found;
 }
 
-const isRegularFile = (entry: ForkPointEntry): boolean =>
+export const isRegularFile = (entry: ForkPointEntry): boolean =>
   entry.type === 'blob' && REGULAR_FILE_MODES.has(entry.mode);
 
 /** The regular files `rels` name in the tree of `commit`, by exact path: object id and size. A path
@@ -245,7 +245,7 @@ export async function readForkPointPersonas(args: {
 }
 
 /** The paths leading to `rel` and `rel` itself, each a key `listForkPointEntries` can answer. */
-const pathsTo = (rel: string): string[] => {
+export const pathsTo = (rel: string): string[] => {
   const parts = rel.split('/');
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
 };
@@ -280,8 +280,10 @@ export async function readForkPointTemplatePersonas(args: {
   policy: SecretMaskPolicy;
   loadTracked: () => Promise<Set<string> | null>;
   budget?: number;
+  /** What a failure calls `commit`, when it is not known to be where the task started. */
+  commitName?: string;
 }): Promise<TemplatePersonasResult> {
-  const startingCommit = `the commit this task started from (${args.commit.slice(0, 7)})`;
+  const startingCommit = `${args.commitName ?? 'the commit this task started from'} (${args.commit.slice(0, 7)})`;
   const candidates = args.ids.flatMap((id) =>
     templatePersonaCandidates(args.providerAgentsDir, id),
   );
@@ -297,9 +299,11 @@ export async function readForkPointTemplatePersonas(args: {
         args.ids[0]!,
         `the files of ${startingCommit} could not be read`,
       ),
+      unread: true,
     };
   }
   let tracked: Promise<Set<string> | null> | undefined;
+  let unread = false;
 
   const read = async (candidate: {
     rel: string;
@@ -320,12 +324,12 @@ export async function readForkPointTemplatePersonas(args: {
       const blob = (
         await readGitBlobs(args.workerTree, [found], found.size, { env: STORED_OBJECTS_GIT_ENV })
       ).get(found.oid);
-      if (!blob) return { kind: 'unreadable' };
-      return personaFromText(blob.toString('utf8'), candidate.format, found.size);
+      if (blob) return personaFromText(blob.toString('utf8'), candidate.format, found.size);
     } catch (err) {
       logger.warn({ err, rel: candidate.rel }, 'could not read a persona from the fork point');
-      return { kind: 'unreadable' };
     }
+    unread = true;
+    return { kind: 'unreadable' };
   };
 
   const result = await pickTemplatePersonas({
@@ -338,7 +342,7 @@ export async function readForkPointTemplatePersonas(args: {
       missing: 'Commit it on the base branch and start a new task',
     },
   });
-  if (!result.ok) return result;
+  if (!result.ok) return unread ? { ...result, unread } : result;
   for (const persona of Object.values(result.personas)) persona.fromForkPoint = true;
   return result;
 }

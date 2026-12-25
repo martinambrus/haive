@@ -67,7 +67,11 @@ from the selected CLI's markdown agent dir, else any markdown agent dir, else `.
 task started from instead, and fails rather than fall back ([Task types](task-types.md#prompt-template-steps)).
 When the task starts, `checkPinnedStepPersonas` reads each pinned step's personas the
 same way, from the CLI that step resolves to (`resolvePreferredCli`), and records `agent_persona.unresolved` per id it
-cannot read. It is a warning only: the read at dispatch decides, against the tree the step actually mounts.
+cannot read. A step that runs in the task worktree (after `01-worktree-setup` in the run list, or in any path of a
+derived type) is read at the commit the task starts from, the recorded base on a retry and else the checkout's HEAD, so
+a file only the checkout holds is reported; a step before it, a task without that step and a checkout with no commit
+yet read the checkout. It is a warning only: the base can still be changed or fetched after the start, and the read at
+dispatch decides, against the tree the step actually mounts.
 
 **A PERSONA MARKER IS READ FOR ITS NONCE, NEVER FOR ITS SYNTAX.** Text can spell
 `[[HAIVE_AGENT_DEFINITION:<id>]]` or `[[HAIVE_TEMPLATE_PERSONA:<id>]]` and prove nothing, and the seats
