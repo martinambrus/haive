@@ -141,6 +141,57 @@ it('reads each bundle file separately from one manifest container and pins the p
     ['cp', 'container-id:/bundle/docker-compose.yml', '-'],
     ['cp', 'container-id:/bundle/docker-compose.run.yml', '-'],
   ]);
+  expect(result.scripts).toBeUndefined();
+});
+
+const scriptNames = ['haive', 'uninstall.sh', 'haive.ps1', 'uninstall.ps1'] as const;
+const scriptBody = (name: string) => Buffer.from(`# ${name}\n`);
+const sha = (bytes: Buffer) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const scriptedManifest = {
+  ...bundledManifest,
+  bundle: {
+    ...bundledManifest.bundle,
+    scripts: {
+      files: Object.fromEntries(scriptNames.map((name) => [name, sha(scriptBody(name))])),
+      known: [],
+    },
+  },
+};
+const composeArchives = () => [
+  [tar(Buffer.from(JSON.stringify(scriptedManifest)))],
+  [tar(bundleBody, header('docker-compose.yml', bundleBody.length))],
+  [tar(bundleBody, header('docker-compose.run.yml', bundleBody.length))],
+];
+
+it('reads the helper scripts from install/static in the same manifest container', async () => {
+  archives = [
+    ...composeArchives(),
+    ...scriptNames.map((name) => [tar(scriptBody(name), header(name, scriptBody(name).length))]),
+  ];
+  const result = await readReleaseManifestImage('private/release:1');
+  expect(result.scripts).toEqual(new Map(scriptNames.map((name) => [name, scriptBody(name)])));
+  expect(h.exec.mock.calls.filter((call) => call[1][0] === 'create')).toHaveLength(1);
+  expect(h.spawn.mock.calls.map((call) => call[1]).slice(3)).toEqual(
+    scriptNames.map((name) => ['cp', `container-id:/bundle/install/static/${name}`, '-']),
+  );
+});
+
+it.each(['hash-mismatch', 'missing'])('refuses an invalid helper script: %s', async (fault) => {
+  archives = [
+    ...composeArchives(),
+    ...scriptNames.map((name) =>
+      name !== 'haive.ps1'
+        ? [tar(scriptBody(name), header(name, scriptBody(name).length))]
+        : fault === 'missing'
+          ? [Buffer.alloc(1024)]
+          : [tar(Buffer.from('edited\n'), header(name, 7))],
+    ),
+  ];
+  await expect(readReleaseManifestImage('private/release:1')).rejects.toMatchObject({
+    refusal: 'bundle-invalid',
+    message: expect.stringContaining('haive.ps1'),
+  });
+  expect(h.exec.mock.calls.at(-1)![1]).toEqual(['rm', '-f', 'container-id']);
 });
 
 it.each([undefined, 'mirror.test/haive-release:1.2.0'])(

@@ -1,0 +1,51 @@
+{
+  "source": "the arguments after the haive-updater image in install/install.sh and install/install.ps1 at tag v0.3.0",
+  "public": [
+    "--manifest",
+    "https://github.com/martinambrus/haive/releases/download/v9.9.9/release.json",
+    "--install-dir",
+    "{install}",
+    "--registry",
+    "ghcr.io/martinambrus",
+    "--postgres-volume",
+    "haive_postgres_data",
+    "--snapshot-host-dir",
+    "{install}/snapshots"
+  ],
+  "channel": [
+    "--channel",
+    "acme",
+    "--manifest-image",
+    "private/haive-acme-release:9.9.9",
+    "--version",
+    "9.9.9",
+    "--install-dir",
+    "{install}",
+    "--registry",
+    "ghcr.io/martinambrus",
+    "--postgres-volume",
+    "haive_postgres_data",
+    "--snapshot-host-dir",
+    "{install}/snapshots"
+  ],
+  "shapes": [
+    { "name": "haive", "install": "public", "extra": [] },
+    {
+      "name": "haive with user flags",
+      "install": "public",
+      "extra": ["--replace-modified-bundle", "--force"]
+    },
+    { "name": "haive.ps1 -ForceDrain", "install": "public", "extra": ["--force"] },
+    {
+      "name": "haive.ps1 with remaining arguments",
+      "install": "public",
+      "extra": ["--force", "--replace-modified-bundle"]
+    },
+    { "name": "haive on a channel", "install": "channel", "extra": [] },
+    {
+      "name": "haive on a moved channel",
+      "install": "channel",
+      "extra": ["--change-channel", "public", "--replace-modified-bundle", "--force"]
+    }
+  ]
+}

@@ -1,10 +1,16 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { RELEASE_BUNDLE_FILES, type ReleaseManifest } from '@haive/shared/release';
+import {
+  RELEASE_BUNDLE_FILES,
+  RELEASE_SCRIPT_FILES,
+  type ReleaseManifest,
+} from '@haive/shared/release';
+import { envValue } from './envkeys.js';
+import { recogniseLegacyScript } from './legacy-scripts.js';
 import type { ComposeContext } from './docker.js';
 import { UpgradeRefusal } from './refusal.js';
-import { inDirectories, inInstall } from './install-files.js';
+import { inDirectories, inInstall, type InstallDirectory } from './install-files.js';
 
 type Bundle = NonNullable<ReleaseManifest['bundle']>;
 type Name = (typeof RELEASE_BUNDLE_FILES)[number];
@@ -108,30 +114,96 @@ export function requireUnmodifiedBundle(
     );
 }
 
+type Scripts = NonNullable<Bundle['scripts']>;
+export type ScriptName = (typeof RELEASE_SCRIPT_FILES)[number];
+export interface InstalledScript {
+  name: ScriptName;
+  verdict: 'pristine' | 'current' | 'recognised' | 'modified' | 'not-regular';
+  file?: NonNullable<Awaited<ReturnType<InstallDirectory['read']>>>;
+}
+
+/** The helper scripts present in the install; a missing one is never listed, so never created. */
+export async function inspectScripts(
+  root: InstallDirectory,
+  scripts: Scripts,
+  record: string | undefined,
+): Promise<InstalledScript[]> {
+  let recorded: Partial<Record<ScriptName, unknown>> = {};
+  try {
+    recorded = JSON.parse(record ?? '').scripts ?? {};
+  } catch {
+    // No readable record: only the release and legacy lists can recognise a script.
+  }
+  const found: InstalledScript[] = [];
+  for (const name of RELEASE_SCRIPT_FILES) {
+    const info = await lstat(root.path(name)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!info) continue;
+    const file = info.isFile() ? await root.read(name) : undefined;
+    if (!file) {
+      found.push({ name, verdict: 'not-regular' });
+      continue;
+    }
+    const hash = bundleHash(file.bytes);
+    const verdict =
+      recorded[name] === hash
+        ? 'pristine'
+        : scripts.files[name] === hash
+          ? 'current'
+          : scripts.known.some((known) => known[name] === hash) ||
+              recogniseLegacyScript(name, file.bytes).recognised
+            ? 'recognised'
+            : 'modified';
+    found.push({ name, verdict, file });
+  }
+  return found;
+}
+
+/** A fork's old `haive` carried its repository itself; the static one reads it from `.env`. */
+export async function addForkRepo(dir: string, repo: string): Promise<boolean> {
+  if (repo.split('/').some((segment) => segment === '.' || segment === '..')) return false;
+  return inInstall(dir, async (root) => {
+    const env = await root.read('.env');
+    const text = env?.bytes.toString('utf8') ?? '';
+    if (!env || envValue(text, 'HAIVE_REPO') !== null) return false;
+    const line = `${text && !text.endsWith('\n') ? '\n' : ''}HAIVE_REPO=${repo}\n`;
+    await root.atomic('.env', Buffer.concat([env.bytes, Buffer.from(line)]), env.owner);
+    return true;
+  });
+}
+
 /** Stage only the schema's fixed allowlist; neither image tar names nor journal values supply paths. */
 export async function stageBundle(
   compose: ComposeContext,
   bundle: Bundle,
   payload: Map<string, Buffer>,
+  scripts?: Map<string, Buffer>,
 ): Promise<ComposeContext> {
-  // Validate the entire payload before creating even the staging directories.
-  for (const name of RELEASE_BUNDLE_FILES) {
-    if (!bundle.files[name]) continue;
-    const bytes = payload.get(name);
-    if (!bytes || bundleHash(bytes) !== bundle.files[name])
+  const verified = (name: string, bytes: Buffer | undefined, expected: string): Buffer => {
+    if (!bytes || bundleHash(bytes) !== expected)
       throw new UpgradeRefusal(
         'bundle-invalid',
         `release bundle hash mismatch or missing file: ${name}`,
       );
+    return bytes;
+  };
+  // Validate the entire payload before creating even the staging directories.
+  const accepted = new Map<string, Buffer>();
+  for (const name of RELEASE_BUNDLE_FILES) {
+    const expected = bundle.files[name];
+    if (expected) accepted.set(name, verified(name, payload.get(name), expected));
   }
+  if (bundle.scripts)
+    for (const name of RELEASE_SCRIPT_FILES)
+      accepted.set(name, verified(name, scripts?.get(name), bundle.scripts.files[name]));
   const installDir = resolve(compose.dir);
   const dir = join(installDir, '.haive-upgrade', 'pending', 'new');
   await inInstall(installDir, (root) =>
     inDirectories(root, ['.haive-upgrade', 'pending', 'new'], true, async (staged) => {
-      for (const name of RELEASE_BUNDLE_FILES) {
-        if (bundle.files[name])
-          await staged.atomic(name, payload.get(name)!, { ...root.owner, mode: 0o644 });
-      }
+      for (const [name, bytes] of accepted)
+        await staged.atomic(name, bytes, { ...root.owner, mode: 0o644 });
     }),
   );
   const files = compose.files.map((name) =>

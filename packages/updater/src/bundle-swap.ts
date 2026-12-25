@@ -1,6 +1,16 @@
-import { RELEASE_BUNDLE_FILES, type ReleaseManifest } from '@haive/shared/release';
+import {
+  RELEASE_BUNDLE_FILES,
+  RELEASE_SCRIPT_FILES,
+  type ReleaseManifest,
+} from '@haive/shared/release';
 import { safeErrorMessage } from '@haive/shared/logger';
-import { bundleHash, bundleSwapFiles, classifyBundleHashes } from './bundle.js';
+import {
+  bundleHash,
+  bundleSwapFiles,
+  classifyBundleHashes,
+  inspectScripts,
+  type ScriptName,
+} from './bundle.js';
 import type { ComposeContext } from './docker.js';
 import { inDirectories, inInstall } from './install-files.js';
 
@@ -11,7 +21,42 @@ export type BundleState = {
   to: Record<string, string | null>;
   backupDir: string;
   overlay: 'docker-compose.gpu.yml' | 'docker-compose.vulkan.yml' | null;
+  /** Managed helper scripts only (replaced or already current); absent when there is none. */
+  scripts?: {
+    from: Partial<Record<ScriptName, string>>;
+    to: Partial<Record<ScriptName, string>>;
+  };
 };
+
+const HASH = /^sha256:[0-9a-f]{64}$/;
+const managedScripts = (state: BundleState): ScriptName[] =>
+  RELEASE_SCRIPT_FILES.filter((name) => state.scripts?.to[name]);
+
+function recordBytes(
+  version: string,
+  to: BundleState['to'],
+  scripts: BundleState['scripts'],
+): Buffer {
+  const files = Object.fromEntries(
+    RELEASE_BUNDLE_FILES.filter((name) => to[name]).map((name) => [name, to[name]]),
+  );
+  // Without managed scripts the bytes must match what an updater without script support wrote.
+  const record = {
+    version,
+    files,
+    ...(scripts
+      ? {
+          scripts: Object.fromEntries(
+            RELEASE_SCRIPT_FILES.filter((name) => scripts.to[name]).map((name) => [
+              name,
+              scripts.to[name],
+            ]),
+          ),
+        }
+      : {}),
+  };
+  return Buffer.from(JSON.stringify(record) + '\n');
+}
 
 /** A malformed present journal entry is an error, never permission to skip restoration. */
 export function readBundleState(value: unknown): BundleState | undefined {
@@ -37,8 +82,18 @@ export function readBundleState(value: unknown): BundleState | undefined {
       return invalid();
     for (const name of NAMES) {
       const hash = files[name];
-      if (hash !== null && (typeof hash !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(hash)))
-        return invalid();
+      if (hash !== null && (typeof hash !== 'string' || !HASH.test(hash))) return invalid();
+    }
+  }
+  if (state.scripts !== undefined) {
+    const { from, to } = state.scripts ?? {};
+    if (!from || !to || typeof from !== 'object' || typeof to !== 'object') return invalid();
+    const names = Object.keys(to);
+    if (!names.length || Object.keys(from).length !== names.length) return invalid();
+    for (const name of names) {
+      if (!(RELEASE_SCRIPT_FILES as readonly string[]).includes(name)) return invalid();
+      for (const hash of [from[name as ScriptName], to[name as ScriptName]])
+        if (typeof hash !== 'string' || !HASH.test(hash)) return invalid();
     }
   }
   return state;
@@ -60,6 +115,7 @@ export async function backupBundle(
   compose: ComposeContext,
   runId: string,
   target: ReleaseManifest,
+  replaceModified = false,
 ): Promise<BundleState> {
   const backupDir = `.haive-upgrade/${runId}/previous`;
   // Validate before using the run id as a directory component.
@@ -70,6 +126,7 @@ export async function backupBundle(
     const to: BundleState['to'] = {};
     const installed = new Map<string, string | undefined>();
     let record: string | undefined;
+    const scripts: NonNullable<BundleState['scripts']> = { from: {}, to: {} };
     await inDirectories(root, backupDir.split('/'), true, async (backup) => {
       for (const name of NAMES) {
         const current = await root.read(name);
@@ -79,17 +136,32 @@ export async function backupBundle(
         if (current) await backup.atomic(name, current.bytes, current.owner);
         if (name === RECORD) record = current?.bytes.toString('utf8');
       }
-      const classification = classifyBundleHashes(target.bundle!, installed, record);
-      await backup.atomic('.haive-backup-kind', Buffer.from(`${classification.kind}\n`));
+      let { kind } = classifyBundleHashes(target.bundle!, installed, record);
+      const release = target.bundle!.scripts;
+      for (const { name, verdict, file } of release
+        ? await inspectScripts(root, release, record)
+        : []) {
+        if (!file || (verdict === 'modified' && !replaceModified)) continue;
+        // A replaced edit exists only in this backup, so pruning must keep it.
+        if (verdict === 'modified') kind = 'modified';
+        await backup.atomic(name, file.bytes, file.owner);
+        scripts.from[name] = bundleHash(file.bytes);
+        scripts.to[name] = release!.files[name];
+      }
+      await backup.atomic('.haive-backup-kind', Buffer.from(`${kind}\n`));
     });
     for (const name of bundleSwapFiles(installed))
       to[name] = target.bundle!.files[name] ?? from[name] ?? null;
-    const files = Object.fromEntries(
-      RELEASE_BUNDLE_FILES.filter((name) => to[name]).map((name) => [name, to[name]]),
-    );
-    to[RECORD] = bundleHash(Buffer.from(JSON.stringify({ version: target.version, files }) + '\n'));
+    const managed = Object.keys(scripts.to).length ? scripts : undefined;
+    to[RECORD] = bundleHash(recordBytes(target.version, to, managed));
     const overlay = selectedFiles(from)[2] as BundleState['overlay'] | undefined;
-    return { from, to, backupDir, overlay: overlay ?? null };
+    return {
+      from,
+      to,
+      backupDir,
+      overlay: overlay ?? null,
+      ...(managed ? { scripts: managed } : {}),
+    };
   });
 }
 
@@ -113,18 +185,24 @@ export async function swapBundle(
             throw new Error(`staged bundle hash mismatch: ${name}`);
           payload.set(name, file.bytes);
         }
+        for (const name of managedScripts(state)) {
+          const { from, to } = state.scripts!;
+          const file = to[name] === from[name] ? await backup.read(name) : await staged.read(name);
+          if (!file || bundleHash(file.bytes) !== to[name])
+            throw new Error(`staged bundle hash mismatch: ${name}`);
+          payload.set(name, file.bytes);
+        }
       });
     });
-    const files = Object.fromEntries(
-      RELEASE_BUNDLE_FILES.filter((name) => state.to[name]).map((name) => [name, state.to[name]]),
-    );
-    payload.set(RECORD, Buffer.from(JSON.stringify({ version, files }) + '\n'));
+    payload.set(RECORD, recordBytes(version, state.to, state.scripts));
     if (bundleHash(payload.get(RECORD)!) !== state.to[RECORD])
       throw new Error('bundle record hash mismatch');
-    for (const name of NAMES) {
+    const to: Record<string, string | null | undefined> = { ...state.to, ...state.scripts?.to };
+    // The record goes last, after every file it lists.
+    for (const name of [...RELEASE_BUNDLE_FILES, ...managedScripts(state), RECORD]) {
       const current = await root.read(name);
-      if ((current ? bundleHash(current.bytes) : null) === state.to[name]) continue;
-      if (!state.to[name]) await root.remove(name);
+      if ((current ? bundleHash(current.bytes) : null) === to[name]) continue;
+      if (!to[name]) await root.remove(name);
       else
         await root.atomic(
           name,
@@ -147,20 +225,24 @@ export class BundleBackupError extends Error {
 
 export async function restoreBundle(compose: ComposeContext, state: BundleState): Promise<void> {
   await inInstall(compose.dir, async (root) => {
+    const from: Record<string, string | null | undefined> = {
+      ...state.from,
+      ...state.scripts?.from,
+    };
     const needed: string[] = [];
-    for (const name of NAMES) {
+    for (const name of [...NAMES, ...managedScripts(state)]) {
       const current = await root.read(name);
-      if ((current ? bundleHash(current.bytes) : null) !== state.from[name]) needed.push(name);
+      if ((current ? bundleHash(current.bytes) : null) !== from[name]) needed.push(name);
     }
     const saved = new Map<string, NonNullable<Awaited<ReturnType<typeof root.read>>>>();
     // Only open the backup when old bytes are needed. Validate all of those before any write.
-    if (needed.some((name) => state.from[name])) {
+    if (needed.some((name) => from[name])) {
       try {
         await inDirectories(root, state.backupDir.split('/'), false, async (backup) => {
           for (const name of needed) {
-            if (!state.from[name]) continue;
+            if (!from[name]) continue;
             const file = await backup.read(name);
-            if (!file || bundleHash(file.bytes) !== state.from[name])
+            if (!file || bundleHash(file.bytes) !== from[name])
               throw new Error(`backup bundle hash mismatch: ${name}`);
             saved.set(name, file);
           }

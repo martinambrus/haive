@@ -9,7 +9,15 @@ import { CHANNEL_PATTERN, parseReleaseManifest, type ReleaseManifest } from '@ha
 import { installId } from '@haive/shared/naming';
 import * as dk from './docker.js';
 import { readComposeContext } from './compose-context.js';
-import { classifyBundle, requireUnmodifiedBundle, stageBundle } from './bundle.js';
+import {
+  addForkRepo,
+  classifyBundle,
+  inspectScripts,
+  requireUnmodifiedBundle,
+  stageBundle,
+  type InstalledScript,
+} from './bundle.js';
+import { recogniseLegacyScript } from './legacy-scripts.js';
 import { ensureEnvKeys } from './envkeys.js';
 import { BundleBackupError, readBundleState } from './bundle-swap.js';
 import { UpgradeRefusal } from './refusal.js';
@@ -21,7 +29,7 @@ import {
   withStackLeaseRecovery,
   withStackLease,
 } from './lease-fence.js';
-import { cleanupInstallTemps, requireRegularInstallFiles } from './install-files.js';
+import { cleanupInstallTemps, inInstall, requireRegularInstallFiles } from './install-files.js';
 import {
   acquireStackLock,
   describeBusy,
@@ -138,6 +146,11 @@ async function writeSummary(
     `\nUpgrade complete: ${from} -> ${target.version}.`,
     `Updated: ${changed.join(', ')}.`,
   ];
+  if (ctx.keptScripts?.length)
+    lines.push(
+      `Left as they are (edited, not recognised or not a regular file): ${ctx.keptScripts.join(', ')}. ` +
+        '--replace-modified-bundle replaces an edited one on the NEXT upgrade; re-running this version is refused.',
+    );
   if (snapshot)
     lines.push(`Database snapshot from before the upgrade: ${snapshot} (readable by root only).`);
   if (envAdded.includes('MAILPIT_UI_PASSWORD')) {
@@ -194,7 +207,7 @@ export async function loadManifest(options: {
   version?: string;
   releaseImage?: string;
   registry?: string;
-  onBundle?: (payload: Map<string, Buffer>) => void;
+  onBundle?: (payload: Map<string, Buffer>, scripts?: Map<string, Buffer>) => void;
 }): Promise<ReleaseManifest> {
   const { manifest: source, manifestImage: image, channel, version } = options;
   if (source && image) throw new Error('--manifest and --manifest-image are mutually exclusive');
@@ -243,7 +256,7 @@ export async function loadManifest(options: {
       ));
     if (!payload.bundle)
       throw new UpgradeRefusal('bundle-invalid', 'release bundle payload is missing');
-    options.onBundle?.(payload.bundle);
+    options.onBundle?.(payload.bundle, ...(payload.scripts ? [payload.scripts] : []));
   } else emit('bundle-absent');
   return target;
 }
@@ -523,6 +536,9 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         previousImages: journalImages(live.metadata.previousImages),
         targetImages: journalImages(live.metadata.targetImages),
         bundle: readBundleState(live.metadata.bundle),
+        keptScripts: Array.isArray(live.metadata.keptScripts)
+          ? live.metadata.keptScripts.map(String)
+          : [],
         apiUrl,
         postgresVolume: pgVolume,
         network,
@@ -592,10 +608,12 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       return EXIT.usage;
     }
     let payload: Map<string, Buffer> | undefined;
+    let scriptPayload: Map<string, Buffer> | undefined;
     const target = await loadManifest({
       ...manifestOptions,
-      onBundle: (files) => {
+      onBundle: (files, scripts) => {
         payload = files;
+        scriptPayload = scripts;
       },
     });
     toVersion = attemptVersion(target.version);
@@ -627,12 +645,22 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       report('refused', { refusal: check.refusal, message: check.message });
       return EXIT.refused;
     }
+    let scripts: InstalledScript[] = [];
     if (target.bundle) {
       const classification = await classifyBundle(compose, target.bundle);
       requireUnmodifiedBundle(classification, flag('replace-modified-bundle'));
+      const release = target.bundle.scripts;
+      if (release)
+        scripts = await inInstall(compose.dir, async (root) => {
+          const record = await root.read('.haive-bundle.json');
+          return inspectScripts(root, release, record?.bytes.toString('utf8'));
+        });
       report('bundle-classified', {
         ...classification,
         replaceModifiedBundle: flag('replace-modified-bundle'),
+        ...(scripts.length
+          ? { scripts: Object.fromEntries(scripts.map((s) => [s.name, s.verdict])) }
+          : {}),
       });
       // Check all required keys now, without generating or changing files. Actual additions follow
       // the --check return, and still precede startRun and the first hold.
@@ -651,9 +679,15 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     let pullCompose = compose;
     if (target.bundle) {
       await assertStackLease();
-      pullCompose = await stageBundle(compose, target.bundle, payload!);
+      pullCompose = await stageBundle(compose, target.bundle, payload!, scriptPayload);
       await assertStackLease();
       envAdded = await ensureEnvKeys(envFile, target.bundle.env, { emit: report });
+      const haive = scripts.find((s) => s.name === 'haive')?.file;
+      const repo = haive && recogniseLegacyScript('haive', haive.bytes).repo;
+      if (repo && (await addForkRepo(compose.dir, repo))) {
+        envAdded = [...envAdded, 'HAIVE_REPO'];
+        report('env-added', { envAdded: ['HAIVE_REPO'] });
+      }
     }
     // Pull BEFORE any hold is applied. Generated keys intentionally remain after a later failure.
     await assertStackLease();
@@ -674,6 +708,13 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       });
     report('pulled', { version: target.version });
 
+    const keptScripts = scripts
+      .filter(
+        (s) =>
+          s.verdict === 'not-regular' ||
+          (s.verdict === 'modified' && !flag('replace-modified-bundle')),
+      )
+      .map((s) => s.name);
     await assertStackLease();
     const runId = await startRun(sql, {
       fromVersion,
@@ -687,6 +728,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         ...(target.bundle
           ? { envAdded, replaceModifiedBundle: flag('replace-modified-bundle') }
           : {}),
+        ...(keptScripts.length ? { keptScripts } : {}),
       },
     });
 
@@ -703,6 +745,8 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       registry,
       previousImages,
       targetImages,
+      replaceModified: flag('replace-modified-bundle'),
+      keptScripts,
       apiUrl,
       postgresVolume: pgVolume,
       network,
