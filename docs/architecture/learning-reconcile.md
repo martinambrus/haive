@@ -168,7 +168,9 @@ it. Malformed, duplicate, non-trailing or unsupported metadata is also unknown.
 
 The deterministic writer owns the footer. It strips reserved blocks from proposed content to a
 fixpoint: removing an inner block can reassemble a marker, so stripping repeats until no
-further block can be removed. This includes malformed/unclosed blocks and quoted samples.
+further block can be removed. It stops after eight passes: a body nested deeper takes one pass a
+level, so it is cut from its first remaining marker instead. This includes malformed/unclosed
+blocks and quoted samples.
 Origin comes only from the prior stored file. Removing or forging metadata in a proposed or
 staged full-body rewrite cannot remove or replace that origin. A staged draft cleared of prose
 is removed even if its footer remains; metadata-only edits do not count as human body edits.

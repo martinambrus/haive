@@ -153,6 +153,28 @@ describe('learning provenance record', () => {
     expect(record.provenance.origin).toEqual(parseLearningRecord(original).provenance.origin);
     expect(record.content).not.toContain('haive-learning-provenance');
   });
+  // Each level of nesting is assembled by removing the one inside it, so each takes a pass.
+  const tower = (depth: number) =>
+    `Body.\n${'<!'.repeat(depth)}<!-- haive-learning-provenance -->` +
+    '-- haive-learning-provenance -->'.repeat(depth);
+  it('cuts a body nested deeper than eight passes from its first remaining marker', () => {
+    expect(learningContent(tower(20))).toBe(`Body.\n${'<!'.repeat(12)}`);
+    expect(learningContent(tower(7))).toBe('Body.');
+  });
+  it('takes time linear in the depth of nested markers', () => {
+    const best = (depth: number): number => {
+      const text = tower(depth);
+      let least = Infinity;
+      for (let i = 0; i < 3; i += 1) {
+        const from = performance.now();
+        learningContent(text);
+        least = Math.min(least, performance.now() - from);
+      }
+      return least;
+    };
+    best(1_000);
+    expect(best(8_000)).toBeLessThan(2.5 * 8 * Math.max(best(1_000), 5));
+  });
   it('treats malformed or unsupported records as unknown, hiding their reserved metadata', () => {
     for (const payload of ['broken', '{"version":99}', '{"version":1,"origin":{}}']) {
       const text = body + '\n<!-- haive-learning-provenance\n' + payload + '\n-->\n';
