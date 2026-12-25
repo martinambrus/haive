@@ -13,6 +13,7 @@ export const CAPTURE_SOURCE_INVENTORY: readonly string[] = [
   'packages/worker/src/orchestrator/agent-rules.ts',
   'packages/worker/src/orchestrator/dispatch-decisions.ts',
   'packages/worker/src/orchestrator/dispatcher.ts',
+  'packages/worker/src/orchestrator/fork-point-personas.ts',
   'packages/worker/src/orchestrator/house-rules.ts',
   'packages/worker/src/repo/committed-snapshot.ts',
   'packages/worker/src/repo/worktree-git-boundary.ts',
