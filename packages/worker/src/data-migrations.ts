@@ -949,10 +949,20 @@ async function clearPrunedSandboxImageState(db: Database): Promise<void> {
       .map((r) => r.id);
     if (stale.length === 0) return;
 
-    await db
-      .update(schema.cliProviders)
-      .set({ sandboxImageBuildStatus: 'idle', updatedAt: new Date() })
-      .where(inArray(schema.cliProviders.id, stale));
+    await db.transaction(async (tx) => {
+      // lockLoginSet and the image job lock provider rows in id order; an UPDATE alone locks in
+      // scan order and can deadlock with them.
+      await tx
+        .select({ id: schema.cliProviders.id })
+        .from(schema.cliProviders)
+        .where(inArray(schema.cliProviders.id, stale))
+        .orderBy(schema.cliProviders.id)
+        .for('update');
+      await tx
+        .update(schema.cliProviders)
+        .set({ sandboxImageBuildStatus: 'idle', updatedAt: new Date() })
+        .where(inArray(schema.cliProviders.id, stale));
+    });
     log.info({ count: stale.length }, 'reset sandbox image state for providers with no image');
   } catch (err) {
     log.warn({ err }, 'sandbox image state reconcile skipped');

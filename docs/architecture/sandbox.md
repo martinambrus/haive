@@ -1272,7 +1272,7 @@ the joining row had; a set where no other row holds a token seeds nothing, and t
 of a claude-code subscription row leaves the login token and the usage token out of its secret copy (and
 the login token out of the copy of legacy environment values), so an isolated clone starts without
 either and a joining clone gets the set's; every other secret is copied as before, and a clone of an
-API-key row copies the usage token too. The create, the clone and the
+API-key row leaves the usage token out too. The create, the clone and the
 settings save answer with the joining row as the seed left it, so the response carries the copied
 status, message and check stamp; a join that seeds nothing answers as before.
 
@@ -1317,13 +1317,18 @@ manual DELETE and the sign-out job delete the grant and the usage snapshot of ev
 first two record `cli_provider.secret.delete` per row that held a grant and advance no generation or
 status). A row that joins a subscription set is seeded with the grant of the member holding the newest
 grant `updated_at`, in the transaction of its login seed (`source` `join`), and a usage tick follows
-the commit. A row's usage connection is that of its current login set, so a settings save that changes
-its scope (isolation on or off, another auth mode) first deletes the row's own grant and usage snapshot
-(`source` `leave`; two scopes holding one grant would retire each other) and then seeds it as above when
-it joins a subscription set that holds a grant; a row that becomes isolated, or joins a set without a
-grant, ends without a connection and connects again if it should meter. API-key sets are not seeded on
+the commit. A row's usage connection is that of its current login set. A settings save that changes its
+scope (isolation on or off, another auth mode) keeps the row's own grant and usage snapshot only when no
+other row stays in the scope it leaves (two scopes holding one grant would retire each other), no other row
+of the scope it joins holds a grant, and the row did not take that set's login (a grant meters the account
+it was authorized for). A kept grant is not copied to rows already in the joined set, and one kept on a
+row that switched to API-key authentication is inert (`hasUsageWindow`) until it switches back. Otherwise
+the save first deletes them (`source` `leave`) and then seeds the row as above when it joins a
+subscription set that holds a grant, so a row that loses them and joins no such set connects again if it
+should meter. API-key sets are not seeded on
 join. Disconnect refuses a row that is not Claude Code. The readers stay per row:
-`credentialRepairedAt` and GET `usage-auth` read the row's own grant. Where a transaction writes more
+`credentialRepairedAt` and GET `usage-auth` (one row for the edit page, or every claude-code row of the
+caller in one request for the providers list) read the row's own grant. Where a transaction writes more
 than one provider's rows, the order is the set's advisory auth lock, then `lockLoginSet` over the set's
 provider rows in id order as the first row lock, then the secret and snapshot writes: the image job
 locks provider rows in id order without the auth lock. The grok credential refresh writes the re-login
@@ -1349,7 +1354,10 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
   the delete of a login or usage token never advance it. The sign-out job carries the
   value read at request time and, when the row's value differs, removes nothing and returns
   `{ ok: true, superseded: true }`; the poll route reports it as `done` and the page says the user
-  signed in again. A job queued without the field (older release) deletes as before.
+  signed in again. A job queued without the field (older release) deletes as before. The result lists the
+  removed volumes and, as `tokensDeleted`, whether saved login or usage token rows went, so a sign-out that
+  removed no volume (a token-only Claude row, or a retry after a partial removal) does not read as "Already
+  signed out.".
 - **Lock.** Every credential writer and the sign-out job serialise on a session advisory lock keyed
   by the auth volume's name (`cliAuthScope`, path index 0, so shared and isolated rows resolve as a
   task mounts them). `tryCliAuthLock` (`@haive/database`) takes it with `pg_try_advisory_lock` on a

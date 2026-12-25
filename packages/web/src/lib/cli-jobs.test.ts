@@ -198,6 +198,20 @@ describe('superseded sign-out', () => {
   });
 });
 
+it('says the saved tokens were deleted when a sign-out removed no volume', () => {
+  expect(signOutSummary({ ok: true, removed: [], failed: [], tokensDeleted: true })).toBe(
+    'Your saved Claude tokens were deleted.',
+  );
+  expect(signOutSummary({ ok: true, removed: [], failed: [], tokensDeleted: false })).toBe(
+    'Already signed out.',
+  );
+  // A result stored by the older worker has no such field.
+  expect(signOutSummary({ ok: true, removed: [], failed: [] })).toBe('Already signed out.');
+  expect(signOutSummary({ ok: true, removed: ['volume'], failed: [], tokensDeleted: true })).toBe(
+    'Removed: volume',
+  );
+});
+
 it('says a failed sign-out left the saved login and status as they were', () => {
   const tail =
     ' The saved login tokens and the recorded login status were left as they were; try again once that is resolved.';

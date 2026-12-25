@@ -178,6 +178,8 @@ it('a usage refresh after a sign-out request still removes the volumes and both 
     ok: true,
     removed: [volume],
     failed: [],
+    // The login token and the usage grant were deleted, so the result says so.
+    tokensDeleted: true,
   });
   expect(volumes.size).toBe(0);
   expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);

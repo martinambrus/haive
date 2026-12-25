@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { computeKeyFingerprint, envelopeEncrypt } from '@haive/shared';
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
+import { cliAuthSetWhere, type CliAuthProvider } from '@haive/shared/cli-auth-state';
 import { HttpError } from '../context.js';
 import { insertAuditEvent, type AuditEvent } from './audit.js';
 
@@ -249,7 +250,42 @@ export async function seedUsageGrantJoiner(
   return [event];
 }
 
-/** A row that moves to another login scope drops its own grant and usage snapshot, no other row's. */
+/** Whether a row that changes its login scope can keep its grant without a clash: no other row
+ * stays in the scope it leaves (two scopes holding one grant would retire each other), and no other
+ * row of the scope it joins holds a grant. Reads only. */
+export async function leaverGrantCannotClash(
+  tx: Tx,
+  opts: { leaverId: string; left: CliAuthProvider; joined: CliAuthProvider },
+): Promise<boolean> {
+  const { leaverId, left, joined } = opts;
+  const [stays] = await tx
+    .select({ id: schema.cliProviders.id })
+    .from(schema.cliProviders)
+    .where(and(cliAuthSetWhere(left), ne(schema.cliProviders.id, leaverId)))
+    .limit(1);
+  if (stays) return false;
+  const others = await tx
+    .select({ id: schema.cliProviders.id })
+    .from(schema.cliProviders)
+    .where(and(cliAuthSetWhere(joined), ne(schema.cliProviders.id, leaverId)));
+  if (others.length === 0) return true;
+  const [holder] = await tx
+    .select({ providerId: schema.cliProviderSecrets.providerId })
+    .from(schema.cliProviderSecrets)
+    .where(
+      and(
+        inArray(
+          schema.cliProviderSecrets.providerId,
+          others.map((o) => o.id),
+        ),
+        eq(schema.cliProviderSecrets.secretName, CLAUDE_USAGE_OAUTH_SECRET),
+      ),
+    )
+    .limit(1);
+  return !holder;
+}
+
+/** Drops a leaving row's own grant and usage snapshot, no other row's. */
 export async function dropLeaverUsageGrant(
   tx: Tx,
   opts: { userId: string; leaverId: string; assertHeld: () => Promise<void> },

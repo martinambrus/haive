@@ -1536,26 +1536,30 @@ export async function handleSignOutJob(
     // its status as they were, so a retry finishes the whole sign-out.
     await release.assertHeld();
     const target = provider;
+    let tokensDeleted = false;
     if (failed.length === 0) {
       await db.transaction(async (tx) => {
         const ids = (await lockLoginSet(tx, target)).map((m) => m.id);
         if (target.name === 'claude-code') {
-          await tx
+          const logins = await tx
             .delete(schema.cliProviderSecrets)
             .where(
               and(
                 inArray(schema.cliProviderSecrets.providerId, ids),
                 eq(schema.cliProviderSecrets.secretName, 'CLAUDE_CODE_OAUTH_TOKEN'),
               ),
-            );
-          await tx
+            )
+            .returning({ id: schema.cliProviderSecrets.id });
+          const grants = await tx
             .delete(schema.cliProviderSecrets)
             .where(
               and(
                 inArray(schema.cliProviderSecrets.providerId, ids),
                 eq(schema.cliProviderSecrets.secretName, CLAUDE_USAGE_OAUTH_SECRET),
               ),
-            );
+            )
+            .returning({ id: schema.cliProviderSecrets.id });
+          tokensDeleted = logins.length + grants.length > 0;
           await tx
             .delete(schema.usageWindowSnapshots)
             .where(inArray(schema.usageWindowSnapshots.providerId, ids));
@@ -1579,7 +1583,12 @@ export async function handleSignOutJob(
       { providerId: provider.id, removedCount: removed.length, failedCount: failed.length },
       'cli sign-out completed',
     );
-    return { ok: failed.length === 0, removed, failed };
+    return {
+      ok: failed.length === 0,
+      removed,
+      failed,
+      ...(tokensDeleted ? { tokensDeleted } : {}),
+    };
   } finally {
     await release();
   }

@@ -219,6 +219,16 @@ describe.skipIf(!url)('a Claude sign-out covers every row of its credential set'
     expect(await outside(['C', 'D', 'E', 'F'])).toEqual(before);
   });
 
+  it('says the saved tokens were deleted when no auth volume exists, and not on a repeat', async () => {
+    const { volumes, runner } = fakeRunner(rows.A);
+    volumes.clear();
+    const first = await handleSignOutJob(db, payload(rows.A), runner);
+    expect(first).toMatchObject({ ok: true, removed: [], tokensDeleted: true });
+    const again = await handleSignOutJob(db, payload(rows.A), runner);
+    expect(again).toMatchObject({ ok: true, removed: [] });
+    expect(again.tokensDeleted).not.toBe(true);
+  });
+
   it('touches only the isolated row when it is the one that signs out', async () => {
     const before = await outside(['A', 'B', 'D', 'E', 'F']);
     const { runner } = fakeRunner(rows.C);
