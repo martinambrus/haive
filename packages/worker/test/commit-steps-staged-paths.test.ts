@@ -64,6 +64,7 @@ async function git(dir: string, args: string[]): Promise<string> {
 }
 
 const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+const noEventsDb = { select: () => ({ from: () => ({ where: async () => [] }) }) } as never;
 const dirs: string[] = [];
 let shim: KilledGit | null = null;
 afterEach(async () => {
@@ -615,6 +616,7 @@ describe('commit steps stage only the paths their step outputs record', () => {
       },
     };
     const fake = createFakeDb({
+      taskEvents: schema.taskEvents,
       tasks: schema.tasks,
       repositories: schema.repositories,
       onboardingArtifacts: schema.onboardingArtifacts,
@@ -772,7 +774,7 @@ describe('commit steps stage only the paths their step outputs record', () => {
         output: { repaired: ['s1'], repairedSubSkillSlugs: { s1: ['x'] } },
       },
     };
-    const plan = await collectOnboardingStagePaths(repo, {} as never, 't1');
+    const plan = await collectOnboardingStagePaths(repo, noEventsDb, 't1');
     expect(plan.add.sort()).toEqual(
       [
         '.agents/skills/README.md',
@@ -1259,7 +1261,7 @@ describe('a git read that gave no answer stops the commit instead of reading as 
     }
     return repo;
   }
-  const collect = (repo: string) => collectOnboardingStagePaths(repo, {} as never, 't1');
+  const collect = (repo: string) => collectOnboardingStagePaths(repo, noEventsDb, 't1');
 
   it('names .ripgreprc only when 01_5 wrote it, so a worktree gets it from the commit', async () => {
     stepOutputs.current = {
@@ -1431,7 +1433,7 @@ describe('the stage plan keeps a recorded path that names git data out of git', 
         output: { repaired: ['s1'] },
       },
     };
-    const plan = await collectOnboardingStagePaths(repo, {} as never, 't1');
+    const plan = await collectOnboardingStagePaths(repo, noEventsDb, 't1');
     expect({ add: plan.add.sort(), remove: plan.remove.sort() }).toEqual({
       add: [
         '.claude/agents/code-reviewer.md',

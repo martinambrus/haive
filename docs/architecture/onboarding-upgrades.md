@@ -196,7 +196,13 @@ no record, so a Retry of 08 cannot lose it: 12 reads it from git and the disk. A
 under a legacy directory and gone from disk has its deletion staged, and so is the file now at
 `legacy/<rel>` and `<rel>` under the destination (`LEGACY_KNOWLEDGE_MIGRATIONS`), whichever exist: the
 migration moves to `<rel>` whenever that slot was free, whatever sits at `legacy/<rel>`. A legacy file git
-never tracked is the person's, so its destination is not staged, as with 07's quarantine. A file an
+never tracked is the person's, so its destination is not staged, as with 07's quarantine. A Retry
+nulls a step's output, so 08 and 09_3 also record each KB write and removal in `task_events` as it
+happens (`onboarding.kb_writes`, hidden from the activity feed; `_kb-stage-record.ts`), and 12 stages
+those with what the current outputs record: a page an earlier run wrote is committed whether that run
+finished or failed part-way, also when the later run does not write it again, since it stays on disk
+and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word.
+Skills an earlier run of 09_5 generated are not recorded this way. A file an
 agent writes without reporting it stays uncommitted. The commit is built in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there

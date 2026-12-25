@@ -95,7 +95,7 @@ async function put(rel: string, bytes: string) {
 
 describe('authoritative empty skill targets', () => {
   it('does not stage persisted repair outputs at a default directory when detected targets were []', async () => {
-    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    const fake = createFakeDb({ taskEvents: schema.taskEvents, taskSteps: schema.taskSteps });
     const taskId = randomUUID();
     fake.insert(schema.taskSteps, {
       taskId,
@@ -216,6 +216,7 @@ describe('authoritative empty skill targets', () => {
       )
       .toEqual([]);
     const fake = createFakeDb({
+      taskEvents: schema.taskEvents,
       users: schema.users,
       tasks: schema.tasks,
     });
@@ -246,6 +247,7 @@ describe('authoritative empty skill targets', () => {
 
   it('retains the callers fallback only while membership is unresolved, never for repository []', async () => {
     const fake = createFakeDb({
+      taskEvents: schema.taskEvents,
       tasks: schema.tasks,
       taskSteps: schema.taskSteps,
       repositories: schema.repositories,
@@ -298,7 +300,7 @@ describe('authoritative empty skill targets', () => {
 it.each(['', '.', 'other/skills', '.claude/skills/../skills'])(
   'does not stage stored generation or repair outputs in noncatalog dir %j',
   async (dir) => {
-    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    const fake = createFakeDb({ taskEvents: schema.taskEvents, taskSteps: schema.taskSteps });
     const taskId = randomUUID();
     fake.insert(schema.taskSteps, {
       taskId,
@@ -320,7 +322,7 @@ it.each(['', '.', 'other/skills', '.claude/skills/../skills'])(
   },
 );
 it('does not stage a stored multisegment skill ID', async () => {
-  const fake = createFakeDb({ taskSteps: schema.taskSteps });
+  const fake = createFakeDb({ taskEvents: schema.taskEvents, taskSteps: schema.taskSteps });
   const taskId = randomUUID();
   fake.insert(schema.taskSteps, {
     taskId,

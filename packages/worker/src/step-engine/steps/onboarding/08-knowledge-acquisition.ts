@@ -16,6 +16,7 @@ import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
+import { recordKbWrites } from './_kb-stage-record.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';
@@ -2160,9 +2161,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         );
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
         written.push({ id: src.relPath, filePath: destPath, source: 'updated' });
+        await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (dest !== src.relPath && recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
+          await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
         }
         // The legacy copies this page absorbed. Removed only AFTER the merged page is on
         // disk, so a failed write leaves the original where it is rather than deleting the
@@ -2185,6 +2188,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           }
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${safe.normalized}`);
           mergedRemoved.push(safe.normalized);
+          await recordKbWrites(ctx, { remove: [`${KB_DIR}/${safe.normalized}`] });
         }
       } catch (err) {
         ctx.logger.warn({ err, path: u.path, dest }, 'kb update write failed');
@@ -2253,6 +2257,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             if (promo && (!promo.deduped || promo.ownDraft) && journaled) {
               await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
               removedPaths.push(`${KB_DIR}/${src.relPath}`);
+              await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
               await recovery.confirmReroute(src.relPath, promo.id);
               globalPromoted += 1;
               written.push({
@@ -2307,9 +2312,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           createParents: true,
         });
         written.push({ id: src.relPath, filePath: destPath, source: 'existing' });
+        await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
+          await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
         }
       } catch (err) {
         ctx.logger.warn({ err, path: p.path, dest }, 'kb placement move failed');
@@ -2443,6 +2450,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           continue;
         }
         written.push({ id: r.entry.id, filePath, source: 'llm' });
+        await recordKbWrites(ctx, { add: [`${KB_DIR}/${r.relPath}`] });
       }
     } else {
       // No LLM gap entries: write stubs from any manual topics the user entered
@@ -2468,6 +2476,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           continue; // already there, or refused — either way this stub is not written
         }
         written.push({ id, filePath, source: 'stub' });
+        await recordKbWrites(ctx, { add: [`${KB_DIR}/${id}.md`] });
       }
     }
 

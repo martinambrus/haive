@@ -40,6 +40,7 @@ async function repo(origin: 'none' | 'unreadable' | 'good') {
 
 function ctxFor(root: string) {
   const fake = createFakeDb({
+    taskEvents: schema.taskEvents,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     repositories: schema.repositories,

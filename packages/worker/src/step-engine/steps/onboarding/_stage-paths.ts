@@ -10,6 +10,7 @@ import type { Database } from '@haive/database';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { GitOperationUnreadableError, gitOperationMarker } from '../../../repo/git-operation.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
+import { loadKbWrites } from './_kb-stage-record.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
 
 const DEFAULT_SKILLS_DIR = '.claude/skills';
@@ -173,6 +174,11 @@ export async function collectOnboardingStagePaths(
       if (safe.ok) remove.add(`${KB_DIR}/${safe.normalized}`);
     }
   }
+
+  // Also what an earlier run wrote or removed before a Retry nulled its output.
+  const recorded = await loadKbWrites(db, taskId);
+  for (const rel of rels(recorded.add)) add.add(rel);
+  for (const rel of rels(recorded.remove)) remove.add(rel);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {

@@ -101,6 +101,7 @@ export async function applyKbWrites(
   repoRoot: string,
   writes: KbWrite[],
   nowIso: string,
+  onWritten?: (relPath: string) => Promise<void>,
 ): Promise<{
   written: { relPath: string; section: string }[];
   skipped: { relPath: string; reason: string }[];
@@ -146,7 +147,9 @@ export async function applyKbWrites(
       skipped.push({ relPath: write.relPath, reason: `refused: ${err.reason}` });
       continue;
     }
-    written.push({ relPath: path.join(KB_DIR, check.normalized), section: write.section });
+    const relPath = path.join(KB_DIR, check.normalized);
+    written.push({ relPath, section: write.section });
+    await onWritten?.(relPath);
   }
   return { written, skipped };
 }
