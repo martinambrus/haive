@@ -457,6 +457,34 @@ export async function appRunnerExec(
   });
 }
 
+/** Touched in the runner's own filesystem once the dependencies are installed, so it goes with the
+ *  container: a replaced runner lacks it, a reused one keeps it. */
+const APP_INSTALLED_MARKER = '/var/tmp/haive-app-installed';
+
+/** Run the project's install command in the runner. Only a successful run marks the runner, so a
+ *  failed one is tried again at the next relaunch. */
+export async function installInRunner(
+  handle: AppRunnerHandle,
+  installCommand: string,
+): Promise<{ exitCode: number; output: string }> {
+  const res = await appRunnerExec(handle, `cd ${handle.projectDir} && ${installCommand}`, {
+    timeoutMs: 10 * 60 * 1000,
+  });
+  if (res.exitCode === 0) {
+    await appRunnerExec(handle, `touch ${APP_INSTALLED_MARKER}`, { timeoutMs: 15_000 });
+  }
+  return res;
+}
+
+export async function isInstalledInRunner(handle: AppRunnerHandle): Promise<boolean> {
+  const r = await appRunnerExec(
+    handle,
+    `test -f ${APP_INSTALLED_MARKER} && echo HAIVE_INSTALLED || true`,
+    { timeoutMs: 15_000 },
+  );
+  return r.output.includes('HAIVE_INSTALLED');
+}
+
 /** Poll the app's port from inside the app-runner until it answers (curl 2xx/3xx, or any status
  *  with `anyStatus`), or the timeout elapses. Used both to launch-and-wait and to cheaply probe
  *  whether an already-running container still serves the app. */

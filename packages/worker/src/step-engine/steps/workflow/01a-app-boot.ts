@@ -9,7 +9,7 @@ import { resolveDdevWorkspace } from './_task-meta.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import {
   ensureAppRunnerStarted,
-  appRunnerExec,
+  installInRunner,
   launchAppInRunner,
 } from '../../../sandbox/app-runner.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
@@ -66,6 +66,7 @@ interface AppBootApply {
   containerized?: boolean;
   runtimeContainer?: string | null;
   port?: number | null;
+  installCommand?: string;
 }
 
 interface RunRecipe {
@@ -478,9 +479,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         let installOut = '';
         if (installCommand) {
           await ctx.emitProgress('Installing dependencies…');
-          const ins = await appRunnerExec(handle, `cd ${handle.projectDir} && ${installCommand}`, {
-            timeoutMs: 10 * 60 * 1000,
-          });
+          const ins = await installInRunner(handle, installCommand);
           installOut = ins.output.slice(-1500);
           if (ins.exitCode !== 0) {
             ctx.logger.warn(
@@ -506,6 +505,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           containerized: true,
           runtimeContainer: handle.container,
           port,
+          installCommand,
           output: [installOut && `install:\n${installOut}`, `app log:\n${logTail}`]
             .filter(Boolean)
             .join('\n\n'),

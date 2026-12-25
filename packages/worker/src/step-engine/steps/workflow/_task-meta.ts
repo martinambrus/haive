@@ -145,6 +145,8 @@ export interface AppBootOutput {
   runtimeContainer?: string | null;
   /** Port the app listens on inside the runtime container (containerized). */
   port?: number | null;
+  /** The dependency install the boot ran in that container: a replaced one needs it again. */
+  installCommand?: string | null;
 }
 
 export async function loadAppBootOutput(

@@ -29,6 +29,8 @@ const m = vi.hoisted(() => ({
   appRunnerExec: vi.fn(),
   waitForPortInRunner: vi.fn(),
   launchAppInRunner: vi.fn(),
+  isInstalledInRunner: vi.fn(),
+  installInRunner: vi.fn(),
 }));
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
@@ -52,6 +54,8 @@ vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
   appRunnerExec: m.appRunnerExec,
   waitForPortInRunner: m.waitForPortInRunner,
   launchAppInRunner: m.launchAppInRunner,
+  isInstalledInRunner: m.isInstalledInRunner,
+  installInRunner: m.installInRunner,
 }));
 vi.mock('../../workspace-probe.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../workspace-probe.js')>()),
@@ -345,6 +349,27 @@ describe('gate-2 live browser on the app-runner', () => {
     expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000);
     expect(m.launchAppInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
       m.appRunnerExec.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('installs the recorded dependencies into a runner that lacks them, before the boot', async () => {
+    m.loadAppBootOutput.mockResolvedValue({
+      containerized: true,
+      runtimeContainer: APP.container,
+      port: 3000,
+      bootCommand: 'npm run dev',
+      installCommand: 'npm ci',
+      appUrl: 'http://localhost:3000',
+    });
+    m.waitForPortInRunner.mockResolvedValue(false);
+    m.isInstalledInRunner.mockResolvedValue(false);
+    m.installInRunner.mockResolvedValue({ exitCode: 0, output: '' });
+
+    await detect();
+
+    expect(m.installInRunner).toHaveBeenCalledWith(APP, 'npm ci');
+    expect(m.installInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
+      m.launchAppInRunner.mock.invocationCallOrder[0]!,
     );
   });
 

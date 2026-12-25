@@ -913,7 +913,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             );
             // Only a silent port gets the app launched: one answering an error status still
             // serves, and a second dev server could not bind it.
-            await relaunchAppIfDown(ctx, handle, boot.port, boot.bootCommand, { anyStatus: true });
+            await relaunchAppIfDown(ctx, handle, boot, { anyStatus: true });
             await startAppBrowserDesktop(handle);
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);

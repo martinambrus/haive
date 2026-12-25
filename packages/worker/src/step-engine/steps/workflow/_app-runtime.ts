@@ -24,6 +24,8 @@ import {
 import {
   ensureAppRunnerStarted,
   launchAppInRunner,
+  installInRunner,
+  isInstalledInRunner,
   waitForPortInRunner,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
@@ -82,6 +84,7 @@ interface RuntimeSpec {
   repoSubpath: string | null;
   envImageTag: string | null;
   bootCommand: string | null;
+  installCommand: string | null;
   port: number | null;
   /** URL known WITHOUT booting: config-derived (DDEV) or persisted (app-runner/host). */
   knownUrl: string | null;
@@ -112,6 +115,7 @@ export async function classifyRuntime(ctx: AppRuntimeCtx): Promise<RuntimeSpec> 
     repoSubpath: null,
     envImageTag: null,
     bootCommand: null,
+    installCommand: null,
     port: null,
     knownUrl: null,
     workspace: null,
@@ -145,6 +149,7 @@ export async function classifyRuntime(ctx: AppRuntimeCtx): Promise<RuntimeSpec> 
       repoSubpath: ws?.repoSubpath ?? null,
       envImageTag: envTemplate?.imageTag ?? null,
       bootCommand: boot.bootCommand ?? null,
+      installCommand: boot.installCommand ?? null,
       port: boot.port ?? null,
       knownUrl: boot.appUrl ?? (boot.port ? `http://localhost:${boot.port}` : null),
       workspace: ws?.workspace ?? null,
@@ -222,7 +227,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.port ?? undefined,
       { signal: ctx.signal },
     );
-    await relaunchAppIfDown(ctx, handle, spec.port, spec.bootCommand);
+    await relaunchAppIfDown(ctx, handle, spec);
     ctx.throwIfCancelled?.(); // see the ddev branch: don't resurrect a Stopped step
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');
     return { mode: 'app-runner', url, handle, port: spec.port };
@@ -235,18 +240,50 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   return { mode: 'none', url: null };
 }
 
+/** Relaunches under way, by runner: two at once would install into one tree. */
+const relaunching = new Map<string, Promise<void>>();
+
 /** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
- *  comes back as `sleep infinity` without the dev server: probe the port and relaunch the recorded
- *  boot command when it does not answer. */
-export async function relaunchAppIfDown(
+ *  comes back as `sleep infinity` without the dev server: probe the port and, when it does not
+ *  answer, install the recorded dependencies the runner lacks and relaunch the recorded boot
+ *  command. A caller that arrives while this runs waits for it. */
+export function relaunchAppIfDown(
   ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress'>,
   handle: AppRunnerHandle,
-  port: number | null | undefined,
-  bootCommand: string | null | undefined,
+  app: RecordedApp,
+  probe?: { anyStatus?: boolean },
+): Promise<void> {
+  const running = relaunching.get(handle.container);
+  if (running) return running;
+  const run = relaunch(ctx, handle, app, probe).finally(() => relaunching.delete(handle.container));
+  relaunching.set(handle.container, run);
+  return run;
+}
+
+interface RecordedApp {
+  port?: number | null;
+  bootCommand: string | null;
+  installCommand?: string | null;
+}
+
+async function relaunch(
+  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress'>,
+  handle: AppRunnerHandle,
+  { port, bootCommand, installCommand }: RecordedApp,
   probe?: { anyStatus?: boolean },
 ): Promise<void> {
   if (!port || !bootCommand) return;
   if (await waitForPortInRunner(handle, port, 3000, probe)) return;
+  if (installCommand && !(await isInstalledInRunner(handle))) {
+    await ctx.emitProgress?.('Installing dependencies in the runner…');
+    const { exitCode } = await installInRunner(handle, installCommand);
+    if (exitCode !== 0) {
+      ctx.logger.warn(
+        { taskId: ctx.taskId, installCommand, exitCode },
+        'dependency install failed',
+      );
+    }
+  }
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
   if (!healthy) {

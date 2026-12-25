@@ -64,7 +64,9 @@ The direct panel reads the live links through `/access-urls`.
 ports docker was asked to publish (`HostConfig.PortBindings`): any port while access is off, or not
 the app port while it is on, replaces the runner, and unreadable bindings are a retryable probe
 error that changes nothing. A replaced runner has no dev server, so a caller that expects a running
-app relaunches it (`relaunchAppIfDown`: `ensureAppServing` and the gate 2 panel).
+app relaunches it (`relaunchAppIfDown`: `ensureAppServing` and the gate 2 panel). The relaunch
+first runs the install command 01a recorded, unless that runner already ran it (a marker in the
+runner's own filesystem), since an install outside the repository volume goes with its container.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see
