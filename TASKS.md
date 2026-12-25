@@ -1723,7 +1723,7 @@ PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and
 
 ### T933 · FNF[onboarding-commit-bytes] · Onboarding files outside step 07 still commit whatever they hold
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T13:02Z · (all three items built and committed, stacked on PR 1698; being rebased onto T931, PR opens after T931; T939 filed) · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T15:41Z · (IN REVIEW as PR #1716: items 1-3 plus a skill-step record fix found in review; conflicts with PR #1717 in 09_5b, the second to merge rebases; T939 filed) · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
 
 Paths under `packages/worker/src/step-engine/`; PRE-EXISTING unless marked:
 
@@ -1751,7 +1751,7 @@ Paths under `packages/worker/src/`, step files in `step-engine/steps/onboarding-
 
 ### T938 · FNF[skill-repair-handwritten] · A skill repair can delete and rewrite a hand-written skill
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T13:47Z · (built and committed, stacked on T931: a skill counts as Haive's only while every file in it, in every destination, still matches a hash Haive recorded (`_skill-ownership.ts`); 09_5b repairs only those and 09_6 lists the rest as "not written by Haive: not repaired"; v0.2.0 outputs hold no hashes, so their skills are not repaired; PR opens after T931; T942 filed) · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T15:41Z · (IN REVIEW as PR #1717: a skill counts as Haive's only while every file in it, in every destination, still matches a hash Haive recorded (`_skill-ownership.ts`); 09_5b repairs only those and 09_6 lists the rest as "not written by Haive: not repaired"; v0.2.0 outputs hold no hashes, so their skills are not repaired; conflicts with PR #1716 in 09_5b, the second to merge rebases; T942 filed) · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
 
 PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:376-575: Repair targets every failing skill on disk, not only the skills Haive wrote. A hand-written skill that fails verification (for example, one without sub-skills) can be deleted and rewritten. Repair should touch only skills a recorded 09_5/09_5b write produced (T931 adds hash records), and list the rest as not Haive's to repair.
 
