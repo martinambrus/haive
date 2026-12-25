@@ -92,7 +92,10 @@ export async function sendMail(
   if (!settings.enabled) return { ok: false, code: 'mail_disabled', error: 'Mail is disabled.' };
   let transport: ReturnType<typeof nodemailer.createTransport> | undefined;
   try {
-    const password = await secretsService.getFresh(SECRET_KEYS.MAIL_SMTP_PASSWORD);
+    // Only an SMTP user authenticates, so a relay without one never reads the stored password.
+    const password = settings.user
+      ? await secretsService.getFresh(SECRET_KEYS.MAIL_SMTP_PASSWORD)
+      : null;
     transport = nodemailer.createTransport({
       host: settings.smtpHost,
       port: settings.smtpPort,

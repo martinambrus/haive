@@ -1,7 +1,12 @@
 import net from 'node:net';
 import nodemailer from 'nodemailer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigUnavailableError, configService, secretsService } from '@haive/shared';
+import {
+  ConfigUnavailableError,
+  SecretUnreadableError,
+  configService,
+  secretsService,
+} from '@haive/shared';
 import { MAIL_TIMEOUTS, sendMail } from '../src/lib/mailer.js';
 
 const message = { to: 'recipient@example.test', subject: 'SMTP control', text: 'Delivered body' };
@@ -44,6 +49,18 @@ async function server(onConnection: (socket: net.Socket) => void) {
   stored.set('config:mail:smtpPort', String((relay.address() as net.AddressInfo).port));
 }
 describe('sendMail', () => {
+  it('reads no SMTP password without an SMTP user, so an unreadable one cannot block the relay', async () => {
+    vi.mocked(secretsService.getFresh).mockRejectedValue(
+      new SecretUnreadableError('unreadable', ['mail_smtp_password']),
+    );
+    const transport = { sendMail: vi.fn().mockResolvedValue({}), close: vi.fn() };
+    const create = vi
+      .spyOn(nodemailer, 'createTransport')
+      .mockReturnValue(transport as unknown as ReturnType<typeof nodemailer.createTransport>);
+    expect(await sendMail(message)).toEqual({ ok: true });
+    expect(secretsService.getFresh).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledWith(expect.not.objectContaining({ auth: expect.anything() }));
+  });
   it.each([false, true])(
     'sets TLS mode %s, bounded deadlines and fresh credentials without weakening certificates',
     async (secure) => {
