@@ -61,23 +61,29 @@ const VENDOR_ENDPOINTS: Partial<
   amp: { env: ['AMP_URL'], url: 'https://ampcode.com' },
 };
 
-/** Where a provider row's CLI sends its key: every endpoint variable the row sets, plus the vendor
- *  while the variables that pick the endpoint are unset. */
+/** Where a provider row's CLI sends its key: every endpoint variable the row sets, the vendor while
+ *  the variables that pick the endpoint are unset, and, compared on its own, the one the CLI reads,
+ *  so that a value it ignored until now counts as new. */
 export function providerKeyDestinations(
   name: CliProviderName,
   env: Record<string, string> | null | undefined,
 ): string[] {
   const vendor = VENDOR_ENDPOINTS[name];
+  const destinationOf = (value: string): string | undefined => {
+    // A blank value leaves the binary to its own default.
+    const url = value.trim() ? value : (vendor?.blank ?? vendor?.url);
+    if (url === undefined) return undefined;
+    // The in-stack daemon and ollama.com are both Ollama's own.
+    if (name === 'ollama' && vendor && isInStackOllamaBaseUrl(url)) return vendor.url;
+    return urlDestination(url);
+  };
   const destinations = Object.entries(env ?? {})
     .filter(([key]) => isEndpointEnvName(key))
-    .flatMap(([, value]) => {
-      // A blank value leaves the binary to its own default.
-      const url = value.trim() ? value : (vendor?.blank ?? vendor?.url);
-      if (url === undefined) return [];
-      // The in-stack daemon and ollama.com are both Ollama's own.
-      if (name === 'ollama' && vendor && isInStackOllamaBaseUrl(url)) return [vendor.url];
-      return [urlDestination(url)];
-    });
-  if (vendor && !vendor.env.some((key) => env?.[key] !== undefined)) destinations.push(vendor.url);
+    .flatMap(([, value]) => destinationOf(value) ?? []);
+  // No vendor address is known for this CLI: with no variable naming one, it uses its own default.
+  if (!vendor) return destinations.length > 0 ? destinations : ['default'];
+  const read = vendor.env.map((key) => env?.[key]).find((value) => value !== undefined);
+  if (read === undefined) destinations.push(vendor.url);
+  destinations.push(`read ${read === undefined ? vendor.url : destinationOf(read)}`);
   return destinations;
 }

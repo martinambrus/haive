@@ -84,13 +84,35 @@ it('sends the key typed again with the move, and does not write it twice', async
   expect(h.post).not.toHaveBeenCalled();
 });
 
-it('clears a removed key before it saves the move', async () => {
+it('clears a removed key in the same save as the move', async () => {
   await open();
   baseUrl('https://new.example');
   secrets('');
   await save();
-  expect(h.delete).toHaveBeenCalledWith('/cli-providers/provider/secrets/ANTHROPIC_AUTH_TOKEN');
-  expect(h.delete.mock.invocationCallOrder[0]).toBeLessThan(h.patch.mock.invocationCallOrder[0]!);
+  expect(h.patch).toHaveBeenCalledWith(
+    '/cli-providers/provider',
+    expect.objectContaining({ clearSecrets: ['ANTHROPIC_AUTH_TOKEN'] }),
+  );
+  expect(h.delete).not.toHaveBeenCalled();
+});
+
+it('keeps a removed key when the move is refused', async () => {
+  h.patch.mockRejectedValue(new Error('refused'));
+  await open();
+  baseUrl('https://new.example');
+  secrets('');
+  await save();
+  expect(h.patch).toHaveBeenCalled();
+  expect(h.delete).not.toHaveBeenCalled();
+});
+
+it('says that a Claude login token is shared by the other Claude providers', async () => {
+  h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });
+  await open();
+  baseUrl('https://new.example');
+  expect(screen.getByText(note).textContent).toContain('shared');
+  fireEvent.click(field('Isolate auth from other claude-code providers'));
+  expect(screen.getByText(note).textContent).not.toContain('shared');
 });
 
 it('saves an edit on the same origin as before', async () => {

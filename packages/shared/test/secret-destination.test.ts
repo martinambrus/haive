@@ -163,6 +163,18 @@ describe('whether a provider edit moves where its key goes', () => {
       {},
     ],
     ['a model variable', 'claude-code', {}, { ANTHROPIC_MODEL: 'x' }],
+    [
+      'a path on a grok gateway',
+      'grok',
+      { XAI_API_BASE_URL: `${gw}/a` },
+      { XAI_API_BASE_URL: `${gw}/b` },
+    ],
+    [
+      'zai switched to Z_AI_API_URL on the same origin',
+      'zai',
+      { ANTHROPIC_BASE_URL: gw },
+      { Z_AI_API_URL: gw },
+    ],
   ])('not across %s', (_what, name, before, after) => {
     expect(moved(name, before, after)).toBe(false);
   });
@@ -204,6 +216,19 @@ describe('whether a provider edit moves where its key goes', () => {
     ['grok', 'grok', {}, { XAI_BASE_URL: gw }],
     ['bedrock', 'claude-code', {}, { ANTHROPIC_BEDROCK_BASE_URL: gw }],
     ['a foundry resource', 'claude-code', {}, { ANTHROPIC_FOUNDRY_RESOURCE: 'mine' }],
+    ['a grok gateway dropped for the default', 'grok', { XAI_API_BASE_URL: gw }, {}],
+    [
+      'Z_AI_API_URL dropped for the ANTHROPIC_BASE_URL beside it',
+      'zai',
+      { Z_AI_API_URL: gw, ANTHROPIC_BASE_URL: 'https://other.test' },
+      { ANTHROPIC_BASE_URL: 'https://other.test' },
+    ],
+    [
+      'ANTHROPIC_BASE_URL taking the address of an unused variable',
+      'claude-code',
+      { ANTHROPIC_BEDROCK_BASE_URL: gw },
+      { ANTHROPIC_BEDROCK_BASE_URL: gw, ANTHROPIC_BASE_URL: gw },
+    ],
   ])('across %s', (_what, name, before, after) => {
     expect(moved(name, before, after)).toBe(true);
   });

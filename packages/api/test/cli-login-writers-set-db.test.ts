@@ -615,6 +615,20 @@ describe.skipIf(!url)(
       expect(await mine()).toBe(events);
     });
 
+    it('clears only the saving row’s own token when a save moves it', async () => {
+      const held = await plain(rows.B.id, TOKEN);
+      const res = await patch('A', {
+        envVars: { ANTHROPIC_BASE_URL: 'https://gateway.test' },
+        clearSecrets: NAMES,
+      });
+      expect(res.status).toBe(200);
+      expect(await secretRows([rows.A.id])).toEqual([]);
+      expect((await plain(rows.B.id, TOKEN)) === held).toBe(true);
+      expect((await byAction(DELETE_ACTION)).map((a) => a.targetId)).toEqual(
+        NAMES.map(() => rows.A.id),
+      );
+    });
+
     it('deletes through a row that no longer has the token when a sibling still does', async () => {
       await dropToken('A');
       const before = await outside(['C', 'D', 'E', 'F']);

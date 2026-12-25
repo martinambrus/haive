@@ -7,6 +7,7 @@ import {
   DEFAULT_AGENT_RULES,
   IN_STACK_OLLAMA_URL,
   IN_STACK_OLLAMA_HOSTS,
+  isEndpointEnvName,
   splitSecretLikeEnv,
   type RefreshCliVersionsJobResult,
 } from '@haive/shared/constants';
@@ -503,7 +504,13 @@ export function CliProviderForm({
       (s) => s.secretName !== CLAUDE_USAGE_OAUTH_SECRET && listed[s.secretName] === '',
     );
   };
-  const movesStoredKey = movesDestination(state) && keptSecrets(state).length > 0;
+  const stillKept = movesDestination(state) ? keptSecrets(state) : [];
+  const movesStoredKey = stillKept.length > 0;
+  // The api types and clears this token on every Claude provider that does not isolate its login.
+  const movesSharedToken =
+    provider?.name === 'claude-code' &&
+    !state.isolateAuth &&
+    stillKept.some((s) => s.secretName === 'CLAUDE_CODE_OAUTH_TOKEN');
 
   // Upgrade hint: the saved pin is a known, older entry in the version list.
   // versions[] is newest-first; the upgrade target is versions[0] (the newest
@@ -829,35 +836,38 @@ export function CliProviderForm({
     const written: Record<string, string> = {};
 
     const typed = Object.entries(parsedSecrets).filter(([, value]) => value.length > 0);
+    const removed = existingSecrets
+      .map((s) => s.secretName)
+      .filter((name) => !submittedNames.has(name));
     const providerId = provider.id;
-    const deleteRemoved = async () => {
-      for (const s of existingSecrets) {
-        if (keeps(s.secretName)) continue;
-        await api.delete(
-          `/cli-providers/${providerId}/secrets/${encodeURIComponent(s.secretName)}`,
-        );
-        setExistingSecrets((current) =>
-          current.filter((secret) => secret.secretName !== s.secretName),
-        );
-      }
-    };
-    // A save that moves where the provider connects clears the removed lines first and sends the
-    // typed values with the settings. The usage grant is written on its own, as always.
-    const clearFirst = moves && keptSecrets(snapshot).length === 0;
-    if (clearFirst) await deleteRemoved();
-    const sent = moves
-      ? typed.filter(([name]) => name !== CLAUDE_USAGE_OAUTH_SECRET && !held(name))
-      : [];
+    const forget = (name: string) =>
+      setExistingSecrets((current) => current.filter((secret) => secret.secretName !== name));
+    // A save that moves where the provider connects sends the typed values and the removed names
+    // with the settings, so a refused save changes no key. The usage grant is written on its own,
+    // as always, and an endpoint stored as a secret is only ever deleted.
+    const sendable = (name: string) =>
+      moves && name !== CLAUDE_USAGE_OAUTH_SECRET && !isEndpointEnvName(name) && !held(name);
+    const sent = typed.filter(([name]) => sendable(name));
+    const cleared = removed.filter(sendable);
 
     const { provider: updated } = await api.patch<{ provider: CliProvider }>(
       `/cli-providers/${provider.id}`,
-      sent.length > 0 ? { ...payload, secrets: Object.fromEntries(sent) } : payload,
+      {
+        ...payload,
+        ...(sent.length > 0 ? { secrets: Object.fromEntries(sent) } : {}),
+        ...(cleared.length > 0 ? { clearSecrets: cleared } : {}),
+      },
     );
     // The settings are committed even if a later secret write or image build fails.
     onProviderSaved?.(updated);
     Object.assign(written, Object.fromEntries(sent));
+    cleared.forEach(forget);
 
-    if (!clearFirst) await deleteRemoved();
+    for (const name of removed) {
+      if (cleared.includes(name) || held(name)) continue;
+      await api.delete(`/cli-providers/${providerId}/secrets/${encodeURIComponent(name)}`);
+      forget(name);
+    }
 
     for (const [secretName, value] of typed) {
       if (sent.some(([name]) => name === secretName) || held(secretName)) continue;
@@ -1672,7 +1682,7 @@ export function CliProviderForm({
         {movesStoredKey && (
           <InlineMarkdown
             className="text-xs text-amber-300"
-            body="This change sends the stored key to a new address: enter it again or clear it (remove its line)."
+            body={`This change sends the stored key to a new address: enter it again or clear it (remove its line).${movesSharedToken ? ' The Claude login token is shared: typing it again changes it on every Claude provider that shares this login, removing its line only on this one.' : ''}`}
           />
         )}
         <p className="mt-1 text-xs text-neutral-500">
