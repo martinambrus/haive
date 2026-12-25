@@ -1836,9 +1836,21 @@ status: open 2026-12-25 · kind: design · found: T840 driver (TASKS_02, PR 1664
 
 ### T910 · FNF[retry-stage-plan] · A Retry of onboarding step 08 before the onboarding commit leaves the earlier run's KB writes out of HEAD
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:11Z · last: 2026-12-25T00:11Z · (reproducing on a fixture, then fixing) · was: open 2026-12-25 · kind: fix · found: T789 driver (TASKS_02, PR 1666), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:11Z · last: 2026-12-25T00:26Z · (in review as PR 1668: REPRODUCED (HEAD lost the first run's pages and move; INDEX.md linked to missing pages; 09_3 the same); 08 and 09_3 now record each KB write and removal in task_events and 12 stages them; T911 filed) · was: open 2026-12-25 · kind: fix · found: T789 driver (TASKS_02, PR 1666), code read, not reproduced · priority: P3
 
 If step 08 is retried before the onboarding commit, step 12 stages only the latest run's recorded writes and removals, so KB pages written and files moved by the earlier run stay out of HEAD, and task worktrees (which check out HEAD) never see them, or still see moved files (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:157, `api/src/routes/tasks/steps.ts` ~:441). PRE-EXISTING. Same family as T892 (#1650: stage what an earlier actor removed): reproduce on a fixture first, then union the earlier runs' recorded paths (or record them durably like T892's reset removals) under the same HEAD pinning. Related, test-only: the fake db stamps `createdAt` but not `updatedAt` and cannot compare two columns, so T789's purge condition is testable on real Postgres only (`database/src/testing/fake-db.ts` ~:679; T507 bundle).
+
+### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD
+
+status: open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
+
+All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T892 and T910: a Retry nulls a step's `output`, so 12 stages only the last run's record. Reproduce each on a fixture first.
+
+1. A Retry of `onboarding/07-generate-files.ts` (~:971) drops the first run's quarantine moves, so HEAD keeps the old agent files. Do this one first.
+2. `onboarding/09_3-qa-review.ts` ~:366, ~:506: edits it cannot verify stay on disk unrecorded, and the retried run treats them as already there.
+3. After a cancelled onboarding, a new onboarding never records the pages it kept, so its `INDEX.md` can link to pages HEAD lacks (`onboarding/08-knowledge-acquisition.ts` ~:2434). Needs a decision on reading records across tasks.
+4. A rerun of `onboarding/09_5-skill-generation.ts` (~:1416) leaves first-run skills it did not regenerate out of HEAD and out of the skills README. Design: commit, remove or leave them.
+5. `workflow/11b-kb-commit.ts` ~:78 decides whether to run from step 11's latest output only, so a Retry reporting no changes could leave the first run's KB edits uncommitted. Low.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
