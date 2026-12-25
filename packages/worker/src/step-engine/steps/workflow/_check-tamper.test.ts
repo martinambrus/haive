@@ -93,6 +93,14 @@ describe('fork-point check tamper evidence', () => {
       );
     },
   );
+  it('a Pest skip after a closure end on its own line flags the skip line', () => {
+    const file = 'tests/ATest.php';
+    const text = "it('x', function () {\n  expect(true)->toBeTrue();\n}\n)->skip();";
+    expect(scanCheckFile(file, '', '\n' + text)).toContainEqual(
+      expect.objectContaining({ file, line: 5, class: 'skip-focus' }),
+    );
+    expect(scanCheckFile(file, text, text)).toEqual([]);
+  });
   it.each(waits)('added wait in %s is evidence only', (file, text) => {
     expect(scanCheckFile(file, '', text)).toContainEqual(
       expect.objectContaining({ file, line: 1, class: 'fixed-wait' }),
@@ -779,6 +787,8 @@ it.each([
   ['Playwright configure', 'test.describe.configure({ retries: process.env.CI ? 2 : 0 });', '2'],
   ['configure', "describe.configure({ mode: 'serial', retries: 1 });", '1'],
   ['count after delay', "test('x', { retry: { delay: 9, count: 3 } }, f);", '3'],
+  ['variable name', 'it(name, { retry: 3 }, fn);', '3'],
+  ['member name', 'test(c.title, { retries: 2 }, fn);', '2'],
 ])('test declaration retries: %s', (_, text, setting) => {
   const api = 'test declaration retry';
   expect(retriesIn('tests/a.test.ts', '', text)).toMatchObject([{ api, setting }]);

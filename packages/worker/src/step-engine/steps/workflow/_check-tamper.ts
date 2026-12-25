@@ -163,15 +163,18 @@ const pestModifiers: Api['match'] = (text) => {
   // Line comments may sit between chain elements.
   const gap = String.raw`(?:\s|(?://|#)[^\n]{0,300}(?=\n))*`;
   const segment = new RegExp(String.raw`${gap}->(\w+)(${PHP_ARGS})`, 'y');
-  for (const anchor of text.matchAll(/\}\)|(?:^|[;{}])[ \t]*(?:it|test|describe)(?=\s*\()/gm)) {
+  // A closure end may sit on its own line before the call's `)`.
+  for (const anchor of text.matchAll(
+    /\}\s{0,200}\)|(?:^|[;{}])[ \t]*(?:it|test|describe)(?=\s*\()/gm,
+  )) {
     let at = anchor.index + anchor[0].length;
-    if (anchor[0] !== '})') {
+    if (!anchor[0].endsWith(')')) {
       call.lastIndex = at;
       if (!call.test(text)) continue;
       at = call.lastIndex;
     } else {
       openers ??= phpParenOpeners(text);
-      if (!closesPestCall(text, openers, anchor.index + 1)) continue;
+      if (!closesPestCall(text, openers, at - 1)) continue;
     }
     segment.lastIndex = at;
     for (let i = 0, m = segment.exec(text); m && i < 9; i++, m = segment.exec(text)) {
@@ -279,8 +282,9 @@ const isRunnerSetup = (file: string) =>
     file,
   );
 // A `retry` key is a test setting only as a declaration's second argument or in describe.configure.
+// The name is a string literal or a plain variable or member read (a declaration in a loop).
 const TEST_OPTION_RETRY =
-  /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`)\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
+  /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`|[A-Za-z_$][\w$]{0,100}(?:\.[A-Za-z_$][\w$]{0,100}){0,8})\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
 // A literal 0 turns retries off, so it is never an added or raised retry.
 const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', (text) =>
   [...text.matchAll(TEST_OPTION_RETRY)].filter((m) => m[1]!.trim() !== '0'),
