@@ -26,6 +26,14 @@ import {
 
 const DEFAULT_VERSION_TIMEOUT_MS = 5_000;
 
+/** The ranges the API accepts for `autoCompactWindow` and `autoCompactPercent`
+ *  (shared/src/schemas/cli-providers.ts). */
+const TOKEN_WINDOW_RANGE = [100_000, 10_000_000] as const;
+const PERCENT_RANGE = [1, 100] as const;
+
+const isIntegerWithin = (value: number, min: number, max: number): boolean =>
+  Number.isInteger(value) && value >= min && value <= max;
+
 export abstract class BaseCliAdapter {
   abstract readonly providerName: CliProviderName;
   abstract readonly defaultExecutable: string;
@@ -253,14 +261,16 @@ export abstract class BaseCliAdapter {
     const value =
       lever.kind === 'env-percent' ? provider.autoCompactPercent : provider.autoCompactWindow;
     if (value == null) return {};
-    if (lever.kind === 'env-percent' && !(Number.isInteger(value) && value >= 1 && value <= 100))
-      return {};
+    // A stored value the API would refuse (a hand edit) is not passed on: the CLI keeps its default.
+    const [min, max] = lever.kind === 'env-percent' ? PERCENT_RANGE : TOKEN_WINDOW_RANGE;
+    if (!isIntegerWithin(value, min, max)) return {};
     return { [lever.name]: String(value) };
   }
 
   protected autoCompactArgs(provider: CliProviderRecord): string[] {
     const lever = this.autoCompactWindow;
     if (lever?.kind !== 'config-arg' || provider.autoCompactWindow == null) return [];
+    if (!isIntegerWithin(provider.autoCompactWindow, ...TOKEN_WINDOW_RANGE)) return [];
     // mergedArgs puts base flags last. Omit OUR pair when a raw override exists so
     // raw args still win, without changing precedence for any unrelated CLI flag.
     if (configArgValue(normalizeCliArgsArray(provider.cliArgs ?? []), lever.key) !== undefined)

@@ -114,6 +114,49 @@ describe('auto-compact adapter contract', () => {
   }
 });
 
+describe('a stored token window outside the API range is not emitted', () => {
+  const usage = { inputTokens: 10, outputTokens: 1, totalTokens: 11 };
+  const outside = [0, 50, -1, 99_999, 10_000_001, 150_000.5];
+  for (const adapter of family) {
+    it.each(outside)(`${adapter.providerName} drops %s from the run and the terminal`, (value) => {
+      const p = provider({ autoCompactWindow: value });
+      const spec = adapter.buildCliInvocation(p, 'hello', {});
+      expect(spec.env).not.toHaveProperty(ENV);
+      expect(adapter.buildShellEnv(p, {})).not.toHaveProperty(ENV);
+      expect(withAutoCompactWindow(usage, spec)).not.toHaveProperty('autoCompactWindow');
+    });
+    it.each([100_000, 10_000_000])(`${adapter.providerName} emits the bound %s`, (value) => {
+      const p = provider({ autoCompactWindow: value });
+      expect(adapter.buildCliInvocation(p, 'hello', {}).env[ENV]).toBe(String(value));
+      expect(adapter.buildShellEnv(p, {})[ENV]).toBe(String(value));
+    });
+    it(`${adapter.providerName} still passes a raw env entry outside the range`, () => {
+      const p = provider({ autoCompactWindow: 800000, envVars: { [ENV]: '50' } });
+      expect(adapter.buildCliInvocation(p, 'hello', {}).env[ENV]).toBe('50');
+    });
+  }
+  for (const steeringMode of [false, true]) {
+    it.each(outside)(`codex drops %s from the argv (steer=${steeringMode})`, (value) => {
+      const spec = new CodexAdapter().buildCliInvocation(
+        provider({ autoCompactWindow: value }),
+        'hello',
+        { steeringMode },
+      );
+      const fallback = steeringMode ? codexExecFallbackSpec(spec)!.args : [];
+      expect([...spec.args, ...fallback].join(' ')).not.toContain(KEY);
+      expect(withAutoCompactWindow(usage, spec)).not.toHaveProperty('autoCompactWindow');
+    });
+    it.each([100_000, 10_000_000])(`codex emits the bound %s (steer=${steeringMode})`, (value) => {
+      const spec = new CodexAdapter().buildCliInvocation(
+        provider({ autoCompactWindow: value }),
+        'hello',
+        { steeringMode },
+      );
+      expect(spec.args).toEqual(expect.arrayContaining(['-c', `${KEY}=${value}`]));
+    });
+  }
+});
+
 describe('exec-core records the window actually passed', () => {
   const stream = [
     {
