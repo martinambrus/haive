@@ -1721,15 +1721,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:02Z · last: 
 
 PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and ~:660: when the config load fails, the page renders its default settings as if loaded, and Save then sends them all, overwriting the stored configuration. Reproduce first (a failing load in a component test, then Save); fix: no Save while the stored config is unknown (show the load error with a retry), or send only the fields the person changed.
 
-### T931 · FNF[onboarding-history] · Onboarding steps that read only the latest run of a step miss what an earlier run or task wrote
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T14:32Z · (in review as PR 1712, on main after 1698 merged: earlier 09_3 runs' KB pages committed, a reset takes back skills an earlier 09_5/09_5b wrote (hash-recorded), 09_6 checks recorded skill ids, the repair README indexes only skills the commit holds; PR opens once 1698 merges; T938 filed; [parked: diminishing returns] 2026-12-25: records claim no skills README, so after a failed 09_5 a reset moves Haive's README into `<dir>-legacy/` (clutter only; `api/src/routes/repos.ts` ~:1785; owner rule 2026-11-14; resume on a user report)) · (all four, stacked on PR 1698 while it is in review) · was: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (code read) · priority: P4 · do after T927 lands (both touch `_stage-paths.ts`)
-
-1. `worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:172: only this task's 09_3 baseline is read, so pages a cancelled earlier 09_3 run wrote but never applied are not committed even when `INDEX.md` links them. PRE-EXISTING. Fix direction: read every recorded 09_3 baseline of the task, as item 3 of T911 now reads earlier tasks' KB records.
-2. `api/src/routes/repos.ts` ~:1733: onboarding reset claims skills from the latest step outputs only, so the first-run skills T911 item 4 now commits are treated as the person's and kept by a reset. PRE-EXISTING (consequential since #1696). Fix direction: read the `onboarding.skill_writes` records too.
-3. (low) `worker/src/step-engine/steps/onboarding/09_6-skill-verification.ts` ~:327: the missing-skill check reads only the latest 09_5 output. PRE-EXISTING. Fix direction: the skill-write records.
-4. (low) `worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:570: the skills README is rebuilt from every skill folder on disk, so a person's uncommitted skill is listed and the committed README links a file not in HEAD. PRE-EXISTING. Fix direction: list only recorded or tracked skills.
-
 ### T933 · FNF[onboarding-commit-bytes] · Onboarding files outside step 07 still commit whatever they hold
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T13:02Z · (all three items built and committed, stacked on PR 1698; being rebased onto T931, PR opens after T931; T939 filed) · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
@@ -4725,6 +4716,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T931 — onboarding steps read earlier runs' records: step 12 commits KB pages a cancelled QA run changed, an onboarding reset takes back skills earlier 09_5/09_5b runs wrote (now recorded with per-file hashes, so an edited skill is never claimed), 09_6 checks recorded skill ids, and the repair's skills README lists only skills the commit holds — PR #1712 (`71e3e5471`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker, api, docs; no migration. Install: api and worker restart. Live check steps in the PR. Follow-ups T933 and T938 (open next), then T939 and T942.
 
 T937 — stored mail, Git credential and app-login secrets are no longer sent to a host they were not entered for: a change of destination origin with the secret field blank is refused (`mail_password_origin`, `credential-secret-origin`, `app_login_origin`), one shared origin rule in `@haive/shared`; app-login secret names use the repository's own id — PR #1709 (`f1bceca4d`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (an uppercase or hyphen-less route id bypassed the app-login check), CI 24/24; shared, api, web, docs; no migration. Install: `pnpm docker libs`, api restart, web reload. Live check steps in the PR. Follow-ups T941, T943.
 
