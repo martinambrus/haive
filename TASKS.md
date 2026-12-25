@@ -1764,12 +1764,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 
 
 PRE-EXISTING. `packages/web/src/lib/task-type-draft-load.ts` ~:46, ~:88: a task-type creator draft names steps by slug only, so a draft that renames a step's slug drops its tools, integrations, description, parameter form and agent pool (and the "Judges the change" tick, which PR 1704 now names in the editor). Carrying them needs a step identity in drafts that survives a rename; decide whether drafts get a stable step id or the editor asks which old step a new slug replaces.
 
-### T936 · FNF[module-source-token-host] · Changing a module source's URL keeps its token, so the next fetch offers it to the new host
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:26Z · last: 2026-12-25T12:37Z · (in review as PR 1707: a cross-origin URL edit with a blank token answers 400 `module_source_token_origin` and the dialog asks for the token again or a clear; T937 filed for the same pattern elsewhere) · (decided by TASKS_02 under the owner's standing rule to decide with best recommendations: a URL change to another origin with a blank token field is refused with "enter the token again or clear it"; same-origin edits keep the token) · was: open 2026-12-25 · kind: fix · found: T589 ride-along driver (TASKS_02, PR 1705) · priority: P3
-
-PRE-EXISTING, admin-only. `packages/api/src/modules/sources.ts` ~:234: editing a module source's URL with the token field left blank keeps the stored token, so the next fetch sends it to whatever host the new URL names.
-
 ### T937 · FNF[secret-follows-destination] · Stored secrets that survive a change of the host they are sent to
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:37Z · last: 2026-12-25T13:27Z · (in review as PR 1709: all three FIXED with one shared origin rule in `@haive/shared`; the test browser does reach external hosts (default bridge, measured), so item 3 was a real path; T941 filed; [parked: diminishing returns] 2026-12-25: after Redis loss the mail host is reseeded from env while the stored password stays (operator input only; `shared/src/config/config.service.ts` ~:914; owner rule 2026-11-14; resume on a user report)) · (same rule as T936, decided by TASKS_02: a change of destination origin with the secret field blank is refused with "enter it again or clear it"; same-origin edits keep it) · was: open 2026-12-25 · kind: fix bundle · found: T936 driver (TASKS_02, PR 1707), code read · priority: P3
@@ -4741,6 +4735,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T936 — a module source moved to another origin (scheme, host or port) with the token field blank is refused (400 `module_source_token_origin`) and the dialog asks for the token again or a clear; same-origin edits keep the token — PR #1707 (`248f7a7c5`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (origin variants moved to in-memory unit tests; a test-local `url` no longer hides the database URL from the CI gated-list check), CI 24/24; api, web, docs; no migration. Install: api restart and web reload. Live check needs a published install (steps in the PR). Same pattern elsewhere: T937 (PR 1709), T941, T943.
 
 T927 — onboarding commits a step 07 file only while it holds the bytes 07 left (hidden `onboarding.commit_bytes` event; a changed one stays out with a warning), records each file against the render it holds, repairs old rows, and commits a failed QA run's tracked KB renames — PR #1698 (`c327806b0`), 2026-12-25, by TASKS_02; Greptile 5/5 after two fix rounds (the git-status read takes no optional locks; the record tests share one git fixture), CI 24/24; worker, docs; no migration. INSTALLED 2026-12-25 14:34Z by TASKS_01 (healthy; live check deferred to the next real onboarding run, tests cover it). Follow-ups: T931 (PR 1712), T933 and T938 stacked on it.
 
