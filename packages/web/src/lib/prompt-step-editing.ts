@@ -191,12 +191,13 @@ export function renamePromptStepIds(stepIds: string[], fromSlug: string, toSlug:
 /** Input bindings name steps by id, on the consumer and the producer side. */
 export function renameBoundSteps(
   bindings: DataRoleBindingsDraft,
-  rename: (stepId: string) => string,
+  consumer: (stepId: string) => string,
+  producer: (stepId: string) => string = consumer,
 ): DataRoleBindingsDraft {
   return bindings.map((b) => ({
     ...b,
-    consumerStepId: rename(b.consumerStepId),
-    producerStepId: rename(b.producerStepId),
+    consumerStepId: consumer(b.consumerStepId),
+    producerStepId: producer(b.producerStepId),
   }));
 }
 

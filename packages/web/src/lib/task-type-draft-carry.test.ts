@@ -210,16 +210,15 @@ describe('a step moved onto a kept slug', () => {
   });
 
   it('is not noticed for a new text, an unchanged one, an empty one or a new slug', () => {
-    const rewritten = steps(a, step('b', { template: 'new' }));
-    expect(pendingReplacements(steps(a, b), rewritten, {}, {})).toBeNull();
+    const asks = (before: PromptSteps, after: PromptSteps) => {
+      const pending = pendingReplacements(before, after, {}, {});
+      return pending && replacementQuestion(pending, after);
+    };
+    expect(asks(steps(a, b), steps(a, step('b', { template: 'new' })))).toBeNull();
     expect(pendingReplacements(steps(a, b), steps(a, b), {}, {})).toBeNull();
     const blank = step('c', { template: ' ' });
-    expect(
-      pendingReplacements(steps(blank, b), steps(blank, step('b', { template: '' })), {}, {}),
-    ).toBeNull();
-    expect(
-      pendingReplacements(steps(a), steps(a, step('c', { template: 'A' })), {}, {}),
-    ).toBeNull();
+    expect(asks(steps(blank, b), steps(blank, step('b', { template: '' })))).toBeNull();
+    expect(asks(steps(a), steps(a, step('c', { template: 'A' })))).toBeNull();
   });
 
   it('is asked through later text, until the step is gone or its own text is back', () => {
@@ -437,6 +436,31 @@ describe('a step moved onto a kept slug', () => {
   it('stores no answers for a slug that took an empty set', () => {
     expect(carriedPresets({ 'custom.tt.b': { n: 2 } }, { b: {} }, ['custom.tt.b'])).toEqual({});
   });
+
+  it('takes what a returned source holds now over what it held when it went', () => {
+    const pending = {
+      removed: steps(step('a', { description: 'old', agentPool: '*' })),
+      added: [],
+      presets: {},
+      texts: { a: 'A', b: 'B' },
+      moved: { b: ['a'] },
+    };
+    const now = steps(
+      step('a', { description: 'typed', template: 'N' }),
+      step('b', { template: 'A' }),
+    );
+    const out = applyReplacements({ promptSteps: now, taken: {} }, pending, new Map([['b', 'a']]));
+    expect(out.promptSteps.b).toMatchObject({ description: 'typed', agentPool: '*' });
+  });
+
+  it('looks for a text a step had before a load that asked nothing', () => {
+    const at = (a: string, b: string) =>
+      steps(step('a', { template: a, description: 'note' }), step('b', { template: b }));
+    const first = pendingReplacements(at('A', 'B'), at('A2', 'B'), {}, {});
+    const second = pendingReplacements(at('A2', 'B'), at('A2', 'A'), {}, {}, first);
+    const question = second && replacementQuestion(second, at('A2', 'A'));
+    expect(question?.moved?.map((m) => m.slug)).toEqual(['b']);
+  });
 });
 
 describe('input bindings of a step that another takes over from', () => {
@@ -457,10 +481,11 @@ describe('input bindings of a step that another takes over from', () => {
 
   it('moves them to the new step, as consumer and as producer', () => {
     const bindings = [bind(id('old'), 'core'), bind(id('other'), id('old'), 'spec')];
-    expect(carry(bindings, steps(step('new')), renamed, [['new', 'old']])).toEqual([
-      bind(id('new'), 'core'),
-      bind(id('other'), id('new'), 'spec'),
-    ]);
+    const after = carry(bindings, steps(step('new')), renamed, [['new', 'old']]);
+    expect(after).toHaveLength(2);
+    expect(after).toEqual(
+      expect.arrayContaining([bind(id('new'), 'core'), bind(id('other'), id('new'), 'spec')]),
+    );
   });
 
   it('keeps what the new step already holds for an input', () => {
@@ -508,6 +533,17 @@ describe('input bindings of a step that another takes over from', () => {
   });
 
   const bound = (bindings: ReturnType<typeof bind>[]) => ({ bindings, typeSlug: 'tt' });
+
+  it('moves what a chain of taken-over steps held, and only that', () => {
+    const chain = { removed: {}, added: [], presets: {}, moved: { b: ['a'], c: ['b'] } };
+    const bindings = [bind(id('b'), id('a'), 'x'), bind(id('c'), id('b'), 'x')];
+    const after = carry(bindings, steps(step('a'), step('b'), step('c')), chain, [
+      ['b', 'a'],
+      ['c', 'b'],
+    ]);
+    // c takes what b was bound to, and gives up its own.
+    expect(after).toEqual([bind(id('c'), id('a'), 'x')]);
+  });
 
   it('offers a removed step that holds nothing else', () => {
     const question = replacementQuestion(

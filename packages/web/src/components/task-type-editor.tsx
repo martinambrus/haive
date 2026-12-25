@@ -75,7 +75,6 @@ import {
   applyReplacements,
   carriedPresets,
   carryBindings,
-  offeredSources,
   pendingReplacements,
   presetsBySlug,
   replacementQuestion,
@@ -524,7 +523,9 @@ export function TaskTypeEditor({
         replacements,
       ),
     );
-    setJudgingDropped((dropped) => dropped && carriedJudging(dropped, replacements));
+    setJudgingDropped(
+      (dropped) => dropped && carriedJudging(dropped, replacements, next.promptSteps),
+    );
     const asked = [...question.added, ...(question.moved ?? []).map((m) => m.slug)];
     setReplaceable(answeredReplacements(replaceable, asked, replacements));
   }
@@ -782,13 +783,13 @@ export function TaskTypeEditor({
         onStepIdsChange={(next) => {
           touch();
           setStepIds(next);
-          // A step a draft dropped keeps its bindings while the replacement question offers it.
-          const offered = new Set(
-            offeredSources(question)
-              .map((source) => promptStepId(typeSlug, source))
+          // A step a draft dropped keeps its bindings for the step that takes over from it.
+          const dropped = new Set(
+            Object.keys(replaceable?.removed ?? {})
+              .map((slug) => promptStepId(typeSlug, slug))
               .filter((id) => !stepIds.includes(id)),
           );
-          const listed = (id: string) => next.includes(id) || offered.has(id);
+          const listed = (id: string) => next.includes(id) || dropped.has(id);
           setDataRoleBindings((previous) =>
             previous.filter((b) => listed(b.consumerStepId) && listed(b.producerStepId)),
           );

@@ -400,18 +400,23 @@ describe('the "Judges the change" ticks a draft dropped', () => {
     ).toEqual([]);
   });
 
-  it('counts the slug a carried box moved onto, and owes it again once that slug loses it', () => {
-    const replacements = new Map([
-      ['kept', 'a'],
-      ['x', 'b'],
-    ]);
-    const dropped = carriedJudging({ lost: ['a'], added: ['x'] }, replacements);
-    expect(dropped).toEqual({ lost: ['a'], added: ['x', 'kept'] });
-    expect(untickedNewSteps(dropped, { kept: ticked('kept'), x: plain('x') })).toEqual([]);
-    expect(untickedNewSteps(dropped, { kept: plain('kept'), x: plain('x') })).toEqual([
-      'x',
-      'kept',
-    ]);
+  it('no longer owes a box that moved onto the step that took over', () => {
+    const one = carriedJudging({ lost: ['a'], added: ['x'] }, new Map([['kept', 'a']]), {
+      kept: ticked('kept'),
+      x: plain('x'),
+    });
+    expect(one).toBeNull();
+    const two = carriedJudging({ lost: ['a', 'b'], added: ['x', 'y'] }, new Map([['x', 'a']]), {
+      x: ticked('x'),
+      y: plain('y'),
+    });
+    expect(two).toEqual({ lost: ['b'], added: ['y'] });
+  });
+
+  it('keeps owing a box that the step taking over did not get', () => {
+    const owed = { lost: ['a'], added: ['x'] };
+    const same = carriedJudging(owed, new Map([['kept', 'a']]), { kept: plain('kept') });
+    expect(same).toEqual(owed);
   });
 
   it('remembers a lost tick until a later load brings a step in', () => {

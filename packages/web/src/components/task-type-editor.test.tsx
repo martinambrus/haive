@@ -1208,6 +1208,17 @@ describe('TaskTypeEditor renaming the slug of a new type with a bound prompt inp
     expect(api.createTaskType.mock.calls[0]![0].dataRoleBindings).toEqual([underVerify]);
   });
 
+  it('keeps the binding through an edit made before the replacement arrives', async () => {
+    const { view, bound, asked, renamedStep, underVerify } = await open();
+    view.load({ ...renamedStep, stepIds: [WORKTREE, REVIEW], promptSteps: {} });
+    view.composer().props.onStepIdsChange([WORKTREE, REVIEW, VALIDATE]);
+    view.draw();
+    view.load({ ...renamedStep, stepIds: [WORKTREE, REVIEW, VALIDATE, 'custom.tt-x.verify'] });
+    asked()!.props.onConfirm(new Map([['verify', 'check']]));
+    view.draw();
+    expect(bound()).toEqual([underVerify]);
+  });
+
   it('keeps the binding through a step edit made before the question is answered', async () => {
     const { view, bound, asked, renamedStep, underVerify } = await open();
     view.load(renamedStep);
