@@ -133,7 +133,11 @@ async function checkoutDirty(
     const settings = own.stdout
       .split('\0')
       .filter(Boolean)
-      .map((record) => record.replace('\n', '='));
+      // `-z` ends the key at the first newline; the value after it is passed on whole.
+      .map((record) => {
+        const end = record.indexOf('\n');
+        return end < 0 ? record : `${record.slice(0, end)}=${record.slice(end + 1)}`;
+      });
 
     const listed = await git(['ls-files', '-v', '-s', '-z'], 'latin1');
     if (listed.code !== 0) return null;
