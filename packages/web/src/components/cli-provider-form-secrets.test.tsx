@@ -29,15 +29,21 @@ const provider = {
 } as CliProvider;
 let refused: boolean;
 let serverNames: string[];
+let writtenAt: Record<string, number>;
 
 beforeEach(() => {
   vi.clearAllMocks();
   refused = true;
   serverNames = ['STORED_NAME'];
+  writtenAt = {};
   h.get.mockImplementation(async (path: string) => {
     if (!path.endsWith('/secrets')) throw new Error(`Unexpected GET ${path}`);
     if (refused) throw new Error('secrets are down');
-    return { secrets: serverNames.map((secretName) => ({ secretName })) };
+    const row = (secretName: string) => ({
+      secretName,
+      updatedAt: String(writtenAt[secretName] ?? 0),
+    });
+    return { secrets: serverNames.map(row) };
   });
   h.patch.mockResolvedValue({});
   h.post.mockResolvedValue({});
@@ -247,4 +253,64 @@ it('lists a name again when a login stores it after a save removed it', async ()
   expect(lines()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN=', 'STORED_NAME=']);
   await press('Save');
   expect(h.delete).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])(
+  'lists the token a login stored over a removed line (reload fails first: %s)',
+  async (fails) => {
+    serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+    const login = await mountRead();
+    type('STORED_NAME=');
+    writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+    refused = fails;
+    await login();
+    if (fails) {
+      refused = false;
+      await press('Retry');
+    }
+
+    expect(lines()).toEqual(['STORED_NAME=', 'CLAUDE_CODE_OAUTH_TOKEN=']);
+    await press('Save');
+    expect(h.delete).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps the token removed when nothing stored it again', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  const login = await mountRead();
+  type('STORED_NAME=');
+  await login();
+
+  expect(lines()).toEqual(['STORED_NAME=']);
+  await press('Save');
+  expect(deleted()).toEqual(['/cli-providers/provider/secrets/CLAUDE_CODE_OAUTH_TOKEN']);
+});
+
+it('says the save was done when a line typed during it outlives a failed read-back', async () => {
+  await mountRead();
+  const value = secretValue();
+  type(`STORED_NAME=${value}`);
+  let answer!: (body: object) => void;
+  h.patch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await press('Rebuild image');
+  type(`STORED_NAME=${value}\nLATE_NAME=${value}`);
+  refused = true;
+  await act(async () => {
+    answer({});
+  });
+
+  expect(screen.getByRole('status').textContent).toContain('Saved. Later edits are not saved yet.');
+  expect(box().value).toBe(`STORED_NAME=${value}\nLATE_NAME=${value}`);
+});
+
+it("takes the token's write time from its own save's read-back", async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  const login = await mountRead();
+  type(`CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}\nSTORED_NAME=`);
+  writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+  await press('Rebuild image');
+  type('STORED_NAME=');
+  await login();
+
+  expect(lines()).toEqual(['STORED_NAME=']);
 });

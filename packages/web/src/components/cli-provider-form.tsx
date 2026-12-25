@@ -56,6 +56,9 @@ interface ProviderDisableImpact {
 
 const COMPOSED_FAILURE_TASK_ID_LIMIT = 5;
 
+// The secret an interactive login stores, under the same name each time.
+const LOGIN_TOKEN_SECRET = 'CLAUDE_CODE_OAUTH_TOKEN';
+
 interface CliProviderFormProps {
   mode: 'create' | 'edit';
   provider?: CliProvider;
@@ -154,12 +157,25 @@ function secretNameLines(names: string[]): string {
   return names.map((name) => `${name}=`).join('\n');
 }
 
+function loginTokenWrittenAt(secrets: CliProviderSecret[]): string | undefined {
+  return secrets.find((s) => s.secretName === LOGIN_TOKEN_SECRET)?.updatedAt;
+}
+
 // The box after the stored names are read again. Typed lines stay, and a name stored since the last
-// read is added, because a save deletes every stored secret the text does not list.
-function withStoredNames(typed: string, lastRead: string, names: string[]): string {
+// read is added, because a save deletes every stored secret the text does not list. `rewritten` is
+// stored anew under an old name: the box never showed that value, so no removed line was about it.
+function withStoredNames(
+  typed: string,
+  lastRead: string,
+  names: string[],
+  rewritten?: string,
+): string {
   if (typed === lastRead) return secretNameLines(names);
-  const listed = { ...parseEnvVars(lastRead), ...parseEnvVars(typed) };
-  const added = names.filter((name) => !Object.hasOwn(listed, name));
+  const listed = parseEnvVars(typed);
+  const seen = parseEnvVars(lastRead);
+  const added = names.filter(
+    (name) => !Object.hasOwn(listed, name) && (name === rewritten || !Object.hasOwn(seen, name)),
+  );
   if (added.length === 0) return typed;
   return `${typed.trimEnd()}\n${secretNameLines(added)}`.trimStart();
 }
@@ -251,7 +267,7 @@ export function CliProviderForm({
   const [secretsError, setSecretsError] = useState<string | null>(null);
   const [secretsRetry, setSecretsRetry] = useState(0);
   // The box as last read or saved, which tells typed lines from loaded ones.
-  const loadedSecretsText = useRef('');
+  const lastRead = useRef<{ text: string; tokenWrittenAt?: string }>({ text: '' });
   // Set when a save was written but the stored secrets could not be read back.
   const [savedUnread, setSavedUnread] = useState(false);
   const [buildState, setBuildState] = useState<BuildState>({
@@ -509,14 +525,21 @@ export function CliProviderForm({
         if (cancelled) return;
         setExistingSecrets(secrets);
         const names = secrets.map((s) => s.secretName);
-        const lastRead = loadedSecretsText.current;
         const nextSecretsText = secretNameLines(names);
-        loadedSecretsText.current = nextSecretsText;
+        const previous = lastRead.current;
+        const tokenWrittenAt = loginTokenWrittenAt(secrets);
+        const newToken = tokenWrittenAt !== previous.tokenWrittenAt;
+        lastRead.current = { text: nextSecretsText, tokenWrittenAt };
         // Auto-filled placeholder text is not a user edit, so the baseline is
         // updated in lockstep to keep the dirty flag from tripping on mount.
         setState((prev) => ({
           ...prev,
-          secretsText: withStoredNames(prev.secretsText, lastRead, names),
+          secretsText: withStoredNames(
+            prev.secretsText,
+            previous.text,
+            names,
+            newToken ? LOGIN_TOKEN_SECRET : undefined,
+          ),
         }));
         setSavedState((prev) => ({ ...prev, secretsText: nextSecretsText }));
         setSecretsLoaded(true);
@@ -746,7 +769,10 @@ export function CliProviderForm({
     ];
     setExistingSecrets(stored ?? names.map((secretName) => ({ secretName })));
     const nextSecretsText = secretNameLines(names);
-    loadedSecretsText.current = nextSecretsText;
+    lastRead.current = {
+      text: nextSecretsText,
+      tokenWrittenAt: stored ? loginTokenWrittenAt(stored) : lastRead.current.tokenWrittenAt,
+    };
 
     // A line typed while this save ran stays too.
     setState((prev) => ({
@@ -1739,9 +1765,10 @@ export function CliProviderForm({
         </div>
       </div>
 
-      {savedUnread && !formDirty && (
+      {savedUnread && (
         <p role="status" className="text-sm text-emerald-400">
           Saved.
+          {formDirty ? ' Later edits are not saved yet.' : ''}
           {secretsError ? ' The stored secrets could not be read back: Retry under Secrets.' : ''}
         </p>
       )}
