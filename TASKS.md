@@ -1701,7 +1701,7 @@ PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
 ### T927 · FNF[onboarding-record] · onboarding artifact rows and stage list leftovers found by T923
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:01Z · last: 2026-12-25T09:01Z · (item 2 first, then 3, 7 and 1, each reproduced on main; 4-6 only if reproduced; agreed with TASKS_01) · was: open 2026-12-25 · kind: fix bundle · found: T923 driver (code read; items 1-3 connected, 4-6 not reproduced) · priority: P4 · ships after T923
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:01Z · last: 2026-12-25T10:16Z · (in review as PR 1698: all seven FIXED, each red first; items 4-6 reproduced; 12 commits a 07 file only while it holds the bytes 07 left (new hidden `onboarding.commit_bytes` event), a changed one stays out with a warning; conflicts with PR 1696 in four files, second to land rebases; T933 filed) · was: open 2026-12-25 · kind: fix bundle · found: T923 driver (code read; items 1-3 connected, 4-6 not reproduced) · priority: P4 · ships after T923
 
 Paths under `packages/worker/src/step-engine/steps/`; all PRE-EXISTING against main or the T911/T920 stack:
 
@@ -1743,7 +1743,7 @@ All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-co
 
 ### T930 · FNF[global-kb-settings] · A failed Global KB settings load shows defaults, and Save writes them over the stored settings
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:02Z · last: 2026-12-25T10:02Z · (reproduce first) · was: open 2026-12-25 · kind: fix · found: T589 item 38 driver (TASKS_02, PR 1694), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:02Z · last: 2026-12-25T10:16Z · (in review as PR 1699: Global KB, account/git identity and pricing render no form or Save until their stored values are read; 72 forms checked, only those three had it; lows found [parked: diminishing returns] 2026-12-25: a failed reload after a save is silent (Global KB, pricing), the Global KB baseline after a server reload request, one failing admin read hides all 45 cards, a swallowed CLI-provider secrets read, two stale texts; driver ledger has file:line) · was: open 2026-12-25 · kind: fix · found: T589 item 38 driver (TASKS_02, PR 1694), code read · priority: P3
 
 PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and ~:660: when the config load fails, the page renders its default settings as if loaded, and Save then sends them all, overwriting the stored configuration. Reproduce first (a failing load in a component test, then Save); fix: no Save while the stored config is unknown (show the load error with a retry), or send only the fields the person changed.
 
@@ -1765,6 +1765,21 @@ Paths under `packages/`:
 1. PRE-EXISTING: `worker/src/step-engine/steps/workflow/_reviewer-persona-edits.ts` ~:89, ~:109: a committed symlinked agents directory makes gate 2 report the persona as "added" on every run; judging prompt steps now reach it too.
 2. PRE-EXISTING (warning only): `worker/src/orchestrator/persona-start-check.ts` ~:66, ~:76: the task-start persona warning reads the clone checkout, not the starting commit.
 3. PRE-EXISTING mechanism, NEW for the flag: `web/src/lib/task-type-draft-load.ts` ~:41, ~:88: a creator draft that renames a step slug drops the "Judges the change" tick.
+
+### T933 · FNF[onboarding-commit-bytes] · Onboarding files outside step 07 still commit whatever they hold
+
+status: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
+
+Paths under `packages/worker/src/step-engine/`; PRE-EXISTING unless marked:
+
+1. `steps/onboarding/_stage-paths.ts` ~:346, ~:354: only 07's files are byte-checked; KB pages, skills, quarantine move targets and `.ripgreprc` are committed with whatever they hold at commit time.
+2. `steps/onboarding/_stage-paths.ts` ~:191: some renames are still not committed: across two failed runs, onto an existing page name, or of a KB directory.
+3. `steps/onboarding/07-generate-files.ts` ~:943: a retried 07 that rewrites `AGENTS.md` records, and so commits, the person's earlier edits.
+4. `12-post-onboarding.ts` ~:606 and `07-generate-files.ts` ~:839: with two bundle agents of one id, 12 records the first and 07 writes the last (not reproduced).
+5. `template-manifest.ts` ~:164: a later change to a framework template is offered, as a conflict, over a custom agent with the same id.
+6. `07-generate-files.ts` ~:884 and `12-post-onboarding.ts` ~:1297: a 07 file a person lengthens before a Retry is left out without a warning.
+7. NEW, low: a failed `commit_bytes` event insert only warns, and 12 then judges from older records.
+8. NEW, tests only: older 07 tests use a non-uuid `taskStepId`, so they never exercise the byte record.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
