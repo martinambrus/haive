@@ -1205,7 +1205,7 @@ export async function handleRefreshCliVersionsJob(
   // for the gateway's own resale rates instead of re-fetching that 4 MB payload, so it
   // must see the refresh above rather than race it. Both follow the same
   // record-the-error-and-return contract, so neither can fail the job.
-  const prices = await refreshModelPrices(db);
+  const prices = await refreshModelPrices(db, openrouter);
   const fx = await refreshFxRates(db);
   const result: RefreshCliVersionsJobResult = {
     runId,

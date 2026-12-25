@@ -412,3 +412,15 @@ it.each([
     network.mockRestore();
   }
 });
+
+it('hands the price sync the outcome of its own catalog refresh', async () => {
+  const catalog = {
+    ok: false,
+    refreshed: [],
+    errors: [{ name: 'openrouter', error: 'gateway unavailable' }],
+  };
+  h.catalog.mockResolvedValue(catalog);
+  const fake = fixture();
+  await handleRefreshCliVersionsJob(fake.db as unknown as Database, 'scheduled');
+  expect(h.prices).toHaveBeenCalledWith(fake.db, catalog);
+});

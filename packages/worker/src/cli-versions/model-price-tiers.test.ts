@@ -364,9 +364,13 @@ it('keeps fetch errors scoped to the feed that produced each provider', async ()
     ).toMatchObject({ fetchError: null, priceCount: 1 });
   }
 });
-it.each([{ cached: true }, { cached: false }])(
+it.each([
+  { cached: true, recorded: true },
+  { cached: false, recorded: true },
+  { cached: true, recorded: false },
+])(
   'reports a failed OpenRouter catalog fetch instead of marking its rates synced (%j)',
-  async ({ cached }) => {
+  async ({ cached, recorded }) => {
     const sync = () =>
       fake.db.query.cliPricingSync!.findFirst({
         where: eq(schema.cliPricingSync.name, 'openrouter'),
@@ -381,11 +385,17 @@ it.each([{ cached: true }, { cached: false }])(
       feed = catalog;
       await refreshOpenRouterModels(db);
     }
+    if (!recorded)
+      fake.hooks.beforeInsert = (table) => {
+        if (table === schema.openrouterModelCache) throw new Error('store unavailable');
+      };
     vi.mocked(fetch).mockRejectedValueOnce(new Error('gateway unavailable'));
-    expect((await refreshOpenRouterModels(db)).ok).toBe(false);
+    const failed = await refreshOpenRouterModels(db);
+    expect(failed.ok).toBe(false);
+    fake.hooks.beforeInsert = null;
 
     feed = { x: raw };
-    const result = await refreshModelPrices(db);
+    const result = await refreshModelPrices(db, failed);
     expect(result.errors).toEqual([{ name: 'price:openrouter', error: 'gateway unavailable' }]);
     expect(result.refreshed.map((r) => r.name)).not.toContain('price:openrouter');
     expect(await sync()).toMatchObject({
@@ -397,13 +407,27 @@ it.each([{ cached: true }, { cached: false }])(
 
     // The next successful catalog fetch clears the error and moves the sync time.
     feed = catalog;
-    await refreshOpenRouterModels(db);
+    const fetched = await refreshOpenRouterModels(db);
     feed = { x: raw };
-    expect((await refreshModelPrices(db)).ok).toBe(true);
+    expect((await refreshModelPrices(db, fetched)).ok).toBe(true);
     expect(await sync()).toMatchObject({ fetchError: null, priceCount: 1 });
     expect((await sync())!.fetchedAt).not.toEqual(lastGood);
   },
 );
+it("syncs this run's catalog although an overlapping run has since recorded a failure", async () => {
+  await fake.db
+    .update(schema.cliPricingSync)
+    .set({ autoUpdateEnabled: true })
+    .where(eq(schema.cliPricingSync.name, 'openrouter'));
+  feed = { data: [{ id: 'x', pricing: { prompt: '1', completion: '2' } }] };
+  const fetched = await refreshOpenRouterModels(db);
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('gateway unavailable'));
+  expect((await refreshOpenRouterModels(db)).ok).toBe(false);
+
+  feed = { x: raw };
+  expect((await refreshModelPrices(db, fetched)).errors).toEqual([]);
+  expect((await live()).filter((r) => r.provider === 'openrouter')).toHaveLength(1);
+});
 it('resets a successful empty feed without touching another feed failure', async () => {
   for (const name of ['openrouter', 'ollama'] as const) {
     await fake.db
