@@ -1743,7 +1743,7 @@ PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and
 
 ### T931 · FNF[onboarding-history] · Onboarding steps that read only the latest run of a step miss what an earlier run or task wrote
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T12:05Z · (all four, stacked on PR 1698 while it is in review) · was: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (code read) · priority: P4 · do after T927 lands (both touch `_stage-paths.ts`)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T12:43Z · (all four items built and committed, stacked on PR 1698: earlier 09_3 runs' KB pages committed, a reset takes back skills an earlier 09_5/09_5b wrote (hash-recorded), 09_6 checks recorded skill ids, the repair README indexes only skills the commit holds; PR opens once 1698 merges; T938 filed; [parked: diminishing returns] 2026-12-25: records claim no skills README, so after a failed 09_5 a reset moves Haive's README into `<dir>-legacy/` (clutter only; `api/src/routes/repos.ts` ~:1785; owner rule 2026-11-14; resume on a user report)) · (all four, stacked on PR 1698 while it is in review) · was: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (code read) · priority: P4 · do after T927 lands (both touch `_stage-paths.ts`)
 
 1. `worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:172: only this task's 09_3 baseline is read, so pages a cancelled earlier 09_3 run wrote but never applied are not committed even when `INDEX.md` links them. PRE-EXISTING. Fix direction: read every recorded 09_3 baseline of the task, as item 3 of T911 now reads earlier tasks' KB records.
 2. `api/src/routes/repos.ts` ~:1733: onboarding reset claims skills from the latest step outputs only, so the first-run skills T911 item 4 now commits are treated as the person's and kept by a reset. PRE-EXISTING (consequential since #1696). Fix direction: read the `onboarding.skill_writes` records too.
@@ -1809,6 +1809,12 @@ All PRE-EXISTING:
 1. Admin-only, most serious: a stored SMTP password survives a mail host change, so "Send test mail" sends it to the new host (`api/src/routes/admin.ts` ~:656-680, `api/src/lib/mailer.ts` ~:96-110).
 2. A user's Git credential secret survives an edit of its host (`api/src/routes/repo-credentials.ts` ~:271, ~:346-353).
 3. A repository's app-login password survives a `loginUrl` change, and the test browser types it there (`api/src/routes/tooling-upgrades.ts` ~:977-984, ~:1094-1098; `worker/src/step-engine/steps/workflow/_app-auth.ts` ~:139-175).
+
+### T938 · FNF[skill-repair-handwritten] · A skill repair can delete and rewrite a hand-written skill
+
+status: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
+
+PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:376-575: Repair targets every failing skill on disk, not only the skills Haive wrote. A hand-written skill that fails verification (for example, one without sub-skills) can be deleted and rewritten. Repair should touch only skills a recorded 09_5/09_5b write produced (T931 adds hash records), and list the rest as not Haive's to repair.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
