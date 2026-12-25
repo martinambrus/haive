@@ -5,7 +5,6 @@ import path from 'node:path';
 import { RESOURCE_LIMITS, lstatNoFollow, relUnder, toSafeRel } from '@haive/shared/fs-safe';
 import { KB_DIR, LEGACY_KNOWLEDGE_MIGRATIONS } from '@haive/shared/knowledge-paths';
 import { namesGitData } from '@haive/shared/project-state';
-import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
 import type { Database } from '@haive/database';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
@@ -397,9 +396,7 @@ export async function commitRecorded(
   };
   let open: string | null;
   try {
-    // Git can leave REBASE_HEAD behind after a finished rebase; a live one has a state directory.
-    const entries = GIT_OPERATION_STATE_ENTRIES.filter((entry) => entry !== 'REBASE_HEAD');
-    open = await gitOperationMarker(repoPath, anchor, cwd, entries);
+    open = await gitOperationMarker(repoPath, anchor, cwd);
   } catch (err) {
     if (!(err instanceof GitOperationUnreadableError)) throw err;
     throw new Error(`could not check for a ${operationWord(err.entry)}: ${err.message}`, {

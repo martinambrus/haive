@@ -121,6 +121,21 @@ describe('project state push into a feature worktree', () => {
     ).rejects.toThrow('project state push held by open git operation');
     expect(await git(target, ['rev-parse', 'HEAD'])).toBe(before);
   });
+  it('pushes past a REBASE_HEAD left in the worktree git dir by a finished rebase', async () => {
+    const { source, target } = await fixture();
+    await state(source, ['new/**']);
+    const mark = await git(target, ['rev-parse', '--git-path', 'REBASE_HEAD']);
+    await writeFile(mark, `${await git(target, ['rev-parse', 'HEAD'])}\n`);
+    await commitProjectStatePush(tx, {
+      repositoryId: null,
+      sourcePath: source,
+      targetPath: target,
+      identity,
+    });
+    expect(
+      await git(target, ['show', 'HEAD:.haive-data/state/settings/scope-exclude-globs.json']),
+    ).toContain('new/**');
+  });
   it('refuses a feature file edited after put-back without overwriting it', async () => {
     const { source, target } = await fixture();
     await state(source, ['team/**']);

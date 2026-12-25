@@ -144,7 +144,6 @@ describe('no-change cleanup with real Git', () => {
   );
   it.each([
     'MERGE_HEAD',
-    'REBASE_HEAD',
     'CHERRY_PICK_HEAD',
     'REVERT_HEAD',
     'rebase-merge',
@@ -155,6 +154,13 @@ describe('no-change cleanup with real Git', () => {
     if (marker.startsWith('rebase-') || marker === 'sequencer') mkdirSync(file);
     else writeFileSync(file, git(root, 'rev-parse', 'main') + '\n');
     await preserved(/a Git operation is open/);
+  });
+  it('is not blocked by a REBASE_HEAD left after a finished rebase', async () => {
+    writeFileSync(
+      git(tree, 'rev-parse', '--git-path', 'REBASE_HEAD'),
+      git(root, 'rev-parse', 'main') + '\n',
+    );
+    expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
   });
   it('refuses branch commits not contained in base', async () => {
     writeFileSync(join(tree, 'a'), 'own\n');

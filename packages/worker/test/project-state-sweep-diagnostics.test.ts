@@ -59,14 +59,7 @@ afterEach(async () => {
   await rm(repo, { recursive: true, force: true });
 });
 
-it.each([
-  'MERGE_HEAD',
-  'REBASE_HEAD',
-  'CHERRY_PICK_HEAD',
-  'REVERT_HEAD',
-  'rebase-merge',
-  'rebase-apply',
-])(
+it.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'])(
   'reports the forced %s hold with outbox, lease, checkout holder and porcelain v2 branch status',
   async (marker) => {
     const entry = join(repo, '.git', marker);

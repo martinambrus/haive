@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gitTimeoutLimits } from '../src/repo/git-exec.js';
 import { gitOperationInProgress, gitOperationMarker } from '../src/repo/git-operation.js';
 import { failGit, noGit, type FakeGit } from './support/fake-git.js';
+import { gitTemplate } from './support/git-template.js';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, stdio: 'pipe' }).toString();
@@ -52,18 +53,11 @@ describe('gitOperationInProgress', () => {
 
   it('ignores a branch or tag named like the pseudorefs', async () => {
     git(repo, 'branch', 'MERGE_HEAD');
-    git(repo, 'tag', 'REBASE_HEAD');
+    git(repo, 'tag', 'REVERT_HEAD');
     expect(await gitOperationInProgress(repo)).toBe(false);
   });
 
-  it.each([
-    'MERGE_HEAD',
-    'REBASE_HEAD',
-    'CHERRY_PICK_HEAD',
-    'REVERT_HEAD',
-    'rebase-merge',
-    'rebase-apply',
-  ])(
+  it.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'])(
     'reads linked-worktree %s only under an explicitly supplied repository anchor',
     async (marker) => {
       const checkout = join(repo, '.haive', 'worktrees', 'linked');
@@ -109,20 +103,16 @@ describe('gitOperationInProgress', () => {
     expect(await gitOperationInProgress(repo)).toBe(true);
   });
 
-  it.each([
-    'MERGE_HEAD',
-    'REBASE_HEAD',
-    'CHERRY_PICK_HEAD',
-    'REVERT_HEAD',
-    'rebase-merge',
-    'rebase-apply',
-  ])('names the exact %s marker for diagnostics', async (marker) => {
-    const entry = join(repo, '.git', marker);
-    if (marker.startsWith('rebase-')) mkdirSync(entry);
-    else writeFileSync(entry, git(repo, 'rev-parse', 'HEAD'));
-    expect(await gitOperationMarker(repo)).toBe(marker);
-    expect(await gitOperationInProgress(repo)).toBe(true);
-  });
+  it.each(['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'])(
+    'names the exact %s marker for diagnostics',
+    async (marker) => {
+      const entry = join(repo, '.git', marker);
+      if (marker.startsWith('rebase-')) mkdirSync(entry);
+      else writeFileSync(entry, git(repo, 'rev-parse', 'HEAD'));
+      expect(await gitOperationMarker(repo)).toBe(marker);
+      expect(await gitOperationInProgress(repo)).toBe(true);
+    },
+  );
 
   it('sees a merge left open by a conflict', async () => {
     openMerge(repo);
@@ -143,6 +133,49 @@ describe('gitOperationInProgress', () => {
     await expect(gitOperationInProgress(join(repo, 'nested'))).rejects.toMatchObject({
       name: 'GitOperationUnreadableError',
     });
+  });
+});
+
+/** `main` and `side` each change `a.txt`, so picking one onto the other conflicts. */
+const diverged = gitTemplate(async (dir) => {
+  const commit = (body: string) => {
+    writeFileSync(join(dir, 'a.txt'), `${body}\n`);
+    git(dir, 'add', 'a.txt');
+    git(dir, 'commit', '-q', '-m', body);
+  };
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'user.email', 't@example.com');
+  git(dir, 'config', 'user.name', 'T');
+  git(dir, 'config', 'gc.auto', '0');
+  commit('base');
+  git(dir, 'checkout', '-q', '-b', 'side');
+  commit('side');
+  git(dir, 'checkout', '-q', 'main');
+  commit('one');
+});
+
+describe('gitOperationMarker across a real rebase', () => {
+  it('reads none after a rebase whose last stop conflicted, though git leaves REBASE_HEAD', async () => {
+    const { dir } = await diverged.copy();
+    expect(() => git(dir, 'rebase', 'side')).toThrow();
+    git(dir, 'checkout', '--theirs', 'a.txt');
+    git(dir, 'add', 'a.txt');
+    git(dir, '-c', 'core.editor=true', 'rebase', '--continue');
+    expect(git(dir, 'rev-parse', '--verify', 'REBASE_HEAD')).not.toBe('');
+    expect(await gitOperationMarker(dir)).toBeNull();
+  });
+
+  it('reads rebase-merge for a rebase stopped at an exec, which has no REBASE_HEAD', async () => {
+    const { dir } = await diverged.copy();
+    expect(() => git(dir, 'rebase', '-x', 'false', 'HEAD~1')).toThrow();
+    expect(() => git(dir, 'rev-parse', '--verify', '-q', 'REBASE_HEAD')).toThrow();
+    expect(await gitOperationMarker(dir)).toBe('rebase-merge');
+  });
+
+  it('reads rebase-apply for a conflicted apply-backend rebase', async () => {
+    const { dir } = await diverged.copy();
+    expect(() => git(dir, 'rebase', '--apply', 'side')).toThrow();
+    expect(await gitOperationMarker(dir)).toBe('rebase-apply');
   });
 });
 
@@ -186,7 +219,7 @@ describe('gitOperationInProgress when git cannot be read', () => {
 
   it('rejects when a later state entry cannot be read in a clean checkout', async () => {
     git(repo, 'merge', '--abort');
-    shim = await failGit(['rev-parse', '--git-path'], { from: 4 });
+    shim = await failGit(['rev-parse', '--git-path'], { from: 3 });
     await expect(gitOperationInProgress(repo)).rejects.toThrow(unreadable('rebase-apply'));
   });
 
