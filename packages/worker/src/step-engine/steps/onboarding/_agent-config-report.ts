@@ -349,12 +349,6 @@ function hostForm(value: string): string {
   if (/[\s/\\?#@]/.test(value)) return WITHHELD;
   return endpointPreview(`http://${value.replace(/:(?:80|443)$/, '')}`).replace(/^http:\/\//, '');
 }
-/** How many labels of a marked host show. IDNA and a default port leave that number alone, with
- * labels split where IDNA splits them. */
-function shownLabels(url: string): number {
-  return url.split(/[.\u3002\uff0e\uff61]/).filter((label) => !label.includes('[env value]'))
-    .length;
-}
 /** The `url` field: the origin with env values replaced. The origin drops a default port and userinfo
  * and IDNA-encodes the host, so an env value written there is matched in the written text too. */
 function urlPreview(
@@ -384,10 +378,17 @@ function urlPreview(
   const from = start.length + userinfo.length;
   if (shown !== WITHHELD && written.covers(text, from, from + host.length)) {
     const marked = written.replace(start + host);
-    // The origin kept the value, so show the written text with it marked, unless that shows a label
-    // that a host form marks.
+    // The origin kept the value, so show the written text with it marked. When a host form marks part
+    // of the origin too, the written host shows only if it reads the same as the marked origin's but
+    // for a default port: a label count cannot tell which labels show (a `%2e` is a dot to the parser
+    // only), so any other difference hides the whole host.
     if (shown === origin && marked !== start + host)
-      shown = wide !== origin && shownLabels(marked) > shownLabels(wide) ? hidden : marked;
+      shown =
+        wide === origin ||
+        marked.slice(start.length).replace(/:(?:80|443)$/, '') ===
+          wide.slice(wide.indexOf('//') + 2)
+          ? marked
+          : hidden;
     // Else both must mark it, the same way but for a default port.
     else if (shown === origin || marked.replace(/:(?:80|443)$/, '') !== shown) shown = hidden;
     else shown = wide;

@@ -1501,13 +1501,34 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
-  it('T926 keeps a url label that no env value names, however it is written', () => {
+  // The written host and the marked origin differ here (`bücher` against its IDNA form), and which of
+  // their labels show cannot be compared, so the whole host is hidden: it shows less, never more.
+  it('T926 hides the whole host when the written host and the marked origin differ', () => {
     const host = `h${hexToken()}.example:443`;
     const { report, detail } = mcpDetail({
       url: `https://bücher.${host}/x`,
       env: { HOOK: host },
     });
-    expect(detail.url).toBe('https://bücher.[env value]');
+    expect(detail.url).toBe('https://[env value]');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each([
+    [
+      'a label another value marks in the origin only',
+      (t: string) => `https://${t}.xy.io:443/x`,
+      (t: string) => ({ A: `${t}:443`, B: 'xy.io:443' }),
+    ],
+    [
+      'dots written as %2e',
+      (t: string) => `https://api%2e${t}%2eexample.com:443/x`,
+      (t: string) => ({ A: `api.${t}.example.com:443`, B: 'le.com:443' }),
+    ],
+  ])('T926 shows no env value in the url where %s', (_name, url, env) => {
+    const token = hexToken();
+    const { report, detail } = mcpDetail({ url: url(token), env: env(token) });
+    expect(detail.url).not.toContain(token);
+    expect(detail.url).toBe('https://[env value]');
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
