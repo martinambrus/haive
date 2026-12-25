@@ -1528,9 +1528,11 @@ module applies at the next upgrade or an explicit build of the one-shot above.
   `pnpm module`, generated module provenance, or channel packaging.
 - The access token is install-wide per source, stored by `SecretsService` in `system_secrets`
   under `module_source:<id>:token`, and never returned: responses carry `hasToken`. A blank token
-  on edit keeps the stored one; an explicit clear removes it. Every add, edit, delete, fetch and
-  refresh writes its audit row in the same transaction and fails with it. Changing a source's
-  identity clears `resolved_sha` and its fetch state.
+  on edit keeps the stored one; an explicit clear removes it. `has_token` records that a token was
+  saved, so the list also reads the row and answers `tokenUnreadable` or `tokenMissing` (the key-loss
+  discard removes the row), and a fetch of such a source fails rather than run without the token.
+  Every add, edit, delete, fetch and refresh writes its audit row in the same transaction and fails
+  with it. Changing a source's identity clears `resolved_sha` and its fetch state.
 - Fetch (`POST /modules/sources/:id/fetch`) queues a job on its own queue (`QUEUE_NAMES.MODULE_SOURCE`,
   concurrency 1). The worker resolves its own image first (the pin helper runs from it), so a
   missing image fails before any git process or transfer. It clones through the hardened git path,

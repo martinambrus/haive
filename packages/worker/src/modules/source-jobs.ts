@@ -45,6 +45,9 @@ export async function runModuleSourceFetch(
       // The sources table asks for it again, so the fetch says that, not the decrypt failure.
       if (stored.state === 'unreadable')
         throw new Error('The stored access token is unreadable, enter it again.');
+      // has_token outlives a row the key-loss discard removed: never fetch without that token.
+      if (stored.state === 'absent' && source.hasToken)
+        throw new Error('The stored access token is missing, enter it again.');
       token = stored.state === 'stored' ? stored.value : null;
       const sha = await fetchModuleSource(
         source,

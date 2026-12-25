@@ -415,9 +415,11 @@ export default function ModulesPage() {
                     <td className="p-2">
                       {source.tokenUnreadable
                         ? 'Unreadable, enter it again'
-                        : source.hasToken
-                          ? 'Stored'
-                          : 'None'}
+                        : source.tokenMissing
+                          ? 'Missing, enter it again'
+                          : source.hasToken
+                            ? 'Stored'
+                            : 'None'}
                     </td>
                     <td className="p-2">
                       <span>
