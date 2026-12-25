@@ -1808,7 +1808,7 @@ Paths under `packages/worker/src/`:
 
 ### T941 · FNF[provider-key-follows-base-url] · A CLI provider's stored key follows a changed base URL
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T13:35Z · last: 2026-12-25T13:35Z · (stacked on PR 1709's branch for its shared origin rule; the connected login-redirect and certificate lows ride along) · was: open 2026-12-25 · kind: fix · found: T937 driver (TASKS_02, PR 1709) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T13:35Z · last: 2026-12-25T14:35Z · (built, stacked on PR 1709: a CLI provider PATCH that moves a destination needs each stored key typed again or cleared (`cli_provider_secret_origin`, a new `clearSecrets` field), endpoint names are refused as secrets, a shared Claude login token goes only to destinations already held, and the zai usage poll honours `Z_AI_API_URL`; the app login is typed only on the configured login origin; the runner browser no longer ignores certificate errors (mkcert CA imported, `--allow-insecure-localhost`); release note owed: an app login that redirects to SSO or `www` now fails with "the login page moved to <origin>"; PR opens once 1709 merges; T943 filed) · (stacked on PR 1709's branch for its shared origin rule; the connected login-redirect and certificate lows ride along) · was: open 2026-12-25 · kind: fix · found: T937 driver (TASKS_02, PR 1709) · priority: P3
 
 PRE-EXISTING, same class as T936/T937. Editing `ANTHROPIC_BASE_URL` (or another provider base URL) in a CLI provider's env vars keeps the stored provider key, and the next run sends it to the new host (`packages/api/src/routes/cli-providers.ts` ~:822, `packages/worker/src/queues/cli-exec/handlers.ts` ~:398). Fix with the shared origin rule from PR 1709. Connected, low: `packages/worker/docker/ddev-runner/browser-login.js` ~:66 types the app login wherever `loginUrl` redirects, and `start-browser-desktop.sh` ~:83 in the same folder ignores certificate errors.
 
@@ -1823,6 +1823,19 @@ Paths under `packages/worker/src/step-engine/steps/`; reuse T938's `onboarding/_
 3. PRE-EXISTING: 11d clears skill directories for user-approved changes without an ownership check (`workflow/11d-skill-sync.ts` ~:263, ~:507); and (NEW with T938, safe side) its writes leave no record, so skills it updated are then listed as not Haive's.
 4. PRE-EXISTING: bundle skills count as Haive's, so Repair replaces their content with LLM text (`onboarding/09_5-skill-generation.ts` ~:1446).
 5. PRE-EXISTING, low: repository names are unescaped in 09_6's markdown (`onboarding/09_6-skill-verification.ts` ~:201, ~:460).
+
+### T943 · FNF[provider-secret-destinations] · CLI provider secrets that can still reach a destination they were not entered for
+
+status: open 2026-12-25 · kind: fix bundle · found: T941 driver (TASKS_02), code read · priority: P3
+
+All PRE-EXISTING; reuse T937's shared origin rule and T941's provider checks:
+
+1. A shared login token is written to every member provider, custom-URL ones included (`packages/api/src/lib/cli-login-secret.ts` ~:128).
+2. Deleting an endpoint an older version stored as a secret moves the other keys unchecked (`packages/api/src/routes/cli-providers.ts` ~:1910).
+3. Proxy/TLS variables, `cliArgs` and wrappers can still redirect a run (`packages/worker/src/queues/cli-exec/invocation-kernel.ts` ~:131).
+4. Stored volume logins follow a new base URL (`packages/worker/src/queues/cli-exec/handlers.ts` ~:162).
+5. Low: `packages/worker/docker/ddev-runner/browser-check.js` ~:22 ignores certificate errors (it carries no credentials).
+6. Check against the design first: the web terminal exposes provider secrets (`packages/worker/src/terminal/terminal-session-manager.ts` ~:331); if documented as intended (a person drives it), close this item with a pointer.
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
