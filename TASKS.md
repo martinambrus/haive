@@ -1813,7 +1813,7 @@ Module steps write through `ctx.host` but have no way to check step ownership, s
 
 ### T962 · security · Idle runners keep their published ports after direct browser access is switched off
 
-status: open 2026-12-25 · kind: fix · found: T954 driver (TASKS_02, PR 1737) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T22:21Z · last: 2026-12-25T22:21Z · (base main; stacked on PR 1737) · was: open 2026-12-25 · kind: fix · found: T954 driver (TASKS_02, PR 1737) · priority: P3
 
 PRE-EXISTING. When an admin switches direct browser access off, a running app or DDEV runner that no step is using keeps its host port published until its next ensure (`packages/api/src/routes/tasks/browser-access.ts` ~:58); PR 1737 makes the next ensure replace it, but nothing replaces idle ones. Fix: on the switch, queue a replacement (or an unpublish) for every running runner whose ports no longer match. Control: switching access off leaves no runner with a published port within one sweep.
 
