@@ -1,7 +1,16 @@
 import { createFakeDb } from '@haive/database/testing';
 import type { StepPortProjection } from '@haive/shared/step-ports';
 import { replacementAdmissionFixture } from './derived-admission-fixtures.js';
+import { TEST_PROMPT_ROLE } from './support/prompt-role.js';
+import { STEP_ROLE_REGISTRY, STEP_ROLES } from '@haive/shared/step-outputs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../shared/dist/step-engine/output-contracts.js', async (original) => {
+  const { withTestPromptRole } = await import('./support/prompt-role.js');
+  return withTestPromptRole(
+    await original<typeof import('../../shared/dist/step-engine/output-contracts.js')>(),
+  );
+});
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
@@ -632,6 +641,151 @@ it.each(
     expect(h.write).not.toHaveBeenCalled();
   },
 );
+
+describe('prompt step role ports in the preview', () => {
+  const role = STEP_ROLES.codeReview;
+  const contract = STEP_ROLE_REGISTRY[role].contract;
+  const report = [{ input: 'report', role, contract, optional: false }];
+  const prompt = (slug: string, extra: Record<string, unknown> = {}) => ({
+    slug,
+    title: `Title ${slug}`,
+    template: 'Text',
+    capabilities: [],
+    tools: [],
+    timeoutMs: 60_000,
+    ...extra,
+  });
+  const nodesOf = (body: StepPortProjection, id: string) =>
+    body.candidates.flatMap((c) => c.graph.nodes.filter((n) => n.id === id));
+  const project = async (body: unknown) => {
+    const res = await send('POST', '/admin/task-types/ports', body);
+    expect(res.status).toBe(200);
+    return (await res.json()) as StepPortProjection;
+  };
+
+  /** One type per strategy whose prompt step consumes the review role, after its producer. */
+  function consumerType(strategy: 'static' | 'derived') {
+    const fixture = replacementAdmissionFixture();
+    const slug = strategy === 'static' ? 'ports' : fixture.definition.slug;
+    const useId = `custom.${slug}.use`;
+    const definition = {
+      slug,
+      source: 'admin',
+      requiresRepository: true,
+      promptSteps: { use: prompt('use', { consumesRoles: report }) },
+      ...(strategy === 'static'
+        ? { runListStrategy: 'static', stepIds: [role, useId] }
+        : {
+            runListStrategy: 'derived',
+            baseSlug: 'workflow',
+            changes: [{ insertAfter: role, step: useId }],
+          }),
+    };
+    const { source: _source, ...rest } = definition;
+    const draft = { ...rest, displayName: 'Ports' };
+    const fake = createFakeDb({
+      taskTypeDefinitions: schema.taskTypeDefinitions,
+      stepCatalog: schema.stepCatalog,
+    });
+    fake.insert(schema.taskTypeDefinitions, fixture.base);
+    fake.insert(schema.taskTypeDefinitions, definition);
+    for (const entry of fixture.catalog.composable.values()) {
+      fake.insert(schema.stepCatalog, {
+        stepId: entry.stepId,
+        source: entry.stepId === fixture.payload ? 'module:acme' : 'core',
+        title: entry.label,
+        composable: true,
+        entry,
+        dispatchesCli: false,
+        ...fixture.catalog.orderedRows.find((row) => row.stepId === entry.stepId),
+      });
+    }
+    h.db = fake.db;
+    return { slug, useId, draft };
+  }
+
+  it.each(['static', 'derived'] as const)(
+    'offers a producer selector for a role input of an unsaved %s draft',
+    async (strategy) => {
+      h.role = 'admin';
+      const { useId, draft } = consumerType(strategy);
+      const nodes = nodesOf(await project(draft), useId);
+      expect(nodes.length).toBeGreaterThan(0);
+      for (const node of nodes)
+        expect(node).toMatchObject({
+          label: 'Title use',
+          inputs: [{ id: 'report', role, optional: false, state: 'wired', candidates: [role] }],
+        });
+    },
+  );
+
+  it.each(['static', 'derived'] as const)(
+    'shows a saved %s type the same role ports as its draft',
+    async (strategy) => {
+      h.role = 'admin';
+      const { slug, useId, draft } = consumerType(strategy);
+      const res = await send('GET', `/admin/task-types/${slug}/ports`);
+      expect(res.status).toBe(200);
+      const saved = (await res.json()) as StepPortProjection;
+      const nodes = nodesOf(saved, useId);
+      expect(nodes.length).toBeGreaterThan(0);
+      for (const node of nodes)
+        expect(node.inputs).toMatchObject([{ id: 'report', state: 'wired', candidates: [role] }]);
+      expect(saved).toEqual(await project(draft));
+    },
+  );
+
+  it.each([
+    { outputMode: 'structured', state: 'wired', candidates: ['custom.ports.produce'] },
+    { outputMode: undefined, state: 'dangling', candidates: [] },
+  ])(
+    'offers a draft producer only in structured output mode ($outputMode)',
+    async ({ outputMode, state, candidates }) => {
+      h.role = 'admin';
+      const data = {
+        role: TEST_PROMPT_ROLE,
+        contract: STEP_ROLE_REGISTRY[TEST_PROMPT_ROLE].contract,
+      };
+      const body = await project({
+        slug: 'ports',
+        displayName: 'Ports',
+        requiresRepository: true,
+        stepIds: ['custom.ports.produce', 'custom.ports.use'],
+        promptSteps: {
+          produce: prompt('produce', { outputMode, providesRoles: [data] }),
+          use: prompt('use', {
+            consumesRoles: [{ input: 'report', ...data, optional: false }],
+          }),
+        },
+      });
+      expect(nodesOf(body, 'custom.ports.use')[0]!.inputs).toMatchObject([
+        { id: 'report', state, candidates },
+      ]);
+    },
+  );
+
+  it.each([
+    ['an input name still being typed', { consumesRoles: [{ ...report[0], input: '' }] }],
+    ['two inputs of one name', { consumesRoles: [...report, ...report] }],
+    ['an output mode nothing knows', { outputMode: 'raw' }],
+    [
+      'an output role Save refuses',
+      { outputMode: 'structured', providesRoles: [{ role, contract }] },
+    ],
+  ])('still projects a draft with %s', async (_label, extra) => {
+    h.role = 'admin';
+    const body = await project({
+      slug: 'ports',
+      displayName: 'Ports',
+      requiresRepository: true,
+      stepIds: ['custom.ports.use'],
+      promptSteps: { use: prompt('use', extra) },
+    });
+    expect(nodesOf(body, 'custom.ports.use')).toEqual([
+      { id: 'custom.ports.use', label: 'Title use', inputs: [], outputs: [] },
+    ]);
+  });
+});
 
 it('refuses saving insight triage when the review provider precedes verification', async () => {
   h.role = 'admin';
