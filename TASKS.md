@@ -1874,7 +1874,7 @@ If step 08 is retried before the onboarding commit, step 12 stages only the late
 
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:53Z · last: 2026-12-25T02:53Z · (stacked on `fix/t911-retry-first-run`; items 1-3 first, 4-5 low) · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
 
 All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
 
