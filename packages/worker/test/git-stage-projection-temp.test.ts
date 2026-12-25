@@ -48,3 +48,25 @@ it('L-b scoped directory adds exclude sweep artifacts at every depth', async () 
     'knowledge_base/real.md',
   );
 });
+
+it('skill repair recovery directories stay out of root and scoped adds at every depth', async () => {
+  const { gitStageScopedPaths } = await import('../src/repo/git-commit.js');
+  const { repo, cleanup: clean } = await repoFixture();
+  cleanup = clean;
+  for (const name of [
+    '.claude/skills/.review.haive-old-123-abcdef/SKILL.md',
+    '.claude/skills/.review.haive-old-123-abcdef/sub-skills/a.md',
+    '.agents/skills/.review.haive-new-123-abcdef/SKILL.md',
+  ])
+    await writeFileNoFollow(repo, name, 'recovery copy', { createParents: true });
+  await writeFileNoFollow(repo, '.claude/skills/review/SKILL.md', 'skill', { createParents: true });
+  await git(repo, stageAllArgs([]));
+  expect((await git(repo, ['diff', '--cached', '--name-only'])).trim()).toBe(
+    '.claude/skills/review/SKILL.md',
+  );
+  await git(repo, ['reset', '-q']);
+  await gitStageScopedPaths(repo, ['.claude/skills', '.agents/skills'], []);
+  expect((await git(repo, ['diff', '--cached', '--name-only'])).trim()).toBe(
+    '.claude/skills/review/SKILL.md',
+  );
+});

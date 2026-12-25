@@ -5,6 +5,11 @@ export const FS_RECOVERY_EXCLUDES = [
   PROJECTION_TEMP_EXCLUDE,
   ':(top,exclude,glob)**/.*.haive-alias-*',
   ':(top,exclude,glob)**/.*.haive-park-*',
+  // Skill repair renames a skill aside (`.<id>.haive-old-*`) and builds its replacement beside it
+  // (`.<id>.haive-new-*`); a run that dies part-way leaves either directory. A glob `*` stops at a
+  // slash, so the trailing `/**` is what keeps the files inside them out.
+  ':(top,exclude,glob)**/.*.haive-old-*/**',
+  ':(top,exclude,glob)**/.*.haive-new-*/**',
 ];
 
 /** The pathspec `git add -A` stages through: everything, minus recovery artifacts and the excluded
