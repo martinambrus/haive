@@ -198,6 +198,10 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
   }
   return {
     replace,
+    // Whether an env value covers any of text[from, to). A spent budget reads as yes.
+    covers(text: string, from: number, to: number): boolean {
+      return intervals(text)?.some(([start, end]) => start < to && end > from) ?? true;
+    },
     // Preserve field boundaries even when a multiline value crosses command + args.
     parts(parts: string[]): string[] {
       if (!values.length) return parts;
@@ -261,24 +265,31 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
-// A url preview with env values marked does not parse again. No path, query or userinfo fits it.
-const MARKED_URL = /^(?:[a-z0-9+.-]*:[/\\]*)?(?:\[env value\]|[^/\\?#@\s])*$/;
+// A url preview with env values marked does not parse again: an http(s) origin with markers in it.
+const MARKED_URL =
+  /^(?:https?:[/\\]*)?(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$/;
 /** The `url` field: the origin with env values replaced. The origin drops a default port and userinfo
  * and IDNA-encodes the host, so an env value written there is matched in the written text too. */
-function urlPreview(value: string, replace: (text: string) => string): string {
+function urlPreview(value: string, env: ReturnType<typeof envReplacer>): string {
   const origin = endpointPreview(value);
   if (origin === WITHHELD) return WITHHELD;
   // As written, less what the parser strips. A URL host is case-insensitive.
   const text = value
     .replace(/[\t\n\r]/g, '')
-    .replace(/^[\u0000- ]+/, '')
+    .replace(/^[\u0000- ]+|(?<![\u0000- ])[\u0000- ]+$/g, '')
     .toLowerCase();
-  const [head, start, , host] = /^([^:]*:[/\\]*)([^/\\?#]*@)?([^/\\?#]*)/.exec(text)!;
-  if (replace(head).endsWith(host!)) return replace(origin);
-  const written = start + host!;
-  const shown = replace(written);
-  // A value reaching into the userinfo leaves no written text to mark.
-  return shown === written ? `${origin.split('//')[0]}//[env value]` : shown;
+  const [, start = '', userinfo = '', host = ''] = /^([^:]*:[/\\]*)([^/\\?#]*@)?([^/\\?#]*)/.exec(
+    text,
+  )!;
+  const shown = env.replace(origin);
+  const from = start.length + userinfo.length;
+  if (!env.covers(text, from, from + host.length)) return shown;
+  const written = env.replace(start + host);
+  // The origin kept the value, so show the written text with it marked.
+  if (shown === origin && written !== start + host) return written;
+  // Both mark it, the same way but for a default port.
+  if (shown !== origin && written.replace(/:(?:80|443)$/, '') === shown) return shown;
+  return `${origin.split('//')[0]}//[env value]`;
 }
 // A URL inside an argument keeps only its scheme and authority: path, query and userinfo can carry a
 // token. A scheme-less `host/path` stays, since Go modules and container images are named that way.
@@ -287,33 +298,36 @@ const HOST = String.raw`(?:(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}|(?:\d{1,3}\.){3
 const REST = String.raw`(?:\[env value\]|\S)*`;
 // The same, stopping where shell syntax starts.
 const UNTIL_SHELL = String.raw`(?:\[env value\]|(?!&&|\$\()[^\s|;<>\x60])*`;
-// The text of a URL Haive shows no part of: it ends where shell syntax starts. `;name=` properties
-// (JDBC) can hold a password with any character, so they and what follows stay part of it.
-const WITHHELD_REST = String.raw`(?:\[env value\]|;(?=[\w.-]*=)(?:\[env value\]|\S)*|(?!&&|\$\()[^\s|;<>\x60])*`;
-// Authority text, env markers included, so a replay reads a preview as the first pass did.
-const AUTHORITY = String.raw`(?:\[env value\]|[^\s/\\?#])`;
-// An authority no URL parser takes, for shell syntax in the host (`|<>`) or after the port.
-const REFUSED = String.raw`(?!${AUTHORITY}*@)${AUTHORITY}*?(?:[|<>]|(?::\d+|\[env value\]\d*)(?:;|&&|\$\(|\x60))`;
 // Where a URL written without a scheme can start.
 const WORD_START = String.raw`(?<![^\s"'\x60=(){}\[\],;|&<>])`;
-const URL_LIKE = new RegExp(
+const URL_PATTERNS = [
+  String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
+  // stops at shell syntax, so a pipe glued to the address stays visible
+  String.raw`(?<![a-z0-9+.-])mailto:${UNTIL_SHELL}`,
+  String.raw`${WORD_START}${SLASHES}(?:[^\s/\\@"'=]{1,256}@)?${HOST}(?![\w.-])${REST}`,
+  // userinfo without a scheme: with a password, or before a path (an email or `pkg@1.2.3` is neither)
+  String.raw`${WORD_START}[^\s/\\@:"'=(){}\[\],;|&<>\x60]{1,256}(?::[^\s/\\@"']{0,256}@${HOST}(?![\w.-])|@${HOST}(?=[/?#]))${REST}`,
+  // a path with a query and no scheme
+  String.raw`${WORD_START}${HOST}\/[^\s?#"']{0,2048}\?[\w.%~-]{1,256}=${REST}`,
+];
+const URL_LIKE = new RegExp(URL_PATTERNS.join('|'), 'gi');
+// A non-HTTP URL is withheld whole. Where it may end at shell syntax, userinfo is taken first.
+const URL_TO_SHELL = new RegExp(
   [
-    // A non-HTTP URL is withheld, so it ends at shell syntax and a glued pipe stays visible.
-    // Userinfo is taken first: a password can hold `;`.
-    String.raw`(?<![a-z0-9+.-])(?!https?:)[a-z0-9+.-]*:${SLASHES}(?:${AUTHORITY}*@)?${WITHHELD_REST}`,
-    // An HTTP one the parser refuses would be withheld too.
-    String.raw`(?<![a-z0-9+.-])https?:(?=${SLASHES}${REFUSED})${SLASHES}${WITHHELD_REST}`,
-    String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
-    // stops at shell syntax, so a pipe glued to the address stays visible
-    String.raw`(?<![a-z0-9+.-])mailto:${UNTIL_SHELL}`,
-    String.raw`${WORD_START}${SLASHES}(?:[^\s/\\@"'=]{1,256}@)?${HOST}(?![\w.-])${REST}`,
-    // userinfo without a scheme: with a password, or before a path (an email or `pkg@1.2.3` is neither)
-    String.raw`${WORD_START}[^\s/\\@:"'=(){}\[\],;|&<>\x60]{1,256}(?::[^\s/\\@"']{0,256}@${HOST}(?![\w.-])|@${HOST}(?=[/?#]))${REST}`,
-    // a path with a query and no scheme
-    String.raw`${WORD_START}${HOST}\/[^\s?#"']{0,2048}\?[\w.%~-]{1,256}=${REST}`,
+    String.raw`(?<![a-z0-9+.-])(?!https?:)[a-z0-9+.-]*:${SLASHES}(?:(?:\[env value\]|[^\s/\\?#])*@)?${UNTIL_SHELL}`,
+    ...URL_PATTERNS,
   ].join('|'),
   'gi',
 );
+const SHELL_SYNTAX = /[|;<>\x60]|&&|\$\(/;
+// What follows shell syntax can be part of a secret after a query or fragment, in a `;name=` or `;{`
+// property (a JDBC password may hold any character), or before an `@`, which makes it userinfo.
+const SECRET_TEXT = /[?#]|;(?:\{|[^\s;|<>\x60=]*=)/;
+function mayEndAtShell(word: string): boolean {
+  if (SECRET_TEXT.test(word)) return false;
+  const shell = word.search(SHELL_SYNTAX);
+  return shell < 0 || !word.includes('@', shell);
+}
 const SCHEME = new RegExp(String.raw`^[a-z0-9+.-]*:${SLASHES}`, 'i');
 const RELATIVE = new RegExp(`^${SLASHES}`);
 // Already just scheme and authority. A replayed preview can hold `[env value]` there, which does not parse.
@@ -322,21 +336,24 @@ const BARE_ORIGIN = new RegExp(
   'i',
 );
 function originsOnly(value: string): string {
-  return value.replace(URL_LIKE, (url) => {
-    if (BARE_ORIGIN.test(url)) return url;
-    if (/^mailto:/i.test(url)) return WITHHELD;
-    const scheme = SCHEME.exec(url)?.[0];
-    if (scheme && endpointPreview(url) === WITHHELD) return WITHHELD;
-    const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
-    const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
-    // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
-    const at = authority.lastIndexOf('@') + 1;
-    const origin = url.slice(0, start) + authority.slice(at);
-    // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
-    // The space keeps a replay on the origin.
-    const removed = authority.slice(0, at) + url.slice(start + authority.length);
-    return /[|;<>`]|&&|\$\(/.test(removed) ? `${origin} ${WITHHELD}` : origin;
-  });
+  return value.replace(/(?:\[env value\]|\S)+/g, (word) =>
+    word.replace(mayEndAtShell(word) ? URL_TO_SHELL : URL_LIKE, cutUrl),
+  );
+}
+function cutUrl(url: string): string {
+  if (BARE_ORIGIN.test(url)) return url;
+  if (/^mailto:/i.test(url)) return WITHHELD;
+  const scheme = SCHEME.exec(url)?.[0];
+  if (scheme && endpointPreview(url) === WITHHELD) return WITHHELD;
+  const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
+  const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
+  // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
+  const at = authority.lastIndexOf('@') + 1;
+  const origin = url.slice(0, start) + authority.slice(at);
+  // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
+  // The space keeps a replay on the origin.
+  const removed = authority.slice(0, at) + url.slice(start + authority.length);
+  return SHELL_SYNTAX.test(removed) ? `${origin} ${WITHHELD}` : origin;
 }
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
   if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
@@ -442,7 +459,10 @@ export function extractAgentConfigReport(
   const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
   // Env forms are derived once per CLI: every source of a CLI shares them, and deriving them again
   // for each source of a repository with many values and sources blocks the worker for seconds.
-  const envForms = new Map<string, { values: string[]; execution: string[]; url: string[] }>();
+  const envForms = new Map<
+    string,
+    { values: string[]; split: string[]; execution: string[]; url: string[] }
+  >();
   const envFormsOf = (cli: keyof typeof cliValues) => {
     const known = envForms.get(cli);
     if (known) return known;
@@ -457,7 +477,9 @@ export function extractAgentConfigReport(
       .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
       .filter((form) => form !== WITHHELD && form.length >= 8);
     const url = [...new Set([...values, ...urlForms])];
-    const forms = { values, execution: [...values, ...cuts], url };
+    // A URL ends at whitespace or shell syntax, so a value holding one is replaced before the cut.
+    const split = values.filter((v) => /\s/.test(v) || SHELL_SYNTAX.test(v));
+    const forms = { values, split, execution: [...values, ...cuts], url };
     envForms.set(cli, forms);
     return forms;
   };
@@ -474,6 +496,8 @@ export function extractAgentConfigReport(
     const replaceEnv = envReplacer(forms.values, envBudget);
     const replaceExecution = envReplacer(forms.execution, envBudget);
     const replaceUrl = envReplacer(forms.url, envBudget);
+    const replaceSplit = envReplacer(forms.split, envBudget);
+    const cutUrls = (text: string) => originsOnly(replaceSplit.replace(text));
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
@@ -603,8 +627,8 @@ export function extractAgentConfigReport(
             } else {
               // Display only: the checks above keep reading the raw strings.
               const [command, argumentsPreview] = replaceExecution.parts([
-                originsOnly(String(detail.command ?? '')),
-                args.map(originsOnly).join('\n'),
+                cutUrls(String(detail.command ?? '')),
+                args.map(cutUrls).join('\n'),
               ]);
               if (detail.command !== undefined) detail.command = command!;
               detail.args = argumentsPreview!;
@@ -617,9 +641,9 @@ export function extractAgentConfigReport(
               const cut = executionReplaced && (field === 'command' || field === 'args');
               let shown = detail[field];
               if (field === 'url')
-                shown = full() ? '' : urlPreview(String(definition.url), replaceUrl.replace);
+                shown = full() ? '' : urlPreview(String(definition.url), replaceUrl);
               else if (field !== 'args' && !cut)
-                shown = full() ? '' : replaceExecution.replace(originsOnly(shown));
+                shown = full() ? '' : replaceExecution.replace(cutUrls(shown));
               detail[field] = (cut ? fallbackSafe : safe)(shown);
             }
           add('mcp', detail);

@@ -325,18 +325,20 @@ survives stored-report replay and appears in the form's partial notes.
 Shorter env values are not treated as secrets; entries stay visible around replacements.
 MCP command, args, cwd, type and transport cut each URL to its scheme and host: `scheme://…` (also
 JSON-escaped `https:\/\/…`), protocol-relative `//host/…`, and without a scheme
-`user:password@host`, `user@host/…` and `host/path?name=value`. A `mailto:` or other non-HTTP URL
-is withheld up to the first shell syntax glued to it, which stays shown. An HTTP(S) URL without
-userinfo that shell syntax in its host or after its port makes unparsable (`http://h:80;sh`) ends
-there too. A `;name=` property (JDBC) can hold a password with any character, so it and what
-follows stay withheld. A scheme-less `host/path` with neither userinfo nor query stays shown, because Go
-modules and container images are named that way, so a token in such a path shows. When the cut
-removes shell syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the host is followed by
-`[withheld]`. These fields also match each env value in its URL-cut form (at least eight
-characters), so an env URL repeated there does not show its host; the `url` field matches env values
-lowercased and as an origin, the form it is shown in. The origin drops a default port and userinfo and
-IDNA-encodes the host, so the field also matches its scheme, host and port as written, and shows that
-text with the value replaced.
+`user:password@host`, `user@host/…` and `host/path?name=value`. A `mailto:` address and other
+non-HTTP URLs are withheld up to the first shell syntax glued to them, which stays shown. A non-HTTP
+URL other than `mailto:` stays withheld with its whole word where the rest could be a secret: with a
+`?` or `#`, a `;name=` or `;{` property (JDBC), or an `@` after shell syntax. Otherwise a path after
+shell syntax does show (`ftp://h/a;b`), as a shell would run it. A scheme-less `host/path` with
+neither userinfo nor query stays shown, because Go modules and container images are named that way,
+so a token in such a path shows. When the cut removes shell syntax (`| ; < > &&`, a backtick or
+`$(`) with a URL, the host is followed by `[withheld]`. An env value holding whitespace or shell
+syntax is replaced before URLs are cut, which would otherwise split it. These fields also match each
+env value in its URL-cut form (at least eight characters), so an env URL repeated there does not show
+its host; the `url` field matches env values lowercased and as an origin, the form it is shown in.
+The origin drops a default port and userinfo and IDNA-encodes the host, so the field also matches its
+host and port as written: a value found only there is marked in the written text, and where origin and
+written text would mark different parts the whole URL is `scheme://[env value]`.
 Hook commands and permission entries are not cut: the reviewer must read what a hook sends and
 where, and cutting query values would hide an exfiltration such as `?d=$(cat …)` or a payload URL
 while leaving a webhook's path token. Redaction still withholds a userinfo password, a token-like
