@@ -1788,7 +1788,7 @@ status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684
 
 ### T926 · FNF[consent-preview] · The agent-config consent preview still shows the tail of some env values
 
-status: open 2026-12-25 · kind: fix · found: T905 items 6-8 driver (TASKS_02, PR 1686) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:53Z · last: 2026-12-25T04:53Z · (items 1-2 first; stacked on PR 1686) · was: open 2026-12-25 · kind: fix · found: T905 items 6-8 driver (TASKS_02, PR 1686) · priority: P3
 
 All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-config-report.ts` (line numbers at PR 1686's head).
 
