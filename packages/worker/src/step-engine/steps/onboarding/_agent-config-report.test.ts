@@ -1481,6 +1481,13 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
+  it('T926 still withholds an unreadable host that ends in a colon', () => {
+    const token = hexToken();
+    const report = mcpArgs([`https://a|${token}:`]);
+    expect(shownArgs(report)).toBe('[withheld] [withheld]');
+    expect(JSON.stringify(report)).not.toContain(token);
+  });
+
   it('T926 withholds a cut preview when reading the field as written spends its budget', () => {
     // `args` is read against the shared budget first, so only a single field can spend the other one.
     // A long env value widens what is read around the cut.

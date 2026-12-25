@@ -398,8 +398,9 @@ const URL_LIKE = new RegExp(
 );
 const SCHEME = new RegExp(String.raw`^[a-z0-9+.-]*:${SLASHES}`, 'i');
 const RELATIVE = new RegExp(`^${SLASHES}`);
-// A host and port, where a replayed preview can hold `[env value]`, which does not parse.
-const MARKED_HOST = String.raw`(?:\[env value\]|\[(?:\[env value\]|[0-9a-f:.])+\]|[^/\\?#@:[\]\s])*(?::(?:\d*|\[env value\]))?`;
+// A host and port, where a replayed preview can hold `[env value]`, which does not parse. Such a host
+// may end in a bare colon.
+const MARKED_HOST = String.raw`(?:\[env value\]|\[(?:\[env value\]|[0-9a-f:.])+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\])|(?<=\[env value\][^/\\?#@:[\]\s]*):)?`;
 // Already just scheme and authority.
 const BARE_ORIGIN = new RegExp(String.raw`^https?:${SLASHES}${MARKED_HOST}$`, 'i');
 // A `url` preview with env values marked: an http(s) origin, or a host without its `//`.
