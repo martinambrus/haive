@@ -1805,7 +1805,7 @@ status: items 1 and 3 IN REVIEW PR 1675 (head `776d3d02c`; migration 0267 adds `
 
 ### T905 · FNF[agent-config-url] · agent-config report: URLs it still shows, and one plain-text note
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:12Z · last: 2026-12-25T00:42Z · (in review as PR 1670: items 2-5 FIXED (a scheme-less host/path with no userinfo or query stays visible by design: Go modules and images); item 1 [parked: diminishing returns] 2026-12-25 (cutting query values hides the exfiltration a consent preview exists to show and leaves webhook path tokens; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); 4 leftovers added below) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
+status: open (items 6-8 only; 9 [parked: diminishing returns] 2026-12-25 until measured on a real repository) · items 2-5 DONE 2026-12-25 PR #1670 (`8ee4e3e8e`, worker and web, by TASKS_02; Greptile 5/5, CI 24/24) · (was in review as PR 1670: items 2-5 FIXED (a scheme-less host/path with no userinfo or query stays visible by design: Go modules and images); item 1 [parked: diminishing returns] 2026-12-25 (cutting query values hides the exfiltration a consent preview exists to show and leaves webhook path tokens; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); 4 leftovers added below) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
 
 In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EXISTING:
 
