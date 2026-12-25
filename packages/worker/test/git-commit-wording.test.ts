@@ -15,7 +15,7 @@ import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-rea
 // Claim Git/SQL and cancellation have dedicated controls; these contexts model commit decisions.
 vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
 
-const control = vi.hoisted(() => ({ result: vi.fn() }));
+const control = vi.hoisted(() => ({ result: vi.fn(), exec: vi.fn() }));
 vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/repo/git-exec.js')>();
   return {
@@ -23,6 +23,11 @@ vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
     gitRun: vi.fn(
       (...args: Parameters<typeof original.gitRun>) =>
         control.result(...args) ?? original.gitRun(...args),
+    ),
+    // Skill sync commits through `commit-tree`, which it runs with the throwing form.
+    gitExec: vi.fn(
+      (...args: Parameters<typeof original.gitExec>) =>
+        control.exec(...args) ?? original.gitExec(...args),
     ),
   };
 });
@@ -105,13 +110,14 @@ describe.each(sites)('%s commit decisions', (site) => {
           },
         });
       case 'skill sync':
-        // Repeating an approved removal leaves the surviving skill and its index unchanged.
+        // Repeating an approved removal leaves the surviving skill and its index unchanged. A
+        // skill still on disk has no record here, so only one already deleted is removed.
         return skillSyncStep.apply(ctx, {
           ...common,
           detected: {
             worktreePath: repo,
             targets: [],
-            removals: ['already-removed'],
+            removals: ['already-removed', 'old', 'gone', 'kept'],
             skillTargetDirs,
             framework: 'general',
             language: 'typescript',
@@ -153,12 +159,18 @@ describe.each(sites)('%s commit decisions', (site) => {
       '---\nname: kept\ndescription: kept skill\n---\n\n# Kept\n\nA surviving skill.\n',
       { createParents: true },
     );
+    if (site === 'skill sync') {
+      await writeFileNoFollow(repo, '.claude/skills/old/SKILL.md', 'retired skill\n', {
+        createParents: true,
+      });
+    }
     await command(repo, ['add', '-A']);
     await command(repo, ['commit', '-qm', 'base']);
     if (site === 'skill sync') await apply(); // Materialise and commit the stable README index.
   });
   beforeEach(async () => {
     control.result.mockReset();
+    control.exec.mockReset();
     skillTargetDirs = ['.claude/skills'];
     repo = (await template.copy()).dir;
     ({ ctx, writes } = context(repo));
@@ -167,14 +179,35 @@ describe.each(sites)('%s commit decisions', (site) => {
 
   afterEach(async () => {
     control.result.mockReset();
+    control.exec.mockReset();
     await rm(repo, { recursive: true, force: true });
   });
 
+  /** The uncommitted change the site itself made: 11d commits only what it wrote or removed. */
+  const ownFile = () =>
+    site === 'knowledge trees'
+      ? `${KB_DIR}/entry.md`
+      : site === 'skill sync'
+        ? '.claude/skills/old/SKILL.md'
+        : 'README.md';
+  /** What the site reads for its staged state, and how a failed read of it is reported. Skill sync
+   *  commits through a private index, so it reads the worktree's status and HEAD's tree. */
+  const readsStaged = (args: string[]) =>
+    site === 'skill sync'
+      ? args.includes('status')
+      : args[0] === 'diff' && args.includes('--cached') && args.includes('--quiet');
+  const stagedReadFailure =
+    site === 'skill sync' ? /^git status read failed:/ : /^git staged read failed:/;
+  const trackedRead = site === 'skill sync' ? 'ls-tree' : 'ls-files';
+
+  const ownChange = () =>
+    site === 'skill sync'
+      ? rm(path.join(repo, '.claude/skills/old'), { recursive: true })
+      : writeFileNoFollow(repo, ownFile(), 'changed\n');
+
   if (site === 'knowledge trees' || site === 'skill sync') {
     it('scoped control: leaves an outside staged file out of the commit and staged afterwards', async () => {
-      const ownFile =
-        site === 'knowledge trees' ? `${KB_DIR}/entry.md` : '.claude/skills/kept/SKILL.md';
-      await writeFileNoFollow(repo, ownFile, 'changed\n');
+      await ownChange();
       await writeFileNoFollow(repo, 'README.md', 'personal staged work\n');
       await command(repo, ['add', '--', 'README.md']);
       await writeFileNoFollow(repo, 'README.md', 'personal unstaged work\n');
@@ -186,7 +219,11 @@ describe.each(sites)('%s commit decisions', (site) => {
       expect(await command(repo, ['diff', '--cached', '--name-only'])).toBe('README.md');
       expect(await command(repo, ['show', ':README.md'])).toBe('personal staged work');
       expect(await command(repo, ['diff', '--name-only'])).toBe('README.md');
-      expect(await command(repo, ['show', `HEAD:${ownFile}`])).toBe('changed');
+      if (site === 'skill sync') {
+        expect(await command(repo, ['ls-tree', '--name-only', 'HEAD', '--', ownFile()])).toBe('');
+      } else {
+        expect(await command(repo, ['show', `HEAD:${ownFile()}`])).toBe('changed');
+      }
     });
 
     it.each([
@@ -198,7 +235,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       'commits a deleted owned root with staged=$staged and survivingEdit=$survivingEdit',
       async ({ staged, survivingEdit }) => {
         const removedRoot = site === 'knowledge trees' ? LEARNINGS_DIR : '.gemini/skills';
-        const removedFile = `${removedRoot}/old/SKILL.md`;
+        const removedFile = `${removedRoot}/gone/SKILL.md`;
         const survivingFile =
           site === 'knowledge trees' ? `${KB_DIR}/entry.md` : '.claude/skills/kept/SKILL.md';
         await writeFileNoFollow(repo, removedFile, 'old owned content\n', { createParents: true });
@@ -220,8 +257,12 @@ describe.each(sites)('%s commit decisions', (site) => {
         expect(await command(repo, ['show', 'HEAD:README.md'])).toBe('base');
         expect(await command(repo, ['show', ':README.md'])).toBe('personal staged work');
         expect(await command(repo, ['diff', '--cached', '--name-only'])).toBe('README.md');
-        expect(await command(repo, ['diff', '--name-only'])).toBe('README.md');
-        if (survivingEdit)
+        // A skill edit 11d did not make stays uncommitted.
+        const theirEdit = site === 'skill sync' && survivingEdit;
+        expect(await command(repo, ['diff', '--name-only'])).toBe(
+          theirEdit ? `${survivingFile}\nREADME.md` : 'README.md',
+        );
+        if (survivingEdit && !theirEdit)
           expect(await command(repo, ['show', `HEAD:${survivingFile}`])).toBe('changed');
         const head = await command(repo, ['rev-parse', 'HEAD']);
         expect(await apply()).toMatchObject({ committed: false, commitSha: null });
@@ -254,7 +295,7 @@ describe.each(sites)('%s commit decisions', (site) => {
     it.each([128])('rejects a failed missing-root tracked read: %i', async (code) => {
       if (site === 'skill sync') skillTargetDirs.push('.gemini/skills');
       control.result.mockImplementation((_cwd: string, args: string[]) =>
-        args[0] === 'ls-files'
+        args[0] === trackedRead
           ? { code, stdout: 'not a successful read', stderr: 'opaque diagnostic' }
           : undefined,
       );
@@ -268,21 +309,17 @@ describe.each(sites)('%s commit decisions', (site) => {
     it.each([128])('rejects a failed missing-root staged read: %i', async (code) => {
       if (site === 'skill sync') skillTargetDirs.push('.gemini/skills');
       control.result.mockImplementation((_cwd: string, args: string[]) =>
-        args[0] === 'diff' && args.includes('--cached') && args.includes('--quiet')
-          ? { code, stdout: '', stderr: 'opaque diagnostic' }
-          : undefined,
+        readsStaged(args) ? { code, stdout: '', stderr: 'opaque diagnostic' } : undefined,
       );
 
-      await expect(apply()).rejects.toThrow(/^git staged read failed:/);
+      await expect(apply()).rejects.toThrow(stagedReadFailure);
       expect(
         vi.mocked(gitRun).mock.calls.some(([, args]) => ['add', 'commit'].includes(args[0]!)),
       ).toBe(false);
     });
 
     it.each([128])('rejects a failed merge read even with scoped changes: %i', async (code) => {
-      const ownFile =
-        site === 'knowledge trees' ? `${KB_DIR}/entry.md` : '.claude/skills/kept/SKILL.md';
-      await writeFileNoFollow(repo, ownFile, 'changed\n');
+      await ownChange();
       control.result.mockImplementation((_cwd: string, args: string[]) =>
         args[0] === 'rev-parse' && args.includes('MERGE_HEAD')
           ? { code, stdout: '', stderr: 'opaque diagnostic' }
@@ -301,7 +338,9 @@ describe.each(sites)('%s commit decisions', (site) => {
       const head = await command(repo, ['rev-parse', 'HEAD']);
       await command(repo, ['merge', '--no-commit', '--no-ff', 'side']);
 
-      await expect(apply()).rejects.toThrow(/open merge/);
+      // 11d has nothing of its own here, so it neither commits nor has a commit to refuse.
+      if (site === 'skill sync') expect(await apply()).toMatchObject({ committed: false });
+      else await expect(apply()).rejects.toThrow(/open merge/);
 
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
       expect(await command(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(side);
@@ -410,7 +449,8 @@ describe.each(sites)('%s commit decisions', (site) => {
             ),
         ).toBe(false);
       }
-      if (site === 'skill sync') expect(out).toMatchObject({ removed: ['already-removed'] });
+      if (site === 'skill sync')
+        expect(out).toMatchObject({ removed: ['already-removed', 'gone'] });
       expect(writes).toEqual([]);
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
     },
@@ -426,11 +466,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       const head = await command(repo, ['rev-parse', 'HEAD']);
       control.result.mockImplementation(
         (_cwd: string, args: string[]): GitRunResult | undefined => {
-          if (
-            site === 'run-app'
-              ? args[0] === 'update-ref'
-              : args[0] === 'diff' && args.includes('--cached') && args.includes('--quiet')
-          ) {
+          if (site === 'run-app' ? args[0] === 'update-ref' : readsStaged(args)) {
             return { code, stdout: '', stderr: 'staged read failed' };
           }
           if (args[0] === 'commit') return { code: 1, stdout: 'nothing to commit', stderr: '' };
@@ -438,7 +474,7 @@ describe.each(sites)('%s commit decisions', (site) => {
         },
       );
       await expect(apply()).rejects.toThrow(
-        site === 'run-app' ? /^git update-ref failed:/ : /^git staged read failed:/,
+        site === 'run-app' ? /^git update-ref failed:/ : stagedReadFailure,
       );
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
       expect(writes).toEqual([]);
@@ -456,6 +492,7 @@ describe.each(sites)('%s commit decisions', (site) => {
     'rejects a failed merge read with code %i',
     async (code) => {
       if (site === 'run-app') await writeFileNoFollow(repo, 'README.md', 'session edits\n');
+      if (site === 'skill sync') await ownChange();
       const head = await command(repo, ['rev-parse', 'HEAD']);
       control.result.mockImplementation(
         (_cwd: string, args: string[]): GitRunResult | undefined => {
@@ -477,13 +514,7 @@ describe.each(sites)('%s commit decisions', (site) => {
 
   it.each(['branch', 'tag'])('a %s named MERGE_HEAD does not stand for a merge', async (kind) => {
     await command(repo, [kind, 'MERGE_HEAD']);
-    const file =
-      site === 'knowledge trees'
-        ? `${KB_DIR}/entry.md`
-        : site === 'skill sync'
-          ? '.claude/skills/kept/SKILL.md'
-          : 'README.md';
-    if (site !== 'gate 3') await writeFileNoFollow(repo, file, 'changed\n');
+    if (site !== 'gate 3') await ownChange();
     const head = await command(repo, ['rev-parse', 'HEAD']);
 
     const out = await apply();
@@ -503,13 +534,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       const stopped = await realGitRun(repo, ['rebase', '-x', 'false', 'HEAD~1'], identity);
       expect(stopped.code).not.toBe(0);
       const head = await command(repo, ['rev-parse', 'HEAD']);
-      const file =
-        site === 'knowledge trees'
-          ? `${KB_DIR}/entry.md`
-          : site === 'skill sync'
-            ? '.claude/skills/kept/SKILL.md'
-            : 'README.md';
-      await writeFileNoFollow(repo, file, 'changed\n');
+      await ownChange();
 
       await expect(apply()).rejects.toThrow(/open rebase/);
 
@@ -520,18 +545,19 @@ describe.each(sites)('%s commit decisions', (site) => {
   }
 
   it('rejects a real commit failure even when its output mentions nothing to commit', async () => {
-    const file =
-      site === 'knowledge trees'
-        ? `${KB_DIR}/entry.md`
-        : site === 'skill sync'
-          ? '.claude/skills/kept/SKILL.md'
-          : 'README.md';
-    await writeFileNoFollow(repo, file, 'changed\n');
+    await ownChange();
     control.result.mockImplementation((_cwd: string, args: string[]) =>
       args[0] === (site === 'run-app' ? 'commit-tree' : 'commit')
         ? { code: 128, stdout: '', stderr: 'fatal: nothing to commit is not the failure here' }
         : undefined,
     );
+    if (site === 'skill sync') {
+      control.exec.mockImplementation((args: string[]) =>
+        args[0] === 'commit-tree'
+          ? Promise.reject(new Error('fatal: nothing to commit is not the failure here'))
+          : undefined,
+      );
+    }
     await expect(apply()).rejects.toThrow(
       site === 'run-app' ? /git preview commit failed/ : /git commit failed/,
     );

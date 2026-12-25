@@ -1,3 +1,5 @@
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -244,7 +246,12 @@ describe('skill-generation parallel deterministic', () => {
   const fakeCtx = {
     repoPath: repoRoot,
     logger: logger.child({ test: 'skill-parallel' }),
-    db: undefined as never,
+    // Records what each case writes, so a later one may rewrite the index in this shared tree.
+    db: createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    }).db,
   } as unknown as StepContext;
 
   const base = {

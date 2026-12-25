@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,15 @@ import {
   type KbReviewBaseline,
   type LeftContent,
 } from './_stage-record.js';
+import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
+import type { StepContext } from '../../step-definition.js';
+import {
+  isEditedSkillFile,
+  loadHaiveReadmeHashes,
+  loadHaiveSkillHashes,
+  mayReplaceReadme,
+  skillFileKey,
+} from './_skill-ownership.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 
@@ -214,15 +223,55 @@ export function writtenSkillPaths(
   return { files: [...files], readmes: [...readmes], repairDirs, repaired };
 }
 
+/** The `SKILL.md` paths 12-post-onboarding's commit will hold, by which the index lists skills:
+ *  what HEAD tracks and what this task's 09_5 and 09_5b runs wrote. A skill of the person's that is
+ *  neither would be linked by the committed index and missing from the commit. Null where the commit
+ *  takes the whole tree (no usable repository) or HEAD gave no answer: every skill on disk. */
+export async function indexableSkillFiles(
+  ctx: StepContext,
+  dirs: readonly string[],
+  repaired: readonly string[],
+): Promise<Set<string> | null> {
+  if ((await gitWorkspaceStatus(ctx.repoPath)) !== 'ok') return null;
+  const roots = literal(dirs.map((dir) => `${dir}/`));
+  const tree = await gitRun(ctx.repoPath, [
+    'ls-tree',
+    '-r',
+    '-z',
+    '--name-only',
+    'HEAD',
+    '--',
+    ...roots,
+  ]);
+  if (gitGaveNoAnswer(tree)) return null;
+  // A repository with no commit yet tracks nothing.
+  const files = new Set(tree.code === 0 ? tree.stdout.split('\0') : []);
+  const generated = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09_5-skill-generation');
+  for (const rel of writtenSkillPaths(generated?.output, null).files) files.add(rel);
+  const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
+    ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
+    return [];
+  });
+  for (const { id, dirs: written } of recorded) {
+    for (const dir of written) files.add(`${dir}/${id}/SKILL.md`);
+  }
+  // This run's own, whether or not their record landed.
+  for (const dir of dirs) for (const id of repaired) files.add(`${dir}/${id}/SKILL.md`);
+  return files;
+}
+
 /** The repair clears a skill's whole directory, so every file HEAD tracks under it that is gone
  *  from the disk was dropped by it, whichever step wrote it. Not one the latest write lists: that
- *  one was deleted since. */
-async function collectRepairRemovals(
+ *  one was deleted since. `strict` is for a caller that knows there is a HEAD, so a listing git
+ *  refuses is a failure rather than an empty tree; `filesystemAnchor` is a worktree's repository. */
+export async function collectRepairRemovals(
   repoPath: string,
   skillRoots: ReadonlySet<string>,
   plan: StagePlan,
   written: ReadonlySet<string>,
+  options: { filesystemAnchor?: string; strict?: boolean } = {},
 ): Promise<void> {
+  const anchor = options.filesystemAnchor ?? repoPath;
   for (const root of skillRoots) {
     const tree = await gitRun(repoPath, [
       'ls-tree',
@@ -236,12 +285,20 @@ async function collectRepairRemovals(
     if (gitGaveNoAnswer(tree)) {
       throw new Error(`could not list ${root} in HEAD: git gave no answer`);
     }
-    if (tree.code !== 0) continue;
+    if (tree.code !== 0) {
+      if (options.strict) {
+        throw new Error(`git tracked paths read failed: ${tree.stderr || tree.stdout}`);
+      }
+      continue;
+    }
     for (const srcRel of tree.stdout.split('\0')) {
       const src = repoRel(srcRel);
       if (src === null || !src.startsWith(`${root}/`) || written.has(src)) continue;
-      if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) === null)
-        plan.remove.push(src);
+      const found = await lstatNoFollow(anchor, relUnder(anchor, path.join(repoPath, src)), {
+        strict: options.strict,
+        rethrow: RESOURCE_LIMITS,
+      });
+      if (found === null) plan.remove.push(src);
     }
   }
 }
@@ -696,6 +753,35 @@ export async function collectOnboardingStagePaths(
   const listed = new Set([...latestFiles.values()].flat());
   for (const rel of listed) add.add(rel);
 
+  // A skill file a person edited since Haive wrote it, and a skills README that is not Haive's,
+  // stay theirs to commit.
+  let skillHashes: ReturnType<typeof loadHaiveSkillHashes> | undefined;
+  let readmeHashes: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+  const knownReadmes = () => (readmeHashes ??= loadHaiveReadmeHashes(db, taskId));
+  const leftOut: string[] = [];
+  for (const rel of [...add]) {
+    const dir = path.posix.dirname(rel);
+    const isIndex =
+      path.posix.basename(rel) === 'README.md' && filterCatalogSkillDirs([dir]).length > 0;
+    const theirs = isIndex
+      ? !(await mayReplaceReadme(repoPath, dir, null, knownReadmes))
+      : skillFileKey(rel) !== null &&
+        (await isEditedSkillFile(
+          repoPath,
+          rel,
+          await (skillHashes ??= loadHaiveSkillHashes(db, taskId)),
+        ));
+    if (theirs && add.delete(rel)) leftOut.push(rel);
+  }
+  if (leftOut.length > 0) {
+    const more = leftOut.length > 10 ? ` (+${leftOut.length - 10} more)` : '';
+    warnings.push(
+      `Left out of the commit, since Haive did not write what they hold: ${leftOut
+        .slice(0, 10)
+        .join(', ')}${more}. If the change is yours, commit it yourself.`,
+    );
+  }
+
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
@@ -840,6 +926,44 @@ async function syncRealIndex(
   }
   if (gone.length > 0) await run(['update-index', '--force-remove', '--', ...gone]);
   if ((await readHead()) !== head) throw new Error('HEAD moved while the index was synced');
+}
+
+/** The names among `names` staged as something other than git's form of the bytes their check
+ *  passed on, so saved since. Where the index already holds CRLF, git stages the bytes as they are. */
+export async function savedSinceCheck(
+  repoPath: string,
+  names: readonly string[],
+  checked: ReadonlyMap<string, Buffer>,
+  index: { GIT_INDEX_FILE: string },
+): Promise<string[]> {
+  const verify = names.filter((rel) => checked.has(rel));
+  if (verify.length === 0) return [];
+  const { stdout } = await gitExec(['ls-files', '-s', '-z', '--', ...literal(verify)], {
+    cwd: repoPath,
+    env: index,
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  const saved: string[] = [];
+  for (const line of stdout.split('\0')) {
+    const tab = line.indexOf('\t');
+    const rel = line.slice(tab + 1);
+    const bytes = tab < 0 ? undefined : checked.get(rel);
+    if (!bytes) continue;
+    const oid = line.split(' ')[1]!;
+    const asIs = createHash(oid.length === 64 ? 'sha256' : 'sha1')
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest('hex');
+    if (asIs === oid) continue;
+    const converted = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], index, {
+      input: bytes,
+    });
+    if (converted.code !== 0) {
+      throw new Error(`could not hash ${rel}: ${converted.stderr.trim()}`);
+    }
+    if (converted.stdout.trim() !== oid) saved.push(rel);
+  }
+  return saved;
 }
 
 export async function commitRecorded(

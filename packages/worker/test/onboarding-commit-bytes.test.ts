@@ -658,10 +658,11 @@ describe('12 commits what each writing step left (T933)', () => {
     it('commits what a skill step wrote before it failed', async () => {
       await generateSkills([skill('a')]);
       save(rows.skills, null);
-      // The Retry writes .claude, then fails on .gemini's sub-skill.
-      const blocked = join(repo, '.gemini/skills/a/sub-skills');
-      await rm(blocked, { recursive: true });
-      await writeFile(blocked, 'not a directory');
+      // The Retry writes .claude, then fails on .gemini's sub-skill. An empty directory is nobody's
+      // bytes, so the ownership check lets the write start, and the write itself fails.
+      const blocked = join(repo, '.gemini/skills/a/sub-skills/alpha.md');
+      await rm(blocked);
+      await mkdir(blocked);
       await expect(generateSkills([{ ...skill('a'), description: 'rewritten' }])).rejects.toThrow();
       const out = await commit();
       for (const dir of SKILL_DIRS)

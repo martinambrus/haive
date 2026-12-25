@@ -20,7 +20,25 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
+import {
+  loadSkillWrites,
+  recordSkillIndexWrite,
+  recordSkillOwnership,
+  commitBytesOf,
+  recordCommitBytes,
+  writeSkillMirror,
+} from './_stage-record.js';
+import {
+  codeSpan,
+  keptReadmeNote,
+  loadHaiveReadmeHashes,
+  mayReplaceReadme,
+  replaceHaiveReadme,
+  skillFileAccept,
+  skillHashesFor,
+  whyNotWritable,
+  writeHashes,
+} from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { extractFencedJsonObjects, parseJsonLoose } from '../_fenced-json.js';
 import { yamlScalar } from '../_yaml-scalar.js';
@@ -28,6 +46,8 @@ import { markdownTableCell } from './_markdown-table-cell.js';
 import { jsonrepair } from 'jsonrepair';
 import type { KbFileSummary } from './09-qa.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
+import { readDiskSkillSummaries } from './09_6-skill-verification.js';
+import { indexableSkillFiles } from './_stage-paths.js';
 import {
   isDeniedFile,
   loadMiningScopeExcludeGlobs,
@@ -114,6 +134,11 @@ interface SkillGenApply {
   /** Set when stored targets are refused, or the loop stops short of `targetCount` above its failure floor.
    *  Lifted verbatim by computeDegradedNote. Optional: apply outputs are persisted. */
   degradedNote?: string;
+  /** Cumulative skills left as they are on disk because Haive cannot show it wrote them.
+   *  Optional: apply outputs are persisted. */
+  notWritten?: { skillId: string; reason: string }[];
+  /** Target dirs whose `README.md` was left because it is not Haive's. */
+  keptReadmeDirs?: string[];
   /* --- Content hashes of what this step WROTE, so the onboarding-artifact reset can tell a
    *  generated file the user has since edited from one still holding what Haive put there, and
    *  move it aside instead of deleting it. Keyed by skill id / target dir rather than nested in
@@ -356,7 +381,7 @@ export async function collectShortFileTree(
  *  Bundle skills are written to disk first in apply() and their IDs are
  *  passed to the LLM so it can avoid regenerating any of them (bundle wins
  *  on collision). */
-async function loadBundleSkills(ctx: StepContext): Promise<SkillEntry[]> {
+export async function loadBundleSkills(ctx: StepContext): Promise<SkillEntry[]> {
   const taskRow = await ctx.db
     .select({ repositoryId: schema.tasks.repositoryId })
     .from(schema.tasks)
@@ -800,6 +825,14 @@ export function skillsReadmeMarkdown(
   return lines.join('\n');
 }
 
+/** The hash of the index that lists the skills on disk in `dir` as they are: a README holding it has
+ *  no edit of anybody's to lose. Undefined where there is no skill. Ask before writing one. */
+export async function diskIndexHash(repoPath: string, dir: string): Promise<string | undefined> {
+  const summaries = await readDiskSkillSummaries(repoPath, dir);
+  if (summaries.length === 0) return undefined;
+  return sha256Hex(normalizeContent(skillsReadmeMarkdown(summaries, dir)));
+}
+
 /* ------------------------------------------------------------------ */
 /* LLM prompt                                                          */
 /* ------------------------------------------------------------------ */
@@ -826,8 +859,11 @@ function coveredSkillIds(
   bundleSkills: SkillEntry[],
 ): string[] {
   const last = previousIterations.at(-1)?.applyOutput as SkillGenApply | undefined;
-  if (last?.written && last.written.length > 0)
-    return last.written.map((w) => w.id).filter(isSkillPathId);
+  const ids = [
+    ...(last?.written ?? []).map((w) => w.id),
+    ...(last?.notWritten ?? []).map((n) => n.skillId),
+  ];
+  if (ids.length > 0) return ids.filter(isSkillPathId);
   return bundleSkills.map((s) => s.id).filter(isSkillPathId);
 }
 
@@ -1339,10 +1375,13 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // loop's final output is the complete library. Iteration 0 has no prior.
     const priorWritten = (prior?.written ?? []).filter((w) => allowedIds.has(w.id));
 
-    // Ids already on disk: bundle ids + everything prior passes wrote.
+    const priorNotWritten = prior?.notWritten ?? [];
+
+    // Ids already on disk: bundle ids + everything prior passes wrote or left.
     const seenIds = new Set<string>([
       ...bundleSkills.map((s) => s.id),
       ...priorWritten.map((w) => w.id),
+      ...priorNotWritten.map((n) => n.skillId),
     ]);
 
     // This pass asked for ONE new skill. Accept it only if new, valid, sub-skill-
@@ -1404,6 +1443,10 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       ...(prior?.skillSubSkillHashes ?? {}),
     };
     let newSubSkills = 0;
+    const notWritten = [...priorNotWritten];
+    // Before the first write: what each index must hold to have nobody's edit in it.
+    const diskIndexes = new Map<string, string | undefined>();
+    for (const dir of targetDirs) diskIndexes.set(dir, await diskIndexHash(ctx.repoPath, dir));
     for (const entry of toWrite) {
       const skillMd = skillToMarkdown(entry);
       const subs = sanitizeSubSkills(entry);
@@ -1411,25 +1454,56 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         slug: sub.slug,
         content: subSkillToMarkdown(entry.id, sub),
       }));
-
-      let primaryPath = '';
-      for (const targetDir of targetDirs) {
-        const parts = targetDir.split('/').filter((p) => p.length > 0);
-        await writeSkillMirror(ctx, targetDir, {
-          id: entry.id,
-          description: entry.description,
-          skillMd,
-          subs: renderedSubs,
-        });
-        if (!primaryPath) primaryPath = path.join(ctx.repoPath, ...parts, entry.id, 'SKILL.md');
-      }
-
-      // Hashed from the strings that were just written, which every mirror dir received
-      // identically — both renders sit above the loop and neither takes a directory.
+      // Hashed from the strings that are written, which every mirror dir receives identically.
       const skillHash = sha256Hex(normalizeContent(skillMd));
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
+      const aboutToWrite = writeHashes(entry.id, skillHash, subHashes);
+      const known = await skillHashesFor(ctx.db, ctx.taskId, ctx.repoPath, targetDirs, entry.id);
+      const reason = await whyNotWritable(ctx.repoPath, targetDirs, entry.id, known, aboutToWrite);
+      if (reason !== null) {
+        notWritten.push({ skillId: entry.id, reason });
+        continue;
+      }
+
+      const record = {
+        dirs: targetDirs,
+        id: entry.id,
+        slugs: renderedSubs.map((rs) => rs.slug),
+        description: entry.description,
+        skillHash,
+        subSkillHashes: subHashes,
+      };
+      // Recorded first, so a write cut short is still provably Haive's.
+      await recordSkillOwnership(ctx, record);
+
+      // Judged again on each file replaced: one saved since the check stays.
+      const accept = skillFileAccept(known, aboutToWrite);
+      const mirrored: string[] = [];
+      const saved: string[] = [];
+      let primaryPath = '';
+      for (const targetDir of targetDirs) {
+        const parts = targetDir.split('/').filter((p) => p.length > 0);
+        const { wrote, left } = await writeSkillMirror(
+          ctx,
+          targetDir,
+          { id: entry.id, description: entry.description, skillMd, subs: renderedSubs },
+          accept,
+        );
+        saved.push(...left);
+        if (!wrote) continue;
+        mirrored.push(targetDir);
+        if (!primaryPath) primaryPath = path.join(ctx.repoPath, ...parts, entry.id, 'SKILL.md');
+      }
+      if (saved.length > 0) {
+        notWritten.push({
+          skillId: entry.id,
+          reason: `saved while generation ran: ${saved.map(codeSpan).join(', ')}`,
+        });
+      }
+      if (mirrored.length === 0) continue;
+
       newSubSkills += renderedSubs.length;
       skillHashes[entry.id] = skillHash;
       if (renderedSubs.length > 0) skillSubSkillHashes[entry.id] = subHashes;
@@ -1438,7 +1512,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         title: entry.title,
         description: entry.description,
         filePath: primaryPath,
-        mirroredDirs: targetDirs,
+        mirroredDirs: mirrored,
         subSkillCount: renderedSubs.length,
         subSkillSlugs: renderedSubs.map((rs) => rs.slug),
       });
@@ -1452,6 +1526,12 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // from the cumulative set on every pass, so only the last pass's bytes are on disk. An earlier
     // hash would name content that no longer exists.
     const skillReadmeHashes: Record<string, string> = {};
+    const keptReadmeDirs: string[] = [];
+    // A skill left as it is belongs in the index too, where the commit will hold it: a committed
+    // index must not link a file the commit leaves out.
+    const unlisted = new Set<string>();
+    let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+    const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (written.length > 0) {
       // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
       const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
@@ -1459,6 +1539,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         return [];
       });
       const writtenIds = new Set(written.map((w) => w.id));
+      const kept = new Set(notWritten.map((n) => n.skillId).filter((id) => !writtenIds.has(id)));
+      const indexable =
+        kept.size > 0 ? await indexableSkillFiles(ctx, targetDirs, [...writtenIds]) : null;
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
         // Bound rather than passed inline, so the bytes that go to disk are the bytes hashed.
@@ -1478,9 +1561,34 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           const entry = await lstatNoFollow(ctx.repoPath, skillMdRel, { rethrow: RESOURCE_LIMITS });
           if (entry?.kind === 'file') rows.push({ id, title: id, description });
         }
+        const uncommitted: string[] = [];
+        const disk = kept.size > 0 ? await readDiskSkillSummaries(ctx.repoPath, targetDir) : [];
+        for (const skill of disk) {
+          if (!kept.has(skill.id) || rows.some((r) => r.id === skill.id)) continue;
+          const held =
+            indexable === null ||
+            indexable.has(`${targetDir}/${skill.id}/SKILL.md`) ||
+            // A submodule: HEAD tracks the skill's directory itself.
+            indexable.has(`${targetDir}/${skill.id}`);
+          if (held) rows.push(skill);
+          else uncommitted.push(skill.id);
+        }
         const readme = skillsReadmeMarkdown(rows, targetDir);
-        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5');
-        skillReadmeHashes[targetDir] = sha256Hex(normalizeContent(readme));
+        const previous = [prior?.skillReadmeHashes?.[targetDir], diskIndexes.get(targetDir)];
+        if (!(await mayReplaceReadme(ctx.repoPath, targetDir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(targetDir);
+          continue;
+        }
+        const readmeHash = sha256Hex(normalizeContent(readme));
+        await recordSkillIndexWrite(ctx, targetDir, readmeHash);
+        if (!(await replaceHaiveReadme(ctx.repoPath, targetDir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(targetDir);
+          continue;
+        }
+        const readmeRel = [...parts, 'README.md'].join('/');
+        await recordCommitBytes(ctx, readmeRel, commitBytesOf(readme), '09_5');
+        skillReadmeHashes[targetDir] = readmeHash;
+        for (const id of uncommitted) unlisted.add(id);
       }
     }
 
@@ -1513,7 +1621,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           `${llmSkillCount} of ${targetCount} business capabilities covered. The uncovered ` +
           `ones have no skill — treat them as un-documented rather than simple.`;
       }
-      if (written.length === 0) {
+      if (written.length === 0 && notWritten.length === 0) {
         throw new SkillGenParseError(
           'Skill generation produced no skills after repeated empty passes — surface failure.',
         );
@@ -1528,7 +1636,22 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       }
     }
 
-    const degradedNote = [refusalNote, coverageNote].filter(Boolean).join(' ') || undefined;
+    const keptNote =
+      notWritten.length > 0
+        ? `Left as they are, not written by Haive: ${notWritten
+            .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
+            .join('; ')}.`
+        : '';
+    const unlistedNote =
+      unlisted.size > 0
+        ? `Not in the skills index, as the onboarding commit does not hold them: ${[...unlisted]
+            .map(codeSpan)
+            .join(', ')}.`
+        : '';
+    const degradedNote =
+      [refusalNote, coverageNote, keptNote, unlistedNote, keptReadmeNote(keptReadmeDirs)]
+        .filter(Boolean)
+        .join(' ') || undefined;
 
     ctx.logger.info(
       {
@@ -1568,14 +1691,18 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // total went wrong, which hides a broken dedupe behind the most visible surface. One
     // structural fix, and the duplicate-id case asserts all of these together.
     const writtenCount = written.length;
-    const importedCount = Math.max(0, writtenCount - llmSkillCount);
+    const bundleIds = new Set(bundleSkills.map((s) => s.id));
+    const importedCount = written.filter((w) => bundleIds.has(w.id)).length;
     const composition =
-      importedCount > 0 ? ` (${llmSkillCount} generated, ${importedCount} imported)` : '';
+      importedCount > 0
+        ? ` (${writtenCount - importedCount} generated, ${importedCount} imported)`
+        : '';
     const summary =
       `Wrote ${writtenCount} skill(s)${composition} with ${totalSubSkills} sub-skill(s), ` +
       `mirrored into ${targetDirs.length} CLI skills ` +
       `${targetDirs.length === 1 ? 'directory' : 'directories'}.` +
-      (droppedCount > 0 ? ` ${droppedCount} candidate(s) were dropped.` : '');
+      (droppedCount > 0 ? ` ${droppedCount} candidate(s) were dropped.` : '') +
+      (keptNote ? ` ${keptNote}` : '');
 
     return {
       summary,
@@ -1590,6 +1717,8 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       llmSkillCount,
       consecutiveEmpty,
       ...(degradedNote ? { degradedNote } : {}),
+      ...(notWritten.length > 0 ? { notWritten } : {}),
+      ...(keptReadmeDirs.length > 0 ? { keptReadmeDirs } : {}),
       // `written` and the hash tables still come LAST, though the pressure that put them there is
       // gone: with a curated `summary` above, `maybeEnqueueStepSummary` never runs for this step
       // and nothing slices this object to 4,000 characters any more. Left in place because the

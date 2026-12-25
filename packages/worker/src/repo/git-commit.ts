@@ -18,6 +18,13 @@ function unmergedRefusal(paths: readonly string[]): string {
   return `git commit refused: ${paths.length} unmerged ${noun} (${named}${rest}); resolve them first`;
 }
 
+/** Why a commit of only some paths of `cwd` is refused, or null: git itself refuses a partial commit
+ *  only during a merge or a cherry-pick. */
+export async function scopedCommitRefusal(cwd: string): Promise<string | null> {
+  const open = await openGitOperation(cwd);
+  return open === null ? null : refusal('scoped commit', open);
+}
+
 /** Why a whole-index commit of `dir` is refused, or null: only a lone merge is concluded by one, and
  *  only with no path left unmerged. Ask before `add`, so a refused commit leaves the index as it was:
  *  `add -A` marks a conflicted path resolved, markers and all. */
@@ -70,8 +77,8 @@ export async function gitStageScopedPaths(
   }
   if (stage.length > 0) {
     // Before `add`, so a refused commit leaves the operation's index as it was.
-    const open = await openGitOperation(cwd);
-    if (open !== null) throw new Error(refusal('scoped commit', open));
+    const refused = await scopedCommitRefusal(cwd);
+    if (refused !== null) throw new Error(refused);
     const add = await gitRun(cwd, ['add', '--', ...stage, ...FS_RECOVERY_EXCLUDES]);
     if (add.code !== 0) throw new Error(`git add failed: ${add.stderr || add.stdout}`);
   }

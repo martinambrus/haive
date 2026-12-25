@@ -399,6 +399,56 @@ describe('collectWrittenCliContent', () => {
     expect(entries.get('.codex/agents/test-writer.toml')).toBe('newer');
   });
 
+  it.each([
+    [
+      '09_5-skill-generation',
+      {
+        written: [{ id: 'a', mirroredDirs: ['.claude/skills'] }],
+        keptReadmeDirs: ['.claude/skills'],
+      },
+      undefined,
+    ],
+    [
+      '09_5b-skill-repair',
+      { repaired: ['a'], keptReadmeDirs: ['.claude/skills'] },
+      { skillTargetDirs: ['.claude/skills'] },
+    ],
+    [
+      '11d-skill-sync',
+      { generated: ['a'], removed: [], keptReadmeDirs: ['.claude/skills'] },
+      { skillTargetDirs: ['.claude/skills'] },
+    ],
+    [
+      '11d-skill-sync',
+      { generated: [], removed: ['a'], keptReadmeDirs: ['.claude/skills'] },
+      { skillTargetDirs: ['.claude/skills'] },
+    ],
+  ])('does not claim a README %s kept, even after an older claim', (stepId, output, detect) => {
+    const { entries } = collectWrittenCliContent(
+      [
+        {
+          taskId: 'old',
+          stepId: '09_5-skill-generation',
+          output: {
+            written: [{ id: 'a', mirroredDirs: ['.claude/skills'] }],
+            skillReadmeHashes: { '.claude/skills': 'older' },
+          },
+          endedAt: new Date('2026-01-01'),
+        },
+        {
+          taskId: 'new',
+          stepId,
+          detectOutput: detect,
+          output,
+          endedAt: new Date('2026-02-01'),
+        },
+      ],
+      [],
+      new Map([['new', new Date('2026-03-01')]]),
+    );
+    expect(entries.has('.claude/skills/README.md')).toBe(false);
+  });
+
   it('claims the skills 09_5 mirrored and the index beside them', async () => {
     const { dirs, entries } = collectWrittenCliContent(
       [

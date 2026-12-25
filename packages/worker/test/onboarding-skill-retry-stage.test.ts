@@ -254,7 +254,7 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     const expectLatestRecord = async (slug: string) => {
       const record = fake
         .rows(schema.taskEvents)
-        .filter((r) => r.eventType === SKILL_WRITES_EVENT)
+        .filter((e) => e.eventType === SKILL_WRITES_EVENT)
         .at(-1)!.payload as Record<string, unknown>;
       expect(record.skillHash).toBe(await hashed(`${DIRS[1]}/a/SKILL.md`));
       expect(record.subSkillHashes).toEqual({

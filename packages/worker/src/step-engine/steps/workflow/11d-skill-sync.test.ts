@@ -3,12 +3,16 @@ import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { SKILL_WRITES_EVENT, normalizeContent, sha256Hex } from '@haive/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import { skillSyncStep } from './11d-skill-sync.js';
 
 const execFileP = promisify(execFile);
 const DIRS = ['.claude/skills', '.gemini/skills'];
+const TASK_ID = '00000000-0000-4000-8000-000000000001';
 
 /** A valid skill JSON payload (fenced, as a CLI would emit) with 3 sub-skills whose
  *  bodies clear the verification body floor. */
@@ -91,8 +95,30 @@ function detectStub(over: {
   };
 }
 
+function newDb() {
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+  });
+  Object.assign(fake.db, {
+    query: {
+      users: { findFirst: async () => null },
+      tasks: { findFirst: async () => ({ repositoryId: null }) },
+    },
+  });
+  return fake;
+}
+
 const ctxFor = (over: Partial<StepContext> = {}): StepContext =>
-  ({ logger: { info: () => {} }, ...over }) as unknown as StepContext;
+  ({
+    taskId: TASK_ID,
+    taskStepId: '00000000-0000-4000-8000-000000000002',
+    userId: 'u',
+    db: newDb().db,
+    logger: { info: () => {}, warn: () => {} },
+    ...over,
+  }) as unknown as StepContext;
 
 const newTarget = (skillId: string, capability: string): Target => ({
   kind: 'new',
@@ -177,8 +203,8 @@ describe('skillSyncStep.apply', () => {
     await rm(repo, { recursive: true, force: true });
   });
 
-  const apply = (detected: unknown, results: AgentMiningResult[]) =>
-    skillSyncStep.apply(ctxFor(), {
+  const apply = (detected: unknown, results: AgentMiningResult[], ctx = ctxFor()) =>
+    skillSyncStep.apply(ctx, {
       detected,
       formValues: {},
       agentMiningResults: results,
@@ -251,7 +277,22 @@ describe('skillSyncStep.apply', () => {
         '---\nname: kept\ndescription: kept\n---\n\n# Kept\n\n## Overview\n\nx\n',
       );
     }
-    const out = await apply(detectStub({ worktreePath: repo, removals: ['gone'] }), []);
+    const fake = newDb();
+    fake.insert(schema.taskEvents, {
+      taskId: TASK_ID,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: DIRS,
+        id: 'gone',
+        slugs: [],
+        skillHash: sha256Hex(normalizeContent('# Gone\n\nremoved capability\n')),
+      },
+    });
+    const out = await apply(
+      detectStub({ worktreePath: repo, removals: ['gone'] }),
+      [],
+      ctxFor({ db: fake.db as unknown as StepContext['db'] }),
+    );
     expect(out.removed).toEqual(['gone']);
     for (const dir of DIRS) {
       expect(await exists(path.join(repo, ...dir.split('/'), 'gone'))).toBe(false);
@@ -264,10 +305,7 @@ describe('skillSyncStep.apply', () => {
 
   it('self-commits the skill dirs when the worktree is a git repo', async () => {
     await execFileP('git', ['-C', repo, 'init', '-q']);
-    const ctx = ctxFor({
-      userId: 'u',
-      db: { query: { users: { findFirst: async () => null } } } as unknown as StepContext['db'],
-    });
+    const ctx = ctxFor();
     const out = (await skillSyncStep.apply(ctx, {
       detected: detectStub({
         worktreePath: repo,
@@ -310,10 +348,7 @@ describe('skillSyncStep.apply', () => {
       await execFileP('git', ['-C', repo, ...who, 'commit', '--allow-empty', '-m', 'probe']);
       expect(await exists(marker)).toBe(true);
       await rm(marker);
-      const ctx = ctxFor({
-        userId: 'u',
-        db: { query: { users: { findFirst: async () => null } } } as unknown as StepContext['db'],
-      });
+      const ctx = ctxFor();
       const out = (await skillSyncStep.apply(ctx, {
         detected: detectStub({
           worktreePath: repo,
@@ -329,6 +364,142 @@ describe('skillSyncStep.apply', () => {
     } finally {
       await rm(markerDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('skillSyncStep.apply commit scope (T942)', () => {
+  let repo: string;
+  beforeEach(async () => {
+    repo = await mkdtemp(path.join(os.tmpdir(), 'skill-sync-scope-'));
+  });
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  const git = async (cwd: string, ...args: string[]) =>
+    (
+      await execFileP('git', [
+        '-C',
+        cwd,
+        '-c',
+        'user.name=T',
+        '-c',
+        'user.email=t@haive.local',
+        ...args,
+      ])
+    ).stdout;
+
+  it('commits only what it wrote or removed, never a person’s skill or README edit', async () => {
+    const main = path.join(repo, 'main');
+    await mkdir(main);
+    await git(main, 'init', '-q');
+    const md = (id: string) => `---\nname: ${id}\ndescription: ${id}\n---\n\n# ${id}\n`;
+    await writeSkillDir(main, '.claude/skills', 'mine', md('mine'));
+    await writeSkillDir(main, '.claude/skills', 'gone', md('gone'));
+    await writeFile(path.join(main, '.claude/skills/README.md'), '# Ours\n');
+    await git(main, 'add', '-A');
+    await git(main, 'commit', '-qm', 'base');
+    const worktree = path.join(main, '.haive/worktrees/wt');
+    await git(main, 'worktree', 'add', '-q', worktree);
+    await writeFile(path.join(worktree, '.claude/skills/mine/SKILL.md'), '# edited by me\n');
+    await writeFile(path.join(worktree, '.claude/skills/mine/NOTES.md'), 'untracked\n');
+    await writeFile(path.join(worktree, '.claude/skills/README.md'), '# Ours, edited\n');
+    const fake = newDb();
+    fake.insert(schema.taskEvents, {
+      taskId: TASK_ID,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: ['.claude/skills'],
+        id: 'gone',
+        slugs: [],
+        skillHash: sha256Hex(normalizeContent(md('gone'))),
+      },
+    });
+
+    const out = (await skillSyncStep.apply(
+      ctxFor({ db: fake.db as unknown as StepContext['db'] }),
+      {
+        detected: detectStub({
+          worktreePath: worktree,
+          targets: [newTarget('boat-sync', 'Boat Catalogue Sync')],
+          removals: ['gone'],
+          skillTargetDirs: ['.claude/skills'],
+        }),
+        formValues: {},
+        agentMiningResults: [miningResult('boat-sync', skillJson('boat-sync'))],
+        iteration: 0,
+        previousIterations: [],
+      } as unknown as Parameters<typeof skillSyncStep.apply>[1],
+    )) as { committed: boolean };
+
+    expect(out.committed).toBe(true);
+    const names = await git(worktree, 'show', '--no-renames', '--name-status', '--format=', 'HEAD');
+    expect(names.trim().split('\n').sort()).toEqual([
+      'A\t.claude/skills/boat-sync/SKILL.md',
+      'A\t.claude/skills/boat-sync/sub-skills/alpha.md',
+      'A\t.claude/skills/boat-sync/sub-skills/beta.md',
+      'A\t.claude/skills/boat-sync/sub-skills/gamma.md',
+      'D\t.claude/skills/gone/SKILL.md',
+    ]);
+    const status = await git(worktree, 'status', '--porcelain', '-uall');
+    expect(status.trimEnd().split('\n').sort()).toEqual([
+      ' M .claude/skills/README.md',
+      ' M .claude/skills/mine/SKILL.md',
+      '?? .claude/skills/mine/NOTES.md',
+    ]);
+  });
+
+  it('commits an approved removal that a refused commit left behind, on a Retry', async () => {
+    const main = path.join(repo, 'main');
+    await mkdir(main);
+    await git(main, 'init', '-q');
+    const md = '---\nname: gone\ndescription: gone\n---\n\n# gone\n';
+    await writeSkillDir(main, '.claude/skills', 'gone', md);
+    await git(main, 'add', '-A');
+    await git(main, 'commit', '-qm', 'base');
+    const worktree = path.join(main, '.haive/worktrees/wt');
+    await git(main, 'worktree', 'add', '-q', worktree);
+    // What a refused commit leaves: the removal made, and not committed.
+    await rm(path.join(worktree, '.claude/skills/gone'), { recursive: true });
+    const fake = newDb();
+    fake.insert(schema.taskSteps, {
+      taskId: TASK_ID,
+      stepId: '11-phase-8-learning',
+      round: 0,
+      output: {
+        skillSync: { newUpdate: [], remove: [{ skillId: 'gone' }, { skillId: 'never-was' }] },
+      },
+    });
+    fake.insert(schema.taskSteps, {
+      taskId: TASK_ID,
+      stepId: '01-worktree-setup',
+      round: 0,
+      output: { worktreePath: worktree },
+    });
+    Object.assign((fake.db as unknown as { query: object }).query, {
+      cliProviders: { findMany: async () => [] },
+    });
+    const ctx = ctxFor({
+      db: fake.db as unknown as StepContext['db'],
+      repoPath: main,
+      workspacePath: worktree,
+    });
+
+    const detected = await skillSyncStep.detect!(ctx);
+    expect(detected.removals).toEqual(['gone']);
+    const out = await skillSyncStep.apply(ctx, {
+      detected,
+      formValues: {},
+      agentMiningResults: [],
+      iteration: 0,
+      previousIterations: [],
+    } as unknown as Parameters<typeof skillSyncStep.apply>[1]);
+
+    expect(out.committed).toBe(true);
+    expect(await git(worktree, 'show', '--name-status', '--format=', 'HEAD')).toContain(
+      'D\t.claude/skills/gone/SKILL.md',
+    );
+    expect(await git(worktree, 'status', '--porcelain', '-uall')).toBe('');
   });
 });
 

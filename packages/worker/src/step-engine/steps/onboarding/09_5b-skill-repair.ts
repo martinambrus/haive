@@ -19,17 +19,18 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, writeNoted } from './_stage-record.js';
+import { commitBytesOf, recordCommitBytes, recordSkillIndexWrite } from './_stage-record.js';
 import {
   codeSpan,
+  keptReadmeNote,
+  loadHaiveReadmeHashes,
   loadHaiveSkillHashes,
+  mayReplaceReadme,
+  replaceHaiveReadme,
   replaceHaiveSkill,
   whyNotHaives,
 } from './_skill-ownership.js';
-import { literal, writtenSkillPaths } from './_stage-paths.js';
-import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
-import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
-import { workspaceAnchor } from '../../../repo/worktree-paths.js';
+import { indexableSkillFiles } from './_stage-paths.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
 import {
   loadMiningScopeExcludeGlobs,
@@ -38,8 +39,10 @@ import {
 } from './_scope.js';
 import {
   collectShortFileTree,
+  diskIndexHash,
   hasSubSkills,
   listKbFiles,
+  loadBundleSkills,
   parseSkillEntries,
   sanitizeSkillId,
   sanitizeSubSkills,
@@ -51,7 +54,8 @@ import {
   checkSkill,
   listSkillDirs,
   loadBundleSkillIds,
-  parseSkillMarkdown,
+  readDiskSkillSummaries,
+  renderedSkillIssues,
 } from './09_6-skill-verification.js';
 
 const DEFAULT_PROJECT_SKILLS_DIR = '.claude/skills';
@@ -105,6 +109,8 @@ interface FailingSkill {
   bodyLen: string;
   /** True when maxSub/bodyLen were shrunk below baseline — drives the "emit smaller" note. */
   shrunk: boolean;
+  /** Restored from its bundle spec, never by an agent. */
+  bundle?: boolean;
 }
 
 /** A failing skill that is not, or no longer, only what Haive wrote: left as it is. */
@@ -152,6 +158,8 @@ interface SkillRepairApply {
   degradedNote?: string;
   /** Failing skills left untouched because Haive cannot show it wrote everything in them. */
   notRepaired?: NotRepairedSkill[];
+  /** Target dirs whose `README.md` was left because it is not Haive's. */
+  keptReadmeDirs?: string[];
   /* --- Content hashes of what this pass REWROTE, so the onboarding-artifact reset can tell a
    *  repaired file the user has since edited from one still holding what Haive put there, and
    *  move it aside instead of deleting it. These supersede 09_5's hashes for the same skill, the
@@ -281,67 +289,7 @@ function buildSkillRepairPrompt(opts: {
 /* README rebuild                                                      */
 /* ------------------------------------------------------------------ */
 
-/** Read every skill dir under `dir` and return {id, description} for the README index.
- *  `skillsReadmeMarkdown` only renders id + description in the table, so title is passed as
- *  the id (unused). Keeps the index consistent after a repair rewrites descriptions. */
-export async function readDiskSkillSummaries(
-  repoPath: string,
-  dir: string,
-): Promise<{ id: string; title: string; description: string }[]> {
-  const ids = await listSkillDirs(repoPath, dir);
-  const wa = workspaceAnchor(repoPath);
-  const parts = dir.split('/').filter((p) => p.length > 0);
-  const out: { id: string; title: string; description: string }[] = [];
-  for (const id of ids) {
-    // One anchored read: null covers absent, unreadable and reached-through-a-link alike, which is
-    // what the guard-plus-catch pair it replaces already treated as "skip this skill".
-    const text = await readTextNoFollow(
-      wa.anchor,
-      `${wa.prefix}${[...parts, id, 'SKILL.md'].join('/')}`,
-    );
-    if (text === null) continue;
-    const parsed = parseSkillMarkdown(text);
-    out.push({ id, title: id, description: parsed.description ?? id });
-  }
-  return out;
-}
-
-/** The `SKILL.md` paths 12-post-onboarding's commit will hold, by which the index lists skills:
- *  what HEAD tracks and what this task's 09_5 and 09_5b runs wrote. A skill of the person's that is
- *  neither would be linked by the committed index and missing from the commit. Null where the commit
- *  takes the whole tree (no usable repository) or HEAD gave no answer: every skill on disk. */
-async function indexableSkillFiles(
-  ctx: StepContext,
-  dirs: readonly string[],
-  repaired: readonly string[],
-): Promise<Set<string> | null> {
-  if ((await gitWorkspaceStatus(ctx.repoPath)) !== 'ok') return null;
-  const roots = literal(dirs.map((dir) => `${dir}/`));
-  const tree = await gitRun(ctx.repoPath, [
-    'ls-tree',
-    '-r',
-    '-z',
-    '--name-only',
-    'HEAD',
-    '--',
-    ...roots,
-  ]);
-  if (gitGaveNoAnswer(tree)) return null;
-  // A repository with no commit yet tracks nothing.
-  const files = new Set(tree.code === 0 ? tree.stdout.split('\0') : []);
-  const generated = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09_5-skill-generation');
-  for (const rel of writtenSkillPaths(generated?.output, null).files) files.add(rel);
-  const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
-    ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
-    return [];
-  });
-  for (const { id, dirs: written } of recorded) {
-    for (const dir of written) files.add(`${dir}/${id}/SKILL.md`);
-  }
-  // This run's own, whether or not their record landed.
-  for (const dir of dirs) for (const id of repaired) files.add(`${dir}/${id}/SKILL.md`);
-  return files;
-}
+export { readDiskSkillSummaries };
 
 /* ------------------------------------------------------------------ */
 /* Step definition                                                     */
@@ -439,6 +387,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         issues,
         skillMdExcerpt: excerpt,
         ...computeRepairSize(issues, ctx.round),
+        ...(bundleSkillIds.has(skillId) ? { bundle: true } : {}),
       });
     }
     failingSkills.sort((a, b) => a.skillId.localeCompare(b.skillId));
@@ -496,7 +445,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       if (primary === undefined) return [];
       const fileTree = det.__fileTree ?? '';
       return det.failingSkills
-        .filter((entry) => isSkillPathId(entry.skillId))
+        .filter((entry) => isSkillPathId(entry.skillId) && !entry.bundle)
         .map((f) => ({
           agentId: f.skillId.slice(0, 120),
           agentTitle: f.skillId,
@@ -549,7 +498,32 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     // Per-skill view for the loss note. `stillFailing` is carried to 09_6 for the user to
     // act on, but the step itself still ends green — the note is what says so on the step.
     const outcomes: MinedAgentOutcome[] = [];
+    // Read now, not at detect: the bundle may have changed since. The last spec of an id wins,
+    // as in 09_5.
+    const bundleIds = await loadBundleSkillIds(ctx);
+    const bundleSpecs = new Map((await loadBundleSkills(ctx)).map((s) => [s.id, s]));
+    const restored: string[] = [];
+    const unreadable: string[] = [];
+    const sourceFails: string[] = [];
+    // A bundle skill left unrestored: one that is not Haive's is reported as that first.
+    const leaveBundle = async (failing: FailingSkill, into: string[]): Promise<void> => {
+      const reason = await whyNotHaives(
+        ctx.repoPath,
+        targetDirs,
+        failing.skillId,
+        await loadHaiveSkillHashes(ctx.db, ctx.taskId),
+      );
+      if (reason !== null) {
+        refused.push({ skillId: failing.skillId, reason, issues: failing.issues });
+        return;
+      }
+      stillFailing.push(failing.skillId);
+      into.push(failing.skillId);
+    };
 
+    // Before the first write: what each index must hold to have nobody's edit in it.
+    const diskIndexes = new Map<string, string | undefined>();
+    for (const dir of targetDirs) diskIndexes.set(dir, await diskIndexHash(ctx.repoPath, dir));
     for (const failing of detected.failingSkills) {
       // The id is a directory name below, removed and rewritten: a stored one may name git data.
       if (!isSkillPathId(failing.skillId)) {
@@ -562,32 +536,43 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         });
         continue;
       }
-      const res = results.find((r) => r.agentId === failing.skillId.slice(0, 120));
-      const entries =
-        res && res.status === 'done' ? parseSkillEntries(res.output ?? res.rawOutput) : [];
-      // Prefer the entry whose id matches; fall back to the single returned skill.
-      const match =
-        entries.find((e) => sanitizeSkillId(e.id) === failing.skillId) ?? entries[0] ?? null;
-      // No valid, sub-skill-bearing repair → leave the broken skill in place for 09_6.
-      if (!match || !hasSubSkills(match)) {
-        stillFailing.push(failing.skillId);
+      const isBundle = failing.bundle === true || bundleIds.has(failing.skillId);
+      let entry: SkillEntry;
+      if (isBundle) {
+        const spec = bundleSpecs.get(failing.skillId);
+        if (!spec) {
+          await leaveBundle(failing, unreadable);
+          continue;
+        }
+        entry = spec;
+      } else {
+        const res = results.find((r) => r.agentId === failing.skillId.slice(0, 120));
+        const entries =
+          res && res.status === 'done' ? parseSkillEntries(res.output ?? res.rawOutput) : [];
+        // Prefer the entry whose id matches; fall back to the single returned skill.
+        const match =
+          entries.find((e) => sanitizeSkillId(e.id) === failing.skillId) ?? entries[0] ?? null;
+        // No valid, sub-skill-bearing repair → leave the broken skill in place for 09_6.
+        if (!match || !hasSubSkills(match)) {
+          stillFailing.push(failing.skillId);
+          outcomes.push({
+            agentId: failing.skillId,
+            agentTitle: null,
+            status: 'failed',
+            errorMessage:
+              res?.errorMessage ?? (res ? 'no usable repair in the reply' : 'not dispatched'),
+          });
+          continue;
+        }
         outcomes.push({
           agentId: failing.skillId,
           agentTitle: null,
-          status: 'failed',
-          errorMessage:
-            res?.errorMessage ?? (res ? 'no usable repair in the reply' : 'not dispatched'),
+          status: 'done',
+          errorMessage: null,
         });
-        continue;
+        // Force the id to the on-disk dir name so a stray agent rename can't misplace the write.
+        entry = { ...match, id: failing.skillId };
       }
-      outcomes.push({
-        agentId: failing.skillId,
-        agentTitle: null,
-        status: 'done',
-        errorMessage: null,
-      });
-      // Force the id to the on-disk dir name so a stray agent rename can't misplace the write.
-      const entry: SkillEntry = { ...match, id: failing.skillId };
       const skillMd = skillToMarkdown(entry);
       const subs = sanitizeSubSkills(entry);
       // Rendered ONCE, above the dir loop, in the same shape 09_5 uses. It used to be built
@@ -603,6 +588,11 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
+      // Restoring bytes that fail the check would only fail verification again.
+      if (isBundle && renderedSkillIssues(skillMd, renderedSubs).length > 0) {
+        await leaveBundle(failing, sourceFails);
+        continue;
+      }
       // Asked again here, with fresh records: a person may have edited while the agent ran.
       const { written, left } = await replaceHaiveSkill(
         ctx,
@@ -617,12 +607,16 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       // A save that landed while the new trees went in: repaired elsewhere, so only a caveat.
       if (left !== null) savedNotes.push(`${codeSpan(failing.skillId)}: ${left}.`);
       repaired.push(failing.skillId);
+      if (isBundle) restored.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
       repairedHashes[failing.skillId] = skillHash;
       if (renderedSubs.length > 0) repairedSubSkillHashes[failing.skillId] = subHashes;
     }
 
     // Rebuild the README index from the current on-disk set so descriptions stay in sync.
+    const keptReadmeDirs: string[] = [];
+    let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+    const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (repaired.length > 0) {
       const indexable = await indexableSkillFiles(ctx, targetDirs, repaired);
       for (const dir of targetDirs) {
@@ -639,8 +633,21 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Per dir on BOTH counts: the render interpolates the directory, and `summaries` is
         // re-read from that directory's own tree.
         const readme = skillsReadmeMarkdown(summaries, dir);
-        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5b');
-        repairedReadmeHashes[dir] = sha256Hex(normalizeContent(readme));
+        const previous = [diskIndexes.get(dir)];
+        if (!(await mayReplaceReadme(ctx.repoPath, dir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(dir);
+          continue;
+        }
+        const readmeHash = sha256Hex(normalizeContent(readme));
+        await recordSkillIndexWrite(ctx, dir, readmeHash);
+        // Judged again on the file replaced: one saved since the check stays.
+        if (!(await replaceHaiveReadme(ctx.repoPath, dir, readme, knownReadmes, previous))) {
+          keptReadmeDirs.push(dir);
+          continue;
+        }
+        const readmeRel = [...parts, 'README.md'].join('/');
+        await recordCommitBytes(ctx, readmeRel, commitBytesOf(readme), '09_5b');
+        repairedReadmeHashes[dir] = readmeHash;
       }
     }
 
@@ -661,8 +668,19 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
             .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
             .join('; ')}`
         : '';
+    const notRestored = [
+      ...unreadable.map((id) => `${codeSpan(id)} (its bundle source cannot be read)`),
+      ...sourceFails.map((id) => `${codeSpan(id)} (bundle source fails verification: left as is)`),
+    ];
     const degradedNote =
-      [refusalNote, miningLossNote('skill repair', outcomes), notRepairedNote, ...savedNotes]
+      [
+        refusalNote,
+        miningLossNote('skill repair', outcomes),
+        notRepairedNote,
+        ...savedNotes,
+        notRestored.length > 0 ? `Not restored: ${notRestored.join('; ')}.` : '',
+        keptReadmeNote(keptReadmeDirs),
+      ]
         .filter(Boolean)
         .join(' ') || undefined;
     // Lifted verbatim into the step's "What the agent did" panel by `resolveCuratedSummary`, so
@@ -673,6 +691,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
     const summary =
       `Repaired ${repaired.length} of ${attempted + detectedNotRepaired.length} failing skill(s).` +
       (notRepaired.length > 0 ? ` ${notRepaired.length} not written by Haive: not repaired.` : '') +
+      (restored.length > 0 ? ` ${restored.length} restored from their bundle source.` : '') +
       (stillFailing.length > 0
         ? ` ${stillFailing.length} still need attention and are left on disk as they were.`
         : '');
@@ -685,6 +704,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
       attempted,
       ...(degradedNote ? { degradedNote } : {}),
       ...(notRepaired.length > 0 ? { notRepaired } : {}),
+      ...(keptReadmeDirs.length > 0 ? { keptReadmeDirs } : {}),
       // After `degradedNote`, so the summariser's 4000-char slice cuts the hashes and keeps the
       // note a person actually reads.
       ...(Object.keys(repairedHashes).length > 0 ? { repairedHashes } : {}),

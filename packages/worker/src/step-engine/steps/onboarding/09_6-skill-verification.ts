@@ -178,6 +178,31 @@ export async function listSkillDirs(repo: string, skillsDir: string): Promise<st
     .sort();
 }
 
+/** Read every skill dir under `dir` and return {id, description} for the README index.
+ *  `skillsReadmeMarkdown` only renders id + description in the table, so title is passed as
+ *  the id (unused). Keeps the index consistent after a repair rewrites descriptions. */
+export async function readDiskSkillSummaries(
+  repoPath: string,
+  dir: string,
+): Promise<{ id: string; title: string; description: string }[]> {
+  const ids = await listSkillDirs(repoPath, dir);
+  const wa = workspaceAnchor(repoPath);
+  const parts = dir.split('/').filter((p) => p.length > 0);
+  const out: { id: string; title: string; description: string }[] = [];
+  for (const id of ids) {
+    // One anchored read: null covers absent, unreadable and reached-through-a-link alike, which is
+    // what the guard-plus-catch pair it replaces already treated as "skip this skill".
+    const text = await readTextNoFollow(
+      wa.anchor,
+      `${wa.prefix}${[...parts, id, 'SKILL.md'].join('/')}`,
+    );
+    if (text === null) continue;
+    const parsed = parseSkillMarkdown(text);
+    out.push({ id, title: id, description: parsed.description ?? id });
+  }
+  return out;
+}
+
 /** List *.md leaf docs under <skillsDir>/<id>/sub-skills/. Returns [] when the dir
  *  is absent (→ the deficiency signal). Sorted for stable check ordering. */
 async function listSubSkillFiles(
@@ -206,25 +231,54 @@ async function listSubSkillFiles(
 async function checkSubSkillFile(repo: string, rel: string, fileName: string): Promise<string[]> {
   const text = await readTextNoFollow(repo, rel);
   if (text === null) {
-    return [`sub-skills/${fileName}: read failed (absent, unreadable, or reached through a link)`];
+    const name = codeSpan(`sub-skills/${fileName}`);
+    return [`${name}: read failed (absent, unreadable, or reached through a link)`];
   }
-  if (text.trim().length === 0) return [`sub-skills/${fileName}: empty`];
+  return subSkillIssues(text, fileName);
+}
+
+/** The issues of a leaf doc's own text. */
+function subSkillIssues(text: string, fileName: string): string[] {
+  const name = codeSpan(`sub-skills/${fileName}`);
+  if (text.trim().length === 0) return [`${name}: empty`];
   const issues: string[] = [];
   const parsed = parseSkillMarkdown(text);
-  if (!parsed.name) issues.push(`sub-skills/${fileName}: frontmatter missing name`);
-  if (!parsed.description) issues.push(`sub-skills/${fileName}: frontmatter missing description`);
-  if (!parsed.hasTitle) issues.push(`sub-skills/${fileName}: missing level-1 title heading`);
+  if (!parsed.name) issues.push(`${name}: frontmatter missing name`);
+  if (!parsed.description) issues.push(`${name}: frontmatter missing description`);
+  if (!parsed.hasTitle) issues.push(`${name}: missing level-1 title heading`);
   if (!/^##\s+Identification\b/m.test(text)) {
-    issues.push(`sub-skills/${fileName}: missing ## Identification section`);
+    issues.push(`${name}: missing ## Identification section`);
   }
   // Body floor: everything after the frontmatter (title + Identification + body)
   // must carry real content. A stub/truncated leaf collapses well under this; a
   // real 100-250 line sub-skill is far above it, so no false positives.
   const afterFrontmatter = text.replace(FRONTMATTER_RE, '').trim();
   if (afterFrontmatter.length < 80) {
-    issues.push(`sub-skills/${fileName}: body is empty or truncated`);
+    issues.push(`${name}: body is empty or truncated`);
   }
   return issues;
+}
+
+/** The issues of a SKILL.md's own text. */
+function skillMdIssues(text: string): string[] {
+  const issues: string[] = [];
+  const parsed = parseSkillMarkdown(text);
+  if (!parsed.name) issues.push('frontmatter missing name');
+  if (!parsed.description) issues.push('frontmatter missing description');
+  if (!parsed.hasTitle) issues.push('missing level-1 title heading');
+  if (!parsed.hasOverviewSection) issues.push('missing ## Overview section');
+  return issues;
+}
+
+/** What `checkSkill` would find in a bundle skill holding exactly these bytes. */
+export function renderedSkillIssues(
+  skillMd: string,
+  subSkills: readonly { slug: string; content: string }[],
+): string[] {
+  return [
+    ...skillMdIssues(skillMd),
+    ...subSkills.flatMap((s) => subSkillIssues(s.content, `${s.slug}.md`)),
+  ];
 }
 
 export async function checkSkill(
@@ -263,12 +317,7 @@ export async function checkSkill(
       subSkillCount: 0,
     };
   }
-  const issues: string[] = [];
-  const parsed = parseSkillMarkdown(text);
-  if (!parsed.name) issues.push('frontmatter missing name');
-  if (!parsed.description) issues.push('frontmatter missing description');
-  if (!parsed.hasTitle) issues.push('missing level-1 title heading');
-  if (!parsed.hasOverviewSection) issues.push('missing ## Overview section');
+  const issues = skillMdIssues(text);
 
   const subSkillFiles = await listSubSkillFiles(repo, skillsDir, skillId);
   const subSkillCount = subSkillFiles.length;
@@ -463,7 +512,7 @@ export const skillVerificationStep: StepDefinition<
       (check) => !absentIds.has(check.skillId) && !keptIds.has(check.skillId),
     );
     const body = failing
-      .map((c) => `- \`${c.skillsDir}/${c.skillId}\` — ${c.issues.join('; ')}`)
+      .map((c) => `- ${codeSpan(`${c.skillsDir}/${c.skillId}`)} — ${c.issues.join('; ')}`)
       .join('\n');
     const infoSections: InfoSection[] = [
       {
@@ -491,7 +540,7 @@ export const skillVerificationStep: StepDefinition<
             return `- ${codeSpan(skillId)}: not written by Haive: not repaired (${reason}). Fails: ${issues.join('; ')}`;
           }),
           '',
-          'Regenerate can write over a skill of the same name.',
+          'Regenerate leaves them as they are.',
         ].join('\n'),
         defaultOpen: true,
       });

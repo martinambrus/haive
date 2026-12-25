@@ -61,7 +61,9 @@ skill and destination written (`onboarding.skill_writes`, `loadSkillWriteRows`),
 epoch on the record's own time and replayed among the step rows in write order. A record claims its
 skill's files by the hashes it carries, and a repair's retires the earlier claims as its step row
 does. One without hashes (written before records carried them) claims nothing: a claim by path alone
-would delete a file the user has edited since. No record claims the index README.
+would delete a file the user has edited since. No record claims the index README. A step that left
+an index alone because Haive did not write it lists it in `keptReadmeDirs`, and the reset drops its
+claim on that path: a claim without a hash would delete the file.
 
 Provenance is scoped to runs that started after `repositories.onboarding_reset_at` (migration
 0161). A reset supersedes artifact rows but CANNOT touch `task_steps`, so an older run's
@@ -146,7 +148,9 @@ indistinguishable in production, and a gate nobody can measure is a gate nobody 
 07, `09_5-skill-generation` and `09_5b-skill-repair` all record hashes. `11d-skill-sync` does NOT,
 and must not simply follow: it writes into the task's WORKTREE and those bytes reach the root
 through a git merge with AI conflict resolution, so a mismatch there is evidence that a merge
-happened, not that anyone edited anything. Its claims stay path-only.
+happened, not that anyone edited anything. Its claims stay path-only. 11d does record the hashes of
+what it writes, in `skill.ownership`, for the skill writers' ownership check alone
+([Onboarding template versioning](onboarding-upgrades.md)); the reset never reads that event.
 
 **The skill tables are TOP-LEVEL and keyed by id, never carried on `written[]`.** 09_5's
 `written[]` round-trips through `task_steps.iterations`, which is `jsonb`, and jsonb NORMALISES
