@@ -147,7 +147,9 @@ describe('gate sensitive-path attention', () => {
       logger: { warn: vi.fn() },
     } as unknown as StepContext;
     const data = await loadGateAttention(ctx);
-    expect(readChangedFiles).toHaveBeenCalledWith('/task', 'main');
+    expect(readChangedFiles).toHaveBeenCalledWith('/task', 'main', undefined, {
+      ignoreSubmodules: 'none',
+    });
     expect(data.groups.flatMap((g) => g.files)).toEqual(['.github/workflows/old.yml', '.env']);
   });
 
@@ -166,6 +168,7 @@ describe('gate sensitive-path attention', () => {
       { policy, resolvedBase: 'a'.repeat(40) },
     );
     expect(readChangedFiles).toHaveBeenCalledWith('/task', 'main', undefined, {
+      ignoreSubmodules: 'none',
       resolvedBase: 'a'.repeat(40),
     });
     expect(taskSecretMaskPolicy).not.toHaveBeenCalled();

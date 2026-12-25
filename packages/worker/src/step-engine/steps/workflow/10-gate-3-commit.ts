@@ -410,12 +410,15 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           () => ctx.throwIfCancelled(),
         )
       : undefined;
+    // Every read of what will be committed overrides `submodule.<name>.ignore`: the add stages a
+    // submodule move that setting hides from status.
     const status = await gitRun(workspacePath, [
       '--no-optional-locks',
       'status',
       '--porcelain',
       '-z',
       '--untracked-files=all',
+      '--ignore-submodules=none',
     ]);
     if (status.code !== 0) {
       throw new Error(
@@ -434,7 +437,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     } catch (err) {
       ctx.logger.warn({ err }, 'failed to find unregistered nested repositories');
     }
-    const diffStat = await gitRun(workspacePath, ['diff', '--stat', 'HEAD']);
+    const diffStat = await gitRun(workspacePath, [
+      'diff',
+      '--stat',
+      '--ignore-submodules=none',
+      'HEAD',
+    ]);
     const summary =
       diffStat.stdout.trim().length > 0
         ? diffStat.stdout.trim().slice(0, 3000)
@@ -457,7 +465,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     }
     if (dirtyFiles > 0) {
       try {
-        const res = await buildCommitDiffArtifact(workspacePath, gitRun);
+        const res = await buildCommitDiffArtifact(workspacePath, gitRun, {
+          ignoreSubmodules: 'none',
+        });
         diffArtifactPath = res.artifactPath;
         changedFileCount = res.changedFileCount;
         diffArtifactTruncated = res.truncated;
@@ -802,6 +812,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       '--porcelain',
       '-z',
       '-uall',
+      '--ignore-submodules=none',
     ]);
     if (status.code !== 0) throw new Error(`git status failed: ${status.stderr || status.stdout}`);
     const excludedRepositories = await unbornRepositories(workspace, status.stdout);

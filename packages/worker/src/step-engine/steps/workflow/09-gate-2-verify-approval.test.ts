@@ -2036,7 +2036,9 @@ describe('gate-2 verification results read from 08', () => {
       { category: 'CI workflows', files: ['.github/workflows/ci.yml'] },
       { category: 'Database migrations', files: ['db/migrations/1.sql'] },
     ]);
-    expect(m.readChangedFiles).toHaveBeenCalledWith('/task', 'main');
+    expect(m.readChangedFiles).toHaveBeenCalledWith('/task', 'main', undefined, {
+      ignoreSubmodules: 'none',
+    });
     const row = gate2VerifyApprovalStep.form!(context, detected)!.statusSummary?.find(
       (r) => r.label === 'Sensitive paths',
     );

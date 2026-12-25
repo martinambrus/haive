@@ -67,6 +67,7 @@ async function readStagedRemovals(workspace: string): Promise<Set<string> | null
       '--diff-filter=D',
       '--no-renames',
       '--no-ext-diff',
+      '--ignore-submodules=none',
       '-z',
       '--',
       ...stagePathspec(),

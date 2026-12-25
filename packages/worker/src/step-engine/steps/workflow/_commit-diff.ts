@@ -282,10 +282,13 @@ export async function buildFileEntry(
  *  `<workspacePath>/.haive/gate3-diff.json`. The changed-file set comes from
  *  `git status --porcelain -z --untracked-files=all` (the exact set `git add -A` will commit,
  *  including untracked files that `git diff HEAD` omits). Old content is read
- *  from the HEAD blob (a submodule's from its tree entry), new content from the working tree. */
+ *  from the HEAD blob (a submodule's from its tree entry), new content from the working tree.
+ *  `ignoreSubmodules: 'none'` also lists a submodule move status is told to ignore, which
+ *  `git add -A` stages; Run app leaves it out, as the tree it commits is pinned from plain status. */
 export async function buildCommitDiffArtifact(
   workspacePath: string,
   gitRun: GitRun,
+  options: { ignoreSubmodules?: 'none' } = {},
 ): Promise<CommitDiffResult> {
   // Anchored at the repository root, not the worktree this is handed — see `workspaceAnchor`.
   const wa = workspaceAnchor(workspacePath);
@@ -297,6 +300,7 @@ export async function buildCommitDiffArtifact(
     // Otherwise git groups an untracked directory into one entry ("?? dir/"),
     // which is not a readable file and would leave its entire diff empty.
     '--untracked-files=all',
+    ...(options.ignoreSubmodules === 'none' ? ['--ignore-submodules=none'] : []),
   ]);
   if (statusRes.code !== 0) {
     // Preserve the status error even if clearing the stale artifact fails.
