@@ -4,5 +4,5 @@
  *  file changes, update its hash here (earlier captured corpora then refuse to restore, as they must). */
 export const RECIPE_SOURCE_HASHES = {
   collector: 'a75e1b3a7d57813cceaac6a8c7d6fdcdc5ddc0703be41625056af05be57d0a8d',
-  chunker: '67272983e046df8dfe96db62c8ad4d6b7e31d7197a719d442ae7b829b44f74a9',
+  chunker: 'b4d54fdc75242d6d18c2f3194622b5e2c3a58c5f4b1ca8f3d4b6533475be339b',
 } as const;

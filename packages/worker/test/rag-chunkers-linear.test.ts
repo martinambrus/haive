@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   JSX_PROBE_CHARS_BASE,
   JSX_PROBE_CHARS_PER_CHAR,
+  chunkSection,
   extractCodeSections,
+  extractMarkdownSections,
   jsxProbeBudget,
   maskNonCode,
 } from '../src/step-engine/steps/onboarding/_rag-chunkers.js';
@@ -325,6 +327,54 @@ describe('the Ruby endless-method walk', () => {
     ],
   ])('reads %s as before', (_name, src, expected) => {
     expect(sections(src, 'a.rb')).toEqual(expected);
+  });
+});
+
+describe('the chunking stage on text that once took quadratic time', () => {
+  it('scales linearly over a heading with a long space run before a line separator', () => {
+    expectLinear(
+      5_000,
+      (chars) => void extractMarkdownSections('# ' + ' '.repeat(chars) + 'x\u2028y', 'a.md'),
+      8,
+    );
+  });
+
+  it('scales linearly over one long line with no sentence break', () => {
+    const run = (chars: number) =>
+      void chunkSection({ sectionId: 's', content: rep('ab', chars), breadcrumb: [] });
+    expectLinear(250_000, run, 8);
+  });
+
+  it('scales linearly over Ruby modules that never close', () => {
+    const build = (n: number) => rep('module A\n', n / 2) + rep('def a\nend\n', n / 2);
+    expectLinear(10_000, (chars) => void extractCodeSections(build(chars), 'a.rb'), 8);
+  });
+
+  it('names the innermost 32 modules around a Ruby method', () => {
+    const names = Array.from({ length: 33 }, (_, i) => `M${i}`);
+    const src = `${names.map((name) => `module ${name}`).join('\n')}\ndef a\nend\n`;
+    const section = extractCodeSections(src, 'a.rb').find((s) => s.sectionId === 'function-a');
+    expect(section?.breadcrumb).toEqual([
+      ...names.slice(1).map((name) => `module ${name}`),
+      'function a',
+    ]);
+  });
+
+  // Expected values are what the pattern these headings were read with produced.
+  it.each<[string, string, string[][]]>([
+    ['a line separator in a title', '# a\u2028b\ntext', [['intro', '']]],
+    ['a heading of spaces only', '##   \nbody', [['', '']]],
+    ['a separator within the space run', '# \u2028 x\nbody', [['x', 'x']]],
+    ['a separator right after the mark', '#\u2029x', [['x', 'x']]],
+    ['a trailing separator', '# x\u2028', [['intro', '']]],
+    ['a fourth-level heading', '#### deep\nb', [['intro', '']]],
+    ['a title with inner spaces', '## Two  words ', [['two-words', 'Two  words']]],
+  ])('reads %s as before', (_name, md, expected) => {
+    const read = extractMarkdownSections(md, 'a.md').map((s) => [
+      s.sectionId,
+      s.breadcrumb.join(' > '),
+    ]);
+    expect(read).toEqual(expected);
   });
 });
 

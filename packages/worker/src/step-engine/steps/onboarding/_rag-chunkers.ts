@@ -175,7 +175,17 @@ function uniqueSectionIds(sections: RagSection[]): RagSection[] {
 /* Markdown section extraction                                         */
 /* ------------------------------------------------------------------ */
 
-const HEADING_RE = /^(#{1,3})\s+(.+)$/;
+/** A heading line of level 1 to 3: the marks, a space, then a title with no U+2028 or U+2029. Read
+ *  by hand, as a pattern for it backtracks over every split of a long space run before one. */
+function headingOf(line: string): { level: number; title: string } | null {
+  const level = /^#{1,3}/.exec(line)?.[0].length ?? 0;
+  const rest = line.slice(level);
+  const space = rest.length - rest.trimStart().length;
+  const separator = Math.max(rest.lastIndexOf('\u2028'), rest.lastIndexOf('\u2029'));
+  // The title starts after the separators, within the space run, and keeps at least one character.
+  if (level === 0 || Math.max(1, separator + 1) > Math.min(space, rest.length - 1)) return null;
+  return { level, title: rest.trim() };
+}
 
 /** True when a block of markdown holds nothing but its own heading — an H1 whose
  *  first child is an H2, or a heading at EOF.
@@ -192,7 +202,7 @@ const HEADING_RE = /^(#{1,3})\s+(.+)$/;
  *  parent heading in its breadcrumb, and therefore in its chunk context header. */
 export function isHeadingOnlyMarkdown(text: string): boolean {
   const lines = text.split(/\r\n|[\r\n]/).filter((l) => l.trim().length > 0);
-  return lines.length === 1 && HEADING_RE.test(lines[0]!.trim());
+  return lines.length === 1 && headingOf(lines[0]!.trim()) !== null;
 }
 
 /** Chunk-level counterpart: a STORED chunk carries the `[context header]` line
@@ -230,11 +240,10 @@ export function extractMarkdownSections(content: string, filePath: string): RagS
   };
 
   for (const [index, line] of lines.entries()) {
-    const m = HEADING_RE.exec(line);
-    if (m) {
+    const heading = headingOf(line);
+    if (heading) {
       flush(offsets[index]!);
-      const level = m[1]!.length;
-      const title = m[2]!.trim();
+      const { level, title } = heading;
       stack[level - 1] = title;
       for (let deeper = level; deeper < stack.length; deeper += 1) stack[deeper] = undefined;
       currentId = safeSectionId(slugifyHeading(title));
@@ -2238,6 +2247,10 @@ function rubyExpressionEnd(
   return content.length;
 }
 
+/** Modules named in a breadcrumb, the innermost kept: modules that never close would otherwise put
+ *  every one of them on every method. */
+const MAX_MODULE_DEPTH = 32;
+
 /** Ruby's module is ancestry, while classes keep their established whole-class section.
  *  Indentation bounds these heuristic ranges; an endless def has no closing end of its own. */
 function rubyRanges(content: string): SectionRange[] {
@@ -2310,7 +2323,10 @@ function rubyRanges(content: string): SectionRange[] {
       sectionId: `${kind}-${name}`,
       start: offsets[startLine]!,
       end: offsets[i] ?? content.length,
-      breadcrumb: [...modules.map((owner) => `module ${owner.name}`), `${kind} ${name}`],
+      breadcrumb: [
+        ...modules.slice(-MAX_MODULE_DEPTH).map((owner) => `module ${owner.name}`),
+        `${kind} ${name}`,
+      ],
     });
   }
   return ranges;
@@ -2630,8 +2646,11 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
       if (paragraph && paragraph[0] > start + maxSize / 2) splitAt = paragraph[1];
       else if (line && line[0] > start + maxSize / 2) splitAt = line[1];
       else {
-        const sentBreak = trimmed.lastIndexOf('. ', end);
-        if (sentBreak > start + maxSize / 2) splitAt = sentBreak + 2;
+        // Searched only where it may cut: a backward search of the whole text from each chunk is
+        // quadratic on one long line.
+        const from = Math.floor(start + maxSize / 2) + 1;
+        const sentBreak = trimmed.slice(from, end + 2).lastIndexOf('. ');
+        if (sentBreak >= 0) splitAt = from + sentBreak + 2;
       }
       // Never put half of a CRLF on either side of a cut.
       if (trimmed[splitAt - 1] === '\r' && trimmed[splitAt] === '\n') splitAt -= 1;
