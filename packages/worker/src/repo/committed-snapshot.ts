@@ -33,7 +33,7 @@ export const SNAPSHOT_LIMITS = {
   timeoutMs: 300_000,
 };
 export class CommittedSnapshotError extends Error {
-  readonly refusal?: CommittedSnapshotRefusal;
+  declare readonly refusal?: CommittedSnapshotRefusal;
   constructor(cause?: unknown, message?: string, refusal?: CommittedSnapshotRefusal) {
     super(
       message ??
@@ -41,7 +41,8 @@ export class CommittedSnapshotError extends Error {
       { cause },
     );
     this.name = 'CommittedSnapshotError';
-    this.refusal = refusal;
+    // Not enumerable: a log serializer would copy a path as long as the repository makes it.
+    Object.defineProperty(this, 'refusal', { value: refusal });
   }
 }
 /** Repository names reach messages: quoted, escaped onto one line and capped. */
@@ -80,7 +81,7 @@ function refused(
       `the git object for ${named ?? 'the commit or root tree'} is over the limit of ${shownBytes(max)}`,
     inventory_limit: () => `the file inventory is over the limit of ${shownBytes(max)}`,
     unsupported_entry: () => `${named} has an unsupported git file mode`,
-    invalid_name: () => `${named} is not an allowed file name`,
+    invalid_name: () => `${named ?? 'an entry with an empty name'} is not an allowed file name`,
     invalid_object: () =>
       `the git object for ${named ?? 'the commit or root tree'} is missing, malformed or corrupt`,
     tree_changed: () =>
@@ -155,7 +156,14 @@ function snapshotFailure(error: unknown, taskId: string, refs: object): Error {
     ids.commitOid = commitOid;
   const refusal = error instanceof CommittedSnapshotError ? error.refusal : undefined;
   log.warn(
-    { err: serializeError(error), taskId, ...ids, ...(refusal ? { refusal } : {}) },
+    {
+      err: serializeError(error),
+      taskId,
+      ...ids,
+      ...(refusal
+        ? { refusal: { ...refusal, ...(refusal.path ? { path: shownPath(refusal.path) } : {}) } }
+        : {}),
+    },
     'Committed snapshot resolution failed',
   );
   return new CommittedSnapshotError(error, refusal ? (error as Error).message : undefined, refusal);
@@ -339,7 +347,8 @@ async function inventory(
         nul = raw.indexOf(0, space + 1);
       if (space < pos || nul < space || nul + 1 + oid.length / 2 > raw.length)
         throw refused('invalid_object', directory);
-      const mode = raw.subarray(pos, space).toString('ascii');
+      // `ascii` drops the high bit, which would read a malformed mode as a real one.
+      const mode = raw.subarray(pos, space).toString('latin1');
       const nameBytes = raw.subarray(space + 1, nul),
         name = nameBytes.toString('utf8');
       const rel = prefix + name;
@@ -350,6 +359,9 @@ async function inventory(
       names.add(name);
       const child = raw.subarray(nul + 1, nul + 1 + oid.length / 2).toString('hex');
       pos = nul + 1 + oid.length / 2;
+      // No file system here holds a longer name. An omitted link is never written, so it may.
+      if (nameBytes.length > 255 && ['40000', '100644', '100755'].includes(mode))
+        throw refused('invalid_name', rel);
       if (mode === '40000') {
         await tree(child, rel + '/', depth + 1);
         continue;

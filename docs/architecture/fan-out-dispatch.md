@@ -42,9 +42,9 @@ left out of the tree and of `tracked`, so no link reaches the mount, and are lis
 (tree-relative path, `symlink` or `submodule`) on the resolved snapshot and in the inventory. Their
 objects are not read, but each counts against the entry limit. The inventory has the key only when
 the list is non-empty, so one issued before omissions existed still matches byte for byte.
-Unsupported modes, traversal, Git metadata paths, a name repeated in one tree and alternate object
-stores refuse visibly. A shallow clone is supported when its pinned commit, tree and blobs are
-present; no history traversal is needed.
+Unsupported modes, traversal, Git metadata paths, a name repeated in one tree, a file or directory
+name over 255 bytes and alternate object stores refuse visibly. A shallow clone is supported when its
+pinned commit, tree and blobs are present; no history traversal is needed.
 
 Every reservation, link, refusal and queue payload carries both refs. Both row-only recovery
 paths, wave recovery, human reruns, timeout rerolls and orphan redelivery preserve the recorded

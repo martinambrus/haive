@@ -118,6 +118,12 @@ describe('interpretCliFailure: self-identified kills keep their headline', () =>
     expect(isCliPreemptionFailure({ errorMessage: message })).toBe(false);
   });
 
+  it('reads no marker phrase out of a file name a snapshot refusal quotes', () => {
+    const message =
+      'SNAPSHOT_INVALID: Committed snapshot refused: "stream ended prematurely" has an unsupported git file mode.';
+    expect(isTransientCliFailure({ exitCode: -1, errorMessage: message })).toBe(false);
+  });
+
   it('a preempted run is transient, so the existing recovery re-dispatches it', () => {
     const message = interpretCliFailure(killed(`${CLI_PREEMPTED_HEADLINE}.`), null);
     expect(isTransientCliFailure({ exitCode: 137, errorMessage: message })).toBe(true);

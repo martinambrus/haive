@@ -469,7 +469,18 @@ describe('owned committed snapshot', () => {
     const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, options()))!.target;
     expect(view.omissions).toEqual([]);
     const body = await readFile(join(dirname(view.workerRoot), 'inventory.json'), 'utf8');
-    expect(Object.keys(JSON.parse(body))).not.toContain('omissions');
+    // Resolve compares the stored body byte for byte, so its keys and their order are fixed.
+    const stored = JSON.parse(body) as { entries: object[] };
+    expect(Object.keys(stored)).toEqual([
+      'version',
+      'userId',
+      'repositoryId',
+      'taskId',
+      'commitOid',
+      'treeOid',
+      'entries',
+    ]);
+    expect(Object.keys(stored.entries[0]!)).toEqual(['path', 'oid', 'mode', 'size']);
   });
   describe('a refused tree', () => {
     let copy: string;
@@ -534,21 +545,59 @@ describe('owned committed snapshot', () => {
       const name = 'a\nb\u2028c\u202ed\u009be';
       const logged = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       const error = await refused(rawTree(copy, [{ mode: '100600', name, oid: blob }]));
+      const shown = '"a\\nb\\u2028c\\u202ed\\u009be"';
       expect(logged).toHaveBeenCalledWith(
-        expect.objectContaining({ refusal: { code: 'unsupported_entry', path: name } }),
+        expect.objectContaining({ refusal: { code: 'unsupported_entry', path: shown } }),
         expect.any(String),
       );
       logged.mockRestore();
       expect(error.refusal).toEqual({ code: 'unsupported_entry', path: name });
-      expect(error.message).toContain('"a\\nb\\u2028c\\u202ed\\u009be"');
+      expect(error.message).toContain(shown);
       expect(error.message).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
     });
-    it('caps a long path in the message and keeps it whole in the refusal', async () => {
+    it('caps a long path in the message and the log and keeps it whole in the refusal', async () => {
       const name = 'n'.repeat(1000);
+      const logged = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       const error = await refused(rawTree(copy, [{ mode: '100600', name, oid: blob }]));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain('n'.repeat(300));
+      logged.mockRestore();
+      expect(Object.keys(error)).not.toContain('refusal');
       expect(error.refusal).toEqual({ code: 'unsupported_entry', path: name });
       expect(error.message).toContain('n'.repeat(200));
       expect(error.message).not.toContain('n'.repeat(300));
+    });
+    it.each([
+      ['file', '100644'],
+      ['directory', '40000'],
+    ])('names a %s name no file system holds', async (_kind, mode) => {
+      const name = 'n'.repeat(256);
+      const oid = mode === '40000' ? rawTree(copy, []) : blob;
+      const error = await refused(rawTree(copy, [{ mode, name, oid }]));
+      expect(error.refusal).toEqual({ code: 'invalid_name', path: name });
+    });
+    it('omits a link whose name no file system holds', async () => {
+      const name = 'n'.repeat(256);
+      const treeOid = rawTree(copy, [{ mode: '120000', name, oid: blob }]);
+      const opts = { ...options(), repositoryRoot: copy };
+      const ref = await issueCommittedSnapshot(rawCommit(copy, treeOid), opts);
+      const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+      expect(view.omissions).toEqual([{ path: name, kind: 'symlink' }]);
+      expect(await readdir(view.workerRoot)).toEqual([]);
+    });
+    it('says that a name is empty', async () => {
+      const error = await refused(rawTree(copy, [{ mode: '100644', name: '', oid: blob }]));
+      expect(error.refusal).toEqual({ code: 'invalid_name' });
+      expect(error.message).toContain('an entry with an empty name');
+    });
+    it('reads no real mode out of a mode with the high bit set', async () => {
+      // "100644" with the high bit on its first byte.
+      const tree = rawObject(
+        copy,
+        'tree',
+        Buffer.concat([Buffer.from([0xb1]), Buffer.from('00644 odd\0'), Buffer.from(blob, 'hex')]),
+      );
+      const error = await refused(tree);
+      expect(error.refusal).toEqual({ code: 'unsupported_entry', path: 'odd' });
     });
   });
   it('names an altered tree file', async () => {

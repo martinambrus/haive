@@ -152,7 +152,10 @@ export function isTransientCliFailure(sig: {
   return (
     killedByExit ||
     isCliAuthWaitFailure(sig) ||
-    (!!sig.errorMessage && TRANSIENT_CLI_FAILURE_RE.test(sig.errorMessage))
+    // A snapshot refusal quotes repository file names, which must not read as a marker.
+    (!!sig.errorMessage &&
+      !sig.errorMessage.startsWith('SNAPSHOT_INVALID:') &&
+      TRANSIENT_CLI_FAILURE_RE.test(sig.errorMessage))
   );
 }
 
