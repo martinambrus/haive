@@ -1544,7 +1544,8 @@ export default function GlobalKbPage() {
                 Where the global KB lives and how it embeds — this is the second, instance-wide DB
                 (separate from each repo&apos;s RAG DB set during onboarding). Internal = a
                 dedicated DB on this Haive host; external = a central/remote Postgres shared across
-                machines. Set an embedding model or retrieval falls back to weak hash embeddings.
+                machines. If the embedding model cannot be reached, searches match words only and
+                new entries wait to be embedded.
               </CardDescription>
             </div>
             <div className="flex shrink-0 items-center gap-2">
