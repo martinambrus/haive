@@ -1728,7 +1728,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:09Z · last: 
 
 ### T898 · FNF[cli-run-lost-after-start] · A step's CLI run that fails after it is marked started leaves the step waiting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1651's branch) · was: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:13Z · (in review as PR 1674: the minute sweep ends a started step run with no job, no holding handler and no sandbox as failed; the per-task agent cap counts only runs a handler is on (found in review: a failed first attempt held the cap against its own retry); T916 filed) · was: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
 
 A step-linked CLI invocation can be marked started and then fail before it runs (`worker/src/queues/cli-exec/handlers.ts` ~:412-416: a throw while loading provider secrets or git identity fails both attempts and leaves the row started, unended). The minute sweep treats a started run as live (`queues/stalled-redrive.ts` ~:462), so the step stays waiting until a worker restart or a manual Retry. PRE-EXISTING. T858 (PR 1651) fixed the same shape for step recaps only: no live queue job and no sandbox labelled with the invocation id means the run is lost. Fix direction: apply that proof to step-linked runs and end them as failed so the step's normal failure path runs; read `docs/architecture/worker-restarts.md` first (boot recovery, stalled tasks).
 
@@ -1884,6 +1884,13 @@ Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T91
 
 1. `repo/git-commit.ts` ~:69 and `repo/git-preview.ts` ~:183 (also `plan/merge.ts` ~:334, `step-engine/steps/plan/01-plan-merge.ts` ~:216, `step-engine/merge-resolver.ts` ~:1094) probe `rev-parse -q --verify MERGE_HEAD`, which a branch or tag named `MERGE_HEAD` also satisfies. The merge paths create the merge themselves, so check each before changing it.
 2. `gitCommitStaged` (`repo/git-commit.ts` ~:50) refuses a scoped commit only during a merge (git itself refuses during a cherry-pick), so it would commit during a rebase or revert, through `step-engine/steps/workflow/_kb-commit.ts` ~:71 and `11d-skill-sync.ts` ~:558. Fix: read `gitOperationMarker` as `commitRecorded` does after PR 1671. Reproduce first.
+
+### T916 · FNF[cli-run-setup-error] · A run whose secrets or identity cannot load fails minutes later with a generic message
+
+status: open 2026-12-25 · kind: fix · found: T898 driver (TASKS_02, PR 1674) · priority: P4
+
+1. `worker/src/queues/cli-exec/handlers.ts` ~:416-422 reads provider secrets and git identity outside the run's `try`: the real error reaches only the worker log, and after PR 1674 the step fails 5+ minutes later (the lost-run sweep) with a generic message. Fix direction: on the last attempt, record the failure with a safe message (`safeErrorMessage`) and end the run; keep the retry on the first. PRE-EXISTING. Design choice: decide whether a missing secret should fail at once.
+2. `worker/src/queues/cli-park-timing.ts` ~:218-224 starts the idle gap at the latest run start, so in a fan-out a sibling's real work can be booked as idle (statistics only). Fix: start the gap at the latest end of the other runs. PRE-EXISTING; the lost-run sweep is a new caller.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
