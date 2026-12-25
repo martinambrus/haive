@@ -59,3 +59,39 @@ describe('ReplacedStepsQuestion', () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 });
+
+describe('ReplacedStepsQuestion about a moved step', () => {
+  const question = {
+    added: [],
+    candidates: [],
+    moved: [
+      {
+        slug: 'kept',
+        own: ['agent pool'],
+        sources: [{ slug: 'list', settings: ['description'] }],
+      },
+    ],
+  };
+
+  it('offers its own settings or those of the source', () => {
+    const html = renderToStaticMarkup(
+      <ReplacedStepsQuestion question={question} disabled={false} onConfirm={() => {}} />,
+    );
+    expect(html).toContain('Did the draft move a step?');
+    expect(html).toContain('&quot;kept&quot; took over the content of &quot;list&quot;');
+    expect(html).toContain('Keep its own settings (agent pool)');
+    expect(html).toContain('Take those of &quot;list&quot; (description)');
+  });
+
+  it('confirms the chosen source', () => {
+    const onConfirm = vi.fn();
+    const card = ReplacedStepsQuestion({
+      question,
+      disabled: false,
+      onConfirm,
+    }) as ReactElement<{ children: ReactNode }>;
+    const form = card.props.children as ReactElement<{ onSubmit: Submit }>;
+    form.props.onSubmit({ 'replaces:kept': 'list' });
+    expect(onConfirm).toHaveBeenCalledWith(new Map([['kept', 'list']]));
+  });
+});

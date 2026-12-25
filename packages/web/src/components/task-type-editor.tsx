@@ -512,7 +512,8 @@ export function TaskTypeEditor({
     touch();
     setPromptSteps(next.promptSteps);
     setTakenPresets(next.taken);
-    setReplaceable(answeredReplacements(replaceable, question.added, replacements));
+    const asked = [...question.added, ...(question.moved ?? []).map((m) => m.slug)];
+    setReplaceable(answeredReplacements(replaceable, asked, replacements));
   }
 
   async function refreshAvailability(forSlug: string) {

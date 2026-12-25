@@ -26,7 +26,7 @@ export function ReplacedStepsQuestion({
         disabled={disabled}
         errorMessage={error}
         onSubmit={(values) => {
-          const answer = readReplacements(values, question.added);
+          const answer = readReplacements(values, question.added, question.moved);
           if ('error' in answer) {
             setError(answer.error);
             return;

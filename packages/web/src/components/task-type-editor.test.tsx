@@ -1189,3 +1189,166 @@ describe('TaskTypeEditor renaming the slug of a new type with a bound prompt inp
     await saves();
   });
 });
+
+describe('TaskTypeEditor loading a draft that moves a step onto another slug', () => {
+  const KEPT = 'custom.tt-x.kept';
+  const A = 'List TODOs.';
+  const B = 'Summarise the repository.';
+  const SETTINGS = {
+    tools: [tool],
+    integrations: [{ id: 'tickets', category: 'issue-tracker', access: 'read' as const }],
+    description: 'Kept note',
+    paramFormSchema: { title: 'Params', fields: [] },
+    agentPool: '*' as const,
+    judgesChange: true,
+  };
+  const bare = { ...WITH_TOOLS.promptSteps!.list!, tools: [], description: undefined };
+  const TWO: AdminTaskType = {
+    ...WITH_TOOLS,
+    stepIds: [LISTED, KEPT],
+    preAnswerDefaults: { [LISTED]: { depth: 1 }, [KEPT]: { depth: 2 } },
+    promptSteps: {
+      list: { ...bare, ...SETTINGS, template: A },
+      kept: { ...bare, slug: 'kept', template: B },
+    },
+  };
+  const draftOf = (templates: Record<string, string>) =>
+    promptDraft('tt-x', {
+      stepIds: Object.keys(templates).map((s) => `custom.tt-x.${s}`),
+      promptSteps: Object.fromEntries(
+        Object.entries(templates).map(([slug, template]) => [
+          slug,
+          { slug, title: slug, template, capabilities: [], timeoutMs: 300_000 },
+        ]),
+      ),
+    });
+
+  type Question = {
+    added: string[];
+    moved?: { slug: string; own: string[]; sources: { slug: string; settings: string[] }[] }[];
+  };
+  type Asked = ReactElement<{
+    question: Question;
+    onConfirm: (replacements: Map<string, string>) => void;
+  }>;
+
+  const open = async (taskType: AdminTaskType = TWO) => {
+    api.getAdminTaskType.mockResolvedValue({
+      taskType,
+      availability: AVAILABLE,
+      compositionIssues: [],
+    });
+    api.updateTaskType.mockResolvedValue({ taskType });
+    const view = await mount();
+    const asked = (): Asked | undefined => {
+      view.draw();
+      hooks.next = 0;
+      const tree = TaskTypeEditor({ slug: 'tt-x' });
+      return flatten(tree).find((e) => 'onConfirm' in e.props) as unknown as Asked | undefined;
+    };
+    const confirm = (pairs: [string, string][]) => {
+      const el = asked();
+      expect(el, 'no question to answer').toBeDefined();
+      el!.props.onConfirm(new Map(pairs));
+      view.draw();
+    };
+    const step = (slug: string) =>
+      view.composer().props.promptSteps[slug] as unknown as Record<string, unknown>;
+    const savedBody = async () => {
+      await view.save({ ...FLAT, displayName: 'Drafted name' });
+      return api.updateTaskType.mock.calls[0]![1];
+    };
+    return { view, asked, confirm, step, savedBody };
+  };
+
+  it('asks which settings the kept slug keeps, carrying nothing until answered', async () => {
+    const { view, asked, step } = await open();
+    view.load(draftOf({ kept: A }));
+    const question = asked()?.props.question;
+    expect(question?.added).toEqual([]);
+    expect(question?.moved?.map((m) => [m.slug, m.own, m.sources.map((s) => s.slug)])).toEqual([
+      ['kept', ['preset answers'], ['list']],
+    ]);
+    expect(step('kept').description).toBeUndefined();
+  });
+
+  it('gives the kept slug the settings and presets of the step that moved onto it', async () => {
+    const { view, asked, confirm, step, savedBody } = await open();
+    view.load(draftOf({ kept: A }));
+    confirm([['kept', 'list']]);
+    expect(step('kept')).toMatchObject({ ...SETTINGS, slug: 'kept', template: A });
+    expect(asked()).toBeUndefined();
+    expect((await savedBody()).preAnswerDefaults).toEqual({ [KEPT]: { depth: 1 } });
+  });
+
+  it('leaves the kept slug as it is on "keep its own"', async () => {
+    const { view, asked, confirm, step, savedBody } = await open();
+    view.load(draftOf({ kept: A }));
+    confirm([]);
+    expect(step('kept').tools).toEqual([]);
+    expect(step('kept').description).toBeUndefined();
+    expect(asked()).toBeUndefined();
+    expect((await savedBody()).preAnswerDefaults).toBeUndefined();
+  });
+
+  it('swaps settings and presets when two templates swap slugs', async () => {
+    const { view, asked, confirm, step, savedBody } = await open();
+    view.load(draftOf({ list: B, kept: A }));
+    expect(asked()?.props.question.moved?.map((m) => m.slug)).toEqual(['list', 'kept']);
+    confirm([
+      ['kept', 'list'],
+      ['list', 'kept'],
+    ]);
+    expect(step('kept')).toMatchObject(SETTINGS);
+    expect(step('list').tools).toEqual([]);
+    for (const key of Object.keys(SETTINGS).filter((k) => k !== 'tools')) {
+      expect(step('list')[key]).toBeUndefined();
+    }
+    expect(asked()).toBeUndefined();
+    expect((await savedBody()).preAnswerDefaults).toEqual({
+      [LISTED]: { depth: 2 },
+      [KEPT]: { depth: 1 },
+    });
+  });
+
+  it('asks nothing when a kept step is rewritten with text no step had', async () => {
+    const { view, asked } = await open();
+    view.load(draftOf({ list: A, kept: 'Something new.' }));
+    expect(view.composer().props.stepIds).toEqual([LISTED, KEPT]);
+    expect(asked()).toBeUndefined();
+  });
+
+  it('asks nothing when both steps hold the same settings', async () => {
+    const { view, asked } = await open({
+      ...TWO,
+      preAnswerDefaults: { [LISTED]: { depth: 1 }, [KEPT]: { depth: 1 } },
+      promptSteps: {
+        list: { ...bare, ...SETTINGS, template: A },
+        kept: { ...bare, ...SETTINGS, slug: 'kept', template: B },
+      },
+    });
+    view.load(draftOf({ list: B, kept: A }));
+    expect(view.composer().props.stepIds).toEqual([LISTED, KEPT]);
+    expect(asked()).toBeUndefined();
+  });
+
+  it('asks when the text lands a load after the drop, and keeps asking through a later edit', async () => {
+    const { view, asked, confirm, step } = await open();
+    view.load(draftOf({ kept: B }));
+    expect(asked()).toBeUndefined();
+    view.load(draftOf({ kept: A }));
+    expect(asked()?.props.question.moved?.map((m) => m.slug)).toEqual(['kept']);
+    view.load(draftOf({ kept: `${A} Count them.` }));
+    expect(asked()?.props.question.moved?.map((m) => m.slug)).toEqual(['kept']);
+    confirm([['kept', 'list']]);
+    expect(step('kept')).toMatchObject({ ...SETTINGS, template: `${A} Count them.` });
+  });
+
+  it('asks nothing once a later load puts both texts back', async () => {
+    const { view, asked } = await open();
+    view.load(draftOf({ list: B, kept: A }));
+    expect(asked()).toBeDefined();
+    view.load(draftOf({ list: A, kept: B }));
+    expect(asked()).toBeUndefined();
+  });
+});

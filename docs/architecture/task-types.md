@@ -1669,13 +1669,18 @@ tasks are listed in the task list like any other task (a product decision).
   agent carries only the draftable keys; a start whose state is over 64 KiB goes without it and says
   so. A successful create forgets the create page's conversation (its task stays in the task list);
   it is not carried to the new type's page, whose slug the task would read as taken.
-- **Renamed steps** (`task-type-draft-carry.ts`). A load that drops prompt steps and brings new
-  slugs asks, per new slug, which removed step it replaces. On confirm the new step takes every
+- **Renamed and moved steps** (`task-type-draft-carry.ts`). A load that drops prompt steps and brings
+  new slugs asks, per new slug, which removed step it replaces. On confirm the new step takes every
   setting a draft cannot carry (everything outside `PROMPT_STEP_DRAFTABLE_KEYS`) that it does not
-  already hold. A listed step keeps its own saved `preAnswerDefaults` unless it took over another's,
-  which the save then sends under the new id, since the api prunes the presets of removed ids. Only
-  a removed step that holds something is offered, "None" or no answer carries nothing, and the
-  removed steps are remembered across loads until the row is saved or reloaded.
+  already hold. A load that gives a kept slug exactly (trimmed) the template another step had, removed
+  or kept, asks whose settings the slug keeps: its own (the default), or the other's, which then
+  replace its settings and preset answers (two swapped templates ask about both). Only an exact match
+  counts, so a move that also rewrites the text asks nothing; once seen, a move is asked about through
+  later edits until the slug's earlier template is back. A listed step keeps its own saved
+  `preAnswerDefaults` unless it took over another's, which the save then sends under the new id, since
+  the api prunes the presets of removed ids. Only a removed step that holds something, or for a moved
+  slug a source whose settings differ, is offered; "None" or no answer carries nothing, and both are
+  remembered across loads until the row is saved or reloaded.
 - **The task page** shows only the message box: the step's `draft` field is `hidden`, which the form
   renderer never draws and validation never requires, while its submitted value is still accepted.
 

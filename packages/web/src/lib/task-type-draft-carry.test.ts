@@ -189,3 +189,151 @@ describe('answers', () => {
     });
   });
 });
+
+describe('a step moved onto a kept slug', () => {
+  const a = step('a', { template: 'A', description: 'of a' });
+  const b = step('b', { template: 'B', agentPool: '*' });
+  const onto = steps(step('b', { template: ' A\n', agentPool: '*' }));
+  const saved = { a: { n: 1 }, b: { n: 2 } };
+  const movedOnto = () => pendingReplacements(steps(a, b), onto, {}, saved)!;
+
+  it('is noticed with what both held at that load', () => {
+    const pending = movedOnto();
+    expect(pending.moved).toEqual({
+      b: { was: 'B', answers: { n: 2 }, sources: [{ from: 'a', step: a, answers: { n: 1 } }] },
+    });
+    expect(pending.added).toEqual([]);
+  });
+
+  it('is not noticed for a new text, an unchanged one, an empty one or a new slug', () => {
+    const rewritten = steps(a, step('b', { template: 'new' }));
+    expect(pendingReplacements(steps(a, b), rewritten, {}, {})).toBeNull();
+    expect(pendingReplacements(steps(a, b), steps(a, b), {}, {})).toBeNull();
+    const blank = step('c', { template: ' ' });
+    expect(
+      pendingReplacements(steps(blank, b), steps(blank, step('b', { template: '' })), {}, {}),
+    ).toBeNull();
+    expect(
+      pendingReplacements(steps(a), steps(a, step('c', { template: 'A' })), {}, {}),
+    ).toBeNull();
+  });
+
+  it('is kept through later text, and dropped with the step or when its own text is back', () => {
+    const first = movedOnto();
+    expect(pendingReplacements(onto, onto, {}, {}, first)?.moved).toEqual(first.moved);
+    expect(pendingReplacements(onto, {}, {}, {}, first)?.moved).toBeUndefined();
+    const rewritten = steps(step('b', { template: 'A, and count them' }));
+    expect(pendingReplacements(onto, rewritten, {}, {}, first)?.moved).toEqual(first.moved);
+    const back = steps(step('b', { template: 'B' }));
+    expect(pendingReplacements(onto, back, {}, {}, first)?.moved).toBeUndefined();
+  });
+
+  it('leaves a new slug to the replaced-step question when its text changes later', () => {
+    const x = step('x', { template: 'X', description: 'of x' });
+    const added = steps(step('c', { template: 'new' }));
+    const first = pendingReplacements(steps(x), added, {}, {})!;
+    const next = pendingReplacements(added, steps(step('c', { template: 'X' })), {}, {}, first)!;
+    expect(next.moved).toBeUndefined();
+    expect(next.added).toEqual(['c']);
+  });
+
+  it('remembers no new slug while nothing is removed', () => {
+    const before = steps(step('a', { template: 'A' }), step('b', { template: 'B' }));
+    const after = steps(
+      step('a', { template: 'B' }),
+      step('b', { template: 'A' }),
+      step('n', { template: 'N' }),
+    );
+    expect(pendingReplacements(before, after, {}, {})?.added).toEqual([]);
+  });
+
+  it('asks only about sources that differ, and names the settings', () => {
+    const pending = movedOnto();
+    const question = replacementQuestion(pending, onto)!;
+    expect(question).toEqual({
+      added: [],
+      candidates: [{ slug: 'a', settings: ['description', 'preset answers'] }],
+      moved: [
+        {
+          slug: 'b',
+          own: ['agent pool', 'preset answers'],
+          sources: [{ slug: 'a', settings: ['description', 'preset answers'] }],
+        },
+      ],
+    });
+    expect(replacementSchema(question)).toMatchObject({
+      title: 'Did the draft move a step?',
+      fields: [
+        {
+          id: 'replaces:b',
+          label: '"b" took over the content of "a"',
+          default: '',
+          options: [
+            { value: '', label: 'Keep its own settings (agent pool, preset answers)' },
+            { value: 'a', label: 'Take those of "a" (description, preset answers)' },
+          ],
+        },
+      ],
+    });
+    const same = {
+      b: { was: 'B', answers: { n: 1 }, sources: [{ from: 'a', step: b, answers: { n: 1 } }] },
+    };
+    expect(
+      replacementQuestion({ removed: {}, added: [], presets: {}, moved: same }, onto),
+    ).toBeNull();
+  });
+
+  it('labels a bare side "none", several sources, and both kinds of question', () => {
+    const question = {
+      added: ['c'],
+      candidates: [{ slug: 'x', settings: ['description'] }],
+      moved: [
+        {
+          slug: 'b',
+          own: [],
+          sources: [
+            { slug: 'a', settings: [] },
+            { slug: 'd', settings: ['agent pool'] },
+          ],
+        },
+      ],
+    };
+    const schema = replacementSchema(question);
+    expect(schema.title).toBe('Did the draft rename or move a step?');
+    expect(schema.fields[1]).toMatchObject({
+      label: '"b" took over the content of "a" or "d"',
+      options: [
+        { value: '', label: 'Keep its own settings (none)' },
+        { value: 'a', label: 'Take those of "a" (none)' },
+        { value: 'd', label: 'Take those of "d" (agent pool)' },
+      ],
+    });
+  });
+
+  it('reads moved choices with the added ones, one source once', () => {
+    const moved = [{ slug: 'b' }];
+    expect(readReplacements({ 'replaces:b': 'a' }, [], moved)).toEqual({
+      replacements: new Map([['b', 'a']]),
+    });
+    expect(readReplacements({ 'replaces:c': 'a', 'replaces:b': 'a' }, ['c'], moved)).toEqual({
+      error: '"a" can be replaced by only one step.',
+    });
+  });
+
+  it('replaces the settings and answers of the moved slug, keeping its draftable fields', () => {
+    const pending = movedOnto();
+    const next = applyReplacements(
+      { promptSteps: onto, taken: {} },
+      pending,
+      new Map([['b', 'a']]),
+    );
+    expect(next.promptSteps.b).toEqual({ ...onto.b, agentPool: undefined, description: 'of a' });
+    expect(next.promptSteps.b).not.toHaveProperty('agentPool');
+    expect(next.taken).toEqual({ b: { n: 1 } });
+    expect(answeredReplacements(pending, ['b'], new Map([['b', 'a']]))).toBeNull();
+  });
+
+  it('stores no answers for a slug that took an empty set', () => {
+    expect(carriedPresets({ 'custom.tt.b': { n: 2 } }, { b: {} }, ['custom.tt.b'])).toEqual({});
+  });
+});
