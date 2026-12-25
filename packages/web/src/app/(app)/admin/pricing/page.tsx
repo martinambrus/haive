@@ -151,10 +151,15 @@ export default function PricingPage() {
     },
   });
 
+  // A row read before the last write may carry replaced tiers, so nothing saves over it.
+  const [stale, setStale] = useState(false);
+
   const load = useCallback(async () => {
     try {
       setData(await api.get<PricingResponse>('/cli-pricing'));
+      setStale(false);
     } catch (err) {
+      setStale(true);
       setError(err instanceof Error ? err.message : 'Failed to load pricing');
     }
   }, []);
@@ -305,6 +310,22 @@ export default function PricingPage() {
       </div>
 
       <FormError message={error} />
+      {stale && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-amber-300">
+          <span>The rates could not be read. Reload them before saving a rate.</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              void load();
+            }}
+          >
+            Reload rates
+          </Button>
+        </div>
+      )}
       <LatestRefresh
         endpoint="/cli-pricing/refresh/latest"
         active={refreshPhase !== null}
@@ -522,7 +543,7 @@ export default function PricingPage() {
             />
           </label>
           <Button
-            disabled={data === null || busy || draft.modelKey.trim() === ''}
+            disabled={data === null || busy || stale || draft.modelKey.trim() === ''}
             onClick={() => void saveOverride()}
           >
             Save rate
@@ -605,7 +626,7 @@ export default function PricingPage() {
                         <Button
                           variant="secondary"
                           size="sm"
-                          disabled={busy}
+                          disabled={busy || stale}
                           onClick={() =>
                             setDraft({
                               provider: p.provider ?? '',
