@@ -19,6 +19,7 @@ import {
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { runGitTool } from './git-tool.js';
+import type { RunToolOptions } from './tool-spawn.js';
 import { withTaskScratchWorkspace } from './scratch-workspace.js';
 
 export const SNAPSHOT_BASE_TARGET = '/haive/diff-base';
@@ -27,7 +28,7 @@ export const SNAPSHOT_LIMITS = {
   maxInventoryBytes: 16 * 1024 * 1024,
   maxEntries: 50_000,
   maxDepth: 64,
-  timeoutMs: 30_000,
+  timeoutMs: 300_000,
 };
 export class CommittedSnapshotError extends Error {
   constructor(cause?: unknown, message?: string) {
@@ -65,16 +66,23 @@ function transientDatabaseFault(error: unknown): boolean {
       typeof code === 'string' &&
       (code.startsWith('CONNECTION_') ||
         code.startsWith('08') ||
-        ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', '57P01', '57P02', '57P03'].includes(
-          code,
-        ))
+        [
+          'CONNECT_TIMEOUT',
+          'ECONNRESET',
+          'ECONNREFUSED',
+          'ETIMEDOUT',
+          'EPIPE',
+          '53300',
+          '57P01',
+          '57P02',
+          '57P03',
+        ].includes(code))
     )
       return true;
   }
   return false;
 }
 function snapshotFailure(error: unknown, taskId: string, refs: object): Error {
-  if (transientDatabaseFault(error)) throw error;
   if (error instanceof CommittedSnapshotError && error.cause !== undefined) return error;
   const ids: Record<string, string> = {};
   for (const key of ['snapshotRef', 'baseSnapshotRef'] as const) {
@@ -156,6 +164,12 @@ async function withObjects<T>(
   b: ReturnType<typeof budget>,
 ): Promise<T> {
   const dir = await openDirNoFollow(opts.repositoryRoot, '.git');
+  // An abort rejects the tool while its dialogue may still be reading through `dir`.
+  let dialogue: Promise<void> | undefined;
+  const tracked =
+    (run: NonNullable<RunToolOptions['interact']>): NonNullable<RunToolOptions['interact']> =>
+    (input, output) =>
+      (dialogue = run(input, output));
   try {
     const anchor = `/proc/self/fd/${dir.fd}`;
     for (const rel of ['objects', 'objects/pack']) {
@@ -168,7 +182,7 @@ async function withObjects<T>(
     let value!: T;
     await runGitTool(dir, ['cat-file', '--batch-command'], {
       signal: b.signal,
-      interact: async (input, output) => {
+      interact: tracked(async (input, output) => {
         const chunks = output[Symbol.asyncIterator]();
         let pending = Buffer.alloc(0);
         async function read(size: number): Promise<Buffer> {
@@ -212,10 +226,11 @@ async function withObjects<T>(
           b.check();
           return data;
         });
-      },
+      }),
     });
     return value;
   } finally {
+    await dialogue?.catch(() => undefined);
     await dir.close();
   }
 }
@@ -420,9 +435,19 @@ async function materialize(
   if (seen.size !== entries.length) throw new CommittedSnapshotError();
 }
 
+/** Carries an error past `snapshotFailure`, unclassified. */
 class SnapshotConsumerError extends Error {
   constructor(readonly original: unknown) {
     super();
+  }
+}
+/** A database fault worth a retry is told apart only here: elsewhere the same codes come from git
+ * or the filesystem. */
+async function lookup<T>(query: PromiseLike<T>): Promise<T> {
+  try {
+    return await query;
+  } catch (error) {
+    throw transientDatabaseFault(error) ? new SnapshotConsumerError(error) : error;
   }
 }
 
@@ -546,15 +571,19 @@ export async function resolveTaskCommittedSnapshots(
   try {
     const parsed = parseCommittedSnapshotRefs(refs);
     if (!parsed.snapshotRef) return null;
-    const task = await db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, taskId),
-      columns: { userId: true, repositoryId: true },
-    });
+    const task = await lookup(
+      db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, taskId),
+        columns: { userId: true, repositoryId: true },
+      }),
+    );
     if (!task?.repositoryId) throw new CommittedSnapshotError();
-    const repo = await db.query.repositories.findFirst({
-      where: eq(schema.repositories.id, task.repositoryId),
-      columns: { userId: true, storagePath: true, localPath: true },
-    });
+    const repo = await lookup(
+      db.query.repositories.findFirst({
+        where: eq(schema.repositories.id, task.repositoryId),
+        columns: { userId: true, storagePath: true, localPath: true },
+      }),
+    );
     if (!repo || repo.userId !== task.userId) throw new CommittedSnapshotError();
     const repositoryRoot =
       repo.storagePath ??

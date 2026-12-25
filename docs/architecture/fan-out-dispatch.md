@@ -18,7 +18,9 @@ before execution. One fan-out reuses verified results keyed by inventory ID and 
 owner/root identity during dispatch; execution never uses that cache. A missing tree may be rebuilt
 from those recorded objects; a missing inventory is refused, never recreated from a
 live index. Version, pairing, ownership, inventory and object failures never use the checkout.
-Materialization defaults to 256 MiB, 50,000 entries, depth 64 and 30 seconds, all injectable.
+Materialization defaults to 256 MiB, 50,000 entries, depth 64 and 300 seconds, all injectable. The time is
+sized so the entry and byte caps bind first: issuing a snapshot of Haive's own tree (6,211 files) took 23-26 s and a
+resolve 12-14 s on the dev host (2026-12-25), so the earlier 30 s refused a repository about a quarter larger.
 Serialized inventories are capped at the smaller of 16 MiB and 512 bytes per allowed entry,
 with an injectable byte cap shared by issuance and resolution. Issuance refuses an oversized
 UTF-8 body before publishing any inventory or descriptor.
@@ -47,7 +49,10 @@ instead of becoming a degraded result that apply could pass. No structural failu
 column exists: the sentinel recognizes both the direct exec writer and the unsent-release
 prefix. A reservation predating snapshots says so and requires Retry. Fixed snapshot errors
 retain a cause and log sanitized structured diagnostics; database connection codes, including
-SQLSTATE 57P01 through a Drizzle cause, propagate unchanged for normal retry handling.
+SQLSTATE 57P01 through a Drizzle cause, propagate unchanged for normal retry handling. They are
+classified only at the task and repository lookups (where `CONNECT_TIMEOUT` and SQLSTATE 53300 count too): the same
+socket-style codes from a Git child or the filesystem are snapshot failures. The Git descriptor is closed only after
+the object dialogue has ended, since `runTool` rejects on abort while that dialogue may still read through it.
 
 The optional fields remain in the public module step contract now that a consumer exists.
 No core step issues or offers a pin by default: this is opt-in through host-issued descriptors
