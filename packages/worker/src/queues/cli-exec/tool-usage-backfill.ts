@@ -48,13 +48,14 @@ export function timestampLiteral(date: Date): string {
 }
 
 /** Feed one parsed transcript line to the tally, dispatching on the line's SHAPE rather than
- *  on the provider: the three vocabularies are disjoint (claude-family `type` in
+ *  on the provider: the vocabularies are disjoint (antigravity `event`, claude-family `type` in
  *  `system|assistant|user|result|…`, codex exec `type` in `thread.*|turn.*|item.*|error`,
  *  app-server `method`/`id`), and one codex row can hold an app-server transcript followed by
  *  the exec fallback's. Exactly the events the live collectors feed, nothing more, so a
  *  backfilled record and a live one read the same run identically. */
 function feedTranscriptLine(tally: ToolUsageTally, event: Record<string, unknown>): void {
   tally.claudeEvent(event);
+  tally.antigravityEvent(event);
   if (event.type === 'item.completed' && isRecord(event.item)) {
     tally.codexExecItem(event.item);
     return;

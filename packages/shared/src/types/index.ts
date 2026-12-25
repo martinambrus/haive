@@ -280,7 +280,7 @@ export interface InvocationReadExposure {
  *  A NULL column means "not yet examined": a running invocation, a failure-path row until the
  *  next boot's backfill reaches it, a legacy row the backfill has not reached. A written
  *  `coverage: 'none'` means "examined, and tool calls are not observable on this path": gemini
- *  (no stream parser), antigravity (unmeasured), plain output, the sequential sub-agent script
+ *  (no stream parser), plain output, the sequential sub-agent script
  *  (N processes under one row, no stream), amp (MEASURED: its stream-json assistant events carry
  *  text blocks only), or a row that stored no transcript. That is the one deliberate departure
  *  from `InvocationCompaction`'s "never write an empty object": a written `none` is a fact about

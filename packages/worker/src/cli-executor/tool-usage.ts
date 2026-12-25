@@ -26,8 +26,9 @@ import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
  *   claude-code, zai, ollama, muse, openrouter   stream-json `tool_use` blocks + `init` inventory
  *   grok                                          same blocks, lowercase names, MCP via `use_tool`
  *   codex exec / app-server                       `item.completed` / `item/completed` items
+ *   antigravity                                   `step_update` with `step_type: 'tool'`
  *   amp                                           NOTHING — assistant events are text-only
- *   gemini, antigravity                           NOTHING / unmeasured
+ *   gemini                                        NOTHING
  * Re-measure against real rows before "correcting" any of this; a name here that stops
  * matching degrades to an uncounted native tool, never to a wrong count.
  *
@@ -102,6 +103,17 @@ const CLI_TOOL_NAMES = {
       collabToolCall: 'collab_tool_call',
     } as Record<string, string>,
     appServerSkipped: ['agentMessage', 'userMessage', 'reasoning', 'contextCompaction'],
+  },
+  antigravity: {
+    toolStep: 'tool',
+    /** Step names, not `init.tools` names, which spell the read tool `view_file`. */
+    readTools: { read_file: ['Path'] } as Record<string, readonly string[]>,
+    shellTools: { run_command: 'CommandLine' } as Record<string, string>,
+    /** The one wrapper every MCP call goes through, and the parameters naming its target. */
+    mcpTool: 'call_mcp_tool',
+    mcpServerKey: 'ServerName',
+    mcpToolKey: 'ToolName',
+    mcpArgsKey: 'Arguments',
   },
   /** Providers whose stream carries no tool events at all, so a tally over it would report
    *  "used nothing" for a run that may have used plenty. amp MEASURED across all 39 stored runs. */
@@ -238,6 +250,8 @@ export interface ToolUsageTally {
   codexExecItem(item: Record<string, unknown>): void;
   /** One codex app-server `item/completed` item. Never feed `item/started`. */
   codexAppServerItem(item: Record<string, unknown>): void;
+  /** One `agy` stream-json event; a call's repeated `step_index` counts once. */
+  antigravityEvent(event: Record<string, unknown>): void;
   /** Whether any event of a tool-bearing format was seen — the init event included, so an
    *  observable run that called nothing still reports `full` with empty counters. */
   sawObservableEvent(): boolean;
@@ -252,6 +266,7 @@ export function createToolUsageTally(opts: {
   const exposure = createReadExposure(opts);
   const seenCalls = new Set<string>();
   const seenItems = new Set<string>();
+  const seenSteps = new Set<string>();
   let anonymousCall = 0;
   const tools = new Map<string, number>();
   const mcp = new Map<string, { server: string; tool: string; calls: number }>();
@@ -504,6 +519,36 @@ export function createToolUsageTally(opts: {
       exposure.unknownTurns();
       if (CLI_TOOL_NAMES.codex.appServerSkipped.includes(type)) return;
       codexItem(item, CLI_TOOL_NAMES.codex.appServerSpelling[type] ?? type);
+    },
+    antigravityEvent(event) {
+      const kind = event.event;
+      if (kind !== 'init' && kind !== 'step_update' && kind !== 'result') return;
+      const step = event[kind];
+      if (!isRecord(step)) return;
+      observable = true;
+      const names = CLI_TOOL_NAMES.antigravity;
+      if (kind !== 'step_update' || step.step_type !== names.toolStep) return;
+      const info = isRecord(step.tool_info) ? step.tool_info : {};
+      const name = step.tool_name ?? info.name;
+      if (typeof name !== 'string') return;
+      // A call's events repeat its step_index (ACTIVE, then DONE or ERROR), so only the first counts.
+      if (typeof step.step_index === 'number') {
+        const key = JSON.stringify([step.conversation_id, step.step_index]);
+        if (seenSteps.has(key)) return;
+        seenSteps.add(key);
+      }
+      const params = isRecord(info.parameters) ? info.parameters : {};
+      const server = params[names.mcpServerKey];
+      const tool = params[names.mcpToolKey];
+      if (name === names.mcpTool && typeof server === 'string' && typeof tool === 'string') {
+        bumpMcp(server, tool);
+        notePathsIn(params[names.mcpArgsKey], CLI_TOOL_NAMES.mcpReadTools[tool]);
+        return;
+      }
+      bump(tools, name);
+      notePathsIn(params, names.readTools[name]);
+      const commandKey = names.shellTools[name];
+      if (commandKey) noteCommand(params[commandKey]);
     },
     sawObservableEvent() {
       return observable;

@@ -309,7 +309,7 @@ async function executeKernelBody(
   const jsonlCollector =
     codexCollector ??
     (outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onProseText)
+      ? createAntigravityStreamCollector(onProseText, toolUsage)
       : null);
   const jsonlCliName = outputFormat === 'antigravity-stream-json' ? 'antigravity' : 'codex';
 
@@ -608,7 +608,7 @@ async function executeKernelBody(
         // place it does. `capturedLog` is set by that adapter alone, so both of
         // these are no-ops on the codex path.
         modelIdentity: modelIdentityFrom({ antigravityLog: result.capturedLog ?? null }),
-        // codex: the tally over its completed items; antigravity: `none`, unmeasured for tools.
+        // The tally over codex's completed items or antigravity's tool steps.
         toolUsage: jsonlCollector.getToolUsage(),
         ...persisted,
         providerDiagnosticLog: result.capturedLog ?? undefined,

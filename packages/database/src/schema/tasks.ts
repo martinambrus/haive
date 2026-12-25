@@ -1219,7 +1219,7 @@ export const cliInvocations = pgTable(
      *
      *  NULL means "not yet examined": a running invocation, a failure-path row until the next
      *  boot's backfill reaches it, a legacy row the backfill has not reached. A written
-     *  `coverage: 'none'` means "examined, not observable on this path" (gemini, antigravity,
+     *  `coverage: 'none'` means "examined, not observable on this path" (gemini,
      *  plain output, the sequential sub-agent script, amp, or a row with no transcript) — the
      *  one deliberate departure from compaction's "never write an empty object", because it is
      *  what lets the backfill's `tool_usage IS NULL` predicate converge. An OBJECT with every
