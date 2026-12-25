@@ -117,6 +117,8 @@ export const QUEUE_NAMES = {
   BUNDLE: 'haive-bundle',
   GLOBAL_KB_SYNC: 'haive-global-kb-sync',
   RUNTIME_ENSURE: 'haive-runtime-ensure',
+  /** Its own queue: replacing a DDEV runner takes minutes and must not hold up a user's ensure. */
+  RUNTIME_ACCESS: 'haive-runtime-access',
   IDE_ENSURE: 'haive-ide-ensure',
   DDEV_CONTROL: 'haive-ddev-control',
   USAGE_POLL: 'haive-usage-poll',
@@ -280,6 +282,18 @@ export const RUNTIME_ENSURE_JOB_NAMES = {
    *  silently ignored whenever an ensure was already in flight. */
   NAVIGATE_MAILPIT: 'navigate-mailpit',
 } as const;
+
+export const RUNTIME_ACCESS_JOB_NAMES = {
+  /** Look for running runners publishing ports the browser access setting no longer allows. */
+  SWEEP: 'sweep-runner-access',
+  /** Replace one task's runner, once nothing uses it. */
+  RECONCILE_TASK: 'reconcile-task-access',
+} as const;
+
+/** Payload of a `QUEUE_NAMES.RUNTIME_ACCESS` job; a sweep names no task. */
+export interface RuntimeAccessPayload {
+  taskId?: string;
+}
 
 /** Payload for runtime ensure, Mailpit navigation and explicit DDEV rebuild jobs.
  *  The api enqueues this (e.g. when

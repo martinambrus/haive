@@ -70,7 +70,7 @@ const h = vi.hoisted(() => {
     }
     throw new Error(`fake docker: unhandled ${verb}`);
   };
-  return { state, docker };
+  return { state, docker, down: vi.fn() };
 });
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
@@ -97,6 +97,7 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./runtime-admission.js', async () => ({
   ...(await vi.importActual<typeof import('./runtime-admission.js')>('./runtime-admission.js')),
   acquireRuntimeSlot: async () => () => {},
+  markBrowserDesktopDown: h.down,
 }));
 // Fixture subpaths name no tree on disk; the mounts have their own tests.
 vi.mock('./runner-mounts.js', async (original) => ({
@@ -127,6 +128,7 @@ beforeEach(() => {
   h.state.access = false;
   h.state.bindings.clear();
   h.state.unreadableBindings = false;
+  h.down.mockClear();
 });
 
 describe('ensureAppRunnerStarted with a runner already running', () => {
@@ -255,6 +257,8 @@ describe('a running app runner against the browser-access setting', () => {
 
     expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
     expect(published()).toEqual(flags);
+    // The new runner has no desktop yet, so the old one's RAM surcharge goes with it.
+    expect(h.down).toHaveBeenCalledExactlyOnceWith(NAME);
   });
 
   it.each([
@@ -272,6 +276,7 @@ describe('a running app runner against the browser-access setting', () => {
     });
 
     expect(h.state.calls).toEqual([]);
+    expect(h.down).not.toHaveBeenCalled();
   });
 
   it('keeps it and fails the ensure when its published ports cannot be read', async () => {

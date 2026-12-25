@@ -2654,6 +2654,8 @@ async function reconcileDdevAccess(
       : 'Recreating DDEV with the selected browser access…',
   );
   await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
+  // The replacement takes this name with no desktop yet; the surcharge goes with the old one.
+  await markBrowserDesktopDown(handle.container);
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
     taskId,

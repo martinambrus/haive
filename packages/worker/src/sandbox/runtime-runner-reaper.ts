@@ -260,6 +260,8 @@ async function preemptHolderAgent(db: Database, taskId: string): Promise<boolean
 export interface RuntimeRunnerReaperOptions {
   db: Database;
   intervalMs?: number;
+  /** Handed each sweep's listing once the reaps are done, for a check on the same cadence. */
+  onSwept?: (runners: RunnerContainer[]) => Promise<unknown>;
 }
 
 /** Periodic sweep that reclaims leaked per-task DDEV/app runtime runners. A task that
@@ -277,12 +279,14 @@ export interface RuntimeRunnerReaperOptions {
 export class RuntimeRunnerReaper {
   private readonly db: Database;
   private readonly intervalMs: number;
+  private readonly onSwept: RuntimeRunnerReaperOptions['onSwept'];
   private timer: NodeJS.Timeout | null = null;
   private inFlight = false;
 
   constructor(opts: RuntimeRunnerReaperOptions) {
     this.db = opts.db;
     this.intervalMs = opts.intervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
+    this.onSwept = opts.onSwept;
   }
 
   start(): void {
@@ -375,6 +379,10 @@ export class RuntimeRunnerReaper {
       reaped += 1;
     }
     await sweepRunnerMaskFiles().catch((err) => log.warn({ err }, 'runner mask sweep failed'));
+    // Not awaited: a follow-up stuck on Redis must not hold back the next pass's reaps.
+    void this.onSwept?.(containers).catch((err) =>
+      log.warn({ err }, 'runtime runner sweep follow-up failed'),
+    );
     return { scanned: containers.length, reaped };
   }
 
@@ -570,7 +578,8 @@ export class RuntimeRunnerReaper {
       : null;
   }
 
-  private async listRunnerContainers(): Promise<RunnerContainer[]> {
+  /** This install's DDEV and app runners, running or not. */
+  async listRunnerContainers(): Promise<RunnerContainer[]> {
     const [ddev, app] = await Promise.all([this.psIds('haive.ddev'), this.psIds(APP_RUNNER_LABEL)]);
     const ids = Array.from(new Set([...ddev, ...app]));
     const infos = await Promise.all(ids.map((id) => this.inspect(id)));

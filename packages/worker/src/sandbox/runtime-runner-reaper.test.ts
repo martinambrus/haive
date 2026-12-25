@@ -413,12 +413,16 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
     deadAt: null,
   };
 
-  function sweeperOf(containers: RunnerContainer[], task?: Record<string, unknown>) {
+  function sweeperOf(
+    containers: RunnerContainer[],
+    task?: Record<string, unknown>,
+    onSwept?: (runners: RunnerContainer[]) => Promise<unknown>,
+  ) {
     const db = {
       query: { tasks: { findFirst: async () => task } },
       select: () => ({ from: () => ({ where: async () => [{ n: 0 }] }) }), // no live CLI run
     } as unknown as Database;
-    const reaper = new RuntimeRunnerReaper({ db });
+    const reaper = new RuntimeRunnerReaper({ db, onSwept });
     const inner = reaper as unknown as {
       listRunnerContainers: () => Promise<RunnerContainer[]>;
       reap: (id: string) => Promise<void>;
@@ -474,6 +478,28 @@ describe('RuntimeRunnerReaper.sweep: the idle grace and a configuration store ou
   ])('still reaps %s while the grace cannot be read', async (_name, container, task) => {
     storeIsDown();
     const { reaper, reap } = sweeperOf([container], task);
+
+    await expect(reaper.sweep()).resolves.toEqual({ scanned: 1, reaped: 1 });
+
+    expect(reap).toHaveBeenCalledExactlyOnceWith('c1');
+  });
+
+  // The access check (T962) runs off the same listing, after the reaps.
+  it('hands the runners it listed to the check that follows the reaps', async () => {
+    graceIs(180);
+    const onSwept = vi.fn(async () => {});
+    const { reaper } = sweeperOf([runner()], { ...failedLongAgo, completedAt: ago(1000) }, onSwept);
+
+    await reaper.sweep();
+
+    expect(onSwept).toHaveBeenCalledExactlyOnceWith([runner()]);
+  });
+
+  it('finishes the sweep when that check fails', async () => {
+    graceIs(180);
+    const { reaper, reap } = sweeperOf([runner()], failedLongAgo, async () => {
+      throw new Error('docker unavailable');
+    });
 
     await expect(reaper.sweep()).resolves.toEqual({ scanned: 1, reaped: 1 });
 

@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   spawn: vi.fn(),
   acquire: vi.fn(),
+  down: vi.fn(),
   task: null as { status: string } | null,
   direct: true,
 }));
@@ -45,7 +46,10 @@ vi.mock('../db.js', () => ({
     },
   }),
 }));
-vi.mock('./runtime-admission.js', () => ({ acquireRuntimeSlot: h.acquire }));
+vi.mock('./runtime-admission.js', () => ({
+  acquireRuntimeSlot: h.acquire,
+  markBrowserDesktopDown: h.down,
+}));
 vi.mock('./runtime-caps.js', () => ({
   resolveRunnerCaps: async () => null,
   buildResourceLimitArgs: vi.fn(),
@@ -54,7 +58,7 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => h.direct }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { configService, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
+import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import { ddevAccessUrls, ensureDdevStarted } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
@@ -66,6 +70,7 @@ const reached = new Error('replacement creation reached');
 beforeEach(() => {
   h.task = null;
   h.direct = true;
+  h.down.mockClear();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   let present = 'running';
@@ -134,6 +139,8 @@ it('keeps the saving and recreating phases in the status while DDEV output arriv
   expect(statuses).toContainEqual(
     expect.stringMatching(/^Recreating DDEV.* \d+s — waiting for a free runtime slot/),
   );
+  // The replacement takes the name with no desktop, so the old one's RAM surcharge goes with it.
+  expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
 });
 
 // Cleanup prunes an ended task's snapshots, so none may be written for it, and the runner that
@@ -147,6 +154,7 @@ it.each(['completed', 'cancelled'])(
     });
     expect(h.spawn).not.toHaveBeenCalled();
     expect(h.exec.mock.calls.map(([, args]) => (args as string[])[0])).not.toContain('rm');
+    expect(h.down).not.toHaveBeenCalled();
   },
 );
 

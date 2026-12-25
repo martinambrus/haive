@@ -3300,7 +3300,8 @@ function AdminPageInner() {
               Lets a task publish its running app to a loopback host port so users can test it in
               their OWN browser (localhost + *.ddev.site URLs) instead of the in-app VNC stream.
               Ports bind 127.0.0.1 only. Global kill-switch across every repo; OFF reverts to
-              VNC-only. A running environment changes when its task next needs the app.
+              VNC-only and replaces running environments that publish a port once no step is using
+              them. Switching it on takes effect when a task next needs the app.
             </CardDescription>
           </CardHeader>
           <label className="flex items-center gap-2 text-sm text-neutral-200">

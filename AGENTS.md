@@ -317,7 +317,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 - [Per-call agent isolation](docs/architecture/agent-isolation.md): empty agent directories and a
   pasted persona. `agentIsolationApplies`.
 - [DDEV runtime](docs/architecture/ddev-runtime.md): import checks, framework detection,
-  restarts, Playwright, Mailpit. `01c-ddev-env`, `06a-db-migrate`, `07c-ddev-reconcile`.
+  restarts, Playwright, Mailpit, access switch. `01c-ddev-env`, `06a-db-migrate`,
+  `07c-ddev-reconcile`, `runtime-access-queue.ts`.
 - [Task browser](docs/architecture/task-browser.md): one browser per task, one tab per agent, the
   window restore. `mcp-surface.ts`.
 - [Runtime and agent capacity](docs/architecture/runtime-capacity.md): one RAM budget, the agent

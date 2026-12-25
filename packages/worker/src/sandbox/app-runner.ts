@@ -95,7 +95,7 @@ async function isRunning(name: string): Promise<boolean> {
 }
 
 /** The container ports this runner was created to publish on the host, e.g. `3000/tcp`. */
-async function publishedContainerPorts(name: string): Promise<string[]> {
+export async function publishedContainerPorts(name: string): Promise<string[]> {
   try {
     const { stdout } = await exec(
       'docker',
@@ -106,6 +106,19 @@ async function publishedContainerPorts(name: string): Promise<string[]> {
   } catch (err) {
     throw new RunnerProbeError(name, err);
   }
+}
+
+/** The workspace a runner was created on and the image it runs, for a caller that replaces it. */
+export async function readRunnerSpec(
+  name: string,
+): Promise<{ repoSubpath: string | null; imageTag: string }> {
+  const { stdout } = await exec(
+    'docker',
+    ['inspect', '-f', `{{index .Config.Labels "${RUNNER_SUBPATH_LABEL}"}}|{{.Config.Image}}`, name],
+    { timeout: 15_000 },
+  );
+  const [repoSubpath, imageTag = ''] = stdout.trim().split('|');
+  return { repoSubpath: repoSubpath || null, imageTag };
 }
 
 /** Whether a running runner publishes something else than the task's browser access asks for now:
@@ -400,6 +413,8 @@ async function ensureAppRunnerStartedInner(
     await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
     await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
     if (await containerExists(name)) throw new Error('Old app runner remains');
+    // Its successor has the same name and no desktop yet; the surcharge goes with the old one.
+    await markBrowserDesktopDown(name);
   }
   // Read the task's debug flag here (single point) so the container is created with
   // the Node inspector when debug mode is on, without threading the flag through

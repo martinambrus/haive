@@ -24,6 +24,8 @@ const h = vi.hoisted(() => {
     txRows: new Map<object, unknown[]>(),
     auditOnTx: [] as boolean[],
     waiting,
+    accessJobs: [] as unknown[][],
+    accessQueueFails: false,
     acquire: async (key: string) => {
       const queue = waiting.get(key);
       if (queue) {
@@ -148,6 +150,15 @@ vi.mock('@haive/shared', async (importOriginal) => {
   });
   return { ...actual };
 });
+vi.mock('../src/queues.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/queues.js')>()),
+  getRuntimeAccessQueue: () => ({
+    add: async (...args: unknown[]) => {
+      if (h.accessQueueFails) throw new Error('redis is down');
+      h.accessJobs.push(args);
+    },
+  }),
+}));
 // The real reader goes through shared's own config module, which the mock above does not reach.
 vi.mock('@haive/shared/task-claims', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/task-claims')>()),
@@ -737,6 +748,39 @@ it.each(['GET', 'PUT'] as const)('Gemini settings %s refuses non-admins', async 
   } finally {
     h.role = 'admin';
   }
+});
+
+// Ports are fixed when a runner is created, so switching access off has to replace the runners that
+// publish them; only the worker can, so the save asks it to look.
+describe('PUT /admin/config/browser-access', () => {
+  beforeEach(() => {
+    h.accessJobs.length = 0;
+    h.accessQueueFails = false;
+  });
+
+  it('asks the worker to check the running runners when it switches access off', async () => {
+    expect((await put('browser-access', { enabled: false })).status).toBe(200);
+
+    expect(h.accessJobs).toEqual([
+      ['sweep-runner-access', {}, { removeOnComplete: true, removeOnFail: true }],
+    ]);
+  });
+
+  it('asks for nothing when it switches access on: a task publishes again when it next needs it', async () => {
+    expect((await put('browser-access', { enabled: true })).status).toBe(200);
+
+    expect(h.accessJobs).toEqual([]);
+  });
+
+  it('keeps the saved switch when the queue refuses the check', async () => {
+    h.accessQueueFails = true;
+
+    const res = await put('browser-access', { enabled: false });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ enabled: false });
+    expect(h.writes).toContainEqual(['config:sandbox:browserDirectAccess', 'false']);
+  });
 });
 
 describe('PUT /admin/config/gate-signals', () => {
