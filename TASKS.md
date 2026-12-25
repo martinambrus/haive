@@ -1728,7 +1728,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:09Z · last: 
 
 ### T898 · FNF[cli-run-lost-after-start] · A step's CLI run that fails after it is marked started leaves the step waiting
 
-status: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1651's branch) · was: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
 
 A step-linked CLI invocation can be marked started and then fail before it runs (`worker/src/queues/cli-exec/handlers.ts` ~:412-416: a throw while loading provider secrets or git identity fails both attempts and leaves the row started, unended). The minute sweep treats a started run as live (`queues/stalled-redrive.ts` ~:462), so the step stays waiting until a worker restart or a manual Retry. PRE-EXISTING. T858 (PR 1651) fixed the same shape for step recaps only: no live queue job and no sandbox labelled with the invocation id means the run is lost. Fix direction: apply that proof to step-linked runs and end them as failed so the step's normal failure path runs; read `docs/architecture/worker-restarts.md` first (boot recovery, stalled tasks).
 
@@ -1746,7 +1746,7 @@ On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, r
 
 ### T901 · FNF[check-tamper-tables] · check-tamper framework table leftovers after T825
 
-status: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1654's branch) · was: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
 
 1. `worker/src/step-engine/steps/workflow/_check-tamper.ts` ~:263: Pest `it()`/`test()` calls are not counted, so removing Pest tests raises no `test-count-drop`. PRE-EXISTING.
 2. Same file ~:388: the config and call retry rules report `retries: 0` or `jest.retryTimes(0)` as added retries (the T825 declaration rule skips a literal 0; these older rules do not). PRE-EXISTING.
@@ -1754,7 +1754,7 @@ status: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) �
 
 ### T902 · FNF[stale-fingerprint-scope] · stale-check fingerprints: what they still cannot see, and `unknown` under enforce
 
-status: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1655's branch) · was: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
 
 1. `worker/src/step-engine/steps/workflow/_validation-snapshot.ts` ~:75 reads only the first 8 MiB plus the size, so a same-size edit past that re-runs no 07c/07b (T816 made the stamp fingerprint read whole files; this reader was left). PRE-EXISTING.
 2. `worker/src/orchestrator/house-rules-dispatch.ts` ~:181 and `_gate3-tree.ts` ~:109: mode bits, symlink targets and nested repository contents are not read, so a `chmod` or a retargeted link reads fresh. PRE-EXISTING.
@@ -1795,7 +1795,7 @@ Added 2026-12-25 by the T905 driver (PR 1670), all PRE-EXISTING, paths under `wo
 
 ### T906 · FNF[history-coverage] · Task history reads a capped or scan-failed 07b as "No issues found"
 
-status: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1659's branch) · was: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
 
 1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
 2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
