@@ -286,9 +286,12 @@ const isRunnerSetup = (file: string) =>
 const TEST_OPTION_RETRY =
   /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`|[A-Za-z_$][\w$]{0,100}(?:\.[A-Za-z_$][\w$]{0,100}){0,8})\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
 const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', TEST_OPTION_RETRY);
-// Cypress's object form with every mode at 0.
-const CYPRESS_RETRIES_OFF =
-  /^retries["']?\s*[:=]\s*\{(?:\s*["']?(?:runMode|openMode)["']?\s*:\s*0\s*,?){1,2}\s*\}/;
+// Cypress's object form with every mode at 0. Whitespace and comments may sit between the tokens;
+// each gap alternative starts with a distinct character, so the gap cannot backtrack exponentially.
+const CYPRESS_GAP = String.raw`(?:\s|\/\/[^\n]*|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+const CYPRESS_RETRIES_OFF = new RegExp(
+  String.raw`^retries["']?\s*[:=]\s*\{(?:${CYPRESS_GAP}["']?(?:runMode|openMode)["']?${CYPRESS_GAP}:${CYPRESS_GAP}0${CYPRESS_GAP},?){1,2}${CYPRESS_GAP}\}`,
+);
 // The digit rules stop at the first number, so `0 if LOCAL else 5`, `0 + 3` or `0x5` only look
 // like a literal 0.
 const ZERO_CONTINUES = /(?:[xXbBoO][\da-fA-F]|\.\d|[ \t]*(?:[+*|?%]|-(?![-A-Za-z])|(?:if|or)\b))/y;

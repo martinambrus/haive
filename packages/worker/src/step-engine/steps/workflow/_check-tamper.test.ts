@@ -135,6 +135,8 @@ describe('fork-point check tamper evidence', () => {
     ['vitest.config.ts', 'test: { retry: 0 }'],
     ['cypress.config.ts', 'retries: { runMode: 0, openMode: 0 }'],
     ['cypress.config.ts', 'retries: {\n    runMode: 0,\n    openMode: 0,\n  },'],
+    ['cypress.config.ts', 'retries: { runMode: 0, // disabled\n openMode: 0 }'],
+    ['cypress.config.ts', 'retries: { /* off */ runMode: 0, openMode: /* off */ 0 }'],
     ['jest.setup.ts', 'jest.retryTimes(0)'],
     ['vitest.setup.ts', 'vi.retryTimes(0)'],
     ['setupTests.ts', 'this.retries(0)'],
@@ -145,6 +147,14 @@ describe('fork-point check tamper evidence', () => {
     ['vitest.config.ts', 'retry: 0 // off'],
   ])('a literal 0 turns retries off in %s, so adding it is no evidence', (file, added) => {
     expect(scanCheckFile(file, '', added)).not.toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
+  it.each([
+    'retries: { runMode: 0, // disabled\n openMode: 2 }',
+    'retries: { /* off */ runMode: 3, openMode: 0 }',
+  ])('a commented Cypress object with a non-zero mode is still evidence: %s', (added) => {
+    expect(scanCheckFile('cypress.config.ts', '', added)).toContainEqual(
       expect.objectContaining({ class: 'retries' }),
     );
   });
