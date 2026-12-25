@@ -1,13 +1,13 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
 vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal) => ({
@@ -26,6 +26,8 @@ const KB = '.haive-data/knowledge_base';
 /** A Retry of 08 before the onboarding commit (T910): the reset nulls the row's output, and the
  *  second run records only its own writes. 12 must still commit what the first run wrote. */
 describe('a Retry of 08 before the onboarding commit', () => {
+  /** The seeded repository, built once; each test works on its own copy. */
+  let seed: string;
   let repo: string;
   let fake: ReturnType<typeof newDb>;
   const taskId = randomUUID();
@@ -45,7 +47,9 @@ describe('a Retry of 08 before the onboarding commit', () => {
     });
   }
 
-  const git = async (...args: string[]) => (await run('git', ['-C', repo, ...args])).stdout;
+  const gitIn = async (dir: string, ...args: string[]) =>
+    (await run('git', ['-C', dir, ...args])).stdout;
+  const git = (...args: string[]) => gitIn(repo, ...args);
 
   const ctx = (over: Partial<StepContext> = {}): StepContext =>
     ({
@@ -119,8 +123,28 @@ describe('a Retry of 08 before the onboarding commit', () => {
       .filter((p) => !held.has(p));
   };
 
+  beforeAll(async () => {
+    seed = await mkdtemp(join(tmpdir(), 'haive-t910-seed-'));
+    await gitIn(seed, 'init', '-q');
+    await gitIn(seed, 'config', 'user.email', 't@example.com');
+    await gitIn(seed, 'config', 'user.name', 'T');
+    await gitIn(seed, 'config', 'gc.auto', '0');
+    await mkdir(join(seed, KB), { recursive: true });
+    await writeFile(join(seed, 'README.md'), 'hi\n');
+    await writeFile(join(seed, KB, 'legacy-notes.md'), '# Legacy notes\n');
+    await gitIn(seed, 'add', '-A');
+    await gitIn(seed, 'commit', '-qm', 'seed');
+    // The person's own page, never written by Haive: it must stay out of every commit.
+    await writeFile(join(seed, KB, 'personal-notes.md'), '# Mine\n');
+  });
+
+  afterAll(async () => {
+    await rm(seed, { recursive: true, force: true });
+  });
+
   beforeEach(async () => {
     repo = await mkdtemp(join(tmpdir(), 'haive-t910-'));
+    await cp(seed, repo, { recursive: true });
     fake = newDb();
     fake.insert(schema.tasks, { id: taskId, userId, repositoryId: null });
     fake.insert(schema.taskSteps, {
@@ -130,17 +154,6 @@ describe('a Retry of 08 before the onboarding commit', () => {
       round: 0,
       output: null,
     });
-    await git('init', '-q');
-    await git('config', 'user.email', 't@example.com');
-    await git('config', 'user.name', 'T');
-    await git('config', 'gc.auto', '0');
-    await mkdir(join(repo, KB), { recursive: true });
-    await writeFile(join(repo, 'README.md'), 'hi\n');
-    await writeFile(join(repo, KB, 'legacy-notes.md'), '# Legacy notes\n');
-    await git('add', '-A');
-    await git('commit', '-qm', 'seed');
-    // The person's own page, never written by Haive: it must stay out of every commit.
-    await writeFile(join(repo, KB, 'personal-notes.md'), '# Mine\n');
   });
 
   afterEach(async () => {
