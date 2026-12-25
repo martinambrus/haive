@@ -353,6 +353,34 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       expect((await edges(waiter.taskId)).filter((e) => e.state === 'unresolved')).toHaveLength(2);
     },
   );
+  it('gives every issue a level the executor walks, even one the waves left out', async () => {
+    const ctx = await context();
+    const base = args();
+    await sprintPlanningStep.apply(ctx, {
+      ...base,
+      llmOutput: {
+        ...base.llmOutput,
+        issues: [
+          { id: 'A', title: 'A' },
+          { id: 'B', title: 'B', level: 1, depends_on: ['A'] },
+          { id: 'C', title: 'C', level: 2, depends_on: ['B'] },
+        ],
+        levels: [['A'], ['B']],
+      },
+    });
+    const plan = await db.query.taskDagPlans.findFirst({
+      where: eq(schema.taskDagPlans.taskStepId, ctx.taskStepId),
+    });
+    const walked = await db
+      .select({ level: schema.taskDagLevels.level })
+      .from(schema.taskDagLevels)
+      .where(eq(schema.taskDagLevels.dagPlanId, plan!.id));
+    const issues = await db
+      .select({ key: schema.taskDagIssues.issueKey, level: schema.taskDagIssues.level })
+      .from(schema.taskDagIssues)
+      .where(eq(schema.taskDagIssues.dagPlanId, plan!.id));
+    expect(issues.filter((i) => !walked.some((l) => l.level === i.level))).toEqual([]);
+  });
   it.each(['single', 'override'])('derives one whole-spec unit for %s mode', async (kind) => {
     const holder = await context(),
       waiter = await context();

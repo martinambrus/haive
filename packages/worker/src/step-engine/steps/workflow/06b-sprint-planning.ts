@@ -92,21 +92,57 @@ export function parseSprintPlan(raw: unknown): SprintPlan {
     if (candidate == null) return fallback;
   }
   const result = sprintPlanSchema.safeParse(candidate);
-  return result.success ? result.data : fallback;
+  return result.success ? orderSprintWaves(result.data) : fallback;
 }
 
-/** Group issue ids into dependency waves by their `level` when the planner
- *  didn't supply an explicit `levels` array. */
-function deriveLevels(issues: DagIssue[]): string[][] {
-  const byLevel = new Map<number, string[]>();
-  for (const it of issues) {
-    const arr = byLevel.get(it.level) ?? [];
-    arr.push(it.id);
-    byLevel.set(it.level, arr);
+/** The executor walks the waves, so every issue must sit in exactly one, after the issues it
+ *  depends on: a level with no wave is never dispatched. An issue keeps its planned wave (its own
+ *  `level` when no wave lists it) unless a dependency pushes it later. Unknown ids are ignored, and
+ *  the edges of a cycle keep the planned order. */
+function orderSprintWaves(plan: SprintPlan): SprintPlan {
+  if (plan.mode !== 'dag' || plan.issues.length === 0) return plan;
+  const issues = new Map(plan.issues.map((issue) => [issue.id, issue]));
+  const planned = new Map<string, number>();
+  plan.levels.forEach((wave, i) => wave.forEach((id) => planned.set(id, i)));
+  const reaches = (from: string, to: string): boolean => {
+    const seen = new Set<string>();
+    const queue = [from];
+    while (queue.length > 0) {
+      for (const dep of issues.get(queue.pop()!)?.depends_on ?? []) {
+        if (dep === to) return true;
+        if (!seen.has(dep)) queue.push(dep);
+        seen.add(dep);
+      }
+    }
+    return false;
+  };
+  const placed = new Map<string, number>();
+  const place = (issue: DagIssue): number => {
+    let level = placed.get(issue.id);
+    if (level !== undefined) return level;
+    level = planned.get(issue.id) ?? issue.level;
+    for (const id of issue.depends_on) {
+      const dep = issues.get(id);
+      if (dep && !reaches(id, issue.id)) level = Math.max(level, place(dep) + 1);
+    }
+    placed.set(issue.id, level);
+    return level;
+  };
+  plan.issues.forEach(place);
+  const waves = new Map<number, string[]>();
+  for (const id of new Set([...plan.levels.flat(), ...issues.keys()])) {
+    const level = placed.get(id);
+    if (level !== undefined) waves.set(level, [...(waves.get(level) ?? []), id]);
   }
-  return Array.from(byLevel.keys())
-    .sort((a, b) => a - b)
-    .map((lvl) => byLevel.get(lvl)!);
+  const levels = [...waves.keys()].sort((a, b) => a - b).map((level) => waves.get(level)!);
+  return {
+    ...plan,
+    levels,
+    issues: plan.issues.map((issue) => ({
+      ...issue,
+      level: levels.findIndex((wave) => wave.includes(issue.id)),
+    })),
+  };
 }
 
 function planSummaryBody(plan: SprintPlan): string {
@@ -219,23 +255,18 @@ async function persistPlan(
   return row.id;
 }
 
-/** Fan out one task_dag_levels row per wave + one task_dag_issues row per issue.
- *  Each issue's level is taken from the wave that contains it (authoritative over
- *  the issue's own `level` field). */
+/** Fan out one task_dag_levels row per wave + one task_dag_issues row per issue. The parse
+ *  already gave each issue the index of its one wave (orderSprintWaves). */
 async function fanOutDag(
   ctx: StepContext,
   planId: string,
   plan: SprintPlan,
 ): Promise<{ issueCount: number; levelCount: number }> {
-  const levels = plan.levels.length > 0 ? plan.levels : deriveLevels(plan.issues);
-  const levelByKey = new Map<string, number>();
-  levels.forEach((wave, i) => wave.forEach((key) => levelByKey.set(key, i)));
-
-  for (let i = 0; i < levels.length; i += 1) {
+  for (let i = 0; i < plan.levels.length; i += 1) {
     await ctx.db.insert(schema.taskDagLevels).values({
       dagPlanId: planId,
       level: i,
-      issueKeys: levels[i] ?? [],
+      issueKeys: plan.levels[i] ?? [],
       phase: 'pending',
     });
   }
@@ -245,7 +276,7 @@ async function fanOutDag(
       dagPlanId: planId,
       taskId: ctx.taskId,
       issueKey: issue.id,
-      level: levelByKey.get(issue.id) ?? issue.level,
+      level: issue.level,
       title: issue.title,
       description: issue.description,
       specSections: issue.spec_sections,
@@ -258,7 +289,7 @@ async function fanOutDag(
     });
   }
 
-  return { issueCount: plan.issues.length, levelCount: levels.length };
+  return { issueCount: plan.issues.length, levelCount: plan.levels.length };
 }
 
 /** Post-planning refinement of the pre-flight effort estimate (00b-estimate). Once the

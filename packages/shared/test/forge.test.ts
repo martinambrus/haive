@@ -117,6 +117,21 @@ describe('github adapter', () => {
     );
   });
 
+  it('names the commit a merged PR landed as, never the test merge of an open one', async () => {
+    const p = new GithubForgeProvider();
+    const merge_commit_sha = 'c'.repeat(40);
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ number: 1, html_url: '', state: 'closed', merged: true, merge_commit_sha }),
+    );
+    expect(await p.getPullRequestState(ctx(), '1')).toMatchObject({
+      mergeCommit: merge_commit_sha,
+    });
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ number: 1, html_url: '', state: 'open', merge_commit_sha }),
+    );
+    expect(await p.getPullRequestState(ctx(), '1')).not.toHaveProperty('mergeCommit');
+  });
+
   it('returns the existing PR on a create conflict', async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ message: 'A pull request already exists' }, 422))
@@ -141,6 +156,19 @@ describe('gitea adapter', () => {
     const { url, init } = lastCall();
     expect(url).toBe('https://gitea.acme.io/api/v1/repos/acme/app/pulls');
     expect(init.headers.Authorization).toBe('token tok');
+  });
+
+  it('names the commit a merged PR landed as', async () => {
+    const merge_commit_sha = 'e'.repeat(40);
+    fetchMock.mockResolvedValue(
+      jsonResponse({ number: 1, html_url: '', state: 'closed', merged: true, merge_commit_sha }),
+    );
+    expect(
+      await new GiteaForgeProvider().getPullRequestState(
+        ctx({ provider: 'gitea', apiBase: 'https://gitea.acme.io/api/v1' }),
+        '1',
+      ),
+    ).toMatchObject({ mergeCommit: merge_commit_sha });
   });
 
   describe('looking for the open PR after a create conflict', () => {
@@ -242,6 +270,23 @@ describe('gitlab adapter', () => {
     );
     expect((await p.getPullRequestState(ctx({ provider: 'gitlab' }), '1')).state).toBe('merged');
   });
+
+  it.each([
+    [
+      'a merge commit',
+      { merge_commit_sha: 'a'.repeat(40), squash_commit_sha: 'b'.repeat(40) },
+      'a',
+    ],
+    ['a squash without one', { merge_commit_sha: null, squash_commit_sha: 'b'.repeat(40) }, 'b'],
+    ['a fast-forward', { merge_commit_sha: null, squash_commit_sha: null }, 'd'],
+  ])('names what %s lands', async (_name, shas, letter) => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ iid: 1, web_url: '', state: 'merged', sha: 'd'.repeat(40), ...shas }),
+    );
+    expect(
+      await new GitlabForgeProvider().getPullRequestState(ctx({ provider: 'gitlab' }), '1'),
+    ).toMatchObject({ mergeCommit: letter.repeat(40) });
+  });
 });
 
 describe('bitbucket cloud adapter', () => {
@@ -285,6 +330,57 @@ describe('bitbucket cloud adapter', () => {
       'closed',
     );
   });
+
+  const cloud = () =>
+    new BitbucketCloudForgeProvider().getPullRequestState(
+      ctx({ provider: 'bitbucket_cloud', apiBase: 'https://api.bitbucket.org/2.0' }),
+      '5',
+    );
+
+  it('resolves an abbreviated merge commit to its full hash', async () => {
+    const full = `0123456789ab${'c'.repeat(28)}`;
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ id: 5, state: 'MERGED', merge_commit: { hash: full.slice(0, 12) } }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ hash: full }));
+    expect(await cloud()).toMatchObject({ state: 'merged', mergeCommit: full });
+    expect(lookups().at(-1)).toBe(
+      'https://api.bitbucket.org/2.0/repositories/acme/app/commit/0123456789ab',
+    );
+  });
+
+  it('still reports the merge when the commit cannot be read', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ id: 5, state: 'MERGED', merge_commit: { hash: '0123456789ab' } }),
+      )
+      .mockResolvedValueOnce(jsonResponse({}, 403));
+    const result = await cloud();
+    expect(result.state).toBe('merged');
+    expect(result).not.toHaveProperty('mergeCommit');
+  });
+
+  it.each([502, 429])(
+    'leaves the merge for the next poll when the commit read answers %i',
+    async (status) => {
+      fetchMock
+        .mockResolvedValueOnce(
+          jsonResponse({ id: 5, state: 'MERGED', merge_commit: { hash: '0123456789ab' } }),
+        )
+        .mockResolvedValueOnce(jsonResponse({}, status));
+      await expect(cloud()).rejects.toMatchObject({ status });
+    },
+  );
+
+  it('leaves the merge for the next poll when the commit read never answers', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ id: 5, state: 'MERGED', merge_commit: { hash: '0123456789ab' } }),
+      )
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(cloud()).rejects.toThrow('fetch failed');
+  });
 });
 
 describe('bitbucket server adapter', () => {
@@ -322,6 +418,19 @@ describe('bitbucket server adapter', () => {
       fromRef: { id: 'refs/heads/feat' },
       toRef: { id: 'refs/heads/main' },
     });
+  });
+
+  it('names the commit a merged PR landed as', async () => {
+    const id = 'f'.repeat(40);
+    fetchMock.mockResolvedValue(
+      jsonResponse({ id: 11, state: 'MERGED', properties: { mergeCommit: { id } } }),
+    );
+    expect(
+      await new BitbucketServerForgeProvider().getPullRequestState(
+        ctx({ provider: 'bitbucket_server', apiBase: 'https://bb.acme.io/rest/api/1.0' }),
+        '11',
+      ),
+    ).toMatchObject({ mergeCommit: id });
   });
 
   describe('looking for the open PR after a create conflict', () => {

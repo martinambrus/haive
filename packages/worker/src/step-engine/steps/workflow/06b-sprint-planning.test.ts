@@ -105,6 +105,73 @@ describe('parseSprintPlan', () => {
   });
 });
 
+describe('parseSprintPlan dependency waves', () => {
+  const plan = (issues: [string, number, string[]?][], levels: string[][]) =>
+    parseSprintPlan({
+      mode: 'dag',
+      issues: issues.map(([id, level, depends_on = []]) => ({ id, title: id, level, depends_on })),
+      levels,
+    });
+
+  it('runs an issue the waves left out, in a wave of its own', () => {
+    const p = plan(
+      [
+        ['A', 0],
+        ['B', 1, ['A']],
+        ['C', 2, ['B']],
+      ],
+      [['A'], ['B']],
+    );
+    expect(p.levels).toEqual([['A'], ['B'], ['C']]);
+    expect(p.issues.map((i) => i.level)).toEqual([0, 1, 2]);
+  });
+
+  it('moves an issue after the issues it depends on, in the same or a later wave', () => {
+    expect(
+      plan(
+        [
+          ['A', 0],
+          ['B', 0, ['A']],
+        ],
+        [['A', 'B']],
+      ).levels,
+    ).toEqual([['A'], ['B']]);
+    expect(
+      plan(
+        [
+          ['A', 0, ['B']],
+          ['B', 1],
+        ],
+        [['A'], ['B']],
+      ).levels,
+    ).toEqual([['B'], ['A']]);
+  });
+
+  it('ignores ids it has no issue for and lists each issue once', () => {
+    expect(
+      plan(
+        [
+          ['A', 0, ['GHOST', 'A']],
+          ['B', 1, ['A']],
+        ],
+        [['A', 'GHOST'], ['B', 'A'], []],
+      ).levels,
+    ).toEqual([['A'], ['B']]);
+  });
+
+  it('keeps the planned order of a dependency cycle', () => {
+    expect(
+      plan(
+        [
+          ['A', 0, ['B']],
+          ['B', 1, ['A']],
+        ],
+        [['A'], ['B']],
+      ).levels,
+    ).toEqual([['A'], ['B']]);
+  });
+});
+
 describe('sprintPlanningStep preForm retry gate', () => {
   const gate = sprintPlanningStep.llm!.shouldRetryPreForm!;
 

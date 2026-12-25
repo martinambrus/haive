@@ -50,6 +50,19 @@ export type PrLifecycle = 'open' | 'merged' | 'closed';
 export interface PrStateResult {
   state: PrLifecycle;
   mergedAt: Date | null;
+  /** The full id of the commit a merged PR landed on its base, when the forge names one. */
+  mergeCommit?: string;
+}
+
+export function fullCommitSha(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value)
+    ? value
+    : undefined;
+}
+
+export function mergedPr(mergedAt: Date | null, commit: unknown): PrStateResult {
+  const mergeCommit = fullCommitSha(commit);
+  return { state: 'merged', mergedAt, ...(mergeCommit ? { mergeCommit } : {}) };
 }
 
 export interface ForgeProvider {

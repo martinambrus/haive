@@ -3,6 +3,7 @@ import { boundedLockWait, schema, type Database, type DbTx } from '@haive/databa
 import { claimParkingEnabled } from './task-claim-planning.js';
 import { claimsEnabled, CLAIM_WRITE_LIMITS, taskClaimsLockKey } from './task-claims.js';
 import { logger, safeErrorDetails } from './logger/index.js';
+import { fullCommitSha } from './forge/types.js';
 import { MERGE_LANDED_EVENT, readLandedMerge } from './merge-left-open.js';
 
 export interface ClaimWaiterWake {
@@ -112,7 +113,11 @@ export function deriveTaskClaimRelease(status: string, events: readonly Event[])
       typeof event.payload.prUrl === 'string' &&
       event.payload.prUrl.length > 0
     ) {
-      result = { outcome: 'landed', landedCommit: null, landedBase: null };
+      result = {
+        outcome: 'landed',
+        landedCommit: fullCommitSha(event.payload.mergeCommit) ?? null,
+        landedBase: null,
+      };
     }
   }
   return result;

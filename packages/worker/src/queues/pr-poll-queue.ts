@@ -239,6 +239,7 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
               version: 1,
               prUrl,
               ...(claim ? { claimTenure: claim.claimedAt } : {}),
+              ...(state.mergeCommit ? { mergeCommit: state.mergeCommit } : {}),
             },
           });
         return observed !== undefined;

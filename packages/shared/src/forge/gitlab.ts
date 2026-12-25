@@ -1,6 +1,6 @@
 import { BaseForgeProvider } from './base-forge.js';
 import { assertPrNumber } from './op-args.js';
-import { ForgeConflictError } from './types.js';
+import { ForgeConflictError, mergedPr } from './types.js';
 import type {
   ForgeContext,
   ForgeProviderName,
@@ -14,6 +14,10 @@ interface GitlabMr {
   web_url: string;
   state: string;
   merged_at?: string | null;
+  /** The source branch's head commit. */
+  sha?: string | null;
+  merge_commit_sha?: string | null;
+  squash_commit_sha?: string | null;
 }
 
 /** GitLab.com and self-hosted GitLab. The outlier: merge_requests (not pulls),
@@ -65,7 +69,11 @@ export class GitlabForgeProvider extends BaseForgeProvider {
       `/projects/${this.projectId(ctx)}/merge_requests/${prNumber}`,
     );
     if (mr.state === 'merged') {
-      return { state: 'merged', mergedAt: mr.merged_at ? new Date(mr.merged_at) : null };
+      // A fast-forward writes neither commit: the source head itself lands.
+      return mergedPr(
+        mr.merged_at ? new Date(mr.merged_at) : null,
+        mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha,
+      );
     }
     if (mr.state === 'closed') return { state: 'closed', mergedAt: null };
     // 'opened' | 'locked' -> still open.

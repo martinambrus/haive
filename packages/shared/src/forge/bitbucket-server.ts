@@ -1,6 +1,6 @@
 import { BaseForgeProvider } from './base-forge.js';
 import { assertPrNumber } from './op-args.js';
-import { ForgeConflictError } from './types.js';
+import { ForgeConflictError, mergedPr } from './types.js';
 import type {
   ForgeContext,
   ForgeProviderName,
@@ -13,6 +13,7 @@ interface BbServerPr {
   id: number;
   state: string;
   closedDate?: number;
+  properties?: { mergeCommit?: { id?: string } };
   links?: { self?: { href?: string }[] };
   fromRef?: { displayId?: string };
   toRef?: { displayId?: string };
@@ -72,7 +73,10 @@ export class BitbucketServerForgeProvider extends BaseForgeProvider {
       `/projects/${ctx.owner}/repos/${ctx.repo}/pull-requests/${prNumber}`,
     );
     if (pr.state === 'MERGED') {
-      return { state: 'merged', mergedAt: pr.closedDate ? new Date(pr.closedDate) : null };
+      return mergedPr(
+        pr.closedDate ? new Date(pr.closedDate) : null,
+        pr.properties?.mergeCommit?.id,
+      );
     }
     if (pr.state === 'DECLINED') return { state: 'closed', mergedAt: null };
     return { state: 'open', mergedAt: null };

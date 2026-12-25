@@ -1,6 +1,6 @@
 import { BaseForgeProvider } from './base-forge.js';
 import { assertPrNumber } from './op-args.js';
-import { ForgeConflictError } from './types.js';
+import { ForgeConflictError, mergedPr } from './types.js';
 import type {
   ForgeContext,
   ForgeProviderName,
@@ -15,6 +15,8 @@ interface GithubPr {
   state: string;
   merged?: boolean;
   merged_at?: string | null;
+  /** The landed commit once merged; before that, GitHub's test merge. */
+  merge_commit_sha?: string | null;
 }
 
 /** GitHub.com and GitHub Enterprise Server. Endpoint + body are shared verbatim with
@@ -61,7 +63,7 @@ export class GithubForgeProvider extends BaseForgeProvider {
       `/repos/${ctx.owner}/${ctx.repo}/pulls/${prNumber}`,
     );
     if (pr.merged || pr.merged_at) {
-      return { state: 'merged', mergedAt: pr.merged_at ? new Date(pr.merged_at) : null };
+      return mergedPr(pr.merged_at ? new Date(pr.merged_at) : null, pr.merge_commit_sha);
     }
     if (pr.state === 'closed') return { state: 'closed', mergedAt: null };
     return { state: 'open', mergedAt: null };

@@ -154,6 +154,10 @@ NOTHING`), so a later write never changes the outcome.
   An event counts when its `claimTenure` is this tenure, or when it has none and is no older than
   `claimed_at`. A `failed` or `cancelled` ending is always `ended_without_landing`, and so is a
   completion with no such observation (keep, remove only, a closed PR, a manual finalize).
+  The PR event carries the forge's merge commit when the forge names a full one, and that becomes
+  `landed_commit`: a waiter resumes once its base branch holds it (a repository refresh or a new
+  task's base sync brings it in). A landing with no named commit keeps its waiters parked until
+  Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
   settles in `task-queue.ts`, `dead-task-boot.ts`, and the api cancel, Stop and urgent-stop paths.
