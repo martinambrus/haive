@@ -32,6 +32,7 @@ vi.mock('@haive/shared', async (original) => {
   const real = await original<typeof import('@haive/shared')>();
   return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => logged }) };
 });
+import type { Database } from '@haive/database';
 import type { McpServerSpec } from '../src/sandbox/mcp-config.js';
 import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { CliProviderName } from '@haive/shared';
@@ -1780,6 +1781,54 @@ describe('a task copy and the addresses its login was made for', () => {
   it('is reused by a row its login was made for', async () => {
     const { runner } = labelledRunner({ [taskVol]: [...vendor, ...gateway] });
     await ensureTaskAuthVolumes(connecting(vendor, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  // A run mounts its copy only after preparation, and every row of one CLI shares its name.
+  const ledger = (live: boolean) =>
+    ({
+      selectDistinct: () => ({ from: () => ({ where: async () => [] }) }),
+      query: { cliInvocations: { findFirst: async () => (live ? { id: 'run' } : undefined) } },
+    }) as unknown as Database;
+  const prepare = (
+    runner: DockerRunner,
+    taskId: string,
+    run: string,
+    row: ProviderAuthCtx,
+    live = true,
+  ) => ensureTaskAuthVolumes(row, taskId, runner, ledger(live), run);
+
+  it('keeps a copy a live run was handed from a row that connects elsewhere', async () => {
+    const { runner } = labelledRunner({ [userVol]: vendor });
+    await prepare(runner, 'task-h1', 'run-a', connecting(vendor, 'subscription'));
+    await expect(
+      prepare(runner, 'task-h1', 'run-b', connecting(gateway, 'api_key')),
+    ).rejects.toThrow(/cli_auth_busy/);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  it('replaces it for that row once the run has ended', async () => {
+    const { runner } = labelledRunner({ [userVol]: vendor });
+    await prepare(runner, 'task-h2', 'run-a', connecting(vendor, 'subscription'));
+    await prepare(runner, 'task-h2', 'run-b', connecting(gateway, 'api_key'), false);
+    expect(runner.removeCalls).toEqual([cliAuthTaskVolumeName('task-h2', 'codex', 0)]);
+  });
+
+  it('puts no other login in a copy a live run connecting elsewhere was handed', async () => {
+    const { runner } = labelledRunner({ [userVol]: vendor });
+    const run = runner.run.bind(runner);
+    // The source differs from what the gateway run's copy was made from.
+    runner.run = async (opts) => {
+      const result = await run(opts);
+      const probe = opts.cmd[2]?.includes('/x/.haive-ready');
+      return probe && opts.mounts?.some((m) => m.target === '/src')
+        ? { ...result, exitCode: 2 }
+        : result;
+    };
+    await prepare(runner, 'task-h3', 'run-b', connecting(gateway, 'api_key'));
+    await expect(
+      prepare(runner, 'task-h3', 'run-a', connecting(vendor, 'subscription')),
+    ).rejects.toThrow(/cli_auth_busy/);
     expect(runner.removeCalls).toEqual([]);
   });
 });

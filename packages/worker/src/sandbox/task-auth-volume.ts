@@ -322,6 +322,8 @@ const authAdmissionGroups = new Map<
   string,
   { taskKey: string; active: boolean; ids: Set<string> }
 >();
+// Runs handed a task copy, by invocation id. Each mounts it only later.
+const copyHolders = new Map<string, { taskKey: string; destinations: readonly string[] }>();
 const rtkSeedRuns = new Map<string, Promise<boolean>>();
 const cliMcpMergeRuns = new Map<string, Promise<CliMcpMergeResult>>();
 const geminiMcpMergeRuns = new Map<string, Promise<boolean>>();
@@ -433,6 +435,10 @@ async function applyAuthPreparationOnce<T = boolean>(
  *  longer exist. The identities are dropped rather than re-applied here because each writer
  *  already re-applies itself on the next invocation that needs it. */
 export function clearTaskAuthPreparationState(taskId: string, providerName?: string): void {
+  if (!providerName) {
+    for (const [id, held] of copyHolders)
+      if (held.taskKey.startsWith(`${taskId}:`)) copyHolders.delete(id);
+  }
   const prefix = providerName ? `${taskId}|${providerName}|` : `${taskId}|`;
   for (const scope of appliedAuthPreparations.keys()) {
     if (scope.startsWith(prefix)) appliedAuthPreparations.delete(scope);
@@ -505,7 +511,11 @@ export function ensureTaskAuthVolumes(
         // Heal a missing helper image before any readiness/credential read, outside
         // the auth lock: building the image can take minutes.
         await ensureSandboxCoreImage(HELPER_IMAGE, runner);
-        if (!grok) return ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db);
+        if (!grok) {
+          await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db);
+          holdCopy(cohort.ids, taskKey, ctx.destinations);
+          return;
+        }
         if (!db) throw new Error('Grok auth preparation requires the authentication lock database');
         // No task/step/run row or transaction may be held while waiting for this lock.
         const release = await waitForCliAuthLock(db, scope, 30_000).catch(() => {
@@ -558,6 +568,7 @@ export function ensureTaskAuthVolumes(
             db,
           );
           await release.assertHeld();
+          holdCopy(cohort.ids, taskKey, ctx.destinations);
         } catch (error) {
           if (error instanceof CliLoginRequiredError) {
             try {
@@ -594,6 +605,46 @@ export function ensureTaskAuthVolumes(
     if (authAdmissionGroups.get(key) === cohort && !ensureVolumeRuns.has(key))
       authAdmissionGroups.delete(key);
   });
+}
+
+function holdCopy(
+  ids: Iterable<string>,
+  taskKey: string,
+  destinations: readonly string[] | undefined,
+): void {
+  if (destinations === undefined) return;
+  for (const id of ids) copyHolders.set(id, { taskKey, destinations });
+}
+
+/** A run handed this copy may not have mounted it yet, and every row of a CLI shares its name. A
+ *  row connecting elsewhere waits for that run to end rather than give it another login, or take
+ *  its own away. */
+async function assertNoRunElsewhereHoldsCopy(
+  db: Database,
+  taskKey: string,
+  destinations: readonly string[],
+): Promise<void> {
+  const others = [...copyHolders].flatMap(([id, held]) =>
+    held.taskKey === taskKey &&
+    !(
+      coversDestinations(held.destinations, destinations) &&
+      coversDestinations(destinations, held.destinations)
+    )
+      ? [id]
+      : [],
+  );
+  if (others.length === 0) return;
+  const live = await db.query.cliInvocations.findFirst({
+    where: and(
+      inArray(schema.cliInvocations.id, others),
+      isNotNull(schema.cliInvocations.startedAt),
+      isNull(schema.cliInvocations.endedAt),
+      isNull(schema.cliInvocations.supersededAt),
+    ),
+    columns: { id: true },
+  });
+  if (live) throw new CliAuthRetryableError('cli_auth_busy');
+  for (const id of others) copyHolders.delete(id);
 }
 
 /** Only the volume-login audit is authority for superseding a copy. A settings
@@ -880,6 +931,9 @@ async function ensureTaskAuthVolumesUnlocked(
         log.info({ taskVol, userVol }, 'task auth credentials were refreshed, recopying');
       } else {
         log.warn({ taskVol }, 'task auth volume exists but not ready, recreating');
+      }
+      if (ctx.destinations !== undefined && db) {
+        await assertNoRunElsewhereHoldsCopy(db, `${taskId}:${ctx.providerName}`, ctx.destinations);
       }
       // It may hold the only copy of a token its CLI rotated, for another row. (Grok's was kept
       // as a recovery copy above.)
