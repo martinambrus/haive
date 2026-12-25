@@ -341,9 +341,9 @@ describe('the reset takes back the settings and the environment of the record', 
   });
 });
 
-/** The statements the route's closing transaction makes, against the fake. The provenance query joins
- *  `task_steps` to `tasks`, which the fake has no builder for; a repository with no onboarding run
- *  has no rows to read there. */
+/** The statements the route's closing transaction makes, against the fake. The provenance queries
+ *  join `task_steps` and `task_events` to `tasks`, which the fake has no builder for; a repository
+ *  with no onboarding run has no rows to read there. */
 async function setup(root: string, snapshot: Record<string, unknown> = {}) {
   h.provenance = [];
   h.add.mockReset().mockResolvedValue({ waitUntilFinished: h.wait });
@@ -400,18 +400,21 @@ async function setup(root: string, snapshot: Record<string, unknown> = {}) {
     resolution: 'keep_mine',
     resolvedAt: new Date(1),
   });
-  const noRows = (): unknown => {
+  const noRows = (rows: () => unknown[] = () => h.provenance): unknown => {
     const query: Record<string, unknown> = {};
     for (const method of ['innerJoin', 'where', 'orderBy']) query[method] = () => query;
     query.then = (ok: (rows: unknown[]) => unknown, bad: (err: unknown) => unknown) =>
-      Promise.resolve(h.provenance).then(ok, bad);
+      Promise.resolve(rows()).then(ok, bad);
     return query;
   };
   h.db = {
     ...fake.db,
     select: (fields?: Record<string, unknown>) => ({
-      from: (table: unknown) =>
-        table === schema.taskSteps ? noRows() : fake.db.select(fields).from(table as never),
+      from: (table: unknown) => {
+        if (table === schema.taskSteps) return noRows();
+        if (table === schema.taskEvents) return noRows(() => []);
+        return fake.db.select(fields).from(table as never);
+      },
     }),
   };
   return fake;

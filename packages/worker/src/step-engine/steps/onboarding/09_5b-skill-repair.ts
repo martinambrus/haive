@@ -547,21 +547,23 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
           );
         }
       }
+      const skillHash = sha256Hex(normalizeContent(skillMd));
+      const subHashes = Object.fromEntries(
+        renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
+      );
       await recordSkillWrite(ctx, {
         dirs: targetDirs,
         id: failing.skillId,
         slugs: renderedSubs.map((rs) => rs.slug),
         description: entry.description,
+        skillHash,
+        subSkillHashes: subHashes,
         repaired: true,
       });
       repaired.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
-      repairedHashes[failing.skillId] = sha256Hex(normalizeContent(skillMd));
-      if (renderedSubs.length > 0) {
-        repairedSubSkillHashes[failing.skillId] = Object.fromEntries(
-          renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
-        );
-      }
+      repairedHashes[failing.skillId] = skillHash;
+      if (renderedSubs.length > 0) repairedSubSkillHashes[failing.skillId] = subHashes;
     }
 
     // Rebuild the README index from the current on-disk set so descriptions stay in sync.

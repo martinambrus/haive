@@ -155,7 +155,8 @@ function setup(root: string, stored: Removal[] | null = null) {
     diskPath: AGENT,
     writtenHash: createHash('sha256').update(normalizeContent(AGENT_TEXT)).digest('hex'),
   });
-  // The provenance query joins `task_steps` to `tasks`, which the fake has no builder for.
+  // The provenance queries join `task_steps` and `task_events` to `tasks`, which the fake has no
+  // builder for.
   const noRows = (): unknown => {
     const query: Record<string, unknown> = {};
     for (const method of ['innerJoin', 'where', 'orderBy', 'limit']) query[method] = () => query;
@@ -167,7 +168,9 @@ function setup(root: string, stored: Removal[] | null = null) {
     ...fake.db,
     select: (fields?: Record<string, unknown>) => ({
       from: (table: unknown) =>
-        table === schema.taskSteps ? noRows() : fake.db.select(fields).from(table as never),
+        table === schema.taskSteps || table === schema.taskEvents
+          ? noRows()
+          : fake.db.select(fields).from(table as never),
     }),
   };
   return fake;

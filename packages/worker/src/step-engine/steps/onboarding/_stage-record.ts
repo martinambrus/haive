@@ -115,6 +115,10 @@ export interface SkillWrite {
   id: string;
   slugs: string[];
   description: string;
+  /** The normalised hashes of what was written, by which the onboarding reset claims it: a record
+   *  without them predates them and claims nothing. */
+  skillHash?: string;
+  subSkillHashes?: Record<string, string>;
   /** Set by 09_5b, which clears the skill directory before writing it. */
   repaired?: boolean;
 }

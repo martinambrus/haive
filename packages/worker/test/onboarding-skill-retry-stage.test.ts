@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { logger } from '@haive/shared';
+import { logger, normalizeContent, sha256Hex } from '@haive/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
@@ -228,5 +228,21 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     expect(head).toEqual(expect.arrayContaining(files('broken', ['new'])));
     expect(head.filter((p) => p.endsWith('/old.md'))).toEqual([]);
     expect(await git('show', `HEAD:${DIRS[0]}/broken/SKILL.md`)).toContain('broken title');
+  });
+
+  it('records the hashes of the bytes each run wrote, for the reset', async () => {
+    const hashed = async (rel: string) =>
+      sha256Hex(normalizeContent(await readFile(join(repo, rel), 'utf8')));
+    const expectLatestRecord = async (slug: string) => {
+      const record = fake.rows(schema.taskEvents).at(-1)!.payload as Record<string, unknown>;
+      expect(record.skillHash).toBe(await hashed(`${DIRS[1]}/a/SKILL.md`));
+      expect(record.subSkillHashes).toEqual({
+        [slug]: await hashed(`${DIRS[1]}/a/sub-skills/${slug}.md`),
+      });
+    };
+    await generate([skill('a', ['old'])]);
+    await expectLatestRecord('old');
+    await repair(['a'], ['new']);
+    await expectLatestRecord('new');
   });
 });

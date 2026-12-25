@@ -1437,22 +1437,24 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         }
       }
 
+      // Hashed from the strings that were just written, which every mirror dir received
+      // identically — both renders sit above the loop and neither takes a directory.
+      const skillHash = sha256Hex(normalizeContent(skillMd));
+      const subHashes = Object.fromEntries(
+        renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
+      );
       await recordSkillWrite(ctx, {
         dirs: targetDirs,
         id: entry.id,
         slugs: renderedSubs.map((rs) => rs.slug),
         description: entry.description,
+        skillHash,
+        subSkillHashes: subHashes,
       });
 
       newSubSkills += renderedSubs.length;
-      // Hashed from the strings that were just written, which every mirror dir received
-      // identically — both renders sit above the loop and neither takes a directory.
-      skillHashes[entry.id] = sha256Hex(normalizeContent(skillMd));
-      if (renderedSubs.length > 0) {
-        skillSubSkillHashes[entry.id] = Object.fromEntries(
-          renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
-        );
-      }
+      skillHashes[entry.id] = skillHash;
+      if (renderedSubs.length > 0) skillSubSkillHashes[entry.id] = subHashes;
       newWritten.push({
         id: entry.id,
         title: entry.title,
