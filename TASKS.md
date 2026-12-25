@@ -1829,7 +1829,7 @@ All PRE-EXISTING.
 
 ### T951 · security · Host git hardening for nested repositories
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T20:17Z · last: 2026-12-25T20:17Z · (base main) · kind: security · found: T946 driver (TASKS_02, PR 1730), measured on git 2.43 and 2.56 · priority: P1
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T20:17Z · last: 2026-12-25T23:17Z · (IN REVIEW as PR #1743: host git keeps to a nested repository's commit id (`repo/git-nested.ts`), a checkout's own changes are read separately so status lists them and cleanup holds them; details kept off the public board; [parked: diminishing returns] 2026-12-26, NEW lows: `M ` shown where git shows `MM` (`git-nested.ts` ~:667), an unreadable or non-UTF-8 submodule missing from status though cleanup still refuses (~:686), an `ignore=all` submodule behind a symlink shown deleted (~:573), diff listings omit content-only submodule changes (`review-diff.ts` ~:313), clean submodules checked twice (`worktree-changes.ts` ~:65) (owner rule 2026-11-14; resume on a user report)) · kind: security · found: T946 driver (TASKS_02, PR 1730), measured on git 2.43 and 2.56 · priority: P1
 
 PRE-EXISTING. Host-side git hardening (`packages/shared/src/git-args.ts`) does not yet cover repositories that contain nested repositories or submodules. Details are kept off the public board.
 
