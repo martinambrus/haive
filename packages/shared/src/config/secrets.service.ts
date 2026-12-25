@@ -26,6 +26,8 @@ export type OptionalSecret =
 export class SecretsService {
   private encryptionKey: string | null = null;
   private cache = new Map<string, { value: string; expiresAt: number }>();
+  /** Optional rows already reported unreadable by this process; see `getOptional`. */
+  private reportedUnreadable = new Set<string>();
   private initialized = false;
   private db: DbClient | null = null;
 
@@ -52,7 +54,8 @@ export class SecretsService {
     }
   }
 
-  async get(key: string): Promise<string | null> {
+  /** `quiet` is for `getOptional` alone, whose caller reports an unreadable row itself. */
+  async get(key: string, opts?: { quiet?: boolean }): Promise<string | null> {
     this.ensureInitialized();
     const cached = this.cache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.value;
@@ -64,14 +67,15 @@ export class SecretsService {
     const plaintext = tryDecrypt(row.encryptedValue, this.encryptionKey!);
     if (plaintext === null) {
       // Never null: the generators below read null as "absent" and would overwrite this row.
-      logger.error(
-        {
-          key,
-          rule: 'docs/architecture/error-diagnostics.md',
-          section: 'Configuration store outage',
-        },
-        'Failed to decrypt secret',
-      );
+      if (!opts?.quiet)
+        logger.error(
+          {
+            key,
+            rule: 'docs/architecture/error-diagnostics.md',
+            section: 'Configuration store outage',
+          },
+          'Failed to decrypt secret',
+        );
       throw new SecretUnreadableError(
         `Failed to decrypt secret '${key}': encryption key may have changed`,
         [key],
@@ -82,20 +86,30 @@ export class SecretsService {
   }
 
   /** Reads the database past the process cache, for a secret another process may have just set. */
-  async getFresh(key: string): Promise<string | null> {
+  async getFresh(key: string, opts?: { quiet?: boolean }): Promise<string | null> {
     this.cache.delete(key);
-    return this.get(key);
+    return this.get(key, opts);
   }
 
   /** For a row an admin types in, so a save can replace one the key cannot read. Never for a row
    * boot generates: those must keep throwing. */
   async getOptional(key: string): Promise<OptionalSecret> {
     try {
-      const value = await this.getFresh(key);
+      const value = await this.getFresh(key, { quiet: true });
+      this.reportedUnreadable.delete(key);
       return value === null ? { state: 'absent' } : { state: 'stored', value };
     } catch (err) {
-      if (err instanceof SecretUnreadableError) return { state: 'unreadable' };
-      throw err;
+      if (!(err instanceof SecretUnreadableError)) throw err;
+      // The page that reads an optional row tells the admin, and reads it on every load: one
+      // warning per key and process, again only after the row read as absent or stored.
+      if (!this.reportedUnreadable.has(key)) {
+        this.reportedUnreadable.add(key);
+        logger.warn(
+          { key },
+          'Stored optional secret is unreadable; the admin is asked to enter it again',
+        );
+      }
+      return { state: 'unreadable' };
     }
   }
 
