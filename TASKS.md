@@ -1787,6 +1787,30 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:30Z · last: 
 
 PRE-EXISTING. MEASURED 2026-12-25 on rs_test_gl: step 12 `create_pr` submitted on two tasks of the same repository within a second. One opened its merge request; the other failed with "Could not prepare .haive-data/state for push; nothing was pushed: The repository's project settings changed while this write was pending" (`packages/worker/src/project-state/push.ts:53-79`: `prepareProjectStatePush` reads `repositories.render_context`, then `writeProjectStateColumn` compares against it; the first push rewrote the column, so the second raises `ProjectStateMovedError`, `project-state/write.ts:163`). A plain Retry opened the second merge request, so nothing was wrong with the task itself. Consequence beyond the failed step: the failed ending released the task's cross-task claim as `ended_without_landing` (by design, docs/architecture/cross-task-claims.md:155), so a task parked behind it resumed before the change it waited for had landed. Fix direction: when the comparison loses only because another push prepared the same column, re-read the repository row and prepare again (bounded, e.g. 3 tries), or serialise preparation per repository under the existing projection lock; keep the refusal for a reset, a held checkout or an open git operation. Control: two concurrent `prepareProjectStatePush` calls on one repository both succeed and neither undoes the other's record; a reset between read and write still refuses.
 
+### T958 · feature · Committed snapshots a module can use: agent isolation for snapshot dispatch, then a host service that issues a snapshot of HEAD
+
+status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size M/L, xhigh review · owner decision 2026-12-25 night (T957: build the prerequisites)
+
+Found by the T957 re-check (`.claude/tmp/codex-run/NIGHT-1225/t957/analysis/A.md`): `issueCommittedSnapshot` (`worker/src/repo/committed-snapshot.ts` ~:429) has only test callers, and a module cannot import worker code, so no step can mount a snapshot today. Snapshot dispatch also runs without agent isolation (`orchestrator/dispatcher.ts` ~:525 `agentIsolation: snapshotWorkspace ? false : agentIsolation`). PR 1: agent isolation for snapshot dispatch (owner decision 2026-11-15, T684: ships with the first issuer, never after it; tmpfs masks inside a read-only mount are unmeasured). PR 2: a task-bound `ctx.host` service that issues a snapshot of the task repository's checked-out HEAD and returns the ref, the tracked list, omissions and the read root (`shared/src/step/index.ts`, `step-engine/step-host-services.ts`, `modules.md`), with T683 items 1, 2 and 6 decided inside it. Refusals stay fail-closed and say which limit was hit.
+
+### T959 · feature · Committed snapshots skip and list symlinks and submodules, and name the path or limit they refuse on
+
+status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: feature (core prerequisite of T957) · P2 · size M, xhigh review · owner decision 2026-12-25 night (T957: build the prerequisites)
+
+Today any symlink or submodule makes the whole snapshot fail with a generic `SNAPSHOT_INVALID` (`worker/src/repo/committed-snapshot.ts`, `shared/src/committed-snapshot.ts`; T957 notes A.md and C.md). Omit every symlink and submodule and list them in the snapshot's omissions (decided by the T957 re-check: less code, no links in the mount, rather than recreating in-repo links as the plan said); a refusal names the path or the limit (256 MiB, 50,000 entries, 30 s). Must land before anyone outside the dev install uses the scan; Haive's own tree has neither, so the first scan on Haive need not wait.
+
+### T960 · feature · Mining results say when a provider refused, as a structured class rather than message wording
+
+status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
+
+`AgentMiningResult` (`shared/src/step/index.ts` ~:366) carries only `status: 'done' | 'failed'`; the provider-refusal classifier lives in worker code (`worker/src/queues/cli-exec/failure-class.ts`), so a module step can only tell REFUSED from a failure by matching the headline (T957 notes B.md and C.md). Carry a structured failure class on the mining result (or export the classifier through `@haive/shared/step`), with a test per class.
+
+### T961 · feature · A host guard that refuses writes from a superseded step pass, for module steps
+
+status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
+
+Module steps write through `ctx.host` but have no way to check step ownership, so a superseded pass could still write its findings (T957 notes B.md). Add a `ctx.host` step-ownership check (`shared/src/step/index.ts`, `step-engine/step-host-services.ts`, `step-ownership.ts`) the module calls inside its own write, with a red test for a superseded pass.
+
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
 status: open · filed: 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP (benchmarks) · kind: benchmark · P2 · owner decision 2026-12-25 night: add code-review units; DeepPattern is re-tested on them once stable
@@ -1795,7 +1819,7 @@ The current units cover 00-triage, 01-plan-build and implementation; a reviewer 
 
 ### T957 · feature · Deep Project Analysis module: plan re-check, then prerequisites and the read-only scan and report
 
-status: in progress 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP (step 1, plan re-check) · kind: feature · P2 · owner decision 2026-12-25 night: re-check the plan against today's code, then build the prerequisites and the read-only scan-and-report slice; remediation later
+status: in progress 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP (step 1 done 2026-12-25T21:57Z: three analysts, notes `.claude/tmp/codex-run/NIGHT-1225/t957/analysis/{A,B,C}.md`; core prerequisites filed as T958-T961; plan corrections being folded into the plan) · kind: feature · P2 · owner decision 2026-12-25 night: re-check the plan against today's code, then build the prerequisites and the read-only scan-and-report slice; remediation later
 
 Plan `docs/plans/kind-riding-dream.md` (last reviewed 2026-11-12 against `3426c8c34`; source in its own private repository, decided 2026-11-14). 1. Re-check every prerequisite and core change the plan names against today's code; fold the corrections into the plan (no amendment sections). 2. File the prerequisite PRs (core seams in Haive) and the module's read-only slice as build tasks, smallest reviewable units. 3. Remediation (coder fan-out, landing branch) is a later phase.
 
