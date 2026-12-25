@@ -1662,17 +1662,6 @@ status: open 2026-12-25 · kind: design (product choice) · found: T904 driver (
 
 A task type's prompt step that uses `{{agent:id}}` reads the persona from the mounted worktree (`worker/src/orchestrator/agent-isolation.ts` ~:340, called from `orchestrator/dispatcher.ts` ~:592), so a change under review can edit the persona of the step that judges it; built-in reviewers read personas from the fork point. Prompt steps cannot declare that they judge, and the two persona readers differ (the fork reader takes only the provider's markdown dir, no Codex TOML). PRE-EXISTING. Recommended: a per-prompt-step "judges the change" option in the task-type composer; when set, personas come from the fork point and a missing one fails strictly. Needs a fork-point version of `readTemplatePersonas`. Owner question queued.
 
-### T918 · FNF[project-state-stored-objects] · project-state git ancestry reads still honour replace refs and grafts
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T03:42Z · (in review as PR 1682: every project-state ancestry read plus two parent reads uses `STORED_OBJECTS_GIT_ENV`; `_external-drift.ts` `git()` too, which PR 1675 changes identically, so the second to merge resolves an import line; T922 filed) · was: open 2026-12-25 · kind: fix bundle (low) · found: T904 driver and its tester · priority: P4
-
-The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the project-state ancestry reads did not. PRE-EXISTING, all paths under `packages/worker/src/project-state/`:
-
-1. `review-watermarks.ts` ~:17 and ~:76: with a replace ref or graft, external drift answers "another history" (reproduced by the T904 tester).
-2. `branch-revert.ts` ~:122 and ~:438.
-3. `push.ts` ~:225.
-   Fix: pass `STORED_OBJECTS_GIT_ENV` (`repo/stored-objects.ts`) to these git calls, with a graft control per site.
-
 ### T919 · FNF[rag-mask-quadratic] · RAG chunking masks repository text in quadratic time
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:30Z · last: 2026-12-25T04:37Z · (in review as PR 1684, merge HELD until the other session confirms no captured benchmark corpus or approved plan depends on the chunker recipe hash, which changes: masking, section reading, the Ruby walk, chunking and provenance stripping are linear, chunk header and section id text bounded; worst measured 22 s to 290 ms; byte-identical on 14,259 real files; T924 and T925 filed) · was: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
@@ -4738,6 +4727,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T918 — every project-state ancestry read, two parent reads and the external-drift `git()` ignore replace refs and grafts (`STORED_OBJECTS_GIT_ENV`); T922 filed for the reads outside project-state — PR #1682 (`acef0db87`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; PR 1675 changes the drift `git()` identically, so it resolves an import line
 
 T813 item 7 + T847 (three 2026-12-25 items) — token compaction windows outside 100,000-10,000,000 are not emitted; the spec re-review keeps its dimension scope; generic `refuter` and `qa-verify` seats; `adversarialQaRuns` hides 08d seats where 08d is skipped; T813 items 1, 3, 5, 6, 8 and T847's upgrade-offer design item stay [parked: diminishing returns] (resume on a user report) — PR #1680 (`524361638`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
