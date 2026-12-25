@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -286,8 +286,9 @@ describe('start-time check of a step that runs in the task worktree', () => {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
   };
-  const git = async (...args: string[]) =>
-    (await exec('git', ['-c', 'gc.auto=0', ...args], { cwd: repo, env })).stdout.trim();
+  const gitIn = async (cwd: string, ...args: string[]) =>
+    (await exec('git', ['-c', 'gc.auto=0', ...args], { cwd, env })).stdout.trim();
+  const git = (...args: string[]) => gitIn(repo, ...args);
   const commit = async (message: string) => {
     await git('add', '-A');
     await git('commit', '-qm', message);
@@ -299,10 +300,23 @@ describe('start-time check of a step that runs in the task worktree', () => {
     worktreeBaseCommit: baseCommit,
   });
 
+  /** One base commit, copied into each test's repository. */
+  let base: string;
+
+  beforeAll(async () => {
+    base = await mkdtemp(join(tmpdir(), 'persona-start-base-'));
+    await gitIn(base, 'init', '-q', '-b', 'main');
+    await writeFile(join(base, 'README.md'), 'x');
+    await gitIn(base, 'add', '-A');
+    await gitIn(base, 'commit', '-qm', 'base');
+  });
+
+  afterAll(async () => {
+    await rm(base, { recursive: true, force: true });
+  });
+
   beforeEach(async () => {
-    await git('init', '-q', '-b', 'main');
-    await put('README.md', 'x');
-    await commit('base');
+    await cp(base, repo, { recursive: true });
   });
 
   it('warns for a persona only the checkout holds, which the worktree will not', async () => {
