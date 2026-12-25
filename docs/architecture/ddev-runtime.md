@@ -33,7 +33,10 @@ slot before creation, retain the latest backup until the replacement runner has 
 the new snapshot successfully, then prune
 the superseded backup. Legacy timestamped access snapshots are pruned too. Repeated mode
 changes retain one backup, with at most two during replacement, rather than multiplying
-the database on the shared repository volume. Port inspection failures fail reconciliation; they never
+the database on the shared repository volume. A completed or cancelled task deletes its access
+snapshots, a provisional one included, after its runners are killed (`pruneTaskAccessSnapshots`),
+while a failed task keeps them for recovery; import and migration snapshots stay, so an app reopened
+on an ended task restores one of those, or starts empty. Port inspection failures fail reconciliation; they never
 mean that direct ports were absent. Projects whose effective merged DDEV configuration
 explicitly omits the DB container (including SQLite projects) can recreate without a DB
 snapshot and skip restoration. Later cold recovery checks the effective configuration too,

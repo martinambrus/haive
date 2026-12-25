@@ -59,6 +59,23 @@ main().catch(error => { process.stderr.write(error.message + '\n'); process.exit
 `;
 }
 
+/** The restore name of a completed access snapshot file of this task, or null. */
+export function accessSnapshotName(taskId: string, fileName: string): string | null {
+  const prefix = `haive-access-${taskId}-`;
+  const stamp = fileName.startsWith(prefix)
+    ? /^(\d+)-/.exec(fileName.slice(prefix.length))?.[1]
+    : null;
+  return stamp ? `${prefix}${stamp}` : null;
+}
+
+/** A completed or provisional access snapshot of this task. */
+export function isTaskAccessSnapshot(taskId: string, fileName: string): boolean {
+  return (
+    accessSnapshotName(taskId, fileName) !== null ||
+    fileName.startsWith(`haive-access-pending-${taskId}-`)
+  );
+}
+
 export function parseAccessSnapshotResult(
   taskId: string,
   output: string,

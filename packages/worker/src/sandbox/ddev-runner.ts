@@ -81,7 +81,11 @@ import {
 } from './runner-mounts.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
-import { accessSnapshotProgram, parseAccessSnapshotResult } from './ddev-access-snapshot.js';
+import {
+  accessSnapshotName,
+  accessSnapshotProgram,
+  parseAccessSnapshotResult,
+} from './ddev-access-snapshot.js';
 import { shellQuote } from './shell-quote.js';
 import {
   runnerExecLive,
@@ -2664,14 +2668,6 @@ async function cleanupAccessSnapshot(
       `Cannot remove superseded DDEV access snapshot ${name}: ${result.output.slice(-1500)}`,
     );
   }
-}
-
-function accessSnapshotName(taskId: string, fileName: string): string | null {
-  const prefix = `haive-access-${taskId}-`;
-  const stamp = fileName.startsWith(prefix)
-    ? /^(\d+)-/.exec(fileName.slice(prefix.length))?.[1]
-    : null;
-  return stamp ? `${prefix}${stamp}` : null;
 }
 
 async function durabilitySnapshotEntries(

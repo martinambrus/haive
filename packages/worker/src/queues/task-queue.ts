@@ -165,6 +165,7 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../sandbox/task-auth-volume.js';
 import { killTaskDdevRunners } from '../sandbox/ddev-runner.js';
+import { pruneTaskAccessSnapshots } from '../sandbox/ddev-access-prune.js';
 import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/sandbox-kill.js';
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
@@ -1462,6 +1463,15 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-ddev-runners failed');
+    }
+    // After the runner kill, which stops a snapshot still being written (best effort).
+    try {
+      const count = await pruneTaskAccessSnapshots(db, taskId);
+      if (count > 0) {
+        await appendEvent(db, taskId, null, 'ddev_access_snapshots.pruned', { reason, count });
+      }
+    } catch (err) {
+      logger.warn({ err, taskId, reason }, 'prune-ddev-access-snapshots failed');
     }
     // Per-task app-runners (non-DDEV runtime). Same keep-alive-on-'failed'
     // semantics as the DDEV runner so recovery can reuse the running app.
