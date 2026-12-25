@@ -1789,9 +1789,15 @@ PRE-EXISTING. When an admin switches direct browser access off, a running app or
 
 ### T963 · bug · A pass taken over by recovery can still write its step row or send a run
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:06Z · last: 2026-12-25T23:06Z · (base main; stacked on PR 1740) · was: open 2026-12-25 · kind: fix · found: T961 driver (TASKS_02, PR 1740), from reading the code, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:06Z · last: 2026-12-25T23:52Z · (REACHABLE and fixed, commit `fb76d9491`, PR opens once PR 1740 merges: after a Stop, a loop Resume, `retry_ai`, a fan-out Resume or the allowance auto-resume set the row back to `running` at a new epoch without a new rerun generation, so a pass from before could still write the row or record a run; boot and stalled recovery do not hit it; `updateOwnedStep` and `lockOwnedStep` now take the step row, then the task FOR SHARE at the pass's epoch, in one transaction; connected PRE-EXISTING writes filed as T964; [parked: diminishing returns] 2026-12-26, NEW lows accepted: the task share lock can make a Pause wait briefly (`step-ownership.ts` ~:50), a Retry can answer 503 in one more narrow case (`api/src/routes/tasks/steps.ts` ~:567) (owner rule 2026-11-14; resume on a user report)) · was: open 2026-12-25 · kind: fix · found: T961 driver (TASKS_02, PR 1740), from reading the code, not reproduced · priority: P3
 
 PRE-EXISTING. The runner's own row writes and run inserts (`packages/worker/src/step-engine/step-ownership.ts` ~:15 `owned`, ~:114, ~:120 `insertOwnedRun`) check the step's status only, not the task's epoch, so a pass whose task a recovery took over (new epoch, same step still `running`) could still write its row or send a CLI run. PR 1740's module guard checks the epoch; the runner's own fence does not. Fix: add the epoch to those fences where the pass has one (`taskWriteTarget`), as the guard does. Control: a pass at an old epoch on a still-running step fails its row write and run insert with `StepSupersededError`. Read `docs/architecture/worker-restarts.md` first.
+
+### T964 · FNF[superseded-writes] · Step writes from a superseded pass that still have no pass fence
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:52Z · last: 2026-12-25T23:52Z · (base main; stacked on T963's branch) · was: open 2026-12-26 · kind: fix bundle · found: T963 driver (TASKS_02), code read · priority: P3
+
+PRE-EXISTING, connected to T963. (1) `packages/worker/src/step-engine/dag-executor.ts` ~:678 `clearAiFix` writes by row id alone, so a superseded pass can wipe a new `retry_ai` request a person just made. (2) `packages/worker/src/queues/task-queue.ts` ~:2804: the handoff parks the row guarded only on `running`. (3) `dag-executor.ts` ~:671 `saveMergeState` has no pass fence; consequence not traced. Fix: route each through the pass fence T963 gives `updateOwnedStep` (step row, then task FOR SHARE at the pass's epoch), or prove a write unreachable with a test. Control per item: a pass at an old epoch or generation cannot make the write.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
