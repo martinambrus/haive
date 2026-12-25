@@ -1754,11 +1754,15 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 
 
 ### T902 · FNF[stale-fingerprint-scope] · stale-check fingerprints: what they still cannot see, and `unknown` under enforce
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1655's branch) · was: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:10Z · (items 1, 2 and 4 FIXED locally on `fix/t902-stale-fingerprint-scope`, stacked on PR 1655; opens as a PR after 1655 merges; item 3 DROPPED: `workflow-commits.md` "Gate signal modes" already says only `stale` stands (owner note: keep it; if over-limit passing ever matters, require a reason for that cause only); item 2's uncommitted edits inside a nested repository [parked: diminishing returns] 2026-12-25 (the outer commit records only its HEAD; reading them means recursive git in an agent-writable repo); leftovers below parked) · was: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
 
 1. `worker/src/step-engine/steps/workflow/_validation-snapshot.ts` ~:75 reads only the first 8 MiB plus the size, so a same-size edit past that re-runs no 07c/07b (T816 made the stamp fingerprint read whole files; this reader was left). PRE-EXISTING.
 2. `worker/src/orchestrator/house-rules-dispatch.ts` ~:181 and `_gate3-tree.ts` ~:109: mode bits, symlink targets and nested repository contents are not read, so a `chmod` or a retargeted link reads fresh. PRE-EXISTING.
 3. `_gate-signals.ts` ~:37: under `enforce`, only `stale` needs a reason, so `unknown` passes without one; T816's size limits (20,000 files, 512 MiB) add a way to reach `unknown`. PRE-EXISTING rule; decide whether `unknown` should need a reason too (read `docs/architecture/workflow-commits.md`, gate signal modes, first).
+
+4. (added 2026-12-25 by the T902 driver, fixed in the same branch) gate 3's change list and preview omitted a submodule HEAD move hidden by `ignore=all`, which `git add -A` commits; it now reads with `--ignore-submodules=none` everywhere gate 3 and the Sensitive paths rows read.
+
+Parked 2026-12-25 [parked: diminishing returns] (owner rule 2026-11-14; resume on a user report, a measured failure or a related change), all PRE-EXISTING, low, under `worker/src/`: `step-engine/steps/workflow/10-gate-3-commit.ts` ~:289 (`show --name-only` leaves a hidden submodule move out of the recorded changed files); `step-engine/steps/workflow/_dependency-policy.ts` ~:349 (the upstream-source guard's `diff --name-only` would not refuse such a move under an upstream path); `orchestrator/house-rules-dispatch.ts` ~:103 (an unreadable file hashes like an absent one; the worker runs as root).
 
 ### T903 · security · A runtime container can influence what the worker's own git runs
 
