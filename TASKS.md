@@ -1756,7 +1756,7 @@ status: open [parked: diminishing returns] 2026-12-25 (item 1 is gemini's and ag
 
 ### T923 · FNF[onboarding-commit] · onboarding commit leftovers found by T920
 
-status: BUILT, pushed `fix/t923-onboarding-commit` head `4ca6ec23a`, no PR yet (stacked: main <- 1668 <- T911 <- T920 <- T923) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:54Z · item 1 fixed (a file 07 left alone gets a row for the bytes on disk; upgrade then offers the newer render), item 2 fixed with limits (removal staged only when the failed run has a measured window and the next dispatch already lacks the page), item 3 CLOSED by design (a local review note); session red 12/77 on unfixed source, green 77/77; follow-ups in T927 · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
+status: BUILT, pushed `fix/t923-onboarding-commit` head `d132ef8cb`, no PR yet (stacked: main <- PR 1688 (T911) <- T920 <- T923; stack checked after the rebase: worker 1,074 tests, api 302, typecheck clean) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:54Z · item 1 fixed (a file 07 left alone gets a row for the bytes on disk; upgrade then offers the newer render), item 2 fixed with limits (removal staged only when the failed run has a measured window and the next dispatch already lacks the page), item 3 CLOSED by design (a local review note); session red 12/77 on unfixed source, green 77/77; follow-ups in T927 · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
 
 PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
@@ -1823,7 +1823,7 @@ Items 1-2 first: the preview must never show an env value. Build on PR 1686 once
 
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
-status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `220d86f52`, pushed, no PR; stacked on T911, opens after the T911 PR; new shared event constants, so install = pull + libs; expect a conflict with PR 1669 in `03-upgrade-commit.ts`) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
+status: ALL 5 ITEMS FIXED on branch `fix/t920-retry-paths` (head `b58252f3c`, rebased; the PR 1669 conflict in `03-upgrade-commit.ts` resolved onto its `provenGone` helper; pushed, no PR; opens after PR 1688 merges; new shared event constants, so install = pull + libs) · owner: TASKS_01@DESKTOP-IUBG9OP · since: {m.group(1)} · last: {T} · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
 
 All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/` unless named:
 
@@ -1858,7 +1858,7 @@ All PRE-EXISTING, paths under `packages/worker/src/`; the fork-point and project
 
 ### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD (+2)
 
-status: items 1 and 2 FIXED on branch `fix/t911-retry-first-run` (pushed, no PR; stacked on PR 1668, opens after it merges; adds `AGENT_MOVES_EVENT` in shared, so install = pull + libs) · items 3, 4 and 5 reproduced, owner questions queued · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:49Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
+status: items 1 and 2 IN REVIEW PR 1688 (head `dc746c779`, rebased onto main after 1668 merged 05:24Z; adds `AGENT_MOVES_EVENT` in shared, so install = pull + libs) · items 3, 4 and 5 reproduced, owner questions queued · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:49Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
 
 All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T892 and T910: a Retry nulls a step's `output`, so 12 stages only the last run's record. Reproduce each on a fixture first.
 
