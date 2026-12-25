@@ -65,12 +65,17 @@ import { lspDispatchState } from '../lsp/configured-lsp.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { loadTaskForkBase } from '../repo/task-worktree.js';
-import { readForkPointPersonas } from './fork-point-personas.js';
+import {
+  readForkPointPersonas,
+  readForkPointTemplatePersonas,
+  resolveForkPoint,
+} from './fork-point-personas.js';
 import {
   MAX_PERSONA_BODY_BYTES,
   instructionsNameAgentPath,
   readPersonaBodies,
   readTemplatePersonas,
+  type TemplatePersonas,
   recordOversizedPersonas,
   resolveAgentIsolationEnabled,
   resolvePersonaMaskPolicy,
@@ -264,6 +269,10 @@ export interface DispatchRequest {
   /** The step's opt-out from per-call agent isolation (`LlmInvocationSpec.agentPool`), passed by
    *  `resolveLlmPhase`. `'*'` means this dispatch needs the whole agent pool visible. */
   agentPool?: '*';
+  /** The step judges the change (`LlmInvocationSpec.judgesChange`, set by a prompt step its task
+   *  type marked so): its template personas are read from the commit the task started from, never
+   *  from the tree this invocation mounts, and a persona that cannot be read fails the step. */
+  judgesChange?: true;
   /** The global agent-isolation switch, resolved by `resolveTaskDispatch`; exposed on the pure
    *  resolver only for deterministic unit tests, like `codexAppServer`. Absent or false means
    *  today's behaviour for every newly dispatched invocation. */
@@ -282,7 +291,7 @@ export interface DispatchRequest {
    *  the repository-relative path each came from. Resolved by `resolveTaskDispatch` after the
    *  provider is known; exposed on the pure resolver only for tests. Pasted whatever the isolation
    *  decision, and scanned like the built-in bodies when it is made. */
-  templatePersonas?: Record<string, { body: string; rel: string }>;
+  templatePersonas?: TemplatePersonas;
   /** Persona bodies read at dispatch from the commit the task branched from, for a prompt that names a
    *  declared judging seat, keyed by marker id with the repository-relative path
    *  each came from. Resolved by `resolveTaskDispatch` after the provider is known; exposed on the
@@ -588,7 +597,9 @@ async function resolveTaskDispatchOnTree(
 
 /** The bodies behind a prompt step's template markers, a failure naming the first persona that
  *  cannot be pasted, or null when the prompt carries no template marker. Reads the tree this
- *  invocation mounts, under the same mask policy as the built-in bodies, and fails CLOSED. */
+ *  invocation mounts, under the same mask policy as the built-in bodies, and fails CLOSED. A step
+ *  that judges the change reads the commit the task started from instead, and fails when there is
+ *  none. */
 async function resolveTemplatePersonas(
   db: Database,
   taskId: string,
@@ -596,17 +607,15 @@ async function resolveTemplatePersonas(
   provider: CliProviderRecord,
   priorBytes: number,
   personaBudget: number,
-): Promise<
-  | { personas: Record<string, { body: string; rel: string }>; used: number }
-  | { failure: string }
-  | null
-> {
+): Promise<{ personas: TemplatePersonas; used: number } | { failure: string } | null> {
   if (resolved.input.kind !== 'prompt') return null;
   const ids = templatePersonaIds(stripHaivePreamble(resolved.input.prompt));
   if (ids.length === 0) return null;
 
+  // A judging step reads the object store of the task's own tree, never a pinned snapshot.
+  const snapshot = resolved.judgesChange ? null : resolved.snapshotWorkspace;
   const workerTree =
-    resolved.snapshotWorkspace?.target.workerRoot ??
+    snapshot?.target.workerRoot ??
     (await resolveInvocationWorkerTree(db, taskId, resolved.worktreeRel));
   if (workerTree === null) {
     return {
@@ -616,29 +625,51 @@ async function resolveTemplatePersonas(
       ),
     };
   }
-  const mask = await resolvePersonaMaskPolicy(
-    db,
-    taskId,
-    workerTree,
-    resolved.snapshotWorkspace?.target.tracked,
-  );
+  let commit: string | null = null;
+  if (resolved.judgesChange) {
+    const why =
+      'this step judges the change, so its personas are read from the commit the task started from';
+    const base = await loadTaskForkBase(db, taskId);
+    if (base === null) {
+      return {
+        failure: templatePersonaFailure(
+          ids[0]!,
+          `${why}, but no worktree was set up for this task, so none is recorded`,
+        ),
+      };
+    }
+    commit = await resolveForkPoint(workerTree, base);
+    if (commit === null) {
+      const branch = typeof base === 'string' ? base : base.branch;
+      return {
+        failure: templatePersonaFailure(
+          ids[0]!,
+          `${why}, but that commit cannot be resolved from the base branch ${branch}`,
+        ),
+      };
+    }
+  }
+  const mask = await resolvePersonaMaskPolicy(db, taskId, workerTree, snapshot?.target.tracked);
   if (mask === null) {
     return {
       failure: templatePersonaFailure(ids[0]!, 'the secret-mask policy could not be evaluated'),
     };
   }
   const metadata = getCliProviderMetadata(provider.name);
+  const common = {
+    workerTree,
+    budget: personaBudget - priorBytes,
+    providerAgentsDir: metadata.agentFileFormat === 'markdown' ? metadata.projectAgentsDir : null,
+    ids,
+    policy: mask.policy,
+    loadTracked: mask.loadTracked,
+  };
   const read = () =>
-    readTemplatePersonas({
-      workerTree,
-      budget: personaBudget - priorBytes,
-      providerAgentsDir: metadata.agentFileFormat === 'markdown' ? metadata.projectAgentsDir : null,
-      ids,
-      policy: mask.policy,
-      loadTracked: mask.loadTracked,
-    });
+    commit === null
+      ? readTemplatePersonas(common)
+      : readForkPointTemplatePersonas({ ...common, commit });
   // Only the file read holds scratch; policy queries and provider probes stay outside it.
-  const result = resolved.snapshotWorkspace
+  const result = snapshot
     ? await withTaskScratchWorkspace(resolved.snapshotRef!.userId, taskId, read)
     : await read();
   return result.ok ? { personas: result.personas, used: result.used } : { failure: result.failure };

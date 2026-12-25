@@ -356,6 +356,7 @@ export function buildPromptStep(
       requiredCapabilities: entry.capabilities,
       timeoutMs: entry.timeoutMs,
       ...(entry.agentPool ? { agentPool: entry.agentPool } : {}),
+      ...(entry.judgesChange ? { judgesChange: true as const } : {}),
       buildPrompt: ({ detected, formValues, integrationAccounts }) =>
         buildPrompt(entry, detected as PromptStepDetect, formValues, integrationAccounts),
       bypassStub: () => `Test bypass: prompt step ${stepId} ran no agent.`,

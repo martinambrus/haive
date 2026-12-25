@@ -58,6 +58,7 @@ export function llmRequestFields(
   | 'input'
   | 'toolProfile'
   | 'agentPool'
+  | 'judgesChange'
   | 'assignedAgentIds'
   | 'skipAgentRules'
   | 'invokeOpts'
@@ -72,6 +73,7 @@ export function llmRequestFields(
     },
     toolProfile: spec.toolProfile,
     agentPool: spec.agentPool,
+    ...(spec.judgesChange ? { judgesChange: spec.judgesChange } : {}),
     assignedAgentIds: spec.personaIds?.({ ...args.buildArgs, iteration: args.iteration }),
     skipAgentRules: spec.skipAgentRules,
     invokeOpts: {

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PromptStepEditor } from './prompt-step-editor';
 
@@ -68,7 +70,7 @@ describe('PromptStepEditor', () => {
       <PromptStepEditor entry={entry} disabled onChange={noop} onRemove={noop} />,
     );
     const controls = off.match(/<(button|input|textarea)\b[^>]*>/g) ?? [];
-    expect(controls.length).toBe(11);
+    expect(controls.length).toBe(12);
     for (const tag of controls) expect(tag).toContain('disabled=""');
   });
 });
@@ -88,4 +90,39 @@ it('offers an Integrations authoring section and account token for a declared re
   expect(html).toContain('value="docs"');
   expect(html).toContain('{{integration:docs.account}}');
   expect(html).toContain('Documents');
+});
+
+describe('the Judges the change box', () => {
+  afterEach(cleanup);
+
+  const box = () => screen.getByRole('checkbox', { name: 'Judges the change' });
+
+  it('is ticked from the entry, and explains where the personas come from', () => {
+    render(
+      <PromptStepEditor entry={{ ...entry, judgesChange: true }} onChange={noop} onRemove={noop} />,
+    );
+    expect((box() as HTMLInputElement).checked).toBe(true);
+    expect(document.body.textContent).toContain('the commit the task started from');
+  });
+
+  it('marks the step when ticked, and drops the mark when unticked', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <PromptStepEditor entry={entry} onChange={onChange} onRemove={noop} />,
+    );
+    expect((box() as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(box());
+    expect(onChange).toHaveBeenLastCalledWith({ ...entry, judgesChange: true });
+
+    rerender(
+      <PromptStepEditor
+        entry={{ ...entry, judgesChange: true }}
+        onChange={onChange}
+        onRemove={noop}
+      />,
+    );
+    fireEvent.click(box());
+    expect(onChange).toHaveBeenLastCalledWith(entry);
+    expect(onChange.mock.lastCall![0]).not.toHaveProperty('judgesChange');
+  });
 });

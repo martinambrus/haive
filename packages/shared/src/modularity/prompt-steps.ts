@@ -60,6 +60,9 @@ export const promptStepEntrySchema = z.object({
   integrations: z.array(integrationRequirementSchema).optional(),
   timeoutMs: z.number().int().min(PROMPT_STEP_TIMEOUT_MIN_MS).max(PROMPT_STEP_TIMEOUT_MAX_MS),
   agentPool: z.literal('*').optional(),
+  /** The step judges the change: its `{{agent:<id>}}` personas come from the commit the task
+   *  started from, never from the worktree the change is written in, and a missing one fails it. */
+  judgesChange: z.boolean().optional(),
   outputMode: z.literal('structured').optional(),
   ...promptRolePortDeclarationsSchema.shape,
   providesRoles: promptRolePortDeclarationsSchema.shape.providesRoles.unwrap().max(1).optional(),
@@ -723,6 +726,7 @@ export function derivePromptStepComposable(
     | 'consumesRoles'
     | 'providesRoles'
     | 'outputMode'
+    | 'judgesChange'
   >,
   typeSlug: string,
   requiresRepository: boolean,
@@ -731,6 +735,9 @@ export function derivePromptStepComposable(
   let requires: ComposableStepEntry['requires'] = [];
   if (writesFiles) {
     requires = [{ needs: 'worktree', reason: 'Works inside the task worktree.' }];
+  } else if (entry.judgesChange) {
+    // Without a worktree the task records no starting commit to read the personas from.
+    requires = [{ needs: 'worktree', reason: 'Judges the change from the starting commit.' }];
   } else if (requiresRepository) {
     requires = [{ needs: REPOSITORY_TOKEN, reason: 'Reads the repository.' }];
   }

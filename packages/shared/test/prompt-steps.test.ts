@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   composableStepEntrySchema,
   PERSONA_ID_PATTERN_SOURCE,
+  type ComposableStepEntry,
 } from '../src/modularity/contracts.js';
+import { validateComposition } from '../src/modularity/composition.js';
+import { customTaskTypeCreateSchema } from '../src/modularity/task-types.js';
 import { customToolSchema, type CustomTool } from '../src/modularity/custom-tools.js';
 import {
   rewriteStepTokens,
@@ -535,6 +538,72 @@ describe('derivePromptStepComposable', () => {
   it('carries no form key when the entry has none', () => {
     const { paramFormSchema: _drop, ...bare } = base;
     expect('paramFormSchema' in derivePromptStepComposable(bare, 'audit', true)).toBe(false);
+  });
+});
+
+describe('a step that judges the change', () => {
+  const valid = {
+    slug: 'judge',
+    title: 'Judge',
+    template: 'Act as {{agent:reviewer}}',
+    timeoutMs: 120_000,
+  };
+
+  it('keeps the flag through the entry schema, the pinned read and the create body', () => {
+    expect(promptStepEntrySchema.parse({ ...valid, judgesChange: true }).judgesChange).toBe(true);
+    expect(promptStepEntrySchema.parse(valid).judgesChange).toBeUndefined();
+    expect(promptStepEntrySchema.safeParse({ ...valid, judgesChange: 'yes' }).success).toBe(false);
+    const pinned = parsePinnedCustomSteps({
+      'custom.audit.judge': { ...valid, judgesChange: true },
+    });
+    expect(pinned['custom.audit.judge']?.judgesChange).toBe(true);
+    const body = customTaskTypeCreateSchema.parse({
+      slug: 'audit',
+      displayName: 'Audit',
+      requiresRepository: true,
+      stepIds: ['custom.audit.judge'],
+      promptSteps: { judge: { ...valid, judgesChange: true } },
+    });
+    expect(body.promptSteps?.judge?.judgesChange).toBe(true);
+  });
+
+  it('requires a worktree, whether or not the step writes files', () => {
+    const base = promptStepEntrySchema.parse({ ...valid, judgesChange: true });
+    for (const capabilities of [[], ['file_write']] as const) {
+      const composable = derivePromptStepComposable(
+        { ...base, capabilities: [...capabilities] },
+        'audit',
+        true,
+      );
+      expect(composable.requires.map((r) => r.needs)).toEqual(['worktree']);
+      expect(composableStepEntrySchema.safeParse(composable).success).toBe(true);
+    }
+    const unticked = derivePromptStepComposable(promptStepEntrySchema.parse(valid), 'audit', true);
+    expect(unticked.requires.map((r) => r.needs)).toEqual(['repository']);
+  });
+
+  it('is refused in a list with no earlier worktree step', () => {
+    const judge = derivePromptStepComposable(
+      promptStepEntrySchema.parse({ ...valid, judgesChange: true }),
+      'audit',
+      true,
+    );
+    const setup: ComposableStepEntry = {
+      stepId: '01-worktree-setup',
+      label: 'Worktree',
+      group: 'setup',
+      dispatchesCli: false,
+      requires: [],
+      provides: ['worktree'],
+    };
+    const catalog = new Map([
+      [setup.stepId, setup],
+      [judge.stepId, judge],
+    ]);
+    expect(validateComposition([setup.stepId, judge.stepId], catalog)).toEqual([]);
+    expect(validateComposition([judge.stepId], catalog)).toEqual([
+      expect.objectContaining({ kind: 'unmet-need', needs: 'worktree', stepId: judge.stepId }),
+    ]);
   });
 });
 

@@ -359,6 +359,7 @@ describe('PROMPT_STEP_DRAFTABLE_KEYS', () => {
       'agentPool',
       'description',
       'integrations',
+      'judgesChange',
       'paramFormSchema',
       'tools',
     ]);

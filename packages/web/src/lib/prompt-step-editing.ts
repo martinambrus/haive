@@ -241,6 +241,7 @@ function sameEntry(a: StoredPromptStep, b: StoredPromptStep): boolean {
     JSON.stringify(a.tools ?? []) === JSON.stringify(b.tools ?? []) &&
     JSON.stringify(a.integrations ?? []) === JSON.stringify(b.integrations ?? []) &&
     a.outputMode === b.outputMode &&
+    (a.judgesChange === true) === (b.judgesChange === true) &&
     JSON.stringify(a.consumesRoles ?? []) === JSON.stringify(b.consumesRoles ?? []) &&
     JSON.stringify(a.providesRoles ?? []) === JSON.stringify(b.providesRoles ?? [])
   );
