@@ -228,7 +228,8 @@ export interface SandboxRunResult extends DockerRunResult {
 }
 
 /** Replace each `privateCopy` mount with its volume read-only plus a tmpfs at the target, and
- *  the shell that fills the tmpfs before anything else runs. A failed copy stops the run. */
+ *  the shell that fills the tmpfs before anything else runs. A copy that fails is made once more,
+ *  since a writer (01b's plugin install) can move a file mid-copy; a second failure stops the run. */
 function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
   mounts: DockerVolumeMount[];
   seed: string;
@@ -252,7 +253,8 @@ function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
       },
     );
     seed +=
-      `cp -a ${from}/. ${m.target}/ || ` +
+      `cp -a ${from}/. ${m.target}/ 2>/dev/null || ` +
+      `cp -a --remove-destination ${from}/. ${m.target}/ || ` +
       `{ echo 'haive: could not copy ${m.target}' >&2; exit 97; }; `;
   }
   return { mounts: out, seed };

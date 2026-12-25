@@ -1,4 +1,5 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fsPromises from 'node:fs/promises';
@@ -10,6 +11,8 @@ import {
   type DockerVolumeMount,
 } from '../src/sandbox/docker-runner.js';
 import { runInSandbox, type SandboxRunSpec } from '../src/sandbox/sandbox-runner.js';
+import { resolveTaskAuthMounts } from '../src/sandbox/task-auth-volume.js';
+import { getCliProviderMetadata } from '@haive/shared';
 
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof import('node:fs/promises')>()),
@@ -268,7 +271,8 @@ describe('a private copy of an auth volume', () => {
   });
   const mounts = [auth('/home/node/.config/gemini', 'vol_0'), auth('/home/node/.gemini', 'vol_1')];
   const seed = (i: number, target: string) =>
-    `cp -a /haive/private-copy/${i}/. ${target}/ || ` +
+    `cp -a /haive/private-copy/${i}/. ${target}/ 2>/dev/null || ` +
+    `cp -a --remove-destination /haive/private-copy/${i}/. ${target}/ || ` +
     `{ echo 'haive: could not copy ${target}' >&2; exit 97; }; `;
   const seeds = seed(0, '/home/node/.config/gemini') + seed(1, '/home/node/.gemini');
 
@@ -287,6 +291,48 @@ describe('a private copy of an auth volume', () => {
   it('is copied before the run prelude', async () => {
     const given = await dockerGiven({ command: 'gemini', args: [], prelude: 'echo p; ' }, mounts);
     expect(given.cmd[2]).toBe(`${seeds}echo p; exec "$@"`);
+  });
+
+  it.each(['claude-code', 'antigravity'] as const)(
+    'covers every auth volume of an agent run: %s',
+    async (name) => {
+      const executable = getCliProviderMetadata(name).defaultExecutable;
+      const own = resolveTaskAuthMounts(name, 'task-g');
+      const given = await dockerGiven({ command: executable, args: ['-p'] }, own);
+      const owner = { uid: 1000, gid: 1000 };
+      expect(given.mounts).toEqual(
+        own.flatMap((m, i) => [
+          { source: m.source, target: `/haive/private-copy/${i}`, readOnly: true },
+          { source: '', target: m.target, tmpfs: true, tmpfsExec: owner },
+        ]),
+      );
+      const copies = own.map((m, i) => seed(i, m.target)).join('');
+      expect(given.cmd).toEqual(['sh', '-c', `${copies}exec "$@"`, 'sh', executable, '-p']);
+    },
+  );
+
+  /** Runs the seed with a stand-in `cp` that fails its first `failures` calls, as a source a
+   *  writer changes mid-copy does. */
+  async function runSeed(failures: number): Promise<{ status: number | null; calls: number }> {
+    const given = await dockerGiven({ command: 'gemini', args: [] }, mounts);
+    const calls = join(root, 'cp-calls');
+    writeFileSync(
+      join(root, 'cp'),
+      `#!/bin/sh\necho x >> ${calls}\n[ "$(wc -l < ${calls})" -gt ${failures} ]\n`,
+      { mode: 0o755 },
+    );
+    const shell = spawnSync('sh', ['-c', given.cmd[2]!, 'sh', 'true'], {
+      env: { PATH: `${root}:/usr/bin:/bin` },
+    });
+    return { status: shell.status, calls: readFileSync(calls, 'utf8').length / 2 };
+  }
+
+  it('repeats a copy that fails once', async () => {
+    expect(await runSeed(1)).toEqual({ status: 0, calls: 3 });
+  });
+
+  it('stops the run when a copy keeps failing', async () => {
+    expect(await runSeed(2)).toEqual({ status: 97, calls: 2 });
   });
 
   it('leaves a run without one as it was', async () => {

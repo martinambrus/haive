@@ -1,5 +1,5 @@
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
-import { cliAuthTaskVolumeName } from '@haive/shared';
+import { cliAuthTaskVolumeName, CLI_PROVIDER_LIST } from '@haive/shared';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -641,13 +641,17 @@ describe('gemini task auth volumes', () => {
   const vols = [0, 1].map((i) => `haive_cli_auth_task_taskg_gemini_${i}`);
   const home = { 'haive.auth-home': 'private-copy' };
 
-  it('are mounted as a private copy, and no other provider is', () => {
-    expect(resolveTaskAuthMounts('gemini', 'task-g').map((m) => m.privateCopy)).toEqual([
-      true,
-      true,
-    ]);
-    for (const name of ['codex', 'claude-code', 'grok'] as const) {
-      expect(resolveTaskAuthMounts(name, 'task-g').every((m) => !('privateCopy' in m))).toBe(true);
+  it('are mounted as a private copy, like the claude binary and antigravity ones', () => {
+    const copied = ['gemini', 'claude-code', 'zai', 'ollama', 'muse', 'openrouter', 'antigravity'];
+    const names = CLI_PROVIDER_LIST.map((p) => p.name);
+    expect([...names].sort()).toEqual([...copied, 'codex', 'grok', 'amp'].sort());
+    for (const name of names) {
+      const mounts = resolveTaskAuthMounts(name, 'task-g');
+      expect(mounts.length, name).toBeGreaterThan(0);
+      for (const mount of mounts) {
+        if (copied.includes(name)) expect(mount.privateCopy, name).toBe(true);
+        else expect('privateCopy' in mount, name).toBe(false);
+      }
     }
   });
 
@@ -736,6 +740,20 @@ describe('gemini task auth volumes', () => {
     await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-g', runner);
     expect(label).not.toHaveBeenCalled();
     expect(runner.removeCalls).toEqual([]);
+  });
+});
+
+describe('unlabelled claude-code and antigravity task volumes', () => {
+  it.each([
+    ['claude-code', [0, 1]],
+    ['antigravity', [0]],
+  ] as const)('%s: are kept', async (name, indices) => {
+    const vols = indices.map((i) => `haive_cli_auth_task_taskg_${name}_${i}`);
+    const runner = makeRunner({ preExistingVolumes: vols, readyVolumes: vols });
+    runner.volumeLabel = async () => null;
+    await ensureTaskAuthVolumes(ctx('abc', name), 'task-g', runner);
+    expect(runner.removeCalls).toEqual([]);
+    expect(runner.createCalls).toEqual([]);
   });
 });
 
@@ -868,6 +886,19 @@ describe('seedRtkInTaskVolume', () => {
     // not log.info.
     await seedRtkInTaskVolume('task-rtk-2', 'claude-code', null, runner);
     expect(runner.runCalls).toHaveLength(1);
+  });
+
+  it('mounts the claude-code task volumes writable and not as a private copy', async () => {
+    const runner = makeRunner();
+    await seedRtkInTaskVolume('task-rtk-rw', 'claude-code', null, runner);
+    const mounts = runner.runCalls.find((c) => c.cmd[0] === 'sh')?.mounts ?? [];
+    for (const i of [0, 1]) {
+      const source = `haive_cli_auth_task_taskrtkrw_claude-code_${i}`;
+      const mount = mounts.find((m) => m.source === source);
+      expect(mount, source).toBeDefined();
+      expect(mount?.readOnly).toBe(false);
+      expect(mount && 'privateCopy' in mount).toBe(false);
+    }
   });
 
   it('asks gemini for the auto-patch, which is what answers its settings.json prompt', async () => {

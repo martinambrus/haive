@@ -2,21 +2,47 @@
 
 `packages/worker/src/sandbox/clawker-client.ts` wraps the clawker binary. The worker container mounts `/var/run/docker.sock` and uses Docker-in-Docker to spawn per-task containers. The cloned repository and the run-owned files described below are mounted into the per-task container. The worker filesystem and the user home directory are never exposed. CLI authentication files are copied into a named volume per task at startup and the volume is destroyed at task end. At worker boot `reapOrphanedAuthVolumes` removes a task's copy whose task ended, and an isolated provider's or a user's auth volumes once that row is gone, so a deleted provider or user leaves no CLI credential on the host. A login session still holding such a volume is removed with it, since its row went with the owner's and nothing else would. The owner is read back from the volume's name (`cliAuthVolumeOwner`, beside the builders).
 
-Gemini sandboxes do not get the task auth volume writable. Gemini loads hooks, MCP servers,
-extensions and `.env` (which can redirect the API endpoint) from `~/.gemini` and
-`~/.config/gemini`, and runs the RTK hook script stored there, so whatever one run's agent wrote,
-the task's next run executed (MEASURED on 0.73.0). `runInSandbox` mounts each gemini volume
-read-only at `/haive/private-copy/<n>` and copies it into an executable tmpfs at the usual path
-before the CLI starts; a failed copy stops the run (exit 97). Everything the agent writes to the
-gemini home is discarded with the container: gemini keeps no memory across runs, and a token it
-refreshes in a run is not synced back to the login volume. Haive's own helpers (populate, RTK
-seed, MCP merge, settings preparation) still write the volume. A gemini task volume without the
-`haive.auth-home=private-copy` label was writable by agents and is rebuilt from the login volume,
-unless a running container still holds it, or it holds a login the rebuild could not put back: an
-`oauth_creds.json` or `gemini-credentials.json` the login volume does not have, because it is gone
-or a sign-out left it empty. A copy made from no login volume never holds one, and a probe that
-cannot run keeps the copy. An agent that planted such a file before the upgrade therefore keeps
-that copy as it was. Only gemini does this; other providers mount the task volume writable.
+Gemini, claude-binary (claude-code, zai, ollama, muse, openrouter) and antigravity sandboxes do not
+get the task auth volume writable, because the task's next run loaded whatever one run's agent wrote
+to the CLI home. Gemini loads hooks, MCP servers, extensions and `.env` (which can redirect the API
+endpoint) from `~/.gemini` and `~/.config/gemini`, and runs the RTK hook script stored there
+(MEASURED on 0.73.0); the claude binary loads settings, agents, skills and plugins from `~/.claude`;
+agy keeps settings, plugins, skills and an executable shim in `~/.gemini/antigravity-cli`.
+`runInSandbox` mounts each volume read-only at `/haive/private-copy/<n>` and copies it into an
+executable tmpfs at the usual path before the CLI starts. A writer such as 01b's plugin install can
+move a file mid-copy, so a failed copy is made once more and a second failure stops the run (exit
+97). The copy counts against the container's memory cap.
+
+Everything the agent writes to the home is discarded with the container, so these CLIs keep no
+memory across runs (claude `projects/*/memory` and transcripts, gemini memory, agy conversations),
+and a token one refreshes in a run is not synced back to the login volume:
+
+- claude family: Haive runs authenticate by env (`CLAUDE_CODE_OAUTH_TOKEN` or an API key), so there
+  is no refresh to lose. A login held only in `.credentials.json` (a manual `/login`) would lose an
+  in-run refresh; Haive's login (`claude setup-token`) writes none.
+- antigravity: Google does not rotate refresh tokens (documented, not measured against agy), so a
+  discarded refresh only means the next run refreshes again. A provider that started rotating them
+  would strand an OAuth login.
+
+The image entrypoint (`restore-claude.sh`) runs before the copy, so a `_haive_saved.json` in the
+volume is no longer restored to `~/.claude.json`.
+
+Haive's helpers (populate, RTK seed, MCP merge, settings preparation) still write the volume, and so
+does step 01b, whose plugin installs must reach later runs: its container mounts the volume writable
+while it runs third-party plugin code against the repo, so that path can still leave state for the
+task's lifetime. Codex, grok and amp still mount the task volume writable.
+
+A gemini task volume without the `haive.auth-home=private-copy` label was writable by agents and is
+rebuilt from the login volume, unless a running container still holds it, or it holds a login the
+rebuild could not put back: an `oauth_creds.json` or `gemini-credentials.json` the login volume does
+not have, because it is gone or a sign-out left it empty. A copy made from no login volume never
+holds one, and a probe that cannot run keeps the copy. An agent that planted such a file before the
+upgrade therefore keeps that copy as it was. Only gemini volumes are rebuilt: a claude or
+antigravity one prepared before the change keeps what agents wrote until its task ends, because a
+rebuild would drop the plugins 01b installed into a running task.
+
+To undo, revert and restart the worker with no CLI run in flight (the reload reaps live runs). There
+is no data step: the volumes are unchanged and older code ignores the label.
 
 Boot auth-volume reaping starts in the background after the task and CLI queues start,
 so a login's auth lock or Docker helpers cannot delay queue consumption. Before reaping an

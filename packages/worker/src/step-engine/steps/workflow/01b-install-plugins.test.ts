@@ -19,6 +19,7 @@ const haiveDataBoundary = vi.fn();
 const worktreesBoundary = vi.fn();
 const providerImage = vi.fn();
 const imageRunsRtkHook = vi.fn();
+const resolveAuthMounts = vi.fn();
 
 vi.mock('../../../sandbox/sandbox-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/sandbox-runner.js')>()),
@@ -34,7 +35,7 @@ vi.mock('../../../queues/cli-exec-queue.js', async (importOriginal) => {
       const runtime = await actual.loadProviderRuntimeConfig(...args);
       return { ...runtime, sandboxImage: providerImage() ?? runtime.sandboxImage };
     },
-    resolveAuthMounts: async () => [],
+    resolveAuthMounts: (...args: unknown[]) => resolveAuthMounts(...args),
     resolveSandboxImageTag: async () => null,
     resolveInvocationRepoMount: (...args: unknown[]) => resolveInvocationRepoMount(...args),
   };
@@ -107,6 +108,8 @@ beforeEach(() => {
   providerImage.mockReturnValue(null);
   imageRunsRtkHook.mockReset();
   imageRunsRtkHook.mockResolvedValue(false);
+  resolveAuthMounts.mockReset();
+  resolveAuthMounts.mockResolvedValue([]);
   resolveInvocationRepoMount.mockReset();
   resolveInvocationRepoMount.mockResolvedValue({
     repoMount: null,
@@ -511,6 +514,24 @@ describe('01b-install-plugins apply: what the step records', () => {
     expect(runInSandbox).toHaveBeenCalled();
     for (const call of runInSandbox.mock.calls) {
       expect(call[1].extraMounts).toEqual([...boundary, ...worktrees, repoMount]);
+    }
+  });
+
+  it('mounts the task auth volumes writable, so an install stays in them', async () => {
+    const { resolveTaskAuthMounts } = await import('../../../sandbox/task-auth-volume.js');
+    resolveAuthMounts.mockResolvedValue(resolveTaskAuthMounts('claude-code', 'task-1'));
+    runInSandbox.mockReset();
+    runInSandbox.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
+    await installPluginsStep.apply(ctx(), detectedWith(null));
+
+    expect(runInSandbox).toHaveBeenCalledTimes(1);
+    const extra = runInSandbox.mock.calls[0]![1].extraMounts as Record<string, unknown>[];
+    const auth = extra.filter((m) => m.kind === 'auth');
+    expect(auth).toHaveLength(2);
+    for (const mount of auth) {
+      expect(mount.readOnly).toBe(false);
+      expect('privateCopy' in mount).toBe(false);
     }
   });
 
