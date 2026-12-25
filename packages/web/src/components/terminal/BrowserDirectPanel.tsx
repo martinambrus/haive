@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, API_BASE_URL } from '@/lib/api-client';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
+import { useRuntimeProgress } from '@/lib/use-runtime-progress';
 
 // The "test in your own browser" info box — the direct-mode counterpart to
 // BrowserVncPanel. Instead of streaming the in-container browser over VNC, it shows
@@ -62,6 +63,10 @@ export function BrowserDirectPanel({
   const [copied, setCopied] = useState<string | null>(null);
   const retriesRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const progress = useRuntimeProgress(
+    taskId,
+    expanded && (state === 'loading' || state === 'pending'),
+  );
 
   const load = useCallback(async () => {
     setState('loading');
@@ -207,11 +212,14 @@ export function BrowserDirectPanel({
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-neutral-700 border-t-indigo-400" />
-              <p className="text-sm text-neutral-300">
-                Starting the app environment… first boot can take a minute or two.
-              </p>
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-neutral-700 border-t-indigo-400" />
+                <p className="text-sm text-neutral-300">
+                  Starting the app environment… first boot can take a minute or two.
+                </p>
+              </div>
+              {progress && <p className="text-xs text-neutral-400">{progress}</p>}
             </div>
           )}
         </div>

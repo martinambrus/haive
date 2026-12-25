@@ -19,6 +19,11 @@ inspection/build and stale-image pruning before a container exists. A completed 
 no longer owned by that startup, so an
 ordinary Stop keeps its imported database as before.
 
+**The status line of a start.** Haive's own phase lines (saving, recreating) lead the line
+and DDEV's output follows them. The Browser tab's ensure job publishes that line as BullMQ job
+progress, read by `GET /tasks/:id/runtime-progress`, since no step owns it. A caller that joins a
+boot another one started receives no lines.
+
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.
 Every DDEV ensure compares that choice (including the global switch) with the published-port

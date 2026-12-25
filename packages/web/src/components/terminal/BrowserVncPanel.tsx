@@ -4,6 +4,7 @@ import { CheckoutSessionBoundary, useCheckoutEpoch } from '@/components/checkout
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiWebSocketUrl, type ApiError } from '@/lib/api-client';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
+import { useRuntimeProgress } from '@/lib/use-runtime-progress';
 import { useFloatWindow } from '@/lib/use-float-window';
 import { useSplitPane } from '@/lib/use-split-pane';
 import { suppressNovncCloseLog } from '@/lib/suppress-novnc-log';
@@ -98,6 +99,7 @@ export function BrowserVncPanelSession({
   const split = useSplitPane(persistId ? `task-ui:${taskId}:vnc:${persistId}:split` : null);
   const [state, setState] = useState<VncState>('idle');
   const [message, setMessage] = useState<string | null>(null);
+  const progress = useRuntimeProgress(taskId, expanded && state === 'connecting');
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<{
@@ -610,6 +612,7 @@ export function BrowserVncPanelSession({
                     <p className="text-xs text-neutral-500">
                       First boot can take a minute or two while DDEV builds and starts.
                     </p>
+                    {progress && <p className="text-xs text-neutral-400">{progress}</p>}
                   </>
                 )}
               </div>

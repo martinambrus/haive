@@ -75,6 +75,20 @@ browserAccessRoutes.post('/:id/access-urls', async (c) => {
   }
 });
 
+/** The progress line of the running ensure job, for the panels' "starting" state. Read-only. */
+browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
+  const taskId = await requireOwnedTask(c.req.param('id'), c.get('userId'));
+  let message: string | null = null;
+  try {
+    const job = await boundedAdd(() => getRuntimeEnsureQueue().getJob(`ensure-${taskId}`));
+    const progress: unknown = job?.progress;
+    if (typeof progress === 'string' && progress) message = progress.slice(0, 200);
+  } catch {
+    // Progress is a hint; an unreachable queue only means there is none to show.
+  }
+  return c.json({ message });
+});
+
 /** Database-access endpoint for a task: the SAME coalesced runtime-ensure handshake as the
  *  browser /access-urls route (shared jobId), but gated on the DB kill-switch — NOT the
  *  browser one — and returns only the `database`-kind endpoints. Decoupled so db access
