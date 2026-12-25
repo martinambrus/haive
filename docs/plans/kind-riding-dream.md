@@ -80,8 +80,9 @@ the DEV-IT story, and the shipping story for a paying customer is a per-customer
 the base release. Nothing about what this module SHIPS changes; what changes is who runs the build,
 and that revoking the entitlement stops the next image being built.
 
-- `./manifest` — `schemaVersion`, `composableSteps` (every step it composes, since a static seed
-  validates only when all have composable entries), `taskTypes` (the `deep_scan` seed),
+- `./manifest` — `schemaVersion`, `composableSteps` (one entry for each of the module's own steps:
+  the loader refuses an entry that is not one of them, core steps carry their entries in core, and a
+  static seed is composition-checked only when every step has one), `taskTypes` (the `deep_scan` seed),
   `miningSeats`, `nav` + `pages` (dashboard widgets), `taskTabs`, `ownsDatabase`, `hasWebPages`
   and `globalSettings`.
 - `./steps` — the pipeline below.
@@ -363,11 +364,16 @@ digits and so can join two defects on one line — are that same finding and are
 before the assertion, keeping the first one's fix; one fingerprint over anything else is still
 the collision the assertion exists for.
 
-**5 · `scan-group`** — one LLM call over the recorded findings, tools off, findings fenced under
+**5 · `scan-group`** — one LLM call over the recorded findings, findings fenced under
 `REPO_IS_DATA_LINES`. A list of 120 findings is usually a handful of problems repeated, so this step
 turns this scan's rows, the ignored and cleared ones excepted, into **themes**. An LLM invocation
-spec carries no `snapshotRef`, so this call is mounted on the live repository and runs with its tools
-off (`llm.disableTools`). A theme is findings that one
+spec carries no `snapshotRef`, so this call is mounted on the live repository. It asks for no tools
+(`llm.disableTools` with `toolProfile: 'none'`, so no MCP server is wired), but the flag is best effort:
+Codex, Gemini, Amp and Antigravity keep their built-in tools ([CLI adapters](../architecture/cli-adapters.md)),
+so on those the call can still read the live checkout, which may differ from the scanned commit. The
+prompt says no tools are available only when the adapter's `supportsDisableTools` does. Its titles,
+fixes and checks are model text like any reply; only its finding ids decide the grouping, under the
+contract below. A theme is findings that one
 approach fixes and one check proves: "admin routes do not check the CSRF token", never "security".
 It may cross dimensions and directories. The call returns, per theme, a title, the shared fix, the
 shared check and the finding ids, and aims for five to ten themes, hard cap twelve.
