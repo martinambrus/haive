@@ -30,6 +30,7 @@ import {
   type CliTokenUsage,
   type InvocationCompaction,
   observedCompactionTokens,
+  resolveContextWindow,
   codeReviewSeatRuns,
   adversarySeatRuns,
 } from '@haive/shared';
@@ -927,6 +928,23 @@ function resolveSummaryFailure(run: LatestSummaryRun | null): StepSummaryFailure
   return { message, providerLabel: run.providerLabel };
 }
 
+/** Runs of one step can share a peak, and the stamp does not record which supplied it. Of the
+ *  percentage runs (grok's) that yield the saved window, "estimated" only if none reported one. */
+function isEstimatedWindow(
+  runs: CliTokenUsage[],
+  tokens: number | null | undefined,
+  saved: number | null | undefined,
+): boolean {
+  if (tokens == null || saved == null) return false;
+  const reported = (u: CliTokenUsage) => (u.contextWindow ?? 0) > 0;
+  const matches = runs.filter((u) => {
+    if (u.peakPromptTokens !== tokens || u.autoCompactPercent === undefined) return false;
+    const window = reported(u) ? u.contextWindow! : resolveContextWindow('grok', null);
+    return Math.max(1, Math.floor((window * u.autoCompactPercent) / 100)) === saved;
+  });
+  return matches.length > 0 && !matches.some(reported);
+}
+
 /** Annotate each step with the count of non-superseded CLI invocations attached
  *  to it AND the summed token usage across those invocations. The count drives
  *  the inline-terminal toggle (hidden on steps that never spawned a CLI); the
@@ -940,7 +958,7 @@ function resolveSummaryFailure(run: LatestSummaryRun | null): StepSummaryFailure
  *  RAG counts use a separate grouped read with the panel's time-window attribution,
  *  shared by both task detail and the steps endpoint without extra browser requests. */
 export async function enrichStepsWithCliStats<
-  T extends { id: string; contextTokens?: number | null },
+  T extends { id: string; contextTokens?: number | null; contextWindowSize?: number | null },
 >(
   db: ReturnType<typeof getDb>,
   taskId: string,
@@ -1091,11 +1109,11 @@ export async function enrichStepsWithCliStats<
       throughput: stat?.throughput ?? summarizeThroughput([]),
       summaryError: stat?.summaryError ?? null,
       compactedAtTokens: stat?.compactedAtTokens ?? null,
-      contextWindowEstimated:
-        s.contextTokens != null &&
-        (stat?.percentRuns ?? []).some(
-          (u) => u.peakPromptTokens === s.contextTokens && !((u.contextWindow ?? 0) > 0),
-        ),
+      contextWindowEstimated: isEstimatedWindow(
+        stat?.percentRuns ?? [],
+        s.contextTokens,
+        s.contextWindowSize,
+      ),
     };
   });
 }
