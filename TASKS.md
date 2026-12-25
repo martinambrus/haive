@@ -1872,12 +1872,12 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 
 ### T912 · FNF[upgrade-commit-edges] · Upgrade commit edges: a cancel at the commit form, and no hold during a rebase or revert
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 2026-12-25T00:55Z · (item 2 in review as PR 1671: the commit hold reads the shared state list through `gitOperationMarker` (held cwd, repository anchor), without `REBASE_HEAD`, which git leaves behind after a finished conflicted rebase; item 1 waits on PR 1669; T913 filed) · was: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 2026-12-25T00:55Z · (item 2 in review as PR 1671: the commit hold reads the shared state list through `gitOperationMarker` (held cwd, repository anchor), without `REBASE_HEAD`, which git leaves behind after a finished conflicted rebase; item 1 waits on PR 1669; T914 filed) · was: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
 
 1. Cancelling at 03's (or, after PR 1669, 05's) commit form leaves the task `cancelled`, so the same upgrade (or rollback) is offered again, and the second run does not offer the first run's files for commit (`api/src/routes/upgrades.ts` ~:979-998). PRE-EXISTING for 03; a longer window for rollbacks with 05. Fix direction: a cancel at the commit form keeps the applied state recorded, or the next run reads the cancelled run's recorded paths.
 2. Onboarding and upgrade commits are refused during a merge or cherry-pick but not during a rebase or revert (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:389), while the plan mirror holds for all four (`GIT_OPERATION_STATE_ENTRIES` in `shared/src/git-args.ts` ~:168). PRE-EXISTING. Fix: use the shared four-state check.
 
-### T913 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
+### T914 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
 
 status: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
 
