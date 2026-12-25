@@ -51,5 +51,5 @@ The desktop's Chromium checks certificates. `start-browser-desktop.sh` imports m
 runner user's NSS database before it starts Chromium (MEASURED on Chromium 156: `mkcert -install`
 creates no NSS database, so without the import a DDEV site is refused), and
 `--allow-insecure-localhost` covers an app that serves localhost with a certificate of its own. Every
-other invalid certificate is refused. `browser-check.js`, the headless page check, still ignores
-certificate errors, and types nothing.
+other invalid certificate is refused. `browser-check.js`, the headless page check, imports the same CA
+before it launches and takes the same localhost allowance; it types nothing.
