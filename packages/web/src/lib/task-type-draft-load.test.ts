@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PROMPT_STEP_DRAFTABLE_KEYS, pickTaskTypeDraft } from '@haive/shared/modularity';
 import type { PromptStepEntry } from '@haive/shared/modularity';
 import {
+  carriedJudging,
   droppedJudging,
   editorStateForAgent,
   loadDraftIntoEditor,
@@ -397,6 +398,20 @@ describe('the "Judges the change" ticks a draft dropped', () => {
     expect(
       untickedNewSteps(next, { d: ticked('d'), e: ticked('e'), extra: plain('extra') }),
     ).toEqual([]);
+  });
+
+  it('counts the slug a carried box moved onto, and owes it again once that slug loses it', () => {
+    const replacements = new Map([
+      ['kept', 'a'],
+      ['x', 'b'],
+    ]);
+    const dropped = carriedJudging({ lost: ['a'], added: ['x'] }, replacements);
+    expect(dropped).toEqual({ lost: ['a'], added: ['x', 'kept'] });
+    expect(untickedNewSteps(dropped, { kept: ticked('kept'), x: plain('x') })).toEqual([]);
+    expect(untickedNewSteps(dropped, { kept: plain('kept'), x: plain('x') })).toEqual([
+      'x',
+      'kept',
+    ]);
   });
 
   it('remembers a lost tick until a later load brings a step in', () => {

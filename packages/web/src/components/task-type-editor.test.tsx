@@ -1379,6 +1379,16 @@ describe('TaskTypeEditor loading a draft that moves a step onto another slug', (
     expect(bindings()).toEqual([]);
   });
 
+  it('drops the judging note once the box has moved onto the kept slug', async () => {
+    const { view, confirm } = await open();
+    // The ticked step is gone, its text is on the kept slug, and another step is new.
+    view.load(draftOf({ kept: A, extra: 'Something new.' }));
+    const judging = () => view.notes().filter((n) => n.includes('Judges the change'));
+    expect(judging()).toHaveLength(1);
+    confirm([['kept', 'list']]);
+    expect(judging()).toEqual([]);
+  });
+
   it('asks nothing when a kept step is rewritten with text no step had', async () => {
     const { view, asked } = await open();
     view.load(draftOf({ list: A, kept: 'Something new.' }));

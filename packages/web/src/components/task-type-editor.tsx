@@ -63,6 +63,7 @@ import { TaskTypeDuplicateAction } from './task-type-duplicate-action';
 import { DerivedTaskTypeChanges } from './derived-task-type-changes';
 import { InlineMarkdown } from './markdown/inline-markdown';
 import {
+  carriedJudging,
   droppedJudging,
   editorStateForAgent,
   loadDraftIntoEditor,
@@ -523,6 +524,7 @@ export function TaskTypeEditor({
         replacements,
       ),
     );
+    setJudgingDropped((dropped) => dropped && carriedJudging(dropped, replacements));
     const asked = [...question.added, ...(question.moved ?? []).map((m) => m.slug)];
     setReplaceable(answeredReplacements(replaceable, asked, replacements));
   }

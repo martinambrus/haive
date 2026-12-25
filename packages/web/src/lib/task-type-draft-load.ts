@@ -137,6 +137,18 @@ export function droppedJudging(
   return all.lost.length > 0 ? all : null;
 }
 
+/** `dropped` once `replacements` carried settings over: a slug that took those of a step that lost
+ *  its box counts among the new ones, so a box that moved onto a kept slug is not still owed. */
+export function carriedJudging(
+  dropped: DroppedJudging,
+  replacements: ReadonlyMap<string, string>,
+): DroppedJudging {
+  const holders = [...replacements].flatMap(([slug, old]) =>
+    dropped.lost.includes(old) ? [slug] : [],
+  );
+  return { ...dropped, added: [...new Set([...dropped.added, ...holders])] };
+}
+
 /** The new steps that may be a ticked one, renamed or brought back, and still lack the box; none
  *  once as many as were lost carry it. */
 export function untickedNewSteps(dropped: DroppedJudging, steps: PromptSteps): string[] {
