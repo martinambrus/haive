@@ -64,6 +64,7 @@ import {
 import {
   diskHashes,
   loadAppliedPaths,
+  loadRestoredPaths,
   recordAppliedPath,
   recordRestoredPath,
 } from '../onboarding/_stage-record.js';
@@ -1384,6 +1385,11 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         await recordAppliedPath(ctx, rel, null);
       }
     };
+    // An earlier attempt's change, listed again without a write. Never over a put-back: the file may
+    // then hold edits the person has not committed, and only a write puts it in the commit again.
+    const noteStanding = async (rel: string): Promise<void> => {
+      if (!(await loadRestoredPaths(ctx.db, ctx.taskId)).has(rel)) await notePaths([rel]);
+    };
     const created: {
       diskPath: string;
       fileCreated: boolean;
@@ -1938,7 +1944,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           if (entry.templateKind !== CLI_RULES_TEMPLATE_KIND) await notePaths([], [rel]);
           // The file stays without its region, so the commit stages the file, also when the region
           // is gone because an earlier attempt of this step took it (`earlier` is its record).
-          else if (removal.outcome === 'removed' || earlier !== null) await notePaths([rel]);
+          else if (removal.outcome === 'removed') await notePaths([rel]);
+          else if (earlier !== null) await noteStanding(rel);
           if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
           if (removal.outcome === 'removed') {
             const id = recorded ?? (await recordRemoval(removal.content));
@@ -2058,7 +2065,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         preimageIds.push(await insertRecord(artifactRow(record(edit.before), 'backfill')));
         rowsToInsert.push(artifactRow(record(edit.after), 'upgrade'));
         if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
-        await notePaths([rel]);
+        if (stripped === 'rewritten') await notePaths([rel]);
+        else await noteStanding(rel);
         appliedCount += 1;
         continue;
       }
@@ -2223,7 +2231,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
               ? await earlierRecord(RTK_BLOCK_RECORD, strip.file)
               : undefined;
         if (recordId === undefined) continue;
-        await notePaths([strip.file]);
+        if (strip.result === 'stripped') await notePaths([strip.file]);
+        else await noteStanding(strip.file);
         rtkBlockStrips.push({ file: strip.file, recordId });
       }
     }
@@ -2274,7 +2283,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
             ? await earlierRecord(RTK_BLOCK_RESTORE_RECORD, RTK_BLOCK_HOME)
             : undefined;
       if (recordId !== undefined) {
-        await notePaths([RTK_BLOCK_HOME]);
+        if (put.result === 'appended') await notePaths([RTK_BLOCK_HOME]);
+        else await noteStanding(RTK_BLOCK_HOME);
         rtkBlockRestores.push({ file: RTK_BLOCK_HOME, recordId });
       }
     }

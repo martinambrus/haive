@@ -1189,24 +1189,25 @@ describe('a Retry of upgrade step 02', () => {
   const COMMITTED_RULES = `# Notes\n\n${OLD_REGION}\n`;
   const MY_RULES = `# Notes\n\n${MY_REGION}\n`;
 
+  const asConflict = (entry: UpgradePlanEntry): UpgradePlanEntry =>
+    entry.diskPath === RULES
+      ? {
+          ...entry,
+          bucket: 'conflict' as const,
+          currentContent: MY_REGION,
+          currentHash: hashOf(MY_REGION),
+        }
+      : entry;
+
   /** A rules conflict whose edit is not committed, answered Overwrite. */
-  const overwrittenRules = async () => {
+  const overwrittenRules = async (extra: Values = {}) => {
     const s = await setup('rtkRules');
     await writeFile(join(s.root, RULES), MY_RULES);
-    s.replan((entry) =>
-      entry.diskPath === RULES
-        ? {
-            ...entry,
-            bucket: 'conflict' as const,
-            currentContent: MY_REGION,
-            currentHash: hashOf(MY_REGION),
-          }
-        : entry,
-    );
+    s.replan(asConflict);
     const first = await s.openForm();
     await s.attempt(
       first.detected,
-      { ...first.defaults, [first.conflictIds.get(RULES)!]: 'apply_theirs' },
+      { ...first.defaults, ...extra, [first.conflictIds.get(RULES)!]: 'apply_theirs' },
       'none',
     );
     expect(await s.read(RULES)).toContain('NEW RULES');
@@ -1310,6 +1311,116 @@ describe('a Retry of upgrade step 02', () => {
     });
     await s.commit();
 
+    expect(await s.head(RULES)).toContain('NEW RULES');
+  });
+
+  it.each(['skip', 'keep_ours'])(
+    '33. leaves uncommitted rules out when the %s Retry finds its RTK block standing',
+    async (answer) => {
+      const s = await overwrittenRules({ restoreRtkBlock: true });
+
+      const form = await s.openForm();
+      expect(form.defaults.restoreRtkBlock).toBe(true);
+      const out = await s.submit(form.detected, {
+        ...form.defaults,
+        [form.conflictIds.get(RULES)!]: answer,
+      });
+      await s.commit();
+
+      expect.soft(out.writtenPaths ?? []).not.toContain(RULES);
+      expect(await s.read(RULES)).toContain('MY RULES');
+      expect(await s.read(RULES)).toContain(buildRtkAwarenessBlock().trim());
+      expect(await s.head(RULES)).toBe(COMMITTED_RULES);
+    },
+  );
+
+  const BLOCK = buildRtkAwarenessBlock();
+  const COMMITTED_WITH_BLOCK = `${COMMITTED_RULES}\n${BLOCK}`;
+
+  /** A rules conflict overwritten by the attempt that also took the RTK block out, RTK off. */
+  const strippedRules = async () => {
+    const s = await setup('rtkRules');
+    await writeFile(join(s.root, RULES), COMMITTED_WITH_BLOCK);
+    await s.git('commit', '-qm', 'with the block', '--', RULES);
+    await writeFile(join(s.root, RULES), `${MY_RULES}\n${BLOCK}`);
+    s.fake.patch(schema.repositories, REPO, { rtkEnabled: false });
+    s.fake.patch(schema.taskSteps, s.planRowId, {
+      output: {
+        ...s.plan,
+        renderCtxSnapshot: { ...s.plan.renderCtxSnapshot, rtkEnabled: false },
+        rtkBlockRestorable: [],
+        entries: s.plan.entries.map(asConflict),
+      },
+    });
+    const first = await s.openForm();
+    await s.submit(first.detected, {
+      ...first.defaults,
+      [first.conflictIds.get(RULES)!]: 'apply_theirs',
+    });
+    expect(await s.read(RULES)).not.toContain(BLOCK.trim());
+    return s;
+  };
+
+  it.each(['skip', 'keep_ours'])(
+    '34. leaves uncommitted rules out when the %s Retry finds its RTK block gone',
+    async (answer) => {
+      const s = await strippedRules();
+
+      const form = await s.openForm();
+      const out = await s.submit(form.detected, {
+        ...form.defaults,
+        [form.conflictIds.get(RULES)!]: answer,
+      });
+      await s.commit();
+
+      expect.soft(out.writtenPaths ?? []).not.toContain(RULES);
+      expect(await s.read(RULES)).toContain('MY RULES');
+      expect(await s.head(RULES)).toBe(COMMITTED_WITH_BLOCK);
+    },
+  );
+
+  it('35. leaves AGENTS.md out when a Retry keeps the region removal but unticks the RTK box', async () => {
+    const s = await setup('rtkRules');
+    s.replan((entry) =>
+      entry.diskPath === RULES
+        ? {
+            ...entry,
+            bucket: 'obsolete' as const,
+            newContent: null,
+            newContentHash: null,
+            currentTemplateContentHash: null,
+          }
+        : entry,
+    );
+    const committed = `# Notes\n\n${OLD_REGION}\n`;
+    await writeFile(join(s.root, RULES), `${committed}\n## Mine\n`);
+    const first = await s.openForm();
+    await s.submit(first.detected, {
+      ...first.defaults,
+      selectedObsoleteRemovals: [e(RULES)],
+      restoreRtkBlock: true,
+    });
+
+    const form = await s.openForm();
+    expect(form.defaults.selectedObsoleteRemovals).toContain(e(RULES));
+    const out = await s.submit(form.detected, { ...form.defaults, restoreRtkBlock: false });
+    await s.commit();
+
+    expect.soft(out.writtenPaths ?? []).not.toContain(RULES);
+    expect(await s.read(RULES)).toContain('## Mine');
+    expect(await s.read(RULES)).not.toContain(BLOCK.trim());
+    expect(await s.head(RULES)).toBe(committed);
+  });
+
+  it('36. still lists and commits an earlier strip on a Retry that puts nothing back', async () => {
+    const s = await strippedRules();
+
+    const form = await s.openForm();
+    const out = await s.submit(form.detected, form.defaults);
+    await s.commit();
+
+    expect(out.writtenPaths).toContain(RULES);
+    expect(await s.head(RULES)).not.toContain(BLOCK.trim());
     expect(await s.head(RULES)).toContain('NEW RULES');
   });
 

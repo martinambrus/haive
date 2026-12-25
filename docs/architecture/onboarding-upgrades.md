@@ -155,7 +155,8 @@ offered ticked (`clean_update`, `new_artifact`) that the latest run left unticke
 is left out on every route (see "A Retry of 02" below). A
 rules region 02 takes out counts as written, since the file stays: 02 lists it also on a retry that
 finds the region gone and holds the earlier attempt's removal record, because
-`agentsRulesVerdict` sees only a region still on disk. It
+`agentsRulesVerdict` sees only a region still on disk (not once a Retry has taken something back in
+that file, below). It
 also stages each stub 02 left holding the import whose HEAD copy lacks the line
 (`headLacksImport`), and a `CLAUDE.md -> AGENTS.md` link 02 left alone. It stages AGENTS.md itself when
 its cli-rules region on disk is missing from HEAD or differs from HEAD's (`agentsRulesVerdict`):
@@ -1670,7 +1671,9 @@ never deleted, since one may hold the only copy of something.
 A file whose upgrade change is taken back, by this, by the Keep above or by unticking the RTK block
 box, is recorded as taken back first (`recordRestoredPath`, also when the put-back is then refused),
 and 03 stages it on no route, the AGENTS.md rules check included, until an attempt writes it again:
-it may hold edits the person has not committed. A later deletion of it by the person is theirs. A
+it may hold edits the person has not committed. Listing an earlier attempt's change once more without
+a write (a region, block or hook found as that attempt left it) is not writing it (`noteStanding`).
+A later deletion of it by the person is theirs. A
 change an earlier 03 run already committed stays in HEAD. An attempt made before these events existed
 recorded no choice, and its Retry starts from the defaults. RTK block records follow the attempt's
 own writes to the file. A removal or untrack applied again from an earlier attempt also lists its
