@@ -7,7 +7,11 @@
  *  providers list — cannot drift apart, the same reason `step-banners.ts` exists.
  */
 
-import { providerKeyDestinations, sendsSecretElsewhere } from '@haive/shared/schemas';
+import {
+  loginDestinations,
+  providerKeyDestinations,
+  sendsSecretElsewhere,
+} from '@haive/shared/schemas';
 import type { CliAuthMode, CliAuthStatus, CliProvider, CliProviderName } from '@/lib/api-client';
 
 export type UsageReconnectFix = 'usage-oauth' | 'cli-login' | 'api-token';
@@ -46,13 +50,9 @@ type LoginRow = Pick<
 > &
   Partial<Pick<CliProvider, 'envVars'>>;
 
-/** Whether a login that works for `other` was made for where `row` connects: a login covers the
- *  address it was made for and the vendor that issued it. */
+/** Whether a login that works for `other` was made for where `row` connects. */
 function loginReaches(other: LoginRow, row: LoginRow): boolean {
-  const reached = [
-    ...providerKeyDestinations(row.name, other.envVars),
-    ...providerKeyDestinations(row.name, {}),
-  ];
+  const reached = loginDestinations(row.name, providerKeyDestinations(row.name, other.envVars));
   return !sendsSecretElsewhere(reached, providerKeyDestinations(row.name, row.envVars));
 }
 

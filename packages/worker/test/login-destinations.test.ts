@@ -169,6 +169,15 @@ describe('using the stored login', () => {
   const run = (provider: CliProviderRecord) =>
     resolveAuthMounts(database(provider), provider, 'task', null);
 
+  it('keeps a login made through AMP_URL from a row that connects to ampcode.com', async () => {
+    const amp = (envVars: Record<string, string> = {}) =>
+      ({ ...row(envVars), name: 'amp' }) as CliProviderRecord;
+    const gateway = { AMP_URL: 'https://amp.gateway.test' };
+    expect((await attempt(amp(gateway))).ok).toBe(true);
+    await expect(run(amp())).rejects.toThrow(/not made for the address/);
+    await expect(run(amp(gateway))).resolves.toBeDefined();
+  });
+
   it('refuses a run of a row the login was not made for, and says to log in again', async () => {
     stored();
     await expect(run(row(GATEWAY))).rejects.toThrow(/not made for.*Log in to codex/);

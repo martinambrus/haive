@@ -6,6 +6,7 @@ import { schema, type CliAuthLock, type Database } from '@haive/database';
 import { serializeError } from '@haive/shared/logger';
 import { cliAuthSetWhere, cliAuthScope } from '@haive/shared/cli-auth-state';
 import {
+  loginDestinations,
   CLI_PROVIDER_LIST,
   cliAuthTaskVolumeName,
   getCliProviderMetadata,
@@ -29,12 +30,11 @@ import {
 import { shellQuote } from './shell-quote.js';
 import { waitForCliAuthLock } from './cli-auth-lock.js';
 import {
-  connectsElsewhere,
   coversDestinations,
   keepsVolumeLogin,
   labelledDestinations,
   LOGIN_DESTINATIONS_LABEL,
-  loginDestinations,
+  needsLabelCheck,
 } from './login-destinations.js';
 import { CliLoginRequiredError, CliAuthRetryableError } from './cli-auth-errors.js';
 import { parseGrokAuthFile } from '../cli-adapters/grok-oauth.js';
@@ -789,7 +789,7 @@ async function ensureTaskAuthVolumesUnlocked(
       // A copy whose login was made for other addresses is never handed to this row.
       const elsewhere =
         ctx.destinations !== undefined &&
-        connectsElsewhere(ctx.providerName, ctx.destinations) &&
+        needsLabelCheck(ctx.providerName, ctx.destinations) &&
         !coversDestinations(
           labelledDestinations(
             ctx.providerName,

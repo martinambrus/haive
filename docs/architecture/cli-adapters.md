@@ -135,7 +135,7 @@ value never falls back to api.z.ai.
 
 A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
 rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made
-for"). The form says to log in again when a save moves the address away from the vendor.
+for"). The form says to log in again when a save moves the address past where the login can go.
 
 Not covered: a key posted after a save moved the row is taken as entered for the new address, a login
 that finishes while such a save is in flight can be replaced or cleared by it, and `cliArgs`, a

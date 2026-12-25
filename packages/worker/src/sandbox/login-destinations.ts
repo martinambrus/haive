@@ -1,6 +1,7 @@
 import type { Database } from '@haive/database';
 import {
   getCliProviderMetadata,
+  loginDestinations,
   providerKeyDestinations,
   resolveCliAuthUserVolumeName,
   sendsSecretElsewhere,
@@ -34,14 +35,6 @@ export async function rowLoginDestinations(db: Database, row: LoginRow): Promise
   return providerKeyDestinations(row.name, { ...providerPlainEnv(row), ...secrets });
 }
 
-/** What a login made through a row is for: where the row connects, and the vendor that issued it. */
-export function loginDestinations(
-  name: CliProviderName,
-  rowDestinations: readonly string[],
-): string[] {
-  return [...new Set([...rowDestinations, ...providerKeyDestinations(name, {})])].sort();
-}
-
 /** A label read back. A volume made before it has none, and its login counts as the vendor's only;
  *  so does a label that is not a list. */
 export function labelledDestinations(
@@ -63,11 +56,12 @@ export const coversDestinations = (
   rowDestinations: readonly string[],
 ): boolean => !sendsSecretElsewhere(madeFor, rowDestinations);
 
-/** Every login was made at least for the vendor, so a row that connects only there may use any. */
-export const connectsElsewhere = (
+/** Whether a row must be held against a login's label: not when every login reaches where it
+ *  connects, as one issued by the vendor reaches the vendor. */
+export const needsLabelCheck = (
   name: CliProviderName,
   rowDestinations: readonly string[],
-): boolean => !coversDestinations(providerKeyDestinations(name, {}), rowDestinations);
+): boolean => !coversDestinations(loginDestinations(name, []), rowDestinations);
 
 function loginVolumes(row: LoginRow): string[] {
   const ctx = {
@@ -93,7 +87,7 @@ export async function loginRefusal(
 ): Promise<string | null> {
   if (!usesVolumeLogin(row)) return null;
   const destinations = await rowLoginDestinations(db, row);
-  if (!connectsElsewhere(row.name, destinations)) return null;
+  if (!needsLabelCheck(row.name, destinations)) return null;
   for (const volume of loginVolumes(row)) {
     if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) continue;
     const label = await runner.volumeLabel?.(volume, LOGIN_DESTINATIONS_LABEL);

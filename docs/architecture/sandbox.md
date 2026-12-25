@@ -75,7 +75,8 @@ Ambiguous task-id slugs are retained rather than choosing one task's credentials
 **A file login goes only where it was made for.** codex, amp, antigravity and grok keep a
 subscription login in their auth volume, and the CLI sends it wherever the row's variables point. A
 login volume therefore carries a Docker-owned `haive.login-destinations` label: where the row it was
-made through connects, plus the vendor, which issued it (`sandbox/login-destinations.ts`). A volume
+made through connects, plus the vendor that issued it, except for amp, which signs in at `AMP_URL` so
+that its login reaches that server only (`loginDestinations`, `sandbox/login-destinations.ts`). A volume
 with no label, made before this, counts as the vendor's only, so a row with a custom address logs in
 once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal refuse
 and ask for a new login. Logging in through a row whose addresses differ from the label first removes

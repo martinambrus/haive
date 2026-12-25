@@ -128,7 +128,7 @@ describe('storedLoginStatus', () => {
     authLastCheckedAt: string | null,
     extra: {
       isolateAuth?: boolean;
-      name?: 'codex' | 'claude-code';
+      name?: 'codex' | 'claude-code' | 'amp';
       userId?: string;
       envVars?: Record<string, string>;
     } = {},
@@ -168,6 +168,13 @@ describe('storedLoginStatus', () => {
     expect(storedLoginStatus(elsewhere, [row('c', 'ok', loggedInAt, gateway)])).toBe('ok');
     const unchecked = row('d', 'unknown', signedOutAt);
     expect(storedLoginStatus(unchecked, [row('c', 'ok', loggedInAt, gateway)])).toBe('ok');
+  });
+  it('does not borrow the ok of an amp login made through AMP_URL for ampcode.com', () => {
+    const gateway = { name: 'amp' as const, envVars: { AMP_URL: 'https://gateway.test' } };
+    const vendor = row('b', 'unknown', signedOutAt, { name: 'amp' });
+    expect(storedLoginStatus(vendor, [row('a', 'ok', loggedInAt, gateway)])).toBe('unknown');
+    const elsewhere = row('c', 'unknown', signedOutAt, gateway);
+    expect(storedLoginStatus(elsewhere, [row('a', 'ok', loggedInAt, gateway)])).toBe('ok');
   });
   it("does not borrow a sibling's ok for a claude-code row: each row reads its own token", () => {
     const rows = [

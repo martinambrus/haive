@@ -11,7 +11,11 @@ import {
   splitSecretLikeEnv,
   type RefreshCliVersionsJobResult,
 } from '@haive/shared/constants';
-import { providerKeyDestinations, sendsSecretElsewhere } from '@haive/shared/schemas';
+import {
+  loginDestinations,
+  providerKeyDestinations,
+  sendsSecretElsewhere,
+} from '@haive/shared/schemas';
 import {
   api,
   CLI_DEFAULT_EGRESS_DOMAINS,
@@ -520,7 +524,7 @@ export function CliProviderForm({
     CLI_LOGIN_PROVIDERS.includes(provider.name) &&
     state.authMode === 'subscription' &&
     sendsSecretElsewhere(
-      providerKeyDestinations(provider.name, {}),
+      loginDestinations(provider.name, []),
       destinationsOf(provider.name, state.envVarsText),
     );
   // A token typed here is written to the Claude providers that share this one's login and connect

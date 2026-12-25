@@ -139,6 +139,25 @@ it('says a stored file login must be made again once the address moves elsewhere
   expect(screen.queryByText(relogin)).toBeNull();
 });
 
+it('says an amp login made through AMP_URL must be made again for ampcode.com', async () => {
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        metadata={{ ...metadata, name: 'amp' } as CliProviderCatalogEntry}
+        provider={{
+          ...provider,
+          name: 'amp',
+          authMode: 'subscription',
+          envVars: { AMP_URL: 'https://gateway.test' },
+        }}
+      />,
+    );
+  });
+  baseUrl('https://ampcode.com', 'AMP_URL');
+  expect(screen.getByText(/stored login is not sent to a new address/)).toBeTruthy();
+});
+
 it('says that a Claude login token is shared, typed again or removed', async () => {
   const shared = /login token is shared/;
   h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });

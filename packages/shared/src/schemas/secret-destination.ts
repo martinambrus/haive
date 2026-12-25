@@ -91,3 +91,13 @@ export function providerKeyDestinations(
   destinations.push(`read ${read === undefined ? vendor.url : destinationOf(read)}`);
   return destinations;
 }
+
+/** Where a login made through a row connecting to `rowDestinations` may go. The CLI's vendor issues
+ *  it and may receive it too, except amp's, which signs in at `AMP_URL`. */
+export function loginDestinations(
+  name: CliProviderName,
+  rowDestinations: readonly string[],
+): string[] {
+  const issuer = name === 'amp' ? [] : providerKeyDestinations(name, {});
+  return [...new Set([...rowDestinations, ...issuer])].sort();
+}
