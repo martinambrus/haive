@@ -22,6 +22,7 @@ import type {
 } from '../src/step-engine/steps/onboarding-upgrade/01-upgrade-plan.js';
 import { upgradeApplyStep } from '../src/step-engine/steps/onboarding-upgrade/02-upgrade-apply.js';
 import { upgradeCommitStep } from '../src/step-engine/steps/onboarding-upgrade/03-upgrade-commit.js';
+import { buildRtkAwarenessBlock } from '../src/step-engine/steps/onboarding/_rtk-templates.js';
 import { REFERENCE_CONTEXT } from '../src/step-engine/template-manifest.js';
 import {
   RECORD_WRITE_TABLES,
@@ -68,7 +69,7 @@ describe('03 after a retried upgrade', () => {
   });
 
   /** A checkout the upgrade has not touched, its plan, and 02 and 03 against it. */
-  async function setup(withRules = false) {
+  async function setup(withRules = false, rtkOffered = false) {
     repo = await mkdtemp(join(tmpdir(), 'haive-t920-'));
     repos.push(repo);
     await cp(seed, repo, { recursive: true });
@@ -91,7 +92,7 @@ describe('03 after a retried upgrade', () => {
       status: 'ready',
       name: 'acme',
       source: 'blank',
-      rtkEnabled: false,
+      rtkEnabled: rtkOffered,
     });
     fake.insert(schema.tasks, {
       id: taskId,
@@ -182,7 +183,11 @@ describe('03 after a retried upgrade', () => {
       counts: {},
       installedTemplateSetHash: null,
       currentTemplateSetHash: 'set',
-      renderCtxSnapshot: REFERENCE_CONTEXT as unknown as Record<string, unknown>,
+      renderCtxSnapshot: { ...REFERENCE_CONTEXT, rtkEnabled: rtkOffered } as unknown as Record<
+        string,
+        unknown
+      >,
+      ...(rtkOffered ? { rtkFollowsLive: true, rtkBlockRestorable: [RULES] } : {}),
       backfilledRows: 0,
     } as unknown as UpgradePlanOutput;
     const row = fake.insert(schema.taskSteps, {
@@ -270,5 +275,18 @@ describe('03 after a retried upgrade', () => {
 
     expect(out.commitPerformed, out.warnings.join('\n')).toBe(true);
     expect(await head(RULES)).toBe(`${OLD_REGION}\n`);
+  });
+
+  it('commits a restore the retried apply wrote into the file of an unticked update', async () => {
+    const { plan, apply, commit, head } = await setup(true, true);
+    await apply(plan);
+
+    const retried = await apply(plan, { restoreRtkBlock: true });
+    expect(await readFile(join(repo, RULES), 'utf8')).toContain(buildRtkAwarenessBlock().trim());
+
+    const out = await commit(retried);
+
+    expect(out.commitPerformed, out.warnings.join('\n')).toBe(true);
+    expect(await head(RULES)).toContain(buildRtkAwarenessBlock().trim());
   });
 });

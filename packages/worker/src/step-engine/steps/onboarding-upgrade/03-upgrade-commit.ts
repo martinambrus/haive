@@ -249,14 +249,17 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
       ctx,
       new Set(repoPathsOf((applied?.output as { untickedPaths?: unknown } | null)?.untickedPaths)),
     );
+    // What this apply wrote itself is the person's current choice, even in the file of an update
+    // they unticked (a selected RTK restore in AGENTS.md); staging is whole-file.
+    const writtenNow = appliedWrittenPaths(applied?.output);
     const stagePaths = [
       ...new Set([
-        ...appliedWrittenPaths(applied?.output),
+        ...writtenNow,
         ...recorded.written,
         ...stubPaths,
         ...(agentsRules.verdict === 'stage' ? [CLI_RULES_DISK_PATH] : []),
       ]),
-    ].filter((rel) => !recorded.untickedHeld.has(rel));
+    ].filter((rel) => writtenNow.includes(rel) || !recorded.untickedHeld.has(rel));
     const existingPaths = await presentPaths(ctx.repoPath, stagePaths);
     existingPaths.push(...linkPaths);
     const removedPaths = await provenGone(
