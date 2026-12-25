@@ -1,0 +1,227 @@
+{
+  "plain": {
+    "value": "abc"
+  },
+  "inline comment": {
+    "value": "abc"
+  },
+  "hash inside": {
+    "value": "abc#def"
+  },
+  "padded": {
+    "value": "abc"
+  },
+  "double quoted": {
+    "value": "abc"
+  },
+  "double quoted, comment": {
+    "value": "abc"
+  },
+  "single quoted": {
+    "value": "abc"
+  },
+  "escaped quote": {
+    "value": "a\"b"
+  },
+  "single quoted backslash": {
+    "value": "a\\b"
+  },
+  "unquoted backslash": {
+    "value": "a\\b"
+  },
+  "double quoted newline escape": {
+    "value": "a\nb"
+  },
+  "text after quote": {
+    "value": "abc"
+  },
+  "unterminated": {
+    "error": true
+  },
+  "interpolation": {
+    "value": "a"
+  },
+  "doubled dollar": {
+    "value": "a$b"
+  },
+  "single quoted dollar": {
+    "value": "a$HOME"
+  },
+  "empty": {
+    "value": null
+  },
+  "quoted empty": {
+    "value": null
+  },
+  "hash in quotes": {
+    "value": "a#b"
+  },
+  "two comments": {
+    "value": "a"
+  },
+  "tab before hash": {
+    "value": "abc\t# note"
+  },
+  "value is a comment": {
+    "value": "# note"
+  },
+  "leading hash": {
+    "value": "#abc"
+  },
+  "tab before quote": {
+    "value": "abc"
+  },
+  "equals inside": {
+    "value": "a=b"
+  },
+  "single quoted even backslashes": {
+    "value": "a\\\\"
+  },
+  "single quoted escaped end": {
+    "error": true
+  },
+  "trailing tab": {
+    "value": "abc"
+  },
+  "export": {
+    "value": "abc"
+  },
+  "indented": {
+    "value": "abc"
+  },
+  "spaces around equals": {
+    "value": "abc"
+  },
+  "duplicate, last wins": {
+    "value": "abc"
+  },
+  "duplicate, empty last": {
+    "value": null
+  },
+  "duplicate, bad earlier": {
+    "value": "abc"
+  },
+  "crlf": {
+    "value": "abc"
+  },
+  "crlf quoted": {
+    "value": "abc"
+  },
+  "lone cr is not a newline": {
+    "value": null
+  },
+  "byte order mark": {
+    "value": "abc"
+  },
+  "longer key name": {
+    "value": "abc"
+  },
+  "yaml style": {
+    "value": "abc"
+  },
+  "bare key line": {
+    "value": "abc"
+  },
+  "multiline quoted other value": {
+    "value": null
+  },
+  "second statement after quote": {
+    "value": "abc"
+  },
+  "no final newline": {
+    "value": "abc"
+  },
+  "project inline comment": {
+    "value": "abc"
+  },
+  "project spaces around equals": {
+    "value": "abc"
+  },
+  "project escaped quote": {
+    "error": true
+  },
+  "channel quoted": {
+    "value": "customer"
+  },
+  "channel public comment": {
+    "value": "public"
+  },
+  "channel spaces around equals": {
+    "value": "customer"
+  },
+  "repo quoted": {
+    "value": "acme/fork"
+  },
+  "repo spaces around equals": {
+    "value": "acme/fork"
+  },
+  "version quoted": {
+    "value": "9.9.9"
+  },
+  "version spaces around equals": {
+    "value": "9.9.9"
+  },
+  "port comment": {
+    "value": "3456"
+  },
+  "port quoted": {
+    "value": "3456"
+  },
+  "port duplicate": {
+    "value": "3456"
+  },
+  "directory dollar": {
+    "value": "/srv/a"
+  },
+  "directory quoted": {
+    "value": "/srv/hai ve"
+  },
+  "installer id": {
+    "value": "haive-2"
+  },
+  "installer hex id": {
+    "value": "0f3a9c1b"
+  },
+  "installer project": {
+    "value": "haive-2"
+  },
+  "installer channel": {
+    "value": "customer"
+  },
+  "installer repo": {
+    "value": "martinambrus/haive"
+  },
+  "installer version": {
+    "value": "1.2.3-rc.1"
+  },
+  "installer port": {
+    "value": "3001"
+  },
+  "installer directory": {
+    "value": "/home/some user/haive"
+  },
+  "installer windows directory": {
+    "value": "C:\\Users\\John Doe\\haive"
+  },
+  "installer channel directory": {
+    "value": "/c/Users/x/haive"
+  },
+  "installer windows paths beside the id": {
+    "value": "haive-2"
+  },
+  "installer windows paths, directory": {
+    "value": "C:\\Users\\John Doe\\haive"
+  },
+  "yaml style, spaced": {
+    "value": "abc"
+  },
+  "multiline value of the key itself": {
+    "value": "ab\ncd"
+  },
+  "single quoted multiline value of the key itself": {
+    "value": "ab\ncd"
+  },
+  "port empty": {
+    "value": null
+  }
+}

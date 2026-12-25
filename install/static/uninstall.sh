@@ -8,16 +8,70 @@
 set -eu
 cd "$(dirname "$0")"
 
-# A key as compose reads .env: leading blanks and an `export ` before it count, and the last
-# assignment wins.
-LEAD='^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}'
+# .env is data, never shell: each key reads as Docker Compose reads it, or the script stops.
+env_refuse() {
+  echo "Cannot read $1 in .env as Docker Compose would ($2). Nothing was changed." >&2
+  exit 1
+}
 
-# Only a channel install writes this key; its registry login is in .docker.
-CHANNEL_INSTALL=0
-if grep -q "${LEAD}HAIVE_CHANNEL_REGISTRY=" .env 2>/dev/null; then
-  unset HAIVE_REGISTRY_TOKEN
-  CHANNEL_INSTALL=1
-fi
+# Sets `value` to what Compose reads for $1 (and `keys` to every name .env assigns), or stops.
+env_get() {
+  [ -f .env ] || return 1
+  found=1 keys="" number=0
+  cr=$(printf '\r') bom=$(printf '\357\273\277') nbsp=$(printf '\302\240') nel=$(printf '\302\205')
+  while IFS= read -r line || [ -n "$line" ]; do
+    number=$((number + 1))
+    [ "$number" -gt 1 ] || line=${line#"$bom"}
+    line=${line%"$cr"}
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in '' | \#*) continue ;; esac
+    case "$line" in
+      export[[:space:]]*) line=${line#export}; line=${line#"${line%%[![:space:]]*}"} ;;
+    esac
+    name=${line%%[!A-Za-z0-9_.-]*}
+    rest=${line#"$name"}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    case "$name$rest" in "$name="*) ;; *) env_refuse "${name:-a key}" "line $number is not KEY=value" ;; esac
+    [ -n "$name" ] || env_refuse "a key" "line $number is not KEY=value"
+    raw=${rest#=}
+    raw=${raw#"${raw%%[![:space:]]*}"}
+    case "$raw" in
+      \"* | \'*)
+        quote=${raw%"${raw#?}"}
+        rest=${raw#?}
+        while :; do
+          case "$rest" in *"$quote"*) ;; *) env_refuse "$name" "its quote is not closed on line $number" ;; esac
+          before=${rest%%"$quote"*}
+          rest=${rest#*"$quote"}
+          slashes=${before##*[!\\]}
+          [ $((${#slashes} % 2)) -eq 1 ] || break
+        done
+        rest=${rest#"${rest%%[![:space:]]*}"}
+        case "$rest" in '' | \#*) ;; *) env_refuse "$name" "text follows the closing quote on line $number" ;; esac ;;
+    esac
+    keys="$keys $name"
+    if [ "$name" = "$1" ]; then assignment=$raw found=0; fi
+  done < .env
+  [ "$found" -eq 0 ] || return 1
+  case "$assignment" in
+    \"*)
+      value=${assignment#?}
+      value=${value%%\"*}
+      case "$value" in *\\* | *\$*) env_refuse "$1" 'a backslash or $ inside double quotes' ;; esac ;;
+    \'*)
+      value=${assignment#?}
+      value=${value%%\'*}
+      slashes=${value##*[!\\]}
+      [ $((${#slashes} % 2)) -eq 0 ] || env_refuse "$1" "an escaped quote inside single quotes" ;;
+    *)
+      value=${assignment%% \#*}
+      value=${value%"${value##*[![:space:]]}"}
+      case "$value" in
+        *\$*) env_refuse "$1" 'a $ outside single quotes' ;;
+        "$nbsp"* | *"$nbsp" | "$nel"* | *"$nel") env_refuse "$1" "a non-ASCII space around the value" ;;
+      esac ;;
+  esac
+}
 
 PURGE=0
 ASSUME_YES=0
@@ -40,9 +94,16 @@ if [ ! -f .env ] || [ ! -r .env ]; then
   exit 1
 fi
 
+# Only a channel install writes this key; its registry login is in .docker.
+CHANNEL_INSTALL=0
+if env_get HAIVE_CHANNEL_REGISTRY; then
+  unset HAIVE_REGISTRY_TOKEN
+  CHANNEL_INSTALL=1
+fi
+
 DC="docker compose -f docker-compose.yml -f docker-compose.run.yml"
-ID="$(sed -n "s/${LEAD}HAIVE_INSTALL_ID=//p" .env | tail -n 1)"; : "${ID:=haive}"
-PROJECT="$(sed -n "s/${LEAD}COMPOSE_PROJECT_NAME=//p" .env | tail -n 1)"; : "${PROJECT:=$ID}"
+ID=""; if env_get HAIVE_INSTALL_ID; then ID=$value; fi; : "${ID:=haive}"
+PROJECT=""; if env_get COMPOSE_PROJECT_NAME; then PROJECT=$value; fi; : "${PROJECT:=$ID}"
 
 # Runtime state: recreated from scratch on the next install. Losing it loses no work.
 RUNTIME_VOLUMES="postgres_data redis_data mailpit_data ollama_data"

@@ -3,53 +3,77 @@
 set -eu
 cd "$(dirname "$0")"
 
-# .env is data, never shell. Sets `value` from the text after `KEY=`.
-parse_value() {
-  value=${1%%[[:space:]]#*}
-  value=${value%"${value##*[![:space:]]}"}
-  case "$1" in
-    \"*\"*) quote='"' ;;
-    \'*\'*) quote="'" ;;
-    *) return ;;
-  esac
-  inner=${1#?}
-  after=${inner#*"$quote"}
-  after=${after%%[[:space:]]#*}
-  # Wrapped in quotes, with at most a comment after them: the text inside.
-  case "$after" in *[![:space:]]*) ;; *) value=${inner%%"$quote"*} ;; esac
+# .env is data, never shell: each key reads as Docker Compose reads it, or the script stops.
+env_refuse() {
+  echo "Cannot read $1 in .env as Docker Compose would ($2). Nothing was changed." >&2
+  exit 1
 }
 
-# Drops what sourcing .env ignored before a key: leading blanks and an `export `.
-strip_line() {
-  line=${line#"${line%%[![:space:]]*}"}
-  case "$line" in
-    export[[:space:]]*) line=${line#export}; line=${line#"${line%%[![:space:]]*}"} ;;
-  esac
-}
-
-# Sets `value` to the last assignment of $1 in .env; fails when there is none.
+# Sets `value` to what Compose reads for $1 (and `keys` to every name .env assigns), or stops.
 env_get() {
   [ -f .env ] || return 1
-  found=1
+  found=1 keys="" number=0
+  cr=$(printf '\r') bom=$(printf '\357\273\277') nbsp=$(printf '\302\240') nel=$(printf '\302\205')
   while IFS= read -r line || [ -n "$line" ]; do
-    strip_line
-    case "$line" in "$1="*) raw=${line#*=}; found=0 ;; esac
+    number=$((number + 1))
+    [ "$number" -gt 1 ] || line=${line#"$bom"}
+    line=${line%"$cr"}
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in '' | \#*) continue ;; esac
+    case "$line" in
+      export[[:space:]]*) line=${line#export}; line=${line#"${line%%[![:space:]]*}"} ;;
+    esac
+    name=${line%%[!A-Za-z0-9_.-]*}
+    rest=${line#"$name"}
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    case "$name$rest" in "$name="*) ;; *) env_refuse "${name:-a key}" "line $number is not KEY=value" ;; esac
+    [ -n "$name" ] || env_refuse "a key" "line $number is not KEY=value"
+    raw=${rest#=}
+    raw=${raw#"${raw%%[![:space:]]*}"}
+    case "$raw" in
+      \"* | \'*)
+        quote=${raw%"${raw#?}"}
+        rest=${raw#?}
+        while :; do
+          case "$rest" in *"$quote"*) ;; *) env_refuse "$name" "its quote is not closed on line $number" ;; esac
+          before=${rest%%"$quote"*}
+          rest=${rest#*"$quote"}
+          slashes=${before##*[!\\]}
+          [ $((${#slashes} % 2)) -eq 1 ] || break
+        done
+        rest=${rest#"${rest%%[![:space:]]*}"}
+        case "$rest" in '' | \#*) ;; *) env_refuse "$name" "text follows the closing quote on line $number" ;; esac ;;
+    esac
+    keys="$keys $name"
+    if [ "$name" = "$1" ]; then assignment=$raw found=0; fi
   done < .env
   [ "$found" -eq 0 ] || return 1
-  parse_value "$raw"
+  case "$assignment" in
+    \"*)
+      value=${assignment#?}
+      value=${value%%\"*}
+      case "$value" in *\\* | *\$*) env_refuse "$1" 'a backslash or $ inside double quotes' ;; esac ;;
+    \'*)
+      value=${assignment#?}
+      value=${value%%\'*}
+      slashes=${value##*[!\\]}
+      [ $((${#slashes} % 2)) -eq 0 ] || env_refuse "$1" "an escaped quote inside single quotes" ;;
+    *)
+      value=${assignment%% \#*}
+      value=${value%"${value##*[![:space:]]}"}
+      case "$value" in
+        *\$*) env_refuse "$1" 'a $ outside single quotes' ;;
+        "$nbsp"* | *"$nbsp" | "$nel"* | *"$nel") env_refuse "$1" "a non-ASCII space around the value" ;;
+      esac ;;
+  esac
 }
 
 # The settings a public install passes to the updater, as shell variables that are not exported.
 load_env() {
-  while IFS= read -r line || [ -n "$line" ]; do
-    strip_line
-    case "$line" in
-      HAIVE_INSTALL_ID=*|COMPOSE_PROJECT_NAME=*|POSTGRES_USER=*|POSTGRES_PASSWORD=*|POSTGRES_DB=*|CONFIG_ENCRYPTION_KEY=*|HAIVE_VERSION=*|HAIVE_REGISTRY=*|HAIVE_NETWORK=*|HAIVE_INSTALL_DIR_HOST=*)
-        key=${line%%=*}
-        parse_value "${line#*=}"
-        eval "$key=\$value" ;;
-    esac
-  done < .env
+  for key in HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB \
+    CONFIG_ENCRYPTION_KEY HAIVE_VERSION HAIVE_REGISTRY HAIVE_NETWORK HAIVE_INSTALL_DIR_HOST; do
+    if env_get "$key"; then eval "$key=\$value"; fi
+  done
 }
 
 # A channel install is one whose .env names a channel other than public.
@@ -59,14 +83,15 @@ if env_get HAIVE_CHANNEL && [ "$value" != public ]; then channel=$value; fi
 if [ -n "$channel" ]; then
   change_usage=' [--change-channel <channel>]'
   unset HAIVE_REGISTRY_TOKEN
-  while IFS= read -r line || [ -n "$line" ]; do
-    strip_line
-    # $line is a whole KEY=value assignment, exported as it stands.
-    # shellcheck disable=SC2163
-    case "$line" in
-      HAIVE_*=*|COMPOSE_PROJECT_NAME=*|POSTGRES_*=*|CONFIG_ENCRYPTION_KEY=*|JWT_SECRET=*|DOCKER_CONFIG=*) export "$line" ;;
+  env_get HAIVE_CHANNEL
+  for key in $keys; do
+    case "$key" in
+      *[.-]*) ;;
+      HAIVE_*|COMPOSE_PROJECT_NAME|POSTGRES_*|CONFIG_ENCRYPTION_KEY|JWT_SECRET|DOCKER_CONFIG)
+        env_get "$key"
+        export "$key=$value" ;;
     esac
-  done < .env
+  done
 fi
 
 # The GPU overlay is whichever file is installed here; NVIDIA precedes Vulkan.
@@ -96,8 +121,8 @@ case "${1:-}" in
   ps)      shift; dc ps "$@" ;;
   version)
     # This install's port, not the shell's: a second install on the machine would ask the first.
-    # Read, not sourced: a path with a space in .env is not valid shell.
-    port=$(sed -n 's/^HAIVE_API_PORT=[^0-9#]*\([0-9]*\).*/\1/p' .env | head -1)
+    port=""
+    if env_get HAIVE_API_PORT; then port=$value; fi
     curl -fsS "http://localhost:${port:-3001}/version"; echo ;;
   upgrade)
     shift

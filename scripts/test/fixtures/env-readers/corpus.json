@@ -1,0 +1,396 @@
+[
+  {
+    "name": "plain",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "inline comment",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc # note\n"
+  },
+  {
+    "name": "hash inside",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc#def\n"
+  },
+  {
+    "name": "padded",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID= abc \n"
+  },
+  {
+    "name": "double quoted",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"abc\"\n"
+  },
+  {
+    "name": "double quoted, comment",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"abc\" # note\n"
+  },
+  {
+    "name": "single quoted",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID='abc'\n"
+  },
+  {
+    "name": "escaped quote",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"a\\\"b\"\n"
+  },
+  {
+    "name": "single quoted backslash",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID='a\\b'\n"
+  },
+  {
+    "name": "unquoted backslash",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=a\\b\n"
+  },
+  {
+    "name": "double quoted newline escape",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"a\\nb\"\n"
+  },
+  {
+    "name": "text after quote",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"abc\"x\n"
+  },
+  {
+    "name": "unterminated",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"abc\n"
+  },
+  {
+    "name": "interpolation",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=a$HAIVE_UNSET_VAR\n"
+  },
+  {
+    "name": "doubled dollar",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=a$$b\n"
+  },
+  {
+    "name": "single quoted dollar",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID='a$HOME'\n"
+  },
+  {
+    "name": "empty",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\n"
+  },
+  {
+    "name": "quoted empty",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"\"\n"
+  },
+  {
+    "name": "hash in quotes",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"a#b\"\n"
+  },
+  {
+    "name": "two comments",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=a #b #c\n"
+  },
+  {
+    "name": "tab before hash",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc\t# note\n"
+  },
+  {
+    "name": "value is a comment",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID= # note\n"
+  },
+  {
+    "name": "leading hash",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=#abc\n"
+  },
+  {
+    "name": "tab before quote",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\t\"abc\"\n"
+  },
+  {
+    "name": "equals inside",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=a=b\n"
+  },
+  {
+    "name": "single quoted even backslashes",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID='a\\\\'\n"
+  },
+  {
+    "name": "single quoted escaped end",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID='a\\'\n"
+  },
+  {
+    "name": "trailing tab",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc\t\n"
+  },
+  {
+    "name": "export",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "export HAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "indented",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "  HAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "spaces around equals",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID = abc\n"
+  },
+  {
+    "name": "duplicate, last wins",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=old\nHAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "duplicate, empty last",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=old\nHAIVE_INSTALL_ID=\n"
+  },
+  {
+    "name": "duplicate, bad earlier",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=a$HAIVE_UNSET_VAR\nHAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "crlf",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc\r\n"
+  },
+  {
+    "name": "crlf quoted",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"abc\"\r\n"
+  },
+  {
+    "name": "lone cr is not a newline",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "X=1\rHAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "byte order mark",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "﻿HAIVE_INSTALL_ID=abc\n"
+  },
+  {
+    "name": "longer key name",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc\nHAIVE_INSTALL_ID_X=zz\n"
+  },
+  {
+    "name": "yaml style",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID: abc\n",
+    "mustRefuse": true
+  },
+  {
+    "name": "bare key line",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc\nHAIVE_INSTALL_ID\n"
+  },
+  {
+    "name": "multiline quoted other value",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_OTHER=\"a\nHAIVE_INSTALL_ID=abc\n\"\n",
+    "refused": "HAIVE_OTHER",
+    "mustRefuse": true
+  },
+  {
+    "name": "second statement after quote",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_OTHER=\"a\" HAIVE_INSTALL_ID=abc\n",
+    "refused": "HAIVE_OTHER"
+  },
+  {
+    "name": "no final newline",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=abc"
+  },
+  {
+    "name": "project inline comment",
+    "key": "COMPOSE_PROJECT_NAME",
+    "text": "COMPOSE_PROJECT_NAME=abc # note\n"
+  },
+  {
+    "name": "project spaces around equals",
+    "key": "COMPOSE_PROJECT_NAME",
+    "text": "COMPOSE_PROJECT_NAME = abc\n"
+  },
+  {
+    "name": "project escaped quote",
+    "key": "COMPOSE_PROJECT_NAME",
+    "text": "COMPOSE_PROJECT_NAME=\"a\\\"b\"\n"
+  },
+  {
+    "name": "channel quoted",
+    "key": "HAIVE_CHANNEL",
+    "text": "HAIVE_CHANNEL=\"customer\"\n"
+  },
+  {
+    "name": "channel public comment",
+    "key": "HAIVE_CHANNEL",
+    "text": "HAIVE_CHANNEL=public # default\n"
+  },
+  {
+    "name": "channel spaces around equals",
+    "key": "HAIVE_CHANNEL",
+    "text": "HAIVE_CHANNEL = customer\n"
+  },
+  {
+    "name": "repo quoted",
+    "key": "HAIVE_REPO",
+    "text": "HAIVE_REPO=\"acme/fork\" # mirror\n"
+  },
+  {
+    "name": "repo spaces around equals",
+    "key": "HAIVE_REPO",
+    "text": "HAIVE_REPO = acme/fork\n"
+  },
+  {
+    "name": "version quoted",
+    "key": "HAIVE_VERSION",
+    "text": "HAIVE_VERSION='9.9.9' # pinned\n"
+  },
+  {
+    "name": "version spaces around equals",
+    "key": "HAIVE_VERSION",
+    "text": "HAIVE_VERSION = 9.9.9\n"
+  },
+  {
+    "name": "port comment",
+    "key": "HAIVE_API_PORT",
+    "text": "HAIVE_API_PORT=3456 # moved\n"
+  },
+  {
+    "name": "port quoted",
+    "key": "HAIVE_API_PORT",
+    "text": "HAIVE_API_PORT=\"3456\"\n"
+  },
+  {
+    "name": "port duplicate",
+    "key": "HAIVE_API_PORT",
+    "text": "HAIVE_API_PORT=1\nHAIVE_API_PORT=3456\n"
+  },
+  {
+    "name": "directory dollar",
+    "key": "HAIVE_INSTALL_DIR_HOST",
+    "text": "HAIVE_INSTALL_DIR_HOST=/srv/a$b\n"
+  },
+  {
+    "name": "directory quoted",
+    "key": "HAIVE_INSTALL_DIR_HOST",
+    "text": "HAIVE_INSTALL_DIR_HOST=\"/srv/hai ve\"\n"
+  },
+  {
+    "name": "installer id",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=haive-2\n",
+    "installer": true
+  },
+  {
+    "name": "installer hex id",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=0f3a9c1b\n",
+    "installer": true
+  },
+  {
+    "name": "installer project",
+    "key": "COMPOSE_PROJECT_NAME",
+    "text": "COMPOSE_PROJECT_NAME=haive-2\n",
+    "installer": true
+  },
+  {
+    "name": "installer channel",
+    "key": "HAIVE_CHANNEL",
+    "text": "HAIVE_CHANNEL=customer\n",
+    "installer": true
+  },
+  {
+    "name": "installer repo",
+    "key": "HAIVE_REPO",
+    "text": "HAIVE_REPO=martinambrus/haive\n",
+    "installer": true
+  },
+  {
+    "name": "installer version",
+    "key": "HAIVE_VERSION",
+    "text": "HAIVE_VERSION=1.2.3-rc.1\n",
+    "installer": true
+  },
+  {
+    "name": "installer port",
+    "key": "HAIVE_API_PORT",
+    "text": "HAIVE_API_PORT=3001\n",
+    "installer": true
+  },
+  {
+    "name": "installer directory",
+    "key": "HAIVE_INSTALL_DIR_HOST",
+    "text": "HAIVE_INSTALL_DIR_HOST=/home/some user/haive\n",
+    "installer": true
+  },
+  {
+    "name": "installer windows directory",
+    "key": "HAIVE_INSTALL_DIR_HOST",
+    "text": "HAIVE_INSTALL_DIR_HOST=C:\\Users\\John Doe\\haive\n",
+    "installer": true
+  },
+  {
+    "name": "installer channel directory",
+    "key": "HAIVE_INSTALL_DIR_HOST",
+    "text": "HAIVE_INSTALL_DIR_HOST=/c/Users/x/haive\n",
+    "installer": true
+  },
+  {
+    "name": "installer windows paths beside the id",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HOST_REPO_ROOT=C:\\Users\\John Doe\nHAIVE_INSTALL_DIR_HOST=C:\\Users\\John Doe\\haive\nHAIVE_INSTALL_ID=haive-2\n",
+    "installer": true
+  },
+  {
+    "name": "installer windows paths, directory",
+    "key": "HAIVE_INSTALL_DIR_HOST",
+    "text": "HOST_REPO_ROOT=C:\\Users\\John Doe\nHAIVE_INSTALL_DIR_HOST=C:\\Users\\John Doe\\haive\n",
+    "installer": true
+  },
+  {
+    "name": "yaml style, spaced",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "export HAIVE_INSTALL_ID : abc\n",
+    "mustRefuse": true
+  },
+  {
+    "name": "multiline value of the key itself",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID=\"ab\ncd\"\n",
+    "mustRefuse": true
+  },
+  {
+    "name": "single quoted multiline value of the key itself",
+    "key": "HAIVE_INSTALL_ID",
+    "text": "HAIVE_INSTALL_ID='ab\ncd'\n",
+    "mustRefuse": true
+  },
+  {
+    "name": "port empty",
+    "key": "HAIVE_API_PORT",
+    "text": "HAIVE_API_PORT=\n"
+  }
+]

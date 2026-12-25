@@ -37,15 +37,58 @@ function Get-Listing([string[]]$Arguments) {
   @($r.Output -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+$' })
 }
 
-$env_ = @{}
-Get-Content .env | Where-Object { $_ -match '^\s*[^#].*=' } | ForEach-Object {
-  # Compose reads `export KEY=` too; without this the id would fall back to `haive`.
-  $k, $v = $_ -split '=', 2; $env_[($k.Trim() -replace '\Aexport\s+', '')] = $v.Trim()
+function Stop-Env([string]$Name, [string]$Why) {
+  Write-Host "Cannot read $Name in .env as Docker Compose would ($Why). Nothing was changed."
+  exit 1
 }
-$id      = if ($env_['HAIVE_INSTALL_ID']) { $env_['HAIVE_INSTALL_ID'] } else { 'haive' }
-$project = if ($env_['COMPOSE_PROJECT_NAME']) { $env_['COMPOSE_PROJECT_NAME'] } else { $id }
+
+# Each name .env assigns, with its text after `=`; a line Compose would read otherwise stops here.
+function Get-DotEnv {
+  $h = [System.Collections.Hashtable]::new([StringComparer]::Ordinal)
+  $number = 0
+  foreach ($line in [IO.File]::ReadAllText((Join-Path $PSScriptRoot '.env')) -split "`n") {
+    $number++
+    $line = ($line -replace '\r\z', '').TrimStart()
+    if (-not $line -or $line[0] -eq '#') { continue }
+    $line = $line -creplace '\Aexport\s+', ''
+    if ($line -cnotmatch '\A([A-Za-z0-9_.-]+)\s*=\s*(.*)\z') {
+      $name = $line -replace '[^A-Za-z0-9_.-].*\z', ''
+      if (-not $name) { $name = 'a key' }
+      Stop-Env $name "line $number is not KEY=value"
+    }
+    $name, $text = $Matches[1], $Matches[2]
+    if ($text -match '\A["'']' -and $text -notmatch '\A(["''])(?:\\.|(?!\1)[^\\])*\1\s*(#.*)?\z') {
+      Stop-Env $name "its quote does not close cleanly on line $number"
+    }
+    $h[$name] = $text
+  }
+  $h
+}
+
+# The value Compose reads for $Name; nothing when .env does not assign it.
+function Read-Value($DotEnv, [string]$Name) {
+  if (-not $DotEnv.ContainsKey($Name)) { return }
+  $text = $DotEnv[$Name]
+  if ($text.StartsWith('"')) {
+    $value = $text.Substring(1).Split('"')[0]
+    if ($value -match '[\\$]') { Stop-Env $Name 'a backslash or $ inside double quotes' }
+  } elseif ($text.StartsWith("'")) {
+    $value = $text.Substring(1).Split("'")[0]
+    if ($value -match '(?<!\\)\\(\\\\)*\z') { Stop-Env $Name 'an escaped quote inside single quotes' }
+  } else {
+    $value = ($text -split ' #', 2)[0].TrimEnd()
+    if ($value.Contains('$')) { Stop-Env $Name 'a $ outside single quotes' }
+  }
+  $value
+}
+
+$dotEnv = Get-DotEnv
+$id = Read-Value $dotEnv 'HAIVE_INSTALL_ID'
+if (-not $id) { $id = 'haive' }
+$project = Read-Value $dotEnv 'COMPOSE_PROJECT_NAME'
+if (-not $project) { $project = $id }
 # Only a channel install writes this key; its registry login is in .docker.
-$channelInstall = $env_.ContainsKey('HAIVE_CHANNEL_REGISTRY')
+$channelInstall = $dotEnv.ContainsKey('HAIVE_CHANNEL_REGISTRY')
 if ($channelInstall) { Remove-Item Env:HAIVE_REGISTRY_TOKEN -ErrorAction SilentlyContinue }
 
 # Runtime state: recreated from scratch on the next install. Losing it loses no work.
