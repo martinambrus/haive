@@ -17,6 +17,31 @@ import { skillVerificationStep } from '../src/step-engine/steps/onboarding/09_6-
 
 vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: async () => 2 }));
 
+// A person saving while a step takes a file or a tree away: run before it does.
+const hooks = vi.hoisted(() => ({
+  beforeTake: async (_rel: string): Promise<void> => {},
+  beforeLand: async (_from: string, _to: string): Promise<void> => {},
+}));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...actual,
+    removeNoFollow: async (...args: Parameters<typeof actual.removeNoFollow>) => {
+      await hooks.beforeTake(args[1]);
+      return actual.removeNoFollow(...args);
+    },
+    removeFileIfNoFollow: async (...args: Parameters<typeof actual.removeFileIfNoFollow>) => {
+      await hooks.beforeTake(args[1]);
+      return actual.removeFileIfNoFollow(...args);
+    },
+    renameNoFollow: async (...args: Parameters<typeof actual.renameNoFollow>) => {
+      await hooks.beforeTake(args[1]);
+      await hooks.beforeLand(args[1], args[2]);
+      return actual.renameNoFollow(...args);
+    },
+  };
+});
+
 // The fake db joins nothing, so the repository's bundle skills come from here.
 const bundle = vi.hoisted(() => ({ specs: [] as unknown[], ids: [] as string[] }));
 vi.mock('../src/step-engine/steps/onboarding/09_6-skill-verification.js', async (original) => ({
@@ -81,6 +106,8 @@ const ctx = (workspacePath = repo): StepContext =>
   }) as unknown as StepContext;
 
 beforeEach(async () => {
+  hooks.beforeTake = async () => {};
+  hooks.beforeLand = async () => {};
   bundle.specs = [];
   bundle.ids = [];
   repo = await mkdtemp(join(tmpdir(), 'haive-t942-'));
@@ -652,6 +679,75 @@ describe('11d changes only skills Haive wrote (T942)', () => {
     expect(out.generated).toEqual([]);
     expect(out.removed).toEqual([]);
     expect(keptIds(out)).toEqual(['gen', 'theirs']);
+  });
+
+  /** Runs `save` once, when the step first takes away something ending in `suffix`. */
+  const onTake = (suffix: string, save: (rel: string) => Promise<void>) => {
+    hooks.beforeTake = async (rel) => {
+      if (!rel.endsWith(suffix)) return;
+      hooks.beforeTake = async () => {};
+      await save(rel);
+    };
+  };
+
+  it.each([
+    ['removes', () => syncDetected(worktree, [], ['gen'])],
+    ['updates', () => syncDetected(worktree, ['gen'])],
+  ])('keeps a file saved while it %s a skill', async (_how, detected) => {
+    await recorded('gen', '# Old generated\n', worktree);
+    onTake('x/.claude/skills/gen', (rel) => writeFile(join(repo, rel, 'notes.md'), MINE));
+    const out = await sync(detected());
+    expect(await read('.claude/skills/gen/notes.md', worktree)).toBe(MINE);
+    expect(await read('.gemini/skills/gen/SKILL.md', worktree)).toBe('# Old generated\n');
+    expect([out.generated, out.removed]).toEqual([[], []]);
+    expect(keptIds(out)).toEqual(['gen']);
+  });
+
+  it('keeps a README saved while its removals empty the directory', async () => {
+    const md = '---\nname: gen\ndescription: the gen skill\n---\n\n# gen\n';
+    await recorded('gen', md, worktree);
+    const index = skillsReadmeMarkdown(
+      [{ id: 'gen', title: 'gen', description: 'the gen skill' }],
+      '.claude/skills',
+    );
+    await put(README, index, worktree);
+    onTake('x/.claude/skills/README.md', (rel) => writeFile(join(repo, rel), MY_README));
+    const out = await sync(syncDetected(worktree, [], ['gen']));
+    expect(out.removed).toEqual(['gen']);
+    expect(await read(README, worktree)).toBe(MY_README);
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+    expect(out.indexRemovedDirs).toEqual(['.gemini/skills']);
+  });
+
+  it('commits only the directory it wrote when a save landed in another', async () => {
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-C', worktree, '-c', 'user.name=T', '-c', 'user.email=t@haive.local', ...args],
+        { encoding: 'utf8' },
+      );
+    git('init', '-q');
+    // The commit reads the user's git identity.
+    Object.assign(fake.db, {
+      query: {
+        users: { findFirst: async () => null },
+        tasks: { findFirst: async () => ({ repositoryId }) },
+        repositories: { findFirst: async () => null },
+      },
+    });
+    await recorded('gen', '# Old generated\n', worktree);
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    hooks.beforeLand = async (from, to) => {
+      if (!from.includes('.haive-new-') || !to.endsWith('.gemini/skills/gen')) return;
+      await put('.gemini/skills/gen/SKILL.md', MINE, worktree);
+    };
+    const out = (await sync(syncDetected(worktree, ['gen']))) as Sync & { committed: boolean };
+    expect(out.generated).toEqual(['gen']);
+    expect(out.committed).toBe(true);
+    expect(await read('.gemini/skills/gen/SKILL.md', worktree)).toBe(MINE);
+    expect(git('show', '--name-only', '--format=', 'HEAD')).not.toContain('.gemini/skills/gen');
+    expect(out.degradedNote).toContain('saved while skill sync ran');
   });
 
   it('writes a skill a later repair accepts', async () => {

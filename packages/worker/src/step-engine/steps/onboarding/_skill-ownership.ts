@@ -231,6 +231,19 @@ export async function whyNotWritable(
   return reason !== null && !hasRecord(known, id) ? 'Haive has no record of writing it' : reason;
 }
 
+/** The repository's records for judging what stands at `<dir>/<id>`: none, and no read, when
+ *  nothing does. */
+export async function skillHashesFor(
+  db: Database,
+  taskId: string,
+  repoPath: string,
+  dirs: readonly string[],
+  id: string,
+): Promise<SkillHashes> {
+  if ((await whyNotWritable(repoPath, dirs, id, new Map())) === null) return new Map();
+  return loadHaiveSkillHashes(db, taskId);
+}
+
 /** `whyNotWritable` against the repository's records, read only when something on disk is not
  *  already what would be written. */
 export async function whyNotWritableByRecords(
@@ -308,6 +321,30 @@ export async function mayReplaceReadme(
   return (await loadKnown()).get(dir)?.has(current) === true;
 }
 
+/** Removes `<dir>/README.md` only while it holds what Haive wrote or one of the `previous` hashes,
+ *  judged on the file removed. False when it is kept. `repoPath` may be a worktree. */
+export async function removeHaiveReadme(
+  repoPath: string,
+  dir: string,
+  loadKnown: () => Promise<ReadonlyMap<string, Set<string>>>,
+  previous: readonly (string | undefined)[] = [],
+): Promise<boolean> {
+  const wa = workspaceAnchor(repoPath);
+  const rel = `${wa.prefix}${[...dir.split('/').filter((p) => p.length > 0), 'README.md'].join('/')}`;
+  const known = (await loadKnown()).get(dir);
+  const result = await removeFileIfNoFollow(
+    wa.anchor,
+    rel,
+    (data) => {
+      if (!isUtf8(data)) return false;
+      const current = textHashes(data.toString('utf8')).normalized;
+      return previous.includes(current) || known?.has(current) === true;
+    },
+    { maxBytes: RULES_FILE_READ_CAP },
+  );
+  return result !== 'kept';
+}
+
 export const keptReadmeNote = (dirs: readonly string[]): string =>
   dirs.length === 0
     ? ''
@@ -315,8 +352,8 @@ export const keptReadmeNote = (dirs: readonly string[]): string =>
         .map((dir) => codeSpan(`${dir}/README.md`))
         .join(', ')}.`;
 
-/** A directory `replaceHaiveSkill` builds or moves aside beside the skill. A run that died leaves
- *  it, and it is no skill. */
+/** A directory the swap builds or moves aside beside the skill. A run that died leaves it, and it is
+ *  no skill. */
 export const isRepairStagingName = (name: string): boolean => /^\..+\.haive-(old|new)-/.test(name);
 
 /** What a rename answers when something holds the destination name. */
@@ -324,7 +361,9 @@ const NAME_TAKEN: ReadonlySet<string> = new Set(['EEXIST', 'ENOTEMPTY']);
 
 interface Place {
   dir: string;
-  /** The skill's own name, its new tree, its old tree moved aside, and where that one stays when
+  /** The skill's own name as a reason gives it. The paths below are from the anchor: */
+  shown: string;
+  /** the skill's own name, its new tree, its old tree moved aside, and where that one stays when
    *  the name was taken meanwhile. */
   rel: string;
   fresh: string;
@@ -333,30 +372,27 @@ interface Place {
   moved: boolean;
 }
 
-const savedMeanwhile = (rel: string): string => `${codeSpan(rel)} was saved while Repair ran`;
+const savedMeanwhile = (rel: string, writer: string): string =>
+  `${codeSpan(rel)} was saved while ${writer} ran`;
 
 async function keepAside(
-  repoPath: string,
+  anchor: string,
   place: Place,
   logger: StepContext['logger'],
 ): Promise<void> {
-  await renameNoFollow(repoPath, place.aside, place.kept, { noReplace: true });
+  await renameNoFollow(anchor, place.aside, place.kept, { noReplace: true });
   place.moved = false;
-  logger.warn({ kept: place.kept }, 'skill repair kept a copy of a skill saved while it ran');
+  logger.warn({ kept: place.kept }, 'kept a copy of a skill saved while it was being written');
 }
 
 /** Moves the old tree back to its name, or beside it when something else holds the name now. */
-async function putBack(
-  repoPath: string,
-  place: Place,
-  logger: StepContext['logger'],
-): Promise<void> {
+async function putBack(anchor: string, place: Place, logger: StepContext['logger']): Promise<void> {
   try {
-    await renameNoFollow(repoPath, place.aside, place.rel, { noReplace: true });
+    await renameNoFollow(anchor, place.aside, place.rel, { noReplace: true });
     place.moved = false;
   } catch (err) {
     if (!NAME_TAKEN.has(errno(err) ?? '')) throw err;
-    await keepAside(repoPath, place, logger);
+    await keepAside(anchor, place, logger);
   }
 }
 
@@ -399,38 +435,59 @@ async function removeChecked(
   );
 }
 
+/** A rendered skill, as `replaceHaiveSkill` puts it in place. */
+export interface RenderedSkill {
+  id: string;
+  description: string;
+  skillMd: string;
+  subs: readonly { slug: string; content: string }[];
+}
+
+export interface SwapOptions {
+  /** Where the skill dirs are: the repository unless a task worktree is given. */
+  root?: string;
+  /** Who is writing, as a reason names it. */
+  writer?: string;
+  /** False when a skill needs no record if nothing stands there, or only what is being written. */
+  needsRecord?: boolean;
+  /** False for a writer whose writes the onboarding commit and reset do not read. */
+  recordWrites?: boolean;
+}
+
 /**
- * Puts the repaired skill in place in every dir, deleting only bytes Haive wrote. Each old tree is
- * renamed aside and judged there, so a save made while the check ran is judged too. It goes back
- * when anything in it is not Haive's, or its name was taken meanwhile. Each dir is recorded as its
- * new tree lands, so 12 commits it and the reset claims it even if a later dir fails. `written` is
- * the dirs that now hold the repair; `left` says what was left alone, and why.
+ * Takes skill `id` out of every dir, putting `skill` there when one is given, and deletes only bytes
+ * Haive wrote. Each old tree is renamed aside and judged there, so a save made while the check ran
+ * is judged too. It goes back when anything in it is not Haive's, or its name was taken meanwhile.
+ * Each dir written is recorded as its new tree lands, so 12 commits it and the reset claims it even
+ * if a later dir fails. `done` is the dirs that now hold what was asked; `left` says what was left
+ * alone, and why.
  */
-export async function replaceHaiveSkill(
+async function swapHaiveSkill(
   ctx: StepContext,
   dirs: readonly string[],
   known: SkillHashes,
-  skill: {
-    id: string;
-    description: string;
-    skillMd: string;
-    subs: readonly { slug: string; content: string }[];
-  },
-): Promise<{ written: string[]; left: string | null }> {
-  const { repoPath, logger } = ctx;
-  const { id } = skill;
-  const files = [
-    { path: 'SKILL.md', content: skill.skillMd },
-    ...skill.subs.map((sub) => ({ path: `sub-skills/${sub.slug}.md`, content: sub.content })),
-  ];
+  id: string,
+  skill: RenderedSkill | null,
+  opts: SwapOptions,
+): Promise<{ done: string[]; left: string | null }> {
+  const { logger } = ctx;
+  const root = opts.root ?? ctx.repoPath;
+  const writer = opts.writer ?? 'Repair';
+  // A worktree is reached from the repository root, whose own parts the sandbox cannot redirect.
+  const { anchor, prefix } = workspaceAnchor(root);
+  const files = skill
+    ? [
+        { path: 'SKILL.md', content: skill.skillMd },
+        ...skill.subs.map((sub) => ({ path: `sub-skills/${sub.slug}.md`, content: sub.content })),
+      ]
+    : [];
   const aboutToWrite = new Map(
     files.map((file) => [`${id}/${file.path}`, textHashes(file.content).normalized]),
   );
-  const why = await whyNotHaives(repoPath, dirs, id, known, aboutToWrite);
-  if (why !== null) return { written: [], left: why };
-  // Recorded before any tree moves, so a run that dies mid-swap leaves bytes provably Haive's.
-  await recordSkillOwnership(ctx, {
-    dirs: [...dirs],
+  const check = (opts.needsRecord ?? true) ? whyNotHaives : whyNotWritable;
+  const why = await check(root, dirs, id, known, aboutToWrite);
+  if (why !== null) return { done: [], left: why };
+  const record = skill && {
     id,
     slugs: skill.subs.map((sub) => sub.slug),
     description: skill.description,
@@ -438,7 +495,9 @@ export async function replaceHaiveSkill(
     subSkillHashes: Object.fromEntries(
       skill.subs.map((sub) => [sub.slug, textHashes(sub.content).normalized]),
     ),
-  });
+  };
+  // Recorded before any tree moves, so a run that dies mid-swap leaves bytes provably Haive's.
+  if (record) await recordSkillOwnership(ctx, { dirs: [...dirs], ...record });
   const accepted = acceptor(known, aboutToWrite);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const places: Place[] = dirs.map((dir) => {
@@ -447,28 +506,30 @@ export async function replaceHaiveSkill(
       .filter((p) => p.length > 0)
       .join('/');
     const tag = randomUUID();
+    const at = (name: string) => `${prefix}${parent}/${name}`;
     return {
       dir,
-      rel: `${parent}/${id}`,
-      fresh: `${parent}/.${id}.haive-new-${tag}`,
-      aside: `${parent}/.${id}.haive-old-${tag}`,
-      kept: `${parent}/${id}-kept-${stamp}`,
+      shown: `${parent}/${id}`,
+      rel: at(id),
+      fresh: at(`.${id}.haive-new-${tag}`),
+      aside: at(`.${id}.haive-old-${tag}`),
+      kept: at(`${id}-kept-${stamp}`),
       moved: false,
     };
   });
-  const written: string[] = [];
+  const done: string[] = [];
   let left: string | null = null;
   try {
     // Built whole before any old tree moves, so a write that fails destroys nothing.
     for (const place of places) {
       for (const file of files) {
-        await writeFileNoFollow(repoPath, `${place.fresh}/${file.path}`, file.content, {
+        await writeFileNoFollow(anchor, `${place.fresh}/${file.path}`, file.content, {
           createParents: true,
         });
       }
     }
     for (const place of places) {
-      place.moved = await renameNoFollow(repoPath, place.rel, place.aside).then(
+      place.moved = await renameNoFollow(anchor, place.rel, place.aside).then(
         () => true,
         (err: unknown) => {
           if (errno(err) === 'ENOENT') return false;
@@ -478,58 +539,69 @@ export async function replaceHaiveSkill(
     }
     for (const place of places) {
       if (place.moved) {
-        const stat = await lstatNoFollow(repoPath, place.aside, { rethrow: RESOURCE_LIMITS });
+        const stat = await lstatNoFollow(anchor, place.aside, { rethrow: RESOURCE_LIMITS });
         left ??=
           stat?.kind === 'directory'
-            ? await foreignEntry(
-                workspaceAnchor(repoPath),
-                place.aside,
-                id,
-                '',
-                accepted,
-                place.rel,
-              )
-            : `${codeSpan(place.rel)} is not a directory`;
+            ? await foreignEntry({ anchor, prefix: '' }, place.aside, id, '', accepted, place.shown)
+            : `${codeSpan(place.shown)} is not a directory`;
       }
-      if ((await lstatNoFollow(repoPath, place.rel, { rethrow: RESOURCE_LIMITS })) !== null) {
-        left ??= savedMeanwhile(place.rel);
+      if ((await lstatNoFollow(anchor, place.rel, { rethrow: RESOURCE_LIMITS })) !== null) {
+        left ??= savedMeanwhile(place.shown, writer);
       }
     }
-    if (left !== null) return { written, left };
+    if (left !== null) return { done, left };
     for (const place of places) {
-      try {
-        await renameNoFollow(repoPath, place.fresh, place.rel, { noReplace: true });
-      } catch (err) {
-        if (!NAME_TAKEN.has(errno(err) ?? '')) throw err;
-        left ??= savedMeanwhile(place.rel);
-        if (place.moved) await keepAside(repoPath, place, logger);
-        continue;
+      if (record) {
+        try {
+          await renameNoFollow(anchor, place.fresh, place.rel, { noReplace: true });
+        } catch (err) {
+          if (!NAME_TAKEN.has(errno(err) ?? '')) throw err;
+          left ??= savedMeanwhile(place.shown, writer);
+          if (place.moved) await keepAside(anchor, place, logger);
+          continue;
+        }
       }
-      written.push(place.dir);
-      await recordSkillWrite(ctx, {
-        dirs: [place.dir],
-        id,
-        slugs: skill.subs.map((sub) => sub.slug),
-        description: skill.description,
-        skillHash: textHashes(skill.skillMd).normalized,
-        subSkillHashes: Object.fromEntries(
-          skill.subs.map((sub) => [sub.slug, textHashes(sub.content).normalized]),
-        ),
-        repaired: true,
-      });
+      done.push(place.dir);
+      if (record && (opts.recordWrites ?? true)) {
+        await recordSkillWrite(ctx, { dirs: [place.dir], ...record, repaired: true });
+      }
       if (!place.moved) continue;
-      if (await removeChecked(repoPath, place.aside, id, '', accepted)) {
+      if (await removeChecked(anchor, place.aside, id, '', accepted)) {
         place.moved = false;
       } else {
-        left ??= savedMeanwhile(place.rel);
-        await keepAside(repoPath, place, logger);
+        left ??= savedMeanwhile(place.shown, writer);
+        await keepAside(anchor, place, logger);
       }
     }
-    return { written, left };
+    return { done, left };
   } finally {
     for (const place of places) {
-      if (place.moved) await putBack(repoPath, place, logger);
-      await removeNoFollow(repoPath, place.fresh, { recursive: true });
+      if (place.moved) await putBack(anchor, place, logger);
+      if (skill) await removeNoFollow(anchor, place.fresh, { recursive: true });
     }
   }
+}
+
+/** Puts `skill` in place in every dir. `written` is the dirs that now hold it. */
+export async function replaceHaiveSkill(
+  ctx: StepContext,
+  dirs: readonly string[],
+  known: SkillHashes,
+  skill: RenderedSkill,
+  opts: SwapOptions = {},
+): Promise<{ written: string[]; left: string | null }> {
+  const { done, left } = await swapHaiveSkill(ctx, dirs, known, skill.id, skill, opts);
+  return { written: done, left };
+}
+
+/** Takes skill `id` out of every dir. `removed` is the dirs that no longer hold it. */
+export async function removeHaiveSkill(
+  ctx: StepContext,
+  dirs: readonly string[],
+  known: SkillHashes,
+  id: string,
+  opts: SwapOptions = {},
+): Promise<{ removed: string[]; left: string | null }> {
+  const { done, left } = await swapHaiveSkill(ctx, dirs, known, id, null, opts);
+  return { removed: done, left };
 }

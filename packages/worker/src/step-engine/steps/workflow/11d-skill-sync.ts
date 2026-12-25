@@ -1,9 +1,4 @@
-import {
-  lstatNoFollow,
-  readTextNoFollow,
-  removeNoFollow,
-  writeFileNoFollow,
-} from '@haive/shared/fs-safe';
+import { lstatNoFollow, readTextNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { DetectResult, SkillEntry } from '@haive/shared';
 import { mapWithConcurrency, normalizeContent, sha256Hex } from '@haive/shared';
@@ -52,10 +47,13 @@ import {
   keptReadmeNote,
   loadHaiveReadmeHashes,
   mayReplaceReadme,
+  removeHaiveReadme,
+  removeHaiveSkill,
+  replaceHaiveSkill,
+  skillHashesFor,
   whyNotWritableByRecords,
-  writeHashes,
 } from '../onboarding/_skill-ownership.js';
-import { recordSkillIndexWrite, recordSkillOwnership } from '../onboarding/_stage-record.js';
+import { recordSkillIndexWrite } from '../onboarding/_stage-record.js';
 import type { SkillSyncOp } from './11-phase-8-learning.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { gitRun } from '../../../repo/git-exec.js';
@@ -265,33 +263,6 @@ function buildSkillSyncPrompt(opts: {
     .join('\n');
 }
 
-/** Write one rendered skill into every mirror dir, clearing the dir first so stale leaf files
- *  never survive. Mirrors the 09_5 / 09_5b write loop. */
-async function writeSkillTree(
-  worktree: string,
-  targetDirs: string[],
-  id: string,
-  skillMd: string,
-  subs: { slug: string; content: string }[],
-): Promise<void> {
-  for (const dir of targetDirs) {
-    const parts = dir.split('/').filter((p) => p.length > 0);
-    // The anchor is the REPOSITORY ROOT, never the worktree: a worktree sits under `.haive/`, which
-    // the sandbox mounts read-write, so its own components are the ones an agent can redirect.
-    const wa = workspaceAnchor(worktree);
-    const skillRel = `${wa.prefix}${[...parts, id].join('/')}`;
-    await removeNoFollow(wa.anchor, skillRel, { recursive: true });
-    // `createParents` replaces both `mkdir`s, which is also why the sub-skill loop no longer needs
-    // its own length guard — that existed only to avoid creating an empty `sub-skills/`.
-    await writeFileNoFollow(wa.anchor, `${skillRel}/SKILL.md`, skillMd, { createParents: true });
-    for (const sub of subs) {
-      await writeFileNoFollow(wa.anchor, `${skillRel}/sub-skills/${sub.slug}.md`, sub.content, {
-        createParents: true,
-      });
-    }
-  }
-}
-
 export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
   metadata: {
     id: STEP_ID,
@@ -496,6 +467,10 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     const generated: string[] = [];
     const notWritten = [...(detected.notWritten ?? [])];
     const skipped: string[] = [];
+    // The skill paths this pass put in place or took away: the commit covers these and no other.
+    const landed: { dir: string; rel: string }[] = [];
+    const gone: { dir: string; rel: string }[] = [];
+    const savedNotes: string[] = [];
     // Per-target view for the loss note: a target is lost whether its agent DIED or ran and
     // returned nothing usable — both leave the skill unwritten, and `skipped` alone is a
     // list on an output nobody reads back.
@@ -543,33 +518,20 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         slug: sub.slug,
         content: subSkillToMarkdown(entry.id, sub),
       }));
-      const skillHash = sha256Hex(normalizeContent(skillMd));
-      const subHashes = Object.fromEntries(
-        subs.map((sub) => [sub.slug, sha256Hex(normalizeContent(sub.content))]),
-      );
-      // Asked again here: a person may have edited while the agent ran.
-      const reason = await whyNotWritableByRecords(
-        ctx.db,
-        ctx.taskId,
-        worktree,
+      // Judged again here, on the trees moved aside: a person may have edited while the agent ran.
+      const { written, left } = await replaceHaiveSkill(
+        ctx,
         targetDirs,
-        entry.id,
-        writeHashes(entry.id, skillHash, subHashes),
+        await skillHashesFor(ctx.db, ctx.taskId, worktree, targetDirs, entry.id),
+        { id: entry.id, description: entry.description, skillMd, subs },
+        { root: worktree, writer: 'skill sync', needsRecord: false, recordWrites: false },
       );
-      if (reason !== null) {
-        notWritten.push({ skillId: entry.id, reason });
+      if (left !== null && written.length === 0) {
+        notWritten.push({ skillId: entry.id, reason: left });
         continue;
       }
-      // Recorded first, so a write cut short is still provably Haive's.
-      await recordSkillOwnership(ctx, {
-        dirs: targetDirs,
-        id: entry.id,
-        slugs: subs.map((sub) => sub.slug),
-        description: entry.description,
-        skillHash,
-        subSkillHashes: subHashes,
-      });
-      await writeSkillTree(worktree, targetDirs, entry.id, skillMd, subs);
+      if (left !== null) savedNotes.push(`${codeSpan(entry.id)}: ${left}.`);
+      landed.push(...written.map((dir) => ({ dir, rel: `${dir}/${entry.id}` })));
       generated.push(target.skillId);
     }
 
@@ -579,24 +541,19 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
       if (!isSkillPathId(skillId)) {
         continue;
       }
-      const reason = await whyNotWritableByRecords(
-        ctx.db,
-        ctx.taskId,
-        worktree,
+      const { removed: taken, left } = await removeHaiveSkill(
+        ctx,
         targetDirs,
+        await skillHashesFor(ctx.db, ctx.taskId, worktree, targetDirs, skillId),
         skillId,
+        { root: worktree, writer: 'skill sync', needsRecord: false },
       );
-      if (reason !== null) {
-        notWritten.push({ skillId, reason });
+      if (left !== null && taken.length === 0) {
+        notWritten.push({ skillId, reason: left });
         continue;
       }
-      for (const dir of targetDirs) {
-        const parts = dir.split('/').filter((p) => p.length > 0);
-        const wa = workspaceAnchor(worktree);
-        await removeNoFollow(wa.anchor, `${wa.prefix}${[...parts, skillId].join('/')}`, {
-          recursive: true,
-        });
-      }
+      if (left !== null) savedNotes.push(`${codeSpan(skillId)}: ${left}.`);
+      gone.push(...taken.map((dir) => ({ dir, rel: `${dir}/${skillId}` })));
       removed.push(skillId);
     }
 
@@ -618,8 +575,10 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
           continue;
         }
         if (readme === null) {
-          await removeNoFollow(wa.anchor, readmeRel);
-          indexRemovedDirs.push(dir);
+          // Judged again on the file removed: one saved since the check stays.
+          if (await removeHaiveReadme(worktree, dir, knownReadmes, previous)) {
+            indexRemovedDirs.push(dir);
+          } else keptReadmeDirs.push(dir);
           continue;
         }
         await recordSkillIndexWrite(ctx, dir, sha256Hex(normalizeContent(readme)));
@@ -650,7 +609,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         const entry = await lstatNoFollow(wa.anchor, `${wa.prefix}${dir}`, { strict: true });
         if (entry && entry.kind !== 'directory') continue;
         // Never the directory itself: a person's uncommitted skill or README is not this commit's.
-        const wrote = generated.map((id) => `${dir}/${id}`);
+        const wrote = landed.filter((p) => p.dir === dir).map((p) => p.rel);
         if (wroteReadmeDirs.includes(dir)) wrote.push(`${dir}/README.md`);
         for (const rel of wrote) {
           // `commit --only` refuses a path git knows nothing of, as an ignored one is.
@@ -668,7 +627,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
           }
           if (status.stdout.length > 0) present.push(rel);
         }
-        absent.push(...removed.map((id) => `${dir}/${id}`));
+        absent.push(...gone.filter((p) => p.dir === dir).map((p) => p.rel));
         if (indexRemovedDirs.includes(dir)) absent.push(`${dir}/README.md`);
       }
       const scope = await gitStageScopedPaths(worktree, present, absent);
@@ -699,7 +658,13 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
             .join('; ')}.`
         : '';
     const degradedNote =
-      [refusalNote, miningLossNote('skill', outcomes), keptNote, keptReadmeNote(keptReadmeDirs)]
+      [
+        refusalNote,
+        miningLossNote('skill', outcomes),
+        keptNote,
+        ...savedNotes,
+        keptReadmeNote(keptReadmeDirs),
+      ]
         .filter(Boolean)
         .join(' ') || undefined;
     return {
