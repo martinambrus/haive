@@ -285,10 +285,16 @@ const isRunnerSetup = (file: string) =>
 // The name is a string literal or a plain variable or member read (a declaration in a loop).
 const TEST_OPTION_RETRY =
   /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`|[A-Za-z_$][\w$]{0,100}(?:\.[A-Za-z_$][\w$]{0,100}){0,8})\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
-// A literal 0 turns retries off, so it is never an added or raised retry.
-const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', (text) =>
-  [...text.matchAll(TEST_OPTION_RETRY)].filter((m) => m[1]!.trim() !== '0'),
-);
+const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', TEST_OPTION_RETRY);
+// Cypress's object form with every mode at 0.
+const CYPRESS_RETRIES_OFF =
+  /^retries["']?\s*[:=]\s*\{(?:\s*["']?(?:runMode|openMode)["']?\s*:\s*0\s*,?){1,2}\s*\}/;
+// A literal 0 turns retries off, so it is not a retry setting. NUnit counts attempts instead:
+// `[Retry(0)]` runs a test zero times, so it stays one.
+const retriesOff = (rule: Api, text: string, m: Match) =>
+  rule.name !== 'NUnit.Retry' &&
+  (m[1]!.trim() === '0' ||
+    (rule.name === 'retries' && CYPRESS_RETRIES_OFF.test(text.slice(m.index, m.index + 200))));
 const COVERAGE_APIS = [
   api(
     'coverage threshold',
@@ -441,8 +447,11 @@ export function scanCheckFile(
     const old = rule.match(left);
     const next = rule.match(right);
     if (rule.class === 'retries') {
-      const oldMax = old.reduce((max, m) => Math.max(max, retryValue(m[1]!)), -1);
+      const oldMax = old
+        .filter((m) => !retriesOff(rule, left, m))
+        .reduce((max, m) => Math.max(max, retryValue(m[1]!)), -1);
       for (const m of next) {
+        if (retriesOff(rule, right, m)) continue;
         const value = retryValue(m[1]!);
         if (value > oldMax) add(rule.class, rule.name, lineOf(m.index), String(value));
       }

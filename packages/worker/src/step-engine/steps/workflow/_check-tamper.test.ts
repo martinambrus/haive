@@ -132,13 +132,32 @@ describe('fork-point check tamper evidence', () => {
   });
   it.each([
     ['playwright.config.ts', 'retries: 0'],
+    ['vitest.config.ts', 'test: { retry: 0 }'],
+    ['cypress.config.ts', 'retries: { runMode: 0, openMode: 0 }'],
+    ['cypress.config.ts', 'retries: {\n    runMode: 0,\n    openMode: 0,\n  },'],
     ['jest.setup.ts', 'jest.retryTimes(0)'],
+    ['vitest.setup.ts', 'vi.retryTimes(0)'],
+    ['setupTests.ts', 'this.retries(0)'],
     ['pytest.ini', 'reruns = 0'],
-  ])('an added zero-valued retry setting is still evidence in %s', (file, added) => {
-    expect(scanCheckFile(file, '', added)).toContainEqual(
+    ['pom.xml', '<rerunFailingTestsCount>0</rerunFailingTestsCount>'],
+  ])('a literal 0 turns retries off in %s, so adding it is no evidence', (file, added) => {
+    expect(scanCheckFile(file, '', added)).not.toContainEqual(
       expect.objectContaining({ class: 'retries' }),
     );
   });
+  it.each([
+    ['playwright.config.ts', 'retries: 0', 'retries: 2', '2'],
+    ['playwright.config.ts', 'retries: 0', 'retries: RETRIES', '0'],
+    ['cypress.config.ts', '', 'retries: { openMode: 0, runMode: isCi ? 2 : 0 }', '0'],
+    ['tests/ATests.cs', '', '[Retry(0)]', '0'],
+  ])(
+    '%s: a retry that is not a plain 0 is still evidence (%j to %j)',
+    (file, was, now, setting) => {
+      expect(scanCheckFile(file, was, now)).toContainEqual(
+        expect.objectContaining({ class: 'retries', setting }),
+      );
+    },
+  );
 
   it.each([
     [
@@ -845,7 +864,7 @@ it('the Cypress object form stays with the runMode rule', () => {
     '',
     "it('x', { retries: { runMode: 2, openMode: 0 } }, f);",
   );
-  expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode', 'retries.runMode/openMode']);
+  expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode']);
 });
 
 it.each([
