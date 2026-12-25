@@ -98,7 +98,7 @@ async function applyWith(detected: GenerateFilesDetect, formValues: Record<strin
   const ctx = {
     db: rulesOverrideDb().db,
     taskId: RULES_TASK,
-    taskStepId: 'ts1',
+    taskStepId: '00000000-0000-4000-8000-0000000000d1',
     userId: RULES_USER,
     repoPath: repo,
     workspacePath: repo,

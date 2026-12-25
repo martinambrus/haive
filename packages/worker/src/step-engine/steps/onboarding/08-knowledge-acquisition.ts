@@ -16,7 +16,7 @@ import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbWrites } from './_kb-stage-record.js';
+import { recordKbWrites } from './_stage-record.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';

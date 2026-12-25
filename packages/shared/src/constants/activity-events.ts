@@ -1,6 +1,9 @@
 /** A KB page an onboarding step wrote or removed, kept for the onboarding commit. */
 export const KB_WRITES_EVENT = 'onboarding.kb_writes';
 
+/** A quarantine move or its README written by 07, kept for the onboarding commit. */
+export const AGENT_MOVES_EVENT = 'onboarding.agent_moves';
+
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
@@ -24,4 +27,5 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'task.claim_overlap_observed',
   'task.pr_merged',
   KB_WRITES_EVENT,
+  AGENT_MOVES_EVENT,
 ];

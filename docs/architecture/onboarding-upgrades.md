@@ -176,8 +176,8 @@ since a worktree checks out tracked files only.
 **Both commit steps stage by name, from records, and commit only what they staged.** Neither names
 a directory: `git add -f` of `.claude/skills/` or `.haive-data/` also took a person's untracked or
 git-ignored file beside Haive's. 12 stages (`collectOnboardingStagePaths`,
-`steps/onboarding/_stage-paths.ts`) what this task's own step outputs record: 07's `wroteFiles`, its
-live artifact rows and `quarantinedAgentFiles`; 08's `written`, `removedPaths` and
+`steps/onboarding/_stage-paths.ts`) what this task's own step outputs record: 07's `wroteFiles`,
+`alreadyCurrent` and `quarantinedAgentFiles`, and its live artifact rows; 08's `written`, `removedPaths` and
 `mergedRemoved`, plus the KB `INDEX.md` it rewrites; 09_3's `kbWritten`; 09_5's `written` for each
 `mirroredDirs` entry (SKILL.md, the `subSkillSlugs`, the dir's README) and 09_5b's repairs, whose
 removals come from git (every file HEAD tracks under a repaired skill's directory that is gone from
@@ -198,12 +198,17 @@ under a legacy directory and gone from disk has its deletion staged, and so is t
 migration moves to `<rel>` whenever that slot was free, whatever sits at `legacy/<rel>`. A legacy file git
 never tracked is the person's, so its destination is not staged, as with 07's quarantine. A Retry
 nulls a step's output, so 08 and 09_3 also record each KB write and removal in `task_events` as it
-happens (`onboarding.kb_writes`, hidden from the activity feed; `_kb-stage-record.ts`), and 12 stages
+happens (`onboarding.kb_writes`), and 07 each quarantine move and the legacy README it writes
+(`onboarding.agent_moves`), both hidden from the activity feed (`_stage-record.ts`), and 12 stages
 those with what the current outputs record: a page an earlier run wrote is committed whether that run
 finished or failed part-way, also when the later run does not write it again, since it stays on disk
-and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word.
-Skills an earlier run of 09_5 generated are not recorded this way. A file an
-agent writes without reporting it stays uncommitted. The commit is built in a private index, not
+and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word,
+and a replayed quarantine move keeps the move rules above. 09_3 records every page its agent changed
+before it verifies them, so an edit it refuses is committed too, also when a retried run finds it there
+and changes nothing; an agent run that fails before 09_3's apply records nothing. 07 also lists as `alreadyCurrent` the files
+it skipped because they already hold what it renders, and 12 stages them: that is how a custom agent
+an earlier run wrote, which has no artifact row, reaches the commit. Skills an earlier run of 09_5 or 09_5b
+wrote are not recorded this way. A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there
 between our own steps). `commitRecorded` (`_stage-paths.ts`) reads `HEAD` into a private

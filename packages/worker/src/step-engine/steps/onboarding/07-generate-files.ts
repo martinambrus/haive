@@ -69,6 +69,7 @@ import {
   planRulesFiles,
   RULES_IMPORT_LINE,
 } from './_rules-files.js';
+import { recordAgentMoves } from './_stage-record.js';
 
 export { planRulesFiles, type RulesPlan } from './_rules-files.js';
 
@@ -269,6 +270,9 @@ export interface GenerateFilesApply {
    *  existed where a template would go, and a rules file that is not UTF-8. 12 never stages them.
    *  Optional: outputs written before this existed must still parse. */
   leftAsIs?: string[];
+  /** Files this run skipped because they already held exactly what it renders (an earlier run
+   *  wrote them; 12 commits them). Not proof of authorship, so never in `wroteFiles`. */
+  alreadyCurrent?: string[];
   agentCount: number;
   /** Unmanaged agent definitions moved out of the pick list, when the user asked.
    *  Present only when something moved — a step output is what a later reader has,
@@ -823,6 +827,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
     const wroteFiles: string[] = [];
     const skippedFiles: string[] = [];
     const leftAsIs: string[] = [];
+    const alreadyCurrent: string[] = [];
     const appendedFiles: string[] = [];
     const quarantinedAgentFiles: { from: string; to: string }[] = [];
     const wroteFileHashes: Record<string, string> = {};
@@ -858,7 +863,8 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       ) {
         skippedFiles.push(rel);
         // A file already holding this render is not the person's (an interrupted earlier apply).
-        if (!(await holdsRender(rel, contents))) leftAsIs.push(rel);
+        if (await holdsRender(rel, contents)) alreadyCurrent.push(rel);
+        else leftAsIs.push(rel);
         return;
       }
       await writeFileNoFollow(ctx.repoPath, rel, contents, { createParents: true });
@@ -1012,6 +1018,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
             throw err;
           }
           quarantinedAgentFiles.push({ from, to });
+          await recordAgentMoves(ctx, { moved: [{ from, to }] });
         }
         if (quarantinedAgentFiles.some((q) => q.to.startsWith(`${destDir}/`))) {
           const readmeRel = `${destDir}/README.md`;
@@ -1023,6 +1030,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
             createParents: true,
           });
           recordWrite(readmeRel, readmeBody);
+          await recordAgentMoves(ctx, { wrote: [readmeRel] });
         }
       }
     }
@@ -1157,6 +1165,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       agentCount: agents.length,
       ...(quarantinedAgentFiles.length > 0 ? { quarantinedAgentFiles } : {}),
       agentRulesOverride,
+      ...(alreadyCurrent.length > 0 ? { alreadyCurrent } : {}),
       // LAST on purpose. `maybeEnqueueStepSummary` hands the step-summary model
       // `JSON.stringify(output, null, 2).slice(0, 4000)`, and ~90 paths against a 64-char digest
       // is more than twice that budget on its own — declared last, the slice cuts the hashes and

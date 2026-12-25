@@ -5,7 +5,7 @@ import { loadPreviousStepOutput } from './_helpers.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { applyKbWrites, sanitizeKbRelPath, type KbWrite } from './_kb-write.js';
 import { handOverKnowledgeBase, snapshotKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbWrites } from './_kb-stage-record.js';
+import { recordKbWrites } from './_stage-record.js';
 import { updateOwnedStep } from '../../step-ownership.js';
 import type { KnowledgeQaResolveApply } from './09_2-qa-resolve.js';
 
@@ -372,6 +372,8 @@ async function verifiedAgentWrites(
   const before = detected.kbBefore!;
   const after = await snapshotKnowledgeBase(ctx.repoPath);
   const changed = Object.keys(after).filter((rel) => after[rel] !== before[rel]);
+  // Before any check can fail: a Retry's baseline already holds these edits.
+  await recordKbWrites(ctx, { add: changed });
   const summary = parseQaReviewOutput(raw);
   const normalize = (rel: string): string => {
     const check = sanitizeKbRelPath(rel);
@@ -532,7 +534,6 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
     const review = collectReview(detected, values);
     ctx.throwIfCancelled();
     const verified = await verifiedAgentWrites(ctx, detected, review, args.llmOutput);
-    await recordKbWrites(ctx, { add: verified.written.map((w) => w.relPath) });
     ctx.throwIfCancelled();
 
     // Deterministic writes: confirmed code-derived proposals + agent-question
