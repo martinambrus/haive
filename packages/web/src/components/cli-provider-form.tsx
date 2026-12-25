@@ -297,6 +297,8 @@ export function CliProviderForm({
   const [secretsRetry, setSecretsRetry] = useState(0);
   // A save waits for this read: its answer would otherwise replace what the save left.
   const readingSecrets = !secretsLoaded && !secretsError;
+  // Moved on by every read, the save's own included, so an earlier one answering late is dropped.
+  const secretsReads = useRef(0);
   // The box as last read or saved, which tells typed lines from loaded ones, and the reload nonce
   // of that read, which tells whether a login completed since.
   const lastRead = useRef<{ text: string; tokenWrittenAt?: string; loginNonce: number }>({
@@ -550,6 +552,7 @@ export function CliProviderForm({
   useEffect(() => {
     if (mode !== 'edit' || !provider?.id) return;
     let cancelled = false;
+    const read = ++secretsReads.current;
     const loggedIn = secretsReloadNonce !== lastRead.current.loginNonce;
     setSecretsLoaded(false);
     setSecretsError(null);
@@ -558,7 +561,7 @@ export function CliProviderForm({
         const { secrets } = await api.get<{ secrets: CliProviderSecret[] }>(
           `/cli-providers/${provider.id}/secrets`,
         );
-        if (cancelled) return;
+        if (cancelled || read !== secretsReads.current) return;
         setExistingSecrets(secrets);
         const names = secrets.map((s) => s.secretName);
         const nextSecretsText = secretNameLines(names);
@@ -586,7 +589,7 @@ export function CliProviderForm({
         setSecretsLoaded(true);
       } catch (err) {
         // The box stays read-only: a save cannot list what was never read.
-        if (!cancelled) {
+        if (!cancelled && read === secretsReads.current) {
           setSecretsError(err instanceof Error ? err.message : 'Request failed');
           // The login's token is unread: a save must not write an older typed one over it.
           if (loggedIn) {
@@ -799,6 +802,7 @@ export function CliProviderForm({
 
     // Every write above is committed: a failed read-back is not a failed save.
     let stored: CliProviderSecret[] | null = null;
+    secretsReads.current++;
     try {
       const read = await api.get<{ secrets: CliProviderSecret[] }>(
         `/cli-providers/${provider.id}/secrets`,

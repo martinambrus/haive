@@ -445,3 +445,39 @@ it('keeps a secret-like env line whose value was not stored', async () => {
   expect(posted().map(([path]) => path)).toEqual(['/cli-providers/provider/sandbox-image/build']);
   expect(envBox().value).toBe(line);
 });
+
+it.each([false, true])(
+  'drops a read from before a save that answers after the save read the names again (late failure: %s)',
+  async (failsLate) => {
+    serverNames = ['STORED_NAME', 'DROPPED_NAME'];
+    const login = await mountRead();
+    type('STORED_NAME=');
+    let patched!: (body: object) => void;
+    h.patch.mockReturnValueOnce(new Promise((resolve) => (patched = resolve)));
+    await press('Rebuild image');
+    // A login completes while the save is still writing, so its read is out before the save's.
+    let answerLate!: (body: object) => void;
+    let failLate!: (error: Error) => void;
+    h.get.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        answerLate = resolve;
+        failLate = reject;
+      }),
+    );
+    await login();
+    serverNames = ['STORED_NAME'];
+    await act(async () => {
+      patched({});
+    });
+    const typed = `STORED_NAME=\nTYPED_NAME=${secretValue()}`;
+    type(typed);
+    await act(async () => {
+      if (failsLate) failLate(new Error('secrets are down'));
+      else answerLate({ secrets: [{ secretName: 'STORED_NAME' }, { secretName: 'DROPPED_NAME' }] });
+    });
+
+    expect(box().value).toBe(typed);
+    expect(text()).toContain('1 secret configured');
+    expect(alerts()).toEqual([]);
+  },
+);
