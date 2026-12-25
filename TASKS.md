@@ -1631,12 +1631,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 
 
 On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, reinstates and untracks start unticked and conflicts default to skip (~:648, :673, :697, :715, :738), so an entry the first attempt already applied and the person now leaves unticked is not listed (~:223, ~:1228). Verified for a rules removal (T896 evidence `fnf-retry-unticked.log`): disk has no region, HEAD keeps it, the artifact row stays live, and a rollback has nothing to restore. The other actions are from code reading. PRE-EXISTING. Needs a decision: restore the earlier attempt's change, or list it for commit regardless. Also low, same area: a claim file removed by an attempt that dies after its record write is not listed on Retry (~:1961-1973), so HEAD keeps it and `git status` shows it deleted.
 
-### T903 · security · A runtime container can influence what the worker's own git runs
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T10:11Z · (in review as PR 1697: runner mounts match the agent sandbox; existing runners are replaced on their next ensure, a DDEV runner saving its database first; restart runtime runners after install; one live check listed in the PR) · was: DECIDED 2026-12-25 (owner, decision 94): approach chosen (details in the private notes); TASKS_02 builds it · kind: security · found: T811 driver (TASKS_02) · priority: P1
-
-PRE-EXISTING. Details are kept off this public board: TASKS_02 holds them in its private ledger (`SECURITY-T903.md`) and has sent the owner the fix options. Area: the app and DDEV runners' unmasked view of the repository (`docs/architecture/sandbox-masking.md` ~:288) meeting the known host-git residual described there (~:294).
-
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
 status: DONE 2026-12-25 #1675 (`50399f094`, 24 CI pass, Greptile 5/5 after one review fix (a Retry picking another existing branch recomputes the fork point) and three rebases; Codex unreviewed: usage limit), installed 08:41Z (backups first, pull + `pnpm docker libs` applied migration 0267, restart api worker web, 0 errors); live check PASSED 08:50Z: a test workflow task recorded base `main` at the fixture main commit, its worktree HEAD matched, and gate 3 listed only the changed README.md (22 CLI calls, all exit 0) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:35Z · last: 2026-12-25T08:41Z · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
@@ -4720,6 +4714,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T903 — security: runner mounts match the agent sandbox (existing runners are replaced on their next ensure, a DDEV runner saving its database first) — PR #1697 (`9191f9ea8`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker, docs. Install: restart runtime runners after the worker restart; one live check listed in the PR (DDEV runner replacement). A follow-up question for the in-browser IDE is with the owner.
 
 T917 — a task-type prompt step can be marked "Judges the change": it reads its `{{agent:id}}` personas from the task's starting commit with no fallback, needs a worktree step before it, and gate 2 lists edits to its personas (owner decision 103); composer LIVE CHECK PASSED 2026-12-25 ~11:33Z by TASKS_01 (steps 1-4: the option, the needs-worktree refusal with no row written, the stored key across reloads; step 5 needs a live agent run; evidence `.claude/tmp/codex-run/NIGHT-1224/t917-live/` on that PC); the browser's missing id/name warning on the prompt step's checkboxes is fixed in PR 1704; follow-ups T932; owner question on hiding the worktree's CLAUDE.md/AGENTS.md from judging steps queued with TASKS_01 — PR #1695 (`f22bd6de6`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (one stale gate 2 test fixed); shared, api, web and worker, no migration, deploy the worker with or before the api
 
