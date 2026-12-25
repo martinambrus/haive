@@ -465,13 +465,16 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       const forked = await gitRun(worktreePath, ['rev-parse', '--verify', 'HEAD']);
       baseCommit = forked.code === 0 ? forked.stdout.trim() : null;
     } else {
-      // A branch that already holds work: a Retry keeps what an earlier pass recorded for this base.
+      // A branch that already holds work: a Retry keeps what an earlier pass recorded for this
+      // branch and base. Another existing branch picked on Retry has a base of its own.
       const recorded = await ctx.db.query.tasks.findFirst({
         where: eq(schema.tasks.id, ctx.taskId),
-        columns: { worktreeBaseBranch: true, worktreeBaseCommit: true },
+        columns: { worktreeBranch: true, worktreeBaseBranch: true, worktreeBaseCommit: true },
       });
       const prior =
-        recorded?.worktreeBaseBranch === base ? (recorded.worktreeBaseCommit ?? null) : null;
+        recorded?.worktreeBranch === branchName && recorded.worktreeBaseBranch === base
+          ? (recorded.worktreeBaseCommit ?? null)
+          : null;
       baseCommit =
         (await resolveForkPoint(worktreePath, prior ? { branch: base, commit: prior } : base)) ??
         prior;

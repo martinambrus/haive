@@ -123,12 +123,12 @@ function mkCtx(): StepContext {
 }
 
 /** One pass of 01: detect, then submit the proposed branch, optionally on another base. */
-async function setup(syncedBase?: string) {
+async function setup(syncedBase?: string, branchName = BRANCH) {
   const ctx = mkCtx();
   const detected: Detected = await worktreeSetupStep.detect!(ctx);
   return worktreeSetupStep.apply(ctx, {
     detected: syncedBase ? { ...detected, syncedBase } : detected,
-    formValues: { branchName: BRANCH },
+    formValues: { branchName },
     iteration: 0,
     previousIterations: [],
   } as unknown as StepApplyArgs<Detected>);
@@ -172,6 +172,16 @@ describe('R6 01 records the base of the task branch', () => {
     await git(root, 'checkout', '-q', 'main');
     await setup('other');
     expect(record()).toEqual({ branch: 'other', commit: shaA });
+  }, 30_000);
+
+  it('recomputes on a Retry that picks another existing branch on the same base', async () => {
+    await setup();
+    // main moves on to C, and an unclaimed branch already sits at C: its base is C, not the B the
+    // first branch recorded.
+    const shaC = await commit(root, 'c.txt');
+    await git(root, 'branch', 'other-task', shaC);
+    await setup('main', 'other-task');
+    expect(record()).toEqual({ branch: 'main', commit: shaC });
   }, 30_000);
 
   it('forks from the branch when a tag carries the base name', async () => {
