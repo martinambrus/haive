@@ -181,8 +181,14 @@ export const ADVERSARY_SEAT_IDS = [
   'chaos-creator',
 ] as const;
 
-/** Whether 08d dispatches this seat at a task's QA level. 08d runs no adversary at none or with
- *  no level (its shouldRun); the PoC verifier seats are not level-gated. */
+/** Whether 08d runs at a task's QA level. At none or with no level it is skipped, so it
+ *  dispatches no agent, verifier included. */
+export function adversarialQaRuns(level: string | null | undefined): boolean {
+  return level === 'poc' || level === 'standard' || level === 'enterprise';
+}
+
+/** Whether 08d dispatches this adversary seat at a task's QA level. The PoC verifier seats do not
+ *  vary by level: see `adversarialQaRuns` and `verifierSeatRuns`. */
 export function adversarySeatRuns(seatId: string, level: string | null | undefined): boolean {
   const index = (ADVERSARY_SEAT_IDS as readonly string[]).indexOf(seatId);
   if (index < 0) return true;
@@ -242,8 +248,9 @@ export function verifierSeatRuns(seatId: string, settings: PanelSettings): boole
  *  08c's lens reviewers arrive at `standard` (operational) and `enterprise` (all four),
  *  and 08d's roster is 2 at `poc`, 4 at `standard`, 6 at `enterprise`. The registry lists
  *  every seat that can exist. A task's readers leave out the 08c lenses and 08d adversaries
- *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`), and the panel seats
- *  the admin settings leave undispatched (`refuterSeatRuns`, `verifierSeatRuns`).
+ *  its level never dispatches (`codeReviewSeatRuns`, `adversarySeatRuns`), every 08d seat where
+ *  its level skips 08d (`adversarialQaRuns`), and the panel seats the admin settings leave
+ *  undispatched (`refuterSeatRuns`, `verifierSeatRuns`).
  *
  *  Keep in sync with `REVIEW_LENSES` / `REFUTE_LENSES` in 08c-code-review.ts and
  *  `ADVERSARIES` in 08d-adversarial-qa.ts. */

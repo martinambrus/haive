@@ -32,6 +32,7 @@ import {
   observedCompactionTokens,
   resolveContextWindow,
   codeReviewSeatRuns,
+  adversarialQaRuns,
   adversarySeatRuns,
   refuterSeatRuns,
   REFUTER_SEAT_IDS,
@@ -384,8 +385,9 @@ async function loadPanelDetects(
 }
 
 /** Whether this task dispatches the seat: the insight step's Triage seat only when the task acts
- *  on insights automatically, 08c's lens reviewers and 08d's adversaries by its QA level, and
- *  08c's refuter and 08d's verifier seats by the admin's panel settings. */
+ *  on insights automatically, 08c's lens reviewers and 08d's adversaries by its QA level, 08c's
+ *  refuter and 08d's verifier seats by the admin's panel settings, and none of 08d's where the level
+ *  skips 08d. */
 function taskRunsSeat(
   task: SeatTask,
   stepId: string,
@@ -403,6 +405,7 @@ function taskRunsSeat(
   }
   if (stepId === '08d-adversarial-qa') {
     return (
+      adversarialQaRuns(task.adversarialQaLevel) &&
       adversarySeatRuns(seatId, task.adversarialQaLevel) &&
       (!panels || verifierSeatRuns(seatId, panels.verify))
     );

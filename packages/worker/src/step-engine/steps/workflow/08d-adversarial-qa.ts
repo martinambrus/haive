@@ -7,7 +7,13 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { adversarySeatRuns, CONFIG_KEYS, configService, verifierSeatRuns } from '@haive/shared';
+import {
+  adversarialQaRuns,
+  adversarySeatRuns,
+  CONFIG_KEYS,
+  configService,
+  verifierSeatRuns,
+} from '@haive/shared';
 import { readTolerant } from './_read-tolerant.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type {
@@ -939,8 +945,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       where: eq(schema.tasks.id, ctx.taskId),
       columns: { adversarialQaLevel: true },
     });
-    const level = task?.adversarialQaLevel;
-    if (level !== 'poc' && level !== 'standard' && level !== 'enterprise') return false;
+    if (!adversarialQaRuns(task?.adversarialQaLevel)) return false;
     return !(await implementationSupplied(ctx));
   },
 

@@ -169,25 +169,23 @@ describe('buildUpcomingCliSteps', () => {
     ['a poc task', 'task-1', 'poc', [...ADVERSARIES.slice(0, 2), ...VERIFIERS]],
     ['a standard task', 'task-1', 'standard', [...ADVERSARIES.slice(0, 4), ...VERIFIERS]],
     ['an enterprise task', 'task-1', 'enterprise', [...ADVERSARIES, ...VERIFIERS]],
-    ['a none task', 'task-1', 'none', VERIFIERS],
-    ['a task with no level yet', 'task-1', null, VERIFIERS],
+    // 08d is skipped at none or with no level, so it dispatches neither adversary nor verifier.
+    ['a none task', 'task-1', 'none', []],
+    ['a task with no level yet', 'task-1', null, []],
     ['no task yet', null, undefined, [...ADVERSARIES, ...VERIFIERS]],
-  ] as const)(
-    "lists 08d's adversary seats for %s by its QA level",
-    async (_, taskId, level, seats) => {
-      const out = await buildUpcomingCliSteps(
-        makeFakeDb(undefined, level),
-        flags,
-        'user-1',
-        taskId,
-        'workflow',
-        [],
-      );
-      const qa = out.find((s) => s.stepId === '08d-adversarial-qa');
-      expect(qa?.miningSeats?.map((s) => s.id)).toEqual(seats);
-      expect(Object.keys(qa?.miningSeatProviders ?? {})).toEqual(seats);
-    },
-  );
+  ] as const)("lists 08d's seats for %s by its QA level", async (_, taskId, level, seats) => {
+    const out = await buildUpcomingCliSteps(
+      makeFakeDb(undefined, level),
+      flags,
+      'user-1',
+      taskId,
+      'workflow',
+      [],
+    );
+    const qa = out.find((s) => s.stepId === '08d-adversarial-qa');
+    expect(qa?.miningSeats?.map((s) => s.id)).toEqual(seats);
+    expect(Object.keys(qa?.miningSeatProviders ?? {})).toEqual(seats);
+  });
 
   const panelSettings = (values: Record<string, boolean | number>) => {
     vi.spyOn(configService, 'getBoolean').mockImplementation(

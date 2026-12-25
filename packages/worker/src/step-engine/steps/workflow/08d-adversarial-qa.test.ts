@@ -53,6 +53,33 @@ function failedMining(agentId: string, errorMessage: string): AgentMiningResult 
 }
 const TIMEOUT_ERR = 'CLI process exceeded its time budget (45m).';
 
+describe('shouldRun by QA level', () => {
+  const ctxAt = (adversarialQaLevel: string | null) =>
+    ({
+      taskId: 'task-1',
+      db: {
+        query: { tasks: { findFirst: async () => ({ adversarialQaLevel }) } },
+        // No 07 row and no DAG issue: the implementation was not supplied by a holder.
+        select: () => ({
+          from: () => ({
+            where: () =>
+              Object.assign(Promise.resolve([]), { orderBy: () => ({ limit: async () => [] }) }),
+          }),
+        }),
+      },
+    }) as unknown as StepContext;
+
+  it.each([
+    ['poc', true],
+    ['standard', true],
+    ['enterprise', true],
+    ['none', false],
+    [null, false],
+  ] as const)('at level %s: %s', async (level, runs) => {
+    expect(await adversarialQaStep.shouldRun!(ctxAt(level))).toBe(runs);
+  });
+});
+
 describe('adversaryIdsForLevel', () => {
   it('returns cumulative rosters of 2/4/6', () => {
     expect(adversaryIdsForLevel('poc')).toEqual(['edge-case-breaker', 'workflow-disruptor']);

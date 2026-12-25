@@ -5,6 +5,7 @@ import {
   REVIEW_LENS_SEAT_IDS,
   VERIFIER_SEAT_IDS,
   STEP_MINING_SEATS,
+  adversarialQaRuns,
   adversarySeatRuns,
   codeReviewSeatRuns,
   refuterSeatRuns,
@@ -30,6 +31,20 @@ describe('codeReviewSeatRuns', () => {
       (REVIEW_LENS_SEAT_IDS as readonly string[]).includes(id),
     );
     expect(registered).toEqual([...REVIEW_LENS_SEAT_IDS]);
+  });
+});
+
+describe('adversarialQaRuns', () => {
+  it.each([
+    ['poc', true],
+    ['standard', true],
+    ['enterprise', true],
+    ['none', false],
+    ['', false],
+    [null, false],
+    [undefined, false],
+  ] as const)('runs 08d at level %s: %s', (level, runs) => {
+    expect(adversarialQaRuns(level)).toBe(runs);
   });
 });
 
