@@ -13,11 +13,9 @@ export interface DockerPortOptions {
   maxOutputBytes?: number;
   defaultTimeoutMs?: number;
   probeTimeoutMs?: number;
-  now?: () => number;
 }
 
 const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
-const SKEW_ALLOWANCE_S = 30;
 const PROBE_MAX_OUTPUT_BYTES = 65536;
 
 function containerName(args: string[]): string | undefined {
@@ -30,30 +28,25 @@ function containerName(args: string[]): string | undefined {
   return undefined;
 }
 
-function hasStartEvent(stdout: string): boolean {
-  for (const line of stdout.split('\n')) {
-    if (line.trim() === '') continue;
-    try {
-      const event = JSON.parse(line) as { Type?: unknown; Action?: unknown; status?: unknown };
-      if (event === null || typeof event !== 'object') continue;
-      if (
-        event.Action === undefined
-          ? event.status === 'start'
-          : event.Type === 'container' && event.Action === 'start'
-      )
-        return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
+/** `.State` of a container that started and stopped with this exit code. */
+function ranAndExited(stdout: string, exitCode: number): boolean {
+  const state = JSON.parse(stdout) as {
+    Running?: unknown;
+    ExitCode?: unknown;
+    StartedAt?: unknown;
+  } | null;
+  return (
+    state?.Running === false &&
+    state.ExitCode === exitCode &&
+    typeof state.StartedAt === 'string' &&
+    Date.parse(state.StartedAt) > 0
+  );
 }
 
-/** The production DockerPort. The factory throws `docker_context_named` for a named docker selection; a
- *  call whose first argument is missing or an option is refused before any spawn. The result carries
- *  `outputLimited` (the runner's structured overflow event, never its message) and `started: true` only
- *  when the daemon's own `start` event for the run's `--name` is found after an exit of 125 to 127:
- *  `--rm` removes the container, so an inspect cannot answer. Absent `started` means unknown. */
+/** The production DockerPort. Throws `docker_context_named` for a named docker selection or, before any
+ *  spawn, for a call that does not begin with a command. `outputLimited` is the runner's overflow event,
+ *  never its message. `started: true` needs the State of the run's `--name` container after an exit of
+ *  125 to 127, so it must still exist: a `--rm` run reports nothing. Absent `started` means unknown. */
 export function createDockerPort(options: DockerPortOptions = {}): DockerPort {
   const env = options.env ?? process.env;
   assertDockerSelection({ ...env }, options.contextShow);
@@ -62,30 +55,15 @@ export function createDockerPort(options: DockerPortOptions = {}): DockerPort {
   const maxOutputBytes = options.maxOutputBytes ?? 1024 * 1024;
   const defaultTimeoutMs = options.defaultTimeoutMs ?? 60_000;
   const probeTimeoutMs = options.probeTimeoutMs ?? 5_000;
-  const now = options.now ?? Date.now;
 
-  const proved = async (name: string, runStartMs: number): Promise<boolean> => {
+  const proved = async (name: string, exitCode: number): Promise<boolean> => {
     try {
       const probe = await collect(
         'docker',
-        [
-          'events',
-          '--since',
-          String(Math.floor(runStartMs / 1000) - SKEW_ALLOWANCE_S),
-          '--until',
-          String(Math.ceil(now() / 1000)),
-          '--filter',
-          'type=container',
-          '--filter',
-          `container=${name}`,
-          '--filter',
-          'event=start',
-          '--format',
-          '{{json .}}',
-        ],
+        ['inspect', '--type', 'container', '--format', '{{json .State}}', name],
         { timeoutMs: probeTimeoutMs, maxOutputBytes: PROBE_MAX_OUTPUT_BYTES, commandEnv },
       );
-      return hasStartEvent(probe.stdout);
+      return ranAndExited(probe.stdout, exitCode);
     } catch {
       return false;
     }
@@ -97,7 +75,6 @@ export function createDockerPort(options: DockerPortOptions = {}): DockerPort {
       throw new ResourceRefusal('docker_context_named', 'a docker call must begin with a command');
     }
     let outputLimited = false;
-    const runStartMs = now();
     const result = await collect('docker', args, {
       timeoutMs: opts?.timeoutMs ?? defaultTimeoutMs,
       maxOutputBytes,
@@ -116,7 +93,7 @@ export function createDockerPort(options: DockerPortOptions = {}): DockerPort {
     };
     if (verb === 'run' && result.exitCode !== null && NOT_RUN_EXIT_CODES.has(result.exitCode)) {
       const name = containerName(args);
-      if (name !== undefined && (await proved(name, runStartMs))) out.started = true;
+      if (name !== undefined && (await proved(name, result.exitCode))) out.started = true;
     }
     return out;
   };

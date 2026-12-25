@@ -652,6 +652,36 @@ describe('C9 cleanup verified', () => {
   });
 });
 
+describe('C9b stopped containers of a killed canary', () => {
+  const PRUNE = [
+    'container',
+    'prune',
+    '--force',
+    '--filter',
+    `label=${BENCHMARK_LABEL.owner}=verify-canary`,
+    '--filter',
+    `label=${BENCHMARK_LABEL.role}=${VERIFY_ROLE}`,
+    '--filter',
+    'until=1h',
+  ];
+  const prunes = (w: CanaryWorld) => w.fake.calls.filter((c) => c[1] === 'prune');
+  it('prunes its own older than an hour, once, before any run', async () => {
+    const w = await canaryWorld();
+    reportLine(await w.run(), 0);
+    expect(prunes(w)).toEqual([PRUNE]);
+    const verbs = w.fake.calls.map((c) => c.slice(0, 2).join(' '));
+    expect(verbs.indexOf('container prune')).toBeLessThan(
+      w.fake.calls.findIndex((c) => c[0] === 'run'),
+    );
+  });
+  it('does not prune when the image is absent', async () => {
+    const w = await canaryWorld({ imageAbsent: true });
+    await w.run();
+    expect(w.fake.calls.length).toBeGreaterThan(0);
+    expect(prunes(w)).toEqual([]);
+  });
+});
+
 describe('C10 cleanup unverified', () => {
   it('keeps the scratch, says where, adds nothing else', async () => {
     const w = await canaryWorld({ listingFails: true });

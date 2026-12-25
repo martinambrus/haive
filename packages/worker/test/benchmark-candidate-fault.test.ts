@@ -4,6 +4,7 @@ import { copyFileNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
+import { createDockerPort } from '../src/benchmark/docker-port.js';
 import { buildVerifierRecord } from '../src/benchmark/grade.js';
 import { MaterializeRefusal, verdictOfRefusal } from '../src/benchmark/protected-materialize.js';
 import {
@@ -508,6 +509,35 @@ describe('C2b structured port signals', () => {
     const r = await verdict([{ started: true }], true);
     expect(statusOf(r, ID_A)).toEqual(['passed']);
     expect(faultsOf(r)).toBe(0);
+  });
+});
+
+describe('C2c the production port reads the finished container State', () => {
+  const verdict = async (behavior: Behavior) => {
+    const fx = await setup();
+    await addReference(fx);
+    fx.fake.script = [behavior];
+    const collect = (async (_cmd: string, args: string[], options: { timeoutMs?: number }) => ({
+      ...(await fx.fake.port(args, options)),
+      durationMs: 0,
+    })) as unknown as NonNullable<Parameters<typeof createDockerPort>[0]>['collect'];
+    const r = await goRef(fx, { docker: createDockerPort({ env: {}, collect }) });
+    return { fx, r };
+  };
+  it.each([125, 126, 127])(
+    'exit %i of a started container is the candidate, with no start event to read',
+    async (exit) => {
+      const { fx, r } = await verdict({ exit });
+      expect(statusOf(r, ID_A)).toEqual(['failed']);
+      expect(r.evidence.invocations[0]!.fault).toBe('candidate');
+      expect(fx.fake.table.size).toBe(0);
+    },
+  );
+  it('exit 127 of a container that never started stays the harness', async () => {
+    const { fx, r } = await verdict({ exit: 127, neverStarted: true });
+    expect(statusOf(r, ID_A)).toEqual(['unavailable']);
+    expect(r.evidence.invocations[0]!.fault).toBe('harness');
+    expect(fx.fake.table.size).toBe(0);
   });
 });
 

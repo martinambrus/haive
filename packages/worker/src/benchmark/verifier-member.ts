@@ -9,7 +9,7 @@ import { buildVerifierEvidence } from './verifier-evidence.js';
  * members `buildVerifierMembers` writes or to the argv of a verification container; the pin test
  * fails until both move together.
  */
-export const VERIFIER_BUILD = 'verifier-v2';
+export const VERIFIER_BUILD = 'verifier-v3';
 
 /** What `runProtectedVerification` returns, or `verdictOfRefusal` for a candidate tree that could not be
  * materialized. */

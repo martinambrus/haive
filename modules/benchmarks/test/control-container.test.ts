@@ -63,6 +63,9 @@ it('bounds owned containers and exposes grading only for a grading invocation', 
   expect(lint.filter((arg) => arg.startsWith('type=bind'))).toEqual([
     'type=bind,src=/owned/candidate,dst=/candidate,readonly',
   ]);
+  expect(phpControlArgs({ ...options, autoRemove: false })).toEqual(
+    lint.filter((arg) => arg !== '--rm'),
+  );
   const grade = phpControlArgs({ ...options, grading: '/owned/grading' });
   expect(grade).toContain('type=bind,src=/owned/grading,dst=/grading,readonly');
 });

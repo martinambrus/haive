@@ -31,11 +31,13 @@ export function phpControlArgs(options: {
   grading?: string;
   image: string;
   command: string[];
+  /** False keeps the stopped container for a caller that reads its State and removes it. */
+  autoRemove?: boolean;
 }): string[] {
   if (!/^sha256:[0-9a-f]{64}$/.test(options.image)) throw new Error('Unpinned PHP image');
   return [
     'run',
-    '--rm',
+    ...(options.autoRemove === false ? [] : ['--rm']),
     '--name',
     options.name,
     '--cidfile',

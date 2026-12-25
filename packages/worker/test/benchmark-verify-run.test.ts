@@ -246,6 +246,7 @@ describe('verifyDockerArgs', () => {
       'haive.install=install-1',
     ]);
     for (const banned of [
+      '--rm',
       '--privileged',
       '-v',
       '--volume',

@@ -121,13 +121,19 @@ describe('P2 the child env is scrubbed', () => {
     const name = `bench-${hex(6)}`;
     const own = { PRIVATE_NAME: hex() };
     shared.plan = (args) =>
-      args[0] === 'events'
-        ? { stdout: `${JSON.stringify({ Type: 'container', Action: 'start' })}\n` }
+      args[0] === 'inspect'
+        ? {
+            stdout: JSON.stringify({
+              Running: false,
+              ExitCode: 125,
+              StartedAt: '2026-12-25T10:00:00Z',
+            }),
+          }
         : { code: 125 };
     const port = createDockerPort();
-    const out = await port(['run', '--rm', '--name', name, 'img'], { env: own });
+    const out = await port(['run', '--name', name, 'img'], { env: own });
     expect(out.started).toBe(true);
-    expect(shared.calls.map((c) => c.args[0])).toEqual(['run', 'events']);
+    expect(shared.calls.map((c) => c.args[0])).toEqual(['run', 'inspect']);
     const base = {
       PATH: process.env.PATH ?? '/usr/bin:/bin',
       LANG: process.env.LANG ?? 'C',
@@ -193,109 +199,97 @@ describe('P4 outputLimited', () => {
   });
 });
 
-describe('P5 started probe', () => {
-  type Reply = {
-    exitCode?: number | null;
-    stdout?: string;
-    timedOut?: boolean;
-    reject?: boolean;
-  };
+describe('P5 started is read from the finished container', () => {
+  type Reply = { exitCode?: number; stdout?: string; reject?: boolean };
   const harness = (probe: Reply = {}, runExit: number | null = 125) => {
     const calls: Array<{ args: string[]; opts: Record<string, unknown> }> = [];
     const collect = (async (_cmd: string, args: string[], opts: Record<string, unknown>) => {
       calls.push({ args, opts });
-      if (args[0] === 'events') {
+      if (args[0] === 'inspect') {
         if (probe.reject) throw new Error('probe failed');
         return {
           exitCode: probe.exitCode ?? 0,
           stdout: probe.stdout ?? '',
           stderr: '',
           durationMs: 0,
-          timedOut: probe.timedOut ?? false,
+          timedOut: false,
         };
       }
       return { exitCode: runExit, stdout: '', stderr: '', durationMs: 0, timedOut: false };
     }) as unknown as typeof spawnAndCollect;
     return { calls, collect };
   };
-  const startLine = (extra: object = { Type: 'container', Action: 'start' }) =>
-    `${JSON.stringify(extra)}\n`;
+  const STARTED = '2026-12-25T10:00:00.123456789Z';
+  const state = (patch: Record<string, unknown> = {}) =>
+    `${JSON.stringify({ Status: 'exited', Running: false, ExitCode: 125, StartedAt: STARTED, ...patch })}\n`;
   const NAME = `bench-${hex(6)}`;
-  const RUN = ['run', '--rm', '--name', NAME, '--cidfile', '/x', 'img'];
+  const RUN = ['run', '--name', NAME, '--cidfile', '/x', 'img'];
 
-  it.each([125, 126, 127])('exit %i probes once and a start event proves started', async (code) => {
-    const h = harness({ stdout: startLine() }, code);
-    const times = [1_700_000_000_500, 1_700_000_005_200];
-    const out = await createDockerPort({
-      collect: h.collect,
-      env: {},
-      now: () => times.shift() ?? 0,
-      probeTimeoutMs: 1234,
-    })(RUN);
+  it.each([125, 126, 127])('exit %i inspects once and a real StartedAt proves it', async (code) => {
+    const h = harness({ stdout: state({ ExitCode: code }) }, code);
+    const out = await createDockerPort({ collect: h.collect, env: {}, probeTimeoutMs: 1234 })(RUN);
     expect(h.calls).toHaveLength(2);
     expect(h.calls[1]!.args).toEqual([
-      'events',
-      '--since',
-      String(1_700_000_000 - 30),
-      '--until',
-      String(1_700_000_006),
-      '--filter',
-      'type=container',
-      '--filter',
-      `container=${NAME}`,
-      '--filter',
-      'event=start',
+      'inspect',
+      '--type',
+      'container',
       '--format',
-      '{{json .}}',
+      '{{json .State}}',
+      NAME,
     ]);
-    expect(h.calls[1]!.opts).toMatchObject({ timeoutMs: 1234, maxOutputBytes: 65536 });
+    expect(h.calls[1]!.opts).toMatchObject({
+      timeoutMs: 1234,
+      maxOutputBytes: 65536,
+      commandEnv: { PATH: '/usr/bin:/bin', LANG: 'C' },
+    });
     expect(out.started).toBe(true);
   });
-  it('the legacy status form counts, and so does a timed-out probe holding the line', async () => {
-    const legacy = harness({ stdout: startLine({ status: 'start' }) });
-    expect((await createDockerPort({ collect: legacy.collect, env: {} })(RUN)).started).toBe(true);
-    const partial = harness({ stdout: startLine(), timedOut: true, exitCode: null });
-    expect((await createDockerPort({ collect: partial.collect, env: {} })(RUN)).started).toBe(true);
-  });
   it('the --name=N form works', async () => {
-    const h = harness({ stdout: startLine() });
+    const h = harness({ stdout: state() });
     const out = await createDockerPort({ collect: h.collect, env: {} })([
       'run',
       `--name=${NAME}`,
       'img',
     ]);
     expect(out.started).toBe(true);
+    expect(h.calls[1]!.args.at(-1)).toBe(NAME);
   });
   it.each([
-    ['no line', { stdout: '' }],
-    ['a die action', { stdout: startLine({ Type: 'container', Action: 'die' }) }],
-    ['another type', { stdout: startLine({ Type: 'image', Action: 'start' }) }],
+    ['a zero StartedAt', { stdout: state({ StartedAt: '0001-01-01T00:00:00Z' }) }],
+    ['a running container', { stdout: state({ Running: true }) }],
+    ['another exit code', { stdout: state({ ExitCode: 126 }) }],
+    ['no StartedAt', { stdout: state({ StartedAt: undefined }) }],
     ['bad json', { stdout: 'not json\n' }],
+    ['null', { stdout: 'null\n' }],
+    ['an inspect exit 1', { exitCode: 1, stdout: '' }],
     ['a rejection', { reject: true }],
-    ['a probe exit 1', { exitCode: 1, stdout: '' }],
-    ['a timed-out probe with no line', { timedOut: true, exitCode: null }],
   ] as Array<[string, Reply]>)('%s leaves started absent', async (_name, reply) => {
     const h = harness(reply);
     const out = await createDockerPort({ collect: h.collect, env: {} })(RUN);
+    expect(h.calls.map((c) => c.args[0])).toEqual(['run', 'inspect']);
     expect('started' in out).toBe(false);
     expect(out.exitCode).toBe(125);
   });
   it.each([
     ['exit 0', RUN, 0],
     ['exit 2', RUN, 2],
+    ['a null exit code (timeout or output kill)', RUN, null],
     ['docker ps exit 125', ['ps'], 125],
     ['a create with a --name, exit 125', ['create', '--name', NAME, 'img'], 125],
-    ['no --name', ['run', '--rm', 'img'], 125],
+    ['no --name', ['run', 'img'], 125],
     ['a leading dash name', ['run', '--name', '-x', 'img'], 125],
     ['a name with a space', ['run', '--name', 'a b', 'img'], 125],
-  ] as Array<[string, string[], number]>)('%s makes no second call', async (_n, args, code) => {
-    const h = harness({ stdout: startLine() }, code);
-    const out = await createDockerPort({ collect: h.collect, env: {} })(args);
-    expect(h.calls).toHaveLength(1);
-    expect('started' in out).toBe(false);
-  });
+  ] as Array<[string, string[], number | null]>)(
+    '%s makes no second call',
+    async (_n, args, code) => {
+      const h = harness({ stdout: state() }, code);
+      const out = await createDockerPort({ collect: h.collect, env: {} })(args);
+      expect(h.calls).toHaveLength(1);
+      expect('started' in out).toBe(false);
+    },
+  );
   it('never carries started: false', async () => {
-    const h = harness({ stdout: '' });
+    const h = harness({ stdout: state({ StartedAt: '0001-01-01T00:00:00Z' }) });
     const out = await createDockerPort({ collect: h.collect, env: {} })(RUN);
     expect(Object.values(out)).not.toContain(undefined);
     expect(out.started).toBeUndefined();
