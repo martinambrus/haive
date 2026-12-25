@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { promisify } from 'node:util';
 import { SHARED_VOLUME, logger, volumeName } from '@haive/shared';
@@ -9,15 +10,16 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { repoGitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
+import { repoGitDataBoundary, type GitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
 import { worktreesBoundary } from '../queues/cli-exec/worktrees-boundary.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
 import { splitRepoSubpath } from '../repo/worktree-paths.js';
 import type { DockerVolumeMount } from './docker-runner.js';
 import { wrapperVolumeName, wrapperWorkerRoot } from './wrapper-paths.js';
 
-// The repository mounts of a runtime runner (app and DDEV): the same git data boundary an agent
-// sandbox gets, plus the label that says which set of mounts a container was created with.
+// The repository mounts of a runtime runner (app and DDEV), the browser IDE and the task terminal:
+// the same git data boundary an agent sandbox gets, plus the labels that say which set of mounts a
+// container was created with.
 
 const exec = promisify(execFile);
 const log = logger.child({ module: 'runner-mounts' });
@@ -25,6 +27,8 @@ const log = logger.child({ module: 'runner-mounts' });
 export const RUNNER_MOUNTS_LABEL = 'haive.runner.mounts';
 /** Bump when the mounts below change: a running runner with another value is replaced. */
 export const RUNNER_MOUNTS_VERSION = '2';
+export const IDE_MOUNTS_LABEL = 'haive.ide.mounts';
+export const SHELL_MOUNTS_LABEL = 'haive.shell.mounts';
 
 const MASK_ROOT = 'runner-masks';
 const maskDir = (container: string): string => `${MASK_ROOT}/${container}`;
@@ -49,6 +53,49 @@ function inMaskTurn<T>(container: string, run: () => Promise<T>): Promise<T> {
   return turn;
 }
 
+/** The git data boundary of a container that mounts `repoMount`; `.haive/worktrees` is part of it
+ *  only at a repository root. */
+export async function containerRepoBoundary(
+  repoMount: DockerVolumeMount,
+  { hasRepo }: { hasRepo: boolean },
+): Promise<GitDataBoundary> {
+  const gitData = await repoGitDataBoundary(repoMount, { hasWorktree: false, hasRepo });
+  // A worktree subpath holds no `.haive/worktrees` of its own.
+  const isRoot =
+    hasRepo &&
+    repoMount.subpath !== undefined &&
+    splitRepoSubpath(WORKER_REPO_STORAGE_ROOT, repoMount.subpath).rel === '';
+  const worktrees = isRoot
+    ? await worktreesBoundary(repoMount, { hasWorktree: false, hasRepo })
+    : [];
+  return { mounts: [...gitData.mounts, ...worktrees], masks: gitData.masks };
+}
+
+/** Write the empty files `container` mounts over `masks`, and return those mounts. */
+export async function mountMaskFiles(
+  container: string,
+  masks: GitDataBoundary['masks'],
+): Promise<DockerVolumeMount[]> {
+  const mounts: DockerVolumeMount[] = [];
+  if (masks.length === 0) return mounts;
+  await inMaskTurn(container, async () => {
+    const root = wrapperWorkerRoot();
+    const dir = maskDir(container);
+    await ensureDirNoFollow(root, dir);
+    for (const [i, mask] of masks.entries()) {
+      const file = posix.join(dir, String(i));
+      await writeFileNoFollow(root, file, mask.content, { fileMode: 0o444 });
+      mounts.push({
+        source: wrapperVolumeName(),
+        subpath: file,
+        target: mask.containerPath,
+        readOnly: true,
+      });
+    }
+  });
+  return mounts;
+}
+
 /** Every repository mount of the runner `container`. Call it after any previous runner of that name
  *  is removed: it writes the empty files the new one mounts. */
 export async function buildRunnerRepoMounts(
@@ -60,43 +107,34 @@ export async function buildRunnerRepoMounts(
     target: `/repos/${repoSubpath}`,
     subpath: repoSubpath,
   };
-  const gitData = await repoGitDataBoundary(repoMount, { hasWorktree: false, hasRepo: true });
-  // A worktree subpath holds no `.haive/worktrees` of its own.
-  const isRoot = splitRepoSubpath(WORKER_REPO_STORAGE_ROOT, repoSubpath).rel === '';
-  const worktrees = isRoot
-    ? await worktreesBoundary(repoMount, { hasWorktree: false, hasRepo: true })
-    : [];
-
-  const masks: DockerVolumeMount[] = [];
-  if (gitData.masks.length > 0) {
-    await inMaskTurn(container, async () => {
-      const root = wrapperWorkerRoot();
-      const dir = maskDir(container);
-      await ensureDirNoFollow(root, dir);
-      for (const [i, mask] of gitData.masks.entries()) {
-        const file = posix.join(dir, String(i));
-        await writeFileNoFollow(root, file, mask.content, { fileMode: 0o444 });
-        masks.push({
-          source: wrapperVolumeName(),
-          subpath: file,
-          target: mask.containerPath,
-          readOnly: true,
-        });
-      }
-    });
-  }
-  return [repoMount, ...gitData.mounts, ...worktrees, ...masks];
+  const boundary = await containerRepoBoundary(repoMount, { hasRepo: true });
+  return [repoMount, ...boundary.mounts, ...(await mountMaskFiles(container, boundary.masks))];
 }
 
-/** The mounts version a container was created with (`''` when it carries none), or null when docker
- *  cannot be asked, which says nothing about the container. */
-export async function readRunnerMountsVersion(container: string): Promise<string | null> {
+/** What a container's mounts label holds; `extra` covers what the mounts themselves do not say. */
+export function mountsIdentity(boundary: GitDataBoundary, extra = ''): string {
+  const value = JSON.stringify([
+    boundary.mounts.map((m) => [m.target, m.subpath, m.readOnly ?? false]),
+    boundary.masks.map((m) => m.containerPath),
+    extra,
+  ]);
+  return `1:${createHash('sha256').update(value).digest('hex').slice(0, 16)}`;
+}
+
+/** A label of `container` (`''` when it carries none), or null when docker cannot be asked, which
+ *  says nothing about the container. */
+export async function readMountsLabel(container: string, label: string): Promise<string | null> {
   const res = await exec(
     'docker',
-    ['inspect', '-f', `{{index .Config.Labels "${RUNNER_MOUNTS_LABEL}"}}`, container],
+    ['inspect', '-f', `{{index .Config.Labels "${label}"}}`, container],
     { timeout: 15_000 },
   ).catch(() => null);
   return res === null ? null : res.stdout.trim();
+}
+
+/** The mounts version a runtime runner was created with, as `readMountsLabel` reads it. */
+export async function readRunnerMountsVersion(container: string): Promise<string | null> {
+  return readMountsLabel(container, RUNNER_MOUNTS_LABEL);
 }
 
 /** Drop a removed runner's mask files. Best effort: a leftover is an empty file. */

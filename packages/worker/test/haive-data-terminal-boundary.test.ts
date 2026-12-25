@@ -12,6 +12,15 @@ process.env.REPO_STORAGE_ROOT = storageRoot;
 const USER = 'user-1';
 const SUBPATH = '11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222';
 const repoMount = { source: 'haive_repos', target: '/haive/workdir', subpath: SUBPATH };
+const worktreesMounts = [
+  { source: 'haive_repos', target: '/haive/workdir/.haive', subpath: `${SUBPATH}/.haive` },
+  {
+    source: 'haive_repos',
+    target: '/haive/workdir/.haive/worktrees',
+    subpath: `${SUBPATH}/.haive/worktrees`,
+    readOnly: true,
+  },
+];
 
 const h = vi.hoisted(() => ({ ensure: vi.fn(), publish: vi.fn(), error: null as Error | null }));
 vi.mock('node:fs/promises', async (original) => {
@@ -137,7 +146,7 @@ describe('the terminals are human surfaces', () => {
     h.error = Object.assign(new Error('injected absent lookup'), { code });
     await expect(open('task')).rejects.toThrow('not started in this test');
     expect(h.ensure).toHaveBeenCalledTimes(1);
-    expect(h.ensure.mock.calls[0]![0].nestedMounts).toEqual([]);
+    expect(h.ensure.mock.calls[0]![0].nestedMounts).toEqual(worktreesMounts);
   });
 
   it('gives the task shell the read-only .git it always had, and no .haive-data mount', async () => {
@@ -151,6 +160,7 @@ describe('the terminals are human surfaces', () => {
         subpath: `${SUBPATH}/.git`,
         readOnly: true,
       },
+      ...worktreesMounts,
     ]);
   });
 

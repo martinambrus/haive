@@ -37,7 +37,13 @@ import {
 } from '../repo/scratch-workspace.js';
 import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
 import { buildMountArgs, defaultDockerRunner, type DockerVolumeMount } from './docker-runner.js';
-import { repoGitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
+import {
+  IDE_MOUNTS_LABEL,
+  containerRepoBoundary,
+  mountMaskFiles,
+  mountsIdentity,
+  readMountsLabel,
+} from './runner-mounts.js';
 import { getRedis } from '../redis.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import { ideSessionHeld } from './ide-session.js';
@@ -247,10 +253,10 @@ export async function startIdeRunner(params: {
   repositoryId?: string;
   workspaceSubpath: string;
   checkoutIdentity?: string;
-  /** The workspace's own `.git`, mounted back read-only (`repoGitDataBoundary`). code-server runs
-   *  repository-supplied code — tasks, extensions — and host-side git later runs in this tree as
-   *  root. Empty where `.git` is not a directory: a worktree's gitfile names a host path that
-   *  exists in no container, so git there was never usable and nothing changes. */
+  /** Stamped as `IDE_MOUNTS_LABEL`. */
+  mountsLabel?: string;
+  /** The mounts that match the agent sandbox (`containerRepoBoundary`): `.git` and, at a
+   *  repository root, `.haive/worktrees` read-only, and the empty file over a worktree's `.git`. */
   gitDataMounts: DockerVolumeMount[];
   extVolume: string;
   udataVolume: string;
@@ -279,6 +285,7 @@ export async function startIdeRunner(params: {
       `${IDE_LAUNCH_SPEC_LABEL}=${IDE_LAUNCH_SPEC}`,
       '--label',
       `${CHECKOUT_IDENTITY_LABEL}=${params.checkoutIdentity ?? (await checkoutIdentity(params.workspaceSubpath))}`,
+      ...(params.mountsLabel ? ['--label', `${IDE_MOUNTS_LABEL}=${params.mountsLabel}`] : []),
       // Built by `buildMountArgs`, not spelled out here. This is the THIRD site to need
       // `volume-nocopy` on a subpath mount and the third to have been written without it — the
       // sandbox had it, the terminal did not, and neither did this. Docker seeds an empty subpath
@@ -435,13 +442,28 @@ async function ensureIdeRunnerStartedInner(
 
   const identity = await checkoutIdentity(workspaceSubpath);
   const name = ideRunnerName(taskId);
+  // `hasRepo` is the task's own, so a repo-less `kb_author` workspace is never lstat'ed as though
+  // it were a repository root. The boundary matches the agent sandbox for what the editor mounts:
+  // the empty file over a worktree's `.git`, or a repository root's `.git` and `.haive/worktrees`
+  // read-only. A DDEV SUB-DIRECTORY workspace has neither, so it needs none.
+  const task = repositoryId
+    ? null
+    : await db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, taskId),
+        columns: { repositoryId: true },
+      });
+  const boundary = await containerRepoBoundary(
+    { source: REPO_VOLUME, target: '/workspace', subpath: workspaceSubpath },
+    { hasRepo: repositoryId != null || task?.repositoryId != null },
+  );
+  const mountsLabel = mountsIdentity(boundary);
   // An editor replaced for its launch is removed by startIdeRunner, right before the new one is
   // launched: a failure while the volumes and mounts are prepared then leaves it running.
   let replacingStale = false;
   if (await isRunning(name)) {
     // The editor mounts ONE workspace, and the resolved subpath can change under it (a Retry that
     // clears 01-worktree-setup's output re-resolves to the repository root). Reuse only while the
-    // running container is the one for this workspace; its `.git` mount is that workspace's too.
+    // running container is the one for this workspace and was created with these mounts.
     const checkoutMatches = await runnerCheckoutMatches(name, workspaceSubpath, { identity });
     const verdict = checkoutMatches ? await runnerSubpathVerdict(name, workspaceSubpath) : 'other';
     if (verdict === 'absent') {
@@ -453,7 +475,10 @@ async function ensureIdeRunnerStartedInner(
       );
       return { container: name };
     }
-    if (verdict === 'match') {
+    // An editor whose mounts label cannot be read is judged by the rest alone.
+    const label = verdict === 'match' ? await readMountsLabel(name, IDE_MOUNTS_LABEL) : null;
+    const otherMounts = label !== null && label !== mountsLabel;
+    if (verdict === 'match' && !otherMounts) {
       if (!(await launchIsStale(name)) || (await editorHeld(taskId))) return { container: name };
       // Replacing removes this editor before the new one is launched, so make sure the image is
       // there first: a host that cannot pull (offline after a CODE_SERVER_IMAGE bump) keeps the
@@ -482,7 +507,9 @@ async function ensureIdeRunnerStartedInner(
       await stopIdeRunner(taskId, true);
       log.info(
         { taskId, container: name, workspaceSubpath },
-        'ide runner checkout identity or workspace changed; recreating',
+        otherMounts
+          ? 'ide runner was created with other mounts; recreating'
+          : 'ide runner checkout identity or workspace changed; recreating',
       );
     }
   }
@@ -491,22 +518,8 @@ async function ensureIdeRunnerStartedInner(
   }
 
   const { extVolume, udataVolume } = await ensureIdeVolumes(taskId, userId, settingsJson);
-  // `hasRepo` is the task's own, so a repo-less `kb_author` workspace is never lstat'ed as though
-  // it were a repository root. A DDEV SUB-DIRECTORY workspace needs no boundary either: `.git` sits
-  // above what the editor mounts, so it is not in the container at all and nothing there can write
-  // it — the boundary applies exactly where the workspace IS the repository root.
-  const task = repositoryId
-    ? null
-    : await db.query.tasks.findFirst({
-        where: eq(schema.tasks.id, taskId),
-        columns: { repositoryId: true },
-      });
-  const gitDataMounts = (
-    await repoGitDataBoundary(
-      { source: REPO_VOLUME, target: '/workspace', subpath: workspaceSubpath },
-      { hasWorktree: false, hasRepo: repositoryId != null || task?.repositoryId != null },
-    )
-  ).mounts;
+  const maskMounts = await mountMaskFiles(name, boundary.masks);
+  const gitDataMounts = [...boundary.mounts, ...maskMounts];
   // Registered before the container exists: an entry an earlier container left idle would let the
   // idle reaper stop this one while it boots, and a boot that fails part way would leave a container
   // the reaper never hears of.
@@ -516,6 +529,7 @@ async function ensureIdeRunnerStartedInner(
     repositoryId,
     workspaceSubpath,
     checkoutIdentity: identity,
+    mountsLabel,
     gitDataMounts,
     extVolume,
     udataVolume,

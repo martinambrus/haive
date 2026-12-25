@@ -181,7 +181,12 @@ function EditorTabSession({ taskId, repositoryId, className }: EditorTabProps) {
             : `${frameClassName} flex min-h-0 flex-col gap-2`
         }
       >
-        <div className="flex shrink-0 justify-end">
+        <div className="flex shrink-0 items-center justify-end gap-3">
+          <span className="text-[10px] text-neutral-500">
+            {repositoryId
+              ? 'Git commands that write (commit, checkout) fail here; use the repository Terminal. Task worktrees are read-only.'
+              : 'Git commands that write (commit, checkout) fail here.'}
+          </span>
           <Button
             variant="secondary"
             size="sm"

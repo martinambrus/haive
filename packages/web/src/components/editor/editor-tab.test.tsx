@@ -134,6 +134,18 @@ describe('EditorTab grants', () => {
   });
 });
 
+it.each([
+  [{ taskId: 'task' }, 'Git commands that write (commit, checkout) fail here.'],
+  [
+    { repositoryId: 'repo' },
+    'Git commands that write (commit, checkout) fail here; use the repository Terminal. Task worktrees are read-only.',
+  ],
+])('says what git can do in the editor of %o', async (props, note) => {
+  render(<EditorTab {...props} />);
+  await settle();
+  expect(screen.getByText(note)).toBeDefined();
+});
+
 it('shows the operator message before loading a plain HTTP cross-site frame', async () => {
   post.mockImplementation(async (path: string) =>
     path.endsWith('/ensure-ide')

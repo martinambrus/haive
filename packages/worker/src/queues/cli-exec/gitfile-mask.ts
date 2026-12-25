@@ -25,8 +25,8 @@ import { splitRepoSubpath } from '../../repo/worktree-paths.js';
  * fails (read-only mount), the file cannot be unlinked to replace it (mount is
  * busy), and git reports `fatal: invalid gitfile format` — it does not fall back to
  * discovering the parent repo. The host's real gitfile is never touched; the mount
- * exists only in the container. The runtime runners (app-runner, DDEV) get the same boundary
- * for the tree they mount (`sandbox/runner-mounts.ts`).
+ * exists only in the container. The runtime runners (app-runner, DDEV), the browser IDE and the
+ * task terminal get the same boundary for the tree they mount (`sandbox/runner-mounts.ts`).
  *
  * The worktree is mounted ALONE at SANDBOX_WORKDIR, so its `.git` gitfile sits at
  * SANDBOX_WORKDIR/.git — mask that whenever a worktree is mounted. No mask when no

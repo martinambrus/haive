@@ -180,6 +180,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     const prev = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
     const worktreeOutput = prev?.output as { worktreePath?: string; baseBranch?: string } | null;
     const workspacePath = worktreeOutput?.worktreePath ?? ctx.workspacePath;
+    // Finishing removes a worktree with its edits; a task at the repository root keeps them.
+    const discardNote = worktreeOutput?.worktreePath
+      ? ' Finishing discards uncommitted edits in the task worktree.'
+      : '';
     // The runtime must keep serving, so a corrupt repo degrades to "no git" (the
     // commit-back affordance hides) rather than failing the readiness step.
     const gitStatus = await gitWorkspaceStatus(workspacePath);
@@ -236,8 +240,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           );
           const after = await gitPreview(workspacePath);
           if (res.truncated) {
-            commitPreviewError =
-              'The commit preview is unavailable because not all changed files can be shown. Commit your edits from the Terminal tab, or finish without committing.';
+            commitPreviewError = `The commit preview is unavailable because not all changed files can be shown, so these edits cannot be committed here.${discardNote}`;
             throw new Error(commitPreviewError);
           }
           if (
@@ -257,10 +260,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         }
       } catch (err) {
         if (err instanceof GitPreviewHiddenEntriesError)
-          commitPreviewError ??=
-            'The commit preview is unavailable because some changed files are marked assume-unchanged or skip-worktree, so their staged contents cannot be shown. Commit your edits from the Terminal tab, or finish without committing.';
-        commitPreviewError ??=
-          'The commit preview is unavailable because the edits could not be read safely. Commit your edits from the Terminal tab, or finish without committing.';
+          commitPreviewError ??= `The commit preview is unavailable because some changed files are marked assume-unchanged or skip-worktree, so their staged contents cannot be shown and these edits cannot be committed here.${discardNote}`;
+        commitPreviewError ??= `The commit preview is unavailable because the edits could not be read safely, so they cannot be committed here.${discardNote}`;
         ctx.logger.warn({ err }, 'run-app-ready: failed to build commit diff artifact');
       }
     }
@@ -337,7 +338,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         label: 'Commit preview unavailable',
         body:
           detected.commitPreviewError ??
-          'The commit preview is unavailable. Commit your edits from the Terminal tab, or finish without committing.',
+          'The commit preview is unavailable, so these edits cannot be committed here.',
         variant: 'warning',
       });
     }

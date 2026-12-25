@@ -151,7 +151,10 @@ vi.mock('node:child_process', async (importOriginal) => {
 vi.mock('../src/redis.js', () => ({ getRedis: () => h.redis, getBullRedis: vi.fn() }));
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 vi.mock('../src/queues/cli-exec/gitfile-mask.js', () => ({
-  repoGitDataBoundary: async () => ({ mounts: [] }),
+  repoGitDataBoundary: async () => ({ mounts: [], masks: [] }),
+}));
+vi.mock('../src/queues/cli-exec/worktrees-boundary.js', () => ({
+  worktreesBoundary: async () => [],
 }));
 vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/docker-runner.js')>()),
@@ -168,6 +171,7 @@ vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => ({
   },
 }));
 
+import { IDE_MOUNTS_LABEL, mountsIdentity } from '../src/sandbox/runner-mounts.js';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import {
   ensureIdeRunnerStarted,
@@ -257,7 +261,12 @@ beforeEach(() => {
 const seed = (editor: Editor, labels: Record<string, string>) =>
   h.state.containers.set(ideRunnerName(editor.session), {
     running: true,
-    labels: { 'haive.checkout.identity': '1:2', [RUNNER_SUBPATH_LABEL]: SUBPATH, ...labels },
+    labels: {
+      'haive.checkout.identity': '1:2',
+      [RUNNER_SUBPATH_LABEL]: SUBPATH,
+      [IDE_MOUNTS_LABEL]: mountsIdentity({ mounts: [], masks: [] }),
+      ...labels,
+    },
   });
 
 /** Everything that changed state: container removals and launches, registry deletions. */
@@ -330,6 +339,7 @@ describe.each(staleLaunches)('a running editor with %s', (_launch, labels) => {
     expect(h.state.containers.get(name)?.labels).toEqual({
       'haive.checkout.identity': '1:2',
       [RUNNER_SUBPATH_LABEL]: SUBPATH,
+      [IDE_MOUNTS_LABEL]: mountsIdentity({ mounts: [], masks: [] }),
       ...launched,
     });
   });
@@ -493,6 +503,7 @@ describe('a running editor whose workspace label cannot be read', () => {
         expect(h.state.containers.get(name)?.labels).toEqual({
           'haive.checkout.identity': '1:2',
           [RUNNER_SUBPATH_LABEL]: SUBPATH,
+          [IDE_MOUNTS_LABEL]: mountsIdentity({ mounts: [], masks: [] }),
           ...launched,
         });
       },

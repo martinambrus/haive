@@ -1162,7 +1162,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
           body:
             'This repository has no git history. Committing will run `git init` in the ' +
             'repository root and create an initial commit containing every current file ' +
-            '(honouring .gitignore), not only the generated ones. Use the Terminal tab if ' +
+            '(honouring .gitignore), not only the generated ones. Use the repository Terminal if ' +
             'you need a different setup (existing remote, custom .gitignore) and Retry afterwards.',
           variant: 'warning',
         },

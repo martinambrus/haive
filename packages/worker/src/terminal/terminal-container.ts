@@ -3,6 +3,7 @@ import {
   checkoutIdentity,
   checkoutMountMatches,
 } from '../sandbox/checkout-identity.js';
+import { SHELL_MOUNTS_LABEL, mountMaskFiles } from '../sandbox/runner-mounts.js';
 import { eq } from 'drizzle-orm';
 import Docker from 'dockerode';
 import { schema, type Database } from '@haive/database';
@@ -27,6 +28,7 @@ import {
   SANDBOX_USER_HOME,
   SANDBOX_WORKDIR,
   expandPrivateCopies,
+  type SandboxExtraFile,
 } from '../sandbox/sandbox-runner.js';
 import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
 import {
@@ -157,9 +159,14 @@ export interface EnsureShellContainerOpts {
    *  still spawn the container with no repo mount in that case). */
   repoMount: DockerVolumeMount | null;
   /** Extra mounts nested under the workdir. A TASK shell is mounted at the repository ROOT, so
-   *  this carries the read-only `.git` the cli-exec sandboxes get (`repoGitDataBoundary`); a REPO
-   *  shell passes none, because committing and pushing from there is what it is for. */
+   *  this carries the mounts that match the agent sandbox (`containerRepoBoundary`) and its own
+   *  writable worktree; a REPO shell passes none, because committing and pushing from there is what
+   *  it is for. */
   nestedMounts?: DockerVolumeMount[];
+  /** Container paths to cover with an empty read-only file. */
+  masks?: SandboxExtraFile[];
+  /** Stamped as `SHELL_MOUNTS_LABEL`; a container with another value is replaced. */
+  mountsIdentity?: string;
   /** MCP servers configured for this user/task, put into the CLI's own config before the first
    *  attach (see writeMcpConfigInto). */
   mcpServers: McpServerSpec[];
@@ -239,6 +246,8 @@ export async function ensureShellContainer(
   // "navigate away then back within 2 min" path described in the plan.
   const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
   const existing = docker.getContainer(containerName);
+  const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
+    !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
   try {
     const inspect = await existing.inspect();
     if (
@@ -257,7 +266,7 @@ export async function ensureShellContainer(
       } catch (error) {
         if (!isNotFoundError(error)) throw error;
       }
-    } else if (inspect.State.Running) {
+    } else if (inspect.State.Running && hasTheseMounts(inspect)) {
       const shell = await detectShell(docker, containerName);
       // A container that has been alive since before a tmux setting changed never
       // re-reads the conf, so push the settings at the live server too. Best-effort.
@@ -286,7 +295,10 @@ export async function ensureShellContainer(
         gitCredMintedAt,
       };
     } else {
-      // Container exists but isn't running. Remove it and recreate cleanly.
+      // Container exists but isn't running, or has other mounts. Remove it and recreate cleanly.
+      if (inspect.State.Running) {
+        log.info({ containerName }, 'shell container was created with other mounts; recreating');
+      }
       await existing.remove({ force: true }).catch(() => undefined);
     }
   } catch (err) {
@@ -324,9 +336,11 @@ export async function ensureShellContainer(
     ReadOnly?: boolean;
     VolumeOptions?: { Subpath?: string; NoCopy?: boolean };
   }> = [];
+  const maskMounts = await mountMaskFiles(containerName, opts.masks ?? []);
+  const nestedMounts = [...(opts.nestedMounts ?? []), ...maskMounts];
   // Nested first: docker refuses two mounts on one target, and a nested read-only entry has to
   // survive beside the repo mount it sits inside rather than replacing it.
-  for (const nested of opts.nestedMounts ?? []) {
+  for (const nested of nestedMounts) {
     if (!nested.subpath) continue;
     mounts.push({
       Type: 'volume',
@@ -412,6 +426,7 @@ export async function ensureShellContainer(
           ? { [CHECKOUT_IDENTITY_LABEL]: identity, [RUNNER_SUBPATH_LABEL]: repoMount!.subpath! }
           : {}),
         [INSTALL_LABEL]: installId(),
+        ...(opts.mountsIdentity ? { [SHELL_MOUNTS_LABEL]: opts.mountsIdentity } : {}),
         'haive.role': 'terminal-shell',
         'haive.scope': scope,
         'haive.user.id': userId,
@@ -431,6 +446,7 @@ export async function ensureShellContainer(
         .catch(() => null);
       if (
         sibling?.State?.Running &&
+        hasTheseMounts(sibling) &&
         (!identity ||
           (await checkoutMountMatches(
             repoMount!.subpath!,
@@ -471,10 +487,18 @@ export async function ensureShellContainer(
   // "Permission denied" the first time a user tries to edit a file from the
   // shell. One-shot fix per fresh spawn; reused containers skip it.
   if (repoMount) {
-    const readOnlyNested = (opts.nestedMounts ?? []).filter((m) => m.readOnly).map((m) => m.target);
-    await chownWorkdir(docker, containerName, repoMount.target, readOnlyNested).catch((err) => {
-      log.warn({ err, containerName }, 'workdir chown failed — writes may be denied');
-    });
+    const readOnlyNested = nestedMounts.filter((m) => m.readOnly).map((m) => m.target);
+    const isUnder = (path: string, parent: string) => path.startsWith(`${parent}/`);
+    // A writable mount inside a read-only one is pruned with its parent, so it gets its own pass.
+    const prunedWritable = nestedMounts
+      .filter((m) => !m.readOnly && readOnlyNested.some((ro) => isUnder(m.target, ro)))
+      .map((m) => m.target);
+    for (const target of [repoMount.target, ...prunedWritable]) {
+      const skip = readOnlyNested.filter((ro) => isUnder(ro, target));
+      await chownWorkdir(docker, containerName, target, skip).catch((err) => {
+        log.warn({ err, containerName, target }, 'workdir chown failed — writes may be denied');
+      });
+    }
   }
 
   // Chown auth mount roots (e.g. ~/.claude, ~/.config/claude) to the

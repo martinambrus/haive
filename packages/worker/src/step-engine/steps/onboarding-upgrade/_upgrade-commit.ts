@@ -98,8 +98,8 @@ export function commitForm(detected: UpgradeCommitDetect, texts: CommitTexts): F
         body:
           'This repository has no git history. Committing will run `git init` in the ' +
           'repository root and create an initial commit containing every current file ' +
-          `(honouring .gitignore), not only the ${texts.initNoteFiles} ones. Use the Terminal tab if ` +
-          'you need a different setup (existing remote, custom .gitignore) and Retry afterwards.',
+          `(honouring .gitignore), not only the ${texts.initNoteFiles} ones. Use the repository Terminal ` +
+          'if you need a different setup (existing remote, custom .gitignore) and Retry afterwards.',
         variant: 'warning',
       },
       {
