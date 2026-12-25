@@ -281,11 +281,12 @@ export interface ReviewRun {
  *  already lacks it, which narrows the deletion to the time before that dispatch, and nothing says
  *  it was moved: no page that baseline changed holds its bytes, the run wrote every changed page
  *  still standing as that baseline saw it, and one edited since is committed too. A rename keeps
- *  the write time, so it is read from the change time of the new name: the same bytes under a name
- *  the baseline lacked, for a page of Haive's (in `add`, or tracked in HEAD) that is gone. `runs`
- *  are oldest first, `add` holds every other write, since the conditions above read it, and only
- *  what these runs add and remove is returned. `found` is filled with every page a window proves a
- *  run left, and where pages moved. */
+ *  the write time, so it is read from the change time of the new name, or of a directory above it:
+ *  the bytes of a baseline name that no longer holds them (gone, or written over), under a name
+ *  that did not. A page an earlier run renamed is read back through the baselines, and every name
+ *  it had that is gone and Haive's (in `add`, or tracked in HEAD) is removed. `runs` are oldest first, `add` holds every
+ *  other write, since the conditions above read it, and only what these runs add and remove is
+ *  returned. `found` is filled with every page a window proves a run left, and where pages moved. */
 export function decideReviewPages({
   runs,
   current,
@@ -314,28 +315,64 @@ export function decideReviewPages({
     const at = times[rel]?.[stamp];
     return at !== undefined && at >= window.from && at <= window.to;
   };
-  for (const { baseline, window } of runs) {
+  // A renamed directory's pages keep their own times.
+  const movedIn = (window: { from: number; to: number }, rel: string): boolean => {
+    let at = rel;
+    do {
+      if (stampedIn(window, at, 'ctimeMs')) return true;
+      at = path.posix.dirname(at);
+    } while (at.startsWith(`${KB_DIR}/`));
+    return false;
+  };
+  const owned = (rel: string): boolean => added.has(rel) || tracked.has(rel);
+  /** `name`, and the names those bytes had at earlier dispatches. */
+  const namesBefore = (run: number, name: string, hash: string): string[] => {
+    const names = [name];
+    for (let i = run - 1; i >= 0; i -= 1) {
+      const { baseline } = runs[i]!;
+      const next = runs[i + 1]!.baseline;
+      const latest = names.at(-1)!;
+      if (baseline[latest] === hash || next[latest] !== hash) continue;
+      const older = Object.keys(baseline)
+        .sort()
+        .find((rel) => baseline[rel] === hash && next[rel] !== hash && !(rel in current));
+      if (older !== undefined) names.push(older);
+    }
+    return names;
+  };
+  const moveAway = (names: readonly string[], to: string): void => {
+    for (const old of names) {
+      if (old in current || !owned(old)) continue;
+      remove.add(old);
+      addMove(movedTo, old, to);
+    }
+  };
+  for (const [run, { baseline, window }] of runs.entries()) {
     if (!window) continue;
     for (const [rel, hash] of Object.entries(current)) {
-      if (baseline[rel] === hash || !stampedIn(window, rel, 'mtimeMs')) continue;
+      const was = baseline[rel];
+      if (was === hash || !stampedIn(window, rel, 'mtimeMs')) continue;
       added.add(rel);
       written.add(rel);
+      // Renamed by an earlier run, edited by this one.
+      if (was !== undefined) moveAway(namesBefore(run, rel, was), rel);
     }
+    // Names that no longer hold those bytes: deleted, or written over.
     const gone = Object.keys(baseline)
-      .filter((rel) => !(rel in current))
+      .filter((rel) => current[rel] !== baseline[rel])
       .sort();
     for (const rel of Object.keys(current).sort()) {
-      if (rel in baseline || !stampedIn(window, rel, 'ctimeMs')) continue;
+      const hash = current[rel]!;
+      if (baseline[rel] === hash || !movedIn(window, rel)) continue;
       const at = gone.findIndex(
-        (old) => baseline[old] === current[rel] && (added.has(old) || tracked.has(old)),
+        (old) => baseline[old] === hash && namesBefore(run, old, hash).some(owned),
       );
       if (at < 0) continue;
-      const old = gone.splice(at, 1)[0]!;
+      const names = namesBefore(run, gone.splice(at, 1)[0]!, hash);
       added.add(rel);
       written.add(rel);
-      remove.add(old);
       renamed.add(rel);
-      addMove(movedTo, old, rel);
+      moveAway(names, rel);
     }
   }
   for (const [i, { baseline, window, exitCode, errorMessage }] of runs.entries()) {
@@ -373,15 +410,21 @@ export function decideReviewPages({
   return { add: [...added].filter((rel) => !add.has(rel)), remove: [...remove] };
 }
 
-/** The write and change times of the pages. */
+/** The write and change times of the pages, and of the KB directories above them. */
 async function kbTimes(
   repoPath: string,
   pages: readonly string[],
 ): Promise<Record<string, { mtimeMs: number; ctimeMs: number }>> {
   const times: Record<string, { mtimeMs: number; ctimeMs: number }> = {};
-  for (const rel of pages) {
-    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
-    if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
+  for (const page of pages) {
+    let rel = page;
+    do {
+      if (!(rel in times)) {
+        const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+        if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
+      }
+      rel = path.posix.dirname(rel);
+    } while (rel.startsWith(`${KB_DIR}/`));
   }
   return times;
 }

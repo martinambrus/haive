@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -652,5 +652,53 @@ describe('12 commits what each writing step left (T933)', () => {
         expect(files).not.toContain('.gemini/skills/broken/sub-skills/old.md');
       },
     );
+  });
+
+  describe('a rename a 09_3 run made and never applied', () => {
+    const hourAgo = () => new Date(Date.now() - 3_600_000);
+    const move = (from: string, to: string) => rename(join(repo, KB, from), join(repo, KB, to));
+
+    /** Back-date a page, which moves its change time to now, and let the clock leave that behind. */
+    const age = async (...rels: string[]) => {
+      for (const rel of rels) await utimes(join(repo, KB, rel), hourAgo(), hourAgo());
+      await tick();
+    };
+    /** A run live from now, so nothing the test did before it counts as the run's. */
+    const runFromNow = () => dispatch({ ...liveWindow(), startedAt: new Date(Date.now() - 10) });
+
+    it('commits both sides of a page renamed by one failed run and again by the next', async () => {
+      await age('legacy-notes.md');
+      const { invocationId: first } = await runFromNow();
+      await move('legacy-notes.md', 'renamed.md');
+      fake.patch(schema.cliInvocations, first, { endedAt: new Date() });
+      await tick();
+      await runFromNow();
+      await move('renamed.md', 'again.md');
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/again.md`);
+      expect(files).not.toContain(`${KB}/legacy-notes.md`);
+      expect(files).not.toContain(`${KB}/renamed.md`);
+    });
+
+    it('commits a page renamed onto an existing one', async () => {
+      await age('legacy-notes.md', 'other.md');
+      await runFromNow();
+      await move('legacy-notes.md', 'other.md');
+      await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/legacy-notes.md`);
+      expect(await headText(`${KB}/other.md`)).toContain('Kept.');
+    });
+
+    it('commits the pages of a renamed KB directory', async () => {
+      await age('tech/stack.md', 'tech');
+      await runFromNow();
+      await move('tech', 'stack-docs');
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/stack-docs/stack.md`);
+      expect(files).not.toContain(`${KB}/tech/stack.md`);
+    });
   });
 });

@@ -223,11 +223,15 @@ id), so a run that failed or was cancelled before apply still counts: 12 stages 
 from that baseline and were last written between the run's start and its end. Only an end the worker
 measured counts (`duration_ms`), since a restart stamps one at boot that would take in edits made while
 the worker was down. A rename keeps the write time, so 12 reads it from the change time of the new
-name: a name the baseline lacked, changed during the run and holding the bytes of a gone page of
-Haive's (already in the commit's list, or tracked in HEAD), is staged with the old name's removal, and
-counts as the run's own in the deletion test below. A rename across two runs (a to b, then b to c) and
-a renamed directory, whose files keep their change time, are not detected. These rules are
-`decideReviewPages`, tested in `stage-review-pages.test.ts`. A deleted page has no write time, so 12
+name, or of a directory above it, since a renamed directory keeps its pages' times. A name changed
+during the run and holding bytes that another baseline name of Haive's (already in the commit's list,
+or tracked in HEAD) no longer holds, because it is gone or written over, is staged, with the old
+name's removal when it is gone, and counts as the run's own in the deletion test below. That covers a
+rename onto an existing page, the page it displaced, and a swap. A page an earlier run renamed, and a
+later one renamed again or edited, is read back through the baselines, and every gone name of it that
+is Haive's is removed. A directory a run renamed that a later run changed
+again while leaving the page alone is not detected. These rules are `decideReviewPages`, tested in
+`stage-review-pages.test.ts` and `onboarding-commit-bytes.test.ts`. A deleted page has no write time, so 12
 stages its removal only when that run
 failed, the next dispatch's baseline already lacks the page, no page that baseline changed holds its
 bytes (a move), the run wrote every changed page still standing as that baseline saw it (the person
