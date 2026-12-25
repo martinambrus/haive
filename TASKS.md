@@ -2180,20 +2180,6 @@ From the ECC P2.1a reviews (task budget storage, accounting and API; merged as #
 13. (P2.1c review 3, low UX) On the new-task form, with the user's defaults unavailable, the rule that an override needs both dimensions explicitly set or cleared counts a field as explicit only after an `onChange` on it (`packages/web/src/app/(app)/tasks/new/page.tsx` ~:842-858, :1291), so a field the user looked at and left empty still blocks the override. REGRESSION of P2.1c, low. Fix: a per-field "no limit" choice, or treat a focused-and-left-empty field as cleared.
 14. (P2.1c review 3, low a11y) The budget token and USD inputs carry no `aria-invalid` or `aria-describedby`; the validation error shows only in the form-level `FormError` (`role=alert`), far from the budget card on the new-task form (`packages/web/src/components/task-budget.tsx` ~:42-67, :235). REGRESSION of P2.1c, low. Fix: a field-level error id tied to each input.
 
-### T858 · FNF[T852] · Step-summary recovery leftovers (+6)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T21:52Z · last: 2026-12-24T22:15Z · (in review as PR 1651: items 1, 3 (recaps off) and 5 fixed; 2, 4, 7 and 3's provider half dropped with reasons in the PR) · kind: fix · found: T852 review (2026-12-17) · priority: P4
-
-Items left by T852 (the sweep that re-dispatches unstarted summary invocations whose job is gone):
-
-1. PRE-EXISTING: a STARTED summary whose job is lost (stalls exhausted, Redis flushed after start) is never recovered: `recoverParkedStep` ends only step-linked runs (`task-queue.ts` ~:4828), so the row pins the scratch workspace (`scratch-workspace.ts` ~:163) and the task's auth-volume copies (`auth-volume-reaper.ts` ~:187 keys on started-and-unended rows, so the reaper skips that task for good). Fix: prove job and sandbox absence, then end it.
-2. PRE-EXISTING: the cli-exec handler's start compare-and-swap has no `started_at IS NULL` guard (`cli-exec/handlers.ts` ~:355), so a second live job for one invocation runs the CLI twice. The T852 dedupe rests on the queue snapshot alone; a guard would be a second fence (check BullMQ stalled redelivery and worker-restart recovery first: they may rely on re-entry).
-3. Recovery ignores a later `PATCH /tasks/:id/summary-cli` (recaps turned off or another provider picked): up to 3 short tool-less calls can still run. Parity with a live original job.
-4. `staleStep` compares the worker's clock (`step.endedAt`) with the DB's (`row.createdAt`); only a DB clock lagging by more than the dispatch latency would misjudge. Latent.
-5. Tests: the in-transaction budget-latch recheck is not proven independently of the pre-transaction check; no test runs a restored payload through the real `handleCliExecJob`.
-6. DONE 2026-12-24 (#1622 `ce0d1cabb`, installed): each awaited pass of `StalledTaskSweeper.sweep()` is caught on its own, logs a warning with its `pass` name and counts as 0; the later passes still run. Made by a real workflow run (40 min, Sonnet medium).
-7. Unverified, likely moot: the recovery's dispatch snapshot does not carry `spec.pastedPersonaPaths` (`dispatcher.ts` ~:1121), set only when a prompt carries persona markers; if a summary prompt can, a recovered recap skips the exec-time recheck of those paths.
-
 ### T854 · feature · ECC P2.2 triage-derived model defaults (waits for T836)
 
 status: blocked on T836 results · kind: feature · found: ECC plan P2 item 2 · priority: P3
@@ -4846,6 +4832,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T858 — step recap recovery: a started recap whose queue job and sandbox are both gone is ended (one this worker is still running is left alone), and recovery honours recaps turned off for the task (items 1, 3, 5); 2, 4, 7 and 3's provider half dropped with reasons in the PR; the same lost-after-start shape for step-linked runs is T898 — PR #1651 (`8bd06e1f9`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only, no migration
 
 T908 — a failed OpenRouter catalog fetch no longer shows its prices as freshly synced (items 1, 2 and T665 items 20, 21); three very-low leftovers [parked: diminishing returns] 2026-12-25 (retiring a rate takes no lock, stored duplicate vendor-wide rows are not repaired, the error badge hides the last sync time; owner rule 2026-11-14; resume on a user report, a measured failure or a related change) — PR #1663 (`3218d2a44`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24
 
