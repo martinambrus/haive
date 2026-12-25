@@ -312,7 +312,9 @@ APIs live in one named table per framework (Jest, Vitest, Mocha, Playwright, Cyp
 Pest, pytest, unittest, Go, RSpec, JUnit, .NET), keyed on API names; messages are never matched.
 Pest's `->skip()`, `->skipOn…()`, `->skipLocally()`, `->todo()` and argument-less `->only()` count
 only in a Pest declaration chain (after a closure end, or an `it`/`test`/`describe` statement), so a
-query's `->skip(10)` or a collection's `->only([...])` does not flag.
+query's `->skip(10)` or a collection's `->only([...])` does not flag. A PHP test declaration is a
+PHPUnit method or annotation, or a Pest `it()`/`test()` call with a description or an `arch()` call
+at the start of a statement; a bare `test()` is the running test case and is not counted.
 Occurrences compare as multisets of the fork side against the working side, so moving or removing
 an existing marker never flags; retry settings compare by their maxima and a value stops at a
 comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are
@@ -350,9 +352,8 @@ person accepts it with a reason, is a later owner decision (plan D5).
 Blind spots: lexical only, no framework is run; P6's skipped trees; a merge-resolver LLM merge is
 not captured; a retry option anywhere else (`.each(table)('name', …)`, a third argument, a nested
 object before the key) is not read; a Pest chain whose arguments hold a closure with a body is not
-read, and Pest's `it()`/`test()` calls are not counted as test declarations; a settlement whose
-transaction failed and was swallowed leaves that pass out of the tamper row (P6's row shows it as
-not captured). Rollback:
+read; a settlement whose transaction failed and was swallowed leaves that pass out of the tamper row
+(P6's row shows it as not captured). Rollback:
 set the constant false; the event rows stay unread. No migration.
 
 ## Implementation change sizes

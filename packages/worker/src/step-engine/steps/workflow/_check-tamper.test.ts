@@ -932,3 +932,38 @@ it('a removed coverage threshold belongs to its first pass; a different one to t
   const second = boundTamperHistory(first, pass('2', 'coverage: { thresholds: {} }'));
   expect(second.records[1]!.flags).toMatchObject([{ api: 'coverage threshold: branches' }]);
 });
+
+it.each([
+  ['it', "it('a', function () {});\n", "it('b', function () {});\n"],
+  ['test', "test('a', fn () => true);\n", "test('b', fn () => true);\n"],
+  ['a variable name', 'it($a, fn () => true);\n', 'it($b, fn () => true);\n'],
+  ['an arch test', 'arch()->preset()->php();\n', 'arch()->preset()->laravel();\n'],
+  [
+    'a describe block',
+    "describe('d', function () {\n  it('a', fn () => 1);\n",
+    "  it('b', fn () => 1);\n",
+  ],
+])('a removed Pest declaration is a static drop: %s', (_, kept, removed) => {
+  expect(scanCheckFile('tests/ATest.php', kept + removed, kept)).toContainEqual(
+    expect.objectContaining({ class: 'test-count-drop' }),
+  );
+  expect(scanCheckFile('tests/ATest.php', kept, kept + removed)).toEqual([]);
+});
+
+it.each([
+  'Livewire::test(CreatePost::class);',
+  "$this->test('x');",
+  'Livewire\n  ::test(Counter::class);',
+  "$page\n  ->test('x');",
+  "  test()->actingAs($user)->get('/');",
+  "// it('a', fn () => 1);",
+  ' * it (the user) opens the page',
+])('removing %j is not a test declaration drop', (line) => {
+  expect(scanCheckFile('tests/ATest.php', `<?php\n${line}\n`, '<?php\n')).toEqual([]);
+});
+
+it('a PHPUnit test rewritten as a Pest test is not a drop', () => {
+  expect(
+    scanCheckFile('tests/ATest.php', 'public function testA() {}', "it('a', fn () => 1);"),
+  ).toEqual([]);
+});

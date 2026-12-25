@@ -315,9 +315,11 @@ const frameworks = (file: string): Api[] => {
     ];
   return [];
 };
+// A PHP test is a PHPUnit method or annotation, or a Pest call at the start of a statement:
+// `it(`/`test(` with a description, or `arch(`. A bare `test()` is the running test case.
 const declarations = (file: string, text: string): number => {
   const pattern = /\.php$/.test(file)
-    ? /\bfunction\s+test\w*\s*\(|#\[Test\]|@test\b/g
+    ? /\bfunction\s+test\w*\s*\(|#\[Test\]|@test\b|(?:^|[;{}])[ \t]*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/gm
     : /\.py$/.test(file)
       ? /\b(?:async\s+)?def\s+test_\w*\s*\(/g
       : /\.go$/.test(file)
