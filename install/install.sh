@@ -679,7 +679,7 @@ if [ "$CHANNEL" != "public" ]; then
   # Parent traversal is refused below rather than resolving it through possible symlinks.
   INSTALL_DIR=$(printf '%s\n' "$INSTALL_DIR" | awk -F/ '{
     out=""; for (i=1; i<=NF; i++) if ($i!="" && $i!=".") out=out "/" $i
-    print out=="" ? "/" : out
+    print (out == "" ? "/" : out)
   }')
 fi
 
