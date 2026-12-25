@@ -1796,7 +1796,7 @@ All PRE-EXISTING:
 
 ### T938 · FNF[skill-repair-handwritten] · A skill repair can delete and rewrite a hand-written skill
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T12:58Z · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:58Z · last: 2026-12-25T13:47Z · (built and committed, stacked on T931: a skill counts as Haive's only while every file in it, in every destination, still matches a hash Haive recorded (`_skill-ownership.ts`); 09_5b repairs only those and 09_6 lists the rest as "not written by Haive: not repaired"; v0.2.0 outputs hold no hashes, so their skills are not repaired; PR opens after T931; T942 filed) · (stacked on the T931 branch, which adds the hash records this needs; repair touches only skills a recorded 09_5/09_5b write produced) · was: open · kind: fix · found: T931 driver (TASKS_02), code read · priority: P3
 
 PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:376-575: Repair targets every failing skill on disk, not only the skills Haive wrote. A hand-written skill that fails verification (for example, one without sub-skills) can be deleted and rewritten. Repair should touch only skills a recorded 09_5/09_5b write produced (T931 adds hash records), and list the rest as not Haive's to repair.
 
@@ -1825,6 +1825,18 @@ Paths under `packages/worker/src/`:
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T13:35Z · last: 2026-12-25T13:35Z · (stacked on PR 1709's branch for its shared origin rule; the connected login-redirect and certificate lows ride along) · was: open 2026-12-25 · kind: fix · found: T937 driver (TASKS_02, PR 1709) · priority: P3
 
 PRE-EXISTING, same class as T936/T937. Editing `ANTHROPIC_BASE_URL` (or another provider base URL) in a CLI provider's env vars keeps the stored provider key, and the next run sends it to the new host (`packages/api/src/routes/cli-providers.ts` ~:822, `packages/worker/src/queues/cli-exec/handlers.ts` ~:398). Fix with the shared origin rule from PR 1709. Connected, low: `packages/worker/docker/ddev-runner/browser-login.js` ~:66 types the app login wherever `loginUrl` redirects, and `start-browser-desktop.sh` ~:83 in the same folder ignores certificate errors.
+
+### T942 · FNF[skill-writes-ownership] · Skill writers that still overwrite a person's skills
+
+status: open 2026-12-25 · kind: fix bundle · found: T938 driver (TASKS_02) · priority: P3
+
+Paths under `packages/worker/src/step-engine/steps/`; reuse T938's `onboarding/_skill-ownership.ts`:
+
+1. PRE-EXISTING, medium: 09_5, Regenerate included, writes over a hand-written skill with the same id (`onboarding/09_5-skill-generation.ts` ~:1423).
+2. PRE-EXISTING: the skills README is overwritten even when a person edited it (`onboarding/09_5-skill-generation.ts` ~:1504, `onboarding/09_5b-skill-repair.ts` ~:670).
+3. PRE-EXISTING: 11d clears skill directories for user-approved changes without an ownership check (`workflow/11d-skill-sync.ts` ~:263, ~:507); and (NEW with T938, safe side) its writes leave no record, so skills it updated are then listed as not Haive's.
+4. PRE-EXISTING: bundle skills count as Haive's, so Repair replaces their content with LLM text (`onboarding/09_5-skill-generation.ts` ~:1446).
+5. PRE-EXISTING, low: repository names are unescaped in 09_6's markdown (`onboarding/09_6-skill-verification.ts` ~:201, ~:460).
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
