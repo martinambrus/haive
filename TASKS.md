@@ -1630,14 +1630,6 @@ status: open 2026-12-24 · kind: design · found: T896 driver (TASKS_02, PR 1653
 
 On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, reinstates and untracks start unticked and conflicts default to skip (~:648, :673, :697, :715, :738), so an entry the first attempt already applied and the person now leaves unticked is not listed (~:223, ~:1228). Verified for a rules removal (T896 evidence `fnf-retry-unticked.log`): disk has no region, HEAD keeps it, the artifact row stays live, and a rollback has nothing to restore. The other actions are from code reading. PRE-EXISTING. Needs a decision: restore the earlier attempt's change, or list it for commit regardless. Also low, same area: a claim file removed by an attempt that dies after its record write is not listed on Retry (~:1961-1973), so HEAD keeps it and `git status` shows it deleted.
 
-### T901 · FNF[check-tamper-tables] · check-tamper framework table leftovers after T825
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T05:08Z · (in review as PR 1676: items 1-5 fixed; item 2 reverses the older "added zero retry is evidence" test to match T825's rule; the remaining count gaps [parked: diminishing returns] 2026-12-25, file:line in the driver ledger; T919 filed) · was: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
-
-1. `worker/src/step-engine/steps/workflow/_check-tamper.ts` ~:263: Pest `it()`/`test()` calls are not counted, so removing Pest tests raises no `test-count-drop`. PRE-EXISTING.
-2. Same file ~:388: the config and call retry rules report `retries: 0` or `jest.retryTimes(0)` as added retries (the T825 declaration rule skips a literal 0; these older rules do not). PRE-EXISTING.
-3. `worker/test/09-gate-2-verify-approval.test.ts` ~:1335: the mock database has no `select`, so passing runs log warnings. PRE-EXISTING, low.
-
 ### T902 · FNF[stale-fingerprint-scope] · stale-check fingerprints: what they still cannot see, and `unknown` under enforce
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T03:17Z · (in review as PR 1679: items 1 and 2 fixed; item 4 DROPPED after CI: git 2.56.1, the worker image's and CI's git, does not stage an `ignore = all` submodule move on `git add -A` (host 2.43 does; measured in the image), so the commit never includes it, and gate 3's tree read no longer passes `--ignore-submodules=none` either; item 3 DROPPED: `workflow-commits.md` "Gate signal modes" already says only `stale` stands (owner note: keep it; if over-limit passing ever matters, require a reason for that cause only); item 2's uncommitted edits inside a nested repository [parked: diminishing returns] 2026-12-25 (the outer commit records only its HEAD; reading them means recursive git in an agent-writable repo); leftovers below parked) · was: open 2026-12-25 · kind: fix · found: T816 driver (TASKS_02, PR 1655) · priority: P4
@@ -4698,6 +4690,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T901 — check-tamper counts Pest declarations, skips comments and method calls, and reads no literal-0 retry (items 1-5; the older "added zero retry is evidence" test reversed to match T825's rule); a Cypress retries object with comments between its tokens is matched without backtracking (Greptile, two rounds); the remaining count gaps stay [parked: diminishing returns]; T919 filed — PR #1676 (`b6111b2c4`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only
 
 T919 — RAG chunking masks, reads sections, walks Ruby, chunks and strips provenance in linear time (worst measured 22 s to 290 ms; byte-identical on 14,259 real files); chunk header and section id text bounded; the chunker recipe hash changes, and `EARLIER_CHUNKER_SOURCE_HASHES` (VOLATILE) keeps the 11 captured benchmark packs on `13fd30be…` restorable (TASKS_01's pack check passed); T924 and T925 filed — PR #1684 (`9f1435c5e`), 2026-12-25, by TASKS_02; Greptile 4/5 with no finding on the head, CI 24/24; shared touched
 
