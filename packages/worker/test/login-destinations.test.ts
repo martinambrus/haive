@@ -10,9 +10,16 @@ const docker = vi.hoisted(() => {
   const inUse = new Set<string>();
   const removed: string[] = [];
   const created: Array<[string, Record<string, string>]> = [];
+  /** Volumes holding a login file. */
+  const holders = new Set<string>();
+  /** The mounts each container was run with. */
+  const runs: Array<{ source: string; kind?: string }> = [];
   const runner = {
-    async run() {
-      return { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false };
+    async run(opts?: { cmd: string[]; mounts?: Array<{ source: string; kind?: string }> }) {
+      runs.push(...(opts?.mounts ?? []));
+      const reads = opts?.cmd[2]?.includes('cat "/vol/') && holders.has(opts.mounts![0]!.source);
+      const stdout = reads ? '{}' : '';
+      return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false };
     },
     async inspect() {
       return { exists: true, imageId: 'sha256:synthetic', labels: {} };
@@ -38,7 +45,7 @@ const docker = vi.hoisted(() => {
       return { ok: true, removed: [], stderr: '' };
     },
   };
-  return { volumes, inUse, removed, created, runner };
+  return { volumes, inUse, removed, created, holders, runs, runner };
 });
 const login = vi.hoisted(() => ({ create: vi.fn() }));
 
@@ -115,6 +122,8 @@ beforeEach(() => {
   docker.inUse.clear();
   docker.removed.length = 0;
   docker.created.length = 0;
+  docker.holders.clear();
+  docker.runs.length = 0;
   login.create.mockReset().mockResolvedValue({ containerRowId: 'r', dockerContainerId: 'c' });
 });
 
@@ -202,6 +211,33 @@ describe('using the stored login', () => {
     );
     expect(result).toMatchObject({ ok: false, authStatus: 'auth_expired' });
     expect(result.error).toMatch(/Log in to codex/);
+  });
+
+  it('leaves a login made elsewhere out of the provider test of an api_key row', async () => {
+    const keyRow = (envVars: Record<string, string> = {}) =>
+      ({ ...row(envVars), authMode: 'api_key' }) as CliProviderRecord;
+    const probe = (provider: CliProviderRecord) =>
+      probeCliPath(database(provider), { defaultExecutable: 'codex' } as BaseCliAdapter, provider);
+    const keyVolume = resolveCliAuthUserVolumeName(
+      {
+        userId: 'user',
+        providerId: 'provider',
+        providerName: 'codex',
+        authMode: 'api_key',
+        isolateAuth: false,
+      },
+      0,
+    );
+    docker.volumes.set(keyVolume, {});
+    docker.holders.add(keyVolume);
+    // The login mounts of the containers the test runs.
+    const probeMounts = async (provider: CliProviderRecord) => {
+      docker.runs.length = 0;
+      await probe(provider);
+      return new Set(docker.runs.filter((m) => m.kind === 'auth').map((m) => m.source));
+    };
+    expect(await probeMounts(keyRow(GATEWAY))).toEqual(new Set(['']));
+    expect(await probeMounts(keyRow())).toEqual(new Set([keyVolume]));
   });
 
   it('opens no terminal with it for a row it was not made for', async () => {

@@ -31,7 +31,7 @@ import {
   type SandboxExtraFile,
 } from '../sandbox/sandbox-runner.js';
 import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
-import { loginRefusal } from '../sandbox/login-destinations.js';
+import { loginRefusal, usableLoginMounts } from '../sandbox/login-destinations.js';
 import {
   CONTAINER_FAMILY,
   INSTALL_LABEL,
@@ -246,6 +246,20 @@ export async function ensureShellContainer(
   const containerName = buildShellContainerName(userId, scope, scopeId, providerId);
   const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
 
+  const storedMounts = resolveCliAuthMounts(
+    {
+      userId: provider.userId,
+      providerId: provider.id,
+      providerName: provider.name,
+      authMode: provider.authMode,
+      isolateAuth: provider.isolateAuth,
+    },
+    { writable: true },
+  );
+  // An api_key row's shell is not given a login made for elsewhere.
+  const authMounts = await usableLoginMounts(db, provider, storedMounts);
+  const withheld = new Set(storedMounts.filter((m, i) => authMounts[i] !== m).map((m) => m.source));
+
   // Reuse an existing container when one is still alive — covers the
   // "navigate away then back within 2 min" path described in the plan.
   const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
@@ -254,13 +268,15 @@ export async function ensureShellContainer(
     !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
   try {
     const inspect = await existing.inspect();
+    const mountsWithheld = withheld.size > 0 && inspect.Mounts.some((m) => withheld.has(m.Name!));
     if (
-      identity &&
-      !(await checkoutMountMatches(
-        repoMount!.subpath!,
-        inspect.Config.Labels?.[CHECKOUT_IDENTITY_LABEL],
-        identity,
-      ))
+      mountsWithheld ||
+      (identity &&
+        !(await checkoutMountMatches(
+          repoMount!.subpath!,
+          inspect.Config.Labels?.[CHECKOUT_IDENTITY_LABEL],
+          identity,
+        )))
     ) {
       if (inspect.State.Running) await existing.stop({ t: 10 });
       await existing.remove({ force: false });
@@ -309,20 +325,11 @@ export async function ensureShellContainer(
     if (!isNotFoundError(err)) throw err;
   }
 
-  const authMounts = resolveCliAuthMounts(
-    {
-      userId: provider.userId,
-      providerId: provider.id,
-      providerName: provider.name,
-      authMode: provider.authMode,
-      isolateAuth: provider.isolateAuth,
-    },
-    { writable: true },
-  );
-
   const privateCopy = usesPrivateAuthCopy(provider.name);
   const auth = expandPrivateCopies(
-    privateCopy ? authMounts.map((m) => ({ ...m, privateCopy: true as const })) : authMounts,
+    privateCopy
+      ? authMounts.map((m) => (m.tmpfs ? m : { ...m, privateCopy: true as const }))
+      : authMounts,
   );
   const binds: string[] = [];
   const tmpfs: Record<string, string> = {};

@@ -9,7 +9,10 @@ import {
   type CliProviderName,
 } from '@haive/shared';
 import { providerPlainEnv, resolveProviderSecrets } from '../secrets/provider-secrets.js';
-import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
+import { CLI_CREDENTIAL_FILES } from '../usage-window/credential-files.js';
+import { NonRegularVolumeFileError, readVolumeFile } from '../usage-window/token-source.js';
+import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 
 /** CLIs whose subscription login is a file in their auth volume; the claude family's is a secret. */
 const VOLUME_LOGIN_CLIS: ReadonlySet<string> = new Set(['codex', 'amp', 'antigravity', 'grok']);
@@ -96,6 +99,59 @@ export async function loginRefusal(
     }
   }
   return null;
+}
+
+/** Whether an api_key row must run without `volume`, its CLI's `pathIndex`th: that holds a login
+ *  made for other addresses than the row sends to. A volume holding only settings is still used;
+ *  of a CLI with no known login file, whatever a volume holds counts as a login. */
+export async function withholdsLogin(
+  row: Pick<LoginRow, 'name' | 'authMode'>,
+  destinations: readonly string[],
+  volume: string,
+  pathIndex: number,
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<boolean> {
+  if (row.authMode !== 'api_key' || !keepsVolumeLogin(row.name)) return false;
+  if (!needsLabelCheck(row.name, destinations)) return false;
+  if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) return false;
+  const label = await runner.volumeLabel?.(volume, LOGIN_DESTINATIONS_LABEL);
+  if (coversDestinations(labelledDestinations(row.name, label), destinations)) return false;
+  const file = CLI_CREDENTIAL_FILES[row.name];
+  if (!file) return true;
+  if (file.authPathIdx !== pathIndex) return false;
+  try {
+    return (await readVolumeFile(volume, file.relPath, runner, { throwOnFailure: true })) !== null;
+  } catch (err) {
+    if (err instanceof NonRegularVolumeFileError) return true;
+    throw err;
+  }
+}
+
+/** The login-volume mounts a probe or shell of `row` is given: one it must run without is an
+ *  empty directory instead. */
+export async function usableLoginMounts(
+  db: Database,
+  row: LoginRow,
+  mounts: DockerVolumeMount[],
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<DockerVolumeMount[]> {
+  if (row.authMode !== 'api_key' || !keepsVolumeLogin(row.name)) return mounts;
+  const destinations = await rowLoginDestinations(db, row);
+  const usable: DockerVolumeMount[] = [];
+  for (const [idx, mount] of mounts.entries()) {
+    usable.push(
+      (await withholdsLogin(row, destinations, mount.source, idx, runner))
+        ? {
+            ...mount,
+            source: '',
+            readOnly: false,
+            tmpfs: true,
+            tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
+          }
+        : mount,
+    );
+  }
+  return usable;
 }
 
 /** Before a login through `row`: a volume holding a login made for other addresses is removed, and

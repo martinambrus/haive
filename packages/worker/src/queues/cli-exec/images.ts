@@ -37,7 +37,7 @@ import { log } from './_shared.js';
 import { createSandboxSpawner } from './exec-core.js';
 import { handleBuildSandboxImageJob } from './handlers.js';
 import { providerPlainEnv } from '../../secrets/provider-secrets.js';
-import { loginRefusal } from '../../sandbox/login-destinations.js';
+import { loginRefusal, usableLoginMounts } from '../../sandbox/login-destinations.js';
 
 /** How long a background caller waits for ANOTHER builder to finish the image it needs,
  *  and how often it re-checks. Giving up instantly instead turns a routine rebuild into a
@@ -310,6 +310,7 @@ export async function probeCliPath(
   const startedAt = Date.now();
   const resolvedCommand = resolveProviderExecutable(adapter, provider);
   // The auth probe mounts the stored login and sends it where the row connects.
+  let authMounts: Awaited<ReturnType<typeof resolveCliAuthMounts>> = [];
   try {
     const refusal = await loginRefusal(db, provider);
     if (refusal) {
@@ -320,6 +321,19 @@ export async function probeCliPath(
         authStatus: 'auth_expired',
         authMessage: refusal,
       };
+    }
+    if (!candidateOnly && isAuthProbeSupported(provider.name)) {
+      const mounts = resolveCliAuthMounts(
+        {
+          userId: provider.userId,
+          providerId: provider.id,
+          providerName: provider.name,
+          authMode: provider.authMode,
+          isolateAuth: provider.isolateAuth,
+        },
+        { writable: true },
+      );
+      authMounts = await usableLoginMounts(db, provider, mounts);
     }
   } catch (err) {
     return { ok: false, error: safeErrorMessage(err), durationMs: Date.now() - startedAt };
@@ -333,19 +347,6 @@ export async function probeCliPath(
       error: safeErrorMessage(err),
       durationMs: Date.now() - startedAt,
     };
-  }
-  let authMounts: Awaited<ReturnType<typeof resolveCliAuthMounts>> = [];
-  if (!candidateOnly && isAuthProbeSupported(provider.name)) {
-    authMounts = resolveCliAuthMounts(
-      {
-        userId: provider.userId,
-        providerId: provider.id,
-        providerName: provider.name,
-        authMode: provider.authMode,
-        isolateAuth: provider.isolateAuth,
-      },
-      { writable: true },
-    );
   }
   const spawner = createSandboxSpawner(
     provider.wrapperContent,

@@ -1,5 +1,9 @@
 import { withGeminiSettingsLock } from '../src/sandbox/gemini-settings.js';
-import { cliAuthTaskVolumeName, CLI_PROVIDER_LIST } from '@haive/shared';
+import {
+  cliAuthTaskVolumeName,
+  CLI_PROVIDER_LIST,
+  resolveCliAuthUserVolumeName,
+} from '@haive/shared';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1754,6 +1758,56 @@ describe('a task copy and the addresses its login was made for', () => {
     ...ctx('abc', 'codex'),
     authMode,
     destinations,
+  });
+
+  const copyMounts = (runner: MockRunner) =>
+    runner.runCalls
+      .filter((c) => c.cmd[0] === 'bash')
+      .flatMap((c) => c.mounts ?? [])
+      .map((m) => m.source);
+
+  // The volume an api_key row mounts, which is not the subscription login's.
+  const keyVol = resolveCliAuthUserVolumeName({ ...ctx('abc', 'codex'), authMode: 'api_key' }, 0);
+  /** `volume` holds a login file, made in a terminal or before the row switched to a key. */
+  const holdingLogin = (runner: MockRunner, volume: string) => {
+    const run = runner.run.bind(runner);
+    runner.run = async (opts) =>
+      opts.cmd[2]?.includes('cat "/vol/auth.json"') && opts.mounts?.[0]?.source === volume
+        ? { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false }
+        : run(opts);
+  };
+
+  it('gives an api_key row connecting elsewhere an empty copy, not a login made for the vendor', async () => {
+    const { runner, stored } = labelledRunner({ [keyVol]: vendor });
+    holdingLogin(runner, keyVol);
+    const copy = cliAuthTaskVolumeName('task-k1', 'codex', 0);
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k1', runner);
+    expect(copyMounts(runner)).toEqual([copy]);
+    expect(stored.get(copy)!['haive.auth-source']).toBe('none');
+    // The next run keeps it: an empty copy has no source to have moved on from.
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k1', runner);
+    expect(runner.removeCalls).toEqual([]);
+  });
+
+  it('copies a key volume holding no login, settings and all, to such a row', async () => {
+    const { runner } = labelledRunner({ [keyVol]: vendor });
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k2', runner);
+    expect(copyMounts(runner)).toContain(keyVol);
+  });
+
+  it('copies a login made where the api_key row connects', async () => {
+    const { runner } = labelledRunner({ [keyVol]: [...vendor, ...gateway] });
+    holdingLogin(runner, keyVol);
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-k3', runner);
+    expect(copyMounts(runner)).toContain(keyVol);
+  });
+
+  it('replaces a copy holding the vendor login with an empty one for such a row', async () => {
+    const { runner } = labelledRunner({ [taskVol]: vendor, [keyVol]: vendor });
+    holdingLogin(runner, keyVol);
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([taskVol]);
+    expect(copyMounts(runner)).toEqual([taskVol]);
   });
 
   it('records on a copy what its source login was made for', async () => {

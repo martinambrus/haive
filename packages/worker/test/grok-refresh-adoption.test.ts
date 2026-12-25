@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -912,3 +912,37 @@ it.each([400, 401, 403, 429])(
     await expect(f.adopt()).rejects.toMatchObject({ code: 'grok_login_required' });
   },
 );
+
+it('keeps an empty copy for a gateway key row, whatever its run wrote into it', async () => {
+  const f = fixture();
+  const ctx = {
+    ...f.ctx,
+    authMode: 'api_key' as const,
+    destinations: ['https://gateway.test', 'read https://gateway.test'],
+  };
+  const stored = new Map<string, Record<string, string>>();
+  const create = f.runner.volumeCreate;
+  f.runner.volumeCreate = async (name, values = {}) => {
+    stored.set(name, { ...values });
+    return create(name, values);
+  };
+  f.runner.volumeLabel = async (name, key) => stored.get(name)?.[key] ?? null;
+  // The key volume holds a login made for the vendor.
+  const keyVol = resolveCliAuthUserVolumeName(ctx, 0);
+  await f.runner.volumeCreate(keyVol, { 'haive.auth-source': 'none' });
+  writeFileSync(join(f.dirs.get(keyVol)!, 'auth.json'), f.raw());
+  const db = {
+    update: () => ({ set: () => ({ where: async () => {} }) }),
+    query: {
+      cliProviders: { findFirst: async () => ({ ...ctx, id: ctx.providerId, name: 'grok' }) },
+    },
+  } as unknown as Database;
+  const taskId = randomUUID();
+  const copy = cliAuthTaskVolumeName(taskId, 'grok', 0);
+
+  await ensureTaskAuthVolumes(ctx, taskId, f.runner, db);
+  expect(existsSync(join(f.dirs.get(copy)!, 'auth.json'))).toBe(false);
+  writeFileSync(join(f.dirs.get(copy)!, 'auth.json'), f.raw());
+  await ensureTaskAuthVolumes(ctx, taskId, f.runner, db);
+  expect(f.removed).toEqual([]);
+});

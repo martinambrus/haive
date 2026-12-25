@@ -35,6 +35,7 @@ import {
   labelledDestinations,
   LOGIN_DESTINATIONS_LABEL,
   needsLabelCheck,
+  withholdsLogin,
 } from './login-destinations.js';
 import { CliLoginRequiredError, CliAuthRetryableError } from './cli-auth-errors.js';
 import { parseGrokAuthFile } from '../cli-adapters/grok-oauth.js';
@@ -810,7 +811,21 @@ async function ensureTaskAuthVolumesUnlocked(
     // Resolved BEFORE the probe, because a source that no longer exists must not be compared
     // against: it would fingerprint as empty, read as "moved on", and the recreate below would
     // then populate an EMPTY volume — destroying the only credentials the task still had.
-    const userHasData = await runner.volumeExists(userVol, { throwOnFailure: preserveGrokCopy });
+    const sourceExists = await runner.volumeExists(userVol, { throwOnFailure: preserveGrokCopy });
+    // An api_key row is not handed a login made for elsewhere: its copy starts empty.
+    const withheld =
+      sourceExists &&
+      ctx.destinations !== undefined &&
+      (await withholdsLogin(
+        { name: ctx.providerName, authMode: ctx.authMode },
+        ctx.destinations,
+        userVol,
+        idx,
+        runner,
+      ));
+    const userHasData = sourceExists && !withheld;
+    // Such a copy never held the volume's login, so what its runs write in it is not one to keep.
+    const grokLineage = preserveGrokCopy && !withheld;
     const credRelPath = credentialRelPath(ctx.providerName, idx);
 
     if (await runner.volumeExists(taskVol, { throwOnFailure: preserveGrokCopy })) {
@@ -818,8 +833,7 @@ async function ensureTaskAuthVolumesUnlocked(
         ? await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL)
         : undefined;
       const refusal =
-        preserveGrokCopy &&
-        authSourceLabelRefusal(label ?? undefined, authSourceIdentity(ctx, idx));
+        grokLineage && authSourceLabelRefusal(label ?? undefined, authSourceIdentity(ctx, idx));
       // A settings change explicitly chooses another scope. Keep the old copy before
       // adopting it; neither a refresh nor a changed source fingerprint is a new login.
       let scopeChanged = false;
@@ -836,7 +850,7 @@ async function ensureTaskAuthVolumesUnlocked(
           /* An unknown contract needs a subsequent login. */
         }
       }
-      const newerLogin = preserveGrokCopy && (await hasNewGrokLogin(db!, ctx, taskId, label));
+      const newerLogin = grokLineage && (await hasNewGrokLogin(db!, ctx, taskId, label));
       // A copy whose login was made for other addresses is never handed to this row.
       const elsewhere =
         ctx.destinations !== undefined &&
@@ -899,7 +913,7 @@ async function ensureTaskAuthVolumesUnlocked(
                 runner,
                 userHasData ? userVol : null,
                 credRelPath,
-                preserveGrokCopy,
+                grokLineage,
               );
       if (readiness === 'recovery_required') throw new GrokCopyRecoveryError(ctx);
       if (
