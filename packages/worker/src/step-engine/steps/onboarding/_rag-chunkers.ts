@@ -143,7 +143,7 @@ export function slugifyHeading(text: string): string {
  *  containing ':' would split at the wrong place and orphan the row. Normalise
  *  here rather than relying on every extractor to remember. */
 function safeSectionId(id: string): string {
-  return id.replace(/:/g, '-');
+  return clipName(id.replace(/:/g, '-'), MAX_SECTION_ID_CHARS);
 }
 
 /** Make section ids unique within one file. Extractors name a section after its
@@ -175,6 +175,23 @@ function uniqueSectionIds(sections: RagSection[]): RagSection[] {
 /* Markdown section extraction                                         */
 /* ------------------------------------------------------------------ */
 
+/** A name or heading title past this is cut: every chunk of its section repeats it, in its header
+ *  and its id, so one long name turned a 120 KB file into 100 MB of chunks. MEASURED: README
+ *  headings with badge links reach 627 characters. */
+const MAX_NAME_CHARS = 4000;
+
+/** A section id is part of the RAG table's unique index, whose rows end at 2,704 bytes: a longer id is
+ *  cut. MEASURED: an incompressible id of 3,000 characters fails its insert; the longest id over
+ *  204,424 real sections is 130. */
+const MAX_SECTION_ID_CHARS = 500;
+
+/** `name` cut to `max` characters, never between the halves of a surrogate pair. */
+function clipName(name: string, max = MAX_NAME_CHARS): string {
+  if (name.length <= max) return name;
+  const split = /[\uD800-\uDBFF]/.test(name[max - 1]!);
+  return name.slice(0, split ? max - 1 : max);
+}
+
 /** A heading line of level 1 to 3: the marks, a space, then a title with no U+2028 or U+2029. Read
  *  by hand, as a pattern for it backtracks over every split of a long space run before one. */
 function headingOf(line: string): { level: number; title: string } | null {
@@ -184,7 +201,7 @@ function headingOf(line: string): { level: number; title: string } | null {
   const separator = Math.max(rest.lastIndexOf('\u2028'), rest.lastIndexOf('\u2029'));
   // The title starts after the separators, within the space run, and keeps at least one character.
   if (level === 0 || Math.max(1, separator + 1) > Math.min(space, rest.length - 1)) return null;
-  return { level, title: rest.trim() };
+  return { level, title: clipName(rest.trim()) };
 }
 
 /** True when a block of markdown holds nothing but its own heading — an H1 whose
@@ -1367,7 +1384,7 @@ function phpRanges(content: string): SectionRange[] {
     if (end !== null) {
       const name = match[2];
       classes.push({
-        name: name && !/^(?:extends|implements)$/i.test(name) ? name : undefined,
+        name: name && !/^(?:extends|implements)$/i.test(name) ? clipName(name) : undefined,
         kind: match[1]!.toLowerCase(),
         start: match.index,
         end,
@@ -1401,13 +1418,15 @@ function phpRanges(content: string): SectionRange[] {
           ? close + signature[0].length
           : null;
     if (end === null) continue;
-    const name = match[2]!;
+    const name = clipName(match[2]!);
     // The file docblock stays its own section even when the function follows it directly.
     const start = match.index === fileDoc?.start ? match.index + match[1]!.length : match.index;
     const owner = ownerOf(start, end);
     if (brace === null && owner?.kind !== 'interface') continue;
     ranges.push({
-      sectionId: owner?.name ? `method-${owner.name}-${name}` : `function-${name}`,
+      // The class name is in the id of each of its methods: cut before the parts are joined, or every
+      // id first copies all of it.
+      sectionId: owner?.name ? `method-${clipName(owner.name, 200)}-${name}` : `function-${name}`,
       start,
       end,
       breadcrumb: owner?.name
@@ -1569,13 +1588,14 @@ function jsRanges(
   while ((match = classRe.exec(code)) !== null) {
     const end = blockEnd(match.index + match[0].length - 1);
     if (end !== null) {
-      classes.push({ name: match[1]!, start: match.index, end });
+      const name = clipName(match[1]!);
+      classes.push({ name, start: match.index, end });
       ranges.push({
-        sectionId: `class-${match[1]!}`,
+        sectionId: `class-${name}`,
         start: match.index,
         commentStart: withComments(match.index),
         end,
-        breadcrumb: [`class ${match[1]!}`],
+        breadcrumb: [`class ${name}`],
       });
     }
   }
@@ -1585,7 +1605,7 @@ function jsRanges(
     if (member && !members) continue;
     const formRe = new RegExp(source, 'gmu');
     while ((match = formRe.exec(code)) !== null) {
-      const name = match[1]!;
+      const name = clipName(match[1]!);
       if (JS_CONTROL_NAMES.has(name)) continue;
       const last = match.index + match[0].length - 1;
       const brace =
@@ -1628,7 +1648,7 @@ function pythonRanges(content: string): SectionRange[] {
     }
     const indent = m[1]!.length;
     const kind = m[2] === 'class' ? 'class' : 'function';
-    const name = m[3]!;
+    const name = clipName(m[3]!);
     const startLine = i++;
     while (i < codeLines.length) {
       const line = codeLines[i]!;
@@ -2272,7 +2292,7 @@ function rubyRanges(content: string): SectionRange[] {
     }
     const module = /^[ \t]*module[ \t]+([\w:]+)/.exec(line);
     if (module) {
-      modules.push({ indent, name: module[1]! });
+      modules.push({ indent, name: clipName(module[1]!) });
       i += 1;
       continue;
     }
@@ -2282,7 +2302,7 @@ function rubyRanges(content: string): SectionRange[] {
       continue;
     }
     const kind = m[1] === 'class' ? 'class' : 'function';
-    const name = m[2]!;
+    const name = clipName(m[2]!);
     const tail = line.slice(m[0].length).trimStart();
     const close = tail.startsWith('(') ? parenEnd(tail, 0) : 0;
     const endless = kind === 'function' && close !== null && /^\s*=(?!=|>)/.test(tail.slice(close));
@@ -2347,11 +2367,12 @@ function goRanges(content: string): SectionRange[] {
     const brace = close < 0 ? -1 : openBrace(close + 1);
     // No later head can close either.
     if (brace < 0) break;
+    const name = clipName(match[1]!);
     ranges.push({
-      sectionId: `function-${match[1]!}`,
+      sectionId: `function-${name}`,
       start: match.index,
       end: blockEnd(brace)!,
-      breadcrumb: [`function ${match[1]!}`],
+      breadcrumb: [`function ${name}`],
     });
     funcRe.lastIndex = brace + 1;
   }
@@ -2403,11 +2424,12 @@ function rustRanges(content: string): SectionRange[] {
       fnRe.lastIndex = match.index + 1;
       continue;
     }
+    const name = clipName(match[1]!);
     ranges.push({
-      sectionId: `function-${match[1]!}`,
+      sectionId: `function-${name}`,
       start: rustFnStart(code, match.index, floor),
       end: blockEnd(brace)!,
-      breadcrumb: [`function ${match[1]!}`],
+      breadcrumb: [`function ${name}`],
     });
     floor = brace + 1;
     fnRe.lastIndex = floor;
@@ -2431,11 +2453,12 @@ function rustRanges(content: string): SectionRange[] {
       implRe.lastIndex = match.index + 1;
       continue;
     }
+    const name = clipName(tail.name);
     ranges.push({
-      sectionId: `impl-${tail.name}`,
+      sectionId: `impl-${name}`,
       start: match.index,
       end: blockEnd(tail.end - 1)!,
-      breadcrumb: [`impl ${tail.name}`],
+      breadcrumb: [`impl ${name}`],
     });
     implRe.lastIndex = tail.end;
   }
@@ -2590,31 +2613,15 @@ export interface ChunkOptions {
   overlap?: number;
 }
 
-export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagChunk[] {
-  const maxSize = opts.maxSize ?? DEFAULT_MAX_SIZE;
-  const overlap = opts.overlap ?? DEFAULT_OVERLAP;
-  // The header rides INSIDE content: it is what the agent reads in a hit, and it
-  // is indexed into content_tsv, so the lexical half of the RRF fusion can match
-  // a heading or path term the body itself never spells out.
-  const header = opts.header ? `[${opts.header}]\n\n` : '';
+const headerLine = (header: string | undefined): string => (header ? `[${header}]\n\n` : '');
+
+/** The text of a section's chunks, without headers: windows of `maxSize` that overlap. */
+function sectionBodies(section: RagSection, maxSize: number, overlap: number): string[] {
   const trimmed = section.content.trim();
   if (trimmed.length === 0) return [];
+  if (trimmed.length <= maxSize) return [trimmed];
 
-  const emit = (body: string, chunkIndex: number): RagChunk => {
-    const content = header + body;
-    return {
-      sectionId: section.sectionId,
-      chunkIndex,
-      content,
-      chunkHash: computeChunkHash(content),
-    };
-  };
-
-  if (trimmed.length <= maxSize) {
-    return [emit(trimmed, 0)];
-  }
-
-  const chunks: RagChunk[] = [];
+  const bodies: string[] = [];
   const lineBreaks: Span[] = [];
   const paragraphBreaks: Span[] = [];
   let previous: Span | undefined;
@@ -2635,7 +2642,6 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
     return breaks[lo - 1];
   };
   let start = 0;
-  let idx = 0;
   while (start < trimmed.length) {
     const end = Math.min(trimmed.length, start + maxSize);
     let splitAt = end;
@@ -2656,8 +2662,7 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
       if (trimmed[splitAt - 1] === '\r' && trimmed[splitAt] === '\n') splitAt -= 1;
     }
 
-    chunks.push(emit(trimmed.slice(start, splitAt), idx));
-    idx += 1;
+    bodies.push(trimmed.slice(start, splitAt));
 
     if (splitAt >= trimmed.length) break;
     // Step back by `overlap`, but never to or before the current start. The old
@@ -2668,6 +2673,50 @@ export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagC
     if (trimmed[start - 1] === '\r' && trimmed[start] === '\n') start += 1;
   }
 
+  return bodies;
+}
+
+// The header rides INSIDE content: it is what the agent reads in a hit, and it
+// is indexed into content_tsv, so the lexical half of the RRF fusion can match
+// a heading or path term the body itself never spells out.
+function toChunks(sectionId: string, header: string, bodies: string[]): RagChunk[] {
+  return bodies.map((body, chunkIndex) => {
+    const content = header + body;
+    return { sectionId, chunkIndex, content, chunkHash: computeChunkHash(content) };
+  });
+}
+
+export function chunkSection(section: RagSection, opts: ChunkOptions = {}): RagChunk[] {
+  const bodies = sectionBodies(
+    section,
+    opts.maxSize ?? DEFAULT_MAX_SIZE,
+    opts.overlap ?? DEFAULT_OVERLAP,
+  );
+  return toChunks(section.sectionId, headerLine(opts.header), bodies);
+}
+
+/** A file's chunks each repeat their section's header, so one long name over many small sections is
+ *  far more text than the file: what a file's headers may add is capped, and the sections past the
+ *  cap are chunked without one. MEASURED: of 25,364 source and markdown files, none had headers of 8
+ *  characters for each of its own, so real files do not reach the base. */
+const HEADER_CHARS_BASE = 1_000_000;
+const HEADER_CHARS_PER_CHAR = 8;
+
+/** The chunks of one file's sections, each under its context header rooted at `root`. */
+export function chunkSections(root: string, sections: RagSection[]): RagChunk[] {
+  let spare = HEADER_CHARS_BASE;
+  for (const section of sections) spare += HEADER_CHARS_PER_CHAR * section.content.length;
+  const chunks: RagChunk[] = [];
+  for (const section of sections) {
+    const bodies = sectionBodies(section, DEFAULT_MAX_SIZE, DEFAULT_OVERLAP);
+    let header = '';
+    if (spare > 0) {
+      const line = headerLine(contextHeader(root, section.breadcrumb));
+      spare -= line.length * bodies.length;
+      if (spare >= 0) header = line;
+    }
+    chunks.push(...toChunks(section.sectionId, header, bodies));
+  }
   return chunks;
 }
 
@@ -2709,9 +2758,5 @@ export function chunkFileText(
   if (Buffer.byteLength(text, 'utf8') > budget.maxBytes) return null;
   const sections =
     kind === 'kb' ? extractMarkdownSections(text, rel) : extractCodeSections(text, rel);
-  const built: RagChunk[] = [];
-  for (const section of sections) {
-    built.push(...chunkSection(section, { header: contextHeader(rel, section.breadcrumb) }));
-  }
-  return capChunks(built, budget.maxChunks);
+  return capChunks(chunkSections(rel, sections), budget.maxChunks);
 }

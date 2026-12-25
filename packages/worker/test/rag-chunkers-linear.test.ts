@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   JSX_PROBE_CHARS_BASE,
   JSX_PROBE_CHARS_PER_CHAR,
+  chunkFileText,
   chunkSection,
   extractCodeSections,
   extractMarkdownSections,
@@ -375,6 +376,80 @@ describe('the chunking stage on text that once took quadratic time', () => {
       s.breadcrumb.join(' > '),
     ]);
     expect(read).toEqual(expected);
+  });
+});
+
+// Every chunk of a section repeats its names in the header, so an unbounded one multiplies the file.
+describe('the names a chunk repeats', () => {
+  const long = 'A'.repeat(100_000);
+
+  it('are cut at 4,000 characters, so one long name cannot inflate every chunk', () => {
+    const src = `class ${long} {\n${'  m() { return 1; }\n'.repeat(200)}}\n`;
+    const chunks = chunkFileText('a.ts', src, 'code', ['a.ts'])!.chunks;
+    expect(chunks.length).toBeGreaterThan(100);
+    expect(Math.max(...chunks.map((c) => c.content.length))).toBeLessThan(7_000);
+    expect(Math.max(...chunks.map((c) => c.sectionId.length))).toBeLessThan(4_100);
+  });
+
+  it.each([
+    ['a heading', 'a.md', (name: string) => `# ${name}\nbody`],
+    ['a PHP function', 'a.php', (name: string) => `<?php function ${name}() { return 1; }`],
+    ['a Ruby module', 'a.rb', (name: string) => `module ${name}\n  def a\n  end\nend\n`],
+  ])('keeps %s name of 4,000 characters and cuts a longer one', (_what, file, build) => {
+    const named = (name: string) => {
+      const found =
+        file === 'a.md'
+          ? extractMarkdownSections(build(name), file)
+          : extractCodeSections(build(name), file);
+      return found.flatMap((s) => s.breadcrumb).join('\n');
+    };
+    expect(named('n'.repeat(4_000))).toContain('n'.repeat(4_000));
+    expect(named('n'.repeat(4_001))).not.toContain('n'.repeat(4_001));
+    expect(named('n'.repeat(4_001))).toContain('n'.repeat(4_000));
+  });
+
+  it('never cuts between the halves of a surrogate pair', () => {
+    const [section] = extractMarkdownSections(`# ${'a'.repeat(3_999)}\u{1f600}b\nbody`, 'a.md');
+    expect(section?.breadcrumb).toEqual(['a'.repeat(3_999)]);
+  });
+});
+
+// Each chunk repeats its section's header, so the headers of one file share an allowance.
+describe('the headers of one file', () => {
+  const title = 'A'.repeat(4_000);
+  const src = `# ${title}\n${'## a\nb\n'.repeat(1_000)}`;
+
+  it('stop growing the chunk text once they have used 1,000,000 characters and 8 per character', () => {
+    const chunks = chunkFileText('doc.md', src, 'kb', [])!.chunks;
+    expect(chunks.length).toBeGreaterThanOrEqual(1_000);
+    const total = chunks.reduce((sum, c) => sum + c.content.length, 0);
+    expect(total).toBeLessThan(1_000_000 + 9 * src.length);
+    expect(chunks[0]!.content.startsWith(`[doc.md > ${title} > a]\n\n`)).toBe(true);
+    expect(chunks.at(-1)!.content.startsWith('[')).toBe(false);
+  });
+});
+
+// A section id is part of the RAG table's unique index, so an id past its row limit fails the insert.
+describe('section ids', () => {
+  const ids = (src: string, file: string) => extractCodeSections(src, file).map((s) => s.sectionId);
+
+  it('are cut at 500 characters, and two that then match are told apart', () => {
+    const head = 'n'.repeat(600);
+    const src = `def ${head}a\nend\ndef ${head}b\nend\n`;
+    expect(ids(src, 'a.rb')).toEqual([
+      `function-${head}`.slice(0, 500),
+      `${`function-${head}`.slice(0, 500)}~2`,
+    ]);
+  });
+
+  it('take no more than 200 characters of a PHP class name, which each method id repeats', () => {
+    const owner = 'C'.repeat(4_000);
+    const src = `<?php class ${owner} {\n  function a() {}\n  function b() {}\n}\n`;
+    // The class head before the first method is long enough to be a section of its own.
+    expect(ids(src, 'a.php').filter((id) => id.startsWith('method-'))).toEqual([
+      `method-${'C'.repeat(200)}-a`,
+      `method-${'C'.repeat(200)}-b`,
+    ]);
   });
 });
 

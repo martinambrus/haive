@@ -30,8 +30,7 @@ import { classifyGlobalKbVectorProvenance } from '../global-kb-vector-provenance
 import { getBullRedis } from '../redis.js';
 import {
   capChunks,
-  chunkSection,
-  contextHeader,
+  chunkSections,
   extractMarkdownSections,
   slugifyHeading,
 } from '../step-engine/steps/onboarding/_rag-chunkers.js';
@@ -262,10 +261,7 @@ export async function syncGlobalKbEntry(
         const sections = extractMarkdownSections(entry.body, sourcePath);
         // The header roots on the entry TITLE, never on sourcePath — that filename
         // is synthetic and would only add noise to the embedding.
-        const built = sections.flatMap((s) =>
-          chunkSection(s, { header: contextHeader(entry.title, s.breadcrumb) }),
-        );
-        const { chunks, dropped } = capChunks(built);
+        const { chunks, dropped } = capChunks(chunkSections(entry.title, sections));
         if (dropped > 0) {
           log.warn(
             { entryId: entry.id, kept: chunks.length, dropped },

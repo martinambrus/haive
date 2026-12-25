@@ -49,10 +49,9 @@ import {
 import {
   extractMarkdownSections,
   extractCodeSections,
-  chunkSection,
+  chunkSections,
   capChunks,
   fileBudget,
-  contextHeader,
   type RagChunk,
 } from '../onboarding/_rag-chunkers.js';
 import { warmOllamaModel, vectorLiteral } from '../onboarding/_rag-embed.js';
@@ -716,13 +715,7 @@ async function syncRepositoryIndex(
         sourceType === 'code'
           ? extractCodeSections(text, relPath)
           : extractMarkdownSections(text, relPath);
-      const built: RagChunk[] = [];
-      for (const section of sections) {
-        built.push(
-          ...chunkSection(section, { header: contextHeader(relPath, section.breadcrumb) }),
-        );
-      }
-      const { chunks, dropped } = capChunks(built, budget.maxChunks);
+      const { chunks, dropped } = capChunks(chunkSections(relPath, sections), budget.maxChunks);
       if (dropped > 0) {
         ctx.logger.warn(
           { relPath, kept: chunks.length, dropped },
