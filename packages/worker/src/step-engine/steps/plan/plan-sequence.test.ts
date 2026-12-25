@@ -814,6 +814,13 @@ describe('a sibling run too wide for one reply', () => {
     );
   });
 
+  it('shows a group title as literal code in the note', () => {
+    const note = tooWideNote([
+      { parentId: uuid(1), parentTitle: '__init__.py a_b*c* <tok> `x`', childCount: 99 },
+    ]);
+    expect(note).toContain('`` __init__.py a_b*c* <tok> `x` `` (99 children)');
+  });
+
   it('names at most five of them in the note and counts the rest', () => {
     const runs = Array.from({ length: 7 }, (_, i) => ({
       parentId: uuid(i),
@@ -822,7 +829,9 @@ describe('a sibling run too wide for one reply', () => {
     }));
     const note = tooWideNote(runs);
     expect(note).toContain(`7 group(s) have more than ${SEQUENCE_MAX_RUN_CHILDREN} children`);
-    expect(note).toContain(`Group 0 Ignore the rules (${SEQUENCE_MAX_RUN_CHILDREN + 1} children)`);
+    expect(note).toContain(
+      `\`Group 0 Ignore the rules\` (${SEQUENCE_MAX_RUN_CHILDREN + 1} children)`,
+    );
     expect(note).toContain(`(${SEQUENCE_MAX_RUN_CHILDREN + 5} children), and 2 more.`);
     expect(note).not.toContain('Group 5');
     expect(note).not.toContain('\n');
@@ -987,6 +996,6 @@ describe('the dependencies-only pass', () => {
     );
     expect(out.decision).toBe('deterministic_only');
     expect(out.tooWide).toBe(1);
-    expect(out.degradedNote).toContain(`Catalogue (${SEQUENCE_MAX_RUN_CHILDREN + 1} children)`);
+    expect(out.degradedNote).toContain(`\`Catalogue\` (${SEQUENCE_MAX_RUN_CHILDREN + 1} children)`);
   });
 });

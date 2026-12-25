@@ -5,6 +5,7 @@ import {
   isTransientCliFailure,
   isTransientProviderApiError,
 } from '../queues/cli-exec/failure-class.js';
+import { codeLine } from './markdown-literal.js';
 import type { AgentMiningResult } from './step-definition.js';
 
 /** What a fan-out step actually got back for one named agent.
@@ -90,8 +91,10 @@ export function miningLossNote(
   if (lost.length === 0) return undefined;
   const named = lost.slice(0, LOSS_NOTE_AGENTS).map((r) => {
     const reason = r.errorMessage?.trim().replace(/\s+/g, ' ');
-    const id = r.agentTitle?.trim() || r.agentId;
-    return reason ? `${id} (${reason.slice(0, LOSS_NOTE_REASON_CHARS)})` : `${id} (no output)`;
+    const id = codeLine(r.agentTitle?.trim() || r.agentId);
+    return reason
+      ? `${id} (${codeLine(reason.slice(0, LOSS_NOTE_REASON_CHARS))})`
+      : `${id} (no output)`;
   });
   const elided = lost.length - named.length;
   const tail = elided > 0 ? `, and ${elided} more` : '';

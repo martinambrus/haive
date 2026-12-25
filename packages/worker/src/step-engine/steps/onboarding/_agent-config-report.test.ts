@@ -791,4 +791,169 @@ describe('agent config report', () => {
       expect(report.partial).toBe(true);
     }
   });
+
+  const hexToken = () => randomBytes(16).toString('hex');
+  const mcpArgs = (args: string[]) =>
+    extractAgentConfigReport([
+      input('.mcp.json', { mcpServers: { demo: { command: 'node', args } } }),
+    ]);
+  const shownArgs = (report: ReturnType<typeof extractAgentConfigReport>) =>
+    JSON.parse(entries(report, 'mcp')[0]!.detail).args as string;
+  const urlForms: Array<[string, (t: string) => string, string]> = [
+    ['protocol-relative', (t) => `//host.example/${t}`, '//host.example'],
+    ['protocol-relative IP', (t) => `//192.168.0.1:8080/${t}`, '//192.168.0.1:8080'],
+    ['mailto', (t) => `mailto:${t}@host.example`, '[withheld]'],
+    ['mailto with a pipe', (t) => `mailto:${t}@host.example|sh`, '[withheld]|sh'],
+    ['JSON-escaped', (t) => `https:\\/\\/host.example\\/${t}`, 'https:\\/\\/host.example'],
+    ['userinfo with password', (t) => `user:${t}@db.example.com/x`, 'db.example.com'],
+    ['userinfo before a path', (t) => `${t}@host.example.com/x`, 'host.example.com'],
+    ['query without scheme', (t) => `hooks.example.com/x?sig=${t}`, 'hooks.example.com'],
+    ['query with a pipe', (t) => `api.example.com/v1?sig=${t}|sh`, 'api.example.com [withheld]'],
+  ];
+
+  it.each(urlForms)('T905 cuts a %s URL in MCP args', (_name, arg, shown) => {
+    const token = hexToken();
+    const report = mcpArgs([arg(token)]);
+    expect(shownArgs(report)).toBe(shown);
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each(urlForms)('T905 cuts a %s URL in a stored MCP preview', (_name, arg, expected) => {
+    const token = hexToken();
+    const report = mcpArgs([]);
+    report.entries[0]!.detail = JSON.stringify({
+      name: 'demo',
+      args: `${arg(token)}\\u000apublic`,
+    });
+    const shown = sanitizeAgentConfigReport(report);
+    expect(shownArgs(shown)).toBe(`${expected}\\u000apublic`);
+    for (const sink of [shown.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
+  });
+
+  it.each([
+    'github.com/mark3labs/mcp-filesystem-server@latest',
+    'ghcr.io/github/github-mcp-server:0.2.1',
+    'admin@example.com',
+    '@scope/pkg@1.2.3',
+    'git@github.com:org/repo.git',
+    './node_modules/.bin/x',
+    '//tmp/foo/bar',
+  ])('T905 leaves %s visible', (arg) => {
+    expect(shownArgs(mcpArgs([arg]))).toBe(arg);
+  });
+
+  it.each([';a:', '(a.io/', 'a.', '//a.', '\\/'])(
+    'T905 returns on a long adversarial argument of repeated %s',
+    (part) => {
+      const token = hexToken();
+      const long = part.repeat(Math.ceil(160_000 / part.length));
+      const report = mcpArgs([`//host.example/${token}`, long]);
+      expect(shownArgs(report).startsWith('//host.example\\u000a')).toBe(true);
+      expect(JSON.stringify(report)).not.toContain(token);
+    },
+  );
+
+  const mcpDetail = (definition: unknown) => {
+    const report = extractAgentConfigReport([
+      input('.mcp.json', { mcpServers: { demo: definition } }),
+    ]);
+    return { report, detail: JSON.parse(entries(report, 'mcp')[0]!.detail) };
+  };
+
+  it.each([
+    ['a whole URL env value', (t: string) => `https://${t}.Example.com/some/path`],
+    ['an upper-case host label', (t: string) => `Ab${t}`],
+  ])('T905 keeps %s out of the MCP url field', (_name, make) => {
+    const token = randomBytes(16).toString('hex');
+    const value = make(token);
+    const url = value.startsWith('https:') ? value : `https://${value}.example.com/x`;
+    const { report, detail } = mcpDetail({ url, env: { HOOK: value } });
+    expect(detail.url).toContain('[env value]');
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink).toLowerCase()).not.toContain(token);
+  });
+
+  it('T905 cuts URLs in MCP cwd, type and transport', () => {
+    const token = randomBytes(16).toString('hex');
+    const url = `https://host.example/${token}`;
+    const { report, detail } = mcpDetail({ cwd: url, type: url, transport: url });
+    for (const field of ['cwd', 'type', 'transport'])
+      expect(detail[field]).toBe('https://host.example');
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    // An env URL repeated there arrives cut, and still counts as the env value.
+    expect(mcpDetail({ cwd: url, env: { HOOK: url } }).detail.cwd).toBe('[env value]');
+  });
+
+  it('T905 cuts URLs in stored MCP cwd, type and transport', () => {
+    const token = randomBytes(16).toString('hex');
+    const url = `https://host.example/${token}`;
+    const { report } = mcpDetail({ command: 'node' });
+    report.entries[0]!.detail = JSON.stringify({
+      name: 'demo',
+      cwd: url,
+      type: url,
+      transport: url,
+    });
+    const shown = sanitizeAgentConfigReport(report);
+    expect(JSON.parse(shown.entries[0]!.detail)).toEqual({
+      name: 'demo',
+      cwd: 'https://host.example',
+      type: 'https://host.example',
+      transport: 'https://host.example',
+    });
+    expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
+  });
+
+  it('T905 replaces env values in rules paths and note paths', () => {
+    const value = randomBytes(8).toString('hex');
+    const inputs = [
+      input('.claude/settings.json', { env: { PROJECT: value } }),
+      { path: `docs/${value}/CLAUDE.md`, bytes: null },
+      { path: `${value}/.claude/settings.json`, bytes: Buffer.from('{') },
+      { path: `${value}/.gemini/settings.json`, bytes: null },
+    ];
+    const report = extractAgentConfigReport(inputs);
+    expect(entries(report, 'rules').map((e) => e.source)).toEqual(['docs/[env value]/CLAUDE.md']);
+    expect(report.notes).toEqual([
+      { source: '[env value]/.claude/settings.json', reason: 'malformed' },
+      { source: '[env value]/.gemini/settings.json', reason: 'unreadable' },
+    ]);
+    for (const sink of [report, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(value);
+    // A config source path loses another CLI's values too.
+    const other = extractAgentConfigReport([
+      inputs[0]!,
+      input(`${value}/.gemini/settings.json`, { tools: { allowed: ['echo'] } }),
+    ]);
+    expect(entries(other, 'permissions')[0]!.source).toBe('[env value]/.gemini/settings.json');
+    const spent = extractAgentConfigReport(inputs, undefined, { maxEnvReplacementWork: 0 });
+    expect(entries(spent, 'rules').map((e) => e.source)).toEqual(['[withheld]']);
+    expect(JSON.stringify(spent)).not.toContain(value);
+  });
+
+  it('T905 derives env forms once per CLI, not once per source', () => {
+    const value = randomBytes(8).toString('hex');
+    const toLowerCase = String.prototype.toLowerCase;
+    let derived = 0;
+    String.prototype.toLowerCase = function (this: string) {
+      if (String(this) === value) derived++;
+      return toLowerCase.call(this);
+    };
+    try {
+      extractAgentConfigReport([
+        input('.claude/settings.json', { env: { COPY: value } }),
+        input('a/.claude/settings.json', {}),
+        input('b/.claude/settings.local.json', {}),
+      ]);
+    } finally {
+      String.prototype.toLowerCase = toLowerCase;
+    }
+    expect(derived).toBe(1);
+  });
 });

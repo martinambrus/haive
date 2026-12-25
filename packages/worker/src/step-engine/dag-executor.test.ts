@@ -736,6 +736,21 @@ describe('06c-dag-execute apply: an issue dropped from the merge is disclosed', 
     expect(out.degradedNote).not.toContain('ISSUE-001');
   });
 
+  it('shows the issue key and the reason as literal code', async () => {
+    const out = await dagExecuteStep.apply(
+      applyCtx({ id: 'p1' }, [
+        {
+          issueKey: 'ISSUE_*1*',
+          resolution: 'skipped',
+          errorMessage: 'no __init__.py <tok>\nback`tick',
+          concerns: null,
+        },
+      ]),
+      { detected } as Parameters<typeof dagExecuteStep.apply>[1],
+    );
+    expect(out.degradedNote).toContain('`ISSUE_*1*` (``no __init__.py <tok> back`tick``)');
+  });
+
   it('reports the plain counts when the plan row is gone', async () => {
     const out = await dagExecuteStep.apply(applyCtx(undefined, []), {
       detected,

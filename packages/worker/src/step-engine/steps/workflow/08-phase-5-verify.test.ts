@@ -64,6 +64,7 @@ import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard
 import {
   buildUnverifiedNote,
   buildVerifyDegradedNote,
+  declinedConfigsSentence,
   buildVerifyCommand,
   ddevSlot,
   resolveSlots,
@@ -487,7 +488,9 @@ describe('buildUnverifiedNote', () => {
       ['core/package.json (Drupal core)', 'core/phpunit.xml.dist (Drupal core)'],
     );
     expect(note).toContain('the repository root');
-    expect(note).toContain('core/package.json (Drupal core), core/phpunit.xml.dist (Drupal core)');
+    expect(note).toContain(
+      '`core/package.json (Drupal core)`, `core/phpunit.xml.dist (Drupal core)`',
+    );
     expect(note).toContain("only the project's own root tooling");
   });
 
@@ -550,6 +553,19 @@ describe('buildUnverifiedNote', () => {
 // This step's fixLoop routes ANY failing check back to implementation, so an environment
 // failure it cannot name burns a whole round on something no agent can repair — the same
 // failure 08b's guard exists for.
+describe('degraded note data is literal', () => {
+  it('shows the repair command as code', () => {
+    const note = buildVerifyDegradedNote({ reason: 'r', repair: 'fix __init__.py `now`' }, '');
+    expect(note).toContain('Repair with: `` fix __init__.py `now` ``');
+  });
+
+  it('shows each declined config as code', () => {
+    expect(declinedConfigsSentence(['a_b*c*/__init__.py', '<tok>`x'])).toContain(
+      'not used: `a_b*c*/__init__.py`, ``<tok>`x``.',
+    );
+  });
+});
+
 describe('buildVerifyDegradedNote', () => {
   const blocker = {
     reason: 'the browser binaries are not installed',
@@ -1716,7 +1732,7 @@ process.exitCode = run.exit;
           note: 'lint verdict unscoped: phpcs wrote no report',
         });
         expect(out.passed).toBe(false);
-        expect(out.degradedNote).toContain('lint verdict unscoped: phpcs wrote no report');
+        expect(out.degradedNote).toContain('`lint verdict unscoped: phpcs wrote no report`');
         expect(evaluate(out)?.diagnosis).toBe(
           '### lint failed (`vendor/bin/phpcs`)\nFILE: src/a.php\nFOUND 1 ERROR',
         );
@@ -2137,6 +2153,6 @@ describe('buildVerifyDegradedNote without a repair command', () => {
 
   it('keeps the wording of a blocker that has a repair', () => {
     const note = buildVerifyDegradedNote({ reason: 'r', repair: 'fix it' }, '');
-    expect(note).toContain('no fix round can repair this. Repair with: fix it');
+    expect(note).toContain('no fix round can repair this. Repair with: `fix it`');
   });
 });

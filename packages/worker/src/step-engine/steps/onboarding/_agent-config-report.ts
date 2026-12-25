@@ -261,16 +261,40 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
-// A URL inside an argument keeps only its HTTP(S) origin: path, query and userinfo can carry a token.
-const ARG_URL = /(?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/(?:\[env value\]|\S)*/gi;
+// A URL inside an argument keeps only its scheme and authority: path, query and userinfo can carry a
+// token. A scheme-less `host/path` stays, since Go modules and container images are named that way.
+const SLASHES = String.raw`(?:\\*\/){2}`; // `//`, also JSON-escaped `\/\/`
+const HOST = String.raw`(?:(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?`;
+const REST = String.raw`(?:\[env value\]|\S)*`;
+// Where a URL written without a scheme can start.
+const WORD_START = String.raw`(?<![^\s"'\x60=(){}\[\],;|&<>])`;
+const URL_LIKE = new RegExp(
+  [
+    String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
+    // stops at shell syntax, so a pipe glued to the address stays visible
+    String.raw`(?<![a-z0-9+.-])mailto:(?:\[env value\]|(?!&&|\$\()[^\s|;<>\x60])*`,
+    String.raw`${WORD_START}${SLASHES}(?:[^\s/\\@"'=]{1,256}@)?${HOST}(?![\w.-])${REST}`,
+    // userinfo without a scheme: with a password, or before a path (an email or `pkg@1.2.3` is neither)
+    String.raw`${WORD_START}[^\s/\\@:"'=(){}\[\],;|&<>\x60]{1,256}(?::[^\s/\\@"']{0,256}@${HOST}(?![\w.-])|@${HOST}(?=[/?#]))${REST}`,
+    // a path with a query and no scheme
+    String.raw`${WORD_START}${HOST}\/[^\s?#"']{0,2048}\?[\w.%~-]{1,256}=${REST}`,
+  ].join('|'),
+  'gi',
+);
+const SCHEME = new RegExp(String.raw`^[a-z0-9+.-]*:${SLASHES}`, 'i');
+const RELATIVE = new RegExp(`^${SLASHES}`);
 // Already just scheme and authority. A replayed preview can hold `[env value]` there, which does not parse.
-const BARE_ORIGIN =
-  /^https?:\/\/(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$/i;
+const BARE_ORIGIN = new RegExp(
+  String.raw`^https?:${SLASHES}(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$`,
+  'i',
+);
 function originsOnly(value: string): string {
-  return value.replace(ARG_URL, (url) => {
+  return value.replace(URL_LIKE, (url) => {
     if (BARE_ORIGIN.test(url)) return url;
-    if (endpointPreview(url) === WITHHELD) return WITHHELD;
-    const start = url.indexOf('://') + 3;
+    if (/^mailto:/i.test(url)) return WITHHELD;
+    const scheme = SCHEME.exec(url)?.[0];
+    if (scheme && endpointPreview(url) === WITHHELD) return WITHHELD;
+    const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
     const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
     // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
     const at = authority.lastIndexOf('@') + 1;
@@ -315,6 +339,7 @@ export function extractAgentConfigReport(
   inputs: ToolingInput[],
   mirror?: unknown,
   overrides: Partial<Limits> = {},
+  unread: AgentConfigReport['notes'] = [],
 ): AgentConfigReport {
   const limits = limitsWith(overrides);
   const report = emptyReport();
@@ -326,6 +351,8 @@ export function extractAgentConfigReport(
   if (held === null) note(report, 'hold-unavailable');
   let totalBytes = 0;
   const fallbackSafe = sanitizer(report, limits, []);
+  // Noted after the entries, once every env value is known and previews had the budget first.
+  const skipped: AgentConfigReport['notes'] = [];
   // Parse every source before emitting any: a preview must see the env values of its whole CLI.
   const sources: Array<{
     input: ToolingInput;
@@ -355,14 +382,14 @@ export function extractAgentConfigReport(
       continue;
     }
     if (input.bytes === null) {
-      note(report, 'unreadable', fallbackSafe(input.path));
+      skipped.push({ source: input.path, reason: 'unreadable' });
       continue;
     }
     if (
       input.bytes.length > limits.fileBytes ||
       input.bytes.length > limits.totalBytes - totalBytes
     ) {
-      note(report, 'oversized', fallbackSafe(input.path));
+      skipped.push({ source: input.path, reason: 'oversized' });
       continue;
     }
     totalBytes += input.bytes.length;
@@ -370,35 +397,51 @@ export function extractAgentConfigReport(
     try {
       raw = boundedJson(input.bytes, limits);
     } catch (error) {
-      note(
-        report,
-        error instanceof ToolingCaptureError && error.reason === 'bounds' ? 'depth' : 'malformed',
-        fallbackSafe(input.path),
-      );
+      const tooDeep = error instanceof ToolingCaptureError && error.reason === 'bounds';
+      skipped.push({ source: input.path, reason: tooDeep ? 'depth' : 'malformed' });
       continue;
     }
     for (const value of envValues(raw)) cliValues[cliOf(input.path)].add(value);
     sources.push({ input, kind, raw });
   }
-  for (const { input, kind, raw } of sources) {
-    if (!raw) {
-      if (report.entries.length >= limits.maxEntries) {
-        report.omittedEntries++;
-        report.partial = true;
-      } else
-        report.entries.push({ kind: kind as Kind, source: fallbackSafe(input.path), detail: '' });
-      continue;
-    }
-    const values = [...cliValues[cliOf(input.path)]];
-    const sanitize = sanitizer(report, limits, values, false, envBudget);
-    const replaceEnv = envReplacer(values, envBudget);
+  // A path belongs to no CLI, so it loses the env values of all of them.
+  const allValues = new Set(Object.values(cliValues).flatMap((set) => [...set]));
+  const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
+  // Env forms are derived once per CLI: every source of a CLI shares them, and deriving them again
+  // for each source of a repository with many values and sources blocks the worker for seconds.
+  const envForms = new Map<string, { values: string[]; execution: string[]; url: string[] }>();
+  const envFormsOf = (cli: keyof typeof cliValues) => {
+    const known = envForms.get(cli);
+    if (known) return known;
+    const values = [...cliValues[cli]];
     // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
     // cut. Match that form too, or its host shows.
     const cuts = values
       .map(originsOnly)
       .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
-    const replaceExecution = envReplacer([...values, ...cuts], envBudget);
-    const source = sanitize(input.path);
+    // The url field shows an origin with a lowercased host, so match env values in those forms too.
+    const urlForms = values
+      .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
+      .filter((form) => form !== WITHHELD && form.length >= 8);
+    const url = [...new Set([...values, ...urlForms])];
+    const forms = { values, execution: [...values, ...cuts], url };
+    envForms.set(cli, forms);
+    return forms;
+  };
+  for (const { input, kind, raw } of sources) {
+    if (!raw) {
+      if (report.entries.length >= limits.maxEntries) {
+        report.omittedEntries++;
+        report.partial = true;
+      } else report.entries.push({ kind: kind as Kind, source: pathSafe(input.path), detail: '' });
+      continue;
+    }
+    const forms = envFormsOf(cliOf(input.path));
+    const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
+    const replaceEnv = envReplacer(forms.values, envBudget);
+    const replaceExecution = envReplacer(forms.execution, envBudget);
+    const replaceUrl = envReplacer(forms.url, envBudget);
+    const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
     const safe = (value: string) => (full() ? '' : sanitize(value));
@@ -537,24 +580,21 @@ export function extractAgentConfigReport(
           }
           for (const field of ['command', 'url', 'type', 'transport', 'cwd', 'args'])
             if (typeof detail[field] === 'string') {
-              const previewSafe =
-                executionReplaced && (field === 'command' || field === 'args')
-                  ? fallbackSafe
-                  : safe;
-              // The args path already cut its URLs, before env replacement.
-              detail[field] = previewSafe(
-                field === 'command' && !executionReplaced
-                  ? full()
-                    ? ''
-                    : replaceExecution.replace(originsOnly(detail[field]))
-                  : detail[field],
-              );
+              // The args path already cut the URLs in command and args, before env replacement.
+              const cut = executionReplaced && (field === 'command' || field === 'args');
+              let shown = detail[field];
+              if (field === 'url') shown = full() ? '' : replaceUrl.replace(shown);
+              else if (field !== 'args' && !cut)
+                shown = full() ? '' : replaceExecution.replace(originsOnly(shown));
+              detail[field] = (cut ? fallbackSafe : safe)(shown);
             }
           add('mcp', detail);
           env(definition.env, { scope: 'mcp', name: detail.name! });
         }
     }
   }
+  for (const { source, reason } of [...skipped, ...unread])
+    note(report, reason, source && pathSafe(source));
   return report;
 }
 
@@ -687,9 +727,7 @@ export async function scanAgentConfigReport(
   const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
   omittedFiles += Math.max(0, listed.length - room);
   inputs.push(...listed.slice(0, room));
-  const report = extractAgentConfigReport(inputs, mirror, limits);
-  const safe = sanitizer(report, limits, []);
-  for (const failure of failures) note(report, failure.reason, safe(failure.source));
+  const report = extractAgentConfigReport(inputs, mirror, limits, failures);
   report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;
   if (omittedFiles) report.partial = true;
@@ -754,7 +792,10 @@ export function sanitizeAgentConfigReport(
           } else if (typeof value === 'string') {
             let shown = key === 'url' ? endpointPreview(value) : value;
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
-            if (entry.kind === 'mcp' && (key === 'command' || key === 'args'))
+            if (
+              entry.kind === 'mcp' &&
+              ['command', 'args', 'cwd', 'type', 'transport'].includes(key)
+            )
               shown = shown
                 .split(/(\\u(?:000[9a-d]|202[89]))/)
                 .map((part, i) => (i % 2 ? part : originsOnly(part)))
@@ -789,7 +830,7 @@ const NOTE_TEXT: Record<Reason, string> = {
   'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
   'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
   'env-replacement-budget':
-    'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values are withheld.',
+    'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values, and unfinished paths, are withheld.',
 };
 export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
   const report = sanitizeAgentConfigReport(detected);

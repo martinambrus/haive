@@ -421,7 +421,9 @@ describe('gate-2 status summary', () => {
     });
     const r = row(d, 'Tests / lint / typecheck');
     expect(r?.body).toContain('the repository root');
-    expect(r?.body).toContain('core/phpcs.xml.dist (Drupal core), core/package.json (Drupal core)');
+    expect(r?.body).toContain(
+      '`core/phpcs.xml.dist (Drupal core)`, `core/package.json (Drupal core)`',
+    );
     expect(r?.body).toContain("only the project's own root tooling");
   });
 

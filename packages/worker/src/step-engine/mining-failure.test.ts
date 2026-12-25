@@ -47,12 +47,19 @@ describe('miningLossNote', () => {
   });
 
   it('says "no output" rather than nothing when the failure carried no diagnosis', () => {
-    expect(miningLossNote('specialist', [failed('gone', null)])).toContain('gone (no output)');
+    expect(miningLossNote('specialist', [failed('gone', null)])).toContain('`gone` (no output)');
   });
 
   it('is a banner, not a log: a huge stderr cannot push the sentence off the page', () => {
     const note = miningLossNote('specialist', [failed('gone', 'x'.repeat(5000))])!;
     expect(note.length).toBeLessThan(400);
+  });
+
+  it('shows the agent and its reason as literal code', () => {
+    const note = miningLossNote('specialist', [
+      failed('a_b*c*', 'Traceback in __init__.py: <tok>\nback`tick'),
+    ]);
+    expect(note).toContain('`a_b*c*` (``Traceback in __init__.py: <tok> back`tick``)');
   });
 
   it('elides past the first few agents rather than listing a whole fan-out', () => {
