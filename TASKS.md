@@ -2135,7 +2135,7 @@ Found by the ECC P1.1 reviews (PR #1456). All in `packages/worker/src/step-engin
 
 ### T847 · FNF[ECC-P1B]: test-quality lens leftovers (+3)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:44Z · (in review as PR 1662 with T848: item 3 and both seat listings fixed; the upgrade-offer design item parked: recording what 06_5 offered needs a design; owner rule 2026-11-14; three new items below) · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
+status: open (the three new items below only) · item 3 and both seat listings DONE 2026-12-25 PR #1662 (`2b303950b`, by TASKS_02); the upgrade-offer design item [parked: diminishing returns] 2026-12-25 (recording what 06_5 offered needs a design; owner rule 2026-11-14) · items 1, 2 and 4 below DONE 2026-12-24 (#1640 `7467fc5a6`, installed 17:16Z by pull + `pnpm docker libs` at idle, backups -pre-1640; built by a Sonnet driver, judged by the session; review fix in the same PR: every 08c reviewer prompt now says its JSON reply contract applies regardless of a repository agent definition, since all six reviewer specs prescribe a YAML output section) · the 08d adversary seats item below DONE 2026-12-24 (#1641 `2317b722c`, installed 17:44Z, backups -pre-1641; made directly by the session) · open: item 3 (unverified hesitation), the refuter / PoC-verifier seats and the upgrade-offer design item at the end of this entry · kind: fix bundle · priority: P4
 
 Found by the ECC P1.2 reviews (test-quality lens, enterprise only; merged as #1457, 56394df8e). The original severity-conflict item was fixed in #1457 after the Greptile P2; its successor (the persona's positional "closing severity note" reference) was fixed in #1459 (f50c2b56a), which made the reference non-positional.
 
@@ -2155,16 +2155,6 @@ Added 2026-12-25 (T848/T847 driver, PR 1662), PRE-EXISTING, low; paths under `wo
 - `05-phase-0b5-spec-quality.ts` ~:783: the re-review omits `dimensionScopeLines`, so a narrowed dimension set binds only the first pass.
 - `08c-code-review.ts` ~:1705, `08d-adversarial-qa.ts` ~:1183, ~:1280: the single generic refuter or verifier (fewer than 3 lenses) has no seat, so no CLI picker.
 - `08d-adversarial-qa.ts` ~:937: 08d is skipped at QA level none or unset, yet the upcoming list offers its verifier seats (pinned by `api/test/upcoming-cli-steps.test.ts` ~:172, #1641).
-
-### T848 · FNF[ECC-P1C]: pre-report gate leftovers (+3)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:04Z · last: 2026-12-24T23:44Z · (in review as PR 1662 with T847: all three fixed; 07b's doc round now also blocks on an undisclosed data-exposing weakness and a misleading omission) · kind: fix · found: ECC P1.3 reviews (PR #1459, 2026-12-16) · priority: P4
-
-Found by the ECC P1.3 reviews (pre-report gate in the 07b, 08c and 08d reviewer prompts, `steps/_pre-report-gate.ts`).
-
-- 04a spec audit, 05 spec quality, 08c2 code audit and the DAG node reviewer emit findings with no pre-report gate (`04a-spec-audit.ts` ~:83, `05-phase-0b5-spec-quality.ts` ~:529, `08c2-code-audit.ts` ~:69, `dag-executor.ts` ~:1256). PRE-EXISTING, outside the plan item's three steps. Fix: a `preReportGate({ severity, outOfScope })` call in each, with a severity sentence and routing line true for that step (04a/08c2 are report-only, so their severity sentence must not say "blocks").
-- The 08c out-of-scope routing sentence carries the security reviewer's `in_scope: "no"` clause into all six reviewers (`08c-code-review.ts` ~:771). True and harmless, cosmetic noise. Fix: pass the security clause only from `buildSecurityPrompt`.
-- The 07b documentation validator's severity sentence covers only the protocol's explicit rule (a claim a reader would act on); the protocol also files an undisclosed security risk (Step 4) and omissions as issues with no severity rule of their own (`07b-phase-4-validate.ts` ~:512-530, ~:650). PRE-EXISTING gap in the doc protocol. Fix: give those two issue kinds a severity rule in the protocol, then mirror it in the gate sentence.
 
 ### T849 · FNF[ECC-P1D]: peer dimension-check leftovers (+3)
 
@@ -2213,12 +2203,6 @@ status: open · kind: ci · repo: haive-module-translator · found: PR #41 timeo
 The `schema` job (`.github/workflows/schema.yml`, `timeout-minutes: 60`) took 38 to 58 minutes over its last 13 runs and was cancelled at 60.3 minutes on PR #41 (run 49649351843, in the anchored-ingest step), costing a one-hour re-run. Raise the cap (90) or split the job (DB suite vs anchored ingest + check:host). Ride on the next module PR rather than a PR of its own, since each module PR pays a full schema run.
 
 2026-12-24: GitHub has not started this repository's Actions jobs since 2026-12-18 because of the account's spending limit; local checks stand in. The cap matters again once Actions run.
-
-### T838 · FNF[T824] · grok percentage compaction: leftovers after the build (+3)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:37Z · (in review as PR 1660 with T813: items 1 (a form warning, no runtime gate), 2 and 3 fixed; the grok 1.0.112 binary and grammar checks parked) · kind: fix · found: T824 xhigh review (2026-12-15) · priority: P4
-
-Connected, all low, none blocking T824's PR. (1) Older grok pins (runnable floor 0.2.116, `shared/src/cli-providers/install-metadata.ts` ~:191-193) may ignore `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`, yet the run still records `autoCompactPercent` and the badge divides by `W*P/100`: add a version gate or a form warning below the verified 1.0.94. Also above it: a new grok row's image installs grok 1.0.112 (seen 2026-12-15 in the live check; the owner's row is on 1.0.94), whose env support is unverified; check `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` in a 1.0.112 binary. (2) The grok badge scales the 256,000 static fallback window (`worker/src/.../context-windows.ts` ~:32-33), so with a percent it is an estimate of an estimate; the task-page tooltip should say "estimated". (3) `autoCompactEnv` (`worker/src/cli-adapters/base-adapter.ts` ~:206-208) does not range-check the column at runtime: a hand-edited `0` is emitted as `"0"` but records nothing, so that run shows the observed-compaction label; skip emission outside 1..100. Third-party, unmeasured: grok's env-first precedence, integer-only grammar, what `0` does, and whether the percent is of the model's context window (`docs/architecture/cli-adapters.md` ~:123); re-measure on a newer grok binary.
 
 ### T823 · FNF[T820] · call-budget form: leftovers after T820 (+5)
 
@@ -2371,7 +2355,7 @@ Slice 1 of `docs/plans/cross-task-claims.md` (read-only claims, PR #1432; topic 
 
 ### T813 · FNF[ACW] · auto-compact window leftovers after #1430 (+6)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-24T23:37Z · (in review as PR 1660 with T838: items 2 and 4 fixed; 1, 3, 5, 6 parked as diminishing returns; two new items 7, 8 below) · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
+status: open (items 7, 8 only) · items 2 and 4 DONE 2026-12-25 PR #1660 (`9bf3156e6`, by TASKS_02); 1, 3, 5, 6 [parked: diminishing returns] 2026-12-25 · kind: fix · found: ACW-1 reviews and the 2026-12-13 measurement · priority: P4
 
 #1430 (66e50a408, migration 0258) shipped the per-provider auto-compact window. Open items:
 
@@ -2608,20 +2592,6 @@ status: [parked: diminishing returns] 2026-11-28 (owner rule 2026-11-14: trivial
 4. The relink route derives the git cwd from its pre-transaction read while the final compare checks only the in-transaction row; a move between the two is not compared (review L2).
 5. `reconcileRemote` reaches its pending-intent probe only when SKIP LOCKED finds the row `FOR UPDATE` locked (delete/admission), since a relink hold no longer blocks it (review L5).
 6. The deadlock-freedom of the final upgrade is probed for one interleaving in the committed control (S1); the lock-only NO KEY UPDATE third party (S3) was probed by the reviewer but is not pinned.
-
-### T789 · FNF[global-kb-deadline-leftovers] · leftovers of the T630 global KB deadlines and the step-08 re-route journal
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:41Z · last: 2026-12-25T00:10Z · (in review as PR 1666: a Retry of 08/11 no longer purges person-edited global KB drafts, and 09_6_4 skips edited drafts; re-triaged on main, ledger `.claude/tmp/TASKS02-1224/T789/`: 1, 5, 6, 9 and the pending-bodies note DROPPED as documented, fixed by #1408 or by design; 2, 3, 4, 7, 8, the two-Retries and crash-window losses and the journal-path link [parked: diminishing returns] (wrong message only, self-healing at boot, latent, fails safe; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); T910 filed) · was: 2026-11-28: PR1 DONE, merged #1408 (3ba563d56) and live: items 5, 6, 9 (consumed re-routes stay out of a Retry, with a live successor chain; the journal is pruned after a successful apply; an unusable journal is set aside). Leftovers, lows: two explicit Retries of a finished step 08 before step 12 lose the consumed paths from removedPaths; a crash between finish() and the done-write loses them the same way; FNF 1-7, 9-11 of the driver report (pending draft bodies stay in the journal, purge of admin-edited promoted drafts, link at the journal path blocks for good); was: open · kind: fix · found: T630 reviews 1 and 2 (#1390) 2026-11-27 · priority: P3
-
-1. Bounded global KB callers run with `fetch_types: false` (shared `global-kb/client.ts` ~:143), so a JS array bind would fail with 22P02. No touched caller binds one today; nothing prevents a future one. Add a control or a lint note.
-2. `rethrowIfGlobalKbTimeout` and the `runWithGlobalKb` catch classify by code, so an ETIMEDOUT or 57014 from non-KB work inside the callback (an Ollama fetch, the main database) is relabelled `GLOBAL_KB_DEADLINE` with no budget in its message. Misattribution only.
-3. `recomputeAliasedTopicKeys` (worker `data-migrations.ts` ~:794) returns when the KB is disabled, and nothing re-runs it when the KB is enabled later until the next boot.
-4. Sync job concurrency 2 with a 60-minute budget: two long syncs hold both slots and the 5-minute reconcile and the daily purge queue behind them for up to an hour. Not new (sync was unbounded) and no overlap hazard, but the reconcile cadence is not 5 minutes under load.
-5. The re-route recovery journal (`.haive/kb-reroute-recovery/<sha256(taskId)>.json`) is never pruned (success, reset, task end), keeps one full original body per re-routed file per task, and is readable by sandboxed agents (the bodies were already in the local KB file).
-6. An explicit Retry of step 08 after success restores every moved file locally from the journal although its global entry now exists.
-7. The web shows the `global_kb_config_outcome_unknown` 503 as plain error text in the config message slot and does not reload the form; a manual reload shows the saved state.
-8. A timeout-class classify error (57014, ETIMEDOUT, CONNECT_TIMEOUT, the 60 s deadline) still aborts the later reconcile sweep stages; pinned by a control, bounded, no worse than before.
-9. A journal that cannot be read or validated (corrupt or planted) is kept and blocks local deletion for that task's step-08 runs until a person removes or repairs it; re-routed files then stay local as well as promoted.
 
 ### T788 · FNF[checkout-suspend-leftovers] · leftovers of the T780 stop + warn checkout replacement
 
@@ -4833,6 +4803,12 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T838 — grok percentage compaction leftovers: items 1 (a form warning, no runtime gate), 2 and 3 fixed; the estimated-window tooltip ties to the saved window, not only the peak; the grok 1.0.112 binary and grammar checks [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change) — PR #1660 with T813 (`9bf3156e6`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 28/28; shared touched
+
+T848 — pre-report gate leftovers: all three fixed; 07b's doc round also blocks on an undisclosed data-exposing weakness and a misleading omission — PR #1662 with T847 (`2b303950b`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (the step-role ratchet pins the new panel-seat readers); shared touched
+
+T789 — global KB deadline leftovers: a Retry of 08/11 no longer purges person-edited global KB drafts, and 09_6_4 skips edited drafts; 1, 5, 6, 9 and the pending-bodies note dropped (documented, fixed by #1408 or by design); 2, 3, 4, 7, 8, the two-Retries and crash-window losses and the journal-path link [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change); T910 filed — PR #1666 (`d70e8ff3c`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24
 
 T825 — check-tamper observation leftovers after VL-P1: items 3, 4, 7, 10-13 fixed (Pest chains tied to a test call, every Requires attribute of a group, multiline closure ends, variable test names' retries); 5 dropped; 1, 2, 6, 8, 9 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change); table leftovers filed as T901 — PR #1654 (`ec33e4e04`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
