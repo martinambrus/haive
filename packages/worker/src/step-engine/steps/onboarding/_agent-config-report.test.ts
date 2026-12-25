@@ -1460,6 +1460,21 @@ describe('agent config report', () => {
       (t: string) => [`s${t}.bücher.example`, '.example'],
       (t: string) => new URL(`https://s${t}.bücher.example/x`).href,
     ],
+    [
+      'a non-ASCII host written as is',
+      (t: string) => ['bücher.example', `s${t}.bücher.example:443`],
+      (t: string) => `https://s${t}.bücher.example/x`,
+    ],
+    [
+      'a default port written in the url',
+      (t: string) => ['internal.example:443', `s${t}.internal.example:80`],
+      (t: string) => `https://s${t}.internal.example:443/x`,
+    ],
+    [
+      'a longer name than the written host shows',
+      (t: string) => ['bücher.example', `s${t}.bücher.example:443`],
+      (t: string) => `https://a.s${t}.bücher.example/x`,
+    ],
   ])(
     'T926 keeps the MCP url host of an env value with %s beside a value in its origin',
     (_name, make, write) => {
@@ -1470,6 +1485,46 @@ describe('agent config report', () => {
       expect(sanitizeAgentConfigReport(report)).toEqual(report);
     },
   );
+
+  it.each([
+    ['a port it shows', ':8443'],
+    ['a default port as written', ':443'],
+  ])('T926 keeps %s after a non-ASCII env value host', (_name, port) => {
+    const host = `bücher-${hexToken()}.example.com`;
+    const { report, detail } = mcpDetail({ url: `https://${host}${port}/x`, env: { HOOK: host } });
+    expect(detail.url).toBe(`https://[env value]${port}`);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it('T926 keeps a url label that no env value names, however it is written', () => {
+    const host = `h${hexToken()}.example:443`;
+    const { report, detail } = mcpDetail({
+      url: `https://bücher.${host}/x`,
+      env: { HOOK: host },
+    });
+    expect(detail.url).toBe('https://bücher.[env value]');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each([
+    ['opaque values', () => randomBytes(200).toString('hex')],
+    ['hosts with a default port', () => `h${randomBytes(196).toString('hex')}.example:443`],
+  ])('T926 leaves the url field its budget beside %s', (_name, make) => {
+    // Long values and a long path make reading the written host the larger cost, so any other search
+    // charged to the same budget would spend it.
+    const env = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`K${i}`, make()]));
+    const hosts = Array.from({ length: 10 }, (_, i) => `h${i}.host-name.example`);
+    const mcpServers = Object.fromEntries(
+      hosts.map((host, i) => [`s${i}`, { url: `https://${host}/${'p'.repeat(1000)}`, env }]),
+    );
+    const report = extractAgentConfigReport([input('.mcp.json', { mcpServers })], undefined, {
+      maxEnvReplacementWork: 22_000,
+    });
+    expect(report.notes).toEqual([]);
+    expect(entries(report, 'mcp').map((e) => JSON.parse(e.detail).url)).toEqual(
+      hosts.map((host) => `https://${host}`),
+    );
+  });
 
   it('T926 replays a marked host that ends in a colon', () => {
     const [user, host] = [`u${hexToken()}`, `h${hexToken()}`];
