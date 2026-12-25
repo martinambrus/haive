@@ -871,7 +871,12 @@ export function CliProviderForm({
     Object.assign(written, Object.fromEntries(sent));
     cleared.forEach(forget);
 
-    for (const name of removed) {
+    // An endpoint stored as a secret goes last: the api refuses deleting it while a key would follow
+    // it, so removing both lines works in one save.
+    const endpointsLast = [...removed].sort(
+      (a, b) => Number(isEndpointEnvName(a)) - Number(isEndpointEnvName(b)),
+    );
+    for (const name of endpointsLast) {
       if (cleared.includes(name) || held(name)) continue;
       await api.delete(`/cli-providers/${providerId}/secrets/${encodeURIComponent(name)}`);
       forget(name);

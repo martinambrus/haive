@@ -108,6 +108,19 @@ it('keeps a removed key when the move is refused', async () => {
   expect(h.delete).not.toHaveBeenCalled();
 });
 
+it('deletes an endpoint stored as a secret after the keys, which the api requires', async () => {
+  h.get.mockResolvedValue({
+    secrets: [{ secretName: 'ANTHROPIC_BASE_URL' }, { secretName: 'ANTHROPIC_AUTH_TOKEN' }],
+  });
+  await open();
+  secrets('');
+  await save();
+  expect(h.delete.mock.calls.map(([path]) => path)).toEqual([
+    '/cli-providers/provider/secrets/ANTHROPIC_AUTH_TOKEN',
+    '/cli-providers/provider/secrets/ANTHROPIC_BASE_URL',
+  ]);
+});
+
 it('says that a Claude login token is shared, typed again or removed', async () => {
   const shared = /login token is shared/;
   h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });

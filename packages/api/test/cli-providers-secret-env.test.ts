@@ -1239,6 +1239,63 @@ describe('moving where a provider sends its stored key', () => {
     expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(200);
   });
 
+  describe('deleting an endpoint an older version stored as a secret', () => {
+    const remove = (name: string) =>
+      app.request(`/${PROVIDER}/secrets/${name}`, { method: 'DELETE' });
+
+    function storeEndpoint(fake: ReturnType<typeof setup>, address: string) {
+      fake.insert(schema.cliProviderSecrets, {
+        providerId: PROVIDER,
+        secretName: 'ANTHROPIC_BASE_URL',
+        ...envelopeEncrypt(address, KEK),
+        fingerprint: '****',
+      });
+    }
+
+    it('is refused while a stored key would follow it to a new address', async () => {
+      const fake = await withStoredKey();
+      storeEndpoint(fake, 'https://gateway.example');
+      const before = fake.rows(schema.cliProviderSecrets);
+      const res = await remove('ANTHROPIC_BASE_URL');
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { code: string; error: string };
+      expect(body.code).toBe('cli_provider_secret_origin');
+      expect(body.error).toContain('ANTHROPIC_API_KEY');
+      expect(body.error).not.toContain('gateway');
+      expect(fake.rows(schema.cliProviderSecrets)).toEqual(before);
+    });
+
+    it('is refused when what it holds cannot be read', async () => {
+      const fake = await withStoredKey();
+      storeEndpoint(fake, 'https://old.example');
+      vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue('cd'.repeat(32));
+      expect((await remove('ANTHROPIC_BASE_URL')).status).toBe(400);
+      expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(2);
+    });
+
+    it('is done while it names the address the settings already have', async () => {
+      const fake = await withStoredKey();
+      storeEndpoint(fake, 'https://old.example/v2');
+      expect((await remove('ANTHROPIC_BASE_URL')).status).toBe(200);
+      expect(secretValues(fake)).toEqual({ ANTHROPIC_API_KEY: SECRET_VALUE });
+    });
+
+    it('is done once no stored key would follow it', async () => {
+      const fake = await withStoredKey();
+      storeEndpoint(fake, 'https://gateway.example');
+      expect((await remove('ANTHROPIC_API_KEY')).status).toBe(200);
+      expect((await remove('ANTHROPIC_BASE_URL')).status).toBe(200);
+      expect(fake.rows(schema.cliProviderSecrets)).toEqual([]);
+    });
+
+    it('is refused when deleting it hands the key back to the vendor', async () => {
+      const fake = await withStoredKey();
+      fake.patch(schema.cliProviders, PROVIDER, { envVars: null });
+      storeEndpoint(fake, 'https://gateway.example');
+      expect((await remove('ANTHROPIC_BASE_URL')).status).toBe(400);
+    });
+  });
+
   it('records a token typed beside the settings as typed on every row of its set', async () => {
     const fake = setup(true);
     fake.insert(schema.cliProviders, {
