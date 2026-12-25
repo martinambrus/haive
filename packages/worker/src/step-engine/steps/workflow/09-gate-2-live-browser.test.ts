@@ -1,4 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { noEvents } from '../../../../test/support/empty-select.js';
+
+vi.mock('@haive/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared')>()),
+  // No ConfigService here, so the real read warns on every call and reads as off.
+  readGateSignalMode: async () => 'off',
+}));
 
 const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
@@ -86,7 +93,7 @@ const ctx = {
   signal: stop.signal,
   repoPath: '/repos/u/r',
   round: 0,
-  db: { query: { tasks: { findFirst: vi.fn(async () => null) } } },
+  db: { query: { tasks: { findFirst: vi.fn(async () => null) } }, select: noEvents() },
   logger: { info: vi.fn(), warn },
 } as never;
 

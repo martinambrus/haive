@@ -17,6 +17,7 @@ import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { CODE_AUDIT_OUTPUT_CONTRACT, STEP_ROLES } from '@haive/shared/step-outputs';
 import { rolePin, PRODUCER, AUDIT } from '../../../../test/step-role-fixtures.js';
+import { noEvents } from '../../../../test/support/empty-select.js';
 import type { DerivedRunPlanV2 } from '@haive/shared/modularity';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
@@ -25,18 +26,6 @@ vi.mock('@haive/shared', async (importOriginal) => ({
   // No ConfigService here, so the real read warns on every call and reads as off.
   readGateSignalMode: async () => 'off',
 }));
-
-/** A `select` with no rows: the gate reads its recorded events with it, and none are recorded.
- * createFakeDb would refuse the non-uuid task ids these mocks use. */
-const noEvents = () => () => {
-  const rows: unknown[] = [];
-  const query = Object.assign(Promise.resolve(rows), {
-    where: () => query,
-    orderBy: () => query,
-    limit: () => query,
-  });
-  return { from: () => query };
-};
 
 type StepSelector = string | { role: string };
 const selectorId = (step: StepSelector) => (typeof step === 'string' ? step : step.role);
