@@ -1430,8 +1430,8 @@ requires a worktree earlier in the list (`derivePromptStepComposable`), so a mar
 is refused at Save and at admission.
 A draft cannot set the flag, and names a step by its slug alone, so a ticked step it renames comes
 back unticked: once a load brings a step in after dropping a ticked one, the editor names both until
-enough of the new ones carry the box (no setting can follow a rename, since nothing says which new
-slug was which).
+enough of the new ones carry the box. Nothing says which new slug was which, so the editor never
+guesses; it asks (see Renamed steps under Creator mode).
 A worker that predates the flag ignores it and reads the worktree: deploy
 the worker before the API that stores it, and keep capable workers while a marked type or task
 exists.
@@ -1666,6 +1666,13 @@ tasks are listed in the task list like any other task (a product decision).
   agent carries only the draftable keys; a start whose state is over 64 KiB goes without it and says
   so. A successful create forgets the create page's conversation (its task stays in the task list);
   it is not carried to the new type's page, whose slug the task would read as taken.
+- **Renamed steps** (`task-type-draft-carry.ts`). A load that drops prompt steps and brings new
+  slugs asks, per new slug, which removed step it replaces. On confirm the new step takes every
+  setting a draft cannot carry (everything outside `PROMPT_STEP_DRAFTABLE_KEYS`) that it does not
+  already hold. A listed step keeps its own saved `preAnswerDefaults` unless it took over another's,
+  which the save then sends under the new id, since the api prunes the presets of removed ids. Only
+  a removed step that holds something is offered, "None" or no answer carries nothing, and the
+  removed steps are remembered across loads until the row is saved or reloaded.
 - **The task page** shows only the message box: the step's `draft` field is `hidden`, which the form
   renderer never draws and validation never requires, while its submitted value is still accepted.
 

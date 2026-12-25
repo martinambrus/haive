@@ -68,6 +68,16 @@ import {
   untickedNewSteps,
   type DroppedJudging,
 } from '@/lib/task-type-draft-load';
+import {
+  answeredReplacements,
+  applyReplacements,
+  carriedPresets,
+  pendingReplacements,
+  presetsBySlug,
+  replacementQuestion,
+  type PendingReplacements,
+} from '@/lib/task-type-draft-carry';
+import { ReplacedStepsQuestion } from './task-type-replaced-steps';
 import { useComposerIntegrations } from '@/lib/use-composer-integrations';
 import { usePageTitle } from '@/lib/use-page-title';
 import { useUnsavedChangesGuard } from '@/lib/use-unsaved-changes-guard';
@@ -169,6 +179,8 @@ export function TaskTypeEditor({
   const [changesRevision, setChangesRevision] = useState(0);
   const [loadedValues, setLoadedValues] = useState<FormValues | null>(null);
   const [judgingDropped, setJudgingDropped] = useState<DroppedJudging | null>(null);
+  const [replaceable, setReplaceable] = useState<PendingReplacements | null>(null);
+  const [takenPresets, setTakenPresets] = useState<Record<string, Record<string, unknown>>>({});
   const [changedRow, setChangedRow] = useState<AdminTaskType | null>(null);
   const [leaving, setLeaving] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -186,6 +198,8 @@ export function TaskTypeEditor({
     setValues(initialValuesOf(taskType));
     setLoadedValues(null);
     setJudgingDropped(null);
+    setReplaceable(null);
+    setTakenPresets({});
     setFormRevision((n) => n + 1);
   }, []);
 
@@ -254,6 +268,8 @@ export function TaskTypeEditor({
   const unticked = judgingDropped ? untickedNewSteps(judgingDropped, promptSteps) : [];
   const promptEditable = editableFields.includes('promptSteps');
   const typeSlug = creating ? String(values.slug ?? '').trim() : (row?.slug ?? '');
+  const question =
+    replaceable && promptEditable ? replacementQuestion(replaceable, promptSteps) : null;
   const withPrompts = useMemo(
     () =>
       entries ? withPromptStepEntries(entries, typeSlug, requiresRepository, promptSteps) : null,
@@ -465,12 +481,33 @@ export function TaskTypeEditor({
     });
     touch();
     setJudgingDropped((earlier) => droppedJudging(promptSteps, next.promptSteps, earlier));
+    const savedPresets = presetsBySlug(row?.preAnswerDefaults ?? {});
+    setReplaceable((earlier) =>
+      pendingReplacements(promptSteps, next.promptSteps, takenPresets, savedPresets, earlier),
+    );
+    // A step the draft dropped or brought in holds no answers taken from another.
+    setTakenPresets(
+      Object.fromEntries(
+        Object.entries(takenPresets).filter(
+          ([slug]) => Object.hasOwn(promptSteps, slug) && Object.hasOwn(next.promptSteps, slug),
+        ),
+      ),
+    );
     setStepIds(next.stepIds);
     setLoopLimits(next.loopLimits);
     setPromptSteps(next.promptSteps);
     setValues(next.values);
     setLoadedValues(next.values);
     setFormRevision((n) => n + 1);
+  }
+
+  function carryOver(replacements: Map<string, string>) {
+    if (!replaceable || !question) return;
+    const next = applyReplacements({ promptSteps, taken: takenPresets }, replaceable, replacements);
+    touch();
+    setPromptSteps(next.promptSteps);
+    setTakenPresets(next.taken);
+    setReplaceable(answeredReplacements(replaceable, question.added, replacements));
   }
 
   async function refreshAvailability(forSlug: string) {
@@ -536,6 +573,11 @@ export function TaskTypeEditor({
           );
       if (bindingsEdited && editableFields.includes('dataRoleBindings'))
         body.dataRoleBindings = dataRoleBindings;
+      if (!derived && editableFields.includes('preAnswerDefaults')) {
+        const carried = carriedPresets(row!.preAnswerDefaults, takenPresets, stepIds);
+        const stored = carriedPresets(row!.preAnswerDefaults, {}, stepIds);
+        if (JSON.stringify(carried) !== JSON.stringify(stored)) body.preAnswerDefaults = carried;
+      }
       const res = await updateTaskType(row!.slug, { ...body, expectedUpdatedAt: row!.updatedAt });
       applyRow(res.taskType);
       setSaved(true);
@@ -792,6 +834,14 @@ export function TaskTypeEditor({
             body={`Marked "Judges the change" before a draft dropped it: ${codeList(judgingDropped.lost)}. New and not marked: ${codeList(unticked)}. A draft names a step by its slug alone and cannot carry that box: if one of these is that step, renamed or brought back, tick the box on it again.`}
           />
         </div>
+      )}
+      {question && (
+        <ReplacedStepsQuestion
+          key={`${formRevision}:${JSON.stringify(question)}`}
+          question={question}
+          disabled={saving}
+          onConfirm={carryOver}
+        />
       )}
       {derived && derivedEvaluation && (
         <Card>

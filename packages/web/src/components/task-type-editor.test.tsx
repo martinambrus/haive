@@ -877,3 +877,220 @@ describe('TaskTypeEditor required data inputs', () => {
     expect(view.form().props.submitDisabled).toBe(false);
   });
 });
+
+describe('TaskTypeEditor loading a draft that renames a prompt step', () => {
+  const KEPT = 'custom.tt-x.kept';
+  const SETTINGS = {
+    tools: [tool],
+    integrations: [{ id: 'tickets', category: 'issue-tracker', access: 'read' as const }],
+    description: 'Kept note',
+    paramFormSchema: { title: 'Params', fields: [] },
+    agentPool: '*' as const,
+    judgesChange: true,
+  };
+  const FULL: AdminTaskType = {
+    ...WITH_TOOLS,
+    stepIds: [LISTED, KEPT],
+    preAnswerDefaults: { [LISTED]: { depth: 1 }, [KEPT]: { depth: 2 } },
+    promptSteps: {
+      list: { ...WITH_TOOLS.promptSteps!.list!, ...SETTINGS },
+      kept: { ...WITH_TOOLS.promptSteps!.list!, slug: 'kept', tools: [], description: undefined },
+    },
+  };
+  const BARE: AdminTaskType = {
+    ...WITH_TOOLS,
+    promptSteps: {
+      list: { ...WITH_TOOLS.promptSteps!.list!, tools: [], description: undefined },
+    },
+  };
+  const drafted = (slug: string) => ({
+    slug,
+    title: 'Drafted step',
+    template: 'List every TODO for {{task.title}}.',
+    capabilities: ['tool_use'],
+    timeoutMs: 300_000,
+  });
+  const draftOf = (...slugs: string[]) =>
+    promptDraft('tt-x', {
+      stepIds: slugs.map((s) => `custom.tt-x.${s}`),
+      promptSteps: Object.fromEntries(slugs.map((s) => [s, drafted(s)])),
+    });
+
+  type Asked = ReactElement<{
+    question: { added: string[]; candidates: { slug: string; settings: string[] }[] };
+    onConfirm: (replacements: Map<string, string>) => void;
+  }>;
+
+  const open = async (taskType: AdminTaskType = FULL) => {
+    api.getAdminTaskType.mockResolvedValue({
+      taskType,
+      availability: AVAILABLE,
+      compositionIssues: [],
+    });
+    const view = await mount();
+    let tree: ReactNode = null;
+    const asked = (): Asked | undefined => {
+      view.draw();
+      hooks.next = 0;
+      tree = TaskTypeEditor({ slug: 'tt-x' });
+      return flatten(tree).find((e) => 'onConfirm' in e.props) as unknown as Asked | undefined;
+    };
+    const confirm = (pairs: [string, string][]) => {
+      const el = asked();
+      expect(el, 'no question to answer').toBeDefined();
+      el!.props.onConfirm(new Map(pairs));
+      view.draw();
+    };
+    const step = (slug: string) =>
+      view.composer().props.promptSteps[slug] as unknown as Record<string, unknown>;
+    const judging = () => view.notes().filter((n) => n.includes('Judges the change'));
+    return { view, asked, confirm, step, judging };
+  };
+
+  it('asks what the new step replaces, carrying nothing until answered', async () => {
+    const { view, asked, step } = await open();
+    view.load(draftOf('scan', 'kept'));
+    const question = asked()?.props.question;
+    expect(question?.added).toEqual(['scan']);
+    expect(question?.candidates.map((c) => c.slug)).toEqual(['list']);
+    expect([...question!.candidates[0]!.settings].sort()).toEqual(
+      [
+        'custom tools',
+        'integrations',
+        'description',
+        'parameter form',
+        'agent pool',
+        'Judges the change',
+        'preset answers',
+      ].sort(),
+    );
+    expect(step('scan').tools).toEqual([]);
+    for (const key of Object.keys(SETTINGS).filter((k) => k !== 'tools')) {
+      expect(step('scan')[key]).toBeUndefined();
+    }
+  });
+
+  it('carries all the settings on confirm, and drops the question and the judging note', async () => {
+    const { view, asked, confirm, step, judging } = await open();
+    view.load(draftOf('scan', 'kept'));
+    expect(judging()).toHaveLength(1);
+    confirm([['scan', 'list']]);
+    expect(step('scan')).toMatchObject({ ...SETTINGS, slug: 'scan', title: 'Drafted step' });
+    expect(asked()).toBeUndefined();
+    expect(judging()).toEqual([]);
+  });
+
+  it('carries nothing on "none", and keeps the judging note', async () => {
+    const { view, asked, confirm, step, judging } = await open();
+    view.load(draftOf('scan', 'kept'));
+    confirm([]);
+    expect(step('scan').tools).toEqual([]);
+    expect(step('scan').description).toBeUndefined();
+    expect(asked()).toBeUndefined();
+    expect(judging()).toHaveLength(1);
+  });
+
+  it('saves the carried settings, with the preset answers under the new id', async () => {
+    api.updateTaskType.mockResolvedValue({ taskType: FULL });
+    const { view, confirm } = await open();
+    view.load(draftOf('scan', 'kept'));
+    confirm([['scan', 'list']]);
+    await view.save({ ...FLAT, displayName: 'Drafted name' });
+    const [, body] = api.updateTaskType.mock.calls[0]!;
+    expect(body.promptSteps.scan).toMatchObject({ tools: [tool] });
+    expect(body.preAnswerDefaults).toEqual({
+      'custom.tt-x.scan': { depth: 1 },
+      [KEPT]: { depth: 2 },
+    });
+  });
+
+  const savedAfter = async (view: Awaited<ReturnType<typeof mount>>) => {
+    api.updateTaskType.mockResolvedValue({ taskType: FULL });
+    await view.save({ ...FLAT, displayName: 'Drafted name' });
+    const [, body] = api.updateTaskType.mock.calls[0]!;
+    // Absent from the body means the row keeps what it has.
+    return (body.preAnswerDefaults ?? FULL.preAnswerDefaults) as Record<string, unknown>;
+  };
+
+  it('keeps the saved preset of a replaced step that comes back beside its replacement', async () => {
+    const { view, confirm } = await open();
+    view.load(draftOf('scan', 'kept'));
+    confirm([['scan', 'list']]);
+    view.load(draftOf('list', 'scan', 'kept'));
+    expect((await savedAfter(view))[LISTED]).toEqual({ depth: 1 });
+  });
+
+  it('keeps the saved preset of a replaced step that comes back without its replacement', async () => {
+    const { view, confirm } = await open();
+    view.load(draftOf('scan', 'kept'));
+    confirm([['scan', 'list']]);
+    view.load(draftOf('list', 'kept'));
+    expect((await savedAfter(view))[LISTED]).toEqual({ depth: 1 });
+  });
+
+  it('carries the preset answers along a chain of renames', async () => {
+    const { view, confirm } = await open();
+    view.load(draftOf('scan', 'kept'));
+    confirm([['scan', 'list']]);
+    view.load(draftOf('find', 'kept'));
+    confirm([['find', 'scan']]);
+    expect((await savedAfter(view))['custom.tt-x.find']).toEqual({ depth: 1 });
+  });
+
+  it('gives a slug that comes back later no preset another step took over under it', async () => {
+    const { view, confirm } = await open();
+    view.load(draftOf('scan', 'kept'));
+    confirm([['scan', 'list']]);
+    view.load(draftOf('kept'));
+    view.load(draftOf('scan', 'kept'));
+    expect(Object.keys(await savedAfter(view))).not.toContain('custom.tt-x.scan');
+  });
+
+  it('asks when the new step arrives a load after the one that dropped the old', async () => {
+    const { view, asked, confirm, step } = await open();
+    view.load(draftOf('kept'));
+    expect(asked()).toBeUndefined();
+    view.load(draftOf('scan', 'kept'));
+    confirm([['scan', 'list']]);
+    expect(step('scan')).toMatchObject(SETTINGS);
+  });
+
+  it('remembers the settings through a step that came back without them', async () => {
+    const { view, asked, confirm, step } = await open();
+    view.load(draftOf('kept'));
+    view.load(draftOf('list', 'kept'));
+    view.load(draftOf('scan', 'kept'));
+    const candidate = asked()?.props.question.candidates.find((c) => c.slug === 'list');
+    expect(candidate).toBeDefined();
+    expect(candidate!.settings).toContain('custom tools');
+    confirm([['scan', 'list']]);
+    expect(step('scan')).toMatchObject(SETTINGS);
+  });
+
+  it('asks nothing when the slug is kept', async () => {
+    const { view, asked } = await open();
+    view.load(draftOf('list', 'kept'));
+    expect(asked()).toBeUndefined();
+    view.load(draftOf('scan', 'kept'));
+    expect(asked()).toBeDefined();
+  });
+
+  it('asks nothing when the removed step had no settings', async () => {
+    const { view, asked } = await open(BARE);
+    view.load(draftOf('scan'));
+    expect(view.composer().props.stepIds).toEqual(['custom.tt-x.scan']);
+    expect(asked()).toBeUndefined();
+  });
+
+  it('forgets it when the stored type is loaded again', async () => {
+    api.updateTaskType.mockRejectedValue(refusal(THEIRS));
+    const { view, asked } = await open();
+    view.load(draftOf('scan', 'kept'));
+    expect(asked()).toBeDefined();
+    await view.save({ ...FLAT, displayName: 'Drafted name' });
+    await view.clickReload();
+    expect(asked()).toBeUndefined();
+    view.load(draftOf('other'));
+    expect(asked()).toBeUndefined();
+  });
+});
