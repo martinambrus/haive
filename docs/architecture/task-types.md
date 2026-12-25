@@ -1461,7 +1461,7 @@ lines — `REPO_IS_DATA_ACTING_LINES` for a file-writing step, else the ANSWER v
 has no findings channel. Personas, house rules for prompt steps and the start-time persona check are in
 [Prompt containment](prompt-containment.md) and [Global knowledge base](global-kb.md): only the
 step's own template ids resolve, dispatch fails closed on a missing persona, and the start check only
-records `agent_persona.unresolved` (a persona may exist only on the base branch).
+records `agent_persona.unresolved` (the base can still change after the start).
 
 **Role inputs and structured output.** A prompt input is
 `{input, role, contract: {id, version}, optional}`. The own-line token names `input`, not a

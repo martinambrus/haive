@@ -280,8 +280,10 @@ export async function readForkPointTemplatePersonas(args: {
   policy: SecretMaskPolicy;
   loadTracked: () => Promise<Set<string> | null>;
   budget?: number;
+  /** What a failure calls `commit`, when it is not known to be where the task started. */
+  commitName?: string;
 }): Promise<TemplatePersonasResult> {
-  const startingCommit = `the commit this task started from (${args.commit.slice(0, 7)})`;
+  const startingCommit = `${args.commitName ?? 'the commit this task started from'} (${args.commit.slice(0, 7)})`;
   const candidates = args.ids.flatMap((id) =>
     templatePersonaCandidates(args.providerAgentsDir, id),
   );

@@ -3613,6 +3613,8 @@ async function handleStartTask(
     taskId: ctx.taskId,
     repoPath: ctx.repoPath,
     customSteps: ctx.customSteps,
+    runList: steps.map((s) => s.metadata.id),
+    derivedRunPlan: ctx.derivedRunPlan,
     providerNameFor: async (stepId) => {
       startProviders ??= await loadProviders(db, ctx.userId);
       return personaProviderNameFor(db, ctx, stepId, startProviders);
