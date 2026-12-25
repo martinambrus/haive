@@ -217,7 +217,15 @@ async function uncommittedOf(repoPath: string, paths: readonly string[]): Promis
     const listed = await gitExec(['ls-files', '-z', '--', ...specs], options);
     const tracked = new Set(listed.stdout.split('\0'));
     const { stdout } = await gitExec(
-      ['status', '--porcelain', '-z', '--untracked-files=no', '--', ...specs],
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+        '--untracked-files=no',
+        '--',
+        ...specs,
+      ],
       options,
     );
     const fields = stdout.split('\0');
