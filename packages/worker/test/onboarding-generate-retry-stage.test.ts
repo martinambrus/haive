@@ -9,7 +9,10 @@ import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
-import type { AgentRenderTarget } from '../src/step-engine/steps/onboarding/_agent-templates.js';
+import {
+  stubCustomAgent,
+  type AgentRenderTarget,
+} from '../src/step-engine/steps/onboarding/_agent-templates.js';
 import {
   findUnmanagedAgentFiles,
   generateFilesStep,
@@ -187,6 +190,30 @@ describe('a Retry of 07 before the onboarding commit', () => {
     await generate();
     expect((await commit()).commitPerformed).toBe(true);
     await expectMoveCommitted();
+  });
+
+  const custom = () =>
+    generate({
+      acceptedAgentIds: ['billing-dev'],
+      customAgentSpecs: [stubCustomAgent('billing-dev')],
+      unmanagedAgentFiles: [],
+    });
+
+  it('commits a custom agent an earlier run wrote', async () => {
+    await custom();
+    retry();
+    await custom();
+    expect((await commit()).commitPerformed).toBe(true);
+    expect(await headFiles()).toContain('.claude/agents/billing-dev.md');
+  });
+
+  it('leaves a custom agent the person edited before the Retry to them', async () => {
+    await custom();
+    await put(repo, '.claude/agents/billing-dev.md', 'my own words\n');
+    retry();
+    await custom();
+    await commit();
+    expect(await headFiles()).not.toContain('.claude/agents/billing-dev.md');
   });
 
   it('does not stage a move the person reversed before the commit', async () => {

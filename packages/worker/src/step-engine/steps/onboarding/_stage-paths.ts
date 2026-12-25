@@ -158,6 +158,8 @@ export async function collectOnboardingStagePaths(
     if (!quarantineReadmes.has(rel) || movedReadmes.has(rel)) add.add(rel);
   }
 
+  for (const rel of rels(field(generated, 'alreadyCurrent'))) add.add(rel);
+
   const knowledge = await stepOutput('08-knowledge-acquisition');
   if (knowledge) {
     add.add(`${KB_DIR}/INDEX.md`);
