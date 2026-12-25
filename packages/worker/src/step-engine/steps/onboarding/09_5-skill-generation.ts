@@ -43,6 +43,7 @@ import { jsonrepair } from 'jsonrepair';
 import type { KbFileSummary } from './09-qa.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
 import { readDiskSkillSummaries } from './09_6-skill-verification.js';
+import { indexableSkillFiles } from './_stage-paths.js';
 import {
   isDeniedFile,
   loadMiningScopeExcludeGlobs,
@@ -1513,6 +1514,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // hash would name content that no longer exists.
     const skillReadmeHashes: Record<string, string> = {};
     const keptReadmeDirs: string[] = [];
+    // A skill left as it is belongs in the index too, where the commit will hold it: a committed
+    // index must not link a file the commit leaves out.
+    const unlisted = new Set<string>();
     if (written.length > 0) {
       // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
       const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
@@ -1520,6 +1524,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         return [];
       });
       const writtenIds = new Set(written.map((w) => w.id));
+      const kept = new Set(notWritten.map((n) => n.skillId).filter((id) => !writtenIds.has(id)));
+      const indexable =
+        kept.size > 0 ? await indexableSkillFiles(ctx, targetDirs, [...writtenIds]) : null;
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
         // Bound rather than passed inline, so the bytes that go to disk are the bytes hashed.
@@ -1539,6 +1546,18 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           const entry = await lstatNoFollow(ctx.repoPath, skillMdRel, { rethrow: RESOURCE_LIMITS });
           if (entry?.kind === 'file') rows.push({ id, title: id, description });
         }
+        const uncommitted: string[] = [];
+        const disk = kept.size > 0 ? await readDiskSkillSummaries(ctx.repoPath, targetDir) : [];
+        for (const skill of disk) {
+          if (!kept.has(skill.id) || rows.some((r) => r.id === skill.id)) continue;
+          const held =
+            indexable === null ||
+            indexable.has(`${targetDir}/${skill.id}/SKILL.md`) ||
+            // A submodule: HEAD tracks the skill's directory itself.
+            indexable.has(`${targetDir}/${skill.id}`);
+          if (held) rows.push(skill);
+          else uncommitted.push(skill.id);
+        }
         const readme = skillsReadmeMarkdown(rows, targetDir);
         const mayWrite = await mayReplaceReadme(
           ctx.repoPath,
@@ -1555,6 +1574,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         await recordSkillIndexWrite(ctx, targetDir, readmeHash);
         await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5');
         skillReadmeHashes[targetDir] = readmeHash;
+        for (const id of uncommitted) unlisted.add(id);
       }
     }
 
@@ -1608,8 +1628,14 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
             .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
             .join('; ')}.`
         : '';
+    const unlistedNote =
+      unlisted.size > 0
+        ? `Not in the skills index, as the onboarding commit does not hold them: ${[...unlisted]
+            .map(codeSpan)
+            .join(', ')}.`
+        : '';
     const degradedNote =
-      [refusalNote, coverageNote, keptNote, keptReadmeNote(keptReadmeDirs)]
+      [refusalNote, coverageNote, keptNote, unlistedNote, keptReadmeNote(keptReadmeDirs)]
         .filter(Boolean)
         .join(' ') || undefined;
 

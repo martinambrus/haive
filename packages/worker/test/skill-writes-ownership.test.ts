@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -234,6 +235,30 @@ describe('09_5 leaves a skill that is not Haive’s (T942)', () => {
     expect(out.written).toEqual([]);
     expect(out.summary).toContain('Wrote 0 skill(s)');
     expect(out.summary).not.toContain('imported');
+  });
+
+  it('lists a kept skill in the index where the onboarding commit will hold it', async () => {
+    await put(
+      '.claude/skills/tracked/SKILL.md',
+      `---\nname: tracked\ndescription: ours\n---\n\n# t\n`,
+    );
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@haive.local', ...args], {
+        cwd: repo,
+      });
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    await put('.claude/skills/untracked/SKILL.md', MINE);
+    const out = await generate(['tracked', 'untracked', 'one']);
+    expect(keptIds(out)).toEqual(['tracked', 'untracked']);
+    const readme = await read(README);
+    expect(readme).toContain('| [tracked](./tracked/SKILL.md) | ours |');
+    expect(readme).toContain('./one/SKILL.md');
+    expect(readme).not.toContain('./untracked/');
+    expect(out.degradedNote).toContain(
+      'Not in the skills index, as the onboarding commit does not hold them: `untracked`.',
+    );
   });
 
   it('does not throw when every skill was kept, and counts them as covered', async () => {

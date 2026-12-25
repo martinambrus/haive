@@ -19,7 +19,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, recordSkillIndexWrite, writeNoted } from './_stage-record.js';
+import { recordSkillIndexWrite, writeNoted } from './_stage-record.js';
 import {
   codeSpan,
   keptReadmeNote,
@@ -29,9 +29,7 @@ import {
   replaceHaiveSkill,
   whyNotHaives,
 } from './_skill-ownership.js';
-import { literal, writtenSkillPaths } from './_stage-paths.js';
-import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
-import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
+import { indexableSkillFiles } from './_stage-paths.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
 import {
   loadMiningScopeExcludeGlobs,
@@ -291,43 +289,6 @@ function buildSkillRepairPrompt(opts: {
 /* ------------------------------------------------------------------ */
 
 export { readDiskSkillSummaries };
-
-/** The `SKILL.md` paths 12-post-onboarding's commit will hold, by which the index lists skills:
- *  what HEAD tracks and what this task's 09_5 and 09_5b runs wrote. A skill of the person's that is
- *  neither would be linked by the committed index and missing from the commit. Null where the commit
- *  takes the whole tree (no usable repository) or HEAD gave no answer: every skill on disk. */
-async function indexableSkillFiles(
-  ctx: StepContext,
-  dirs: readonly string[],
-  repaired: readonly string[],
-): Promise<Set<string> | null> {
-  if ((await gitWorkspaceStatus(ctx.repoPath)) !== 'ok') return null;
-  const roots = literal(dirs.map((dir) => `${dir}/`));
-  const tree = await gitRun(ctx.repoPath, [
-    'ls-tree',
-    '-r',
-    '-z',
-    '--name-only',
-    'HEAD',
-    '--',
-    ...roots,
-  ]);
-  if (gitGaveNoAnswer(tree)) return null;
-  // A repository with no commit yet tracks nothing.
-  const files = new Set(tree.code === 0 ? tree.stdout.split('\0') : []);
-  const generated = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09_5-skill-generation');
-  for (const rel of writtenSkillPaths(generated?.output, null).files) files.add(rel);
-  const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
-    ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
-    return [];
-  });
-  for (const { id, dirs: written } of recorded) {
-    for (const dir of written) files.add(`${dir}/${id}/SKILL.md`);
-  }
-  // This run's own, whether or not their record landed.
-  for (const dir of dirs) for (const id of repaired) files.add(`${dir}/${id}/SKILL.md`);
-  return files;
-}
 
 /* ------------------------------------------------------------------ */
 /* Step definition                                                     */
