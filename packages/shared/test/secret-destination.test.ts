@@ -118,6 +118,8 @@ describe('which env names choose where a CLI sends its key', () => {
     'CODE_ASSIST_ENDPOINT',
     'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
     'AMP_URL',
+    'ANTHROPIC_UNIX_SOCKET',
+    'OPENAI_API_BASE',
   ])('%s does', (name) => expect(isEndpointEnvName(name)).toBe(true));
 
   it.each([

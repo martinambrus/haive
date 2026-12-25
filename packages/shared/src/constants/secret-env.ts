@@ -6,7 +6,7 @@ export const SECRET_LIKE_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL
  *  endpoint variables of their own. One is never stored as a secret: the worker merges secrets over
  *  env vars, so it would redirect the key unseen. */
 const ENDPOINT_ENV_NAME =
-  /^(?:(?:ANTHROPIC|CLAUDE_CODE|Z_AI|OPENAI|CODEX|GOOGLE|GEMINI|CODE_ASSIST|XAI|GROK|AMP)(?:_[A-Z0-9]+)*_(?:URL|ENDPOINT|RESOURCE)(?:_OVERRIDE)?|AWS_ENDPOINT_URL(?:_[A-Z0-9]+)*)$/;
+  /^(?:(?:ANTHROPIC|CLAUDE_CODE|Z_AI|OPENAI|CODEX|GOOGLE|GEMINI|CODE_ASSIST|XAI|GROK|AMP)(?:_[A-Z0-9]+)*_(?:URL|ENDPOINT|RESOURCE|SOCKET|BASE)(?:_OVERRIDE)?|AWS_ENDPOINT_URL(?:_[A-Z0-9]+)*)$/;
 
 export function isEndpointEnvName(name: string): boolean {
   return ENDPOINT_ENV_NAME.test(name);
