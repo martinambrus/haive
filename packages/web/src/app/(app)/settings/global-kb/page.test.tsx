@@ -144,9 +144,11 @@ async function mount(
   config: Record<string, unknown> = {},
   providers: unknown[] = [],
   entries: unknown[] = [],
+  // Replaces the config read; the card is then left as it first draws.
+  readConfig?: () => Promise<unknown>,
 ) {
   api.get.mockImplementation(async (path: string) => {
-    if (path === CONFIG_PATH) return { ...CONFIG, ...config };
+    if (path === CONFIG_PATH) return readConfig ? readConfig() : { ...CONFIG, ...config };
     if (path.startsWith('/global-kb/entries'))
       return { entries, total: entries.length, frameworks: [] };
     if (path === '/repos') return { repositories: [] };
@@ -193,11 +195,14 @@ async function mount(
     target.props.onClick({ stopPropagation: () => {} });
     await settle();
   };
-  await press(button('Edit'), 'Edit');
-  field('cfg-mode');
+  if (!readConfig) {
+    await press(button('Edit'), 'Edit');
+    field('cfg-mode');
+  }
 
   return {
     all,
+    text: () => textOf(tree),
     pressTarget: press,
     openEntry: async () => {
       const card = all().find((e) => e.props.role === 'button' && e.props.onClick);
@@ -430,6 +435,86 @@ describe('Save connection', () => {
 
     expect(configPuts()).toEqual([
       [CONFIG_PATH, { mode: 'external', connectionString: 'postgres://typed:secret@elsewhere/kb' }],
+    ]);
+  });
+});
+
+describe('the stored connection settings not read', () => {
+  const refused = () => Promise.reject(new Error('config read refused'));
+
+  async function trySave(view: Awaited<ReturnType<typeof mount>>) {
+    for (const name of ['Edit', 'Save connection']) {
+      if (view.button(name)) await view.press(name);
+    }
+  }
+  const errors = (view: Awaited<ReturnType<typeof mount>>) =>
+    view
+      .all()
+      .filter((e) => e.type === FormError)
+      .map((e) => e.props.message);
+
+  it('offers no save after a failed read, and shows the error with a retry', async () => {
+    const view = await mount({}, [], [], refused);
+    await trySave(view);
+
+    expect(configPuts()).toEqual([]);
+    expect(view.button('Save connection')).toBeUndefined();
+    expect(errors(view)).toContain('config read refused');
+    expect(view.button('Retry')).toBeDefined();
+    expect(view.text()).not.toContain('2560 dims');
+  });
+
+  it('offers no save while the read is pending', async () => {
+    const view = await mount({}, [], [], () => new Promise(() => {}));
+    await trySave(view);
+
+    expect(configPuts()).toEqual([]);
+    expect(view.button('Save connection')).toBeUndefined();
+    expect(view.text()).toContain('Loading settings…');
+    expect(view.text()).not.toContain('2560 dims');
+  });
+
+  it('shows the stored settings after a retry, and saves only the edited field', async () => {
+    let reads = 0;
+    const view = await mount({}, [], [], () =>
+      ++reads === 1
+        ? refused()
+        : Promise.resolve({
+            ...CONFIG,
+            namespace: 'kept',
+            embedModel: 'other-model',
+            embedDimensions: 1024,
+          }),
+    );
+
+    await view.press('Retry');
+    await view.press('Edit');
+
+    expect(view.field('cfg-namespace').props.value).toBe('kept');
+    expect(view.field('cfg-model').props.value).toBe('other-model');
+    expect(errors(view)).not.toContain('config read refused');
+
+    view.choose('cfg-namespace', 'elsewhere');
+    await view.press('Save connection');
+
+    expect(configPuts()).toEqual([[CONFIG_PATH, { namespace: 'elsewhere' }]]);
+  });
+
+  it('still sends a revert when the reload after a save failed', async () => {
+    let reads = 0;
+    const view = await mount({}, [], [], () =>
+      ++reads === 1 ? Promise.resolve(CONFIG) : refused(),
+    );
+    await view.press('Edit');
+    view.choose('cfg-namespace', 'elsewhere');
+    await view.press('Save connection');
+
+    view.choose('cfg-namespace', 'default');
+    await view.press('Save connection');
+
+    expect(configPuts()).toEqual([
+      [CONFIG_PATH, { namespace: 'elsewhere' }],
+      [CONFIG_PATH, { namespace: 'default' }],
     ]);
   });
 });
