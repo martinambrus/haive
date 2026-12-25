@@ -141,7 +141,7 @@ export function ClaudeUsageAuth({
         <CardDescription>
           {canAuthorize
             ? "Authorize a token Haive uses only to read usage, so the task header can show your Claude 5-hour and weekly subscription windows. This is separate from the login used to run Claude, which can't read usage. The token auto-refreshes; revoke anytime."
-            : 'Subscription usage polling is disabled for API-key authentication. You can disconnect a legacy usage token.'}
+            : 'Subscription usage polling is disabled for API-key authentication. You can disconnect the stored usage token.'}
         </CardDescription>
       </CardHeader>
 
@@ -157,7 +157,7 @@ export function ClaudeUsageAuth({
             </p>
           ) : (
             <p className="text-sm text-emerald-400">
-              {canAuthorize ? 'Connected' : 'Legacy usage token stored'}
+              {canAuthorize ? 'Connected' : 'Usage token stored'}
               {connectedAt ? ` · ${new Date(connectedAt).toLocaleString()}` : ''}
             </p>
           )}
