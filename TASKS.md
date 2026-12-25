@@ -1795,19 +1795,19 @@ Found by the T957 re-check (`.claude/tmp/codex-run/NIGHT-1225/t957/analysis/A.md
 
 ### T959 · feature · Committed snapshots skip and list symlinks and submodules, and name the path or limit they refuse on
 
-status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: feature (core prerequisite of T957) · P2 · size M, xhigh review · owner decision 2026-12-25 night (T957: build the prerequisites)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 2026-12-25T21:58Z · (base main (snapshot walk and refusals only, not the issuer path T958 takes; the second of T958 and T959 to merge rebases)) · was: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size M, xhigh review · owner decision 2026-12-25 night (T957: build the prerequisites)
 
 Today any symlink or submodule makes the whole snapshot fail with a generic `SNAPSHOT_INVALID` (`worker/src/repo/committed-snapshot.ts`, `shared/src/committed-snapshot.ts`; T957 notes A.md and C.md). Omit every symlink and submodule and list them in the snapshot's omissions (decided by the T957 re-check: less code, no links in the mount, rather than recreating in-repo links as the plan said); a refusal names the path or the limit (256 MiB, 50,000 entries, 30 s). Must land before anyone outside the dev install uses the scan; Haive's own tree has neither, so the first scan on Haive need not wait.
 
 ### T960 · feature · Mining results say when a provider refused, as a structured class rather than message wording
 
-status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 2026-12-25T21:58Z · (base main) · was: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
 
 `AgentMiningResult` (`shared/src/step/index.ts` ~:366) carries only `status: 'done' | 'failed'`; the provider-refusal classifier lives in worker code (`worker/src/queues/cli-exec/failure-class.ts`), so a module step can only tell REFUSED from a failure by matching the headline (T957 notes B.md and C.md). Carry a structured failure class on the mining result (or export the classifier through `@haive/shared/step`), with a test per class.
 
 ### T961 · feature · A host guard that refuses writes from a superseded step pass, for module steps
 
-status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_02 · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:58Z · last: 2026-12-25T21:58Z · (base main) · was: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size S · owner decision 2026-12-25 night (T957: build the prerequisites)
 
 Module steps write through `ctx.host` but have no way to check step ownership, so a superseded pass could still write its findings (T957 notes B.md). Add a `ctx.host` step-ownership check (`shared/src/step/index.ts`, `step-engine/step-host-services.ts`, `step-ownership.ts`) the module calls inside its own write, with a red test for a superseded pass.
 
