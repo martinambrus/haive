@@ -1707,7 +1707,7 @@ On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, r
 
 ### T901 · FNF[check-tamper-tables] · check-tamper framework table leftovers after T825
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:30Z · (items 1-5 FIXED locally on `fix/t901-check-tamper-tables`, stacked on PR 1654; opens as a PR after 1654 merges; item 2 reverses the original "added zero retry is evidence" test to match T825's newer rule; the remaining count gaps (it.each tables, non-literal retryTimes, config retry count, PHP helper calls, commented-out tests in other languages) [parked: diminishing returns] 2026-12-25, file:line in the driver ledger; T919 filed) · was: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T03:01Z · (in review as PR 1676: items 1-5 fixed; item 2 reverses the older "added zero retry is evidence" test to match T825's rule; the remaining count gaps [parked: diminishing returns] 2026-12-25, file:line in the driver ledger; T919 filed) · was: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
 
 1. `worker/src/step-engine/steps/workflow/_check-tamper.ts` ~:263: Pest `it()`/`test()` calls are not counted, so removing Pest tests raises no `test-count-drop`. PRE-EXISTING.
 2. Same file ~:388: the config and call retry rules report `retries: 0` or `jest.retryTimes(0)` as added retries (the T825 declaration rule skips a literal 0; these older rules do not). PRE-EXISTING.
@@ -1783,7 +1783,7 @@ Added 2026-12-25 by the T905 driver (PR 1670), all PRE-EXISTING, paths under `wo
 
 ### T906 · FNF[history-coverage] · Task history reads a capped or scan-failed 07b as "No issues found"
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:01Z · (items 1, 2, 3, 5 FIXED locally on `fix/t906-history-coverage`, stacked on PR 1659; opens as a PR after 1659 merges; item 4 [parked: diminishing returns] 2026-12-25: the stamp follows gate 2 by a documented decision, `docs/architecture/workflow-commits.md` ~:397-398 (T876, #1600), so item 3 names the failed dimension while keeping VALID; resume on an owner decision to change gate 2's predicate) · was: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T03:01Z · (in review as PR 1677: items 1, 2, 3 and 5 fixed; item 4 [parked: diminishing returns] 2026-12-25: the stamp follows gate 2 by a documented decision, `docs/architecture/workflow-commits.md` ~:397-398 (T876, #1600); resume on an owner decision to change gate 2's predicate) · was: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) · priority: P4
 
 1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
 2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
@@ -1844,6 +1844,15 @@ All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/
 5. Very low: a KB page the 09_3 agent deletes is not committed as a removal (`09_3-qa-review.ts` ~:374).
    Reproduce each on a fixture first (T911's `onboarding-generate-retry-stage.test.ts` pattern).
 
+### T921 · FNF[whole-index-commit-hold] · Gate 3 and the DAG issue commit still commit during a rebase, cherry-pick or revert
+
+status: open 2026-12-25 · kind: fix · found: T915 driver (TASKS_02), code read, not reproduced · priority: P3
+
+Both PRE-EXISTING, paths under `worker/src/`.
+
+1. Gate 3 with staged changes commits during a rebase, cherry-pick or revert: `repo/git-commit.ts` ~:80 skips the state read for a whole-index commit (caller `step-engine/steps/workflow/10-gate-3-commit.ts` ~:817). During a rebase the commit lands on a detached HEAD. Fix: read `gitOperationMarker` before the commit, as the scoped path does after T915, and refuse with the same wording. Read `docs/architecture/workflow-commits.md` (the submit tree re-check) first; reproduce on a real-git fixture.
+2. The DAG issue commit has no operation check (`step-engine/dag-executor.ts` ~:597). Same fix.
+
 ### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD (+2)
 
 status: items 1 and 2 FIXED on branch `fix/t911-retry-first-run` (pushed, no PR; stacked on PR 1668, opens after it merges; adds `AGENT_MOVES_EVENT` in shared, so install = pull + libs) · items 3, 4 and 5 reproduced, owner questions queued · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:49Z · (handed over by TASKS_02) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
@@ -1863,7 +1872,7 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 
 ### T914 · FNF[git-operation-state] · A finished rebase's leftover REBASE_HEAD holds the plan mirror, Save and push
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:56Z · last: 2026-12-25T01:19Z · (all three FIXED on `fix/t914-git-operation-state`, stacked on PR 1671; opens as a PR after 1671 merges: REBASE_HEAD dropped from the shared list (and 1671's filter), `sequencer` added (no normal finish leaves it, measured on git 2.43 and 2.56.1), push.ts reads through `gitOperationMarker`; T915 filed) · was: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:56Z · last: 2026-12-25T03:01Z · (in review as PR 1678: REBASE_HEAD dropped from the shared list (and #1671's filter), `sequencer` added (no normal finish leaves it, measured on git 2.43 and 2.56.1), push.ts reads through `gitOperationMarker`; T915 filed) · was: open 2026-12-25 · kind: fix · found: T912 driver (TASKS_02, PR 1671); item 1 re-checked by the session on git 2.43 · priority: P3
 
 All PRE-EXISTING.
 
@@ -1873,7 +1882,7 @@ All PRE-EXISTING.
 
 ### T915 · FNF[commit-operation-probe] · Other commit paths probe MERGE_HEAD by ref and go through mid-rebase
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:20Z · last: 2026-12-25T02:20Z · (fixing on a fixture, stacked on T914 and PR 1671) · was: open 2026-12-25 · kind: fix · found: T914 driver (TASKS_02), code read, not reproduced · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:20Z · last: 2026-12-25T03:01Z · (both items FIXED locally on `fix/t915-commit-operation-probe`, stacked on PR 1678; opens as a PR after 1678 merges: every MERGE_HEAD probe reads the git dir entry, not a ref (all five were misled by a branch or tag named MERGE_HEAD, each shown red), and the knowledge-base, skill and Run app commits hold on every state in the shared list; T921 filed) · was: open 2026-12-25 · kind: fix · found: T914 driver (TASKS_02), code read, not reproduced · priority: P4
 
 Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T914.
 
