@@ -1094,3 +1094,98 @@ describe('TaskTypeEditor loading a draft that renames a prompt step', () => {
     expect(asked()).toBeUndefined();
   });
 });
+
+describe('TaskTypeEditor renaming the slug of a new type with a bound prompt input', () => {
+  const REVIEW = '08c-code-review';
+
+  const open = async () => {
+    const { STEP_ROLES, STEP_ROLE_REGISTRY } = await import('@haive/shared/step-outputs');
+    const role = STEP_ROLES.codeReview;
+    const contract = STEP_ROLE_REGISTRY[role].contract;
+    api.getTaskTypeCatalog.mockResolvedValue({
+      ...TEST_CATALOG,
+      steps: [
+        ...TEST_CATALOG.steps,
+        {
+          stepId: REVIEW,
+          source: 'core',
+          title: 'Code review',
+          entry: {
+            stepId: REVIEW,
+            label: 'Code review',
+            group: 'check',
+            dispatchesCli: true,
+            requires: [],
+            provides: [],
+          },
+        },
+      ],
+      registeredStepIds: [...TEST_CATALOG.registeredStepIds, REVIEW],
+    });
+    const view = await mount(null);
+    const check = {
+      slug: 'check',
+      title: 'Check',
+      template: 'Check this:\n{{role:review}}\n',
+      capabilities: [],
+      tools: [],
+      timeoutMs: 300_000,
+      consumesRoles: [{ input: 'review', role, contract, optional: false }],
+    };
+    const bound = () =>
+      (view.composer().props as unknown as { dataRoleBindings: unknown[] }).dataRoleBindings;
+    const bind = () => {
+      (
+        view.composer().props as unknown as {
+          onBind: (consumer: string, input: string, producer: string) => void;
+        }
+      ).onBind('custom.tt-x.check', 'review', REVIEW);
+      view.draw();
+    };
+    const start = () => {
+      view.edit({ ...FLAT, slug: 'tt-x' });
+      view.composer().props.onPromptStepsChange({ check });
+      view.composer().props.onStepIdsChange([WORKTREE, REVIEW, 'custom.tt-x.check']);
+      view.draw();
+      bind();
+    };
+    const renamed = {
+      executionPath: null,
+      consumerStepId: 'custom.tt-y.check',
+      input: 'review',
+      producerStepId: REVIEW,
+    };
+    start();
+    expect(bound()).toEqual([{ ...renamed, consumerStepId: 'custom.tt-x.check' }]);
+    expect(view.form().props.submitDisabled).toBe(false);
+    const saves = async () => {
+      api.createTaskType.mockResolvedValue({ taskType: ROW });
+      expect(bound()).toEqual([renamed]);
+      expect(view.form().props.submitDisabled).toBe(false);
+      await view.save({ ...FLAT, slug: 'tt-y' });
+      expect(api.createTaskType).toHaveBeenCalledTimes(1);
+      expect(api.createTaskType.mock.calls[0]![0].dataRoleBindings).toEqual([renamed]);
+    };
+    return { view, check, saves };
+  };
+
+  it('moves the binding when the slug is edited', async () => {
+    const { view, saves } = await open();
+    view.edit({ slug: 'tt-y' });
+    await saves();
+  });
+
+  it('moves the binding when a loaded draft brings the new slug', async () => {
+    const { view, check, saves } = await open();
+    const { tools: _tools, ...drafted } = check;
+    view.load({
+      slug: 'tt-y',
+      displayName: 'Mine',
+      description: '',
+      requiresRepository: true,
+      stepIds: [WORKTREE, REVIEW, 'custom.tt-y.check'],
+      promptSteps: { check: drafted },
+    });
+    await saves();
+  });
+});

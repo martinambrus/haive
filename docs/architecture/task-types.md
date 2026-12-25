@@ -1340,6 +1340,9 @@ before enqueueing START; it never records message or prompt content.
 - The editor sends `expectedUpdatedAt`, shows Reload on a 409, sends only changed fields, guards
   unsaved changes, and takes the fields it may edit from the api's `editableFields` so the web never
   copies the rule. The composer validates live with the same shared validators the api runs.
+- On the create page a changed type slug, typed or loaded from a draft, renames the input bindings'
+  step ids with it; typing also renames the step list, `{{step:}}` quotes and derived changes (a
+  draft brings its own).
 - **New Task** offers Workflow (onboarding or workflow, inferred) and Run the app, then every other row
   of `GET /task-types` except `onboarding_upgrade`, unavailable ones disabled with the reason in words.
 - The admin catalog's optional `unavailableSteps` contains already-persisted, parsed declarations

@@ -14,6 +14,7 @@ import {
   newPromptStep,
   promptStepIssues,
   promptStepSlugOf,
+  renamePromptStepBindings,
   renamePromptStepIds,
   renamePromptStepTokens,
   samePromptSteps,
@@ -311,6 +312,30 @@ describe('renamePromptStepIds', () => {
 
   it('handles an empty previous slug', () => {
     expect(renamePromptStepIds(['custom..x'], '', 'new')).toEqual(['custom.new.x']);
+  });
+});
+
+describe('renamePromptStepBindings', () => {
+  const binding = (consumerStepId: string, producerStepId: string) => ({
+    executionPath: null,
+    consumerStepId,
+    input: 'review',
+    producerStepId,
+  });
+
+  it("moves only this type slug's ids, on the consumer and the producer side", () => {
+    expect(
+      renamePromptStepBindings(
+        [binding('custom.ab.x', 'custom.ab.y'), binding('custom.abz.x', '08c-code-review')],
+        'ab',
+        'cd',
+      ),
+    ).toEqual([binding('custom.cd.x', 'custom.cd.y'), binding('custom.abz.x', '08c-code-review')]);
+  });
+
+  it('returns the same list for the same slug', () => {
+    const bindings = [binding('custom.ab.x', '08c-code-review')];
+    expect(renamePromptStepBindings(bindings, 'ab', 'ab')).toBe(bindings);
   });
 });
 

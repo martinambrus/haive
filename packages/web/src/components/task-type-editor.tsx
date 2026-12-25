@@ -37,6 +37,7 @@ import {
 import {
   promptStepIssues,
   readPromptSteps,
+  renamePromptStepBindings,
   renamePromptStepIds,
   renamePromptStepTokens,
   withPromptStepEntries,
@@ -480,6 +481,10 @@ export function TaskTypeEditor({
       slug: typeSlug,
     });
     touch();
+    const loadedSlug = String(next.values.slug ?? '').trim();
+    if (creating && loadedSlug !== typeSlug) {
+      setDataRoleBindings((prev) => renamePromptStepBindings(prev, typeSlug, loadedSlug));
+    }
     setJudgingDropped((earlier) => droppedJudging(promptSteps, next.promptSteps, earlier));
     const savedPresets = presetsBySlug(row?.preAnswerDefaults ?? {});
     setReplaceable((earlier) =>
@@ -967,6 +972,7 @@ export function TaskTypeEditor({
               setStepIds((prev) => renamePromptStepIds(prev, typeSlug, toSlug));
               if (derived) setChanges((prev) => renameDerivedPromptIds(prev, typeSlug, toSlug));
               setPromptSteps((prev) => renamePromptStepTokens(prev, typeSlug, toSlug));
+              setDataRoleBindings((prev) => renamePromptStepBindings(prev, typeSlug, toSlug));
             }
             setValues((prev) => ({ ...prev, ...next }));
             const current = row ? initialValuesOf(row) : {};
