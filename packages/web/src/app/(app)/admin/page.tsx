@@ -784,9 +784,8 @@ function AdminPageInner() {
     void load();
   }, [load]);
 
-  // Retention sizes are display-only, so they get their own fetch rather than a slot in
-  // load()'s Promise.all: a failure there would reject the whole batch and blank the page,
-  // and this figure is the one thing on it nothing depends on.
+  // Retention sizes are display-only and nothing depends on them, so they are fetched apart from
+  // load(): a failure needs no error card.
   useEffect(() => {
     let cancelled = false;
     api
