@@ -217,7 +217,9 @@ describe('checkReviewerPersonas', () => {
 
 describe('loadTaskReviewerPersonaCheck', () => {
   const warn = vi.fn();
-  const ctx = { db: {}, taskId: 'task-1', logger: { warn } } as never;
+  // The check also reads the task's pinned steps, for the personas of the ones that judge.
+  const db = { query: { tasks: { findFirst: async () => ({ customSteps: null }) } } };
+  const ctx = { db, taskId: 'task-1', logger: { warn } } as never;
   const recorded = (output: unknown) => m.loadPreviousStepOutput.mockResolvedValue({ output });
 
   beforeEach(() => {
@@ -229,7 +231,7 @@ describe('loadTaskReviewerPersonaCheck', () => {
     await put(PEER, persona('AFTER'));
     recorded({ worktreePath: tree, baseBranch: 'main' });
     expect(await loadTaskReviewerPersonaCheck(ctx)).toMatchObject({ state: 'edited' });
-    expect(m.loadPreviousStepOutput).toHaveBeenCalledWith({}, 'task-1', '01-worktree-setup');
+    expect(m.loadPreviousStepOutput).toHaveBeenCalledWith(db, 'task-1', '01-worktree-setup');
   });
 
   it.each([
