@@ -1744,16 +1744,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 
 3. (low) `worker/src/step-engine/steps/onboarding/09_6-skill-verification.ts` ~:327: the missing-skill check reads only the latest 09_5 output. PRE-EXISTING. Fix direction: the skill-write records.
 4. (low) `worker/src/step-engine/steps/onboarding/09_5b-skill-repair.ts` ~:570: the skills README is rebuilt from every skill folder on disk, so a person's uncommitted skill is listed and the committed README links a file not in HEAD. PRE-EXISTING. Fix direction: list only recorded or tracked skills.
 
-### T932 · FNF[judging-persona-followups] · Persona reads that still disagree with the starting commit
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T10:12Z · last: 2026-12-25T11:33Z · (in review as PR 1704, on main after 1695 merged: all three FIXED; gate 2 compares a persona link as a link, also under core.symlinks=false; the start warning reads the starting commit; the composer names a judging step a draft dropped the tick of; T935 filed; new low [parked: diminishing returns] 2026-12-25: an agents directory replaced by an unrelated plain file lists every judging persona as added (`_reviewer-persona-edits.ts` ~:76, ~:191); owner rule 2026-11-14; resume on a user report) · was: open 2026-12-25 · kind: fix bundle (low) · found: T917 driver (TASKS_02, PR 1695) · priority: P4
-
-Paths under `packages/`:
-
-1. PRE-EXISTING: `worker/src/step-engine/steps/workflow/_reviewer-persona-edits.ts` ~:89, ~:109: a committed symlinked agents directory makes gate 2 report the persona as "added" on every run; judging prompt steps now reach it too.
-2. PRE-EXISTING (warning only): `worker/src/orchestrator/persona-start-check.ts` ~:66, ~:76: the task-start persona warning reads the clone checkout, not the starting commit.
-3. PRE-EXISTING mechanism, NEW for the flag: `web/src/lib/task-type-draft-load.ts` ~:41, ~:88: a creator draft that renames a step slug drops the "Judges the change" tick.
-
 ### T933 · FNF[onboarding-commit-bytes] · Onboarding files outside step 07 still commit whatever they hold
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T13:02Z · (all three items built and committed, stacked on PR 1698; being rebased onto T931, PR opens after T931; T939 filed) · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
@@ -4724,6 +4714,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T932 — reviewer persona checks compare a symlinked agents folder as a link (also under core.symlinks=false), the task-start warning reads the starting commit, and the composer names a judging step whose tick a draft dropped — PR #1704 (`f4cbe643e`), 2026-12-25, by TASKS_02; Greptile 5/5 after one fix round (a failed git read is not reported as a missing persona, a tick moved twice is owed once, the start check's fixture built once), CI 24/24; worker, web. Install: worker restart and web hot reload; no migration. T935 split out; one low parked (an agents directory replaced by an unrelated plain file lists every judging persona as added).
 
 T903 — security: runner mounts match the agent sandbox (existing runners are replaced on their next ensure, a DDEV runner saving its database first) — PR #1697 (`9191f9ea8`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker, docs. INSTALLED 2026-12-25 ~13:05Z by TASKS_01 (pull 47690f6c8, worker restarted, healthy). Live check (DDEV runner replacement, app runner on an old runner) in progress by TASKS_01, results by 15:30Z. A follow-up question for the in-browser IDE is with the owner.
 
