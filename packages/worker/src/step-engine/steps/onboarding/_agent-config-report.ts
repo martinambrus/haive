@@ -406,6 +406,27 @@ export function extractAgentConfigReport(
   // A path belongs to no CLI, so it loses the env values of all of them.
   const allValues = new Set(Object.values(cliValues).flatMap((set) => [...set]));
   const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
+  // Env forms are derived once per CLI: every source of a CLI shares them, and deriving them again
+  // for each source of a repository with many values and sources blocks the worker for seconds.
+  const envForms = new Map<string, { values: string[]; execution: string[]; url: string[] }>();
+  const envFormsOf = (cli: keyof typeof cliValues) => {
+    const known = envForms.get(cli);
+    if (known) return known;
+    const values = [...cliValues[cli]];
+    // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
+    // cut. Match that form too, or its host shows.
+    const cuts = values
+      .map(originsOnly)
+      .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
+    // The url field shows an origin with a lowercased host, so match env values in those forms too.
+    const urlForms = values
+      .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
+      .filter((form) => form !== WITHHELD && form.length >= 8);
+    const url = [...new Set([...values, ...urlForms])];
+    const forms = { values, execution: [...values, ...cuts], url };
+    envForms.set(cli, forms);
+    return forms;
+  };
   for (const { input, kind, raw } of sources) {
     if (!raw) {
       if (report.entries.length >= limits.maxEntries) {
@@ -414,20 +435,11 @@ export function extractAgentConfigReport(
       } else report.entries.push({ kind: kind as Kind, source: pathSafe(input.path), detail: '' });
       continue;
     }
-    const values = [...cliValues[cliOf(input.path)]];
-    const sanitize = sanitizer(report, limits, values, false, envBudget);
-    const replaceEnv = envReplacer(values, envBudget);
-    // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
-    // cut. Match that form too, or its host shows.
-    const cuts = values
-      .map(originsOnly)
-      .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
-    const replaceExecution = envReplacer([...values, ...cuts], envBudget);
-    // The url field shows an origin with a lowercased host, so match env values in those forms too.
-    const urlForms = values
-      .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
-      .filter((form) => form !== WITHHELD && form.length >= 8);
-    const replaceUrl = envReplacer([...new Set([...values, ...urlForms])], envBudget);
+    const forms = envFormsOf(cliOf(input.path));
+    const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
+    const replaceEnv = envReplacer(forms.values, envBudget);
+    const replaceExecution = envReplacer(forms.execution, envBudget);
+    const replaceUrl = envReplacer(forms.url, envBudget);
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;

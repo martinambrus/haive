@@ -935,4 +935,24 @@ describe('agent config report', () => {
     expect(entries(spent, 'rules').map((e) => e.source)).toEqual(['[withheld]']);
     expect(JSON.stringify(spent)).not.toContain(value);
   });
+
+  it('T905 derives env forms once per CLI, not once per source', () => {
+    const value = randomBytes(8).toString('hex');
+    const toLowerCase = String.prototype.toLowerCase;
+    let derived = 0;
+    String.prototype.toLowerCase = function (this: string) {
+      if (String(this) === value) derived++;
+      return toLowerCase.call(this);
+    };
+    try {
+      extractAgentConfigReport([
+        input('.claude/settings.json', { env: { COPY: value } }),
+        input('a/.claude/settings.json', {}),
+        input('b/.claude/settings.local.json', {}),
+      ]);
+    } finally {
+      String.prototype.toLowerCase = toLowerCase;
+    }
+    expect(derived).toBe(1);
+  });
 });
