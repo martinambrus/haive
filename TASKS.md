@@ -1846,7 +1846,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:46Z · last: 
 
 ### T909 · FNF[mcp-hang] · One hung MCP server stalls a gemini run or an agy turn; a codex run keeps a result its server never served
 
-status: open 2026-12-25 · kind: design · found: T840 driver (TASKS_02, PR 1664) · priority: P4
+status: open [parked: diminishing returns] 2026-12-25 (item 1 is gemini's and agy's own startup wait, and a gemini `timeout` would also cap tool calls; item 2 decided by TASKS_02 on its overnight mandate: keep the codex result with PR 1664's warning, since `required = true` would turn a missing optional server into a failed step; item 3 is a reason label only; owner rule 2026-11-14; resume on a user report, a measured stalled run or a result that used a server it never had) · kind: design · found: T840 driver (TASKS_02, PR 1664) · priority: P4
 
 1. THIRD-PARTY behaviour: gemini waits for a hung MCP server before any model request (default 10 min, read from its bundle); agy stalls the turn until its print timeout, and Haive passes 24 h (`worker/src/cli-adapters/antigravity.ts` ~:23). Possible mitigation in `worker/src/sandbox/mcp-config.ts`, but gemini's `timeout` also caps tool calls. PRE-EXISTING.
 2. A codex run whose MCP server failed keeps its result (`worker/src/queues/cli-exec/exec-core.ts` ~:628), unlike Claude-family runs, which are discarded and re-dispatched; PR 1664 only warns. `required = true` in the codex MCP config would make codex fail loudly: decide whether a missing server should fail the run. PRE-EXISTING, now visible.
