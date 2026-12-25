@@ -1815,12 +1815,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T20:17Z · last: 
 
 PRE-EXISTING. Host-side git hardening (`packages/shared/src/git-args.ts`) does not yet cover repositories that contain nested repositories or submodules. Details are kept off the public board.
 
-### T947 · security · Repository terminals mount the permanent CLI login volumes writable
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T19:38Z · (IN REVIEW as PR #1726: repository terminals of claude-binary CLIs, antigravity and gemini get the login volume read-only plus a private tmpfs copy, as task terminals do since PR 1693; a /login, plugin or setting added in a repository terminal no longer sticks (documented in sandbox.md); codex, grok and amp terminals still mount stored logins writable `terminal-container.ts` ~:304 [parked: diminishing returns] 2026-12-25 (outside the owner decision's scope, as in PR 1693; owner rule 2026-11-14; resume on a user report); claude-family terminals never get Haive's MCP config filed as T950 (renumbered from a duplicate T949)) · was: DECIDED 2026-12-25 (owner, evening Q&A; TASKS_01 decisions 107-116): repository terminals get the same per-run private CLI login copy as task terminals (T913, PR 1693)) · kind: security · found: T913 driver (TASKS_01, PR 1693) · priority: P3
-
-PRE-EXISTING. PR 1693 gave task terminals of claude-binary CLIs, antigravity and gemini the login volume read-only plus a private tmpfs copy; repository terminals were left unchanged, so a script run there can still read and change the stored logins themselves. Same shape as PR 1693 (`packages/worker/src/terminal/terminal-container.ts`).
-
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
 status: open 2026-12-25 [parked: diminishing returns] 2026-12-25 (the 332,501-chunk case needs a 2 MB own file of ~6-byte declarations; a real generated file in own code gives thousands, slow but bounded by MAX_OWN_FILE_BYTES; the better fix, coalescing tiny adjacent sections in own files instead of a cap that drops code, re-chunks every repository's own code and changes its retrieval; owner rule 2026-11-14; resume on a user report of a slow onboarding embed or a measured generated file) · kind: design · found: T919 driver (TASKS_02, PR 1684) · priority: P4
@@ -4733,6 +4727,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T947 — repository terminals of claude-binary CLIs, antigravity and gemini get the login volume read-only plus a private tmpfs copy, as task terminals do since PR 1693 (owner decision 2026-12-25 evening); a /login, plugin or setting added in a repository terminal no longer sticks (documented in sandbox.md); codex, grok and amp unchanged — PR #1726 (`5a5651bd7`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker and docs; no migration. Install: worker restart; live check: open a claude-code repository terminal, `grep -E 'private-copy|claude' /proc/mounts` shows the volume read-only and a tmpfs; `touch ~/.claude/t947` survives a reconnect within 2 minutes but not a new shell; a codex repository terminal's `~/.codex` stays a writable volume. Parked from it: codex/grok/amp terminals keep writable stored logins (`terminal-container.ts` ~:304, outside the decision's scope). Follow-up T950 (PR #1728).
 
 T938 — skill repair rewrites only skills Haive wrote: a skill counts as Haive's only while every file in it, in every destination, still matches a hash Haive recorded (`_skill-ownership.ts`); 09_5b repairs only those and 09_6 lists the rest as "not written by Haive: not repaired"; repair renames each old skill aside, re-checks it there and deletes only bytes that still match (a save made meanwhile survives, kept as `<id>-kept-<time>` if needed); the recovery directories are excluded from every commit — PR #1717 (`ff6b09882`), 2026-12-25, by TASKS_02; Greptile 5/5 after two fix rounds (the check-then-delete race; recovery directories entering a commit), CI 24/24; worker, docs; no migration. Behaviour change: skills with no recorded hashes (v0.2.0 outputs) are not repaired. INSTALLED 2026-12-25 18:52Z by TASKS_01 (pull a20098ee5, healthy); live check deferred to the next real onboarding run. Follow-up T942 (built, opens next).
 
