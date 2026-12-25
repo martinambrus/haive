@@ -231,7 +231,7 @@ describe.skipIf(!url)('module install sources (real database)', () => {
   });
   // The route's writes only; the variants of the decision are in module-source-token-origin.test.ts.
   describe('a URL edit that moves the source to another origin', () => {
-    const url = 'https://other.example.com/alpha.git';
+    const moved = 'https://other.example.com/alpha.git';
     it('refuses a blank token field and writes nothing', async () => {
       const source = await add();
       const pin = {
@@ -240,7 +240,7 @@ describe.skipIf(!url)('module install sources (real database)', () => {
         fetchStatus: 'pinned',
       };
       await db.update(schema.moduleSources).set(pin).where(eq(schema.moduleSources.id, source.id));
-      const res = await send('PUT', '/' + source.id, { ...git, url });
+      const res = await send('PUT', '/' + source.id, { ...git, url: moved });
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({
         code: 'module_source_token_origin',
@@ -269,9 +269,9 @@ describe.skipIf(!url)('module install sources (real database)', () => {
     });
     it('moves the source when the token is cleared', async () => {
       const source = await add();
-      const res = await send('PUT', '/' + source.id, { ...git, url, clearToken: true });
+      const res = await send('PUT', '/' + source.id, { ...git, url: moved, clearToken: true });
       expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ url, hasToken: false });
+      expect(await res.json()).toMatchObject({ url: moved, hasToken: false });
       expect(await secretsService.getFresh(key(source.id))).toBeNull();
     });
   });
