@@ -1784,9 +1784,23 @@ Paths under `packages/worker/src/step-engine/steps/`; all PRE-EXISTING against m
 5. `onboarding/12-post-onboarding.ts` ~:472: rows use the render at step 12, so a deploy between 07 and 12 marks an older written file as current.
 6. `template-manifest.ts` ~:187 (low): the agents index render drops unknown agent ids while 07 writes a stub, so the README row can differ from the file.
 
+### T928 · FNF[slow-anchored-regex] · More anchored regexes on agent or repository text are quadratic
+
+status: open 2026-12-25 (items 1-6 [parked: diminishing returns] 2026-12-25 (not on a hot path; owner rule 2026-11-14; resume on a user report, a measured stall or a related change)) · kind: fix bundle (low) · found: T924 driver (TASKS_02, PR 1687) · priority: P4
+
+All PRE-EXISTING, paths under `packages/worker/src/`. The hot-path ones were fixed in PR 1687 (`trimTrailingNewlines`).
+
+1. `cli-executor/tool-usage.ts` ~:169: 2.4 s at 80,000 characters.
+2. `step-engine/steps/_global-kb-promote.ts` ~:291: 678 ms at 40,000.
+3. `cli-adapters/codex-app-server-verdict.ts` ~:196: 473 ms at 40,000.
+4. `bundle-parser/index.ts` ~:120: 685 ms at 40,000; `bundle-parser/decoders/_frontmatter.ts` ~:62, same shape, not measured.
+5. `step-engine/steps/workflow/05-phase-0b5-spec-quality.ts` ~:257: 1.8 s at 40,000; `step-engine/steps/onboarding/08-knowledge-acquisition.ts` ~:1409, same shape, not measured.
+6. `sandbox/ddev-version-constraint.ts` ~:19: 1.9 s at 40,000.
+7. `benchmark/retrieval-restore.ts` ~:82 inserts chunks without PR 1687's path-plus-section length skip (benchmark restore only). Open.
+
 ### T924 · FNF[rag-input-limits] · Learning trim is quadratic after a newline run; a long repository path may fail the RAG unique index
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:37Z · last: 2026-12-25T04:37Z · (both items, reproduce first) · was: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:37Z · last: 2026-12-25T05:02Z · (in review as PR 1687: `trimTrailingNewlines` replaces the four learning trims plus three hot paths of the same shape (task ledger `cleanText`, web soft breaks, think block), 1.3-2.7 s to milliseconds; item 2 reproduced on PostgreSQL 18 (a 2,303-byte path plus a 409-byte section name fails `idx_rag_source_section` with 54000 and failed the whole step): such a chunk is logged and skipped; T928 filed) · was: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
 
 Both PRE-EXISTING, paths under `packages/`.
 
