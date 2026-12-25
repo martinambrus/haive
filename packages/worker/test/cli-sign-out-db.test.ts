@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { secretsService } from '@haive/shared';
+import { secretsService, upsertProviderSecret } from '@haive/shared';
 import { eq, sql } from 'drizzle-orm';
 import { createDatabase, schema, tryCliAuthLock } from '@haive/database';
 import { cliAuthScope, advanceVolumeLoginGeneration } from '@haive/shared/cli-auth-state';
 import { copySecretLikeProviderEnv } from '../src/secrets/move-secret-env.js';
+import { resolveProviderSecrets } from '../src/secrets/provider-secrets.js';
 import {
   handleLoginCreateJob,
   handleProbeJob,
@@ -476,4 +477,117 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
       ).toBe('unknown');
     },
   );
+});
+
+describe.skipIf(!url)('a login token an older release copied, on PostgreSQL', () => {
+  const GATEWAY = { ANTHROPIC_BASE_URL: 'https://gateway.test' };
+  const TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
+  let db: ReturnType<typeof createDatabase>;
+  let userId: string;
+  beforeAll(() => {
+    db = createDatabase(url!);
+  });
+  afterAll(async () => {
+    await db.$client.end({ timeout: 5 });
+  });
+  beforeEach(async () => {
+    vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue('ab'.repeat(32));
+    const [user] = await db
+      .insert(schema.users)
+      .values({
+        emailEncrypted: 'synthetic',
+        emailBlindIndex: randomUUID(),
+        passwordHash: 'synthetic',
+      })
+      .returning();
+    userId = user!.id;
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await db.delete(schema.users).where(eq(schema.users.id, userId));
+  });
+
+  async function row(envVars: Record<string, string> = {}) {
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({ userId, name: 'claude-code', label: randomUUID(), envVars, authStatus: 'ok' })
+      .returning();
+    await upsertProviderSecret(db, {
+      providerId: provider!.id,
+      name: TOKEN,
+      value: randomBytes(16).toString('hex'),
+      masterKek: 'ab'.repeat(32),
+      onExisting: 'overwrite',
+    });
+    return provider!.id;
+  }
+  /** The audit row a token write leaves, `viaProviderId` naming the row it was entered on. */
+  const wrote = (
+    targetId: string,
+    metadata: Record<string, unknown>,
+    at = '2026-11-20',
+    action = 'cli_provider.secret.set',
+  ) =>
+    db.insert(schema.auditEvents).values({
+      actorUserId: userId,
+      action,
+      targetType: 'cli_provider',
+      targetId,
+      metadata,
+      createdAt: new Date(`${at}T00:00:00Z`),
+    });
+  const copy = (targetId: string, from: string, at?: string) =>
+    wrote(targetId, { source: 'login', secretName: TOKEN, viaProviderId: from }, at);
+  const held = async (id: string) => TOKEN in (await resolveProviderSecrets(db, id));
+  const status = async (id: string) =>
+    (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, id) }))!.authStatus;
+
+  it('is not sent from a row that connects elsewhere, which then needs a login', async () => {
+    const vendor = await row();
+    const copied = await row(GATEWAY);
+    await copy(copied, vendor);
+    const orphan = await row(GATEWAY);
+    await copy(orphan, randomUUID());
+    expect(await held(copied)).toBe(false);
+    expect(await held(orphan)).toBe(false);
+    expect(await status(copied)).toBe('auth_expired');
+    // A probe publishes only over the check stamp it started from, so this leaves it alone.
+    const after = await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, copied),
+    });
+    expect(after!.authLastCheckedAt).toBeNull();
+  });
+
+  it('is followed through a clone and a later join to the row it was entered on', async () => {
+    const vendor = await row();
+    const copied = await row(GATEWAY);
+    await copy(copied, vendor);
+    const clone = await row(GATEWAY);
+    const cloned = { sourceProviderId: copied, secretCount: 1, secretNames: [TOKEN] };
+    await wrote(clone, cloned, '2026-11-21', 'cli_provider.clone');
+    const joined = await row(GATEWAY);
+    await copy(joined, copied, '2026-11-21');
+    // The source is later given a token of its own, which is not what was copied from it.
+    await wrote(copied, { source: 'manual', secretName: TOKEN }, '2026-11-22');
+    expect([await held(clone), await held(joined), await held(copied)]).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it('is sent when the row, or one connecting where it does, had it entered', async () => {
+    const vendor = await row();
+    await copy(vendor, await row(GATEWAY));
+    const gateway = await row(GATEWAY);
+    const sibling = await row(GATEWAY);
+    await copy(sibling, gateway);
+    const typed = await row(GATEWAY);
+    await copy(typed, vendor);
+    await wrote(typed, { source: 'manual', secretCount: 1, secretNames: [TOKEN] }, '2026-11-21');
+    const unrecorded = await row(GATEWAY);
+    for (const id of [vendor, sibling, typed, unrecorded]) {
+      expect([await held(id), await status(id)]).toEqual([true, 'ok']);
+    }
+  });
 });

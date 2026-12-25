@@ -8,6 +8,14 @@ import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveSandboxImageTag: vi.fn(async () => 'tib-sandbox:test'),
 }));
+// An amp row's stored login is checked for the address it was made for. None is stored here.
+vi.mock('../src/sandbox/docker-runner.js', async (original) => {
+  const real = await original<typeof import('../src/sandbox/docker-runner.js')>();
+  return {
+    ...real,
+    defaultDockerRunner: { ...real.defaultDockerRunner, volumeExists: async () => false },
+  };
+});
 
 import { ensureShellContainer } from '../src/terminal/terminal-container.js';
 

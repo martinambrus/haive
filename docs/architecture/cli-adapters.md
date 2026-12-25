@@ -128,10 +128,13 @@ takes it, and every member still takes a new `authGeneration`. A row that joins 
 clone or settings save takes the newest token among the members that send everywhere it does
 (`seedJoinerFromSet`), and never when that save clears the row's token. A row that keeps an endpoint
 variable as a secret neither gives nor takes a token, because its destinations cannot be read. A token
-that an earlier version already copied to a row that sends elsewhere is not removed by this. The zai
-usage poll asks the first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else
-the vendor's, and is skipped when that is not one of the row's destinations: a blank or malformed
-value never falls back to api.z.ai.
+that an earlier version already copied to a row that sends elsewhere stays stored but is not sent:
+`resolveProviderSecrets` follows the audit of a row connecting past the vendor back to the row its
+token was entered on, drops the token unless each row on that path connects where this one does, and
+marks the row `auth_expired` until a login or a typed token on it. A copy with no audit event (a clone
+from before clones were audited) is kept. The zai usage poll asks the first of `Z_AI_API_URL` and
+`ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and is skipped when that is not
+one of the row's destinations: a blank or malformed value never falls back to api.z.ai.
 
 A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
 rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made

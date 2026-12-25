@@ -1,6 +1,12 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { envelopeDecrypt, secretsService } from '@haive/shared';
+import {
+  envelopeDecrypt,
+  loginDestinations,
+  providerKeyDestinations,
+  secretsService,
+  sendsSecretElsewhere,
+} from '@haive/shared';
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 
 // Read by name by the worker only, never part of a container environment.
@@ -9,7 +15,8 @@ export const WORKER_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set([CLAUDE_USA
 
 // A subscription login a row may keep after it was switched to an API key. The row's mode decides
 // which credential the CLI gets (owner decision 2026-12-24), so an api_key row never passes it on.
-export const LOGIN_TOKEN_SECRET_NAMES: ReadonlySet<string> = new Set(['CLAUDE_CODE_OAUTH_TOKEN']);
+const LOGIN_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN';
+export const LOGIN_TOKEN_SECRET_NAMES: ReadonlySet<string> = new Set([LOGIN_TOKEN]);
 
 /** A worker-only name is a key of the encrypted store; a typed plain-env entry of the same
  *  name must not become a container env var. Returns a new object; the input is not mutated. */
@@ -39,15 +46,66 @@ export async function resolveProviderSecrets(
   db: Database,
   providerId: string,
 ): Promise<Record<string, string>> {
+  const provider = await db.query.cliProviders.findFirst({
+    where: eq(schema.cliProviders.id, providerId),
+  });
+  const resolved = await storedSecrets(db, providerId, provider?.authMode);
+  if (provider?.name !== 'claude-code' || !(LOGIN_TOKEN in resolved)) return resolved;
+  if (!(await isStrayLogin(db, provider, resolved))) return resolved;
+  delete resolved[LOGIN_TOKEN];
+  const authMessage = 'The stored Claude login was entered for another address. Log in again.';
+  await db
+    .update(schema.cliProviders)
+    .set({ authStatus: 'auth_expired', authMessage })
+    .where(eq(schema.cliProviders.id, providerId));
+  return resolved;
+}
+
+/** Releases before T943 copied a shared login to every row of its set. A row connecting elsewhere
+ *  keeps one only if each row the audit says it came from connects there too. */
+async function isStrayLogin(
+  db: Database,
+  row: typeof schema.cliProviders.$inferSelect,
+  secrets: Record<string, string>,
+  before?: Date,
+  hops = 0,
+): Promise<boolean> {
+  const reaches = (r: typeof row, s: Record<string, string>) =>
+    providerKeyDestinations('claude-code', { ...providerPlainEnv(r), ...s });
+  const reached = reaches(row, secrets);
+  if (!sendsSecretElsewhere(loginDestinations('claude-code', []), reached)) return false;
+  const a = schema.auditEvents;
+  const written = await db.query.auditEvents.findFirst({
+    where: and(
+      eq(a.targetId, row.id),
+      inArray(a.action, ['cli_provider.secret.set', 'cli_provider.clone']),
+      sql`(${a.metadata}->>'secretName' = ${LOGIN_TOKEN} or ${a.metadata}->'secretNames' ? ${LOGIN_TOKEN})`,
+      before && lt(a.createdAt, before),
+    ),
+    orderBy: desc(a.createdAt),
+  });
+  const meta = written?.metadata as Record<string, string | undefined> | undefined;
+  const from = meta?.viaProviderId ?? meta?.sourceProviderId;
+  if (!written || !from || from === row.id) return false;
+  const source = await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, from) });
+  if (!source || hops === 4) return true;
+  const held = await storedSecrets(db, from, source.authMode);
+  const entered = loginDestinations('claude-code', reaches(source, held));
+  if (sendsSecretElsewhere(entered, reached)) return true;
+  // Then the source's own copy, as it stood when this one was made from it.
+  return isStrayLogin(db, source, held, new Date(written.createdAt.getTime() + 1), hops + 1);
+}
+
+async function storedSecrets(
+  db: Database,
+  providerId: string,
+  authMode: string | undefined,
+): Promise<Record<string, string>> {
   const rows = await db.query.cliProviderSecrets.findMany({
     where: eq(schema.cliProviderSecrets.providerId, providerId),
   });
   if (rows.length === 0) return {};
-  const provider = await db.query.cliProviders.findFirst({
-    where: eq(schema.cliProviders.id, providerId),
-    columns: { authMode: true },
-  });
-  const apiKeyMode = provider?.authMode === 'api_key';
+  const apiKeyMode = authMode === 'api_key';
   const masterKek = await secretsService.getMasterKek();
   const resolved: Record<string, string> = {};
   for (const row of rows) {
