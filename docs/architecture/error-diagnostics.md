@@ -162,7 +162,9 @@ reseeded from a different `CONFIG_ENCRYPTION_KEY`, or a stale key kept in Redis)
 every envelope, user field and pepper-derived login index without a word. `get` now throws
 `SecretUnreadableError` (`config/secret-unreadable.ts`; `secretKeys` names the rows, never a value)
 for any stored row that `tryDecrypt` cannot read, in every `NODE_ENV`; only an absent row generates,
-and a caller decides on the class, never the message. `SecretsService.initialize` also refuses before
+and a caller decides on the class, never the message. A generator inserts with `ON CONFLICT DO NOTHING`
+and reads the row back, so processes that start on an empty table together (api and worker on a first
+install) hold one value instead of each keeping its own while the last upsert wins. `SecretsService.initialize` also refuses before
 any write: `assertKeyReadsSystemSecrets` (`encryption-key-boot.ts`) reads the table and passes when it
 is empty (a first install), absent (the updater can boot before the schema exists) or readable by at
 least one row; a table in which every row is unreadable is the wrong key. The refusal exits boot 1

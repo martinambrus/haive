@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import UsersPage from './users/page';
@@ -17,10 +18,10 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }))
 vi.mock('@/components/markdown/markdown-view', () => ({
   MarkdownView: ({ body }: { body: string }) => <div data-markdown-view>{body}</div>,
 }));
-const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), audit: vi.fn() }));
+const h = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), audit: vi.fn() }));
 vi.mock('@/lib/api-client', async (original) => ({
   ...(await original<typeof import('@/lib/api-client')>()),
-  api: { get: h.get, put: h.put },
+  api: { get: h.get, put: h.put, post: h.post },
   listAuditEvents: h.audit,
 }));
 const user = {
@@ -128,6 +129,48 @@ it('updates the highlighted row on hashchange and clears it for an absent user',
   await view.flush();
   expect(findAll(view.tree(), (node) => node.props['data-highlighted'] === true)).toHaveLength(0);
   expect(scrollIntoView).toHaveBeenCalledTimes(1);
+});
+it('keeps the view in place when an action reloads the list', async () => {
+  const other = {
+    ...user,
+    id: '87654321-0000-4000-8000-000000000002',
+    email: 'other@example.test',
+    emailReadable: true,
+  };
+  const base = h.get.getMockImplementation()!;
+  h.get.mockImplementation(async (path: string) =>
+    path === '/admin/users' ? { users: [user, other] } : base(path),
+  );
+  h.post.mockReset().mockResolvedValue({ temporaryPassword: randomUUID() });
+  vi.stubGlobal('confirm', () => true);
+  location.hash = `#user-${user.id}`;
+  const view = await mount(UsersPage);
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+  const row = findAll(view.tree(), (node) => node.props.id === `user-${other.id}`)[0]!;
+  const reset = findAll(
+    row,
+    (node) => node.tag === 'button' && textOf(node) === 'Reset password',
+  )[0]!;
+  fire.click(reset);
+  await view.flush();
+  await view.flush();
+  expect(h.post).toHaveBeenCalledTimes(1);
+  expect(h.get.mock.calls.filter(([path]) => path === '/admin/users')).toHaveLength(2);
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(findAll(view.tree(), (node) => node.props['data-highlighted'] === true)).toHaveLength(1);
+
+  location.hash = `#user-${other.id}`;
+  hashEvents.dispatchEvent(new Event('hashchange'));
+  await view.flush();
+  expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  location.hash = '#user-absent';
+  hashEvents.dispatchEvent(new Event('hashchange'));
+  await view.flush();
+  location.hash = `#user-${other.id}`;
+  hashEvents.dispatchEvent(new Event('hashchange'));
+  await view.flush();
+  expect(scrollIntoView).toHaveBeenCalledTimes(3);
 });
 it('leaves all rows unhighlighted when the initial hash names an absent user', async () => {
   location.hash = '#user-absent';

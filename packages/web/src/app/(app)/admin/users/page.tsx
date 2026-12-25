@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePageTitle } from '@/lib/use-page-title';
 import {
   api,
@@ -52,6 +52,7 @@ export default function AdminUsersPage() {
   usePageTitle('Users');
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [highlightedUserId, setHighlightedUserId] = useState<string | null>(null);
+  const scrolledHash = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [relinkUser, setRelinkUser] = useState<AdminUser | null>(null);
@@ -93,9 +94,15 @@ export default function AdminUsersPage() {
   useEffect(() => {
     if (users === null || typeof window === 'undefined') return;
     const highlightHashRow = () => {
-      const user = users.find((candidate) => window.location.hash === `#user-${candidate.id}`);
+      const { hash } = window.location;
+      const user = users.find((candidate) => hash === `#user-${candidate.id}`);
       setHighlightedUserId(user?.id ?? null);
-      if (user) document.getElementById(`user-${user.id}`)?.scrollIntoView({ block: 'start' });
+      // Once per hash: a reload after an action must not pull the page back to this row, away from
+      // the one-time password or link that action just showed.
+      if (user && scrolledHash.current !== hash) {
+        document.getElementById(`user-${user.id}`)?.scrollIntoView({ block: 'start' });
+      }
+      scrolledHash.current = user ? hash : null;
     };
     highlightHashRow();
     window.addEventListener('hashchange', highlightHashRow);
