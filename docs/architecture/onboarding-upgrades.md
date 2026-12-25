@@ -324,15 +324,28 @@ reads the state entries `gitOperationMarker` shares with the plan mirror. A stat
 that cannot be read, a git dir outside the repository among them, is refused too. The first commit
 of a repository 12 or 03 had to `git init` is the one exception, as above.
 
-**Skill repair rewrites only what Haive wrote.** 09_5b clears a failing skill's directory, so it
-touches one only while every file in it, in every destination, still hashes to something an
-onboarding task of the repository recorded writing (`_skill-ownership.ts`: the write records and the
-09_5 and 09_5b outputs). Any other failing skill, hand-written or edited since, is left as it is and
-listed as not written by Haive by 09_5b and at the 09_6 gate. A save made while 09_5b works is safe
-too: it renames each old directory aside, judges what it moved, and deletes it file by file only
-while the bytes still match. Otherwise the directory goes back, or stays as `<id>-kept-<time>` when
-the name was taken meanwhile. A run that died leaves `.<id>.haive-old-*` (what was there) and
-`.<id>.haive-new-*` beside the skill, which no skill listing includes.
+**A skill writer touches only what Haive wrote.** 09_5, 09_5b and 11d write, clear or remove a skill
+only while every file in it, in every destination, still hashes to something a task of the
+repository recorded writing (`_skill-ownership.ts`: the 09_5 and 09_5b write records and outputs,
+the `skill.ownership` record each writer adds before it writes, and the skill files the onboarding
+upgrade recorded). For 09_5 and 11d a skill nothing stands at, or one already holding what is about
+to be written, needs no record. Any other skill is left as it is and reported: 09_5 lists it in
+`notWritten` and counts its capability as covered, 09_5b and the 09_6 gate list it as not written by
+Haive, and 11d drops it before it asks an agent. 09_5b restores a failing bundle skill from its
+bundle spec, never from an agent's reply. A save made while 09_5b works is safe too: it renames each
+old directory aside, judges what it moved, and deletes it file by file only while the bytes still
+match. Otherwise the directory goes back, or stays as `<id>-kept-<time>` when the name was taken
+meanwhile. A run that died leaves `.<id>.haive-old-*` (what was there) and `.<id>.haive-new-*`
+beside the skill, which no skill listing includes.
+
+A skills `README.md` follows the same rule by the hashes recorded for it
+(`onboarding.skill_index_writes` and the README hashes of step outputs), and one holding exactly what
+the skills on disk render to is Haive's too, which is what two merged 11d branches leave. Any other
+is kept and listed in the step's `keptReadmeDirs`. The onboarding commit leaves out a README Haive
+did not write and a recorded skill file that now holds something else, the reset drops its claim on a
+kept README, and 11d commits only what it wrote or removed. A skill written before its hashes were
+recorded, or by another install, has no proof and is kept; so is such a README unless it matches the
+skills on disk.
 
 **The Haive data page exposes pending writes and explicit commits.** A ready repository's
 Haive data action opens `/repos/:id/haive-data` (`web/src/components/repos/haive-data-panel.tsx`).
