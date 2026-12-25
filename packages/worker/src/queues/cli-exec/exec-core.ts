@@ -135,8 +135,8 @@ const PROVIDER_API_KEY_HINTS: Record<string, string> = {
 };
 
 // Providers whose login happens inside Haive (interactive OAuth on the providers
-// page), not via a terminal command. A `claude /login` typed in a task terminal would not
-// persist. On auth failure, point users there.
+// page), not via a terminal command. A `claude /login` typed in a task or repository terminal
+// would not persist. On auth failure, point users there.
 const PROVIDER_HAIVE_LOGIN: ReadonlySet<string> = new Set(['antigravity', 'claude-code']);
 
 // Auth hints the three maps above cannot express, keyed by provider name.
