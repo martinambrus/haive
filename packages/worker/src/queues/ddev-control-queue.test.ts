@@ -10,6 +10,11 @@ const h = vi.hoisted(() => ({
   workspace: vi.fn(),
   recovery: vi.fn(),
   repoReads: vi.fn(),
+  mounts: vi.fn(),
+}));
+vi.mock('../sandbox/runner-mounts.js', () => ({
+  RUNNER_MOUNTS_VERSION: '2',
+  readRunnerMountsVersion: h.mounts,
 }));
 vi.mock('bullmq', () => ({
   Queue: class {},
@@ -71,6 +76,7 @@ beforeEach(() => {
   handle = { container: `haive-ddev-${randomUUID()}`, projectDir: `/repos/${repoSubpath}` };
   h.handle.mockReturnValue(handle);
   h.recovery.mockResolvedValue('cold-boot');
+  h.mounts.mockResolvedValue('2');
   h.repoReads.mockResolvedValue(undefined);
   h.exec.mockResolvedValue({ exitCode: 0, output: 'restarted' });
   h.ensure.mockResolvedValue(undefined);
@@ -126,6 +132,20 @@ describe('ddev restart gate', () => {
       new Promise((resolve) => setTimeout(() => resolve('timeout'), 1000)),
     ]);
     expect(outcome).toBe('settled');
+  });
+
+  it.each([null, '2'])('restarts in place when the mounts label reads %s', async (label) => {
+    h.mounts.mockResolvedValue(label);
+    await restart();
+    expect(h.exec).toHaveBeenCalledOnce();
+    expect(h.ensure).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '1'])('replaces a runner whose mounts label reads "%s"', async (label) => {
+    h.mounts.mockResolvedValue(label);
+    await expect(restart()).resolves.toMatchObject({ ok: true });
+    expect(h.exec).not.toHaveBeenCalled();
+    expect(h.ensure).toHaveBeenCalledOnce();
   });
 
   it('restarts a ready repository in place', async () => {

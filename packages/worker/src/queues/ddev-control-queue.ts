@@ -21,6 +21,7 @@ import {
   ensureDdevStarted,
   probeDdevRecovery,
 } from '../sandbox/ddev-runner.js';
+import { RUNNER_MOUNTS_VERSION, readRunnerMountsVersion } from '../sandbox/runner-mounts.js';
 
 // Worker side of the ddev-control MCP. The api enqueues a job here when a task's AI
 // CLI calls ddev_status / ddev_logs / ddev_restart; the worker resolves the per-task
@@ -96,6 +97,18 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         // stopped). If it fails (a down project, a gone or stopped runner, a dead nested
         // dockerd) ensureDdevStarted recovers it. Avoids the redundant cold-boot-then-restart
         // of doing ensureDdevStarted first.
+        // A runner with the previous mounts is not restarted in place: ensure replaces it (saving
+        // the database first) and starts DDEV. An absent or unreadable label takes the path below.
+        const mounts = await readRunnerMountsVersion(handle.container);
+        if (mounts !== null && mounts !== RUNNER_MOUNTS_VERSION) {
+          await ensureDdevStarted(payload.taskId, ws.repoSubpath, {
+            onProgress: (line) => log.debug({ taskId: payload.taskId }, line),
+          });
+          return {
+            ok: true,
+            output: '[the runner had the previous mounts; it was replaced and DDEV started]',
+          };
+        }
         const r = await ddevExec(handle, 'restart', {
           timeoutMs: 900_000,
           onLine: (line) => log.debug({ taskId: payload.taskId }, line),

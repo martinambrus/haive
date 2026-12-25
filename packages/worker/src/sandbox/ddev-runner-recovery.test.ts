@@ -21,6 +21,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   const { promisify } = await import('node:util');
   return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }) };
 });
+// Fixture subpaths name no tree on disk; the mounts have their own tests.
+vi.mock('./runner-mounts.js', async (original) => ({
+  ...(await original<typeof import('./runner-mounts.js')>()),
+  buildRunnerRepoMounts: async () => [],
+}));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
   lstatNoFollow: vi.fn(async () => null),
@@ -48,6 +53,7 @@ vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { taskRunnerBusy } from './runner-activity.js';
 
 const task = 'recovery-fixture';
@@ -94,7 +100,8 @@ beforeEach(() => {
       } else if (args.at(-2)?.includes('haive.checkout.identity')) {
         probe = 'identity';
         stdout = h.stale ? '1:3' : '';
-      } else stdout = '<no value>,<no value>';
+      } else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL)) stdout = RUNNER_MOUNTS_VERSION;
+      else stdout = '<no value>,<no value>';
     } else if (args[0] === 'exec') {
       const command = args.at(-1) ?? '';
       if (presence === '' || presence === 'exited' || (command === 'info' && dockerd === 'down'))

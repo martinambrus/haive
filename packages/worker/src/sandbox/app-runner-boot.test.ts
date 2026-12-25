@@ -26,6 +26,11 @@ vi.mock('./runtime-admission.js', async () => {
     await vi.importActual<typeof import('./runtime-admission.js')>('./runtime-admission.js');
   return { ...actual, acquireRuntimeSlot: mock.acquire };
 });
+// Fixture subpaths name no tree on disk; the mounts have their own tests.
+vi.mock('./runner-mounts.js', async (original) => ({
+  ...(await original<typeof import('./runner-mounts.js')>()),
+  buildRunnerRepoMounts: async () => [],
+}));
 
 import { ensureAppRunnerStarted } from './app-runner.js';
 import { RuntimeSlotAbortedError } from './runtime-admission.js';
