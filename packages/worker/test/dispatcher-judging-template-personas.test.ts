@@ -369,7 +369,9 @@ describe('a persona the starting commit cannot give stops the step', () => {
     await git(fx.repoRoot, 'commit', '-qm', 'linked persona');
     await git(fx.worktreePath, 'reset', '--hard', 'main');
     await rewrite({ [`${AGENTS}/reviewer.md`]: persona('A PLAIN FILE NOW') });
-    expect(await failure()).toMatch(/link|regular/);
+    const text = await failure();
+    expect(text).toMatch(/link|regular/);
+    expect(text).toContain('Fix it on the base branch and start a new task');
   });
 
   it('refuses a linked agents directory instead of trying the next one', async () => {
@@ -393,7 +395,10 @@ describe('a persona the starting commit cannot give stops the step', () => {
   ])('names a persona that is %s', async (_label, content, expected) => {
     await commitToBase({ [`${AGENTS}/reviewer.md`]: content });
     await rewrite({ [`${AGENTS}/reviewer.md`]: persona('VALID IN THE WORKTREE') });
-    expect(await failure()).toMatch(expected);
+    const text = await failure();
+    expect(text).toMatch(expected);
+    // Editing the worktree cannot help: the step reads the starting commit.
+    expect(text).toContain('Fix it on the base branch and start a new task');
   });
 
   it('names a persona the secret-mask policy hides', async () => {
@@ -401,6 +406,8 @@ describe('a persona the starting commit cannot give stops the step', () => {
     await git(fx.worktreePath, 'rm', '-q', `${AGENTS}/reviewer.md`);
     const text = await failure('claude-code', { repo: { secretMaskDenyExtend: ['**/*.md'] } });
     expect(text).toMatch(/secret.mask/);
+    // The policy is read at dispatch, so the base branch is not where this is fixed.
+    expect(text).not.toContain('base branch');
   });
 
   it('fails a task with no repository tree', async () => {

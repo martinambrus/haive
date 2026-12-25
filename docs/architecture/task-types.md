@@ -1423,7 +1423,10 @@ an unmarked step (`pickTemplatePersonas` serves both readers), and a link or a s
 the path refuses the file, as the worktree reader does. There is no fallback: a persona that is
 missing, refused, empty, unparsable, masked or over budget there fails the step, and so do a task
 with no fork base recorded (root mode) and a fork point that cannot be established (a deleted base
-branch when setup recorded no commit, say). The pasted body says where it was read from. Retry does
+branch when setup recorded no commit, say). A missing persona's failure says to commit it on the
+base branch and start a new task, and a refused, empty, unparsable or over-budget one's says to fix
+it there; a masked path and a failed read say neither, since neither is fixed in that tree. The
+pasted body says where it was read from. Retry does
 not move the recorded commit. The fork point moves forward only when the base branch is merged or
 rebased into the task branch, so otherwise a persona added later needs a new task. Composition
 requires a worktree earlier in the list (`derivePromptStepComposable`), so a marked step without one
