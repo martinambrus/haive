@@ -193,6 +193,15 @@ export function normalizeReviewDimensionIds(ids: readonly unknown[]): string[] {
   return REVIEW_DIMENSIONS.filter((d) => wanted.has(d.id)).map((d) => d.id);
 }
 
+/** The dimensions a validator marked FAIL. Its verdict can still read VALID: gate 2 and the commit
+ *  stamp accept that, while the validation role reads it as incomplete. */
+export function failedDimensions(output: unknown): { name?: unknown }[] {
+  const dimensions = (output as { dimensions?: unknown } | null | undefined)?.dimensions;
+  return Array.isArray(dimensions)
+    ? dimensions.filter((d) => (d as { status?: unknown } | null)?.status === 'FAIL')
+    : [];
+}
+
 /** 07b's Step 7 table: `<n>. <Label> - <criteria>`, continuation lines indented
  *  to clear the number. The indent widens for 10-14 exactly as the original
  *  literal did, so dropping a dimension re-numbers and re-indents the rest. */

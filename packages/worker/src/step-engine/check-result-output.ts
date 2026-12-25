@@ -1,4 +1,4 @@
-import { isCappedCoverage } from '@haive/shared/review';
+import { failedDimensions, isCappedCoverage } from '@haive/shared/review';
 import {
   CHECK_RESULT_ROLES,
   STEP_ROLE_REGISTRY,
@@ -29,8 +29,7 @@ export function canonicalCheckResult(
     // its stored verdict/routing, but never claim an unqualified role pass.
     const contradictory =
       o.verdict === 'VALID' &&
-      ((Array.isArray(o.issues) && o.issues.length > 0) ||
-        (Array.isArray(o.dimensions) && o.dimensions.some((d) => record(d).status === 'FAIL')));
+      ((Array.isArray(o.issues) && o.issues.length > 0) || failedDimensions(o).length > 0);
     const incomplete =
       contradictory ||
       exhaustedBudget ||

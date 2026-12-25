@@ -3,6 +3,7 @@ import {
   ALL_REVIEW_DIMENSION_IDS,
   REVIEW_DIMENSIONS,
   dimensionScopeOverride,
+  failedDimensions,
   inlineDimensionList,
   normalizeReviewDimensionIds,
   numberedDimensionBlock,
@@ -169,4 +170,13 @@ describe('inlineDimensionList', () => {
     expect(inlineDimensionList(enabled)).toBe('Security, Performance');
     expect(inlineDimensionList(excluded)).not.toContain('Security');
   });
+});
+
+it.each([
+  [{ dimensions: [{ name: 'a', status: 'FAIL' }, { name: 'b', status: 'PASS' }, null] }, ['a']],
+  [{ dimensions: [{ name: 'a', status: 'N/A' }] }, []],
+  [{ dimensions: 'FAIL' }, []],
+  [null, []],
+])('reads the failed dimensions of %j as %j', (output, names) => {
+  expect(failedDimensions(output).map((d) => d.name)).toEqual(names);
 });
