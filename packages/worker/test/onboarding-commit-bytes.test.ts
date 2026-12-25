@@ -654,6 +654,51 @@ describe('12 commits what each writing step left (T933)', () => {
     );
   });
 
+  describe('a retried 07 that rewrites AGENTS.md', () => {
+    const mine = 'My own conventions, not committed yet.';
+
+    it('leaves AGENTS.md to the person who edited it before the Retry', async () => {
+      await generate();
+      await add('AGENTS.md', mine);
+      await generate('a description the Retry detected', true);
+      expect(await readFile(join(repo, 'AGENTS.md'), 'utf8')).toContain(mine);
+      const out = await commit();
+      expect(await headFiles()).not.toContain('AGENTS.md');
+      expect(leftOutWarnings(out.warnings).join()).toContain('AGENTS.md');
+    });
+
+    it('leaves a CLAUDE.md the person rewrote to them after two Retries', async () => {
+      const stubbed = () => generate(null, false, ['claude-code']);
+      await stubbed();
+      await put(repo, 'CLAUDE.md', 'my private notes\n');
+      await stubbed();
+      await stubbed();
+      await commit();
+      expect(await headFiles()).not.toContain('CLAUDE.md');
+    });
+
+    it('commits it when nothing but Haive wrote it between the runs', async () => {
+      await generate();
+      await generate('a description the Retry detected', true);
+      const out = await commit();
+      expect(await headText('AGENTS.md')).toContain('a description the Retry detected');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    it('commits it when the person committed their edit before the Retry', async () => {
+      await generate();
+      await add('AGENTS.md', mine);
+      await git('add', 'AGENTS.md');
+      await git('commit', '-qm', 'mine');
+      await generate('a description the Retry detected', true);
+      const out = await commit();
+      const text = await headText('AGENTS.md');
+      expect(text).toContain(mine);
+      expect(text).toContain('a description the Retry detected');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+  });
+
   describe('a rename a 09_3 run made and never applied', () => {
     const hourAgo = () => new Date(Date.now() - 3_600_000);
     const move = (from: string, to: string) => rename(join(repo, KB, from), join(repo, KB, to));

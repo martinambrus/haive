@@ -18,6 +18,7 @@ import {
   RESOURCE_LIMITS,
   lstatNoFollow,
   readFileNoFollow,
+  readTextNoFollow,
   readdirNoFollow,
   renameNoFollow,
   updateFileNoFollow,
@@ -75,11 +76,13 @@ import {
   recordGeneratedWrite,
   textHashes,
   commitBytesOf,
+  holdsContent,
   loadCommitBytes,
   readCommitBytes,
   recordCommitBytes,
   type CommitBytes,
 } from './_stage-record.js';
+import { gitRun } from '../../../repo/git-exec.js';
 
 export { planRulesFiles, type RulesPlan } from './_rules-files.js';
 
@@ -532,6 +535,16 @@ function unmanagedFilesDescription(groups: { dir: string; files: string[] }[]): 
   return parts.join('\n\n');
 }
 
+/** Whether HEAD already holds `text` at `rel`, as git would store it. */
+async function headHolds(repoPath: string, rel: string, text: string): Promise<boolean> {
+  const head = await gitRun(repoPath, ['rev-parse', '-q', '--verify', `HEAD:${rel}`]);
+  if (head.code !== 0) return false;
+  const oid = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], undefined, {
+    input: Buffer.from(text, 'utf8'),
+  });
+  return oid.code === 0 && oid.stdout.trim() === head.stdout.trim();
+}
+
 /** The one file Haive writes into the quarantine dir. Somebody finding a new folder in
  *  their repo has to be able to tell what it is and how to undo it. Carries no manifest
  *  of what moved, so a second run rewrites it identically. */
@@ -870,6 +883,15 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       if (!noted.has(rel) || ours) await note(rel, held);
     };
 
+    /** Whether a write over `before` leaves only onboarding's own there: a file no run noted, one
+     *  holding what was noted, or one whose changes since are committed. Otherwise the older note
+     *  stands, and 12 leaves the person's edit to them. */
+    const oursToNote = async (rel: string, before: string | null): Promise<boolean> => {
+      const left = noted.get(rel);
+      if (!left || before === null || holdsContent(before, left)) return true;
+      return headHolds(ctx.repoPath, rel, before);
+    };
+
     /** Record a path as written, with the hash of the bytes that went to disk. One helper so
      *  the two write sites cannot disagree about normalisation — the reset compares against
      *  `normalizeContent` too, and a hash taken any other way silently never matches. */
@@ -949,11 +971,13 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       // One descriptor for the read AND the write: reading a path and then writing it are two
       // resolutions, and the file can become a link in between.
       let appended = false;
+      let before: string | null = null;
       let next: string | null = null;
       const result = await updateFileNoFollow(
         ctx.repoPath,
         rel,
         (current) => {
+          before = current;
           if (current === null) return (next = block);
           if (!current.includes(marker)) {
             const sep = current.length === 0 || current.endsWith('\n') ? '' : '\n';
@@ -974,7 +998,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       ).catch(refuseNotUtf8(rel));
       if (result === 'refused') return;
       if (result !== 'unchanged') {
-        if (next !== null) await note(rel, commitBytesOf(next));
+        if (next !== null && (await oursToNote(rel, before))) await note(rel, commitBytesOf(next));
       } else if (!noted.has(rel)) {
         await noteFound(rel);
       }
@@ -1150,13 +1174,17 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       ...rulesPlan.importFiles,
       ...importRulesFilesFor(detected.cliTargets ?? []),
     ])) {
+      const before = await readTextNoFollow(ctx.repoPath, rf).catch(() => null);
       const stub = await ensureRulesImportStub(ctx.repoPath, rf).catch(refuseNotUtf8(rf));
       if (stub === 'refused') continue;
       if (stub === 'created' || stub === 'appended') {
         (stub === 'created' ? wroteFiles : appendedFiles).push(rf);
-        const hashes = await diskHashes(ctx.repoPath, rf);
-        if (hashes !== null) await recordGeneratedWrite(ctx, rf, hashes);
-        await note(rf, await readCommitBytes(ctx.repoPath, rf));
+        // A file holding the person's edits is not recorded as Haive's writing either.
+        if (await oursToNote(rf, before)) {
+          const hashes = await diskHashes(ctx.repoPath, rf);
+          if (hashes !== null) await recordGeneratedWrite(ctx, rf, hashes);
+          await note(rf, await readCommitBytes(ctx.repoPath, rf));
+        }
       } else {
         skippedFiles.push(rf);
         if (stub === 'skipped-link' || !(await holdsOurs(rf, `${RULES_IMPORT_LINE}\n`))) {

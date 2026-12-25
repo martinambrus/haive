@@ -250,19 +250,22 @@ endings alone passes. The latest record of a path decides. A page a 09_3 run's w
 are committed as it left them, and a page of an earlier onboarding is checked against that task's
 record. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
 Haive's own writing. A file 07 found current keeps an earlier record unless it is exactly this run's
-render or an earlier write, so an edit made before a Retry stays out too. A run a restart ended has no
-window, so a page only it changed is left out and warned about, since nothing tells its edits from a
-person's. A file changed since, or a path only an artifact row names whose bytes no longer match the
-row's `writtenHash`, is left unstaged, and named in the step's warnings when git has something to commit
-there. A removal whose content went to another file (a quarantine, KB or legacy move or a rename) waits
-while that file is left out, so the commit drops no content, and is named in its own warning. Where the
-destination is not known, the removal waits on every candidate: a page 09_3's agent removed on every
-page it changed, a failed run's deletion on every page changed before the next run, and a file a repair
-dropped on every file it wrote in that skill. `git add` reads each file again, so one saved after that
-check is left out too: a name staged as anything but git's form of the checked bytes goes back to
-`HEAD`'s entry, with the removals waiting on it. A by-name rules file 07 never considered, such as a
-person's CLAUDE.md when no Claude-family CLI is maintained, is not staged either. A task whose 07
-recorded nothing is from before the records, and what no step recorded is staged by name, as before.
+render or an earlier write, and a block 07 appends to or rewrites in `AGENTS.md` or a rules file is
+recorded only when the file it wrote over was unrecorded, still held the record, or had its changes
+committed, so an edit made before a Retry stays out too; a stub appended to a file holding such an edit
+is not recorded as Haive's writing either. A run a restart ended has no window, so a page only it
+changed is left out and warned about, since nothing tells its edits from a person's. A file changed
+since, or a path only an artifact row names whose bytes no longer match the row's `writtenHash`, is left
+unstaged, and named in the step's warnings when git has something to commit there. A removal whose
+content went to another file (a quarantine, KB or legacy move or a rename) waits while that file is left
+out, so the commit drops no content, and is named in its own warning. Where the destination is not
+known, the removal waits on every candidate: a page 09_3's agent removed on every page it changed, a
+failed run's deletion on every page changed before the next run, and a file a repair dropped on every
+file it wrote in that skill. `git add` reads each file again, so one saved after that check is left out
+too: a name staged as anything but git's form of the checked bytes goes back to `HEAD`'s entry, with the
+removals waiting on it. A by-name rules file 07 never considered, such as a person's CLAUDE.md when no
+Claude-family CLI is maintained, is not staged either. A task whose 07 recorded nothing is from before
+the records, and what no step recorded is staged by name, as before.
 09_5 and 09_5b record each skill they write
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
