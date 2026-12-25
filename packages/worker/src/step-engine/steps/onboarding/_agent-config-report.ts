@@ -261,16 +261,39 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
-// A URL inside an argument keeps only its HTTP(S) origin: path, query and userinfo can carry a token.
-const ARG_URL = /(?<![a-z0-9+.-])[a-z0-9+.-]*:\/\/(?:\[env value\]|\S)*/gi;
+// A URL inside an argument keeps only its scheme and authority: path, query and userinfo can carry a
+// token. A scheme-less `host/path` stays, since Go modules and container images are named that way.
+const SLASHES = String.raw`(?:\\*\/){2}`; // `//`, also JSON-escaped `\/\/`
+const HOST = String.raw`(?:(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?`;
+const REST = String.raw`(?:\[env value\]|\S)*`;
+// Where a URL written without a scheme can start.
+const WORD_START = String.raw`(?<![^\s"'\x60=(){}\[\],;|&<>])`;
+const URL_LIKE = new RegExp(
+  [
+    String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
+    String.raw`(?<![a-z0-9+.-])mailto:${REST}`,
+    String.raw`${WORD_START}${SLASHES}(?:[^\s/\\@"'=]{1,256}@)?${HOST}(?![\w.-])${REST}`,
+    // userinfo without a scheme: with a password, or before a path (an email or `pkg@1.2.3` is neither)
+    String.raw`${WORD_START}[^\s/\\@:"'=(){}\[\],;|&<>\x60]{1,256}(?::[^\s/\\@"']{0,256}@${HOST}(?![\w.-])|@${HOST}(?=[/?#]))${REST}`,
+    // a path with a query and no scheme
+    String.raw`${WORD_START}${HOST}\/[^\s?#"']{0,2048}\?[\w.%~-]{1,256}=${REST}`,
+  ].join('|'),
+  'gi',
+);
+const SCHEME = new RegExp(String.raw`^[a-z0-9+.-]*:${SLASHES}`, 'i');
+const RELATIVE = new RegExp(`^${SLASHES}`);
 // Already just scheme and authority. A replayed preview can hold `[env value]` there, which does not parse.
-const BARE_ORIGIN =
-  /^https?:\/\/(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$/i;
+const BARE_ORIGIN = new RegExp(
+  String.raw`^https?:${SLASHES}(?:\[env value\]|\[[0-9a-f:.]+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?$`,
+  'i',
+);
 function originsOnly(value: string): string {
-  return value.replace(ARG_URL, (url) => {
+  return value.replace(URL_LIKE, (url) => {
     if (BARE_ORIGIN.test(url)) return url;
-    if (endpointPreview(url) === WITHHELD) return WITHHELD;
-    const start = url.indexOf('://') + 3;
+    if (/^mailto:/i.test(url)) return WITHHELD;
+    const scheme = SCHEME.exec(url)?.[0];
+    if (scheme && endpointPreview(url) === WITHHELD) return WITHHELD;
+    const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
     const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
     // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
     const at = authority.lastIndexOf('@') + 1;

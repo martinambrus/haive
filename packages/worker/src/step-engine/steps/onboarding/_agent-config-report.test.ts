@@ -791,4 +791,68 @@ describe('agent config report', () => {
       expect(report.partial).toBe(true);
     }
   });
+
+  const hexToken = () => randomBytes(16).toString('hex');
+  const mcpArgs = (args: string[]) =>
+    extractAgentConfigReport([
+      input('.mcp.json', { mcpServers: { demo: { command: 'node', args } } }),
+    ]);
+  const shownArgs = (report: ReturnType<typeof extractAgentConfigReport>) =>
+    JSON.parse(entries(report, 'mcp')[0]!.detail).args as string;
+  const urlForms: Array<[string, (t: string) => string, string]> = [
+    ['protocol-relative', (t) => `//host.example/${t}`, '//host.example'],
+    ['protocol-relative IP', (t) => `//192.168.0.1:8080/${t}`, '//192.168.0.1:8080'],
+    ['mailto', (t) => `mailto:${t}@host.example`, '[withheld]'],
+    ['JSON-escaped', (t) => `https:\\/\\/host.example\\/${t}`, 'https:\\/\\/host.example'],
+    ['userinfo with password', (t) => `user:${t}@db.example.com/x`, 'db.example.com'],
+    ['userinfo before a path', (t) => `${t}@host.example.com/x`, 'host.example.com'],
+    ['query without scheme', (t) => `hooks.example.com/x?sig=${t}`, 'hooks.example.com'],
+    ['query with a pipe', (t) => `api.example.com/v1?sig=${t}|sh`, 'api.example.com [withheld]'],
+  ];
+
+  it.each(urlForms)('T905 cuts a %s URL in MCP args', (_name, arg, shown) => {
+    const token = hexToken();
+    const report = mcpArgs([arg(token)]);
+    expect(shownArgs(report)).toBe(shown);
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each(urlForms)('T905 cuts a %s URL in a stored MCP preview', (_name, arg, expected) => {
+    const token = hexToken();
+    const report = mcpArgs([]);
+    report.entries[0]!.detail = JSON.stringify({
+      name: 'demo',
+      args: `${arg(token)}\\u000apublic`,
+    });
+    const shown = sanitizeAgentConfigReport(report);
+    expect(shownArgs(shown)).toBe(`${expected}\\u000apublic`);
+    for (const sink of [shown.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
+  });
+
+  it.each([
+    'github.com/mark3labs/mcp-filesystem-server@latest',
+    'ghcr.io/github/github-mcp-server:0.2.1',
+    'admin@example.com',
+    '@scope/pkg@1.2.3',
+    'git@github.com:org/repo.git',
+    './node_modules/.bin/x',
+    '//tmp/foo/bar',
+  ])('T905 leaves %s visible', (arg) => {
+    expect(shownArgs(mcpArgs([arg]))).toBe(arg);
+  });
+
+  it.each([';a:', '(a.io/', 'a.', '//a.', '\\/'])(
+    'T905 returns on a long adversarial argument of repeated %s',
+    (part) => {
+      const token = hexToken();
+      const long = part.repeat(Math.ceil(160_000 / part.length));
+      const report = mcpArgs([`//host.example/${token}`, long]);
+      expect(shownArgs(report).startsWith('//host.example\\u000a')).toBe(true);
+      expect(JSON.stringify(report)).not.toContain(token);
+    },
+  );
 });
