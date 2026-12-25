@@ -1,9 +1,9 @@
 import { PassThrough } from 'node:stream';
 import { statSync } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -335,11 +335,23 @@ function seedTask(at: 'worktree' | 'root') {
   });
 }
 
-async function makeWorktree(name: string) {
-  await mkdir(worktreeDir(name), { recursive: true });
-  await writeFile(path.join(worktreeDir(name), '.git'), `gitdir: /nowhere/worktrees/${name}\n`);
-  await writeFile(path.join(worktreeDir(name), 'app.txt'), 'a\n');
+async function makeWorktree(root: string, name: string) {
+  const dir = path.join(root, '.haive', 'worktrees', name);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, '.git'), `gitdir: /nowhere/worktrees/${name}\n`);
+  await writeFile(path.join(dir, 'app.txt'), 'a\n');
 }
+
+/** The repository tree every test starts from, built once and copied, since tests write into it. */
+const templateDir = path.join(storageRoot, 'template');
+
+beforeAll(async () => {
+  await mkdir(path.join(templateDir, '.git'), { recursive: true });
+  await writeFile(path.join(templateDir, '.git', 'config'), '[core]\n');
+  await writeFile(path.join(templateDir, 'app.txt'), 'a\n');
+  await makeWorktree(templateDir, 'own');
+  await makeWorktree(templateDir, 'other');
+});
 
 beforeEach(async () => {
   h.state.editors.clear();
@@ -352,11 +364,7 @@ beforeEach(async () => {
   attachDirs.length = 0;
   fake = makeDb();
   await rm(repoDir, { recursive: true, force: true });
-  await mkdir(path.join(repoDir, '.git'), { recursive: true });
-  await writeFile(path.join(repoDir, '.git', 'config'), '[core]\n');
-  await writeFile(path.join(repoDir, 'app.txt'), 'a\n');
-  await makeWorktree('own');
-  await makeWorktree('other');
+  await cp(templateDir, repoDir, { recursive: true });
 });
 
 afterAll(async () => {
@@ -583,7 +591,7 @@ describe('containers created before this change', () => {
 
     // The old directory stays on disk, so the new one cannot take over its inode.
     await rename(worktreeDir('own'), worktreeDir('own-previous'));
-    await makeWorktree('own');
+    await makeWorktree(repoDir, 'own');
     await openShell();
     expect(removed).toHaveLength(1);
     expect(created).toHaveLength(2);
