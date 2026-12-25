@@ -1710,6 +1710,7 @@ Paths under `packages/worker/src/step-engine/steps/`; all PRE-EXISTING against m
 4. `onboarding/12-post-onboarding.ts` ~:401: rows are recorded for bundle items onboarding never writes, so a person's file there is never offered the bundle version.
 5. `onboarding/12-post-onboarding.ts` ~:472: rows use the render at step 12, so a deploy between 07 and 12 marks an older written file as current.
 6. `template-manifest.ts` ~:187 (low): the agents index render drops unknown agent ids while 07 writes a stub, so the README row can differ from the file.
+7. (Greptile on PR 1692, testing.md:13-19) the 09_3 deletion decision in `onboarding/_stage-paths.ts` `collectReviewPages` is tested through real git commits per input variant (`onboarding-kb-retry-stage.test.ts` the two `it.each` blocks); split the decision out (hashes, mtimes, run windows and `add` in, removals out), unit-test the variants and keep one git test. Test cost only.
 
 ### T928 · FNF[slow-anchored-regex] · More anchored regexes on agent or repository text are quadratic
 
