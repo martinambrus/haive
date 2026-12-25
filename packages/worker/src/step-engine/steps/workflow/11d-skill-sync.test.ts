@@ -3,12 +3,16 @@ import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { SKILL_WRITES_EVENT, normalizeContent, sha256Hex } from '@haive/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import { skillSyncStep } from './11d-skill-sync.js';
 
 const execFileP = promisify(execFile);
 const DIRS = ['.claude/skills', '.gemini/skills'];
+const TASK_ID = '00000000-0000-4000-8000-000000000001';
 
 /** A valid skill JSON payload (fenced, as a CLI would emit) with 3 sub-skills whose
  *  bodies clear the verification body floor. */
@@ -91,8 +95,30 @@ function detectStub(over: {
   };
 }
 
+function newDb() {
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+  });
+  Object.assign(fake.db, {
+    query: {
+      users: { findFirst: async () => null },
+      tasks: { findFirst: async () => ({ repositoryId: null }) },
+    },
+  });
+  return fake;
+}
+
 const ctxFor = (over: Partial<StepContext> = {}): StepContext =>
-  ({ logger: { info: () => {} }, ...over }) as unknown as StepContext;
+  ({
+    taskId: TASK_ID,
+    taskStepId: '00000000-0000-4000-8000-000000000002',
+    userId: 'u',
+    db: newDb().db,
+    logger: { info: () => {}, warn: () => {} },
+    ...over,
+  }) as unknown as StepContext;
 
 const newTarget = (skillId: string, capability: string): Target => ({
   kind: 'new',
@@ -177,8 +203,8 @@ describe('skillSyncStep.apply', () => {
     await rm(repo, { recursive: true, force: true });
   });
 
-  const apply = (detected: unknown, results: AgentMiningResult[]) =>
-    skillSyncStep.apply(ctxFor(), {
+  const apply = (detected: unknown, results: AgentMiningResult[], ctx = ctxFor()) =>
+    skillSyncStep.apply(ctx, {
       detected,
       formValues: {},
       agentMiningResults: results,
@@ -251,7 +277,22 @@ describe('skillSyncStep.apply', () => {
         '---\nname: kept\ndescription: kept\n---\n\n# Kept\n\n## Overview\n\nx\n',
       );
     }
-    const out = await apply(detectStub({ worktreePath: repo, removals: ['gone'] }), []);
+    const fake = newDb();
+    fake.insert(schema.taskEvents, {
+      taskId: TASK_ID,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: DIRS,
+        id: 'gone',
+        slugs: [],
+        skillHash: sha256Hex(normalizeContent('# Gone\n\nremoved capability\n')),
+      },
+    });
+    const out = await apply(
+      detectStub({ worktreePath: repo, removals: ['gone'] }),
+      [],
+      ctxFor({ db: fake.db as unknown as StepContext['db'] }),
+    );
     expect(out.removed).toEqual(['gone']);
     for (const dir of DIRS) {
       expect(await exists(path.join(repo, ...dir.split('/'), 'gone'))).toBe(false);
@@ -264,10 +305,7 @@ describe('skillSyncStep.apply', () => {
 
   it('self-commits the skill dirs when the worktree is a git repo', async () => {
     await execFileP('git', ['-C', repo, 'init', '-q']);
-    const ctx = ctxFor({
-      userId: 'u',
-      db: { query: { users: { findFirst: async () => null } } } as unknown as StepContext['db'],
-    });
+    const ctx = ctxFor();
     const out = (await skillSyncStep.apply(ctx, {
       detected: detectStub({
         worktreePath: repo,
@@ -310,10 +348,7 @@ describe('skillSyncStep.apply', () => {
       await execFileP('git', ['-C', repo, ...who, 'commit', '--allow-empty', '-m', 'probe']);
       expect(await exists(marker)).toBe(true);
       await rm(marker);
-      const ctx = ctxFor({
-        userId: 'u',
-        db: { query: { users: { findFirst: async () => null } } } as unknown as StepContext['db'],
-      });
+      const ctx = ctxFor();
       const out = (await skillSyncStep.apply(ctx, {
         detected: detectStub({
           worktreePath: repo,

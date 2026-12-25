@@ -52,8 +52,9 @@ function context(repo: string): StepContext {
     userId: 'u',
     taskId: 't',
     taskStepId: 's',
-    logger: { info: vi.fn() },
+    logger: { info: vi.fn(), warn: vi.fn() },
     db: {
+      insert: () => ({ values: async () => {} }),
       query: {
         users: { findFirst: async () => null },
         tasks: { findFirst: async () => ({ repositoryId: null }) },
