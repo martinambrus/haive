@@ -1754,12 +1754,6 @@ status: open [parked: diminishing returns] 2026-12-25 (item 1 is gemini's and ag
 2. A codex run whose MCP server failed keeps its result (`worker/src/queues/cli-exec/exec-core.ts` ~:628), unlike Claude-family runs, which are discarded and re-dispatched; PR 1664 only warns. `required = true` in the codex MCP config would make codex fail loudly: decide whether a missing server should fail the run. PRE-EXISTING, now visible.
 3. Related, low: nothing reads the new `install.skipped` marker, so the navigation event reason stays `probe_failed` (`worker/src/sandbox/serena-navigation.ts` ~:105). PRE-EXISTING. Also still open from T840 (parked there): an unknown LSP key throws during composition (`serena-mcp-pin.ts` ~:49), the duplicate uv bootstrap, `curl | sh` and unpinned recipes, shadow tools on bare Alpine.
 
-### T910 · FNF[retry-stage-plan] · A Retry of onboarding step 08 before the onboarding commit leaves the earlier run's KB writes out of HEAD
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:11Z · last: 2026-12-25T00:26Z · (in review as PR 1668: REPRODUCED (HEAD lost the first run's pages and move; INDEX.md linked to missing pages; 09_3 the same); 08 and 09_3 now record each KB write and removal in task_events and 12 stages them; T911 filed) · was: open 2026-12-25 · kind: fix · found: T789 driver (TASKS_02, PR 1666), code read, not reproduced · priority: P3
-
-If step 08 is retried before the onboarding commit, step 12 stages only the latest run's recorded writes and removals, so KB pages written and files moved by the earlier run stay out of HEAD, and task worktrees (which check out HEAD) never see them, or still see moved files (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:157, `api/src/routes/tasks/steps.ts` ~:441). PRE-EXISTING. Same family as T892 (#1650: stage what an earlier actor removed): reproduce on a fixture first, then union the earlier runs' recorded paths (or record them durably like T892's reset removals) under the same HEAD pinning. Related, test-only: the fake db stamps `createdAt` but not `updatedAt` and cannot compare two columns, so T789's purge condition is testable on real Postgres only (`database/src/testing/fake-db.ts` ~:679; T507 bundle).
-
 ### T923 · FNF[onboarding-commit] · onboarding commit leftovers found by T920
 
 status: BUILT, pushed `fix/t923-onboarding-commit` head `4ca6ec23a`, no PR yet (stacked: main <- 1668 <- T911 <- T920 <- T923) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:54Z · item 1 fixed (a file 07 left alone gets a row for the bytes on disk; upgrade then offers the newer render), item 2 fixed with limits (removal staged only when the failed run has a measured window and the next dispatch already lacks the page), item 3 CLOSED by design (a local review note); session red 12/77 on unfixed source, green 77/77; follow-ups in T927 · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
@@ -4785,6 +4779,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T910 — a Retry of onboarding 08 or 09_3 before the onboarding commit keeps the earlier run's KB writes in HEAD: both record each KB write and removal in task_events (`onboarding.kb_writes`, hidden in Activity) and 12 stages them; T911 filed (TASKS_01) — PR #1668 (`85e230492`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (rebased once over an `activity-events.ts` conflict); shared touched
 
 T914 — a finished rebase's leftover REBASE_HEAD no longer holds the plan mirror, Save and push (dropped from the shared state list, with #1671's filter); a multi-commit cherry-pick or revert holds on `sequencer`; `project-state/push.ts` reads through `gitOperationMarker`; T915 filed — PR #1678 (`e8591dffe`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
