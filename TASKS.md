@@ -1676,7 +1676,7 @@ A task type's prompt step that uses `{{agent:id}}` reads the persona from the mo
 
 ### T918 · FNF[project-state-stored-objects] · project-state git ancestry reads still honour replace refs and grafts
 
-status: open 2026-12-25 · kind: fix bundle (low) · found: T904 driver and its tester · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T03:23Z · (all three sites plus a sweep of project-state/) · was: open 2026-12-25 · kind: fix bundle (low) · found: T904 driver and its tester · priority: P4
 
 The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the project-state ancestry reads did not. PRE-EXISTING, all paths under `packages/worker/src/project-state/`:
 
@@ -1828,7 +1828,7 @@ Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T91
 
 ### T916 · FNF[cli-run-setup-error] · A run whose secrets or identity cannot load fails minutes later with a generic message
 
-status: open 2026-12-25 · kind: fix · found: T898 driver (TASKS_02, PR 1674) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T03:23Z · (item 1 decided: retry on earlier attempts, fail at once with a safe message on the last; item 2 the idle gap from the latest end) · was: open 2026-12-25 · kind: fix · found: T898 driver (TASKS_02, PR 1674) · priority: P4
 
 1. `worker/src/queues/cli-exec/handlers.ts` ~:416-422 reads provider secrets and git identity outside the run's `try`: the real error reaches only the worker log, and after PR 1674 the step fails 5+ minutes later (the lost-run sweep) with a generic message. Fix direction: on the last attempt, record the failure with a safe message (`safeErrorMessage`) and end the run; keep the retry on the first. PRE-EXISTING. Design choice: decide whether a missing secret should fail at once.
 2. `worker/src/queues/cli-park-timing.ts` ~:218-224 starts the idle gap at the latest run start, so in a fan-out a sibling's real work can be booked as idle (statistics only). Fix: start the gap at the latest end of the other runs. PRE-EXISTING; the lost-run sweep is a new caller.
