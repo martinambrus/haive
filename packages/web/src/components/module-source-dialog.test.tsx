@@ -147,4 +147,10 @@ describe('install source dialog with real React and DOM events', () => {
     expect(screen.getByText('The stored token is unreadable, enter it again.')).toBeTruthy();
     expect(screen.queryByText(/Leave blank to keep/)).toBeNull();
   });
+  it('says a lost token must be entered again, and lets it be cleared', () => {
+    mount({ mode: 'edit', source: { ...source, tokenMissing: true } });
+    expect(screen.getByText('The stored token is missing, enter it again.')).toBeTruthy();
+    expect(screen.queryByText(/Leave blank to keep/)).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Clear stored token' })).toBeTruthy();
+  });
 });

@@ -147,6 +147,19 @@ describe.skipIf(!url)('module fetch job persistence', () => {
       },
     ]);
   });
+  it('never fetches without the token a source lost', async () => {
+    // The key-loss discard removes the secrets row and leaves module_sources.has_token set.
+    const row = await source();
+    await db
+      .update(schema.moduleSources)
+      .set({ hasToken: true })
+      .where(eq(schema.moduleSources.id, row.id));
+    await expect(runModuleSourceFetch(db, row.id)).rejects.toThrow('enter it again');
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.moduleSources)).toMatchObject([
+      { fetchStatus: 'failed', lastError: 'The stored access token is missing, enter it again.' },
+    ]);
+  });
   it('recovers committed queued or fetching rows without re-resolving SHA', async () => {
     const row = await source();
     const queue = { add: vi.fn() };

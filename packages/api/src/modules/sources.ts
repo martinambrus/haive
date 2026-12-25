@@ -105,12 +105,17 @@ export function moduleSourceRoutes(): Hono<AppEnv> {
       writable: writable(),
       fetchConfigured: !!process.env.HAIVE_OWN_MODULES_HOST_DIR,
       sources: await Promise.all(
-        rows.map(async (row) => ({
-          ...row,
-          tokenUnreadable:
-            row.hasToken &&
-            (await secretsService.getOptional(secretKey(row.id))).state === 'unreadable',
-        })),
+        rows.map(async (row) => {
+          // has_token outlives a row the key-loss discard removed, so the row is read.
+          const state = row.hasToken
+            ? (await secretsService.getOptional(secretKey(row.id))).state
+            : null;
+          return {
+            ...row,
+            tokenMissing: state === 'absent',
+            tokenUnreadable: state === 'unreadable',
+          };
+        }),
       ),
     });
   });

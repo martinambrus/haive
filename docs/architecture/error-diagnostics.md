@@ -192,7 +192,10 @@ a `module_source:<id>:token`) are a state on their admin pages, not an error the
 `SecretsService.getOptional` reads a row as absent, stored or unreadable, `GET /admin/mail` answers
 `passwordUnreadable`, `GET /global-kb/config` `connectionStringUnreadable` and `GET /modules/sources`
 `tokenUnreadable`, the pages say "unreadable, enter it again", and a save writes the new value with
-the key in use without reading the old row. Since the page already tells the admin, and reads the row on every
+the key in use without reading the old row. A module source also keeps `module_sources.has_token`,
+which outlives a row the discard removed: with the flag set and no row, `GET /modules/sources` answers
+`tokenMissing`, the page says "missing, enter it again" and a module fetch refuses instead of running
+without the token. Since the page already tells the admin, and reads the row on every
 load, `getOptional` logs an unreadable row once per key and process at warn level (again only after the row
 read as absent or stored); `get` keeps its error line, since a boot row's reader needs it. MEASURED on the dev
 install before this: 34 error lines in 5 minutes from page loads alone. Readers that need the value still fail: a mail send with

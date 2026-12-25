@@ -3110,6 +3110,7 @@ export interface ModuleInstallSource {
   packageName: string | null;
   version: string | null;
   hasToken: boolean;
+  tokenMissing?: boolean;
   tokenUnreadable?: boolean;
   resolvedSha: string | null;
   resolvedRef: string | null;

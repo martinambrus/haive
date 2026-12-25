@@ -615,4 +615,14 @@ describe('an unreadable install source token', () => {
     });
     expect((await mount()).text()).toContain('Unreadable, enter it again');
   });
+
+  it('says a lost token is missing instead of stored', async () => {
+    api.getModuleSources.mockResolvedValue({
+      writable: false,
+      sources: [{ id: 's1', moduleId: 'alpha', kind: 'git', hasToken: true, tokenMissing: true }],
+    });
+    const text = (await mount()).text();
+    expect(text).toContain('Missing, enter it again');
+    expect(text).not.toContain('Stored');
+  });
 });

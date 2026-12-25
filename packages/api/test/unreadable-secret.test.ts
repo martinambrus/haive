@@ -346,4 +346,52 @@ describe('module sources with an unreadable token', () => {
     expect(decrypt(stored(key)!, keyB)).toBe(token);
     expect((await flags())[0]).toEqual(['a-bad', false]);
   });
+
+  it('says a token the discard removed is missing until it is entered again or cleared', async () => {
+    const gone = await add('e-gone', randomBytes(16).toString('hex'));
+    const dropped = await add('f-dropped', randomBytes(16).toString('hex'));
+    await add('g-kept', randomBytes(16).toString('hex'));
+    await add('h-none');
+    // What HAIVE_DISCARD_UNREADABLE_SECRETS does: the secrets row goes, has_token stays.
+    for (const id of [gone, dropped])
+      await fake.db
+        .delete(schema.systemSecrets)
+        .where(eq(schema.systemSecrets.key, `module_source:${id}:token`));
+    secretsService.clearCache();
+    const states = async () => {
+      const res = await send('GET', '/sources');
+      expect(res.status).toBe(200);
+      return Object.fromEntries(
+        (res.body.sources as Record<string, unknown>[]).map((s) => [
+          s.moduleId,
+          [s.hasToken, s.tokenMissing, s.tokenUnreadable],
+        ]),
+      );
+    };
+    expect(await states()).toEqual({
+      'e-gone': [true, true, false],
+      'f-dropped': [true, true, false],
+      'g-kept': [true, false, false],
+      'h-none': [false, false, false],
+    });
+    const save = async (id: string, moduleId: string, extra: Record<string, unknown>) => {
+      const res = await send('PUT', '/sources/' + id, {
+        kind: 'git',
+        moduleId,
+        url: 'https://example.com/a.git',
+        ref: 'main',
+        ...extra,
+      });
+      expect(res.status).toBe(200);
+    };
+    // A save that names no token keeps it missing.
+    await save(gone, 'e-gone', {});
+    expect((await states())['e-gone']).toEqual([true, true, false]);
+    await save(gone, 'e-gone', { token: randomBytes(16).toString('hex') });
+    await save(dropped, 'f-dropped', { clearToken: true });
+    expect(await states()).toMatchObject({
+      'e-gone': [true, false, false],
+      'f-dropped': [false, false, false],
+    });
+  });
 });
