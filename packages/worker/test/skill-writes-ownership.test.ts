@@ -504,6 +504,40 @@ describe('a write that fails half way leaves Haive’s own skill writable (T942)
   });
 });
 
+describe('a skill the onboarding upgrade wrote is Haive’s (T942)', () => {
+  // Trailing blanks: the upgrade records the raw hash, which is not the normalised one.
+  const TEXT = '# Upgraded   \n\n';
+  const applied = (path: string) => {
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: 'upgrade.apply_paths',
+      payload: { path, hash: sha256Hex(TEXT) },
+    });
+  };
+
+  it('writes over an unedited one', async () => {
+    for (const dir of DIRS) {
+      for (const rel of [`${dir}/shipped/SKILL.md`, `${dir}/shipped/sub-skills/alpha.md`]) {
+        await put(rel, TEXT);
+        applied(rel);
+      }
+    }
+    const out = await generate(['shipped']);
+    expect(keptIds(out)).toEqual([]);
+    expect(await read('.claude/skills/shipped/SKILL.md')).toContain('shipped Generated');
+  });
+
+  it('takes no record of any other file in a skill directory', async () => {
+    await put('.claude/skills/shipped/SKILL.md', TEXT);
+    applied('.claude/skills/shipped/SKILL.md');
+    await put('.claude/skills/shipped/NOTES.md', TEXT);
+    applied('.claude/skills/shipped/NOTES.md');
+    const out = await generate(['shipped']);
+    expect(keptIds(out)).toEqual(['shipped']);
+    expect(await read('.claude/skills/shipped/NOTES.md')).toBe(TEXT);
+  });
+});
+
 describe('11d changes only skills Haive wrote (T942)', () => {
   let worktree: string;
 

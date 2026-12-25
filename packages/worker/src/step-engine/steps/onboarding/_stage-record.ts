@@ -555,6 +555,14 @@ export async function recordAppliedPath(
   );
 }
 
+/** Every upgrade record of the tasks, superseded ones too. */
+export async function loadUpgradeWrites(
+  db: Database,
+  taskIds: string[],
+): Promise<{ path: string; hash: string | null }[]> {
+  return loadRecords(db, taskIds, UPGRADE_APPLY_PATHS_EVENT);
+}
+
 /** Record that the upgrade's change at a path is being taken back, so 03 leaves the path out until an
  *  attempt writes it again: it may then hold edits the person has not committed. No catch, unlike
  *  the other records: unrecorded, 03 could commit them. */

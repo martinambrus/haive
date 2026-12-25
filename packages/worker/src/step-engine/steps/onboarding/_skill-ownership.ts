@@ -18,6 +18,7 @@ import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import {
   loadSkillIndexWrites,
   loadSkillWrites,
+  loadUpgradeWrites,
   loadSkillOwnership,
   readTextBytesUnder,
   recordSkillOwnership,
@@ -25,7 +26,8 @@ import {
   textHashes,
 } from './_stage-record.js';
 
-/** `<skill id>/<path in the skill>` -> the normalised hashes Haive wrote there. Ids and slugs come
+/** `<skill id>/<path in the skill>` -> the hashes Haive wrote there, normalised or, for an upgrade,
+ *  raw. Ids and slugs come
  *  from stored records: they are only ever map keys here, never paths. */
 export type SkillHashes = Map<string, Set<string>>;
 
@@ -82,7 +84,8 @@ async function repositoryTaskIds(db: Database, taskId: string): Promise<string[]
 }
 
 /** Every file a task of this repository recorded writing into a skill. Both the write events and
- *  the 09_5 / 09_5b outputs: a released install has only the outputs, and a Retry nulls those. */
+ *  the 09_5 / 09_5b outputs: a released install has only the outputs, and a Retry nulls those.
+ *  Of the upgrade's records only skill files count: another path there can hold a person's bytes. */
 export async function loadHaiveSkillHashes(db: Database, taskId: string): Promise<SkillHashes> {
   const known: SkillHashes = new Map();
   const taskIds = await repositoryTaskIds(db, taskId);
@@ -91,6 +94,10 @@ export async function loadHaiveSkillHashes(db: Database, taskId: string): Promis
     ...(await loadSkillOwnership(db, taskIds)),
   ]) {
     addSkill(known, write.id, write.skillHash, write.subSkillHashes);
+  }
+  for (const { path, hash } of await loadUpgradeWrites(db, taskIds)) {
+    const key = skillFileKey(path);
+    if (key !== null) addHash(known, key, hash);
   }
   const rows = await db
     .select({ output: schema.taskSteps.output })
@@ -126,6 +133,12 @@ const acceptor =
   (key, hash) =>
     known.get(key)?.has(hash) === true || aboutToWrite.get(key) === hash;
 
+/** A file holds what was written as its normalised bytes, or, for an upgrade's record, its raw ones. */
+function holdsAccepted(accepted: Accepted, key: string, text: string): boolean {
+  const { raw, normalized } = textHashes(text);
+  return accepted(key, normalized) || accepted(key, raw);
+}
+
 /** The first thing under `<root>/<within>` that Haive did not leave there, as a reason. */
 async function foreignEntry(
   wa: { anchor: string; prefix: string },
@@ -156,7 +169,7 @@ async function foreignEntry(
         RULES_FILE_READ_CAP,
       );
       if (data === null) return `${name} cannot be read as a text file`;
-      if (!accepted(`${id}/${inSkill}`, textHashes(data.toString('utf8')).normalized)) {
+      if (!holdsAccepted(accepted, `${id}/${inSkill}`, data.toString('utf8'))) {
         return `${name} was changed or added after Haive wrote it`;
       }
     }
@@ -369,8 +382,7 @@ async function removeChecked(
         repoPath,
         `${root}/${inSkill}`,
         (data) =>
-          isUtf8(data) &&
-          accepted(`${id}/${inSkill}`, textHashes(data.toString('utf8')).normalized),
+          isUtf8(data) && holdsAccepted(accepted, `${id}/${inSkill}`, data.toString('utf8')),
         { maxBytes: RULES_FILE_READ_CAP },
       );
       gone = result !== 'kept';
@@ -469,7 +481,14 @@ export async function replaceHaiveSkill(
         const stat = await lstatNoFollow(repoPath, place.aside, { rethrow: RESOURCE_LIMITS });
         left ??=
           stat?.kind === 'directory'
-            ? await foreignEntry(workspaceAnchor(repoPath), place.aside, id, '', accepted, place.rel)
+            ? await foreignEntry(
+                workspaceAnchor(repoPath),
+                place.aside,
+                id,
+                '',
+                accepted,
+                place.rel,
+              )
             : `${codeSpan(place.rel)} is not a directory`;
       }
       if ((await lstatNoFollow(repoPath, place.rel, { rethrow: RESOURCE_LIMITS })) !== null) {
