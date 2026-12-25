@@ -384,6 +384,21 @@ describe('the "Judges the change" ticks a draft dropped', () => {
     expect(droppedJudging({ a: ticked('a') }, { a: ticked('a'), c: plain('c') })).toBeNull();
   });
 
+  it('counts a box once when the step it was moved to is renamed again', () => {
+    const owed = droppedJudging(
+      { a: ticked('a'), b: ticked('b') },
+      { c: plain('c'), d: plain('d'), extra: plain('extra') },
+    )!;
+    const next = droppedJudging(
+      { c: ticked('c'), d: plain('d'), extra: plain('extra') },
+      { d: plain('d'), e: plain('e'), extra: plain('extra') },
+      owed,
+    )!;
+    expect(
+      untickedNewSteps(next, { d: ticked('d'), e: ticked('e'), extra: plain('extra') }),
+    ).toEqual([]);
+  });
+
   it('remembers a lost tick until a later load brings a step in', () => {
     const owed = droppedJudging({ a: ticked('a') }, {});
     expect(untickedNewSteps(owed!, {})).toEqual([]);

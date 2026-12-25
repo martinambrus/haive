@@ -124,8 +124,10 @@ export function droppedJudging(
   earlier: DroppedJudging | null = null,
 ): DroppedJudging | null {
   const owed = earlier && tickedAmong(earlier.added, before) < earlier.lost.length ? earlier : null;
+  // While a box is owed, a tick on a step a draft brought in repays one: losing it adds no loss.
   const lost = Object.keys(before).filter(
-    (slug) => before[slug]!.judgesChange && !Object.hasOwn(after, slug),
+    (slug) =>
+      before[slug]!.judgesChange && !Object.hasOwn(after, slug) && !owed?.added.includes(slug),
   );
   const added = Object.keys(after).filter((slug) => !Object.hasOwn(before, slug));
   const all = {
