@@ -1,3 +1,4 @@
+import nodemailer from 'nodemailer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { configService, secretsService } from '@haive/shared';
@@ -5,7 +6,12 @@ import { adminRoutes } from '../src/routes/admin.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
 
-const h = vi.hoisted(() => ({ role: 'admin', audits: [] as unknown[], auditFails: false }));
+const h = vi.hoisted(() => ({
+  role: 'admin',
+  audits: [] as unknown[],
+  auditFails: false,
+  held: (): boolean => false,
+}));
 vi.mock('../src/middleware/auth.js', async (original) => ({
   ...(await original<typeof import('../src/middleware/auth.js')>()),
   requireAuth: async (c: { set: (key: string, value: string) => void }, next: () => unknown) => {
@@ -15,7 +21,11 @@ vi.mock('../src/middleware/auth.js', async (original) => ({
   },
 }));
 vi.mock('../src/db.js', () => {
-  const tx = { execute: vi.fn(), transaction: async (run: (tx: unknown) => unknown) => run(tx) };
+  const tx = {
+    execute: vi.fn(),
+    transaction: async (run: (tx: unknown) => unknown) => run(tx),
+    select: () => ({ from: () => ({ where: async () => (h.held() ? [{}] : []) }) }),
+  };
   return {
     getDb: () => ({ ...tx, transaction: async (run: (tx: unknown) => unknown) => run(tx) }),
   };
@@ -53,6 +63,7 @@ beforeEach(() => {
   h.audits = [];
   h.auditFails = false;
   password = 'sentinel-password';
+  h.held = () => password !== null;
   stored = new Map(
     Object.entries(settings).map(([key, value]) => [`config:mail:${key}`, String(value)]),
   );
@@ -63,6 +74,9 @@ beforeEach(() => {
   vi.spyOn(secretsService, 'getFresh').mockImplementation(async () => password);
   vi.spyOn(secretsService, 'set').mockImplementation(async (_key, value) => {
     password = value;
+  });
+  vi.spyOn(secretsService, 'delete').mockImplementation(async () => {
+    password = null;
   });
 });
 
@@ -160,5 +174,73 @@ describe('administrator SMTP settings', () => {
   it('refuses an invalid test recipient', async () => {
     expect((await request('POST', { to: 'bad' }, '/admin/mail/test')).status).toBe(400);
     expect(h.audits).toEqual([]);
+  });
+});
+
+describe('a save that moves the mail server', () => {
+  const moved = { ...settings, smtpHost: 'elsewhere.internal' };
+  const refused = async (response: Response) => {
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      code: 'mail_password_origin',
+      error: expect.stringContaining('enter it again or clear it'),
+    });
+  };
+
+  it('refuses a blank password, and writes and audits nothing', async () => {
+    await refused(await request('PUT', moved));
+    expect(configService.set).not.toHaveBeenCalled();
+    expect(secretsService.set).not.toHaveBeenCalled();
+    expect(secretsService.delete).not.toHaveBeenCalled();
+    expect(h.audits).toEqual([]);
+  });
+  it('is saved with a new password', async () => {
+    expect((await request('PUT', { ...moved, password: 'new-sentinel' })).status).toBe(200);
+    expect(password).toBe('new-sentinel');
+    expect(stored.get('config:mail:smtpHost')).toBe('elsewhere.internal');
+  });
+  it('is saved with the password cleared', async () => {
+    const response = await request('PUT', { ...moved, clearPassword: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ passwordSet: false });
+    expect(password).toBeNull();
+    expect(stored.get('config:mail:smtpHost')).toBe('elsewhere.internal');
+  });
+  it('is not let through in two steps by blanking the host first', async () => {
+    expect((await request('PUT', { ...settings, enabled: false, smtpHost: '' })).status).toBe(200);
+    await refused(await request('PUT', moved));
+    expect(password).toBe('sentinel-password');
+  });
+  it('needs nothing when no password is stored', async () => {
+    password = null;
+    expect((await request('PUT', moved)).status).toBe(200);
+    expect(stored.get('config:mail:smtpHost')).toBe('elsewhere.internal');
+  });
+  it('a test send waits for a save in progress, so it never reads half of it', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.mocked(configService.set).mockImplementation(async (key, value) => {
+      if (key === 'config:mail:smtpPort') await held;
+      stored.set(key, value);
+    });
+    const transport = { sendMail: vi.fn().mockResolvedValue({}), close: vi.fn() };
+    const create = vi
+      .spyOn(nodemailer, 'createTransport')
+      .mockReturnValue(transport as unknown as ReturnType<typeof nodemailer.createTransport>);
+    const save = request('PUT', { ...moved, password: 'new-sentinel' });
+    await vi.waitFor(() => expect(stored.get('config:mail:smtpHost')).toBe('elsewhere.internal'));
+    const send = request('POST', { to: 'test@example.test' }, '/admin/mail/test');
+    // Every step of an unblocked send here is a resolved promise, so it is done after these turns.
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+    expect(create).not.toHaveBeenCalled();
+    release();
+    expect((await save).status).toBe(200);
+    expect((await send).status).toBe(200);
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        host: 'elsewhere.internal',
+        auth: { user: 'smtp-user', pass: 'new-sentinel' },
+      }),
+    );
   });
 });

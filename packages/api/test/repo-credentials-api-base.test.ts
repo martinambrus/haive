@@ -340,6 +340,7 @@ describe('updating a credential with an API base URL', () => {
     const moved = await update({
       host: 'other.example.com',
       apiBaseUrl: 'https://other.example.com/api/v1',
+      secret: 'tok-2',
     });
     expect(moved.status).toBe(200);
     expect(rowOf(fake)).toMatchObject({
@@ -418,7 +419,7 @@ describe('updating a credential with an API base URL', () => {
   it('moves a credential that has no URL to a new host', async () => {
     const fake = setup(null);
 
-    const res = await update({ host: 'other.example.com' });
+    const res = await update({ host: 'other.example.com', secret: 'tok-2' });
 
     expect(res.status).toBe(200);
     expect(rowOf(fake)).toMatchObject({ host: 'other.example.com', apiBaseUrl: null });
@@ -427,7 +428,7 @@ describe('updating a credential with an API base URL', () => {
   it('moves a credential to a new host when the request clears the stored URL', async () => {
     const fake = setup();
 
-    const res = await update({ host: 'other.example.com', apiBaseUrl: '' });
+    const res = await update({ host: 'other.example.com', apiBaseUrl: '', secret: 'tok-2' });
 
     expect(res.status).toBe(200);
     expect(rowOf(fake)).toMatchObject({ host: 'other.example.com', apiBaseUrl: null });
@@ -523,7 +524,7 @@ describe('the host of a credential', () => {
     async (_name, host, stored) => {
       const fake = setup(null);
 
-      const res = await update({ host });
+      const res = await update({ host, secret: 'tok-2' });
 
       expect(res.status).toBe(200);
       const body = (await res.json()) as { credential: { host: string } };

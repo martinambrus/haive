@@ -19,7 +19,11 @@ import { MarkdownView } from '@/components/markdown/markdown-view';
 import { RepositoryIntegrations } from '@/components/integrations/repository-integrations';
 import { ProjectStateConflictsBanner } from '@/components/project-state-conflicts-banner';
 import { usePageTitle } from '@/lib/use-page-title';
-import type { VerifyCommands } from '@haive/shared/schemas';
+import {
+  appLoginDestinations,
+  sendsSecretElsewhere,
+  type VerifyCommands,
+} from '@haive/shared/schemas';
 import {
   isRulesDirty,
   rulesStateFrom,
@@ -207,6 +211,7 @@ export default function RepoToolingPage() {
   const [appAuthPassword, setAppAuthPassword] = useState('');
   const [appAuthUsernameSet, setAppAuthUsernameSet] = useState(false);
   const [appAuthPasswordSet, setAppAuthPasswordSet] = useState(false);
+  const [storedLoginUrl, setStoredLoginUrl] = useState('');
   const [clearCredsOpen, setClearCredsOpen] = useState(false);
   const [clearCredsBusy, setClearCredsBusy] = useState(false);
   const [clearCredsError, setClearCredsError] = useState<string | null>(null);
@@ -314,6 +319,7 @@ export default function RepoToolingPage() {
         setSecretMaskDenyExtend((cfg.secretMaskDenyExtend ?? []).join('\n'));
         setAppAuthEnabled(cfg.appAuth?.enabled ?? false);
         setAppAuthLoginUrl(cfg.appAuth?.loginUrl ?? '');
+        setStoredLoginUrl(cfg.appAuth?.loginUrl ?? '');
         setAppAuthUserSel(cfg.appAuth?.usernameSelector ?? '');
         setAppAuthPassSel(cfg.appAuth?.passwordSelector ?? '');
         setAppAuthSubmitSel(cfg.appAuth?.submitSelector ?? '');
@@ -419,6 +425,7 @@ export default function RepoToolingPage() {
       const cfg = await api.get<ToolingConfig>(`/repositories/${repositoryId}/tooling-config`);
       setAppAuthUsernameSet(cfg.appAuthUsernameSet);
       setAppAuthPasswordSet(cfg.appAuthPasswordSet);
+      setStoredLoginUrl(cfg.appAuth?.loginUrl ?? '');
       // The dialog unmounts with nothing stored; an open flag left behind would reopen it later.
       if (!cfg.appAuthUsernameSet && !cfg.appAuthPasswordSet) setClearCredsOpen(false);
     } catch {
@@ -434,6 +441,19 @@ export default function RepoToolingPage() {
       setError('Pick at least one review dimension.');
       return;
     }
+    // The api keeps a login page only when every field is filled. A login saved without one has no
+    // page it was entered for, and the next save would be asked for it again.
+    const loginFields = [
+      appAuthLoginUrl,
+      appAuthUserSel,
+      appAuthPassSel,
+      appAuthSubmitSel,
+      appAuthCondValue,
+    ];
+    if ((appAuthUsername || appAuthPassword) && loginFields.some((value) => !value.trim())) {
+      setError('Fill in every app login field before saving its username or password.');
+      return;
+    }
     setSaving(true);
     setError(null);
     setSaved(false);
@@ -442,7 +462,9 @@ export default function RepoToolingPage() {
       const current = defaultFollowingKeys(reviewDimensions, lspChecked, lspServerVersions);
       const changed = (key: keyof DefaultFollowingKeys) =>
         storedDefaults === null || storedDefaults[key] !== current[key];
-      await api.patch(`/repositories/${repositoryId}/tooling`, {
+      const savedTooling = await api.patch<{
+        appAuth?: { loginUrl: string } | null;
+      }>(`/repositories/${repositoryId}/tooling`, {
         rtkEnabled,
         rtkVersion: rtkVersion || null,
         chromeDevtoolsMcpVersion: chromeVersion || null,
@@ -479,6 +501,9 @@ export default function RepoToolingPage() {
         ...(appAuthPassword ? { appAuthPassword } : {}),
       });
       setStoredDefaults(current);
+      if (savedTooling?.appAuth !== undefined) {
+        setStoredLoginUrl(savedTooling.appAuth?.loginUrl ?? '');
+      }
       if (appAuthUsername) setAppAuthUsernameSet(true);
       if (appAuthPassword) setAppAuthPasswordSet(true);
       setAppAuthUsername('');
@@ -517,6 +542,13 @@ export default function RepoToolingPage() {
   }
 
   const rulesDirty = isRulesDirty(rulesLoaded, rules, rulesBaseline);
+  // The api refuses such a save: the stored login was entered for the saved login page.
+  const movesAppLogin =
+    ((appAuthUsernameSet && !appAuthUsername) || (appAuthPasswordSet && !appAuthPassword)) &&
+    sendsSecretElsewhere(
+      appLoginDestinations({ loginUrl: storedLoginUrl }),
+      appLoginDestinations({ loginUrl: appAuthLoginUrl }),
+    );
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">
@@ -1002,10 +1034,16 @@ export default function RepoToolingPage() {
               </div>
             </div>
             <p className="mt-2 text-xs text-neutral-400">
-              {appAuthUsernameSet && appAuthPasswordSet
+              {appAuthUsernameSet && appAuthPasswordSet && !movesAppLogin
                 ? 'Credentials are stored. Leave both blank to keep them; type to replace.'
                 : "Credentials are stored encrypted, separately from this repository's settings."}
             </p>
+            {movesAppLogin && (
+              <InlineMarkdown
+                className="mt-2 text-xs text-amber-300"
+                body="The stored app login was not entered for this login page: enter the username and password again, or clear them."
+              />
+            )}
             {(appAuthUsernameSet || appAuthPasswordSet) && (
               <>
                 <Button

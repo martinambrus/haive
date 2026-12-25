@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { AUTO_DETECT_HOSTS } from '@haive/shared/forge';
+import { AUTO_DETECT_HOSTS, credentialDestinations } from '@haive/shared/forge';
+import { sendsSecretElsewhere } from '@haive/shared/schemas';
 import { api, type ApiError } from '@/lib/api-client';
 import { Button, FormError, Input, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 
 interface CredentialRow {
   id: string;
@@ -71,6 +73,20 @@ export function CredentialModal({
     setError(null);
     setPending(false);
   }, [open, credential]);
+
+  // The api refuses such an edit: the stored secret was entered for where it goes now.
+  const movesSecret =
+    credential !== null &&
+    !secret &&
+    host.trim() !== '' &&
+    sendsSecretElsewhere(
+      credentialDestinations({
+        host: credential.host,
+        provider: credential.provider ?? null,
+        apiBaseUrl: credential.apiBaseUrl ?? null,
+      }),
+      credentialDestinations({ host, provider, apiBaseUrl }),
+    );
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -225,11 +241,19 @@ export function CredentialModal({
                 onChange={(e) => setSecret(e.target.value)}
                 required={!isEdit}
                 placeholder={
-                  isEdit
-                    ? 'leave blank to keep current secret'
-                    : 'personal access token or password'
+                  movesSecret
+                    ? 'enter the secret again'
+                    : isEdit
+                      ? 'leave blank to keep current secret'
+                      : 'personal access token or password'
                 }
               />
+              {movesSecret && (
+                <InlineMarkdown
+                  className="text-xs text-amber-300"
+                  body="This edit would send the stored secret to another host: enter the secret again."
+                />
+              )}
             </div>
 
             <div className="flex flex-col gap-1.5 border-t border-neutral-800 pt-4">

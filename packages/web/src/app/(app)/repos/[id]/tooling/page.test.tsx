@@ -1396,3 +1396,66 @@ describe('Save tooling and the fields that follow a default (T882)', () => {
     expect(lastBody()).toMatchObject({ lspServers: [], lspServerVersions: {} });
   });
 });
+
+describe('a login page moved to another origin', () => {
+  const asks = (view: Awaited<ReturnType<typeof mount>>) =>
+    view.all().some((e) => e.type === InlineMarkdown && e.props.body!.includes('or clear them'));
+  const ELSEWHERE = 'https://elsewhere.test/login';
+
+  it('asks for the stored login again or a clear', async () => {
+    const view = await mount();
+    view.enter('appAuthLoginUrl', 'https://APP.test:443/sign-in');
+    expect(asks(view)).toBe(false);
+    view.enter('appAuthLoginUrl', ELSEWHERE);
+    expect(asks(view)).toBe(true);
+    view.enter('appAuthUsername', 'ci-user');
+    expect(asks(view)).toBe(true);
+    view.enter('appAuthPassword', TYPED_PASSWORD);
+    expect(asks(view)).toBe(false);
+  });
+
+  it('asks nothing when nothing is stored', async () => {
+    const view = await mount(stored(false, false));
+    view.enter('appAuthLoginUrl', ELSEWHERE);
+    expect(asks(view)).toBe(false);
+  });
+
+  it('takes the login page a save stored as the one the login is for', async () => {
+    api.patch.mockResolvedValue({ ok: true, appAuth: { ...APP_AUTH, loginUrl: ELSEWHERE } });
+    const view = await mount();
+    view.enter('appAuthLoginUrl', ELSEWHERE);
+    view.enter('appAuthUsername', 'ci-user');
+    view.enter('appAuthPassword', TYPED_PASSWORD);
+    await view.press('Save tooling');
+    expect(view.field('appAuthPassword').props.value).toBe('');
+    expect(asks(view)).toBe(false);
+  });
+});
+
+describe('saving an app login before its page is filled in', () => {
+  const typeLogin = (view: Awaited<ReturnType<typeof mount>>) => {
+    view.enter('appAuthUsername', 'ci-user');
+    view.enter('appAuthPassword', TYPED_PASSWORD);
+  };
+
+  it.each(['appAuthLoginUrl', 'appAuthPassSel', 'appAuthCondValue'])(
+    'is stopped before it is sent, with %s blank',
+    async (field) => {
+      const view = await mount(stored(false, false));
+      view.enter(field, '  ');
+      typeLogin(view);
+      await view.press('Save tooling');
+      expect(api.patch).not.toHaveBeenCalled();
+      expect(view.error()).toBe(
+        'Fill in every app login field before saving its username or password.',
+      );
+    },
+  );
+
+  it('leaves a blank page alone when no login is typed', async () => {
+    const view = await mount(stored(false, false));
+    view.enter('appAuthLoginUrl', '');
+    await view.press('Save tooling');
+    expect(api.patch).toHaveBeenCalledTimes(1);
+  });
+});

@@ -10,6 +10,7 @@ import {
   rethrowIfConfigUnavailable,
   logger,
   type MailSettings,
+  type OptionalSecret,
 } from '@haive/shared';
 
 export const MAIL_TIMEOUTS = {
@@ -71,6 +72,16 @@ export async function readStoredMailSettings(): Promise<MailSettings> {
   return mailSettingsFieldsSchema.parse(await readMailFields());
 }
 
+let mailSettingsTurn: Promise<unknown> = Promise.resolve();
+
+/** A save and a send's read of the settings and password take turns, so a send never sees a save
+ *  half-done: its new server beside the old password, not yet committed. The api is one process. */
+export function withMailSettings<T>(run: () => Promise<T>): Promise<T> {
+  const turn = mailSettingsTurn.then(run);
+  mailSettingsTurn = turn.catch(() => {});
+  return turn;
+}
+
 /** Admin-only configuration chooses this endpoint. Per api-auth.md it may name an internal
  * relay, so it deliberately uses the plain SMTP transport rather than non-admin egress guards.
  * No connection is pooled or retained across calls, and certificate checks stay enabled. */
@@ -78,9 +89,19 @@ export async function sendMail(
   message: MailMessage,
   timeouts: MailTimeouts = MAIL_TIMEOUTS,
 ): Promise<MailResult> {
-  let settings: MailSettings;
+  let read: { settings: MailSettings; secret: Promise<OptionalSecret | null> };
   try {
-    settings = await readMailSettings();
+    read = await withMailSettings(async () => {
+      const settings = await readMailSettings();
+      // Only an SMTP user authenticates, so a relay without one never reads the stored password.
+      const secret =
+        settings.enabled && settings.user
+          ? secretsService.getOptional(SECRET_KEYS.MAIL_SMTP_PASSWORD)
+          : Promise.resolve(null);
+      // Waited for within the turn; a failure is reported with the send below.
+      await secret.catch(() => null);
+      return { settings, secret };
+    });
   } catch (error) {
     rethrowIfConfigUnavailable(error);
     return {
@@ -89,13 +110,11 @@ export async function sendMail(
       error: 'Mail settings are unavailable or incomplete.',
     };
   }
+  const { settings } = read;
   if (!settings.enabled) return { ok: false, code: 'mail_disabled', error: 'Mail is disabled.' };
   let transport: ReturnType<typeof nodemailer.createTransport> | undefined;
   try {
-    // Only an SMTP user authenticates, so a relay without one never reads the stored password.
-    const secret = settings.user
-      ? await secretsService.getOptional(SECRET_KEYS.MAIL_SMTP_PASSWORD)
-      : null;
+    const secret = await read.secret;
     if (secret?.state === 'unreadable') {
       return {
         ok: false,

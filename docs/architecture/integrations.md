@@ -671,7 +671,9 @@ bases of credentials already stored, `api-auth.md`). A set
 API base must be `https:`, carry no user or password, contain no `?` or `#` (endpoint paths are
 appended to the stored text), and sit on the credential's host (port included) or on the host of the
 forge's default API base (api.github.com, api.bitbucket.org). An edit reads, checks and writes under
-the row's lock, judging the value that will be stored against the new host. An edit also refuses a
+the row's lock, judging the value that will be stored against the new host. An edit that would send
+the stored secret somewhere it did not go (the host, or the API base in use, by scheme, host and
+port; `credentialDestinations`) must type the secret again, else 400 `credential-secret-origin`. An edit also refuses a
 host or forge change while a connection backs the credential (409 `credential-backs-connection`; see
 A forge account is a Git credential). A plain-http self-hosted forge therefore cannot be given an
 http API base, and its default base is https, so its pull-request calls cannot reach it. The rule
@@ -870,7 +872,8 @@ The same step covers what a spelling reaches outside an advisory key. `ragSyncLo
 parameter and the worker a database id. A route that already read the row builds from `row.id`
 (PostgreSQL prints the lowercase form), never from the parameter: the task attachment routes'
 uploads directory and stored paths (`requireOwnedTask`, `resolveTaskUploadsDir`), the job ids and
-payloads of the browser-access, merge abort/undo/resync and module-source fetch routes, and the
+payloads of the browser-access, merge abort/undo/resync and module-source fetch routes, the
+tooling routes' app-login secret names (`app_auth:<id>:*`, which the worker reads by the database id), and the
 module-source delete's token secret key and the audit target of its delete and fetch (a delete through
 an upper-case id once left `module_source:<id>:token` behind).
 `enqueueCheckoutSync` and `enqueuePlanMirrorRefresh` take a route parameter or a body id from many

@@ -26,6 +26,7 @@ import {
   REGISTRATION_MODES,
   SECRET_KEYS,
   MAIL_DEFAULTS,
+  mailDestinations,
   mailSettingsSchema,
   SPEC_VIEW_MODES,
   TERSENESS_LEVELS,
@@ -45,6 +46,8 @@ import {
   readHostAvailableMb,
   readHostResources,
   secretsService,
+  sendsSecretElsewhere,
+  type MailSettings,
 } from '@haive/shared';
 import { validateAllowlist } from '@haive/shared/egress';
 import { resolveHouseRulesEnabled } from '@haive/shared/global-kb';
@@ -60,7 +63,7 @@ import { isUuid } from '../lib/uuid.js';
 import { ollamaModelAllowlistSchema } from '../lib/ollama-pull-policy.js';
 import { closeUserSockets } from '../lib/user-sockets.js';
 import { generateInviteToken, hashInviteToken } from '../lib/invites.js';
-import { MAIL_FIELDS, readStoredMailSettings, sendMail } from '../lib/mailer.js';
+import { MAIL_FIELDS, readStoredMailSettings, sendMail, withMailSettings } from '../lib/mailer.js';
 import { relinkUser } from '../lib/admin-relink.js';
 import { webOrigin } from '../lib/request-origin.js';
 import { assertExecutionContractUsable } from '../lib/execution-contract-admission.js';
@@ -566,7 +569,8 @@ async function saveConfig(
   fields: Record<string, ConfigField>,
   options?: {
     privateFields?: readonly string[];
-    secret?: { key: string; value: string; description: string };
+    /** A null value removes the stored secret. */
+    secret?: { key: string; value: string | null; description: string };
   },
 ): Promise<Record<string, ConfigValue>> {
   const entries = Object.entries(fields);
@@ -612,7 +616,8 @@ async function saveConfig(
           await insertAuditEvent(savepoint, full);
           if (options?.secret) {
             const { key, value, description } = options.secret;
-            await secretsService.set(key, value, description, savepoint);
+            if (value === null) await secretsService.delete(key, savepoint);
+            else await secretsService.set(key, value, description, savepoint);
           }
           // One key after another in the order given: six handlers wrote theirs in sequence before this.
           for (const [i, [, [key, value]]] of entries.entries()) {
@@ -640,8 +645,44 @@ async function saveConfig(
 }
 
 const mailUpdateSchema = mailSettingsSchema.and(
-  z.object({ password: z.string().max(4096).optional() }),
+  z.object({
+    password: z.string().max(4096).optional(),
+    clearPassword: z.boolean().optional(),
+  }),
 );
+
+/** The stored SMTP password was entered for one server. A save that moves it needs the password
+ *  typed again or cleared, and the old one goes first, committed with its own audit row, so nothing
+ *  that fails later can leave it beside the new server. Runs inside `withMailSettings`. */
+async function releaseMovedMailPassword(userId: string, next: MailSettings, replaced: boolean) {
+  const before = await readStoredMailSettings();
+  if (!sendsSecretElsewhere(mailDestinations(before), mailDestinations(next))) return;
+  const db = getDb();
+  const [held] = await db
+    .select({ key: schema.systemSecrets.key })
+    .from(schema.systemSecrets)
+    .where(eq(schema.systemSecrets.key, SECRET_KEYS.MAIL_SMTP_PASSWORD));
+  if (!held) return;
+  if (!replaced) {
+    throw new HttpError(
+      400,
+      'The mail server changes, so the stored password is not sent there: ' +
+        'enter it again or clear it',
+      'mail_password_origin',
+    );
+  }
+  const event: AuditEvent = {
+    actorUserId: userId,
+    action: 'config.mail',
+    targetType: 'system',
+    metadata: { passwordRemoved: true },
+  };
+  await db.transaction(async (tx) => {
+    await secretsService.delete(SECRET_KEYS.MAIL_SMTP_PASSWORD, tx);
+    await insertAuditEvent(tx, event);
+  });
+  logAuditEvent(event);
+}
 
 async function mailPasswordState() {
   const { state } = await secretsService.getOptional(SECRET_KEYS.MAIL_SMTP_PASSWORD);
@@ -654,24 +695,29 @@ adminRoutes.get('/mail', async (c) => {
 });
 
 adminRoutes.put('/mail', async (c) => {
-  const { password, ...settings } = mailUpdateSchema.parse(await c.req.json());
+  const { password, clearPassword, ...settings } = mailUpdateSchema.parse(await c.req.json());
   const fields = Object.fromEntries(
     Object.entries(MAIL_FIELDS).map(([name, key]) => [
       name,
       [key, settings[name as keyof typeof settings], MAIL_DEFAULTS[name as keyof typeof settings]],
     ]),
   ) as Record<string, ConfigField>;
-  await saveConfig(c.get('userId'), 'mail', fields, {
-    privateFields: ['user'],
-    ...(password?.trim()
-      ? {
-          secret: {
-            key: SECRET_KEYS.MAIL_SMTP_PASSWORD,
-            value: password,
-            description: 'SMTP mail password',
-          },
-        }
-      : {}),
+  const typed = password?.trim() ? password : null;
+  const cleared = typed === null && clearPassword === true;
+  await withMailSettings(async () => {
+    await releaseMovedMailPassword(c.get('userId'), settings, typed !== null || cleared);
+    await saveConfig(c.get('userId'), 'mail', fields, {
+      privateFields: ['user'],
+      ...(typed !== null || cleared
+        ? {
+            secret: {
+              key: SECRET_KEYS.MAIL_SMTP_PASSWORD,
+              value: typed,
+              description: 'SMTP mail password',
+            },
+          }
+        : {}),
+    });
   });
   return c.json({ ...settings, ...(await mailPasswordState()) });
 });

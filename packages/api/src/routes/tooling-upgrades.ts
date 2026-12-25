@@ -4,7 +4,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { UserPostgresDsnError } from '@haive/shared/egress';
 import { Hono } from 'hono';
 import { and, desc, eq, isNull, or, sql, inArray } from 'drizzle-orm';
-import { canonicalUuid, isRootClaimLive, lockRepositoryTasksKey, schema } from '@haive/database';
+import {
+  canonicalUuid,
+  isRootClaimLive,
+  lockRepositoryTasksKey,
+  schema,
+  type DbTx,
+} from '@haive/database';
 import { z } from 'zod';
 import {
   deriveRenderTargets,
@@ -25,10 +31,12 @@ import {
   ONBOARDING_ENVIRONMENT_SCHEMA_VERSION,
   ONBOARDING_TOOLING_SCHEMA_VERSION,
   TOOL_INSTALL_METADATA,
+  appLoginDestinations,
   configService,
   logger,
   decideImportedMcpServers,
   pendingImportedMcpServers,
+  sendsSecretElsewhere,
   userSecretsService,
   verifyCommandsSchema,
   type OnboardingEnvironmentMirror,
@@ -486,11 +494,13 @@ async function forceRagReembed(
 /** Current per-repo tooling config + available versions, for the management page. */
 toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
   const userId = c.get('userId');
-  const repositoryId = c.req.param('id');
   const db = getDb();
 
   const repo = await db.query.repositories.findFirst({
-    where: and(eq(schema.repositories.id, repositoryId), eq(schema.repositories.userId, userId)),
+    where: and(
+      eq(schema.repositories.id, c.req.param('id')),
+      eq(schema.repositories.userId, userId),
+    ),
     columns: {
       id: true,
       renderContext: true,
@@ -518,6 +528,8 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
     },
   });
   if (!repo) throw new HttpError(404, 'Repository not found');
+  // PostgreSQL reads a uuid in any spelling and a secret name is text: build from the row's id.
+  const repositoryId = repo.id;
 
   // Effective active LSP set + browser-testing flag from the repo's latest
   // env-template when there is no explicit repo-level LSP override.
@@ -788,14 +800,18 @@ const toolingPatchBodySchema = z.looseObject({
  *  files for removal and takes the RTK block out of the rules files. */
 toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
   const userId = c.get('userId');
-  const repositoryId = c.req.param('id');
   const db = getDb();
 
   const repo = await db.query.repositories.findFirst({
-    where: and(eq(schema.repositories.id, repositoryId), eq(schema.repositories.userId, userId)),
+    where: and(
+      eq(schema.repositories.id, c.req.param('id')),
+      eq(schema.repositories.userId, userId),
+    ),
     columns: { id: true },
   });
   if (!repo) throw new HttpError(404, 'Repository not found');
+  // PostgreSQL reads a uuid in any spelling and a secret name is text: build from the row's id.
+  const repositoryId = repo.id;
 
   // Not caught: a body that is not JSON is answered 400 by `jsonBodyErrors`, where `{}` would be a
   // save of nothing that reports success.
@@ -1065,6 +1081,38 @@ toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
       targetId: repositoryId,
       metadata: null,
     };
+    // The test browser types the stored app login into the login page. A save that moves that page
+    // to another origin types the login again or clears it (T937).
+    const assertAppLoginStaysPut = async (
+      tx: DbTx,
+      from: typeof schema.repositories.$inferSelect.appAuth,
+    ) => {
+      if (
+        body.appAuth === undefined ||
+        !sendsSecretElsewhere(appLoginDestinations(from), appLoginDestinations(updates.appAuth))
+      ) {
+        return;
+      }
+      const kept = (['username', 'password'] as const)
+        .filter((suffix) => !appAuthWrites.some((write) => write.suffix === suffix))
+        .map((suffix) => `app_auth:${repositoryId}:${suffix}`);
+      if (kept.length === 0) return;
+      const [held] = await tx
+        .select({ keyName: schema.userSecrets.keyName })
+        .from(schema.userSecrets)
+        .where(
+          and(eq(schema.userSecrets.userId, userId), inArray(schema.userSecrets.keyName, kept)),
+        )
+        .limit(1);
+      if (held) {
+        throw new HttpError(
+          400,
+          'The stored app login was not entered for this login page: ' +
+            'enter the username and password again, or clear them',
+          'app_login_origin',
+        );
+      }
+    };
     assertRagLockHeld(lock);
     await db.transaction(async (tx) => {
       // Serialize settings writers without conflicting with relink's KEY SHARE hold.
@@ -1076,6 +1124,7 @@ toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
           .for('no key update'),
       );
       if (!stored) throw new HttpError(404, 'Repository not found');
+      await assertAppLoginStaysPut(tx, stored.appAuth);
       if (typeof body.rtkEnabled === 'boolean' && stored.rtkEnabled !== body.rtkEnabled)
         updates.rtkChoiceMadeAt = new Date();
       changedFields = TOOLING_SECURITY_FIELDS.filter(
@@ -1134,6 +1183,7 @@ toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
       ...(body.agentRulesOverride !== undefined
         ? { agentRulesOverride: updates.agentRulesOverride ?? null }
         : {}),
+      ...(body.appAuth !== undefined ? { appAuth: updates.appAuth ?? null } : {}),
     });
   } finally {
     await lock?.release();

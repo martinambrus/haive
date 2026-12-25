@@ -426,8 +426,15 @@ mutations also pass the app's origin check. The Mail card is on **Admin → Data
 Settings live in ConfigService under `config:mail:{enabled,smtpHost,smtpPort,secure,user,from,fromName}`.
 The password is encrypted by SecretsService as `mail_smtp_password`: reads return only
 `passwordSet` and `passwordUnreadable` (a stored row the key cannot decrypt, which a save with a
-password replaces), and a blank or absent password on a save keeps the stored value. `sendMail` reads
-the password only when an SMTP user is set. The retired
+password replaces), and a blank or absent password on a save keeps the stored value. The password
+goes only to the server it was entered for: a save that changes `smtpHost`, `smtpPort` or `secure`
+while one is stored must type it again or send `clearPassword`, else it is refused 400
+`mail_password_origin` (a server set where none was counts too, so blanking the host first does not
+carry it across two saves; `sendsSecretElsewhere`, which the Git credential and app login rules
+share). The old password is removed, committed with its own `config.mail` row (`passwordRemoved`),
+before any new server value is written, since no rollback reaches Redis. A save and a send's read of
+the settings and password take turns (`withMailSettings`), so a send never pairs a new server with
+the old password. `sendMail` reads the password only when an SMTP user is set. The retired
 `config:email:*` keys and `smtp_password` stay retired. Saves write `config.mail` audit rows
 (with password-change and username-presence flags only); tests commit a required `mail.test`
 attempt row before sending, and return `{ok: true}` or a typed `{ok: false, code, error}`.

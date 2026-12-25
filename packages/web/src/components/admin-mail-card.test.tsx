@@ -148,4 +148,48 @@ describe('admin Mail card', () => {
     await view.flush();
     expect(vi.mocked(api.put).mock.calls[0]![1]).not.toHaveProperty('passwordUnreadable');
   });
+  it('asks for the stored password again or a clear once the mail server moves', async () => {
+    await mount();
+    const note = () => textOf(view.tree()).includes('enter it again or clear it');
+    const change = (act: () => void) => {
+      act();
+      view.draw();
+    };
+    expect(note()).toBe(false);
+    change(() => fire.type(field('SMTP host'), 'other.internal'));
+    expect(note()).toBe(true);
+    change(() => fire.type(field('SMTP host'), 'MailPit'));
+    expect(note()).toBe(false);
+    change(() => fire.type(field('SMTP port'), '2525'));
+    expect(note()).toBe(true);
+    change(() => fire.type(field('SMTP port'), '1025'));
+    change(() => fire.check(field('TLS on connect'), true));
+    expect(note()).toBe(true);
+    change(() => fire.type(field('SMTP password'), 'new-password'));
+    expect(note()).toBe(false);
+  });
+  it('clears the stored password with its checkbox and sends no password', async () => {
+    await mount();
+    fire.type(field('SMTP host'), 'other.internal');
+    view.draw();
+    fire.type(field('SMTP password'), 'typed-then-cleared');
+    view.draw();
+    fire.check(field('Clear stored password'), true);
+    view.draw();
+    expect(field('SMTP password').props.disabled).toBe(true);
+    expect(field('SMTP password').props.value).toBe('');
+    expect(textOf(view.tree())).not.toContain('enter it again or clear it');
+    vi.mocked(api.put).mockResolvedValue({ ...saved, passwordSet: false });
+    submit();
+    await view.flush();
+    expect(api.put).toHaveBeenCalledWith('/admin/mail', {
+      ...saved,
+      smtpHost: 'other.internal',
+      passwordSet: undefined,
+      clearPassword: true,
+    });
+    expect(
+      findAll(view.tree(), (node) => node.props['aria-label'] === 'Clear stored password'),
+    ).toHaveLength(0);
+  });
 });

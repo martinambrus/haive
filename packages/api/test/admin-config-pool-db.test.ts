@@ -25,6 +25,15 @@ const h = vi.hoisted(() => ({
   failAfterWrites: null as number | null,
   beforeWrite: null as (() => Promise<void>) | null,
 }));
+const MAIL = {
+  enabled: true,
+  smtpHost: 'relay.internal',
+  smtpPort: 587,
+  secure: false,
+  user: 'smtp-user',
+  from: 'haive@example.test',
+  fromName: 'Haive',
+};
 
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/middleware/auth.js', async (importOriginal) => ({
@@ -74,7 +83,7 @@ vi.mock('../src/modules/activation.js', () => ({
 }));
 
 import { Hono } from 'hono';
-import { CONFIG_KEYS } from '@haive/shared';
+import { CONFIG_KEYS, SECRET_KEYS, secretsService } from '@haive/shared';
 import { moduleManifestSchema } from '@haive/shared/modularity';
 import { moduleSettingKey } from '@haive/shared/module-host';
 import { adminRoutes } from '../src/routes/admin.js';
@@ -287,8 +296,14 @@ describe.skipIf(!url)('admin config saves on a real connection pool', () => {
     return released;
   };
 
-  beforeAll(() => {
+  beforeAll(async () => {
     control = createDatabase(url as string);
+    // Real secrets, on their own connections: the mail save's password lives in this database.
+    const actual = await vi.importActual<typeof import('@haive/shared')>('@haive/shared');
+    vi.spyOn(actual.configService, 'getEncryptionKey').mockResolvedValue(
+      actual.generateEncryptionKey(),
+    );
+    await secretsService.initialize(control);
   });
 
   beforeEach(() => {
@@ -713,5 +728,81 @@ describe.skipIf(!url)('admin config saves on a real connection pool', () => {
       expect(await auditRows()).toHaveLength(MODULE_IDS.length);
       expect(await leftovers()).toEqual({ advisory: 0, open: 0 });
     }, 30_000);
+  });
+
+  describe('a mail save that moves the server', () => {
+    const putMail = (body: unknown) => put('/admin/mail', body);
+    const password = () => secretsService.getFresh(SECRET_KEYS.MAIL_SMTP_PASSWORD);
+    beforeEach(async () => {
+      for (const [field, value] of Object.entries(MAIL))
+        h.stored.set(`config:mail:${field}`, String(value));
+      await secretsService.set(SECRET_KEYS.MAIL_SMTP_PASSWORD, 'old-mail-password');
+    });
+    afterEach(async () => {
+      await secretsService.delete(SECRET_KEYS.MAIL_SMTP_PASSWORD);
+    });
+
+    it('is refused with a blank password, changing neither the server nor the password', async () => {
+      const res = await putMail({ ...MAIL, smtpHost: 'elsewhere.internal' });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: 'mail_password_origin' });
+      expect(h.stored.get('config:mail:smtpHost')).toBe(MAIL.smtpHost);
+      expect(await password()).toBe('old-mail-password');
+      expect(await auditRows()).toEqual([]);
+      expect(await leftovers()).toEqual({ advisory: 0, open: 0 });
+    });
+
+    it('removes the old password on a clear, and stores a new one otherwise', async () => {
+      const moved = { ...MAIL, smtpHost: 'elsewhere.internal' };
+      expect((await putMail({ ...moved, password: 'new-mail-password' })).status).toBe(200);
+      expect(await password()).toBe('new-mail-password');
+      expect((await putMail({ ...MAIL, clearPassword: true })).status).toBe(200);
+      expect(await password()).toBeNull();
+    });
+
+    it('has removed the old password, committed, before it writes the new server', async () => {
+      // `control` is another connection, so it sees committed rows only.
+      let heldAtFirstWrite: boolean | undefined;
+      h.beforeWrite = async () => {
+        heldAtFirstWrite ??=
+          (
+            await control
+              .select({ key: schema.systemSecrets.key })
+              .from(schema.systemSecrets)
+              .where(eq(schema.systemSecrets.key, SECRET_KEYS.MAIL_SMTP_PASSWORD))
+          ).length > 0;
+      };
+
+      const res = await putMail({
+        ...MAIL,
+        smtpHost: 'elsewhere.internal',
+        password: 'new-mail-password',
+      });
+
+      expect(res.status).toBe(200);
+      expect(heldAtFirstWrite).toBe(false);
+    });
+
+    it('keeps no old password when the save stops after writing the new server', async () => {
+      h.failAfterWrites = 2;
+
+      const res = await putMail({
+        ...MAIL,
+        smtpHost: 'elsewhere.internal',
+        password: 'new-mail-password',
+      });
+
+      expect(res.status).toBe(500);
+      expect(h.stored.get('config:mail:smtpHost')).toBe('elsewhere.internal');
+      expect(await password()).toBeNull();
+      expect(await auditRows()).toEqual([
+        { action: 'config.mail', metadata: { passwordRemoved: true } },
+        {
+          action: 'config.mail',
+          metadata: expect.objectContaining({ partial: true, passwordChanged: false }),
+        },
+      ]);
+    });
   });
 });
