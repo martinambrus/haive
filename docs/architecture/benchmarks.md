@@ -1106,7 +1106,12 @@ subscription is one env token (no credential file exists for it), Gemini one env
 under both `ANTHROPIC_*` names (the literal placeholder is refused), Codex `auth.json` and Antigravity
 `antigravity-oauth-token`, each copied by a throwaway root helper (offline, capability-dropped,
 read-only, labelled and journalled before it runs) from the source volume, mounted read-only, into the
-empty home; a 0-byte source file is refused as `secret_blank`, like a blank env secret. The broker never
+empty home; a 0-byte source file is refused as `secret_blank`, like a blank env secret. The copy helper
+prints the copied file (it runs with `--log-driver none`, so the daemon keeps no copy) and the broker keeps, privately on
+the lease, the values the executor seal needs: every JSON string leaf of 16 or more characters, keys never consulted, or the
+whole trimmed text when the file is not JSON. None, more than 64, one over 8,192 characters or over 64 KiB in all is refused
+as `seal_unavailable`, and so is a file-login acquire while `DEBUG_CLI_STREAM_DIR` is set (that directory would keep the
+printed file). `toJSON()` counts nothing of them. The broker never
 reads the owner database, the owner secret stores, a live CLI home or
 Redis. `finish`, or `recover` after a controller death, proves that no container in any state still
 mounts a home or carries the lease label (an unknown listing is not proof), carries only the credential
@@ -1791,7 +1796,15 @@ and live install id (`recoverProductionResources`) and runs `broker.recover(ref)
 `credentials_unwired` is no longer reachable from the command line (only from a caller that injects no broker).
 
 Executor seal. Before any out file exists, `observation-executor.ts` scans the raw bytes and the outcome document for every
-`leaseEnv` value, as bytes and JSON-escaped (`sealed`); a hit ends the frame `failed/secret_in_output` and nothing is written.
+`leaseEnv` value and every value of a file login, as bytes and JSON-escaped (`sealed`); a hit ends the frame
+`failed/secret_in_output` and nothing is written. A file login's values come from two reads: the broker's at acquire (frame
+`leaseSeal`) and the executor's own after the CLI exits (frame `leaseSealRead`, a reserved helper name and the file), because
+Codex and Antigravity refresh their token in the home during a run and the artifact store's shape scan knows neither a JWT
+nor a Google access token. The post-run read is an owned helper: offline, as the sandbox user, the home mounted read-only,
+`--log-driver none`, 30 s and 256 KiB bounds, refusing a link or non-regular file; any failure, or values out of bounds, ends the
+frame `failed/seal_unavailable` with nothing written. Neither read reaches the container environment. Known limits: the seal
+matches whole values, so an encoded or partial token passes, and a token refreshed twice in one run leaves the middle value
+unsealed.
 Known limit: a secret handed JSON-escaped inside `errorMessage` is double escaped by the outcome document and is not matched
 there (`raw.bin` still is).
 
