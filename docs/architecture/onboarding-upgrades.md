@@ -249,6 +249,12 @@ person's CLAUDE.md when no Claude-family CLI is maintained, is not staged either
 before this recorded nothing and is staged as before. 09_5 and 09_5b record each skill they write
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
+09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names,
+so one gone from every destination is reported missing, unless it was written before a Regenerate,
+which replaced the library. 09_5b rebuilds the README from the skills on
+disk that the commit will hold: what HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and
+every one where there is no repository, since 12 then commits the whole tree. The record also carries
+the hashes of what was written, by which the reset claims it ([Onboarding reset](onboarding-reset.md)).
 A file an agent writes without reporting it stays uncommitted, also when it rewrites one 07 wrote. The commit is built
 in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
