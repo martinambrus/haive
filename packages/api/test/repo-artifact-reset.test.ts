@@ -6,6 +6,7 @@ import {
   LEGACY_RTK_MD_BODY,
   LEGACY_RTK_MD_PATHS,
   LEGACY_RTK_MD_SHA256,
+  SKILL_WRITES_EVENT,
   normalizeContent,
   sha256Hex,
 } from '@haive/shared';
@@ -2076,5 +2077,99 @@ describe('cancel-left merge provenance', () => {
         null,
       ).has('cancelled'),
     ).toBe(true);
+  });
+});
+
+/** A Retry nulls 09_5's and 09_5b's output, so what an earlier run wrote is named only by the
+ *  records each writes (`onboarding.skill_writes`), read as provenance beside the step rows. */
+describe('a skill only an earlier run wrote', () => {
+  const hashOf = (text: string) => sha256Hex(normalizeContent(text));
+  const record = (over: Record<string, unknown>, at = '2026-01-01T00:00:00Z') => ({
+    stepId: SKILL_WRITES_EVENT,
+    endedAt: new Date(at),
+    output: {
+      dirs: ['.agents/skills'],
+      id: 'first',
+      slugs: ['leaf'],
+      description: 'd',
+      skillHash: 'skill-hash',
+      subSkillHashes: { leaf: 'leaf-hash' },
+      ...over,
+    },
+  });
+
+  it('is claimed with the hashes its record carries, and a repair record retires them', () => {
+    const { dirs, entries } = collectWrittenCliContent(
+      [
+        record({}),
+        record(
+          { repaired: true, slugs: ['fresh'], subSkillHashes: { fresh: 'fresh-hash' } },
+          '2026-01-02T00:00:00Z',
+        ),
+      ],
+      [],
+    );
+    expect(dirs.has('.agents/skills')).toBe(true);
+    expect(entries.get('.agents/skills/first')).toBeNull();
+    expect(entries.get('.agents/skills/first/SKILL.md')).toBe('skill-hash');
+    expect(entries.get('.agents/skills/first/sub-skills')).toBeNull();
+    expect(entries.get('.agents/skills/first/sub-skills/fresh.md')).toBe('fresh-hash');
+    expect(entries.has('.agents/skills/first/sub-skills/leaf.md')).toBe(false);
+    // The index is claimed by the output that rendered it, never by a record.
+    expect(entries.has('.agents/skills/README.md')).toBe(false);
+  });
+
+  it('claims nothing it cannot prove: no hash, no catalog directory, no usable id', () => {
+    const { dirs, entries } = collectWrittenCliContent(
+      [
+        record({ skillHash: undefined }),
+        record({ dirs: ['.nowhere/skills'] }),
+        record({ id: '../escape' }),
+        record({ id: '.git' }),
+        record({ id: 'a/b' }),
+        record({ slugs: ['../x'], subSkillHashes: { '../x': 'h' } }),
+      ],
+      [],
+    );
+    expect([...dirs]).toEqual(['.agents/skills']);
+    expect([...entries.keys()].sort()).toEqual([
+      '.agents/skills/first',
+      '.agents/skills/first/SKILL.md',
+    ]);
+  });
+
+  it('is removed by the reset when unedited, and set aside when the person edited it', async () => {
+    const root = await repo('reset-skill-records-');
+    const skill = async (id: string, body: string) => {
+      await mkdir(path.join(root, '.agents/skills', id, 'sub-skills'), { recursive: true });
+      await writeFile(path.join(root, '.agents/skills', id, 'SKILL.md'), body);
+      await writeFile(path.join(root, '.agents/skills', id, 'sub-skills/leaf.md'), 'leaf\n');
+    };
+    await skill('first', 'written\n');
+    await skill('edited', 'edited by the person\n');
+    const written = collectWrittenCliContent(
+      [
+        record({ skillHash: hashOf('written\n'), subSkillHashes: { leaf: hashOf('leaf\n') } }),
+        record({
+          id: 'edited',
+          skillHash: hashOf('what Haive wrote\n'),
+          subSkillHashes: { leaf: hashOf('leaf\n') },
+        }),
+      ],
+      [],
+    );
+
+    const result = await resetOnboardingArtifacts(root, {
+      writtenHashes: new Map(),
+      haiveDirs: written.dirs,
+      haiveEntries: written.entries,
+    });
+
+    expect(await lstatNoFollow(root, '.agents/skills/first')).toBeNull();
+    expect(result.quarantined).toContainEqual({
+      from: '.agents/skills/edited/SKILL.md',
+      to: '.agents/skills-legacy/edited/SKILL.md',
+      reason: 'edited',
+    });
   });
 });

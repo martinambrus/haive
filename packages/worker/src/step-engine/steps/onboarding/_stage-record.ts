@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { and, eq, inArray, lt } from 'drizzle-orm';
+import { and, eq, gt, inArray, lt } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   AGENT_MOVES_EVENT,
@@ -37,6 +37,7 @@ async function loadRecords<T>(
   db: Database,
   taskIds: string | string[],
   eventType: string,
+  after?: Date,
 ): Promise<T[]> {
   const rows = await db
     .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
@@ -45,6 +46,7 @@ async function loadRecords<T>(
       and(
         inArray(schema.taskEvents.taskId, [taskIds].flat()),
         eq(schema.taskEvents.eventType, eventType),
+        after ? gt(schema.taskEvents.createdAt, after) : undefined,
       ),
     );
   // Oldest first, so the latest record of a path wins.
@@ -82,8 +84,8 @@ export async function loadKbWrites(
   };
 }
 
-/** The pages the earlier onboarding tasks of this task's repository recorded writing. */
-export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<string[]> {
+/** The earlier onboarding tasks of this task's repository. */
+async function earlierOnboardingTasks(db: Database, taskId: string): Promise<string[]> {
   const [task] = await db
     .select({ repositoryId: schema.tasks.repositoryId, createdAt: schema.tasks.createdAt })
     .from(schema.tasks)
@@ -99,12 +101,14 @@ export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<s
         lt(schema.tasks.createdAt, task.createdAt),
       ),
     );
+  return earlier.map((t) => t.id);
+}
+
+/** The pages the earlier onboarding tasks of this task's repository recorded writing. */
+export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<string[]> {
+  const earlier = await earlierOnboardingTasks(db, taskId);
   if (earlier.length === 0) return [];
-  const payloads = await loadRecords<{ add?: string[] }>(
-    db,
-    earlier.map((t) => t.id),
-    KB_WRITES_EVENT,
-  );
+  const payloads = await loadRecords<{ add?: string[] }>(db, earlier, KB_WRITES_EVENT);
   return payloads.flatMap((p) => p.add ?? []);
 }
 
@@ -113,6 +117,10 @@ export interface SkillWrite {
   id: string;
   slugs: string[];
   description: string;
+  /** The normalised hashes of what was written, by which the onboarding reset claims it: a record
+   *  without them predates them and claims nothing. */
+  skillHash?: string;
+  subSkillHashes?: Record<string, string>;
   /** Set by 09_5b, which clears the skill directory before writing it. */
   repaired?: boolean;
 }
@@ -126,8 +134,12 @@ export async function recordSkillWrite(ctx: StepContext, write: SkillWrite): Pro
   );
 }
 
-export async function loadSkillWrites(db: Database, taskId: string): Promise<SkillWrite[]> {
-  return loadRecords<SkillWrite>(db, taskId, SKILL_WRITES_EVENT);
+export async function loadSkillWrites(
+  db: Database,
+  taskId: string,
+  after?: Date,
+): Promise<SkillWrite[]> {
+  return loadRecords<SkillWrite>(db, taskId, SKILL_WRITES_EVENT, after);
 }
 
 export async function recordAgentMoves(
@@ -281,11 +293,26 @@ export async function recordKbReviewBaseline(
   );
 }
 
+export interface KbReviewBaseline {
+  invocationId: string;
+  baseline: Record<string, string>;
+}
+
 export async function loadKbReviewBaselines(
   db: Database,
   taskId: string,
-): Promise<{ invocationId: string; baseline: Record<string, string> }[]> {
+): Promise<KbReviewBaseline[]> {
   return loadRecords(db, taskId, KB_REVIEW_BASELINE_EVENT);
+}
+
+/** The 09_3 baselines of the earlier onboarding tasks of this task's repository, oldest first. */
+export async function loadEarlierKbReviewBaselines(
+  db: Database,
+  taskId: string,
+): Promise<KbReviewBaseline[]> {
+  const earlier = await earlierOnboardingTasks(db, taskId);
+  if (earlier.length === 0) return [];
+  return loadRecords(db, earlier, KB_REVIEW_BASELINE_EVENT);
 }
 
 /** Record a path the upgrade wrote (its raw hash) or removed (null). */

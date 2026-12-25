@@ -91,6 +91,7 @@ import {
   normalizeContent,
   RTK_SETTINGS_PATHS,
   sha256Hex,
+  SKILL_WRITES_EVENT,
   unmanagedAgentsDir,
   type ArchiveFormat,
 } from '@haive/shared';
@@ -1483,6 +1484,45 @@ export async function loadProvenanceSteps(
 }
 
 /**
+ * What each 09_5 and 09_5b run wrote, from the record it adds beside its output: a Retry nulls
+ * that output, and 12-post-onboarding commits what it named anyway. Shaped as step rows, stamped
+ * when written, so they replay among the steps in the order the writes ran. The epoch applies to
+ * them as it does to the steps.
+ *
+ * Exported for `onboarding-reset-provenance-smoke`, which exercises the SQL.
+ */
+export async function loadSkillWriteRows(
+  db: ReturnType<typeof getDb>,
+  repositoryId: string,
+  epoch: Date | null,
+): Promise<ProvenanceStepRow[]> {
+  const records = await db
+    .select({
+      taskId: schema.taskEvents.taskId,
+      payload: schema.taskEvents.payload,
+      createdAt: schema.taskEvents.createdAt,
+    })
+    .from(schema.taskEvents)
+    .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskEvents.taskId))
+    .where(
+      and(
+        eq(schema.tasks.repositoryId, repositoryId),
+        eq(schema.taskEvents.eventType, SKILL_WRITES_EVENT),
+        ...(epoch === null ? [] : [gt(schema.taskEvents.createdAt, epoch)]),
+      ),
+    )
+    .orderBy(asc(schema.taskEvents.createdAt));
+  return records.map((record) => ({
+    taskId: record.taskId,
+    stepId: SKILL_WRITES_EVENT,
+    detectOutput: null,
+    output: record.payload,
+    endedAt: record.createdAt,
+    mergeResolveState: null,
+  }));
+}
+
+/**
  * Which catalog agents/skills directories Haive is KNOWN to have written to in this repository.
  *
  * From the RUNS, never from the currently enabled providers: enablement is mutable global state
@@ -1517,6 +1557,18 @@ function hashTable(value: unknown): Record<string, string> {
     if (typeof hash === 'string' && hash.length > 0) out[key] = hash;
   }
   return out;
+}
+
+/** A skill id or sub-skill slug a record may name as one path segment. */
+function isSkillSegment(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '' &&
+    value !== '.' &&
+    value !== '..' &&
+    !/[\\/\0]/.test(value) &&
+    !namesGitData(value)
+  );
 }
 
 /** The same, one level deeper: skill id -> slug -> hash. */
@@ -1729,6 +1781,44 @@ export function collectWrittenCliContent(
         }
         // It rebuilds the index from the on-disk set whenever it repaired anything.
         if (repaired.length > 0) entries.set(`${dir}/README.md`, repairedReadmeHashes[dir] ?? null);
+      }
+    } else if (step.stepId === SKILL_WRITES_EVENT) {
+      // One record per skill written. One without hashes predates them and claims nothing: a claim
+      // by path alone would remove a file the person has edited since.
+      const record = step.output as {
+        dirs?: unknown;
+        id?: unknown;
+        slugs?: unknown;
+        skillHash?: unknown;
+        subSkillHashes?: unknown;
+        repaired?: unknown;
+      } | null;
+      const id = record?.id;
+      const skillHash = record?.skillHash;
+      if (!isSkillSegment(id) || typeof skillHash !== 'string' || !Array.isArray(record?.dirs)) {
+        continue;
+      }
+      const subHashes = hashTable(record.subSkillHashes);
+      const slugs = (Array.isArray(record.slugs) ? record.slugs : [])
+        .filter(isSkillSegment)
+        .filter((slug) => Object.hasOwn(subHashes, slug));
+      for (const value of record.dirs) {
+        const dir = claimDir(value);
+        if (dir === null) continue;
+        const skillDir = `${dir}/${id}`;
+        // A repair cleared the tree before writing it, as its step row says.
+        if (record.repaired === true) {
+          for (const claimed of [...entries.keys()]) {
+            if (claimed === skillDir || claimed.startsWith(`${skillDir}/`)) entries.delete(claimed);
+          }
+        }
+        entries.set(skillDir, null);
+        entries.set(`${skillDir}/SKILL.md`, skillHash);
+        if (slugs.length === 0) continue;
+        entries.set(`${skillDir}/sub-skills`, null);
+        for (const slug of slugs) {
+          entries.set(`${skillDir}/sub-skills/${slug}.md`, subHashes[slug]!);
+        }
       }
     } else if (step.stepId === SKILL_MIRROR_STEP_ID) {
       const gen = step.output as {
@@ -3477,7 +3567,10 @@ async function runOnboardingArtifactReset(
     .filter(namesGitData);
 
   const epoch = repoRow?.onboardingResetAt ?? null;
-  const onboardingSteps = await loadProvenanceSteps(db, id, epoch);
+  const onboardingSteps = [
+    ...(await loadProvenanceSteps(db, id, epoch)),
+    ...(await loadSkillWriteRows(db, id, epoch)),
+  ];
   const written = collectWrittenCliContent(
     onboardingSteps,
     live,

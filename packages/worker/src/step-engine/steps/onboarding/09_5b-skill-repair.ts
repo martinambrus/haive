@@ -19,7 +19,10 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { recordSkillWrite } from './_stage-record.js';
+import { loadSkillWrites, recordSkillWrite } from './_stage-record.js';
+import { literal, writtenSkillPaths } from './_stage-paths.js';
+import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { buildSkillContractBlocks } from './_skill-prompt.js';
 import {
@@ -286,6 +289,43 @@ export async function readDiskSkillSummaries(
   return out;
 }
 
+/** The `SKILL.md` paths 12-post-onboarding's commit will hold, by which the index lists skills:
+ *  what HEAD tracks and what this task's 09_5 and 09_5b runs wrote. A skill of the person's that is
+ *  neither would be linked by the committed index and missing from the commit. Null where the commit
+ *  takes the whole tree (no usable repository) or HEAD gave no answer: every skill on disk. */
+async function indexableSkillFiles(
+  ctx: StepContext,
+  dirs: readonly string[],
+  repaired: readonly string[],
+): Promise<Set<string> | null> {
+  if ((await gitWorkspaceStatus(ctx.repoPath)) !== 'ok') return null;
+  const roots = literal(dirs.map((dir) => `${dir}/`));
+  const tree = await gitRun(ctx.repoPath, [
+    'ls-tree',
+    '-r',
+    '-z',
+    '--name-only',
+    'HEAD',
+    '--',
+    ...roots,
+  ]);
+  if (gitGaveNoAnswer(tree)) return null;
+  // A repository with no commit yet tracks nothing.
+  const files = new Set(tree.code === 0 ? tree.stdout.split('\0') : []);
+  const generated = await loadPreviousStepOutput(ctx.db, ctx.taskId, '09_5-skill-generation');
+  for (const rel of writtenSkillPaths(generated?.output, null).files) files.add(rel);
+  const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
+    ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
+    return [];
+  });
+  for (const { id, dirs: written } of recorded) {
+    for (const dir of written) files.add(`${dir}/${id}/SKILL.md`);
+  }
+  // This run's own, whether or not their record landed.
+  for (const dir of dirs) for (const id of repaired) files.add(`${dir}/${id}/SKILL.md`);
+  return files;
+}
+
 /* ------------------------------------------------------------------ */
 /* Step definition                                                     */
 /* ------------------------------------------------------------------ */
@@ -547,27 +587,36 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
           );
         }
       }
+      const skillHash = sha256Hex(normalizeContent(skillMd));
+      const subHashes = Object.fromEntries(
+        renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
+      );
       await recordSkillWrite(ctx, {
         dirs: targetDirs,
         id: failing.skillId,
         slugs: renderedSubs.map((rs) => rs.slug),
         description: entry.description,
+        skillHash,
+        subSkillHashes: subHashes,
         repaired: true,
       });
       repaired.push(failing.skillId);
       repairedSubSkillSlugs[failing.skillId] = renderedSubs.map((rs) => rs.slug);
-      repairedHashes[failing.skillId] = sha256Hex(normalizeContent(skillMd));
-      if (renderedSubs.length > 0) {
-        repairedSubSkillHashes[failing.skillId] = Object.fromEntries(
-          renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
-        );
-      }
+      repairedHashes[failing.skillId] = skillHash;
+      if (renderedSubs.length > 0) repairedSubSkillHashes[failing.skillId] = subHashes;
     }
 
     // Rebuild the README index from the current on-disk set so descriptions stay in sync.
     if (repaired.length > 0) {
+      const indexable = await indexableSkillFiles(ctx, targetDirs, repaired);
       for (const dir of targetDirs) {
-        const summaries = await readDiskSkillSummaries(ctx.repoPath, dir);
+        const summaries = (await readDiskSkillSummaries(ctx.repoPath, dir)).filter(
+          (s) =>
+            indexable === null ||
+            indexable.has(`${dir}/${s.id}/SKILL.md`) ||
+            // A submodule: HEAD tracks the skill's directory itself.
+            indexable.has(`${dir}/${s.id}`),
+        );
         if (summaries.length === 0) continue;
         const parts = dir.split('/').filter((p) => p.length > 0);
         // Bound rather than passed inline, so the bytes that go to disk are the bytes hashed.

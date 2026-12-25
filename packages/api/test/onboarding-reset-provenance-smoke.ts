@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { LEGACY_RTK_MD_BODY, LEGACY_RTK_MD_PATHS, logger } from '@haive/shared';
+import { LEGACY_RTK_MD_BODY, LEGACY_RTK_MD_PATHS, SKILL_WRITES_EVENT, logger } from '@haive/shared';
 import { initDatabase, getDb } from '../src/db.js';
 import { loadOnboardingTaskFacts, resolveOnboardingVerdict } from '../src/lib/onboarding-state.js';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
@@ -32,6 +32,7 @@ import {
   collectWrittenCliContent,
   loadLiveRootWriters,
   loadProvenanceSteps,
+  loadSkillWriteRows,
   resetOnboardingArtifacts,
   resolveMergedTasks,
   supersedeResetArtifacts,
@@ -275,6 +276,48 @@ async function main(): Promise<void> {
       'a step retried after the reset is read, however old its task is',
       retried.includes('pre-reset-task-retried-after'),
       retried,
+    );
+
+    // A skill-write record is read by its own clock and repository, whatever became of its step.
+    const record = async (repositoryId: string, id: string, at: Date): Promise<void> => {
+      const taskId = randomUUID();
+      await db.insert(schema.tasks).values({
+        id: taskId,
+        userId,
+        repositoryId,
+        type: 'onboarding',
+        title: `smoke record ${id}`,
+        status: 'cancelled',
+        createdAt: BEFORE_RESET,
+        updatedAt: BEFORE_RESET,
+      });
+      await db.insert(schema.taskEvents).values({
+        taskId,
+        eventType: SKILL_WRITES_EVENT,
+        payload: { dirs: ['.claude/skills'], id, slugs: [], description: id, skillHash: 'hash' },
+        createdAt: at,
+      });
+    };
+    await record(repoId, 'before-reset', BEFORE_RESET);
+    await record(repoId, 'after-reset', AFTER_RESET);
+    await record(otherRepoId, 'other-repo', AFTER_RESET);
+    const recordIds = async (epoch: Date | null): Promise<string[]> =>
+      (await loadSkillWriteRows(db, repoId, epoch)).map((row) => (row.output as { id: string }).id);
+    check(
+      'every skill-write record of the repository is read, oldest first, before any reset',
+      (await recordIds(null)).join() === 'before-reset,after-reset',
+      await recordIds(null),
+    );
+    check(
+      'a record written before the reset claims nothing after it',
+      (await recordIds(RESET_AT)).join() === 'after-reset',
+      await recordIds(RESET_AT),
+    );
+    const fromRecord = collectWrittenCliContent(await loadSkillWriteRows(db, repoId, RESET_AT), []);
+    check(
+      'a record read from the database claims the skill by its hash',
+      fromRecord.entries.get('.claude/skills/after-reset/SKILL.md') === 'hash',
+      [...fromRecord.entries],
     );
 
     // `12-worktree-cleanup` throws when `removeWorktreeDir` fails AFTER the merge is committed,

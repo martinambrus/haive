@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { logger } from '@haive/shared';
+import { eq } from 'drizzle-orm';
+import { logger, normalizeContent, sha256Hex } from '@haive/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
@@ -228,5 +229,72 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     expect(head).toEqual(expect.arrayContaining(files('broken', ['new'])));
     expect(head.filter((p) => p.endsWith('/old.md'))).toEqual([]);
     expect(await git('show', `HEAD:${DIRS[0]}/broken/SKILL.md`)).toContain('broken title');
+  });
+
+  it('records the hashes of the bytes each run wrote, for the reset', async () => {
+    const hashed = async (rel: string) =>
+      sha256Hex(normalizeContent(await readFile(join(repo, rel), 'utf8')));
+    const expectLatestRecord = async (slug: string) => {
+      const record = fake.rows(schema.taskEvents).at(-1)!.payload as Record<string, unknown>;
+      expect(record.skillHash).toBe(await hashed(`${DIRS[1]}/a/SKILL.md`));
+      expect(record.subSkillHashes).toEqual({
+        [slug]: await hashed(`${DIRS[1]}/a/sub-skills/${slug}.md`),
+      });
+    };
+    await generate([skill('a', ['old'])]);
+    await expectLatestRecord('old');
+    await repair(['a'], ['new']);
+    await expectLatestRecord('new');
+  });
+
+  const personSkill = async () => {
+    for (const dir of DIRS) {
+      await mkdir(join(repo, dir, 'mine'), { recursive: true });
+      await writeFile(join(repo, dir, 'mine', 'SKILL.md'), '# Mine\n');
+    }
+  };
+
+  const indexed = async (dir: string) =>
+    [
+      ...(await readFile(join(repo, dir, 'README.md'), 'utf8')).matchAll(/^\| \[([^\]]+)\]\(/gm),
+    ].map((m) => m[1]);
+
+  it.each([
+    ['with their records', false],
+    ['from a run that left no record', true],
+  ])('indexes, after a repair, only the skills the commit holds (%s)', async (_, noRecords) => {
+    await mkdir(join(repo, DIRS[0]!, 'tracked'), { recursive: true });
+    await writeFile(join(repo, DIRS[0]!, 'tracked', 'SKILL.md'), '# Tracked\n');
+    await git('add', '-A');
+    await git('commit', '-qm', 'tracked skill');
+    // And one HEAD tracks as a submodule entry, which lists the directory rather than its files.
+    await mkdir(join(repo, DIRS[0]!, 'linked'), { recursive: true });
+    await writeFile(join(repo, DIRS[0]!, 'linked', 'SKILL.md'), '# Linked\n');
+    const commitId = (await git('rev-parse', 'HEAD')).trim();
+    await git('update-index', '--add', '--cacheinfo', `160000,${commitId},${DIRS[0]}/linked`);
+    await git('commit', '-qm', 'linked skill');
+    await generate([skill('gen')]);
+    if (noRecords)
+      await fake.db.delete(schema.taskEvents).where(eq(schema.taskEvents.taskId, taskId));
+    await personSkill();
+    await mkdir(join(repo, DIRS[0]!, 'broken'), { recursive: true });
+    await writeFile(join(repo, DIRS[0]!, 'broken', 'SKILL.md'), '# Before\n');
+    await repair(['broken'], ['new']);
+    expect(await indexed(DIRS[0]!)).toEqual(['broken', 'gen', 'linked', 'tracked']);
+    expect(await indexed(DIRS[1]!)).toEqual(['broken', 'gen']);
+    expect((await commit()).commitPerformed).toBe(true);
+    const head = await headFiles();
+    for (const dir of DIRS) {
+      for (const id of await indexed(dir)) {
+        expect(head).toContain(id === 'linked' ? `${dir}/${id}` : `${dir}/${id}/SKILL.md`);
+      }
+    }
+  });
+
+  it('indexes every skill where the commit takes the whole tree', async () => {
+    await rm(join(repo, '.git'), { recursive: true });
+    await personSkill();
+    await repair(['broken'], ['new']);
+    expect(await indexed(DIRS[0]!)).toEqual(['broken', 'mine']);
   });
 });

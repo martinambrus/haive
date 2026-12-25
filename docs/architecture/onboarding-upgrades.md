@@ -211,7 +211,8 @@ happens (`onboarding.kb_writes`), and 07 each quarantine move and the legacy REA
 those with what the current outputs record: a page an earlier run wrote is committed whether that run
 finished or failed part-way, also when the later run does not write it again, since it stays on disk
 and in `INDEX.md`. A cancelled onboarding leaves the same pages behind, so 12 also stages a page that
-an earlier onboarding task of the same repository recorded writing, when the current `INDEX.md` links it
+an earlier onboarding task of the same repository recorded writing, or one that its 09_3 runs changed
+and apply never recorded (read from those runs' baselines, below), when the current `INDEX.md` links it
 and it is a file on disk inside the KB tree. Nothing else of that task is taken: a page it moved or
 removed stays as HEAD has it. 12's existence and absence checks give a later run's move or removal
 the last word, and a replayed quarantine move keeps the move rules above. 09_3 records every page its
@@ -248,6 +249,12 @@ person's CLAUDE.md when no Claude-family CLI is maintained, is not staged either
 before this recorded nothing and is staged as before. 09_5 and 09_5b record each skill they write
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
+09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names,
+so one gone from every destination is reported missing, unless it was written before a Regenerate,
+which replaced the library. 09_5b rebuilds the README from the skills on
+disk that the commit will hold: what HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and
+every one where there is no repository, since 12 then commits the whole tree. The record also carries
+the hashes of what was written, by which the reset claims it ([Onboarding reset](onboarding-reset.md)).
 A file an agent writes without reporting it stays uncommitted, also when it rewrites one 07 wrote. The commit is built
 in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real

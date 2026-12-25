@@ -506,4 +506,65 @@ describe('a Retry of 08 before the onboarding commit', () => {
     for (const name of [...linked, 'unlinked']) expect(files).not.toContain(`${KB}/${name}.md`);
     expect(files).not.toContain('outside.md');
   });
+
+  /** A 09_3 agent run of `taskId`, `ago` seconds back, cancelled before apply: nothing records its
+   *  writes, only the baseline and the run's measured window do. */
+  const cancelledReview = async (taskId: string, ago: number, agent: () => Promise<unknown>) => {
+    const taskStepId = randomUUID();
+    fake.insert(schema.taskSteps, {
+      id: taskStepId,
+      taskId,
+      stepId: '09_3-qa-review',
+      round: 0,
+      status: 'running',
+      output: null,
+    });
+    const invocationId = randomUUID();
+    const args = {
+      ctx: ctx({ taskId, taskStepId }),
+      detected: { ...newAnswer },
+      formValues: {},
+      invocationId,
+    };
+    await knowledgeQaReviewStep.llm!.prepareWorkspace!(args);
+    await agent();
+    fake.insert(schema.cliInvocations, {
+      id: invocationId,
+      taskId,
+      startedAt: new Date(Date.now() - (ago + 15) * 1000),
+      endedAt: new Date(Date.now() - (ago - 15) * 1000),
+      durationMs: 30_000,
+      exitCode: null,
+      supersededAt: new Date(),
+    });
+  };
+  const writeInRun = async (rel: string, text: string, ago: number) => {
+    await writeFile(join(repo, rel), text);
+    const during = new Date(Date.now() - ago * 1000);
+    await utimes(join(repo, rel), during, during);
+  };
+
+  it('commits the page an earlier, cancelled 09_3 run wrote and never applied', async () => {
+    const repositoryId = randomUUID();
+    const earlier = newTask({ repositoryId, day: 1 });
+    const later = newTask({ repositoryId, day: 2 });
+    const otherRepo = newTask({ repositoryId: randomUUID(), day: 1 });
+    await cancelledReview(earlier.taskId, 45, () =>
+      writeInRun(`${KB}/agent-page.md`, '# Agent\n', 45),
+    );
+    await cancelledReview(otherRepo.taskId, 300, () =>
+      writeInRun(`${KB}/foreign.md`, '# Foreign\n', 300),
+    );
+    // A tracked page the person edited after those runs stays theirs.
+    await writeFile(join(repo, KB, 'legacy-notes.md'), '# Edited by the person\n');
+    await acquire(secondRun, secondSelected, later);
+    expect((await commit(later)).commitPerformed).toBe(true);
+    const files = await headFiles();
+    expect(files).toContain(`${KB}/agent-page.md`);
+    expect(files).not.toContain(`${KB}/foreign.md`);
+    expect(files).not.toContain(`${KB}/personal-notes.md`);
+    expect(await git('show', `HEAD:${KB}/legacy-notes.md`)).toBe('# Legacy notes\n');
+    const dangling = await danglingIndexLinks();
+    expect(dangling.sort()).toEqual([`${KB}/foreign.md`, `${KB}/personal-notes.md`]);
+  });
 });

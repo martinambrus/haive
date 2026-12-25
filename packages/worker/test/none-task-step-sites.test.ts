@@ -48,6 +48,7 @@ function dbWith(rows: Row[]): Database {
     cliProviders: schema.cliProviders,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
   });
   for (const r of rows) fake.insert(schema.cliProviders, r);
   return fake.db as unknown as Database;
