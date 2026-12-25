@@ -304,4 +304,80 @@ describe.skipIf(!url)('PATCH /repositories/:id/tooling app-login credentials, on
       expect(await audited()).toEqual([]);
     });
   });
+
+  describe('a save that moves the login page to another origin', () => {
+    const page = (loginUrl: string) => ({
+      enabled: true,
+      loginUrl,
+      usernameSelector: '#email',
+      passwordSelector: '#password',
+      submitSelector: '#go',
+      successCondition: { type: 'url_contains' as const, value: '/home' },
+    });
+    const elsewhere = page('https://elsewhere.test/login');
+    const storedUrl = async () => {
+      const [row] = await db
+        .select({ appAuth: schema.repositories.appAuth })
+        .from(schema.repositories)
+        .where(eq(schema.repositories.id, repositoryId));
+      return row!.appAuth?.loginUrl;
+    };
+    beforeEach(async () => {
+      await db
+        .update(schema.repositories)
+        .set({ appAuth: page('https://app.test/login') })
+        .where(eq(schema.repositories.id, repositoryId));
+    });
+
+    it.each([
+      ['nothing is typed', {}],
+      ['only the password is typed', { appAuthPassword: NEXT.password }],
+    ])('is refused while a stored login would follow, when %s', async (_what, typed) => {
+      const res = await patch({ appAuth: elsewhere, rtkVersion: '1.2.3', ...typed });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: 'app_login_origin' });
+      expect(await storedUrl()).toBe('https://app.test/login');
+      expect(await storedRtkVersion()).toBeNull();
+      expect(await stored()).toEqual(OLD);
+      expect(await audited()).toEqual([]);
+    });
+
+    it('is saved with the username and password typed again', async () => {
+      const res = await patch({
+        appAuth: elsewhere,
+        appAuthUsername: NEXT.username,
+        appAuthPassword: NEXT.password,
+      });
+
+      expect(res.status).toBe(200);
+      expect(await storedUrl()).toBe(elsewhere.loginUrl);
+      expect(await stored()).toEqual(NEXT);
+    });
+
+    it('is saved with the stored login cleared', async () => {
+      const res = await patch({ appAuth: elsewhere, appAuthUsername: '', appAuthPassword: '' });
+
+      expect(res.status).toBe(200);
+      expect(await storedUrl()).toBe(elsewhere.loginUrl);
+      expect(await stored()).toEqual({ username: null, password: null });
+    });
+
+    it('keeps the login for another page on the same origin', async () => {
+      const res = await patch({ appAuth: page('https://APP.test:443/sign-in') });
+
+      expect(res.status).toBe(200);
+      expect(await storedUrl()).toBe('https://APP.test:443/sign-in');
+      expect(await stored()).toEqual(OLD);
+    });
+
+    it('is not let through in two steps by leaving the config incomplete first', async () => {
+      expect((await patch({ appAuth: page('') })).status).toBe(200);
+
+      const res = await patch({ appAuth: elsewhere });
+
+      expect(res.status).toBe(400);
+      expect(await stored()).toEqual(OLD);
+    });
+  });
 });

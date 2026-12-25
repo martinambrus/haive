@@ -33,3 +33,12 @@ checkout-session boundary notices the replacement epoch, including a fast rebuil
 and requires explicit Reopen after ready. VNC upgrades carry the accepted epoch in their query
 and recheck it before a reachable-desktop reuse and after a cold ensure. Ordinary reconnects with
 an unchanged epoch retain the existing live-desktop fast path and do not navigate the browser.
+
+The repository's app login is typed only where it was entered for. `browser-login.js` types the stored
+username and password into `appAuth.loginUrl`, and the runner's Chromium reaches external hosts
+(MEASURED: it loaded `https://example.com`; the egress gateway covers CLI sandboxes only). So a tooling
+save that moves the login page to another origin while a stored username or password is neither typed
+again nor cleared is refused 400 `app_login_origin`; a config saved again after it was removed counts
+as moved. The api keeps only a complete config, so the web refuses to send a username or password while
+a field of it is blank: a login stored with no page is asked for again. A redirect away from the login
+page is not checked.
