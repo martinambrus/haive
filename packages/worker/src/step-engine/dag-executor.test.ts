@@ -2847,6 +2847,38 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
         expect(h.issueUpdates.some((u) => 'mergeStatus' in u)).toBe(false);
       },
     );
+
+    it.each(['a stopped rebase', 'a conflicted rebase'])(
+      'refuses the issue commit during %s, before anything is staged',
+      async (kind) => {
+        const { integrationDir, worktrees } = await setupLevel();
+        const issueDir = worktrees['ISSUE-1']!;
+        if (kind === 'a conflicted rebase') {
+          await writeFile(path.join(integrationDir, 'base.txt'), 'main\n', 'utf8');
+          await git(integrationDir, ['commit', '-am', 'main moves']);
+        }
+        await writeFile(path.join(issueDir, 'base.txt'), 'issue\n', 'utf8');
+        await git(issueDir, ['commit', '-am', 'issue work']);
+        const rebase = kind === 'a conflicted rebase' ? ['main'] : ['-x', 'false', 'HEAD~1'];
+        expect(await gitCode(issueDir, ['rebase', ...rebase])).not.toBe(0);
+        await writeFile(path.join(issueDir, 'new.txt'), 'new work\n', 'utf8');
+        const head = await out(issueDir, ['rev-parse', 'HEAD']);
+        const index = await out(issueDir, ['ls-files', '-s']);
+        const h = dagDb(integrationDir, { worktreePath: issueDir });
+
+        const err = await thrown(pass(h, integrationDir));
+
+        for (const part of [
+          'git commit refused during an open rebase; finish or abort it first',
+          'DAG issue ISSUE-1',
+          SANDBOX_WORKTREE,
+        ])
+          expect((err as Error).message).toContain(part);
+        expect(await out(issueDir, ['rev-parse', 'HEAD'])).toBe(head);
+        expect(await out(issueDir, ['ls-files', '-s'])).toBe(index);
+        expect(h.issueUpdates.some((u) => 'mergeStatus' in u)).toBe(false);
+      },
+    );
   });
 });
 

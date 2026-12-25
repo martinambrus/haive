@@ -78,6 +78,11 @@ does not run there. Step 06c fails, the issue stays accepted with `merge_status`
 dispatch and siblings already merged stay merged. A git failure inside the check fails the step
 naming the issue, never skips the check.
 
+Before any of that, it refuses a rebase, cherry-pick or revert open in the issue worktree, with the
+rule and wording of gate 3 (below), reading the worktree's git dir under the repository root. The
+step fails naming the issue and the worktree, and Retry commits the issue once the operation is
+closed, as after the gitlink refusal.
+
 A `.git` inside a tracked directory is a different shape: status lists its files one by one
 (`D dir/a`, `?? dir/inner.txt`), so no gitlink would appear and the add would flatten them, the
 repository's history lost with the worktree. Gate 3, the DAG issue commit and Run app Finish refuse
