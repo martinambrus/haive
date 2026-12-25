@@ -41,8 +41,10 @@ describe.skipIf(!url)('consumed promotions: the successor chain, on Postgres', (
   let kb: ReturnType<typeof postgres>;
 
   beforeAll(async () => {
-    kb = postgres(url!, { max: 1 });
+    kb = postgres(url!, { max: 1, onnotice: () => {} });
     h.gdb = createGlobalKbDb(kb);
+    // An earlier run leaves the full table of the describe below behind.
+    await kb`drop table if exists global_kb_entries cascade`;
     // The probe reads only these columns. The production store is a separate database, so there
     // is no foreign key from `supersedes_entry_id`: a successor can outlive its predecessor.
     await kb`create table if not exists global_kb_entries (
