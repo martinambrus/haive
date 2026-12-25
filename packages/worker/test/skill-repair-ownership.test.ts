@@ -35,6 +35,15 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
     },
   };
 });
+// The fake db joins nothing, so there are no bundle skills here.
+vi.mock('../src/step-engine/steps/onboarding/09_5-skill-generation.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkills: async () => [],
+}));
+vi.mock('../src/step-engine/steps/onboarding/09_6-skill-verification.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkillIds: async () => new Set(),
+}));
 const DIRS = ['.claude/skills', '.gemini/skills'];
 /** Fails verification: no frontmatter, no overview, no sub-skills. */
 const BROKEN = '# Broken\n\n(no overview)\n';

@@ -496,3 +496,69 @@ describe('11d changes only skills Haive wrote (T942)', () => {
     expect(out.repaired).toEqual(['fresh']);
   });
 });
+
+describe('09_5b restores a bundle skill from its spec (T942)', () => {
+  const run = async () => {
+    const detected = await skillRepairStep.detect!(ctx());
+    const agents = await skillRepairStep.agentMining!.selectAgents({
+      ctx: ctx(),
+      detected,
+      formValues: {},
+    } as never);
+    const out = (await skillRepairStep.apply(ctx(), {
+      detected,
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      agentMiningResults: [
+        {
+          agentId: 'shipped',
+          status: 'done',
+          output: { skills: [{ ...skill('shipped'), title: 'From the reply' }] },
+        },
+      ],
+    } as never)) as {
+      summary: string;
+      repaired: string[];
+      stillFailing: string[];
+      degradedNote?: string;
+    };
+    return { agents, out };
+  };
+
+  it('restores it without an agent and ignores a reply', async () => {
+    await recorded('shipped', '# Broken\n');
+    bundle.ids = ['shipped'];
+    bundle.specs = [{ ...skill('shipped'), title: 'Older duplicate' }, skill('shipped')];
+    const { agents, out } = await run();
+    expect(agents).toEqual([]);
+    for (const dir of DIRS) {
+      const text = await read(`${dir}/shipped/SKILL.md`);
+      expect(text).toContain('shipped Generated');
+      expect(text).not.toContain('From the reply');
+      expect(await exists(`${dir}/shipped/sub-skills/alpha.md`)).toBe(true);
+    }
+    expect(out.repaired).toEqual(['shipped']);
+    expect(out.summary).toContain('1 restored from their bundle source.');
+  });
+
+  it('leaves a skill whose spec cannot be read', async () => {
+    await recorded('shipped', '# Broken\n');
+    bundle.ids = ['shipped'];
+    const { agents, out } = await run();
+    expect(agents).toEqual([]);
+    for (const dir of DIRS) expect(await read(`${dir}/shipped/SKILL.md`)).toBe('# Broken\n');
+    expect(out.repaired).toEqual([]);
+    expect(out.stillFailing).toEqual(['shipped']);
+    expect(out.degradedNote).toContain('`shipped` (its bundle source cannot be read)');
+  });
+
+  it('keeps a hand-written skill of a bundle id', async () => {
+    await put('.claude/skills/shipped/SKILL.md', MINE);
+    bundle.ids = ['shipped'];
+    bundle.specs = [skill('shipped')];
+    const { out } = await run();
+    expect(await read('.claude/skills/shipped/SKILL.md')).toBe(MINE);
+    expect(out.repaired).toEqual([]);
+  });
+});

@@ -374,7 +374,7 @@ export async function collectShortFileTree(
  *  Bundle skills are written to disk first in apply() and their IDs are
  *  passed to the LLM so it can avoid regenerating any of them (bundle wins
  *  on collision). */
-async function loadBundleSkills(ctx: StepContext): Promise<SkillEntry[]> {
+export async function loadBundleSkills(ctx: StepContext): Promise<SkillEntry[]> {
   const taskRow = await ctx.db
     .select({ repositoryId: schema.tasks.repositoryId })
     .from(schema.tasks)

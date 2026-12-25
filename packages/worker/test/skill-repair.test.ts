@@ -1,7 +1,7 @@
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentMiningResult, StepContext } from '../src/step-engine/step-definition.js';
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
 import { checkSkill } from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
@@ -9,6 +9,15 @@ import { schema } from '@haive/database';
 import { normalizeContent, sha256Hex } from '@haive/shared';
 import { resolveCuratedSummary } from '../src/step-engine/_step-summary.js';
 
+// The db stubs here answer no bundle query, so there are no bundle skills.
+vi.mock('../src/step-engine/steps/onboarding/09_5-skill-generation.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkills: async () => [],
+}));
+vi.mock('../src/step-engine/steps/onboarding/09_6-skill-verification.js', async (original) => ({
+  ...(await original<object>()),
+  loadBundleSkillIds: async () => new Set(),
+}));
 const DIRS = ['.claude/skills', '.gemini/skills'];
 
 /** A valid repair JSON payload (fenced, as a CLI would emit) for skill `id` with 3
