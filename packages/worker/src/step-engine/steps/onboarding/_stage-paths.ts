@@ -538,6 +538,12 @@ export interface ReviewRun {
   errorMessage: string | null;
 }
 
+/** Whether a file time falls in a run's window. The window's ends are whole milliseconds and a
+ *  file time is not, so a write made in the end's own millisecond is inside it. */
+function stampedWithin(at: number, window: { from: number; to: number }): boolean {
+  return at >= window.from && Math.floor(at) <= window.to;
+}
+
 /** The KB pages a 09_3 agent run changed, for a run that failed or was cancelled before apply
  *  could record them: a page that differs from the run's baseline and was last written while the
  *  run was live. Only a run whose end the worker measured (`durationMs`) has a window: a restart
@@ -579,7 +585,7 @@ export function decideReviewPages({
     stamp: 'mtimeMs' | 'ctimeMs',
   ): boolean => {
     const at = times[rel]?.[stamp];
-    return at !== undefined && at >= window.from && at <= window.to;
+    return at !== undefined && stampedWithin(at, window);
   };
   // A renamed directory's pages keep their own times.
   const movedIn = (window: { from: number; to: number }, rel: string): boolean => {
@@ -792,7 +798,7 @@ async function readReviewPages(
     // The index is in no baseline: a write in a run's window is read from its time alone.
     const index = `${KB_DIR}/INDEX.md`;
     const at = (await lstatNoFollow(repoPath, index, { rethrow: RESOURCE_LIMITS }))?.stats.mtimeMs;
-    if (at !== undefined && runs.some((r) => r.window && at >= r.window.from && at <= r.window.to))
+    if (at !== undefined && runs.some((r) => r.window && stampedWithin(at, r.window)))
       stamped.set(index, at);
     for (const [rel, mtimeMs] of stamped) {
       const left = await bytesAsStamped(repoPath, rel, mtimeMs);
