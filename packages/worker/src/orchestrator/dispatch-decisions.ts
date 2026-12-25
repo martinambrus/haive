@@ -14,7 +14,6 @@ export interface TaskDispatchDecisions {
   sandboxToolchain: NonNullable<DispatchRequest['sandboxToolchain']>;
   codexAppServer: DispatchRequest['codexAppServer'];
   hasRepo: boolean;
-  /** Already clamped off for a committed-snapshot dispatch. */
   agentIsolation: boolean;
   agentRulesInjection: boolean;
   houseRuleSelection: DispatchRequest['houseRuleSelection'];

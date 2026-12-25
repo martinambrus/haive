@@ -29,6 +29,7 @@ const pinned = vi.hoisted(() => ({
   planUnderLock: false,
   policyUnderLock: false,
   personaUnderLock: false,
+  instructionsUnderLock: false,
 }));
 vi.mock('../src/repo/committed-snapshot.js', async (original) => ({
   ...(await original<object>()),
@@ -88,6 +89,12 @@ vi.mock('../src/orchestrator/agent-isolation.js', async (original) => {
     readTemplatePersonas: async (...args: Parameters<typeof actual.readTemplatePersonas>) => {
       if (pinned.view) pinned.personaUnderLock = pinned.locked;
       return actual.readTemplatePersonas(...args);
+    },
+    instructionsNameAgentPath: async (
+      ...args: Parameters<typeof actual.instructionsNameAgentPath>
+    ) => {
+      if (pinned.view) pinned.instructionsUnderLock = pinned.locked;
+      return actual.instructionsNameAgentPath(...args);
     },
   };
 });
@@ -218,6 +225,7 @@ beforeEach(async () => {
   pinned.planUnderLock = false;
   pinned.policyUnderLock = false;
   pinned.personaUnderLock = false;
+  pinned.instructionsUnderLock = false;
   isolation = true;
   fx = await makePointerFixture();
   vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, def = false) =>
@@ -387,7 +395,70 @@ describe('snapshot template personas', () => {
     expect(plan.effectivePrompt).toContain(
       "It serves the task's own worktree, not the one you are working in",
     );
-    expect(specOf(plan)?.maskAgentDefinitions).not.toBe(true);
+    expect(specOf(plan)?.maskAgentDefinitions).toBe(true);
+  });
+});
+
+describe('snapshot agent isolation', () => {
+  async function dispatchPinned(capabilities: ('tool_use' | 'file_write')[] = []) {
+    await mkdir(join(fx.repoRoot, 'pinned'), { recursive: true });
+    pinned.view = {
+      target: {
+        workerRoot: join(fx.repoRoot, 'pinned'),
+        subpath: 'owned/tree',
+        tracked: new Set<string>(),
+      },
+      base: null,
+    };
+    const pin = {
+      version: 1 as const,
+      userId: randomUUID(),
+      repositoryId: randomUUID(),
+      taskId: randomUUID(),
+      commitOid: 'a'.repeat(40),
+      treeOid: 'b'.repeat(40),
+      inventoryId: randomUUID(),
+      inventorySha256: 'c'.repeat(64),
+    };
+    return resolveTaskDispatch(fakeDb(), pin.taskId, {
+      providers: [provider('claude-code')],
+      snapshotRef: pin,
+      input: { kind: 'prompt', prompt: 'Map the module.', capabilities },
+      invokeOpts: {},
+    });
+  }
+
+  const NAMING = 'Read .claude/agents/x.md first.\n';
+
+  it('masks when only the live tree names an agent file', async () => {
+    await put('CLAUDE.md', NAMING);
+    const plan = await dispatchPinned();
+    expect(specOf(plan)?.maskAgentDefinitions).toBe(true);
+  });
+
+  it('does not mask when the pinned tree names an agent file', async () => {
+    await put('pinned/CLAUDE.md', NAMING);
+    const plan = await dispatchPinned();
+    expect(plan.mode).toBe('cli');
+    expect(specOf(plan)?.maskAgentDefinitions).toBeUndefined();
+  });
+
+  it('runs the instruction scan under the scratch lock', async () => {
+    await dispatchPinned();
+    expect(pinned.instructionsUnderLock).toBe(true);
+  });
+
+  it('does not mask with the switch off', async () => {
+    isolation = false;
+    const plan = await dispatchPinned();
+    expect(plan.mode).toBe('cli');
+    expect(specOf(plan)?.maskAgentDefinitions).toBeUndefined();
+  });
+
+  it('does not mask a dispatch that declares file_write', async () => {
+    const plan = await dispatchPinned(['file_write']);
+    expect(plan.mode).toBe('cli');
+    expect(specOf(plan)?.maskAgentDefinitions).toBeUndefined();
   });
 });
 

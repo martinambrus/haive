@@ -522,7 +522,7 @@ async function resolveTaskDispatchOnTree(
       sandboxToolchain,
       codexAppServer,
       hasRepo,
-      agentIsolation: snapshotWorkspace ? false : agentIsolation,
+      agentIsolation,
       agentRulesInjection,
       houseRuleSelection,
     }),
@@ -742,11 +742,16 @@ async function resolveAgentIsolation(
   // instructions that would name one do not exist either.
   if (workerTree === null) return { instructionsNameAgentPath: false };
 
-  const namesAgentPath = await instructionsNameAgentPath({
-    workerTree,
-    rulesFile: adapter.rulesFile,
-    rulesFileMode: adapter.rulesFileMode === 'import' ? 'import' : 'native',
-  });
+  const scan = () =>
+    instructionsNameAgentPath({
+      workerTree,
+      rulesFile: adapter.rulesFile,
+      rulesFileMode: adapter.rulesFileMode === 'import' ? 'import' : 'native',
+    });
+  // A pinned tree that vanished mid-scan would read as naming nothing.
+  const namesAgentPath = resolved.snapshotWorkspace
+    ? await withTaskScratchWorkspace(resolved.snapshotRef!.userId, taskId, scan)
+    : await scan();
   if (namesAgentPath) return { instructionsNameAgentPath: true };
 
   // A judging seat's persona comes from the fork point, so no body is read from this tree for it. An

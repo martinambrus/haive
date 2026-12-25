@@ -496,15 +496,12 @@ export async function executeByKind(
       // Appended to `authMounts` because that array already carries a non-auth entry (the uploads
       // mount) and `assertNoAuthVolumeNesting` checks only `kind: 'auth'` targets, so no new
       // parameter has to be threaded through executeCliSpec.
-      const agentMasks =
-        workspaceKind === 'snapshot'
-          ? { mounts: [], records: [] }
-          : await resolveAgentDefinitionMasks(
-              db,
-              payload.taskId,
-              repoMount,
-              payload.spec as CliCommandSpec,
-            );
+      const agentMasks = await resolveAgentDefinitionMasks(
+        db,
+        payload.taskId,
+        repoMount,
+        payload.spec as CliCommandSpec,
+      );
       authMounts.push(...agentMasks.mounts);
       // Filtered on a LOCAL binding, never on `maskFiles` itself: that array is built outside this
       // switch and the `subagent_sequential` case below consumes it unchanged, and the sub-agent

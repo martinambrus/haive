@@ -268,14 +268,11 @@ describe('applyTaskDecisions', () => {
     expect(applyTaskDecisions(prompt(), decisions()).houseRules).toEqual({ mode: 'write' });
   });
 
-  it('carries the already-clamped isolation flag as given, matching the snapshot clamp', () => {
-    const clamped = decisions({ agentIsolation: false });
-    const want = baselineResolved(prompt(), baselineOf(decisions({ agentIsolation: true }), true));
-    expect({
-      snapshotWorkspace: {},
-      ...applyTaskDecisions(prompt(), clamped),
-    }).toStrictEqual(want);
-    expect(applyTaskDecisions(prompt(), clamped).agentIsolation).toBe(false);
+  it('carries the isolation flag as given for a snapshot dispatch', () => {
+    const d = decisions({ agentIsolation: true });
+    const want = baselineResolved(prompt(), baselineOf(d, true));
+    expect({ snapshotWorkspace: {}, ...applyTaskDecisions(prompt(), d) }).toStrictEqual(want);
+    expect(applyTaskDecisions(prompt(), d).agentIsolation).toBe(true);
   });
 
   it('flows every decision into its request field', () => {
