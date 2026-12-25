@@ -197,13 +197,12 @@ async function foldPark(
  *  next act is enqueueAdvance, which drives the step to done/failed and stamps ended_at, at
  *  which point openWait stops counting and the whole gap reverts to work.
  *
- *  Gap start = the marker when set, else the newest invocation START — which is exactly where
- *  foldCliParkOnResume last folded, so idle_ms and this fold abut with no gap and no overlap —
- *  else the step's own started_at (nothing ever ran). Deliberately NOT max(ended_at): the
- *  reconcile stamps ended_at=now() on the orphans it just closed, so that would read as "now"
- *  and silently no-op; and anchoring at an earlier ended_at would double-count the
- *  [last end, next start] span idle_ms already holds. The [start, crash] sliver of real work is
- *  booked as idle, which under-reports work rather than inventing it.
+ *  Gap start = the marker when set, else the latest of the step's started_at and each run's
+ *  start or OBSERVED end, so a fan-out sibling's work after the last start is not billed as idle.
+ *  An end counts only with duration_ms set, which only the cli-exec handler writes: recovery
+ *  ends orphans at now() and leaves it NULL, so a plain max(ended_at) would bill the whole
+ *  outage as work. An orphan's [start, crash] sliver of real work is booked as idle, which
+ *  under-reports work rather than inventing it.
  *
  *  least() clamps to int4 headroom because idle_ms is an integer column: an outage past ~24.8
  *  days would otherwise raise "integer out of range", the caller's per-step try/catch would
@@ -218,7 +217,9 @@ export async function foldOrphanedCliParkOnBoot(db: Database, stepId: string): P
   const gapStart = sql`coalesce(
     ${schema.taskSteps.waitingStartedAt},
     greatest(${schema.taskSteps.startedAt},
-      (SELECT max(${schema.cliInvocations.startedAt}) FROM ${schema.cliInvocations}
+      (SELECT max(greatest(${schema.cliInvocations.startedAt},
+          CASE WHEN ${schema.cliInvocations.durationMs} IS NOT NULL
+            THEN ${schema.cliInvocations.endedAt} END)) FROM ${schema.cliInvocations}
         WHERE ${schema.cliInvocations.taskStepId} = ${stepId}
           AND ${schema.cliInvocations.supersededAt} IS NULL)),
     now())`;
