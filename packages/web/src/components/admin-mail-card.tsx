@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { mailDestinations, sendsSecretElsewhere } from '@haive/shared/schemas';
 import { api } from '@/lib/api-client';
 import { Button, Card, CardHeader, CardTitle, Input, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 
 type MailSettings = {
@@ -24,6 +26,8 @@ export function AdminMailCard() {
   const [passwordSet, setPasswordSet] = useState(false);
   const [passwordUnreadable, setPasswordUnreadable] = useState(false);
   const [password, setPassword] = useState('');
+  const [clearPassword, setClearPassword] = useState(false);
+  const [savedDestinations, setSavedDestinations] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [testOpen, setTestOpen] = useState(false);
@@ -40,6 +44,7 @@ export function AdminMailCard() {
     setPort(String(values.smtpPort));
     setPasswordSet(present);
     setPasswordUnreadable(unreadable === true);
+    setSavedDestinations(mailDestinations(values));
   }
   useEffect(() => {
     let cancelled = false;
@@ -66,9 +71,11 @@ export function AdminMailCard() {
         ...settings,
         smtpPort: Number(port),
         ...(password.trim() ? { password } : {}),
+        ...(clearPassword ? { clearPassword: true } : {}),
       });
       apply(response);
       setPassword('');
+      setClearPassword(false);
       setNotice('Mail settings saved.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not save mail settings.');
@@ -96,6 +103,17 @@ export function AdminMailCard() {
     ['from', 'From address'],
     ['fromName', 'From name'],
   ] as const;
+  const hasStoredPassword = passwordSet || passwordUnreadable;
+  // The api refuses such a save: the stored password was entered for the saved server.
+  const movesPassword =
+    !!settings &&
+    hasStoredPassword &&
+    !password.trim() &&
+    !clearPassword &&
+    sendsSecretElsewhere(
+      savedDestinations,
+      mailDestinations({ ...settings, smtpPort: Number(port) }),
+    );
   return (
     <Card>
       <CardHeader>
@@ -167,18 +185,41 @@ export function AdminMailCard() {
               type="password"
               autoComplete="new-password"
               value={password}
-              disabled={pending}
+              disabled={pending || clearPassword}
               onChange={(event) => setPassword(event.target.value)}
             />
-            <MarkdownView
-              body={
-                passwordUnreadable
-                  ? 'The stored password is unreadable, enter it again.'
-                  : passwordSet
-                    ? 'A password is stored. Leave blank to keep it.'
-                    : 'No password is stored. Leave blank for a relay without authentication.'
-              }
-            />
+            {movesPassword ? (
+              <InlineMarkdown
+                className="text-sm text-amber-300"
+                body="The mail server changes, so the stored password is not sent there: enter it again or clear it."
+              />
+            ) : (
+              <MarkdownView
+                body={
+                  passwordUnreadable
+                    ? 'The stored password is unreadable, enter it again.'
+                    : passwordSet
+                      ? 'A password is stored. Leave blank to keep it.'
+                      : 'No password is stored. Leave blank for a relay without authentication.'
+                }
+              />
+            )}
+            {hasStoredPassword && (
+              <Label className="flex items-center gap-2">
+                <Input
+                  type="checkbox"
+                  aria-label="Clear stored password"
+                  className="h-4 w-4"
+                  checked={clearPassword}
+                  disabled={pending}
+                  onChange={(event) => {
+                    setClearPassword(event.target.checked);
+                    setPassword('');
+                  }}
+                />
+                Clear stored password
+              </Label>
+            )}
           </div>
           <div className="flex gap-2">
             <Button type="submit" disabled={pending}>

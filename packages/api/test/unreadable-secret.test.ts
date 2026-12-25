@@ -146,8 +146,14 @@ describe('mail settings with an unreadable password', () => {
     expect(() => decrypt(stored(MAIL_KEY)!, keyA)).toThrow();
   });
 
+  const saved = (settings: typeof mail) => {
+    for (const [name, value] of Object.entries(settings))
+      h.config.set(`config:mail:${name}`, String(value));
+  };
+
   it('PUT without a password keeps the row byte-identical', async () => {
     const cipher = await unreadable(MAIL_KEY);
+    saved(mail);
     const res = await send('PUT', '/admin/mail', mail);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ passwordSet: false, passwordUnreadable: true });
@@ -155,10 +161,21 @@ describe('mail settings with an unreadable password', () => {
     expect(stored(MAIL_KEY)).toBe(cipher);
   });
 
+  // It could be read again with the right key, so it must not follow the server either.
+  it('PUT that moves the server without a password is refused and keeps the row', async () => {
+    const cipher = await unreadable(MAIL_KEY);
+    saved({ ...mail, smtpHost: 'before.internal' });
+    const res = await send('PUT', '/admin/mail', mail);
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'mail_password_origin' });
+    holdsNoSecret(res.body, cipher);
+    expect(stored(MAIL_KEY)).toBe(cipher);
+    expect(h.config.get('config:mail:smtpHost')).toBe('before.internal');
+  });
+
   it('send answers mail_not_configured and creates no transport', async () => {
     await unreadable(MAIL_KEY);
-    for (const [name, value] of Object.entries(mail))
-      h.config.set(`config:mail:${name}`, String(value));
+    saved(mail);
     const create = vi.spyOn(nodemailer, 'createTransport');
     expect(await sendMail({ to: 'a@example.test', subject: 's', text: 't' })).toEqual({
       ok: false,
