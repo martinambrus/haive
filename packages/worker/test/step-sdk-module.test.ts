@@ -1,4 +1,5 @@
 import { CODE_AUDIT_OUTPUT_CONTRACT, safeParseStepOutput } from '@haive/shared/step-outputs';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -103,6 +104,16 @@ describe('compiled module step SDK consumer', () => {
   });
 
   it('calls host services including typed role reads through the compiled public-only fixture', async () => {
+    const snapshotRef = {
+      version: 1 as const,
+      userId: randomUUID(),
+      repositoryId: randomUUID(),
+      taskId: randomUUID(),
+      commitOid: 'a'.repeat(40),
+      treeOid: 'b'.repeat(40),
+      inventoryId: randomUUID(),
+      inventorySha256: '0'.repeat(64),
+    };
     const host = {
       loadFixLoopDiagnosis: vi.fn(async () => null),
       loadRoleOutput: vi.fn(async () => ({
@@ -125,7 +136,14 @@ describe('compiled module step SDK consumer', () => {
         reason: 'fixture',
         scope: { files: [], total: 0, truncated: false },
       })),
+      issueHeadSnapshot: vi.fn(async () => ({
+        ref: snapshotRef,
+        tracked: ['a'],
+        omissions: [],
+      })),
+      readSnapshotFile: vi.fn(async () => ({ status: 'not-tracked' as const })),
     };
+
     const ctx: StepContext = {
       taskId: 'fixture-task',
       taskStepId: 'fixture-step',
@@ -153,6 +171,12 @@ describe('compiled module step SDK consumer', () => {
       worktreePath: '/fixture/tree',
       maxBytes: 4096,
       includeFileContents: true,
+    });
+    expect(result.head.tracked).toEqual(['a']);
+    expect(host.readSnapshotFile).toHaveBeenCalledWith({
+      ref: snapshotRef,
+      path: 'a',
+      maxBytes: 4096,
     });
     await expect(reviewWithHost({ ...ctx, host: undefined })).rejects.toThrow(
       'requires step host services',

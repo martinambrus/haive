@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import type { SnapshotFile } from '@haive/shared/step';
 import {
   parseCommittedSnapshotRefs,
   type CommittedSnapshotOmission,
@@ -30,6 +31,7 @@ export const SNAPSHOT_LIMITS = {
   maxInventoryBytes: 16 * 1024 * 1024,
   maxEntries: 50_000,
   maxDepth: 64,
+  maxReadBytes: 16 * 1024 * 1024,
   timeoutMs: 300_000,
 };
 export class CommittedSnapshotError extends Error {
@@ -558,6 +560,10 @@ export async function issueCommittedSnapshot(
   commitOid: string,
   opts: SnapshotOptions,
 ): Promise<CommittedSnapshotRef> {
+  return (await issue(commitOid, opts)).ref;
+}
+
+async function issue(commitOid: string, opts: SnapshotOptions) {
   try {
     return await owned(opts, (anchor, namespace) => {
       const b = budget(opts);
@@ -581,7 +587,7 @@ export async function issueCommittedSnapshot(
             durable: true,
           });
           await materialize(anchor, artifact, data.entries, git, b);
-          return ref;
+          return { ref, data };
         },
         b,
       );
@@ -590,6 +596,27 @@ export async function issueCommittedSnapshot(
     if (error instanceof SnapshotConsumerError) throw error;
     throw snapshotFailure(error, opts.scope.taskId, { commitOid });
   }
+}
+
+/** The stored inventory is the one the ref was issued with, or nothing. */
+async function storedInventory(
+  anchor: string,
+  artifact: string,
+  ref: CommittedSnapshotRef,
+  maxBytes: number,
+): Promise<string> {
+  const stored = await readFileNoFollow(anchor, `${artifact}/inventory.json`, {
+    strict: true,
+    maxBytes,
+  });
+  if (stored?.truncated) throw refused('inventory_limit', undefined, maxBytes);
+  if (!stored || hash(stored.data) !== ref.inventorySha256) throw new CommittedSnapshotError();
+  return stored.data.toString('utf8');
+}
+
+function assertScope(ref: CommittedSnapshotRef, scope: Scope): void {
+  for (const key of ['taskId', 'userId', 'repositoryId'] as const)
+    if (ref[key] !== scope[key]) throw new CommittedSnapshotError();
 }
 
 export async function resolveCommittedSnapshots(
@@ -608,8 +635,7 @@ export async function resolveCommittedSnapshots(
         async (git) => {
           async function resolve(ref: CommittedSnapshotRef): Promise<ResolvedCommittedSnapshot> {
             b.check();
-            for (const key of ['taskId', 'userId', 'repositoryId'] as const)
-              if (ref[key] !== opts.scope[key]) throw new CommittedSnapshotError();
+            assertScope(ref, opts.scope);
             const identity = JSON.stringify([
               opts.scope,
               opts.repositoryRoot,
@@ -622,15 +648,9 @@ export async function resolveCommittedSnapshots(
               return cached.snapshot;
             }
             const artifact = `${namespace}/${ref.inventoryId}`;
-            const stored = await readFileNoFollow(anchor, `${artifact}/inventory.json`, {
-              strict: true,
-              maxBytes: b.maxInventoryBytes,
-            });
-            if (stored?.truncated) throw refused('inventory_limit', undefined, b.maxInventoryBytes);
-            if (!stored || hash(stored.data) !== ref.inventorySha256)
-              throw new CommittedSnapshotError();
+            const stored = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
             const data = await inventory(ref.commitOid, opts, git, b);
-            if (data.treeOid !== ref.treeOid || data.body !== stored.data.toString('utf8'))
+            if (data.treeOid !== ref.treeOid || data.body !== stored)
               throw new CommittedSnapshotError();
             await materialize(anchor, artifact, data.entries, git, b);
             const subpath = `${taskScratchSubpath(ref.userId, ref.taskId)}/committed-snapshots/${ref.inventoryId}/tree`;
@@ -666,6 +686,84 @@ export async function resolveCommittedSnapshots(
 }
 
 /** DB ownership is authoritative; neither the reference nor a module may choose a filesystem root. */
+async function taskSnapshotOptions(db: Database, taskId: string): Promise<SnapshotOptions> {
+  const task = await lookup(
+    db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, taskId),
+      columns: { userId: true, repositoryId: true },
+    }),
+  );
+  if (!task?.repositoryId) throw new CommittedSnapshotError();
+  const repo = await lookup(
+    db.query.repositories.findFirst({
+      where: eq(schema.repositories.id, task.repositoryId),
+      columns: { userId: true, storagePath: true, localPath: true },
+    }),
+  );
+  if (!repo || repo.userId !== task.userId) throw new CommittedSnapshotError();
+  const repositoryRoot =
+    repo.storagePath ?? repo.localPath ?? path.join(storageRoot(), task.userId, task.repositoryId);
+  return {
+    repositoryRoot,
+    scope: { taskId, userId: task.userId, repositoryId: task.repositoryId },
+  };
+}
+
+async function hostSnapshotOptions(db: Database, taskId: string): Promise<SnapshotOptions> {
+  try {
+    return await taskSnapshotOptions(db, taskId);
+  } catch (error) {
+    if (error instanceof SnapshotConsumerError) throw error.original;
+    throw snapshotFailure(error, taskId, {});
+  }
+}
+
+/** `head` runs only for a task that owns a repository; its own errors pass through unclassified. */
+export async function issueTaskCommittedSnapshot(
+  db: Database,
+  taskId: string,
+  head: () => Promise<string>,
+) {
+  const opts = await hostSnapshotOptions(db, taskId);
+  return issue(await head(), opts);
+}
+
+export async function readTaskSnapshotFile(
+  db: Database,
+  taskId: string,
+  input: { ref: CommittedSnapshotRef; path: string; maxBytes: number },
+): Promise<SnapshotFile> {
+  const opts = await hostSnapshotOptions(db, taskId);
+  const { ref, maxBytes } = input;
+  try {
+    return await owned(opts, async (anchor, namespace): Promise<SnapshotFile> => {
+      assertScope(ref, opts.scope);
+      const b = budget(opts);
+      const artifact = `${namespace}/${ref.inventoryId}`;
+      const body = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
+      const entry = (JSON.parse(body) as { entries: Entry[] }).entries.find(
+        (e) => e.path === input.path,
+      );
+      if (!entry) return { status: 'not-tracked' };
+      if (entry.size > maxBytes) return { status: 'too-large', bytes: entry.size, maxBytes };
+      const read = await readFileNoFollow(anchor, `${artifact}/tree/${entry.path}`, {
+        strict: true,
+        maxBytes: entry.size,
+      });
+      if (
+        !read ||
+        read.truncated ||
+        read.data.length !== entry.size ||
+        objectHash('blob', read.data, entry.oid.length) !== entry.oid
+      )
+        throw new CommittedSnapshotError();
+      return { status: 'ready', data: read.data };
+    });
+  } catch (error) {
+    throw snapshotFailure(error, taskId, { snapshotRef: ref });
+  }
+}
+
 export async function resolveTaskCommittedSnapshots(
   db: Database,
   taskId: string,
@@ -676,30 +774,9 @@ export async function resolveTaskCommittedSnapshots(
   try {
     const parsed = parseCommittedSnapshotRefs(refs);
     if (!parsed.snapshotRef) return null;
-    const task = await lookup(
-      db.query.tasks.findFirst({
-        where: eq(schema.tasks.id, taskId),
-        columns: { userId: true, repositoryId: true },
-      }),
-    );
-    if (!task?.repositoryId) throw new CommittedSnapshotError();
-    const repo = await lookup(
-      db.query.repositories.findFirst({
-        where: eq(schema.repositories.id, task.repositoryId),
-        columns: { userId: true, storagePath: true, localPath: true },
-      }),
-    );
-    if (!repo || repo.userId !== task.userId) throw new CommittedSnapshotError();
-    const repositoryRoot =
-      repo.storagePath ??
-      repo.localPath ??
-      path.join(storageRoot(), task.userId, task.repositoryId);
     return await resolveCommittedSnapshots(
       parsed,
-      {
-        repositoryRoot,
-        scope: { taskId, userId: task.userId, repositoryId: task.repositoryId },
-      },
+      await taskSnapshotOptions(db, taskId),
       consume,
       cache,
     );

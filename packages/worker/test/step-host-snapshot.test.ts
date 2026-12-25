@@ -1,0 +1,245 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import type { Database } from '@haive/database';
+import { logger } from '@haive/shared/logger';
+import type { StepContext } from '@haive/shared/step';
+import { gitRun, GIT_TIMED_OUT } from '../src/repo/git-exec.js';
+import { resolveTaskCommittedSnapshots, SNAPSHOT_LIMITS } from '../src/repo/committed-snapshot.js';
+import { createStepHostServices } from '../src/step-engine/step-host-services.js';
+
+vi.mock('../src/repo/git-exec.js', async (original) => {
+  const actual = await original<typeof import('../src/repo/git-exec.js')>();
+  return { ...actual, gitRun: vi.fn(actual.gitRun) };
+});
+
+let root: string;
+let repo: string;
+let tree: string;
+let previousRoot: string | undefined;
+let rootHead: string;
+let treeHead: string;
+const userId = randomUUID();
+const repositoryId = randomUUID();
+const content = randomBytes(24).toString('hex');
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+async function initRepo(dir: string) {
+  await mkdir(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.email', 'test@example.invalid');
+  git(dir, 'config', 'user.name', 'Test');
+}
+
+beforeAll(async () => {
+  previousRoot = process.env.REPO_STORAGE_ROOT;
+  root = await mkdtemp(join(tmpdir(), 'host-snapshot-'));
+  process.env.REPO_STORAGE_ROOT = root;
+  repo = join(root, userId, repositoryId);
+  await initRepo(repo);
+  await mkdir(join(repo, 'b'));
+  await writeFile(join(repo, 'z.txt'), content);
+  await writeFile(join(repo, 'b', 'inner'), 'nested');
+  await writeFile(join(repo, 'A'), 'upper');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'first');
+  rootHead = git(repo, 'rev-parse', 'HEAD');
+  tree = join(repo, '.haive', 'worktrees', 'task');
+  git(repo, 'worktree', 'add', '-q', '-b', 'task', tree);
+  await writeFile(join(tree, 'only-in-worktree'), 'wt');
+  git(tree, 'add', 'only-in-worktree');
+  git(tree, 'commit', '-qm', 'in worktree');
+  treeHead = git(tree, 'rev-parse', 'HEAD');
+});
+afterAll(async () => {
+  if (previousRoot === undefined) delete process.env.REPO_STORAGE_ROOT;
+  else process.env.REPO_STORAGE_ROOT = previousRoot;
+  await rm(root, { recursive: true, force: true });
+});
+beforeEach(() => {
+  vi.mocked(gitRun).mockClear();
+});
+
+interface Setup {
+  taskId?: string;
+  repository?: string | null;
+  storagePath?: string;
+  owner?: string;
+  round?: number;
+  worktreePath?: string | null;
+}
+
+function setup(opts: Setup = {}) {
+  const taskId = opts.taskId ?? randomUUID();
+  const repositoryRef = opts.repository === undefined ? repositoryId : opts.repository;
+  const storagePath = opts.storagePath ?? repo;
+  const db = {
+    query: {
+      tasks: {
+        findFirst: async () => ({
+          userId: opts.owner ?? userId,
+          repositoryId: repositoryRef,
+          currentRound: 0,
+          worktreePath: opts.worktreePath ?? null,
+          worktreeBranch: null,
+        }),
+      },
+      taskSteps: {
+        findFirst: async (q: { columns?: unknown }) =>
+          q.columns ? undefined : { taskId, round: opts.round ?? 0 },
+      },
+      repositories: {
+        findFirst: async () => ({ userId, storagePath, localPath: null }),
+      },
+    },
+  } as unknown as Database;
+  const ctx: StepContext = {
+    taskId,
+    taskStepId: randomUUID(),
+    userId,
+    round: 0,
+    repoPath: storagePath,
+    workspacePath: storagePath,
+    sandboxWorkdir: '/workspace',
+    cliProviderId: null,
+    db,
+    logger: logger.child({ test: 'host-snapshot' }),
+    signal: new AbortController().signal,
+    throwIfCancelled() {},
+    async emitProgress() {},
+  };
+  return { ctx, db, taskId, host: createStepHostServices(ctx) };
+}
+
+const treeOf = (taskId: string, inventoryId: string) =>
+  join(root, userId, '_scratch', taskId, 'committed-snapshots', inventoryId, 'tree');
+
+it('refuses a context of another user or another round', async () => {
+  await expect(setup({ owner: randomUUID() }).host.issueHeadSnapshot()).rejects.toThrow(
+    'Task ownership does not match',
+  );
+  await expect(setup({ round: 1 }).host.issueHeadSnapshot()).rejects.toThrow(
+    'round does not match',
+  );
+  expect(gitRun).not.toHaveBeenCalled();
+});
+
+it('refuses a task with no repository before any git call', async () => {
+  await expect(setup({ repository: null }).host.issueHeadSnapshot()).rejects.toThrow(
+    'SNAPSHOT_INVALID',
+  );
+  expect(gitRun).not.toHaveBeenCalled();
+});
+
+it('refuses an unborn HEAD', async () => {
+  const empty = join(root, userId, 'unborn');
+  await initRepo(empty);
+  await expect(setup({ storagePath: empty }).host.issueHeadSnapshot()).rejects.toThrow(
+    'no committed HEAD',
+  );
+});
+
+it('does not report a git run without an answer as a missing HEAD', async () => {
+  vi.mocked(gitRun).mockResolvedValueOnce({ stdout: '', stderr: '', code: GIT_TIMED_OUT });
+  const error = await setup()
+    .host.issueHeadSnapshot()
+    .then(
+      () => null,
+      (e: Error) => e,
+    );
+  expect(error?.message).toContain('git gave no answer');
+  expect(error?.message).not.toContain('no committed HEAD');
+});
+
+it('issues the root HEAD without a worktree and the worktree HEAD with one', async () => {
+  const atRoot = await setup().host.issueHeadSnapshot();
+  const atTree = await setup({ worktreePath: tree }).host.issueHeadSnapshot();
+  expect(atRoot.ref.commitOid).toBe(rootHead);
+  expect(atTree.ref.commitOid).toBe(treeHead);
+  expect(rootHead).not.toBe(treeHead);
+});
+
+it('returns every tracked path sorted, with no omissions', async () => {
+  const head = await setup().host.issueHeadSnapshot();
+  expect(head.tracked).toEqual(['A', 'b/inner', 'z.txt']);
+  expect(head.omissions).toEqual([]);
+});
+
+it('issues a ref that the dispatch resolver accepts', async () => {
+  const { host, db, taskId } = setup();
+  const { ref } = await host.issueHeadSnapshot();
+  const resolved = await resolveTaskCommittedSnapshots(db, taskId, { snapshotRef: ref });
+  expect(resolved!.target.tracked.has('z.txt')).toBe(true);
+});
+
+it('rejects a committed symlink', async () => {
+  const linked = join(root, userId, 'linked');
+  await initRepo(linked);
+  await symlink('nowhere', join(linked, 'link'));
+  git(linked, 'add', '.');
+  git(linked, 'commit', '-qm', 'link');
+  await expect(setup({ storagePath: linked }).host.issueHeadSnapshot()).rejects.toThrow(
+    'SNAPSHOT_INVALID',
+  );
+});
+
+it('reads a tracked file, and names a large or an untracked one', async () => {
+  const { host } = setup();
+  const { ref } = await host.issueHeadSnapshot();
+  const read = await host.readSnapshotFile({ ref, path: 'z.txt', maxBytes: 1024 });
+  expect(read.status).toBe('ready');
+  expect(read.status === 'ready' && Buffer.from(read.data).toString('utf8')).toBe(content);
+  expect(await host.readSnapshotFile({ ref, path: 'z.txt', maxBytes: 1 })).toEqual({
+    status: 'too-large',
+    bytes: content.length,
+    maxBytes: 1,
+  });
+  for (const path of ['missing', 'b', '../z.txt', '.git/HEAD'])
+    expect(await host.readSnapshotFile({ ref, path, maxBytes: 1024 })).toEqual({
+      status: 'not-tracked',
+    });
+});
+
+it('refuses a ref of another task, user or repository', async () => {
+  const { host } = setup();
+  const { ref } = await host.issueHeadSnapshot();
+  const other = await setup().host.issueHeadSnapshot();
+  for (const foreign of [
+    other.ref,
+    { ...ref, userId: randomUUID() },
+    { ...ref, repositoryId: randomUUID() },
+  ])
+    await expect(
+      host.readSnapshotFile({ ref: foreign, path: 'z.txt', maxBytes: 1024 }),
+    ).rejects.toThrow('SNAPSHOT_INVALID');
+});
+
+it('refuses a changed tree byte and a missing inventory', async () => {
+  const { host, taskId } = setup();
+  const { ref } = await host.issueHeadSnapshot();
+  const file = join(treeOf(taskId, ref.inventoryId), 'z.txt');
+  await chmod(file, 0o644);
+  await writeFile(file, 'x'.repeat(content.length));
+  await expect(host.readSnapshotFile({ ref, path: 'z.txt', maxBytes: 1024 })).rejects.toThrow(
+    'SNAPSHOT_INVALID',
+  );
+  await rm(join(treeOf(taskId, ref.inventoryId), '..', 'inventory.json'), { force: true });
+  await expect(host.readSnapshotFile({ ref, path: 'z.txt', maxBytes: 1024 })).rejects.toThrow(
+    'SNAPSHOT_INVALID',
+  );
+});
+
+it('refuses a byte limit that is not a positive integer under the host cap', async () => {
+  const { host } = setup();
+  const { ref } = await host.issueHeadSnapshot();
+  const over = SNAPSHOT_LIMITS.maxReadBytes + 1;
+  for (const maxBytes of [0, -1, 1.5, Number.NaN, over])
+    await expect(
+      (async () => host.readSnapshotFile({ ref, path: 'z.txt', maxBytes }))(),
+    ).rejects.toThrow(RangeError);
+});
