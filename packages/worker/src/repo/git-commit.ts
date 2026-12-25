@@ -1,5 +1,13 @@
 import { FS_RECOVERY_EXCLUDES } from './git-stage.js';
 import { gitRun } from './git-exec.js';
+import { gitOperationWord, openGitOperation } from './git-operation.js';
+
+/** Git refuses a scoped commit only during a merge or a cherry-pick, so a rebase or revert takes it. */
+function scopedRefusal(open: string): Error {
+  return new Error(
+    `git scoped commit refused during an open ${gitOperationWord(open)}; finish or abort it first`,
+  );
+}
 
 /** Stage the safe on-disk roots plus tracked deletions, and return the commit scope.
  *  Callers distinguish absent roots from rejected entries (such as symlinks). An absent
@@ -37,6 +45,9 @@ export async function gitStageScopedPaths(
     }
   }
   if (stage.length > 0) {
+    // Before `add`, so a refused commit leaves the operation's index as it was.
+    const open = await openGitOperation(cwd);
+    if (open !== null) throw scopedRefusal(open);
     const add = await gitRun(cwd, ['add', '--', ...stage, ...FS_RECOVERY_EXCLUDES]);
     if (add.code !== 0) throw new Error(`git add failed: ${add.stderr || add.stdout}`);
   }
@@ -44,9 +55,10 @@ export async function gitStageScopedPaths(
 }
 
 /** Commit the whole index, or only the supplied paths after the caller stages them.
- *  Scoped commits leave unrelated staged work alone and refuse an open merge: only a
- *  whole-index commit may conclude it. A failed read is never an empty index, and a
- *  failed commit is never a no-op, regardless of git's display copy. */
+ *  Scoped commits leave unrelated staged work alone and refuse an open merge, rebase,
+ *  cherry-pick or revert: only a whole-index commit may conclude a merge. A failed read is
+ *  never an empty index, and a failed commit is never a no-op, regardless of git's display
+ *  copy. */
 export async function gitCommitStaged(
   cwd: string,
   message: string,
@@ -66,14 +78,10 @@ export async function gitCommitStaged(
     throw new Error(`git staged read failed: ${staged.stderr || staged.stdout}`);
   }
   if (paths || staged.code === 0) {
-    const merge = await gitRun(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
-    if (merge.code !== 0 && merge.code !== 1) {
-      throw new Error(`git merge read failed: ${merge.stderr || merge.stdout}`);
-    }
-    if (paths && merge.code === 0) {
-      throw new Error('git scoped commit refused during an open merge; finish or abort it first');
-    }
-    if (staged.code === 0 && merge.code === 1) return false;
+    const open = await openGitOperation(cwd);
+    if (paths && open !== null) throw scopedRefusal(open);
+    // Git needs no staged change to conclude a merge.
+    if (staged.code === 0 && open !== 'MERGE_HEAD') return false;
   }
   const commit = await gitRun(
     cwd,

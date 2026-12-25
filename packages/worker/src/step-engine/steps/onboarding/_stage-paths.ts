@@ -8,7 +8,11 @@ import { namesGitData } from '@haive/shared/project-state';
 import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
 import type { Database } from '@haive/database';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
-import { GitOperationUnreadableError, gitOperationMarker } from '../../../repo/git-operation.js';
+import {
+  GitOperationUnreadableError,
+  gitOperationMarker,
+  gitOperationWord,
+} from '../../../repo/git-operation.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
 import { loadKbWrites } from './_kb-stage-record.js';
 import { sanitizeKbRelPath } from './_kb-write.js';
@@ -356,14 +360,6 @@ async function syncRealIndex(
   if ((await readHead()) !== head) throw new Error('HEAD moved while the index was synced');
 }
 
-function operationWord(entry: string | undefined): string {
-  if (entry === 'MERGE_HEAD') return 'merge';
-  if (entry === 'CHERRY_PICK_HEAD') return 'cherry-pick';
-  if (entry === 'REVERT_HEAD') return 'revert';
-  if (entry === 'sequencer') return 'cherry-pick or revert';
-  return 'rebase';
-}
-
 export async function commitRecorded(
   repoPath: string,
   plan: StagePlan,
@@ -406,11 +402,12 @@ export async function commitRecorded(
     open = await gitOperationMarker(repoPath, anchor, cwd);
   } catch (err) {
     if (!(err instanceof GitOperationUnreadableError)) throw err;
-    throw new Error(`could not check for a ${operationWord(err.entry)}: ${err.message}`, {
+    throw new Error(`could not check for a ${gitOperationWord(err.entry)}: ${err.message}`, {
       cause: err,
     });
   }
-  if (open !== null) throw new Error(`cannot do a partial commit during a ${operationWord(open)}`);
+  if (open !== null)
+    throw new Error(`cannot do a partial commit during a ${gitOperationWord(open)}`);
   const head = await gitRun(cwd, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
   if (head.code !== 0 && head.code !== 1) {
     throw new Error(

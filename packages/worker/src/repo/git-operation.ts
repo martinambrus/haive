@@ -3,6 +3,7 @@ import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { gitRun } from './git-exec.js';
 import { gitWorkspaceStatus } from './git-workspace.js';
+import { workspaceAnchor } from './worktree-paths.js';
 
 /** A checkout with a `.git` whose merge, rebase, cherry-pick or revert state could not be read. */
 export class GitOperationUnreadableError extends Error {
@@ -64,4 +65,26 @@ export async function gitOperationMarker(
     }
   }
   return null;
+}
+
+/** The word a person would use for the operation a state entry marks. */
+export function gitOperationWord(entry: string | undefined): string {
+  if (entry === 'MERGE_HEAD') return 'merge';
+  if (entry === 'CHERRY_PICK_HEAD') return 'cherry-pick';
+  if (entry === 'REVERT_HEAD') return 'revert';
+  if (entry === 'sequencer') return 'cherry-pick or revert';
+  return 'rebase';
+}
+
+/** The open operation a commit path refuses on, or null. A linked worktree's git dir is read from the
+ *  repository root, and a state that cannot be read refuses too. */
+export async function openGitOperation(dir: string): Promise<string | null> {
+  try {
+    return await gitOperationMarker(dir, workspaceAnchor(dir).anchor);
+  } catch (err) {
+    if (!(err instanceof GitOperationUnreadableError)) throw err;
+    throw new Error(`git ${gitOperationWord(err.entry)} read failed: ${err.message}`, {
+      cause: err,
+    });
+  }
 }

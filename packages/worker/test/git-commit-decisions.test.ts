@@ -3,6 +3,8 @@ import { gitCommitStaged, gitStageScopedPaths } from '../src/repo/git-commit.js'
 import { gitRun } from '../src/repo/git-exec.js';
 
 vi.mock('../src/repo/git-exec.js', () => ({ gitRun: vi.fn() }));
+// A state read that fails asks whether this is a checkout at all; the fake one is.
+vi.mock('../src/repo/git-workspace.js', () => ({ gitWorkspaceStatus: async () => 'ok' }));
 const codes = [128, 2, -1, 124];
 const failure = (code: number) => ({ code, stdout: '', stderr: 'opaque diagnostic' });
 beforeEach(() => vi.mocked(gitRun).mockReset());
@@ -47,7 +49,7 @@ describe('commit read decisions with a fake git seam', () => {
         .mockResolvedValueOnce({ code: paths ? 1 : 0, stdout: '', stderr: '' })
         .mockResolvedValueOnce(failure(code));
       await expect(gitCommitStaged('/unit/repo', 'commit', undefined, paths)).rejects.toThrow(
-        'git merge read failed: opaque diagnostic',
+        'git merge read failed: git rev-parse --git-path MERGE_HEAD failed in /unit/repo: opaque diagnostic',
       );
       expectNoWrite();
     });
