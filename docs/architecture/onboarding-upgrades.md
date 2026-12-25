@@ -262,7 +262,9 @@ agent runs (the index included) and before its appends, and 08's legacy move ask
 before moving it (`cleanLegacyFiles`). Such a page is recorded as holding their edits (`PERSON_EDITS`,
 which no file holds), so 12 leaves it out and names it. Wherever its content went (a placement, merge
 or rename) stays out too, and the page it came from is not removed from the repository. A run a
-restart ended has no window, so to the next run a page it changed is a person's. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
+restart ended has no window, so to the next run a page it changed is a person's. 01_5 writes over a
+`.ripgreprc` only when it holds this run's render or what onboarding recorded writing there; any other
+file is kept, not staged, and the step's summary says so with the lines it would have added. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
 Haive's own writing. A file 07 found current keeps an earlier record unless it is exactly this run's
 render or an earlier write, and a block 07 appends to or rewrites in `AGENTS.md` or a rules file is
 recorded only when the file it wrote over was unrecorded, still held the record, or had its changes

@@ -1101,4 +1101,50 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(await headText(other)).toContain('the run wrote this');
     });
   });
+
+  describe('an .ripgreprc already there (T939)', () => {
+    const mine = '--type-add=mine:*.mine\n';
+    const onDisk = () => readFile(join(repo, '.ripgreprc'), 'utf8');
+
+    it.each([true, false])('keeps their file (tracked: %s) and says so', async (tracked) => {
+      await put(repo, '.ripgreprc', mine);
+      if (tracked) await commitAll('my ripgrep config');
+      const out = await ripgrep();
+      expect(await onDisk()).toBe(mine);
+      expect(out).toMatchObject({ configWritten: false, path: null });
+      expect((out as { summary?: string }).summary).toContain('.ripgreprc');
+      await commit();
+      if (tracked) expect(await headText('.ripgreprc')).toBe(mine);
+      else expect(await headFiles()).not.toContain('.ripgreprc');
+    });
+
+    it('commits an uncommitted one that already holds the render', async () => {
+      await put(repo, '.ripgreprc', '--smart-case');
+      expect(await ripgrep()).toMatchObject({ path: '.ripgreprc' });
+      await commit();
+      expect(await headText('.ripgreprc')).toBe('--smart-case');
+    });
+
+    it('rewrites the file an earlier onboarding wrote and nobody changed', async () => {
+      const repositoryId = randomUUID();
+      const earlier = randomUUID();
+      fake.patch(schema.tasks, taskId, { repositoryId, createdAt: new Date(2026, 0, 2) });
+      fake.insert(schema.tasks, {
+        id: earlier,
+        userId,
+        repositoryId,
+        type: 'onboarding',
+        createdAt: new Date(2026, 0, 1),
+      });
+      fake.insert(schema.taskEvents, {
+        taskId: earlier,
+        eventType: COMMIT_BYTES_EVENT,
+        payload: { path: '.ripgreprc', ...commitBytesOf(mine), writer: '01_5' },
+        createdAt: new Date(2026, 0, 1),
+      });
+      await put(repo, '.ripgreprc', mine);
+      expect(await ripgrep()).toMatchObject({ configWritten: true, path: '.ripgreprc' });
+      expect(await onDisk()).toBe('--smart-case');
+    });
+  });
 });
