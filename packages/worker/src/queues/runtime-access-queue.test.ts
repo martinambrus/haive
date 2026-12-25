@@ -33,10 +33,20 @@ const h = vi.hoisted(() => {
     keepsPort: false,
     calls: [] as unknown[][],
     inspects: 0,
+    /** Each runner's /proc/net/tcp; a runner not listed only listens. */
+    sockets: new Map<string, string>(),
+    execError: null as string | null,
   };
   const out = (stdout: string) => ({ stdout, stderr: '' });
+  const failed = (stderr: string) => Object.assign(new Error('docker failed'), { stderr });
   const docker = async (_command: string, args: string[]) => {
     const [verb, ...rest] = args;
+    if (verb === 'exec') {
+      const name = rest[0]!;
+      if (!state.runners.has(name)) throw failed(`Error: No such container: ${name}`);
+      if (state.execError) throw failed(state.execError);
+      return out(state.sockets.get(name) ?? '  sl  local_address rem_address   st\n');
+    }
     if (verb === 'ps') {
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
       return out(state.runners.has(name) ? 'running\n' : '');
@@ -123,11 +133,25 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
     }
     return { container: appRunnerName(taskId), projectDir: `/repos/${subpath}` };
   },
+  retireAppRunner: async (taskId: string, removalGuard: Guard) => {
+    h.state.calls.push(['retireAppRunner', taskId]);
+    await h.state.meanwhile?.();
+    return removalGuard(async () => {
+      if (!h.state.keepsPort) h.state.runners.delete(appRunnerName(taskId));
+    });
+  },
 }));
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
   restoreEmptyDdevDatabase: async (handle: { container: string }, taskId: string) => {
     h.state.calls.push(['restoreEmptyDdevDatabase', handle.container, taskId]);
+  },
+  retireDdevRunner: async (taskId: string, subpath: string, removalGuard: Guard) => {
+    h.state.calls.push(['retireDdevRunner', taskId, subpath]);
+    await h.state.meanwhile?.();
+    await removalGuard(async () => {
+      if (!h.state.keepsPort) h.state.runners.delete(ddevRunnerName(taskId));
+    });
   },
 }));
 vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
@@ -173,6 +197,9 @@ const APP = appRunnerName(TASK);
 const DDEV = ddevRunnerName(TASK);
 const PUBLISHED = JSON.stringify({ '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '' }] });
 const DB_ONLY = JSON.stringify({ '42001/tcp': [{ HostIp: '127.0.0.1', HostPort: '42001' }] });
+/** One /proc/net/tcp row. The local address is the runner's side; 0A listens, 01 is established. */
+const socket = (port: number, state = '01', address = '0200A8C0') =>
+  `   1: ${address}:${port.toString(16).toUpperCase().padStart(4, '0')} 0300A8C0:D2F0 ${state} 0\n`;
 const BOOT = {
   booted: true,
   skipped: false,
@@ -211,7 +238,9 @@ const ddevRunner = (ports = true) =>
 beforeEach(() => {
   h.state.runners.clear();
   h.state.access = false;
-  h.state.task = { repositoryId: null, status: 'waiting_user' };
+  h.state.task = { repositoryId: null, status: 'running' };
+  h.state.sockets.clear();
+  h.state.execError = null;
   h.state.busyStep = undefined;
   h.state.ranSince = undefined;
   h.state.meanwhile = null;
@@ -293,6 +322,13 @@ describe('reconcileRunnerAccess', () => {
     ]);
   });
 
+  it('replaces the runner of a queued task, whose next step is about to start', async () => {
+    appRunner();
+    h.state.task = { repositoryId: null, status: 'queued' };
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('replaced');
+  });
+
   it('replaces a runner no boot was recorded for, taking the port from its bindings', async () => {
     appRunner();
     h.state.boot = null;
@@ -336,14 +372,6 @@ describe('reconcileRunnerAccess', () => {
     expect(calls()).toEqual([]);
   });
 
-  it('replaces a dead task runner whose step rows still read as running', async () => {
-    appRunner();
-    h.state.task = { repositoryId: null, status: 'running', deadAt: new Date(0) };
-    h.state.busyStep = { id: 's1' };
-
-    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('replaced');
-  });
-
   it.each([
     ['a step starts', () => (h.state.busyStep = { id: 's1' })],
     ['a CLI run starts and ends', () => (h.state.ranSince = { id: 'c1' })],
@@ -364,6 +392,170 @@ describe('reconcileRunnerAccess', () => {
     h.state.keepsPort = true;
 
     await expect(reconcileRunnerAccess(TASK)).rejects.toThrow(/still publishes/);
+  });
+});
+
+describe('a task no step is about to run on', () => {
+  const idle: [string, Record<string, unknown>][] = [
+    ['failed', { status: 'failed' }],
+    ['parked at a form', { status: 'waiting_user' }],
+    ['waiting on a pull request', { status: 'waiting_pr' }],
+    ['paused', { status: 'running', pausedAt: new Date(0) }],
+    ['budget-held', { status: 'running', budgetParkedAt: new Date(0) }],
+    ['dead', { status: 'running', deadAt: new Date(0) }],
+  ];
+
+  it.each(idle)('removes the app runner of a %s task and boots nothing', async (_kind, task) => {
+    appRunner();
+    h.state.task = { repositoryId: null, ...task };
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('removed');
+
+    expect(h.state.calls).toEqual([['retireAppRunner', TASK]]);
+    expect(h.state.runners.has(APP)).toBe(false);
+  });
+
+  // Nothing advances a dead task, so the rows it left running say nothing.
+  it('removes a dead task runner whose step rows still read as running', async () => {
+    appRunner();
+    h.state.task = { repositoryId: null, status: 'running', deadAt: new Date(0) };
+    h.state.busyStep = { id: 's1' };
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('removed');
+  });
+
+  it('removes its DDEV runner through the path that saves the database, and boots nothing', async () => {
+    ddevRunner();
+    h.state.task = { repositoryId: null, status: 'failed' };
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('removed');
+
+    expect(h.state.calls).toEqual([['retireDdevRunner', TASK, SUBPATH]]);
+    expect(h.state.runners.has(DDEV)).toBe(false);
+  });
+
+  it('keeps the runner a step takes up while it is being removed', async () => {
+    appRunner();
+    h.state.task = { repositoryId: null, status: 'failed' };
+    h.state.meanwhile = () => (h.state.busyStep = { id: 's1' });
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('deferred');
+
+    expect(h.state.runners.has(APP)).toBe(true);
+  });
+
+  it('fails when the removal leaves a port published', async () => {
+    appRunner();
+    h.state.task = { repositoryId: null, status: 'failed' };
+    h.state.keepsPort = true;
+
+    await expect(reconcileRunnerAccess(TASK)).rejects.toThrow(/still publishes/);
+  });
+
+  // A removal cut off by a restart has nothing to finish, so the job carries no mark for one.
+  it('does not mark the job before it removes a runner', async () => {
+    appRunner();
+    h.state.task = { repositoryId: null, status: 'failed' };
+    startRuntimeAccessWorker(async () => []);
+
+    await expect(
+      h.bull.processor!({
+        name: RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK,
+        data: { taskId: TASK },
+        updateData: async (next: unknown) => void h.state.updates.push([next]),
+      } as never),
+    ).resolves.toBe('removed');
+
+    expect(h.state.updates).toEqual([]);
+  });
+
+  it('boots nothing to finish a replacement cut off before the task was held', async () => {
+    appRunner('{}');
+    h.state.task = { repositoryId: null, status: 'failed' };
+
+    await expect(reconcileRunnerAccess(TASK, { replacing: true })).resolves.toBe('nothing');
+
+    expect(h.state.calls).toEqual([]);
+    expect(h.state.runners.has(APP)).toBe(true);
+  });
+
+  it('still fills a DDEV database that replacement left empty', async () => {
+    ddevRunner(false);
+    h.state.task = { repositoryId: null, status: 'failed' };
+
+    await expect(reconcileRunnerAccess(TASK, { replacing: true })).resolves.toBe('nothing');
+
+    expect(h.state.calls).toEqual([['restoreEmptyDdevDatabase', DDEV, TASK]]);
+  });
+
+  it('removes a runner that replacement never got to', async () => {
+    appRunner();
+    h.state.task = { repositoryId: null, status: 'failed' };
+
+    await expect(reconcileRunnerAccess(TASK, { replacing: true })).resolves.toBe('removed');
+
+    expect(h.state.calls).toEqual([['retireAppRunner', TASK]]);
+  });
+});
+
+describe('a runner someone is watching or debugging', () => {
+  const calls = () => h.state.calls.map(([name]) => name);
+  const sessions: [string, number][] = [
+    ['watching it through the task browser', 5900],
+    ['in Chrome DevTools', 9223],
+    ['in a Node debugger', 9229],
+    ['debugging a PHP request', 9003],
+  ];
+
+  it.each(sessions)('is kept while someone is %s', async (_what, port) => {
+    appRunner();
+    h.state.sockets.set(APP, socket(port, '0A') + socket(port));
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('busy');
+
+    expect(calls()).toEqual([]);
+  });
+
+  it.each(['running', 'failed'])('is kept for a %s DDEV task too', async (status) => {
+    ddevRunner();
+    h.state.task = { repositoryId: null, status };
+    h.state.sockets.set(DDEV, socket(5900));
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('busy');
+
+    expect(calls()).toEqual([]);
+  });
+
+  it('reads the IPv6 sockets too', async () => {
+    appRunner();
+    h.state.sockets.set(APP, socket(5900, '01', '0000000000000000FFFF00000200A8C0'));
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('busy');
+  });
+
+  it('takes a port that only listens, or a connection to the app, for nobody', async () => {
+    appRunner();
+    h.state.sockets.set(APP, socket(5900, '0A') + socket(9229, '06') + socket(3000));
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('replaced');
+  });
+
+  it('is kept when someone connects while the replacement is under way', async () => {
+    appRunner();
+    h.state.meanwhile = () => h.state.sockets.set(APP, socket(5900));
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('deferred');
+
+    expect(h.state.runners.get(APP)!.bindings).toBe(PUBLISHED);
+  });
+
+  it('is kept when the runner cannot be asked who is connected', async () => {
+    appRunner();
+    h.state.execError = 'Error response from daemon: context deadline exceeded';
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('busy');
+
+    expect(calls()).toEqual([]);
   });
 });
 

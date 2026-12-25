@@ -90,20 +90,31 @@ An app runner takes one operation at a time (`withAppRunnerTurn`), so no replace
 an install and its launch. Neither the wait for a turn nor the install takes the Stop signal, so
 01a and the relaunch read it when the turn starts and again before the launch.
 
-**Switching browser access off also replaces running runners.** A runner nothing is using would
+**Switching browser access off also takes down running runners.** A runner nothing is using would
 otherwise publish its ports until its next ensure. A save that switches access off queues a check on
 the `haive-runtime-access` queue, and the runtime reaper makes the same check each pass, so a runner
 that was busy, or a save whose job was lost, is taken later. The worker queues one job per task
 (`access-<task>`) for each running runner that publishes browser ports (`queues/runtime-access-queue.ts`).
+
 The job leaves a runner while a step is `running` or `waiting_cli` (only `running` for a held task,
-none for a dead one), a CLI run is live or an exec is attached. Otherwise it recreates the app runner
-from its own image and workspace and boots the recorded app again, or runs the DDEV ensure, which
-saves the database first. Right before the removal it looks again, behind the runner fence, and also
-counts a CLI run started meanwhile: a runner something took up is kept. A failed or kept runner is
-not queued again for ten minutes. The job is marked before the removal, so a redelivered one (worker
-restart) boots the app again and restores a DDEV database that came back empty. The DDEV database
-port belongs to the database access switch and stays. Switching access on queues nothing: the next
-ensure publishes again.
+none for a dead one), a CLI run is live, an exec is attached, or someone is connected to it: an
+established connection to the browser desktop (5900), Chrome's DevTools (9223), the Node inspector
+(9229) or Xdebug (9003), read from the runner's `/proc/net/tcp`, since the api pipes VNC straight to
+the runner and records nothing. Right before the removal it looks again, behind the runner fence, and
+also counts a CLI run started meanwhile: a runner something took up is kept. A failed or kept runner
+is not queued again for ten minutes.
+
+What happens next depends on whether a step is about to run on the runner. A task between two steps
+(`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
+and workspace and the recorded app booted again, or the DDEV ensure runs. Any other task (failed,
+paused, budget-parked, dead, parked at a form or a pull request) loses the runner and nothing is
+booted, so an idle app takes no RAM; its next use creates one. A DDEV runner saves its database
+first either way (a stopped project is started for that; one whose nested engine is down has nothing
+left to save), and the next cold boot restores the save. The job of a replacement is marked before
+the removal, so a redelivered one (worker restart) boots the app again and restores a DDEV database
+that came back empty; for a task no longer between steps it only restores the database. The DDEV
+database port belongs to the database access switch and stays. Switching access on queues nothing:
+the next ensure publishes again.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see

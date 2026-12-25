@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import Docker from 'dockerode';
-import { appRunnerName, ddevRunnerName } from '@haive/shared';
+import { DDEV_RUNNER_VNC_PORT, appRunnerName, ddevRunnerName } from '@haive/shared';
 
 /** Execs in flight in each runtime runner, by container name. The reaper and every runner exec
  *  run in the worker process, so this count is what the reaper sees. */
@@ -100,6 +102,48 @@ async function attachedExecRunning(
       } catch (err) {
         if ((err as { statusCode?: number }).statusCode !== 404) return true;
       }
+    }
+  }
+  return false;
+}
+
+/** The runner ports a person holds a connection to while watching the app or debugging it: the
+ *  browser desktop's VNC, Chrome's DevTools forward, the Node inspector and Xdebug. */
+const SESSION_PORTS = new Set([DDEV_RUNNER_VNC_PORT, 9223, 9229, 9003]);
+
+/** /proc/net/tcp state of an established connection. */
+const ESTABLISHED = '01';
+
+/** Whether /proc/net/tcp or tcp6 text holds a connection into one of those ports. */
+function holdsSession(sockets: string): boolean {
+  return sockets.split('\n').some((line) => {
+    const [, local, , state] = line.trim().split(/\s+/);
+    if (state !== ESTABLISHED || !local) return false;
+    return SESSION_PORTS.has(Number.parseInt(local.slice(local.lastIndexOf(':') + 1), 16));
+  });
+}
+
+/** Whether someone is connected to either runner of the task through one of those ports. Nothing
+ *  else records a viewer or a debugger: the api pipes VNC straight to the runner. A runner that
+ *  cannot be asked counts as connected. */
+export async function runnerSessionOpen(taskId: string): Promise<boolean> {
+  for (const name of runnerNames(taskId)) {
+    try {
+      const { stdout } = await promisify(execFile)(
+        'docker',
+        [
+          'exec',
+          name,
+          'sh',
+          '-c',
+          'cat /proc/net/tcp && { cat /proc/net/tcp6 2>/dev/null || true; }',
+        ],
+        { timeout: 8_000 },
+      );
+      if (holdsSession(stdout)) return true;
+    } catch (err) {
+      const stderr = String((err as { stderr?: unknown }).stderr ?? '');
+      if (!/No such container|is not running/.test(stderr)) return true;
     }
   }
   return false;

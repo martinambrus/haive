@@ -2581,6 +2581,69 @@ async function taskHasEnded(taskId: string): Promise<boolean> {
   return (TERMINAL_TASK_STATUSES as readonly unknown[]).includes(row?.status);
 }
 
+/** Removes the runner by immutable ID, through the guard where there is one. False when kept. */
+async function removeDdevRunner(
+  handle: DdevRunnerHandle,
+  scope: DdevBootScope,
+  removalGuard?: RemovalGuard,
+): Promise<boolean> {
+  const { stdout: id } = await exec('docker', ['inspect', '-f', '{{.Id}}', handle.container], {
+    timeout: 8000,
+  });
+  scope.throwIfAborted();
+  const remove = async () => {
+    await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
+  };
+  if (removalGuard) {
+    if (!(await removalGuard(remove))) return false;
+  } else {
+    await remove();
+  }
+  // A successor takes this name with no desktop yet; the surcharge goes with the old one.
+  await markBrowserDesktopDown(handle.container);
+  return true;
+}
+
+/** Removes a runner no step is about to use, its database saved first. The next ensure boots it
+ *  afresh for the current access setting and restores the save. */
+export async function retireDdevRunner(
+  taskId: string,
+  repoSubpath: string,
+  removalGuard: RemovalGuard,
+): Promise<void> {
+  await withSubpathInteractiveCheckout(repoSubpath, () =>
+    // Exclusive: an ensure that arrives meanwhile waits and boots its own, never joins this.
+    ddevBoots.exclusive(taskId, () =>
+      withDdevBootCancellation(
+        undefined,
+        async () => {},
+        async (scope) => {
+          const existing = runnerHandleForTask(taskId, repoSubpath);
+          // A runner the ensure would drop and boot anew has no database left in it to save.
+          if (
+            !(await runnerCheckoutMatches(existing.container, repoSubpath, {
+              onUnknown: 'retry',
+            })) ||
+            (await probeDdevRecovery(existing, repoSubpath)) === 'cold-boot'
+          ) {
+            await removeDdevRunner(existing, scope, removalGuard);
+            return existing;
+          }
+          // Starts a stopped project, which is the only kind DDEV can save a database from.
+          const handle = await ensureDdevStartedInner(taskId, repoSubpath, {}, scope);
+          return reconcileDdevAccess(
+            taskId,
+            repoSubpath,
+            handle,
+            { removalGuard, removeOnly: true },
+            scope,
+          );
+        },
+      ),
+    ),
+  );
+}
+
 /** Ports and mounts are immutable. A retried viewing choice, or a runner created with the
  * previous mounts, must be replaced, but only after saving its LIVE database successfully. */
 async function reconcileDdevAccess(
@@ -2592,6 +2655,8 @@ async function reconcileDdevAccess(
     onPhase?: (line: string) => void;
     signal?: AbortSignal;
     removalGuard?: RemovalGuard;
+    /** Boot no replacement: the caller wants the runner gone. */
+    removeOnly?: boolean;
   },
   scope: DdevBootScope,
 ): Promise<DdevRunnerHandle> {
@@ -2647,25 +2712,14 @@ async function reconcileDdevAccess(
     }
     accessSnapshot = parseAccessSnapshotResult(taskId, snapshot.output);
   }
-  const { stdout: id } = await exec('docker', ['inspect', '-f', '{{.Id}}', handle.container], {
-    timeout: 8000,
-  });
-  scope.throwIfAborted();
-  onPhase?.(
-    outdated
-      ? `Recreating DDEV with updated runner mounts${accessChanged ? ' and the selected browser access' : ''}…`
-      : 'Recreating DDEV with the selected browser access…',
-  );
-  const remove = async () => {
-    await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
-  };
-  if (opts.removalGuard) {
-    if (!(await opts.removalGuard(remove))) return handle;
-  } else {
-    await remove();
+  if (!opts.removeOnly) {
+    onPhase?.(
+      outdated
+        ? `Recreating DDEV with updated runner mounts${accessChanged ? ' and the selected browser access' : ''}…`
+        : 'Recreating DDEV with the selected browser access…',
+    );
   }
-  // The replacement takes this name with no desktop yet; the surcharge goes with the old one.
-  await markBrowserDesktopDown(handle.container);
+  if (!(await removeDdevRunner(handle, scope, opts.removalGuard)) || opts.removeOnly) return handle;
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
     taskId,

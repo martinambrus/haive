@@ -294,7 +294,7 @@ export async function startAppRunner(params: {
  *  container is removed and recreated. */
 const inFlightAppRunnerBoots = new Map<
   string,
-  { subpath: string; boot: Promise<AppRunnerHandle> }
+  { subpath: string | null; boot: Promise<AppRunnerHandle> }
 >();
 
 /** One operation at a time on a task's app runner: checking and replacing it, or installing and
@@ -324,10 +324,11 @@ export async function ensureAppRunnerStarted(
   const inFlight = inFlightAppRunnerBoots.get(taskId);
   if (inFlight && inFlight.subpath !== repoSubpath) {
     // Another subpath's boot: wait it out, then boot this one (the boot-subpath check recreates).
-    // Only a stop releases the wait; any other failure is this caller's too, as for a joiner.
+    // Only a stop releases the wait; any other failure is this caller's too, as for a joiner. A
+    // removal (no subpath) is waited out too, and its failure is its own caller's.
     await rejectOnAbort(
       inFlight.boot.catch((err: unknown) => {
-        if (!(err instanceof RuntimeSlotAbortedError)) throw err;
+        if (inFlight.subpath !== null && !(err instanceof RuntimeSlotAbortedError)) throw err;
       }),
       signal,
       taskId,
@@ -417,20 +418,8 @@ async function ensureAppRunnerStartedInner(
           : 'app runner mounts another subpath; recreating',
     );
   }
-  if (await containerExists(name)) {
-    const remove = async () => {
-      await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
-      await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
-      if (await containerExists(name)) throw new Error('Old app runner remains');
-    };
-    if (removalGuard) {
-      if (!(await removalGuard(remove)))
-        return { container: name, projectDir: `/repos/${repoSubpath}` };
-    } else {
-      await remove();
-    }
-    // Its successor has the same name and no desktop yet; the surcharge goes with the old one.
-    await markBrowserDesktopDown(name);
+  if ((await containerExists(name)) && !(await removeAppRunner(name, removalGuard))) {
+    return { container: name, projectDir: `/repos/${repoSubpath}` };
   }
   // Read the task's debug flag here (single point) so the container is created with
   // the Node inspector when debug mode is on, without threading the flag through
@@ -444,6 +433,43 @@ async function ensureAppRunnerStartedInner(
     return await startAppRunner({ taskId, repoSubpath, imageTag, appPort, debugMode });
   } finally {
     releaseSlot();
+  }
+}
+
+/** Stops and removes an existing runner, through the guard where there is one. False when kept. */
+async function removeAppRunner(name: string, removalGuard?: RemovalGuard): Promise<boolean> {
+  const remove = async () => {
+    await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
+    await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
+    if (await containerExists(name)) throw new Error('Old app runner remains');
+  };
+  if (removalGuard) {
+    if (!(await removalGuard(remove))) return false;
+  } else {
+    await remove();
+  }
+  // A successor has the same name and no desktop yet; the surcharge goes with the old one.
+  await markBrowserDesktopDown(name);
+  return true;
+}
+
+/** Removes a runner no step is about to use; the next ensure creates it. False when it was kept:
+ *  an ensure is bringing it up, or the guard refused. */
+export async function retireAppRunner(
+  taskId: string,
+  removalGuard: RemovalGuard,
+): Promise<boolean> {
+  if (inFlightAppRunnerBoots.has(taskId)) return false;
+  const name = appRunnerName(taskId);
+  const removal = removeAppRunner(name, removalGuard);
+  // Listed as a boot of no workspace, so an ensure that arrives waits it out and creates its own.
+  const boot = removal.then(() => ({ container: name, projectDir: '' }));
+  boot.catch(() => {});
+  inFlightAppRunnerBoots.set(taskId, { subpath: null, boot });
+  try {
+    return await removal;
+  } finally {
+    if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
   }
 }
 
