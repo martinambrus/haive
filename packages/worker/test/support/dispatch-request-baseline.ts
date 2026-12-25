@@ -221,7 +221,7 @@ export function baselineResolved(req: Req, d: BaselineDecisions): Req {
     sandboxToolchain: d.sandboxToolchain,
     codexAppServer: d.codexAppServer,
     hasRepo: d.hasRepo,
-    agentIsolation: d.agentIsolation,
+    agentIsolation: d.snapshotWorkspace ? false : d.agentIsolation,
     agentRulesInjection: d.agentRulesInjection,
     houseRules,
     houseRuleSelection: d.houseRuleSelection,
