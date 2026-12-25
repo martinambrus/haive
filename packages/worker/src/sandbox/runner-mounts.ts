@@ -31,6 +31,24 @@ const maskDir = (container: string): string => `${MASK_ROOT}/${container}`;
 /** A boot writes its mask files right before `docker run`, so a younger directory may be its. */
 const MASK_SWEEP_MIN_AGE_MS = 60 * 60_000;
 
+const maskTurns = new Map<string, Promise<unknown>>();
+
+/** One holder per runner at a time, so the sweep's age check and removal never straddle a boot's
+ *  writes. Boots and the sweep both run in the worker process. */
+function inMaskTurn<T>(container: string, run: () => Promise<T>): Promise<T> {
+  const turn = (maskTurns.get(container) ?? Promise.resolve()).then(run);
+  const done: Promise<void> = turn
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .then(() => {
+      if (maskTurns.get(container) === done) maskTurns.delete(container);
+    });
+  maskTurns.set(container, done);
+  return turn;
+}
+
 /** Every repository mount of the runner `container`. Call it after any previous runner of that name
  *  is removed: it writes the empty files the new one mounts. */
 export async function buildRunnerRepoMounts(
@@ -51,19 +69,21 @@ export async function buildRunnerRepoMounts(
 
   const masks: DockerVolumeMount[] = [];
   if (gitData.masks.length > 0) {
-    const root = wrapperWorkerRoot();
-    const dir = maskDir(container);
-    await ensureDirNoFollow(root, dir);
-    for (const [i, mask] of gitData.masks.entries()) {
-      const file = posix.join(dir, String(i));
-      await writeFileNoFollow(root, file, mask.content, { fileMode: 0o444 });
-      masks.push({
-        source: wrapperVolumeName(),
-        subpath: file,
-        target: mask.containerPath,
-        readOnly: true,
-      });
-    }
+    await inMaskTurn(container, async () => {
+      const root = wrapperWorkerRoot();
+      const dir = maskDir(container);
+      await ensureDirNoFollow(root, dir);
+      for (const [i, mask] of gitData.masks.entries()) {
+        const file = posix.join(dir, String(i));
+        await writeFileNoFollow(root, file, mask.content, { fileMode: 0o444 });
+        masks.push({
+          source: wrapperVolumeName(),
+          subpath: file,
+          target: mask.containerPath,
+          readOnly: true,
+        });
+      }
+    });
   }
   return [repoMount, ...gitData.mounts, ...worktrees, ...masks];
 }
@@ -101,9 +121,11 @@ export async function sweepRunnerMaskFiles(): Promise<void> {
   const present = new Set(stdout.split(/[\s,]+/));
   for (const { name } of entries) {
     if (present.has(name)) continue;
-    const entry = await lstatNoFollow(root, maskDir(name));
-    if (entry && Date.now() - entry.stats.mtimeMs >= MASK_SWEEP_MIN_AGE_MS) {
-      await removeRunnerMaskFiles(name);
-    }
+    await inMaskTurn(name, async () => {
+      const entry = await lstatNoFollow(root, maskDir(name));
+      if (entry && Date.now() - entry.stats.mtimeMs >= MASK_SWEEP_MIN_AGE_MS) {
+        await removeRunnerMaskFiles(name);
+      }
+    });
   }
 }

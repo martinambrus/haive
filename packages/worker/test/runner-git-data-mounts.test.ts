@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import {
+  existsSync,
   lutimesSync,
   mkdirSync,
   readdirSync,
@@ -28,6 +29,7 @@ const h = vi.hoisted(() => {
     unreadable: null as string | null,
     snapshotExit: 0,
     listFails: false,
+    afterMaskStat: null as null | (() => Promise<void>),
   };
 });
 
@@ -105,6 +107,19 @@ vi.mock('node:child_process', async (original) => {
     execFile: Object.assign(vi.fn(), { [promisify.custom]: docker }),
   };
 });
+vi.mock('@haive/shared/fs-safe', async (original) => {
+  const actual = await original<typeof import('@haive/shared/fs-safe')>();
+  const lstatNoFollow = async (anchor: string, rel: string) => {
+    const entry = await actual.lstatNoFollow(anchor, rel);
+    const hook = rel === 'runner-masks/haive-reused' ? h.afterMaskStat : null;
+    if (hook) {
+      h.afterMaskStat = null;
+      await hook();
+    }
+    return entry;
+  };
+  return { ...actual, lstatNoFollow };
+});
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
     query: {
@@ -151,6 +166,7 @@ import { appRunnerName, configService, ddevRunnerName, RUNNER_SUBPATH_LABEL } fr
 import { ensureAppRunnerStarted, startAppRunner } from '../src/sandbox/app-runner.js';
 import { ensureDdevStarted, startDdevRunner } from '../src/sandbox/ddev-runner.js';
 import { runDdevControl } from '../src/queues/ddev-control-queue.js';
+import { buildRunnerRepoMounts } from '../src/sandbox/runner-mounts.js';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { RuntimeRunnerReaper } from '../src/sandbox/runtime-runner-reaper.js';
 
@@ -172,6 +188,7 @@ beforeEach(() => {
   h.unreadable = null;
   h.snapshotExit = 0;
   h.listFails = false;
+  h.afterMaskStat = null;
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
 });
 
@@ -306,6 +323,26 @@ describe('the reaper sweep and the mask files of runners', () => {
     await sweep();
     expect(readdirSync(maskRoot)).toEqual([]);
     expect(readFileSync(`${outside}/0`, 'utf8')).toBe('kept');
+  });
+
+  it('keeps those a boot has rewritten for a runner that is not up yet', async () => {
+    seed('haive-reused');
+    await buildRunnerRepoMounts('haive-reused', TREE_SUBPATH);
+    await sweep();
+    expect(existsSync(`${maskRoot}/haive-reused/0`)).toBe(true);
+  });
+
+  it('keeps those a boot writes while their age is being judged', async () => {
+    seed('haive-reused');
+    let boot: Promise<unknown> | undefined;
+    h.afterMaskStat = async () => {
+      boot = buildRunnerRepoMounts('haive-reused', TREE_SUBPATH);
+      // Long enough for a boot that does not have to wait for the sweep.
+      await Promise.race([boot, new Promise((resolve) => setTimeout(resolve, 500))]);
+    };
+    await sweep();
+    await boot;
+    expect(existsSync(`${maskRoot}/haive-reused/0`)).toBe(true);
   });
 
   it('removes nothing when docker cannot list its containers', async () => {
