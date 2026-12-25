@@ -1343,18 +1343,6 @@ status: open for item (2) only; RE-CHECKED 2026-12-24 on agy 1.6.3 (host binary,
 
 Step 5 (`docs/architecture/cli-adapters.md`, "Auto-compact window per provider") found two levers it did not wire. (1) grok 1.0.94 reads `GROK_AUTO_COMPACT_THRESHOLD_PERCENT` (0..100, percentage points) per run, env first over per-model and remote settings; the provider field is a token window (100,000 to 10,000,000), so wiring it needs a second unit in the api, the form and the badge's denominator, and the real default depends on the resolved model (embedded grok-4.6: 80; current source fallback 85). Decide whether a percentage field is worth it. (2) antigravity 1.4.0 has `AGY_CLI_AUTO_COMPACT_OVERRIDE` in the binary but an empty input spec; the 1.5.15 changelog adds customizable thresholds without naming units on the saved page. Re-check on a 1.5.15+ binary (agy is not version-pinnable; the next sandbox image build installs the latest); a token unit would join the existing field as an env lever like the claude family.
 
-### T840 · FNF[T835] · Serena install layer: leftovers after P1 (+10)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-24T23:11Z · last: 2026-12-25T00:05Z · (in review as PR 1664: items 1-3 and both notices fixed (codex app-server names a failed MCP server, gemini gets a hedged warning; codex exec and agy are a documented limit); the indexer item and old items 4-7 parked as diminishing returns; T909 filed) · kind: fix · found: T835 reviews (2026-12-15) · priority: P4
-
-Connected, none blocking P1 (#1452). (1) A musl-skipped image still carries the constant labels `haive.serena-mcp` and `haive.serena-mcp.libc`; docs require P2 to check glibc and the tree's `install.sha256`, but nothing in the image says "skipped": write a marker on the skip path or rename the libc label `...requires-libc` (`worker/src/sandbox/serena-mcp-pin.ts` ~:61-62, `sandbox-image/install-serena-mcp.sh` ~:11-13). (2) The glibc guard has no version floor: a glibc older than the lock's manylinux floor would fail a task image build; record the floor in `docs/architecture/sandbox.md` or add it to the guard. (3) `sandboxCoreIdentity` excludes Serena assets by name prefix (`sandbox-core-image.ts` ~:53): a future core file named `serena-*` would drop out of the identity; add a control that every COPY source of the core `Dockerfile` is hashed, or move the assets to a sibling directory. (4) `normalizeLspSelection` throws on an unknown key, so a raw-SQL bad `repositories.lsp_servers` value fails composition for codex/gemini/antigravity (all writers filter keys; latent). Related first-party, PRE-EXISTING: (5) `install-git-mcp.sh` and `install-serena-mcp.sh` duplicate ~45 lines of uv bootstrap (same hashes in two places). (6) `buildLspNodeSetup()` / `lsp-layer.ts` npm recipes have no integrity pins and `buildHaiveRuntimeToolsLayer` pipes `curl | sh` for uv. (7) Provider user creation on a bare Alpine base assumes shadow tools. Third-party: Serena's repository `.serena` fallback (P2 must precreate private state); psutil 7.0.0 has no CPython 3.13 musllinux wheel (handled by the skip).
-
-From the P2 design (2026-12-24), all PRE-EXISTING:
-
-- `worker/src/queues/cli-exec/stream.ts` ~:294: an MCP server that fails to start is noticed for Claude-family runs only; codex, gemini and antigravity carry on without a word.
-- `worker/src/step-engine/steps/env-replicate/01-declare-deps.ts` ~:953: the repository's own LSP selection is dropped without notice when the task CLI has no Claude plugin.
-- A root-level indexer sees every copy under `.haive/worktrees`, hidden only by `.git/info/exclude`; the Claude plugin's intelephense probably indexes them too. Not measured.
-
 ### T859 · FNF[credential-redactor]: assignment-rule quirks the T843 build found (+2)
 
 status: open [parked: diminishing returns 2026-12-17] · kind: fix · found: T843 build (2026-12-17) · priority: P4
@@ -4865,6 +4853,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T840 — Serena install layer leftovers: install markers and the glibc floor, the core image identity control, MCP start notices (the codex app-server names a failed MCP server; gemini gets a hedged warning; codex exec and agy are a documented limit); the indexer item and old items 4-7 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change); hung MCP servers filed as T909 — PR #1664 (`456b2dd65`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 28/28; worker only, the sandbox core image identity changes, so the next task run rebuilds it
 
 T811 — fork-point persona reads after #1428: dependency ownership comes only from a resolved fork point (a task with no recorded base reads HEAD only for framework detection and the commit guard's diff base); host fork-point reads ignore replace refs and grafts (`STORED_OBJECTS_GIT_ENV`); each persona size bound pinned on its own; every NOT CHECKED cause documented; item 3 (custom judging steps read personas from the worktree) moved to T904; 4-7, 8's second half and the three T812 notes [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change); the driver's security finding is T903 — PR #1656 (`368a100af`), 2026-12-25, by TASKS_02; Greptile 5/5
 
