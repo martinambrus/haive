@@ -158,6 +158,14 @@ describe('fork-point check tamper evidence', () => {
       expect.objectContaining({ class: 'retries' }),
     );
   });
+  // A slash-filled line comment once matched in exponentially many ways (36 slashes took 1.6 s);
+  // 44 slashes take over a minute there (each 4 more multiply it about 7 times), past the test timeout.
+  it('a slash-filled comment before a non-zero mode is still evidence, without backtracking', () => {
+    const added = `retries: { runMode: 0, //${'/'.repeat(44)}\n openMode: 2 }`;
+    expect(scanCheckFile('cypress.config.ts', '', added)).toContainEqual(
+      expect.objectContaining({ class: 'retries' }),
+    );
+  });
   it.each([
     ['playwright.config.ts', 'retries: 0', 'retries: 2', '2'],
     ['playwright.config.ts', 'retries: 0', 'retries: RETRIES', '0'],

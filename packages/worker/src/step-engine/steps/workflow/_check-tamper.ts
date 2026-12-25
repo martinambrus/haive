@@ -286,9 +286,10 @@ const isRunnerSetup = (file: string) =>
 const TEST_OPTION_RETRY =
   /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`|[A-Za-z_$][\w$]{0,100}(?:\.[A-Za-z_$][\w$]{0,100}){0,8})\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
 const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', TEST_OPTION_RETRY);
-// Cypress's object form with every mode at 0. Whitespace and comments may sit between the tokens;
-// each gap alternative starts with a distinct character, so the gap cannot backtrack exponentially.
-const CYPRESS_GAP = String.raw`(?:\s|\/\/[^\n]*|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+// Cypress's object form with every mode at 0. Whitespace and comments may sit between the tokens.
+// Each gap alternative starts with a distinct character, and a line comment runs to the end of its
+// line, so a run of slashes splits only one way and the gap cannot backtrack exponentially.
+const CYPRESS_GAP = String.raw`(?:\s|\/\/[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
 const CYPRESS_RETRIES_OFF = new RegExp(
   String.raw`^retries["']?\s*[:=]\s*\{(?:${CYPRESS_GAP}["']?(?:runMode|openMode)["']?${CYPRESS_GAP}:${CYPRESS_GAP}0${CYPRESS_GAP},?){1,2}${CYPRESS_GAP}\}`,
 );
