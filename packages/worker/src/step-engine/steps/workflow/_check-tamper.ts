@@ -289,11 +289,19 @@ const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', TEST_OPTION
 // Cypress's object form with every mode at 0.
 const CYPRESS_RETRIES_OFF =
   /^retries["']?\s*[:=]\s*\{(?:\s*["']?(?:runMode|openMode)["']?\s*:\s*0\s*,?){1,2}\s*\}/;
+// The digit rules stop at the first number, so `0 if LOCAL else 5`, `0 + 3` or `0x5` only look
+// like a literal 0.
+const ZERO_CONTINUES = /(?:[xXbBoO][\da-fA-F]|\.\d|[ \t]*(?:[+*|?%]|-(?![-A-Za-z])|(?:if|or)\b))/y;
+const isLiteralZero = (text: string, m: Match) => {
+  if (m[1]!.trim() !== '0') return false;
+  ZERO_CONTINUES.lastIndex = m.index + m[0].length;
+  return !ZERO_CONTINUES.test(text);
+};
 // A literal 0 turns retries off, so it is not a retry setting. NUnit counts attempts instead:
 // `[Retry(0)]` runs a test zero times, so it stays one.
 const retriesOff = (rule: Api, text: string, m: Match) =>
   rule.name !== 'NUnit.Retry' &&
-  (m[1]!.trim() === '0' ||
+  (isLiteralZero(text, m) ||
     (rule.name === 'retries' && CYPRESS_RETRIES_OFF.test(text.slice(m.index, m.index + 200))));
 const COVERAGE_APIS = [
   api(

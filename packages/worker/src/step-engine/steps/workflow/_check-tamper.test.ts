@@ -140,6 +140,9 @@ describe('fork-point check tamper evidence', () => {
     ['setupTests.ts', 'this.retries(0)'],
     ['pytest.ini', 'reruns = 0'],
     ['pom.xml', '<rerunFailingTestsCount>0</rerunFailingTestsCount>'],
+    ['pytest.ini', 'addopts = --reruns 0 --strict-markers'],
+    ['pytest.ini', 'addopts = --reruns 0 -n 4'],
+    ['vitest.config.ts', 'retry: 0 // off'],
   ])('a literal 0 turns retries off in %s, so adding it is no evidence', (file, added) => {
     expect(scanCheckFile(file, '', added)).not.toContainEqual(
       expect.objectContaining({ class: 'retries' }),
@@ -150,6 +153,10 @@ describe('fork-point check tamper evidence', () => {
     ['playwright.config.ts', 'retries: 0', 'retries: RETRIES', '0'],
     ['cypress.config.ts', '', 'retries: { openMode: 0, runMode: isCi ? 2 : 0 }', '0'],
     ['tests/ATests.cs', '', '[Retry(0)]', '0'],
+    ['tests/test_a.py', '', '@pytest.mark.flaky(reruns=0 if LOCAL else 5)', '0'],
+    ['jest.setup.ts', '', 'jest.retryTimes(0 + 3)', '0'],
+    ['vitest.config.ts', '', 'retry: 0 || 3', '0'],
+    ['vitest.config.ts', '', 'retry: 0x5', '0'],
   ])(
     '%s: a retry that is not a plain 0 is still evidence (%j to %j)',
     (file, was, now, setting) => {
