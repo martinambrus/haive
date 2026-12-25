@@ -4,7 +4,7 @@ import * as step from '@haive/shared/step';
 import { serializeError } from '../src/logger/errors.js';
 
 describe('public step entry', () => {
-  it('exports only the ten runtime constructors', () => {
+  it('exports only the eleven runtime constructors', () => {
     expect(Object.keys(step).sort()).toEqual([
       'AdvisedStepError',
       'MiningRetryError',
@@ -15,6 +15,7 @@ describe('public step entry', () => {
       'StepPrepareDeferredError',
       'StepPrepareFormError',
       'StepPrepareParkError',
+      'StepSupersededError',
       'TaskCancelledError',
     ]);
   });
