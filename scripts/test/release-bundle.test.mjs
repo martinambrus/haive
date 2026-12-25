@@ -69,6 +69,11 @@ function fixture(t, failure = '') {
   const files = Object.fromEntries(RELEASE_BUNDLE_FILES.map((name) => [name, `${name}\r\n`]));
   for (const [name, body] of Object.entries(files)) writeFileSync(join(root, name), body);
   writeFileSync(join(root, 'install/bundle-env.json'), '[]');
+  mkdirSync(join(root, 'install/static'));
+  for (const name of ['haive', 'uninstall.sh', 'haive.ps1', 'uninstall.ps1']) {
+    files[`install/static/${name}`] = `${name} script\r\n`;
+    writeFileSync(join(root, 'install/static', name), files[`install/static/${name}`]);
+  }
   writeFileSync(join(root, '.env'), 'excluded\n');
   writeFileSync(join(root, 'docker-compose.dev.yml'), 'excluded\n');
   const capture = join(root, 'commands.jsonl');
@@ -94,13 +99,13 @@ process.stdout.write(JSON.stringify({bundle:{files,env}}));
   executable(
     'docker',
     `
-import {appendFileSync, readFileSync, readdirSync} from 'node:fs';
+import {appendFileSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {join} from 'node:path';
 const args=process.argv.slice(2);
 let payload={args};
 if(args[0]==='buildx' && args[1]==='build') {
  const context=args.at(-1);
- payload={...payload,files:readdirSync(context).sort(),bundle:Object.fromEntries(readdirSync(join(context,'bundle')).map(name=>[name,readFileSync(join(context,'bundle',name),'utf8')])),manifest:JSON.parse(readFileSync(join(context,'release.json'),'utf8')),dockerfile:readFileSync(args[args.indexOf('--file')+1],'utf8')};
+ payload={...payload,files:readdirSync(context).sort(),bundle:Object.fromEntries(readdirSync(join(context,'bundle'),{recursive:true}).filter(name=>statSync(join(context,'bundle',name)).isFile()).map(name=>[name,readFileSync(join(context,'bundle',name),'utf8')])),manifest:JSON.parse(readFileSync(join(context,'release.json'),'utf8')),dockerfile:readFileSync(args[args.indexOf('--file')+1],'utf8')};
 }
 appendFileSync(${JSON.stringify(capture)},JSON.stringify(payload)+'\\n');
 if(${JSON.stringify(failure)}==='push' && args[1]==='build') process.exit(8);
@@ -145,7 +150,11 @@ test('workflow shell publishes exactly the hashed snapshot and attaches the same
   assert.deepEqual(built.bundle, f.files);
   assert.deepEqual(
     built.manifest.bundle.files,
-    Object.fromEntries(Object.entries(f.files).map(([name, body]) => [name, hash(body)])),
+    Object.fromEntries(
+      Object.entries(f.files)
+        .filter(([name]) => !name.startsWith('install/'))
+        .map(([name, body]) => [name, hash(body)]),
+    ),
   );
   assert.equal(
     built.dockerfile,

@@ -243,14 +243,17 @@ jobs:
           # One snapshot supplies both the hashes and the image. Never re-read the checkout
           # after hashing, and never send .env, the declaration or other compose files to BuildKit.
           CONTEXT="${RUNNER_TEMP}/release-image/context"
-          mkdir -p "$CONTEXT/bundle/install"
+          mkdir -p "$CONTEXT/bundle/install/static"
           for file in docker-compose.yml docker-compose.run.yml docker-compose.gpu.yml docker-compose.vulkan.yml; do
             if [ -f "$file" ]; then cp -- "$file" "$CONTEXT/bundle/$file"; fi
           done
           cp -- install/bundle-env.json "$CONTEXT/bundle/install/bundle-env.json"
+          for file in haive uninstall.sh haive.ps1 uninstall.ps1; do
+            cp -- "install/static/$file" "$CONTEXT/bundle/install/static/$file"
+          done
           node scripts/build-release-manifest.mjs --version "${GITHUB_REF_NAME}" "${args[@]}" \
             --bundle-dir "$CONTEXT/bundle" > "$CONTEXT/release.json"
-          rm -r -- "$CONTEXT/bundle/install"
+          rm -- "$CONTEXT/bundle/install/bundle-env.json"
           cp -- "$CONTEXT/release.json" release.json
           cat release.json
 

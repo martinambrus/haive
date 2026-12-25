@@ -10,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -55,6 +56,23 @@ const digests = Object.fromEntries(
 );
 const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
 const bundle = Object.fromEntries(RELEASE_BUNDLE_FILES.map((name) => [name, `${name}\r\n`]));
+const scriptNames = ['haive', 'uninstall.sh', 'haive.ps1', 'uninstall.ps1'];
+const staticScripts = Object.fromEntries(
+  scriptNames.map((name) => [`install/static/${name}`, `${name} script\r\n`]),
+);
+const payload = { ...bundle, ...staticScripts };
+const hashesOf = (files) =>
+  Object.fromEntries(Object.entries(files).map(([name, body]) => [name, sha256(body)]));
+const scriptHashes = hashesOf(
+  Object.fromEntries(scriptNames.map((name) => [name, staticScripts[`install/static/${name}`]])),
+);
+const readTree = (dir) =>
+  Object.fromEntries(
+    readdirSync(dir, { recursive: true })
+      .filter((name) => statSync(join(dir, name)).isFile())
+      .sort()
+      .map((name) => [name, readFileSync(join(dir, name), 'utf8')]),
+  );
 const bundleEnv = [{ key: 'LATER_KEY', generate: 'hex', bytes: 24 }];
 const dockerfile =
   'FROM scratch\nCOPY release.json /release.json\nCOPY bundle/ /bundle/\nLABEL org.haive.release=1\n';
@@ -89,7 +107,9 @@ before(() => {
     join(template, 'packages/database/migrations/0001_record.sql'),
     'ALTER TABLE x ADD y int;',
   );
-  mkdirSync(join(template, 'install'));
+  mkdirSync(join(template, 'install/static'), { recursive: true });
+  for (const [name, body] of Object.entries(staticScripts))
+    writeFileSync(join(template, name), body);
   writeFileSync(join(template, 'install/bundle-env.json'), JSON.stringify(bundleEnv));
   for (const [name, body] of Object.entries(bundle)) writeFileSync(join(template, name), body);
   gitAt(template, 'init', '--quiet');
@@ -262,31 +282,30 @@ function fixture(t, config = {}) {
         assert.ok(existsSync(manifest), 'release build follows the local write');
         const context = args.at(-1);
         assert.deepEqual(readdirSync(context).sort(), ['bundle', 'release.json']);
-        assert.deepEqual(
-          readdirSync(join(context, 'bundle')).sort(),
-          RELEASE_BUNDLE_FILES.filter((name) => !config.omitBundle?.includes(name)).sort(),
-        );
         assert.equal(readFileSync(args[args.indexOf('--file') + 1], 'utf8'), dockerfile);
         if (!config.releaseBuildBeforeLoadFailure)
           localTags.set(args[args.indexOf('--tag') + 1], IDS.release);
         releaseBytes = readFileSync(join(context, 'release.json'));
-        releaseBundle = Object.fromEntries(
-          readdirSync(join(context, 'bundle')).map((name) => [
-            name,
-            readFileSync(join(context, 'bundle', name), 'utf8'),
-          ]),
-        );
+        releaseBundle = readTree(join(context, 'bundle'));
         assert.deepEqual(
           releaseBundle,
           Object.fromEntries(
-            Object.entries(bundle).filter(([name]) => !config.omitBundle?.includes(name)),
+            Object.entries(payload).filter(([name]) => !config.omitBundle?.includes(name)),
           ),
         );
         assert.deepEqual(
           JSON.parse(releaseBytes).bundle.files,
-          Object.fromEntries(
-            Object.entries(releaseBundle).map(([name, body]) => [name, sha256(body)]),
+          hashesOf(
+            Object.fromEntries(
+              Object.entries(releaseBundle).filter(([name]) => !name.startsWith('install/')),
+            ),
           ),
+        );
+        const hasScripts = Object.keys(releaseBundle).some((name) => name.startsWith('install/'));
+        assert.equal(existsSync(join(context, 'bundle/install')), hasScripts);
+        assert.deepEqual(
+          JSON.parse(releaseBytes).bundle.scripts?.files,
+          hasScripts ? scriptHashes : undefined,
         );
         assert.deepEqual(releaseBytes, readFileSync(manifest));
         assert.equal(args[args.indexOf('--platform') + 1], record.platform);
@@ -567,6 +586,7 @@ test('publish orders api, worker, web copy, then writes a valid manifest from th
     Object.fromEntries(Object.entries(bundle).map(([name, body]) => [name, sha256(body)])),
   );
   assert.deepEqual(manifest.bundle.known, [manifest.bundle.files]);
+  assert.deepEqual(manifest.bundle.scripts, { files: scriptHashes, known: [scriptHashes] });
   assert.equal(
     existsSync(`${f.manifest}.image`),
     false,
@@ -580,7 +600,16 @@ test('publish orders api, worker, web copy, then writes a valid manifest from th
 test('a recorded tree without optional overlays publishes only base and run', async (t) => {
   const f = fixture(t, { omitBundle: ['docker-compose.gpu.yml', 'docker-compose.vulkan.yml'] });
   assert.equal(await f.invoke(), 0, f.logs.join('\n'));
-  assert.deepEqual(Object.keys(f.releaseBundle), ['docker-compose.run.yml', 'docker-compose.yml']);
+  assert.deepEqual(
+    Object.keys(f.releaseBundle).filter((name) => !name.startsWith('install/')),
+    ['docker-compose.run.yml', 'docker-compose.yml'],
+  );
+});
+
+test('a recorded tree without static scripts publishes a payload and manifest without them', async (t) => {
+  const f = fixture(t, { omitBundle: Object.keys(staticScripts) });
+  assert.equal(await f.invoke(), 0, f.logs.join('\n'));
+  assert.deepEqual(Object.keys(f.releaseBundle).sort(), Object.keys(bundle).sort());
 });
 
 test('an existing recovery context is preserved and refuses before any push', async (t) => {
@@ -594,7 +623,12 @@ test('an existing recovery context is preserved and refuses before any push', as
   assert.match(f.logs.join('\n'), /release image context already exists/);
 });
 
-for (const name of ['docker-compose.yml', 'docker-compose.run.yml', 'install/bundle-env.json']) {
+for (const name of [
+  'docker-compose.yml',
+  'docker-compose.run.yml',
+  'install/bundle-env.json',
+  'install/static/uninstall.sh',
+]) {
   test(`a recorded tree missing required ${name} refuses before any push`, async (t) => {
     const f = fixture(t, { omitBundle: [name] });
     assert.equal(await f.invoke(), 2);
@@ -1379,11 +1413,11 @@ for (const failure of [
     writeFileSync(
       docker,
       `#!${process.execPath}
-import {appendFileSync, readFileSync, readdirSync} from 'node:fs';
+import {appendFileSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {join} from 'node:path';
 const args=process.argv.slice(2);
 const build=args[0]==='buildx' && args[1]==='build';
-appendFileSync(${JSON.stringify(captured)}, JSON.stringify({args, ...(build ? {body:readFileSync(join(args.at(-1),'release.json'),'utf8'), dockerfile:readFileSync(args[args.indexOf('--file')+1],'utf8'), files:readdirSync(args.at(-1)).sort(), bundle:Object.fromEntries(readdirSync(join(args.at(-1),'bundle')).map(name=>[name,readFileSync(join(args.at(-1),'bundle',name),'utf8')]))} : {})})+'\\n');
+appendFileSync(${JSON.stringify(captured)}, JSON.stringify({args, ...(build ? {body:readFileSync(join(args.at(-1),'release.json'),'utf8'), dockerfile:readFileSync(args[args.indexOf('--file')+1],'utf8'), files:readdirSync(args.at(-1)).sort(), bundle:Object.fromEntries(readdirSync(join(args.at(-1),'bundle'),{recursive:true}).filter(name=>statSync(join(args.at(-1),'bundle',name)).isFile()).map(name=>[name,readFileSync(join(args.at(-1),'bundle',name),'utf8')]))} : {})})+'\\n');
 `,
     );
     chmodSync(docker, 0o700);
@@ -1410,7 +1444,7 @@ appendFileSync(${JSON.stringify(captured)}, JSON.stringify({args, ...(build ? {b
     ]);
     assert.equal(calls[0].args.at(-3), '--file');
     assert.deepEqual(calls[0].files, ['bundle', 'release.json']);
-    assert.deepEqual(calls[0].bundle, bundle);
+    assert.deepEqual(calls[0].bundle, payload);
     assert.equal(calls[0].body, readFileSync(f.manifest, 'utf8'));
     assert.equal(calls[0].dockerfile, dockerfile);
     assert.deepEqual(calls[1].args, ['push', '--platform', 'linux/amd64', destination('release')]);

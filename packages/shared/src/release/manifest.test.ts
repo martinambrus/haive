@@ -173,6 +173,47 @@ describe('release bundle', () => {
     }
   });
 
+  const scriptFiles = {
+    haive: digest,
+    'uninstall.sh': digest,
+    'haive.ps1': digest,
+    'uninstall.ps1': digest,
+  };
+  const scripts = { files: scriptFiles, known: [{ haive: digest }, {}] };
+
+  it('round-trips the optional scripts, with partial historical records', () => {
+    expect(parse({ ...bundle, scripts }).bundle?.scripts).toEqual(scripts);
+    expect(parse(bundle).bundle).not.toHaveProperty('scripts');
+  });
+
+  it('ignores script names a later release added', () => {
+    const later = {
+      files: { ...scriptFiles, 'doctor.sh': digest },
+      known: [{ haive: digest, 'doctor.sh': digest }, {}],
+    };
+    expect(parse({ ...bundle, scripts: later }).bundle?.scripts).toEqual(scripts);
+  });
+
+  it('requires all four scripts in the target record', () => {
+    for (const name of Object.keys(scriptFiles)) {
+      const files: Record<string, string> = { ...scriptFiles };
+      delete files[name];
+      expect(() => parse({ ...bundle, scripts: { files, known: [] } })).toThrow();
+    }
+  });
+
+  it('rejects malformed script hashes and an incomplete scripts object', () => {
+    const bad = digest + '\n';
+    for (const value of [
+      { files: { ...scriptFiles, haive: bad }, known: [] },
+      { files: scriptFiles, known: [{ haive: bad }] },
+      { files: scriptFiles },
+      { known: [] },
+    ]) {
+      expect(() => parse({ ...bundle, scripts: value })).toThrow();
+    }
+  });
+
   it('keeps the old z.object reader compatible by stripping the unknown bundle', () => {
     // omit recreates the previous reader: a plain z.object, whose default policy is strip.
     const oldReader = releaseManifestSchema.omit({ bundle: true });

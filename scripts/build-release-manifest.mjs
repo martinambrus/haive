@@ -6,9 +6,10 @@
 //   node scripts/build-release-manifest.mjs --version v0.2.0 \
 //     --api sha256:… --worker sha256:… --web sha256:… > release.json
 //
-// Opt in with --bundle-dir <tree>: read compose files and install/bundle-env.json from that
-// directory, and unique bundle records from v* tags merged into the invoking checkout's HEAD.
-// The target requires base and run compose files; overlays and historical files may be absent.
+// Opt in with --bundle-dir <tree>: read compose files, install/bundle-env.json and the scripts in
+// install/static from that directory, and unique records from v* tags merged into the invoking
+// checkout's HEAD. The target requires base and run compose files; overlays and historical files
+// may be absent. The target's scripts are all present or all absent.
 // RC tags remain eligible so pristine RC installs can be recognised, and the target is excluded.
 // Shallow checkouts always fail. A tagless first release must explicitly pass --allow-no-history;
 // otherwise missing release tags or a git read failure aborts with stderr and no manifest output.
@@ -21,8 +22,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MIGRATIONS = fileURLToPath(new URL('../packages/database/migrations/', import.meta.url));
@@ -33,6 +34,9 @@ const BUNDLE_FILES = [
   'docker-compose.gpu.yml',
   'docker-compose.vulkan.yml',
 ];
+// Kept equal to RELEASE_SCRIPT_FILES by the same round-trip.
+const SCRIPT_FILES = ['haive', 'uninstall.sh', 'haive.ps1', 'uninstall.ps1'];
+const SCRIPT_PATHS = SCRIPT_FILES.map((name) => `install/static/${name}`);
 
 function die(message) {
   console.error(`[release-manifest] ${message}`);
@@ -68,6 +72,20 @@ async function buildBundle(dir, version) {
       sha256(readFileSync(join(dir, name))),
     ]),
   );
+  const staticDir = join(dir, 'install/static');
+  const staticNames = new Set(existsSync(staticDir) ? readdirSync(staticDir) : []);
+  let scriptFiles;
+  if (SCRIPT_FILES.some((name) => staticNames.has(name))) {
+    const missing = SCRIPT_FILES.filter((name) => !staticNames.has(name));
+    if (missing.length > 0) {
+      throw new Error(
+        `target bundle is missing install/static/${missing.join(', install/static/')}`,
+      );
+    }
+    scriptFiles = Object.fromEntries(
+      SCRIPT_FILES.map((name) => [name, sha256(readFileSync(join(staticDir, name)))]),
+    );
+  }
   // Load only on the bundle path: legacy channel archives contain just this script and migrations.
   const { releaseBundleEnvSchema } = await import('../packages/shared/src/release/manifest.ts');
   const env = releaseBundleEnvSchema.parse(
@@ -84,32 +102,30 @@ async function buildBundle(dir, version) {
   if (tags.length === 0 && !process.argv.includes('--allow-no-history')) {
     throw new Error('no v* release tags found; use --allow-no-history only for a first release');
   }
-  const known = [];
-  const seen = new Set();
-  for (const tag of tags) {
-    if (normalizeVersion(tag) === version) continue;
-    const ref = `refs/tags/${tag}`;
-    // Listing the tree distinguishes absent historical files from a failed git read. Do not
-    // turn every failed `git show` (including corruption) into an apparently missing file.
-    const names = new Set(
-      git('ls-tree', '--name-only', ref, '--', ...BUNDLE_FILES)
-        .toString('utf8')
-        .trim()
-        .split('\n'),
-    );
-    const record = Object.fromEntries(
-      BUNDLE_FILES.filter((name) => names.has(name)).map((name) => [
-        name,
-        sha256(git('show', `${ref}:${name}`)),
-      ]),
-    );
-    const identity = JSON.stringify(record);
-    if (Object.keys(record).length > 0 && !seen.has(identity)) {
-      seen.add(identity);
-      known.push(record);
+  const earlier = tags.filter((tag) => normalizeVersion(tag) !== version);
+  const knownRecords = (paths) => {
+    const unique = new Map();
+    for (const tag of earlier) {
+      const ref = `refs/tags/${tag}`;
+      // Listing the tree distinguishes absent historical files from a failed git read. Do not
+      // turn every failed `git show` (including corruption) into an apparently missing file.
+      const names = new Set(
+        git('ls-tree', '--name-only', ref, '--', ...paths)
+          .toString('utf8')
+          .trim()
+          .split('\n'),
+      );
+      const record = Object.fromEntries(
+        paths
+          .filter((path) => names.has(path))
+          .map((path) => [basename(path), sha256(git('show', `${ref}:${path}`))]),
+      );
+      if (Object.keys(record).length > 0) unique.set(JSON.stringify(record), record);
     }
-  }
-  return { files, env, known };
+    return [...unique.values()];
+  };
+  const scripts = scriptFiles && { files: scriptFiles, known: knownRecords(SCRIPT_PATHS) };
+  return { files, env, known: knownRecords(BUNDLE_FILES), ...(scripts && { scripts }) };
 }
 
 const version = normalizeVersion(arg('version') ?? die('--version is required'));
