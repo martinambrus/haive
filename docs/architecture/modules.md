@@ -694,7 +694,7 @@ entries. These entries grant no new dispatch service.
 
 Every production context supplies `ctx.host`, typed as optional `StepHostServices` so existing
 test doubles remain valid. A module requiring it checks once and fails clearly when it is absent.
-The six read services capture the context's task, user and round, verify task-step ownership, and
+The six read services and the two snapshot services capture the context's task, user and round, verify task-step ownership, and
 the worktree-backed services accept only its resolved worktree, using the canonical latest setup decision (a skipped 01
 selects the repository root even with an old worktree column); a mismatch throws `StepHostBindingError`.
 
@@ -842,6 +842,21 @@ insert it as it is. `guidance` is Haive's own text: never fence it. `prior` and
 Haive's lines and a person's words outside: insert them as they are and never fence them
 again, since a second fence collapses the inner banners and puts those lines inside an
 untrusted fence.
+
+`issueHeadSnapshot()` takes no argument: the host resolves the task's repository from its rows (a task with no
+repository throws `StepHostBindingError` before any git call), reads the commit at HEAD of the task's bound tree
+(the worktree, else the repository root), and issues a committed snapshot of it from the repository's own `.git`
+([Fan-out dispatch](fan-out-dispatch.md)). It returns `{ref, tracked, omissions}`: pass `ref` as a seat's
+`snapshotRef`; `tracked` is every committed file path, sorted; `omissions` is empty while the issuer refuses symlinks
+and gitlinks. A module passes no commit, path or limit, and no host path reaches it. Each call writes a new copy
+(about 25 s on Haive's own tree, up to the snapshot byte cap on disk): one step issues once, stores the `ref` (never `tracked`, which can hold
+50,000 paths), and every later step and dispatch uses that ref; the copy is removed with the task's scratch workspace once the task is completed or cancelled and settled. On
+cancel the call rejects at once while the issue runs on, under the task's scratch lock, until it ends or reaches its
+deadline. `readSnapshotFile({ref, path, maxBytes})` reads one file of a snapshot issued for the same task, user and
+repository: it checks the inventory against the ref's digest, looks the path up exactly, and verifies the bytes
+against the recorded blob id. It returns `ready` with the bytes, `too-large` (with the size) or `not-tracked`;
+`maxBytes` must be a positive integer of at most `SNAPSHOT_LIMITS.maxReadBytes` (16 MiB), checked before any read.
+Damaged or missing snapshot data throws `SNAPSHOT_INVALID`.
 
 `InsightLoadOptions`, `InsightLoadResult`, `LoadedInsight` and `InsightSourceRef` are exported
 only through `@haive/shared/step`. A loaded record's stable versioned occurrence `id` hashes its

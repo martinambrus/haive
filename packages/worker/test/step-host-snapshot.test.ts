@@ -131,7 +131,7 @@ it('refuses a context of another user or another round', async () => {
 
 it('refuses a task with no repository before any git call', async () => {
   await expect(setup({ repository: null }).host.issueHeadSnapshot()).rejects.toThrow(
-    'SNAPSHOT_INVALID',
+    'no repository to snapshot',
   );
   expect(gitRun).not.toHaveBeenCalled();
 });
