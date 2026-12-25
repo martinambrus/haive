@@ -192,7 +192,10 @@ a `module_source:<id>:token`) are a state on their admin pages, not an error the
 `SecretsService.getOptional` reads a row as absent, stored or unreadable, `GET /admin/mail` answers
 `passwordUnreadable`, `GET /global-kb/config` `connectionStringUnreadable` and `GET /modules/sources`
 `tokenUnreadable`, the pages say "unreadable, enter it again", and a save writes the new value with
-the key in use without reading the old row. Readers that need the value still fail: a mail send with
+the key in use without reading the old row. Since the page already tells the admin, and reads the row on every
+load, `getOptional` logs an unreadable row once per key and process at warn level (again only after the row
+read as absent or stored); `get` keeps its error line, since a boot row's reader needs it. MEASURED on the dev
+install before this: 34 error lines in 5 minutes from page loads alone. Readers that need the value still fail: a mail send with
 an SMTP user answers `mail_not_configured`, an external global KB store refuses to open with
 `SecretUnreadableError` (the api answers that one row 409 `secret_unreadable`; every other
 `SecretUnreadableError` stays 500) and a module fetch records that the token is unreadable instead
