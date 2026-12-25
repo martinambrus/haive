@@ -1817,7 +1817,7 @@ All PRE-EXISTING; reuse T937's shared origin rule and T941's provider checks:
 
 ### T944 · FNF[prompt-port-draft-roles] · The ports preview drops a prompt step's declared role inputs
 
-status: open 2026-12-25 · kind: fix · found: TASKS_01 live check of PR #1708 (verified on main) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T15:31Z · last: 2026-12-25T15:31Z · (base main) · was: open 2026-12-25 · kind: fix · found: TASKS_01 live check of PR #1708 (verified on main) · priority: P3
 
 PRE-EXISTING since c78b0b921 (2026-11-16). `packages/api/src/routes/task-types.ts` ~:309-319: `portDraftFields.promptSteps` picks only slug and title, so zod strips a prompt step's `consumesRoles`, and `portDraftCatalog` (~:337-353) builds the step with `inputs=[]`, while `derivePromptStepComposable` (`packages/shared/src/modularity/prompt-steps.ts` ~:718-760) keeps them. A prompt step's declared role input ("Role inputs") therefore never gets a producer selector in the `/ports` preview, so the create page cannot bind it (the saved-type page is unchecked). The comment at ~:309 ("Only identity/labels affect prompt ports today") is stale. Fix direction: let the draft schema carry `consumesRoles` (and `providesRoles` with `outputMode`) and build the composable through `derivePromptStepComposable`.
 
