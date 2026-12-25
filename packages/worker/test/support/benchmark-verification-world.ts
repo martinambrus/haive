@@ -181,6 +181,7 @@ function fakeLease(secret: string) {
       env: Object.assign(Object.create(null), { [`TOK${'EN'}_VALUE`]: secret }),
       privateEnvNames: [`TOK${'EN'}_VALUE`],
     }),
+    sealValues: () => [],
     toJSON: () => ({ leaseId: 'lease-1' }),
   };
 }

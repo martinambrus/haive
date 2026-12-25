@@ -34,6 +34,8 @@ const runFrame = (
   image: `sha256:${hex(32)}`,
   names: { cli: 'cli-one', helpers: ['helper.a'] },
   leaseEnv,
+  leaseSeal: [],
+  leaseSealRead: null,
   limits: { timeoutMs: 60_000, maxRawBytes: 1024 },
   resources: {
     labels: { 'haive.benchmark.owner': 'x' },

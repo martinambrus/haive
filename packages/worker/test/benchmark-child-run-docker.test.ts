@@ -129,6 +129,8 @@ async function prepare(
       image,
       names: { cli: over.cliName?.(cli) ?? cli, helpers },
       leaseEnv: { [LEASE_NAME]: marker },
+      leaseSeal: [],
+      leaseSealRead: null,
       limits: { timeoutMs: over.timeoutMs ?? 60_000, maxRawBytes: 64 * 1024 },
       resources: {
         labels,

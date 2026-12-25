@@ -543,6 +543,8 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           image: profile.imageIdentity,
           names: { cli: cliName, helpers: [] },
           leaseEnv: {},
+          leaseSeal: [],
+          leaseSealRead: null,
           limits: {
             timeoutMs: profile.limits.timeoutMs,
             maxRawBytes: profile.limits.maxOutputBytes,
@@ -630,9 +632,14 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         ) {
           throw new JudgePortRefusal('frame_invalid');
         }
+        const leaseSealRead = held.sealFile
+          ? { file: held.sealFile, name: await scope.containers.reserve('helper') }
+          : null;
         const sent: RunFrame = {
           ...frame,
+          leaseSealRead,
           leaseEnv: { ...held.delivery().env },
+          leaseSeal: held.sealValues(),
           authMounts: held.mounts.map((m) => ({ source: m.source, target: m.target })),
           resources: {
             ...resources,

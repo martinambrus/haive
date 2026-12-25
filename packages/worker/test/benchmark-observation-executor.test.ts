@@ -16,6 +16,7 @@ const spies = vi.hoisted(() => ({
   kernelOverride: undefined as ((...args: any[]) => Promise<any>) | undefined,
   recheckOverride: undefined as ((...args: any[]) => Promise<any>) | undefined,
   helperCalls: [] as any[][],
+  helperBase: undefined as { run: (opts: any) => Promise<any> } | undefined,
   spawnerCalls: [] as any[][],
 }));
 vi.mock('../src/queues/cli-exec/exec-core.js', async (importOriginal) => {
@@ -52,7 +53,7 @@ vi.mock('../src/sandbox/owned-helper-runner.js', async (importOriginal) => {
     ...real,
     ownedHelperRunner: (...args: Parameters<typeof real.ownedHelperRunner>) => {
       spies.helperCalls.push(args);
-      return real.ownedHelperRunner(...args);
+      return real.ownedHelperRunner(args[0], args[1], spies.helperBase as never);
     },
   };
 });
@@ -115,6 +116,8 @@ function makeFrame(overrides: Partial<RunFrame> = {}, marker = hex(16)): RunFram
     image: `sha256:${hex(32)}`,
     names: { cli: `${PREFIX}cli-${randomUUID()}`, helpers: [] },
     leaseEnv: { [LEASE_NAME]: marker },
+    leaseSeal: [],
+    leaseSealRead: null,
     limits: { timeoutMs: TIMEOUT_MS, maxRawBytes: 4096 },
     resources: {
       labels: { 'haive.benchmark.owner': hex(4) },
@@ -208,6 +211,7 @@ beforeEach(() => {
   spies.spawnerCalls.length = 0;
   spies.kernelOverride = undefined;
   spies.recheckOverride = undefined;
+  spies.helperBase = undefined;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -845,25 +849,26 @@ async function scopeText(dir: string): Promise<string> {
   return parts.join('\n');
 }
 
+const frameOfBytes = (bytes: Buffer, stream: 'stdout' | 'stderr' = 'stdout') => ({
+  stream,
+  bytes,
+});
+const outcomeOf = (
+  frames: Array<{ stream: 'stdout' | 'stderr'; bytes: Buffer }>,
+  extra: Record<string, unknown> = {},
+) => ({
+  exitCode: 0,
+  rawOutput: null,
+  parsedOutput: null,
+  errorMessage: null,
+  ...extra,
+  evidence: {
+    raw: { frames, complete: true },
+    termination: { cause: 'exit' },
+  },
+});
+
 describe('the output seal', () => {
-  const frameOfBytes = (bytes: Buffer, stream: 'stdout' | 'stderr' = 'stdout') => ({
-    stream,
-    bytes,
-  });
-  const outcomeOf = (
-    frames: Array<{ stream: 'stdout' | 'stderr'; bytes: Buffer }>,
-    extra: Record<string, unknown> = {},
-  ) => ({
-    exitCode: 0,
-    rawOutput: null,
-    parsedOutput: null,
-    errorMessage: null,
-    ...extra,
-    evidence: {
-      raw: { frames, complete: true },
-      termination: { cause: 'exit' },
-    },
-  });
   // a value with a quote and a backslash, so its JSON-escaped form differs from the raw one
   const awkward = (): string => `${hex(8)}"${hex(4)}\\${hex(8)}`;
 
@@ -914,6 +919,25 @@ describe('the output seal', () => {
       awkward,
     ],
   ];
+  it.each(cases)('seals a file login: writes nothing when the %s', async (_n, build, gen) => {
+    const secret = (gen ?? (() => hex(16)))();
+    const ctx = await makeCtx();
+    spies.kernelOverride = async () => build(secret);
+    const result = await runBenchmarkInvocation(frameOf({ leaseSeal: [hex(16), secret] }), ctx);
+    expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+    expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+  });
+
+  it('keeps a file-login value out of the kernel and writes output without it', async () => {
+    const secret = hex(16);
+    const ctx = await makeCtx();
+    spies.kernelOverride = async () => outcomeOf([frameOfBytes(Buffer.from('clean'))]);
+    const result = await runBenchmarkInvocation(frameOf({ leaseSeal: [secret] }), ctx);
+    expect(result.status).toBe('executed');
+    expect(JSON.stringify(spies.kernelCalls[0]![0].runtime.secrets)).not.toContain(secret);
+    expect(await scopeText(ctx.scopeDir)).not.toContain(secret);
+  });
+
   it.each(cases)('fails closed and writes nothing when the %s', async (_n, build, gen) => {
     const secret = (gen ?? (() => hex(16)))();
     const ctx = await makeCtx();
@@ -1172,5 +1196,80 @@ describe('explicit benchmark project-settings policy', () => {
     } finally {
       flag.mockRestore();
     }
+  });
+});
+
+describe('the login file is read again after the run', () => {
+  const home = `${INSTALL}_authhome_${hex(4)}`;
+  const loginFrame = (acquired: string): RunFrame => {
+    const f = frameOf({
+      leaseSeal: [acquired],
+      authMounts: [{ source: home, target: '/home/node/.codex' }],
+      leaseSealRead: { file: 'auth.json', name: `${PREFIX}h-${hex(4)}` },
+    });
+    f.resources.owned.volumes.push(home);
+    return f;
+  };
+  const prints = (stdout: string, over: Record<string, unknown> = {}) => {
+    const run = vi.fn(async (_opts: any) => ({ ...ran(), stdout, ...over }));
+    spies.helperBase = { run };
+    return run;
+  };
+  const says = (text: string) => {
+    spies.kernelOverride = async () => outcomeOf([frameOfBytes(Buffer.from(text))]);
+  };
+
+  it.each(['rewritten during the run', 'held at acquire'])(
+    'refuses output carrying the token %s',
+    async (which) => {
+      const [old, fresh] = [hex(16), hex(16)];
+      prints(JSON.stringify({ tokens: { access: fresh } }));
+      says(`x ${which === 'held at acquire' ? old : fresh} y`);
+      const ctx = await makeCtx();
+      const result = await runBenchmarkInvocation(loginFrame(old), ctx);
+      expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+      expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+      expectValid(result);
+    },
+  );
+
+  it('writes clean output, reading the home read-only without a daemon log', async () => {
+    const run = prints(JSON.stringify({ tokens: { access: hex(16) } }));
+    says('clean');
+    const frame = loginFrame(hex(16));
+    const result = await runBenchmarkInvocation(frame, await makeCtx());
+    expect(result.status).toBe('executed');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0]).toMatchObject({
+      mounts: [{ source: home, readOnly: true }],
+      network: 'none',
+      logDriver: 'none',
+      timeoutMs: 30_000,
+      maxOutputBytes: 256 * 1024,
+      supervision: { containerName: frame.leaseSealRead!.name },
+    });
+  });
+
+  it.each([
+    ['exits non-zero', { exitCode: 5 }, '{}'],
+    ['times out', { timedOut: true }, 'x'.repeat(32)],
+    ['overflows', { error: 'Docker output exceeded capture limit' }, 'x'.repeat(32)],
+    ['prints nothing sealable', {}, '{}'],
+  ])('writes no file when the read %s', async (_n, over, stdout) => {
+    prints(stdout, over);
+    says('clean');
+    const ctx = await makeCtx();
+    const result = await runBenchmarkInvocation(loginFrame(hex(16)), ctx);
+    expect(result).toMatchObject({ status: 'failed', code: 'seal_unavailable' });
+    expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+    expectValid(result);
+  });
+
+  it('reads nothing for an env login', async () => {
+    const run = prints('');
+    says('clean');
+    const result = await runBenchmarkInvocation(frameOf(), await makeCtx());
+    expect(result.status).toBe('executed');
+    expect(run).not.toHaveBeenCalled();
   });
 });

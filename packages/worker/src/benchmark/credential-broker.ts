@@ -26,6 +26,7 @@ import {
   type BrokerRefusalCode,
   type Helper,
 } from './credential-broker-volume.js';
+import { sealValuesOf } from './child-protocol.js';
 import {
   ResourceJournal,
   cleanupJournalled,
@@ -144,6 +145,7 @@ export class Lease {
   readonly mounts: readonly { source: string; target: string; readOnly: false; kind: 'auth' }[];
   readonly labels: Readonly<Record<string, string>>;
   readonly #env: Readonly<Record<string, string>>;
+  readonly #seal: readonly string[];
 
   constructor(
     readonly credentialRef: string,
@@ -154,6 +156,9 @@ export class Lease {
     homes: readonly string[],
     targets: readonly string[],
     env: Record<string, string>,
+    seal: readonly string[],
+    /** The login file in the first home; null for an env-based login. */
+    readonly sealFile: string | null,
   ) {
     this.ownedVolumes = homes;
     this.mounts = homes.map((source, i) => ({
@@ -164,6 +169,12 @@ export class Lease {
     }));
     this.labels = { [LEASE_LABEL]: leaseId };
     this.#env = env;
+    this.#seal = seal;
+  }
+
+  /** The login file's values, a fresh copy per call; empty for an env-based login. */
+  sealValues(): string[] {
+    return [...this.#seal];
   }
 
   /** A fresh null-prototype copy per call; every key is private so docker receives names, never values. */
@@ -268,6 +279,8 @@ export class CredentialBroker {
     if (entry.authMode !== req.authMode) throw new BrokerRefusal('auth_mode_mismatch');
     if (entry.routingHash !== req.routingHash) throw new BrokerRefusal('routing_mismatch');
     const spec = this.#readySpec(entry);
+    // `spawnAndCollect` writes a `docker run`'s stdout to this directory, and the copy helper prints the login.
+    if (spec.file && process.env.DEBUG_CLI_STREAM_DIR) throw new BrokerRefusal('seal_unavailable');
 
     await ensureDirNoFollow(this.opts.registryDir, 'locks', { mode: 0o700 });
     const leaseId = this.#newId();
@@ -293,6 +306,7 @@ export class CredentialBroker {
       for (let i = 0; i < paths.length; i += 1)
         homes.push(await createOwnedVolume(this.opts.docker, journal, 'authhome'));
       const h = this.#helper(journal, leaseId);
+      let seal: string[] = [];
       for (const [i, home] of homes.entries()) {
         const copy = spec.file !== undefined && i === 0;
         const r = await runHelper(h, copy ? scripts.copyIn(spec.file!) : scripts.chown, {
@@ -302,6 +316,11 @@ export class CredentialBroker {
         if (r.exitCode === EXIT.absent) throw new BrokerRefusal('secret_missing');
         if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
         if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+        if (copy) {
+          const values = sealValuesOf(r.stdout);
+          if (!values) throw new BrokerRefusal('seal_unavailable');
+          seal = values;
+        }
       }
       const targets = paths.map((p) =>
         p === '~' ? SANDBOX_USER_HOME : path.posix.join(SANDBOX_USER_HOME, p.slice(2)),
@@ -315,6 +334,8 @@ export class CredentialBroker {
         homes,
         targets,
         env,
+        seal,
+        spec.file ?? null,
       );
     } catch (e) {
       const rep = await cleanupJournalled(journal, this.opts.docker);

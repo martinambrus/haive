@@ -18,6 +18,7 @@ import {
   type OwnedContainerHooks,
   type OwnedSandboxResources,
 } from '../sandbox/owned-resources.js';
+import { SANDBOX_GID, SANDBOX_UID } from '../sandbox/sandbox-identity.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { wrapperWorkerRoot } from '../sandbox/wrapper-paths.js';
 import {
@@ -25,6 +26,7 @@ import {
   CHILD_OUT_DIR,
   CHILD_RAW_FILE,
   CHILD_RESULT_KIND,
+  sealValuesOf,
   type ResultFile,
   type ResultFrame,
   type RunFrame,
@@ -35,6 +37,9 @@ import { ResourceRefusal } from './resource-guards.js';
 
 export const MAX_RECORDED = 64;
 const HARD_STOP_SLACK_MS = 1000;
+const SEAL_READ_TIMEOUT_MS = 30_000;
+const SEAL_READ_MAX_BYTES = 256 * 1024;
+const SEAL_DIR = '/seal';
 const COMMAND_ENV_KEYS = ['PATH', 'LANG', 'HOME', 'DOCKER_CONFIG'] as const;
 
 export class NamePoolExhaustedError extends Error {
@@ -175,9 +180,9 @@ export function outcomeDocument(
 }
 
 /** Every lease value in the two forms a document can carry it: as bytes and JSON-escaped. */
-function sealed(secrets: Readonly<Record<string, string>>, raw: Buffer, doc: string): boolean {
+function sealed(secrets: readonly string[], raw: Buffer, doc: string): boolean {
   const docBytes = Buffer.from(doc, 'utf8');
-  for (const value of Object.values(secrets)) {
+  for (const value of secrets) {
     const forms = [value, JSON.stringify(value).slice(1, -1)];
     for (const form of forms) {
       const needle = Buffer.from(form, 'utf8');
@@ -193,7 +198,7 @@ async function writeOutFiles(
   scopeDir: string,
   outcome: ExecutionOutcome,
   evidence: NonNullable<ExecutionOutcome['evidence']>,
-  secrets: Readonly<Record<string, string>>,
+  secrets: readonly string[],
 ): Promise<{ outcome: ResultFile; raw: ResultFile }> {
   const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
   const doc = outcomeDocument(outcome, evidence);
@@ -204,6 +209,45 @@ async function writeOutFiles(
   await writeFileNoFollow(scopeDir, `${CHILD_OUT_DIR}/${CHILD_RAW_FILE}`, raw, options);
   await writeFileNoFollow(scopeDir, `${CHILD_OUT_DIR}/${CHILD_OUTCOME_FILE}`, doc, options);
   return { outcome: digest(doc), raw: digest(raw) };
+}
+
+/** The login file as the run left it, since a CLI refreshes its token mid-run. Null when it cannot be
+ *  read or sealed. The read has its own bound: the run's deadline may already be spent. */
+async function readLeaseSeal(
+  frame: RunFrame,
+  read: NonNullable<RunFrame['leaseSealRead']>,
+  resources: OwnedSandboxResources,
+  pool: NamePool,
+  supervision: Parameters<typeof ownedHelperRunner>[1]['supervision'],
+): Promise<string[] | null> {
+  const helper = ownedHelperRunner(
+    {
+      ...resources,
+      containers: {
+        reserve: async () => read.name,
+        created: (name, id) => pool.created(name, id),
+        cleaned: (evidence) => pool.cleaned(evidence),
+      },
+    },
+    { supervision },
+  );
+  try {
+    const result = await helper.run({
+      image: frame.image,
+      entrypoint: 'sh',
+      // The run could have left a link or a FIFO under the file's name.
+      cmd: ['-c', '[ -f "$1" ] && [ ! -L "$1" ] && cat "$1"', 'sh', `${SEAL_DIR}/${read.file}`],
+      user: `${SANDBOX_UID}:${SANDBOX_GID}`,
+      mounts: [{ source: frame.authMounts![0]!.source, target: SEAL_DIR, readOnly: true }],
+      logDriver: 'none',
+      timeoutMs: SEAL_READ_TIMEOUT_MS,
+      maxOutputBytes: SEAL_READ_MAX_BYTES,
+    });
+    if (result.exitCode !== 0 || result.timedOut || result.error) return null;
+    return sealValuesOf(result.stdout);
+  } catch {
+    return null;
+  }
 }
 
 /** Runs one prepared invocation through the shared kernel inside the owned sandbox. Never throws. */
@@ -222,7 +266,9 @@ export async function runBenchmarkInvocation(
   const specCode = specRefusal(frame.spec);
   if (specCode) return done('refused', specCode);
   const prefix = dashPrefix({ HAIVE_INSTALL_ID: ctx.installId });
-  if (![frame.names.cli, ...frame.names.helpers].every((n) => n.startsWith(prefix))) {
+  const names = [frame.names.cli, ...frame.names.helpers];
+  if (frame.leaseSealRead) names.push(frame.leaseSealRead.name);
+  if (!names.every((n) => n.startsWith(prefix))) {
     return done('refused', 'resource_foreign');
   }
   try {
@@ -372,9 +418,15 @@ export async function runBenchmarkInvocation(
   const { outcome } = settled;
   const { evidence } = outcome;
   if (evidence === undefined) return done('failed', 'no_evidence', pool);
+  const values = [...Object.values(frame.leaseEnv), ...frame.leaseSeal];
+  if (frame.leaseSealRead) {
+    const after = await readLeaseSeal(frame, frame.leaseSealRead, resources, pool, supervision);
+    if (!after) return done('failed', 'seal_unavailable', pool);
+    values.push(...after);
+  }
   let files: { outcome: ResultFile; raw: ResultFile };
   try {
-    files = await writeOutFiles(ctx.scopeDir, outcome, evidence, frame.leaseEnv);
+    files = await writeOutFiles(ctx.scopeDir, outcome, evidence, values);
   } catch (error) {
     return error instanceof SecretInOutputError
       ? done('failed', 'secret_in_output', pool)

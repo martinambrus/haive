@@ -101,6 +101,8 @@ describe('limitsIdentity', () => {
         image: `sha256:${'a'.repeat(64)}`,
         names: { cli: 'cli-one', helpers: [] },
         leaseEnv: {},
+        leaseSeal: [],
+        leaseSealRead: null,
         limits: { timeoutMs: l.timeoutMs, maxRawBytes: l.maxRawBytes },
         resources: {
           labels: {},
