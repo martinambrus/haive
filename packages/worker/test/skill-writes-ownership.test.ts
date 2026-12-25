@@ -1013,6 +1013,51 @@ describe('11d commits only the files it wrote, as it wrote them (T942)', () => {
     expect(tree).not.toContain('.gemini/skills/one/sub-skills/old.md');
   });
 
+  it('leaves a new skill out whole, with its README, when its SKILL.md is deleted', async () => {
+    commitBase();
+    onWrite(README, () => rm(join(repo, '.claude/skills/one/SKILL.md')));
+    const out = (await sync(syncDetected(repo, ['one']))) as Committed;
+    expect(out.committed).toBe(true);
+    const names = git('show', '--name-only', '--format=', 'HEAD');
+    expect(names).toContain('.gemini/skills/one/SKILL.md');
+    expect(names).not.toContain('.claude/skills/');
+    expect(out.degradedNote).toContain('`.claude/skills/one/SKILL.md`');
+  });
+
+  it('names a deleted file even when there is nothing to commit', async () => {
+    await put('.gitignore', '.claude/\n.gemini/\n');
+    commitBase();
+    onWrite(README, () => rm(join(repo, '.claude/skills/one/SKILL.md')));
+    const out = (await sync(syncDetected(repo, ['one']))) as Committed;
+    expect(out.committed).toBe(false);
+    expect(out.degradedNote).toContain('`.claude/skills/one/SKILL.md`');
+  });
+
+  it('keeps a removed skill whole in HEAD when one of its files is back', async () => {
+    for (const dir of DIRS) {
+      await put(`${dir}/one/SKILL.md`, '# Old\n');
+      await put(`${dir}/one/sub-skills/old.md`, '# Stale\n');
+    }
+    fake.insert(schema.taskEvents, {
+      taskId,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: DIRS,
+        id: 'one',
+        slugs: ['old'],
+        skillHash: hash('# Old\n'),
+        subSkillHashes: { old: hash('# Stale\n') },
+      },
+    });
+    commitBase();
+    onWrite(README, () => put('.claude/skills/one/SKILL.md', MINE));
+    const out = (await sync(syncDetected(repo, ['two'], ['one']))) as Committed;
+    const tree = git('ls-tree', '-r', '--name-only', 'HEAD');
+    expect(tree).toContain('.claude/skills/one/sub-skills/old.md');
+    expect(tree).not.toContain('.gemini/skills/one/');
+    expect(out.degradedNote).toContain('`.claude/skills/one/`');
+  });
+
   it('refuses to commit during an open merge', async () => {
     await recorded('one', '# Old\n');
     commitBase();

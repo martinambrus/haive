@@ -351,9 +351,10 @@ only where the onboarding commit will hold it, and names the others. The onboard
 out, and names, a README Haive did not write and a recorded skill file that now holds something
 else, the reset drops its claim on a kept README, and 11d commits exactly the files it wrote, as it
 wrote them, and what it removed, an approved removal an earlier attempt left uncommitted included
-(`commitRecorded`, through a private index built from `HEAD`). A file changed since it was written
-stays uncommitted with the rest of its skill and is named in `degradedNote`, and a file added beside
-it is never staged. A skill written before its hashes
+(`commitRecorded`, through a private index built from `HEAD`). A file changed or deleted since it
+was written, or a removed skill put back, stays uncommitted with the rest of its skill and is named
+in `degradedNote`; a new skill left out that way takes its dir's README with it. A file added beside
+a written one is never staged. A skill written before its hashes
 were recorded, or by another install, has no proof and is kept; so is such a README unless it
 matches the skills on disk.
 

@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
+import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { DetectResult, SkillEntry } from '@haive/shared';
 import { mapWithConcurrency, normalizeContent, sha256Hex } from '@haive/shared';
@@ -55,7 +57,7 @@ import {
   skillHashesFor,
   whyNotWritableByRecords,
 } from '../onboarding/_skill-ownership.js';
-import { recordSkillIndexWrite } from '../onboarding/_stage-record.js';
+import { readTextBytesUnder, recordSkillIndexWrite } from '../onboarding/_stage-record.js';
 import {
   collectRepairRemovals,
   commitRecorded,
@@ -294,8 +296,8 @@ async function reportedChanged(worktree: string, rels: string[]): Promise<string
 }
 
 /** Commits the files this pass wrote, as it wrote them, and those it took away, through a private
- *  index built from HEAD (`commitRecorded`). A file changed since stays out, with the rest of its
- *  skill. */
+ *  index built from HEAD (`commitRecorded`). A file changed or deleted since, or put back after a
+ *  removal, stays out, with the rest of its skill. */
 async function commitSkillSync(
   ctx: StepContext,
   worktree: string,
@@ -339,7 +341,33 @@ async function commitSkillSync(
       if (usable(rel) && (await inHead(worktree, rel))) plan.remove.push(rel);
     }
   }
-  if (plan.add.length === 0 && plan.remove.length === 0) return none;
+  // A skill sync removed has nothing written under it, and should not be there at all.
+  const removed = roots.filter(
+    (root) => ![...changes.wrote.keys()].some((rel) => rel.startsWith(`${root}/`)),
+  );
+  // Read from disk, every file written: a new one deleted since has no index entry to tell it by.
+  const changedSince = async (): Promise<string[]> => {
+    const changed: string[] = [];
+    for (const [rel, content] of changes.wrote) {
+      if (!usable(rel)) continue;
+      const now = await readTextBytesUnder(wa.anchor, `${wa.prefix}${rel}`, RULES_FILE_READ_CAP);
+      if (now === null || !now.equals(Buffer.from(content))) changed.push(rel);
+    }
+    for (const root of removed) {
+      const back = await lstatNoFollow(wa.anchor, `${wa.prefix}${root}`, { strict: true });
+      if (back !== null) changed.push(`${root}/`);
+    }
+    return changed;
+  };
+  const leftOutNotes = (names: readonly string[]) =>
+    names.length > 0
+      ? [
+          `Not committed, as changed since skill sync: ${names.map(codeSpan).join(', ')}. Each such skill is left out whole, a new one with its README too. If the change is yours, commit it yourself.`,
+        ]
+      : [];
+  if (plan.add.length === 0 && plan.remove.length === 0) {
+    return { ...none, notes: leftOutNotes(await changedSince()) };
+  }
   const refused = await scopedCommitRefusal(worktree);
   if (refused !== null) throw new Error(refused);
 
@@ -359,26 +387,32 @@ async function commitSkillSync(
     {
       filesystemAnchor: wa.anchor,
       putBack: async (index) => {
-        const saved = await savedSinceCheck(worktree, plan.add, checked, index);
+        const saved = [
+          ...new Set([
+            ...(await savedSinceCheck(worktree, plan.add, checked, index)),
+            ...(await changedSince()),
+          ]),
+        ];
         leftOut.push(...saved);
         // Such a skill keeps what HEAD has of it: committed in part it would match neither version.
         const waiting = roots.filter((root) => saved.some((rel) => rel.startsWith(`${root}/`)));
-        const held = [...plan.add, ...plan.remove].filter((rel) =>
-          waiting.some((root) => rel.startsWith(`${root}/`)),
+        // A committed index must not link a skill the commit does not hold at all.
+        const indexes: string[] = [];
+        for (const root of waiting) {
+          if (!(await inHead(worktree, `${root}/SKILL.md`))) {
+            indexes.push(`${path.posix.dirname(root)}/README.md`);
+          }
+        }
+        const held = [...plan.add, ...plan.remove].filter(
+          (rel) => indexes.includes(rel) || waiting.some((root) => rel.startsWith(`${root}/`)),
         );
-        return [...saved, ...held];
+        return [...saved.filter((rel) => !rel.endsWith('/')), ...held];
       },
     },
   ).catch((err: unknown) => {
     throw new Error(`git commit failed: ${safeErrorMessage(err)}`, { cause: err });
   });
-  const notes =
-    leftOut.length > 0
-      ? [
-          `Not committed, as changed after skill sync wrote them: ${leftOut.map(codeSpan).join(', ')}. A skill with such a file is left out whole. If the change is yours, commit it yourself.`,
-          ...warnings,
-        ]
-      : warnings;
+  const notes = [...leftOutNotes(leftOut), ...warnings];
   if (names.length === 0) return { ...none, notes };
   const sha = await gitRun(worktree, ['rev-parse', 'HEAD']);
   return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, notes };
