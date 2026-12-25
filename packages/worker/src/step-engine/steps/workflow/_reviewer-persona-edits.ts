@@ -15,6 +15,7 @@ import { readGitBlobs } from '../../../repo/git-blobs.js';
 import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { MARKDOWN_AGENT_DIRS } from '../../../orchestrator/agent-isolation.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
+import { forkBaseOf, type ForkBase } from '../../../repo/task-worktree.js';
 import { FORK_POINT_PERSONA_IDS } from '../_retrieval-guidance.js';
 
 /** A persona larger than this is never used by any seat (the paste budget is far smaller), so it is
@@ -60,7 +61,7 @@ async function workingCopy(
  *  point and the working tree. Line endings alone are not an edit. */
 export async function checkReviewerPersonas(
   workspace: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   { maxBytes = COMPARE_MAX_BYTES }: { maxBytes?: number } = {},
 ): Promise<ReviewerPersonaCheck> {
   const commit = baseBranch === null ? null : await resolveForkPoint(workspace, baseBranch);
@@ -114,10 +115,7 @@ export async function loadTaskReviewerPersonaCheck(
   if (typeof made.worktreePath !== 'string' || made.worktreePath === '')
     return { state: 'unknown', reason: 'root-mode' };
   try {
-    return await checkReviewerPersonas(
-      made.worktreePath,
-      typeof made.baseBranch === 'string' ? made.baseBranch : null,
-    );
+    return await checkReviewerPersonas(made.worktreePath, forkBaseOf(made));
   } catch (err) {
     ctx.logger.warn({ err }, 'could not compare the reviewer personas with the fork point');
     return { state: 'unknown' };

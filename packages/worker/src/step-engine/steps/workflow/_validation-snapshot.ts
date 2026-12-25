@@ -8,6 +8,7 @@ import {
   streamFileNoFollow,
 } from '../../../orchestrator/house-rules-dispatch.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -67,7 +68,7 @@ async function readValidationSnapshotOnce(
     if (!made?.worktreePath) return null;
     const files = await readChangedFiles(
       made.worktreePath,
-      made.baseBranch ?? null,
+      forkBaseOf(made),
       undefined,
       // A submodule's HEAD move that status is told to ignore is still staged by `git add -A`.
       { ignoreSubmodules: 'none' },

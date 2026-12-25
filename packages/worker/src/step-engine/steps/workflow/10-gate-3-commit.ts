@@ -51,6 +51,7 @@ import { ReopenStepFormError, TaskCancelledError } from '../../step-definition.j
 import { StepSupersededError } from '../../step-ownership.js';
 import { resolveDiffBase } from './_impl-changes.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { buildCommitDiffArtifact, parsePorcelainZ } from './_commit-diff.js';
@@ -401,14 +402,11 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         houseRules,
       };
     }
+    const forkBase = forkBaseOf(worktreeOutput);
     // Read before the status and the diff artifact: an edit after it only causes a harmless extra
     // reopen at submit, never a missed one.
     const tree = worktreeOutput?.worktreePath
-      ? await readGate3Tree(
-          workspacePath,
-          typeof worktreeOutput.baseBranch === 'string' ? worktreeOutput.baseBranch : null,
-          () => ctx.throwIfCancelled(),
-        )
+      ? await readGate3Tree(workspacePath, forkBase, () => ctx.throwIfCancelled())
       : undefined;
     const status = await gitRun(workspacePath, [
       '--no-optional-locks',
@@ -475,7 +473,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const credentialDeadline = Date.now() + STAGED_SCAN_LIMITS.timeoutMs;
     const credentialBase = await resolveDiffBase(
       workspacePath,
-      worktreeOutput?.baseBranch ?? null,
+      forkBase,
       STAGED_SCAN_LIMITS.timeoutMs,
       true,
       ctx.signal,

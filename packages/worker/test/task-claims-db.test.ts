@@ -5,7 +5,15 @@ import { createDatabase, hasPgCode, schema, type Database } from '@haive/databas
 import { CONFIG_KEYS, configService } from '@haive/shared';
 import { refreshTaskClaim, writeTaskClaim } from '@haive/shared/task-claims';
 const git = vi.hoisted(() => ({ run: vi.fn(), close: vi.fn() }));
-vi.mock('../src/repo/git-exec.js', () => ({ gitExec: git.run }));
+vi.mock('../src/repo/git-exec.js', () => ({
+  gitExec: git.run,
+  // The fork point is read through gitRun; both doubles record into the one call list.
+  gitRun: async (_cwd: string, args: string[]) => ({
+    code: 0,
+    stderr: '',
+    ...(await git.run(args)),
+  }),
+}));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
   openDirNoFollow: async () => ({ fd: 42, close: git.close }),
@@ -355,10 +363,11 @@ describe.skipIf(!url)('06b claims (real PostgreSQL)', () => {
       actualFilesReadAt: before.actualFilesReadAt,
     });
     expect(git.run.mock.calls[0]![0]).toEqual([
+      '--no-optional-locks',
       'merge-base',
       '--end-of-options',
       'HEAD',
-      'new-base',
+      'refs/heads/new-base',
     ]);
     for (const setup of [
       { status: 'skipped', output: { baseBranch: 'old-base' } },

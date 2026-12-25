@@ -22,7 +22,9 @@ import {
 } from '@haive/shared/task-claims';
 import { boundClaimPaths } from '@haive/shared/task-claim-paths';
 import { openDirNoFollow, relUnder } from '@haive/shared/fs-safe';
-import { loadTaskBaseBranch } from '../repo/task-worktree.js';
+import { loadTaskForkBase } from '../repo/task-worktree.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
+import { resolveForkPoint } from '../orchestrator/fork-point-personas.js';
 import { gitExec } from '../repo/git-exec.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { taskWriteTarget, StepSupersededError } from './step-ownership.js';
@@ -264,17 +266,21 @@ export async function refreshClaimActualFiles(
     const dir = await openDirNoFollow(ctx.repoPath, prefix);
     let files: string[];
     try {
-      const base = await loadTaskBaseBranch(ctx.db, ctx.taskId);
+      const base = await loadTaskForkBase(ctx.db, ctx.taskId);
       if (!base) throw new Error('Claim base unavailable');
       const cwd = `/proc/self/fd/${dir.fd}`;
       const run = (args: string[]) =>
         gitExec(args, {
           cwd,
+          env: STORED_OBJECTS_GIT_ENV,
           timeout: options.gitTimeoutMs ?? CLAIM_GIT_TIMEOUT_MS,
           signal: ctx.signal,
         });
-      const fork = (await run(['merge-base', '--end-of-options', 'HEAD', base])).stdout.trim();
-      if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(fork)) throw new Error('Claim base unreadable');
+      const fork = await resolveForkPoint(cwd, base, {
+        signal: ctx.signal,
+        timeout: options.gitTimeoutMs ?? CLAIM_GIT_TIMEOUT_MS,
+      });
+      if (!fork) throw new Error('Claim base unreadable');
       const changed = await run([
         '--no-optional-locks',
         'diff',

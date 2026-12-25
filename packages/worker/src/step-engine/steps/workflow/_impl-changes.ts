@@ -16,6 +16,9 @@ import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { GIT_MAX_BUFFER } from '../../../repo/git-push.js';
 import { gitExec, gitRun } from '../../../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
+import { forkBaseOf, type ForkBase } from '../../../repo/task-worktree.js';
+import { mergeBaseAnswered, resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { parsePorcelainZ } from './_commit-diff.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
 import { loadHistoricalFixTargetStepId } from '../../fix-consumer.js';
@@ -163,7 +166,7 @@ const MAX_DIFF_BUFFER_BYTES = 64 * 1024 * 1024;
  */
 export async function resolveDiffBase(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   timeout?: number,
   forkPointOnly = false,
   signal?: AbortSignal,
@@ -171,20 +174,26 @@ export async function resolveDiffBase(
   gitCwd = worktreePath,
 ): Promise<string | null> {
   if (baseBranch) {
+    let unanswered = false;
     try {
-      const { stdout } = await gitExec(['--no-optional-locks', 'merge-base', 'HEAD', baseBranch], {
-        cwd: gitCwd,
+      const sha = await resolveForkPoint(gitCwd, baseBranch, {
         timeout,
         signal,
+        onResult: (result) => {
+          if (propagateResourceErrors && isResourceLimitError({ code: result.noExit }))
+            throw Object.assign(new Error('Git could not start due to a resource limit.'), {
+              code: result.noExit,
+            });
+          if (!mergeBaseAnswered(result) && result.noExit === undefined) unanswered = true;
+        },
       });
-      const sha = stdout.toString().trim();
       if (sha) return sha;
     } catch (err) {
       if (propagateResourceErrors && isResourceLimitError(err)) throw err;
-      // A git killed at its timeout said nothing, and HEAD would answer a narrower question.
-      if ((err as { killed?: boolean }).killed) return null;
-      // base branch renamed, deleted, or unrelated history — fall through to HEAD
     }
+    // A git killed at its timeout said nothing, and HEAD would answer a narrower question.
+    if (unanswered) return null;
+    // base branch renamed, deleted, or unrelated history — fall through to HEAD
   }
   if (forkPointOnly) return null;
   try {
@@ -202,7 +211,7 @@ export async function resolveDiffBase(
 
 async function readChangeDiff(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   signal?: AbortSignal,
   denyContent?: (path: string) => boolean,
   propagateResourceErrors = false,
@@ -246,7 +255,7 @@ async function readChangeDiff(
         '--',
         ...(pathspecs ?? []),
       ],
-      { cwd: gitCwd, maxBuffer: MAX_DIFF_BUFFER_BYTES, signal },
+      { cwd: gitCwd, env: STORED_OBJECTS_GIT_ENV, maxBuffer: MAX_DIFF_BUFFER_BYTES, signal },
     );
     return stdout.toString();
   } catch (err) {
@@ -261,7 +270,7 @@ async function readChangeDiff(
  *  point null too, where HEAD would otherwise stand in. */
 export async function readChangedPaths(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   options: {
     includeDeleted?: boolean;
     timeoutMs?: number;
@@ -302,6 +311,7 @@ export async function readChangedPaths(
       ],
       {
         cwd: gitCwd,
+        env: STORED_OBJECTS_GIT_ENV,
         timeout: options.timeoutMs,
         signal: options.signal,
       },
@@ -321,7 +331,7 @@ export async function readChangedPaths(
 /** Paths deleted by commits since the fork point, named exactly: the unified diff misses some. */
 async function readCommittedDeletions(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   options: {
     forkPointOnly?: boolean;
     signal?: AbortSignal;
@@ -343,7 +353,7 @@ async function readCommittedDeletions(
   try {
     const { stdout } = await gitExec(
       ['--no-optional-locks', 'diff', '--name-status', '-z', '--no-renames', base, 'HEAD', '--'],
-      { cwd: gitCwd, signal: options.signal },
+      { cwd: gitCwd, env: STORED_OBJECTS_GIT_ENV, signal: options.signal },
     );
     const fields = stdout.split('\0');
     const paths: string[] = [];
@@ -363,7 +373,7 @@ async function readCommittedDeletions(
  *  scope, which is exactly the behaviour that existed before notes did. */
 async function changedLineNotes(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   signal?: AbortSignal,
   denyContent?: (path: string) => boolean,
   propagateResourceErrors = false,
@@ -441,7 +451,7 @@ export async function collectImplementationFiles(
 /** The change one worktree holds against `baseBranch`, beside the files an agent `files` reported. */
 export async function collectChangeSet(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   files: Set<string>,
   signal?: AbortSignal,
   denyContent?: (path: string) => boolean,
@@ -542,9 +552,12 @@ async function reportedFiles(ctx: StepContext, maxRound?: number): Promise<Set<s
   return files;
 }
 
-async function taskBaseBranch(ctx: StepContext, maxRound?: number): Promise<string | null> {
+async function taskBaseBranch(
+  ctx: StepContext,
+  maxRound?: number,
+): Promise<string | ForkBase | null> {
   const worktree = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup', maxRound);
-  return (worktree?.output as { baseBranch?: string } | null)?.baseBranch ?? null;
+  return forkBaseOf(worktree?.output);
 }
 
 /** `whole`: no line is known, so every line counts. `ranges`: inclusive, new-side line numbers. */

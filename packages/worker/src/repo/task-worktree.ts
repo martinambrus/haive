@@ -49,11 +49,30 @@ export async function loadTaskWorktreeDecision(
   });
 }
 
-/** The branch a task's worktree was cut from, as 01-worktree-setup's LATEST round recorded it, or
- *  null: no such round, a skipped one (the task works at the repository root, which has no fork
- *  point), or an output without a name git accepts as a branch. Never guessed from the repository's
- *  current branch, since a wrong base picks a wrong fork point and so a wrong reviewer persona. */
-export async function loadTaskBaseBranch(db: Database, taskId: string): Promise<string | null> {
+/** A base branch name and the commit 01-worktree-setup recorded for it. */
+export interface ForkBase {
+  branch: string;
+  commit: string;
+}
+
+/** The base a 01-worktree-setup output names: with its recorded commit, or the branch name alone
+ *  when it has none. Null without a branch name. */
+export function forkBaseOf(output: unknown): string | ForkBase | null {
+  const made = output as { baseBranch?: unknown; baseCommit?: unknown } | null | undefined;
+  const branch = made?.baseBranch;
+  if (typeof branch !== 'string' || !branch) return null;
+  const commit = made?.baseCommit;
+  return typeof commit === 'string' ? { branch, commit } : branch;
+}
+
+/** The base of a task's worktree, as 01-worktree-setup's LATEST round recorded it, or null: no
+ *  such round, a skipped one (the task works at the repository root, which has no fork point), or
+ *  an output without a name git accepts as a branch. Never guessed from the repository's current
+ *  branch, since a wrong base picks a wrong fork point and so a wrong reviewer persona. */
+export async function loadTaskForkBase(
+  db: Database,
+  taskId: string,
+): Promise<string | ForkBase | null> {
   const latest = await db.query.taskSteps.findFirst({
     where: and(
       eq(schema.taskSteps.taskId, taskId),
@@ -63,8 +82,15 @@ export async function loadTaskBaseBranch(db: Database, taskId: string): Promise<
     columns: { status: true, output: true },
   });
   if (!latest || latest.status === 'skipped') return null;
-  const name = (latest.output as { baseBranch?: unknown } | null)?.baseBranch;
-  return typeof name === 'string' && isBranchName(name) ? name : null;
+  const base = forkBaseOf(latest.output);
+  if (base === null) return null;
+  return isBranchName(typeof base === 'string' ? base : base.branch) ? base : null;
+}
+
+/** The branch name of `loadTaskForkBase`. */
+export async function loadTaskBaseBranch(db: Database, taskId: string): Promise<string | null> {
+  const base = await loadTaskForkBase(db, taskId);
+  return base === null || typeof base === 'string' ? base : base.branch;
 }
 
 /** The worker path of a repository's root: where 01-worktree-setup puts its worktrees. Null when

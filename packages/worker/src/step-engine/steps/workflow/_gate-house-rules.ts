@@ -13,6 +13,7 @@ import {
   type HouseRulesStamp,
 } from '@haive/shared/global-kb';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { collapseToLine } from '../_untrusted-repo.js';
@@ -388,12 +389,7 @@ export async function taskChangeFingerprint(
   const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
   const made = (setup?.output ?? {}) as { worktreePath?: unknown; baseBranch?: unknown };
   if (typeof made.worktreePath !== 'string' || made.worktreePath === '') return null;
-  return changeFingerprint(
-    made.worktreePath,
-    typeof made.baseBranch === 'string' ? made.baseBranch : null,
-    undefined,
-    { signal: ctx.signal },
-  );
+  return changeFingerprint(made.worktreePath, forkBaseOf(made), undefined, { signal: ctx.signal });
 }
 
 type HouseCase = 'conflict' | 'violated' | 'notChecked' | 'off' | 'partial' | 'enforced';

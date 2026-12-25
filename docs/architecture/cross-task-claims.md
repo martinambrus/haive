@@ -22,10 +22,10 @@ One `task_claims` row per workflow task (migration `0259`). The worker writes it
 - **Actual files:** `refreshClaimActualFiles` runs after every DAG level or partial batch is merged
   (a level left open by a park included), at the end of `07` and at `10`. It reads the host git
   through the held worktree descriptor
-  (`openDirNoFollow`), with a 10 s timeout: `merge-base HEAD <baseBranch>` (the base comes from
-  `loadTaskBaseBranch`, the latest worktree-setup round, as every other base reader; a task whose
-  latest round was skipped, so it works in the repository root, has no fork point and keeps
-  expected files only), then
+  (`openDirNoFollow`), with a 10 s timeout: the task's fork point (see [Review
+  scope](review-scope.md); the base comes from `loadTaskForkBase`, the latest worktree-setup round,
+  as for every other base reader; a task whose latest round was skipped, so it works in the
+  repository root, has no fork point and keeps expected files only), then
   `diff --name-only` against that fork plus untracked files. A failed read keeps the previous
   cache and its timestamp. A task with no claim row runs no git.
 - **Paths:** normalised once at the write (`normalizeClaimPaths`: relative POSIX paths, no `..`

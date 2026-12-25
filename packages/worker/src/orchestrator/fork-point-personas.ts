@@ -14,6 +14,7 @@ import { isBranchName } from '@haive/shared/git-args';
 import { PERSONA_ID_PATTERN_SOURCE } from '@haive/shared/modularity';
 import { readGitBlobs } from '../repo/git-blobs.js';
 import { gitRun, type GitRunResult } from '../repo/git-exec.js';
+import type { ForkBase } from '../repo/task-worktree.js';
 import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 import {
   secretMaskDeniesPath,
@@ -30,25 +31,69 @@ const LS_TREE_RECORD =
 /** A regular file. Mode 120000 is a link and 160000 a submodule; neither is a persona. */
 const REGULAR_FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 
-/** The commit the task branched from: `git merge-base HEAD <baseBranch>` in the invocation's tree,
- *  as the review diff computes it; `_dependency-policy.ts` resolves through this function. Null
- *  when the name is not one git accepts as a branch (it reaches argv) or git has no answer. Never
- *  falls back to HEAD, which is the change under review. */
+/** Whether `merge-base` answered: 0, 1 for "no", or 128 for a name it cannot resolve. Any other
+ *  status (no exit, time limit) said nothing. */
+export function mergeBaseAnswered(result: Pick<GitRunResult, 'code'>): boolean {
+  return result.code === 0 || result.code === 1 || result.code === 128;
+}
+
+/** The commit the task branched from, in the invocation's tree. With no recorded commit it is
+ *  `git merge-base <head> <branch>`. A recorded one stands instead when the branch name has since
+ *  moved where that answer would no longer be the task's own change: reset back or aside, or
+ *  moved to hold all of `head`. A base merged or rebased into the task branch moves the answer
+ *  forward. Null when the name is not one git accepts as a branch (it reaches argv) or git has no
+ *  answer. Never falls back to HEAD, which is the change under review. */
 export async function resolveForkPoint(
   workerTree: string,
-  baseBranch: string,
-  io: { signal?: AbortSignal; onResult?: (result: GitRunResult) => void } = {},
+  base: string | ForkBase,
+  io: {
+    head?: string;
+    signal?: AbortSignal;
+    timeout?: number;
+    maxBuffer?: number;
+    onResult?: (result: GitRunResult) => void;
+  } = {},
 ): Promise<string | null> {
-  if (!isBranchName(baseBranch)) return null;
-  const result = await gitRun(
-    workerTree,
-    ['--no-optional-locks', 'merge-base', 'HEAD', baseBranch],
-    STORED_OBJECTS_GIT_ENV,
-    { signal: io.signal },
-  );
-  io.onResult?.(result);
-  const commit = result.stdout.trim();
-  return result.code === 0 && OBJECT_ID.test(commit) ? commit : null;
+  const branch = typeof base === 'string' ? base : base.branch;
+  if (!isBranchName(branch)) return null;
+  const commit = typeof base === 'string' ? null : base.commit;
+  const recorded = commit !== null && OBJECT_ID.test(commit) ? commit : null;
+  const head = io.head ?? 'HEAD';
+  const run = async (args: string[]): Promise<GitRunResult> => {
+    const result = await gitRun(
+      workerTree,
+      ['--no-optional-locks', 'merge-base', ...args],
+      STORED_OBJECTS_GIT_ENV,
+      { signal: io.signal, timeout: io.timeout, maxBuffer: io.maxBuffer },
+    );
+    io.onResult?.(result);
+    return result;
+  };
+  // By its full ref, so a tag of the same name cannot answer; a base that is not a local branch
+  // falls back to the plain name.
+  let merge = await run(['--end-of-options', head, `refs/heads/${branch}`]);
+  if (merge.code === 128) {
+    merge = await run(['--end-of-options', head, branch]);
+  }
+  if (!mergeBaseAnswered(merge)) return null;
+  const sha = merge.stdout.trim();
+  const merged = merge.code === 0 && OBJECT_ID.test(sha) ? sha : null;
+  if (recorded === null || recorded === merged) return merged;
+
+  const isAncestor = async (ancestor: string, of: string): Promise<boolean | null> => {
+    const result = await run(['--is-ancestor', '--end-of-options', ancestor, of]);
+    return mergeBaseAnswered(result) ? result.code === 0 : null;
+  };
+  const onHead = await isAncestor(recorded, head);
+  if (onHead === null) return null;
+  if (!onHead) return merged;
+  if (merged === null) return recorded;
+  const headInBase = await isAncestor(head, merged);
+  if (headInBase === null) return null;
+  if (headInBase) return recorded;
+  const movedBack = await isAncestor(merged, recorded);
+  if (movedBack === null) return null;
+  return movedBack ? recorded : merged;
 }
 
 /** The regular files `rels` name in the tree of `commit`, by exact path: object id and size. A path
@@ -99,7 +144,7 @@ export interface ForkPointPersonasResult {
  */
 export async function readForkPointPersonas(args: {
   workerTree: string;
-  baseBranch: string;
+  baseBranch: string | ForkBase;
   projectAgentsDir: string;
   ids: readonly string[];
   policy: SecretMaskPolicy;

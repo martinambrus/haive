@@ -7,8 +7,14 @@ import { schema, type Database } from '@haive/database';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import {
+  decidedWorktreePath,
+  forkBaseOf,
+  loadTaskWorktreeDecision,
+  type ForkBase,
+} from '../../../repo/task-worktree.js';
 import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
-import { decidedWorktreePath, loadTaskWorktreeDecision } from '../../../repo/task-worktree.js';
+import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 
 /**
  * Commits that reached this repository without Haive making them.
@@ -123,11 +129,10 @@ async function hasCommit(cwd: string, sha: string): Promise<boolean | null> {
  */
 export async function resolveBranchPoint(
   worktreePath: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
 ): Promise<string | null> {
   if (baseBranch) {
-    const out = await git(worktreePath, ['merge-base', 'HEAD', baseBranch]);
-    const sha = out?.trim();
+    const sha = await resolveForkPoint(worktreePath, baseBranch);
     if (sha) return sha;
   }
   const head = await git(worktreePath, ['rev-parse', 'HEAD']);
@@ -260,7 +265,7 @@ export async function resolveExternalDrift(
 
   // 01-worktree-setup's own output carries the base branch; `tasks.worktree_path` is the
   // durable half and survives a Retry that nulls step output.
-  const baseBranch = wt?.baseBranch ?? repo?.branch ?? null;
+  const baseBranch = forkBaseOf(wt) ?? repo?.branch ?? null;
 
   const branchPoint = await resolveBranchPoint(worktreePath, baseBranch);
   if (!branchPoint) return empty('this repository has no resolvable git history');

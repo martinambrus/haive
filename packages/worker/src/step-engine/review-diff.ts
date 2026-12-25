@@ -20,6 +20,9 @@ import { taskSecretMaskPolicy } from '../queues/cli-exec/secret-mask.js';
 import { compileSecretMaskPolicy } from '../queues/cli-exec/secret-mask-policy.js';
 import { gitRun } from '../repo/git-exec.js';
 import { nestedRepositoryHead } from '../repo/nested-repository.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
+import { forkBaseOf, type ForkBase } from '../repo/task-worktree.js';
+import { resolveForkPoint } from '../orchestrator/fork-point-personas.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { collectImplementationFiles } from './steps/workflow/_impl-changes.js';
 import { loadDependencyPolicy } from './steps/workflow/_dependency-policy.js';
@@ -208,7 +211,7 @@ export async function readReviewDiff(
     const result = await gitRun(
       captureLimits.gitCwd ?? worktree,
       ['--no-optional-locks', ...args],
-      undefined,
+      STORED_OBJECTS_GIT_ENV,
       {
         signal: ctx.signal,
         maxBuffer: budget,
@@ -225,6 +228,21 @@ export async function readReviewDiff(
     }
     if (result.code !== 0) throw new Error('Git could not read the review change.');
     return result.stdout;
+  };
+  const readForkPoint = async (base: string | ForkBase) => {
+    checkHostCancellation(ctx);
+    const commit = await resolveForkPoint(captureLimits.gitCwd ?? worktree, base, {
+      signal: ctx.signal,
+      maxBuffer: REVIEW_METADATA_BYTES,
+      onResult: (result) => {
+        if (isResourceLimitError({ code: result.noExit }))
+          throw Object.assign(new Error('Git could not start due to a resource limit.'), {
+            code: result.noExit,
+          });
+      },
+    });
+    checkHostCancellation(ctx);
+    return commit;
   };
   try {
     const prefix = relUnder(ctx.repoPath, worktree);
@@ -275,11 +293,10 @@ export async function readReviewDiff(
       '01-worktree-setup',
       ctx.round,
     );
-    const baseBranch = (previous?.output as { baseBranch?: string } | null)?.baseBranch;
-    if (!baseBranch) return unavailable(scope, 'The task fork point is not recorded.');
-    const forkPoint = (await run(['merge-base', 'HEAD', baseBranch])).trim();
-    if (!/^[a-f0-9]{40,64}$/.test(forkPoint))
-      return unavailable(scope, 'The task fork point is unreadable.');
+    const forkBase = forkBaseOf(previous?.output);
+    if (!forkBase) return unavailable(scope, 'The task fork point is not recorded.');
+    const forkPoint = await readForkPoint(forkBase);
+    if (!forkPoint) return unavailable(scope, 'The task fork point is unreadable.');
     const dependencyPolicy = await hostCall(ctx, () =>
       loadDependencyPolicy(ctx, worktree, readLimits),
     );
@@ -290,8 +307,7 @@ export async function readReviewDiff(
         captureLimits.retainedContentBytes ?? REVIEW_RETAINED_CONTENT_BYTES,
         REVIEW_RETAINED_CONTENT_BYTES,
       );
-      const currentBase = (await run(['merge-base', 'HEAD', baseBranch])).trim();
-      if (currentBase !== forkPoint)
+      if ((await readForkPoint(forkBase)) !== forkPoint)
         throw new Error('The task fork point changed during collection.');
       const paths = [...scope.files].sort(compare);
       const named = await run(['diff', '--name-status', '-z', '--no-renames', forkPoint, '--']);

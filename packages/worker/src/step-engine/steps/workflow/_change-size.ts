@@ -13,6 +13,9 @@ import {
 import type { ChangeSizeSet, FileTexts, ChangeSizeCounter } from '@haive/shared/change-size';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { gitExec, gitRun } from '../../../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
+import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { collectImplementationFiles } from './_impl-changes.js';
 
@@ -99,8 +102,15 @@ export async function measureImplementationSize(
     try {
       const cwd = `/proc/self/fd/${dir.fd}`;
       const git = async (args: string[], maxBuffer = CHANGE_SIZE_LIMITS.maxBytes + 1) =>
-        (await gitExec(args, { cwd, signal: ctx.signal, timeout: limits.gitTimeoutMs, maxBuffer }))
-          .stdout;
+        (
+          await gitExec(args, {
+            cwd,
+            env: STORED_OBJECTS_GIT_ENV,
+            signal: ctx.signal,
+            timeout: limits.gitTimeoutMs,
+            maxBuffer,
+          })
+        ).stdout;
       const { headCommit } = options;
       // A commit pair names its own files; the collector describes the working tree.
       const set = headCommit
@@ -117,11 +127,15 @@ export async function measureImplementationSize(
         );
       if (!baseCommit) {
         const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
-        const baseBranch = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
-        if (!baseBranch) return unknownSize('Task base is unavailable.');
-        baseCommit = (
-          await git(['merge-base', '--end-of-options', headCommit ?? 'HEAD', baseBranch])
-        ).trim();
+        const base = forkBaseOf(setup?.output);
+        if (!base) return unknownSize('Task base is unavailable.');
+        const forked = await resolveForkPoint(cwd, base, {
+          head: headCommit ?? 'HEAD',
+          signal: ctx.signal,
+          timeout: limits.gitTimeoutMs,
+        });
+        if (!forked) throw new Error('Git could not read the task base.');
+        baseCommit = forked;
       }
       if (!validOid(baseCommit)) return unknownSize('Task base is unavailable.');
       // The review collector omits uncommitted deletions hidden by rename detection.
@@ -165,6 +179,7 @@ export async function measureImplementationSize(
         // gitExec returns strings; latin1 preserves each byte for strict UTF-8 validation.
         const data = await gitExec(['cat-file', 'blob', match[2]!], {
           cwd,
+          env: STORED_OBJECTS_GIT_ENV,
           signal: ctx.signal,
           timeout: limits.gitTimeoutMs,
           maxBuffer: CHANGE_SIZE_LIMITS.maxBytes + 1,

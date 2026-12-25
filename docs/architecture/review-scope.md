@@ -32,6 +32,33 @@ fix loop when upstream findings are present. Medium and low advisories never pig
 high or critical finding's automatic repair diagnosis. Review dimensions assess task behavior
 and existing project contracts; they do not mandate new translation or other subsystems.
 
+## Fork point
+
+`01-worktree-setup` records the task branch's base: the commit a new branch was cut from, or the
+merge base when it enters an existing one. It goes into the step's output as `baseCommit`, beside
+`baseBranch`, which every reader takes, and into `tasks.worktree_base_branch` and
+`worktree_base_commit`, which only 01 reads, so a Retry (which nulls the output) keeps the commit
+while the base branch is the same. Every fork-point read resolves through `resolveForkPoint`
+(`orchestrator/fork-point-personas.ts`) from `forkBaseOf` the 01 output, or `loadTaskForkBase` for
+the dispatcher and the claim refresh (`repo/task-worktree.ts`). It takes M, the merge base of HEAD
+and `refs/heads/<base>` (the plain name when no local branch has it, so a tag of the same name never
+wins), and answers:
+
+- M when there is no record (a task set up before migration 0267), when M is the record, when the
+  task branch no longer contains the record (rebased away), or when the base was merged or rebased
+  into the branch: its commits are then part of the base.
+- The record when the base branch no longer resolves, moved back or aside, or holds the whole task
+  branch (merged back, as on a task reopened after step 12). The merge base alone would answer with
+  older commits, or with HEAD and therefore no change. Once such a task commits again, M is what
+  the base holds, and the change is what came after it.
+- Nothing when a git call gives no answer.
+
+The reads of the change against the fork point use `STORED_OBJECTS_GIT_ENV`, so replace refs and
+grafts cannot move what they answer. One known limit: a person fast-forwarding the base into a task branch that has no
+commit of its own looks like a merge back, so the change then lists the base's commits too (more is
+reviewed, never less). `project-state/branch-revert.ts` computes its own merge base against the
+merge target and is not a task fork read.
+
 Every reviewing step (07a, 07b, 08a, 08b, 08c, 08c2, 08d) is scoped by ONE collector,
 `collectImplementationFiles` (`_impl-changes.ts`). It unions the fix target's agent-reported
 `filesTouched` (07's, or a pinned custom target's), the DAG issues' `filesModified`, the dirty worktree (`git status --porcelain -z`,
@@ -53,7 +80,8 @@ map omits the boundary itself: a measured set containing only nested repositorie
 empty scope, rather than a failed read that would run lint over the whole repository.
 
 A read that fails is never "no change". The committed half is read only against a real fork point: a
-base branch that is unrecorded or gone, or a `merge-base` that fails or outlives its bound, would
+base branch that is unrecorded, or gone with no recorded commit, or a `merge-base` that fails or
+outlives its bound, would
 otherwise diff against HEAD and, on a DAG task's clean tree, list nothing. Such a read, like a
 failed `git status`, sets the set's `scanError`: every reviewer's list then carries a COVERAGE
 paragraph saying it may miss files, the stored coverage carries `scanFailed`, and gate 2's
@@ -81,9 +109,8 @@ verdict is behavioural, so re-testing the failures exercises the fix whatever a 
 re-collects the change at its own detect, so gate 2's Browser testing row takes no mark.
 
 Each path carries the LINES this change wrote (`lines 12-18, 45`, `new file`, `deleted`,
-`no line changes (mode or rename only)`). Measured against the MERGE-BASE with the task's base
-branch, not HEAD, because the two execution paths commit differently and only the fork point
-covers both: single-agent work is still uncommitted at review time (the first commit is
+`no line changes (mode or rename only)`). Measured against the task's FORK POINT (above), not HEAD,
+because the two execution paths commit differently and only the fork point covers both: single-agent work is still uncommitted at review time (the first commit is
 `10-gate-3-commit`), while `dag-executor` commits every issue and merges it in, so a DAG task's
 tree is CLEAN by 07b and `git diff HEAD` reports nothing. `git diff <ref>` compares the WORKING
 TREE to that ref, so one call covers committed and uncommitted work together. Line numbers come

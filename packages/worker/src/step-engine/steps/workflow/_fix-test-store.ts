@@ -2,6 +2,7 @@ import { isLegacyTestEvidencePath } from './_test-paths.js';
 import { logger } from '@haive/shared';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { TAMPER_OBSERVE_ENABLED } from './_check-tamper.js';
 import { scanCheckTamper } from './_check-tamper-scan.js';
 import { retainTamperPass } from './_check-tamper-store.js';
@@ -440,7 +441,7 @@ export async function beginFixTestCapture(
   if (TAMPER_OBSERVE_ENABLED)
     try {
       const setup = await loadPreviousStepOutput(db, meta.taskId, '01-worktree-setup');
-      const base = (setup?.output as { baseBranch?: string } | null)?.baseBranch;
+      const base = forkBaseOf(setup?.output);
       if (base && meta.workspace) tamperForkPoint = await resolveForkPoint(meta.workspace, base);
     } catch (err) {
       logger.warn({ err }, 'check tamper fork point unavailable (non-fatal)');

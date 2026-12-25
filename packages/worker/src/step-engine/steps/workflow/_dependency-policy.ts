@@ -8,6 +8,7 @@ import {
 import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../../../repo/git-exec.js';
 import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -188,17 +189,14 @@ export async function loadDependencyPolicy(
     '01-worktree-setup',
     options.maxRound,
   );
-  const worktree = previous?.output as {
-    baseBranch?: string;
-    sandboxWorktreePath?: string;
-  } | null;
-  const baseBranch = worktree?.baseBranch;
+  const worktree = previous?.output as { sandboxWorktreePath?: string } | null;
+  const base = forkBaseOf(worktree);
   const gitCwd = options.gitCwd ?? workspace;
   const onResult = (result: GitRunResult): void =>
     preserveResourceError(result, options.propagateResourceErrors);
   let baseline: string | null = null;
-  if (baseBranch) {
-    baseline = await resolveForkPoint(gitCwd, baseBranch, { signal: options.signal, onResult });
+  if (base) {
+    baseline = await resolveForkPoint(gitCwd, base, { signal: options.signal, onResult });
   } else {
     // The task's own commits can be in HEAD, so it grants no ownership.
     const head = await gitRun(
@@ -217,7 +215,7 @@ export async function loadDependencyPolicy(
     options.denyContent?.(p),
   );
   const ownership =
-    !baseBranch || withheldPaths.includes(OWNERSHIP_POLICY_PATH)
+    !base || withheldPaths.includes(OWNERSHIP_POLICY_PATH)
       ? null
       : await readBaseline(
           gitCwd,
