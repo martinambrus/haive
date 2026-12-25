@@ -327,8 +327,6 @@ export async function replaceHaiveSkill(
         ),
         repaired: true,
       });
-    }
-    for (const place of places) {
       if (!place.moved) continue;
       if (await removeChecked(repoPath, place.aside, id, '', accepted)) {
         place.moved = false;

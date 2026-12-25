@@ -15,8 +15,12 @@ import {
 } from '../src/step-engine/steps/onboarding/09_6-skill-verification.js';
 
 vi.mock('../src/step-engine/_parallel-cap.js', () => ({ resolveParallelCap: async () => 2 }));
-/** Runs before each `lstatNoFollow`: a person saving a file while the step works. */
-const hooks = vi.hoisted(() => ({ beforeStat: async (_rel: string): Promise<void> => {} }));
+/** Run before each `lstatNoFollow` and `renameNoFollow` the step makes: a person saving a file while
+ *  it works, or a write that fails. */
+const hooks = vi.hoisted(() => ({
+  beforeStat: async (_rel: string): Promise<void> => {},
+  beforeRename: (_from: string): void => {},
+}));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@haive/shared/fs-safe')>();
   return {
@@ -24,6 +28,10 @@ vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
     lstatNoFollow: async (...args: Parameters<typeof actual.lstatNoFollow>) => {
       await hooks.beforeStat(args[1]);
       return actual.lstatNoFollow(...args);
+    },
+    renameNoFollow: async (...args: Parameters<typeof actual.renameNoFollow>) => {
+      hooks.beforeRename(args[1]);
+      return actual.renameNoFollow(...args);
     },
   };
 });
@@ -98,6 +106,7 @@ describe('skill repair rewrites only skills Haive wrote (T938)', () => {
 
   afterEach(async () => {
     hooks.beforeStat = async () => {};
+    hooks.beforeRename = () => {};
     await rm(repo, { recursive: true, force: true });
   });
 
@@ -353,6 +362,23 @@ describe('skill repair rewrites only skills Haive wrote (T938)', () => {
       'gen Repaired',
     );
     expect((out as { degradedNote?: string }).degradedNote).toContain('saved while Repair ran');
+  });
+
+  it('records each mirror as it lands, so a later failure leaves none unrecorded', async () => {
+    await haiveSkill('gen');
+    const detected = await skillRepairStep.detect!(ctx());
+    hooks.beforeRename = (from) => {
+      if (from.startsWith('.gemini/skills/.gen.haive-new-')) throw new Error('disk full');
+    };
+    await expect(apply(detected, ['gen'])).rejects.toThrow('disk full');
+    const recorded = fake
+      .rows(schema.taskEvents)
+      .map((row) => row.payload as { dirs: string[]; repaired?: boolean })
+      .filter((payload) => payload.repaired);
+    expect(recorded.map((payload) => payload.dirs)).toEqual([['.claude/skills']]);
+    expect(await readdir(join(repo, '.claude/skills'))).toEqual(['gen']);
+    expect(await readdir(join(repo, '.gemini/skills'))).toEqual(['gen']);
+    expect(await readFile(join(repo, '.gemini/skills/gen/SKILL.md'), 'utf8')).toBe(BROKEN);
   });
 
   it('completes an apply re-run over the bytes its first run wrote', async () => {
