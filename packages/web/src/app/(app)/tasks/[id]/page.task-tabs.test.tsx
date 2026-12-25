@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   hold: null as Promise<unknown> | null,
   load: vi.fn(),
   fetches: [] as string[],
+  providers: [] as unknown[],
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: h.route }),
@@ -81,6 +82,7 @@ beforeEach(() => {
   h.loaded = true;
   h.hold = null;
   h.fetches = [];
+  h.providers = [];
   seen.length = 0;
   mounted.length = 0;
   unmounted.length = 0;
@@ -106,7 +108,7 @@ beforeEach(() => {
       ok: true,
       status: 200,
       json: async () => ({
-        providers: [],
+        providers: h.providers,
         events: [],
         claims: [],
         categories: [],
@@ -258,4 +260,11 @@ it.each(['missing-export', 'throw', 'import'])(
 it('keeps server output deterministic and never loads a tab during the initial render', () => {
   expect(renderToString(<TaskDetailPage />)).toBe(renderToString(<TaskDetailPage />));
   expect(h.load).not.toHaveBeenCalled();
+});
+it('says in the Terminal tab that git commands that write fail there', async () => {
+  h.status = 'failed';
+  h.providers = [{ id: 'p1', name: 'codex', label: 'Codex', enabled: true }];
+  await render();
+  await click('Terminal');
+  expect(container.textContent).toContain('Git commands that write (commit, checkout) fail here.');
 });

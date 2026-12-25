@@ -23,10 +23,11 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
-async function setup() {
+async function setup(baseBranch?: string) {
   const { repo, cleanup } = await repoFixture();
   cleanups.push(cleanup);
-  const ctx = gateContext(repo);
+  // With a base branch the task has a worktree of its own.
+  const ctx = gateContext(repo, baseBranch);
   ctx.logger.warn = vi.fn();
   return { repo, ctx };
 }
@@ -222,7 +223,7 @@ it('keeps a competing commit when HEAD moves after preview validation', async ()
 it.each(['unreadable', 'truncated'] as const)(
   'allows finishing without committing when the preview is %s',
   async (kind) => {
-    const { repo, ctx } = await setup();
+    const { repo, ctx } = await setup('main');
     const head = await git(repo, ['rev-parse', 'HEAD']);
     if (kind === 'truncated') {
       await Promise.all(
@@ -242,7 +243,11 @@ it.each(['unreadable', 'truncated'] as const)(
     expect(form.fields.some((field) => field.id === 'commit')).toBe(false);
     expect(form.fields.some((field) => field.id === 'commitMessage')).toBe(false);
     expect(JSON.stringify(form)).toMatch(/preview.*unavailable/i);
-    expect(JSON.stringify(form)).toMatch(/terminal/i);
+    expect(form.fields.find((field) => field.id === 'commitPreviewUnavailable')).toMatchObject({
+      body: expect.stringMatching(
+        /cannot be committed here\. Finishing discards uncommitted edits in the task worktree\.$/,
+      ),
+    });
     if (kind === 'truncated') expect(JSON.stringify(form)).toMatch(/not all.*shown/i);
     expect(
       await runAppReadyStep.apply(ctx, {
@@ -373,3 +378,13 @@ it.each(['put-back', 'push'] as const)(
     expect(await git(repo, ['ls-files', '-s'])).toBe(index);
   },
 );
+
+it('says nothing about discarding edits when the task has no worktree', async () => {
+  const { repo, ctx } = await setup();
+  await writeFileNoFollow(repo, 'a.txt', 'session edit');
+  vi.spyOn(commitDiff, 'buildCommitDiffArtifact').mockRejectedValue(new Error('diff unavailable'));
+  const form = runAppReadyStep.form!(ctx, await runAppReadyStep.detect!(ctx))!;
+  expect(form.fields.find((field) => field.id === 'commitPreviewUnavailable')).toMatchObject({
+    body: expect.stringMatching(/cannot be committed here\.$/),
+  });
+});

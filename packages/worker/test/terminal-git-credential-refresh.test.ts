@@ -31,7 +31,11 @@ vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveTaskSandboxWorkdir: vi.fn(async () => '/haive/workdir'),
 }));
 vi.mock('../src/queues/cli-exec/gitfile-mask.js', () => ({
-  repoGitDataBoundary: vi.fn(async () => ({ mounts: [] })),
+  lookupInRepoMount: vi.fn(async () => ({ entry: null })),
+  repoGitDataBoundary: vi.fn(async () => ({ mounts: [], masks: [] })),
+}));
+vi.mock('../src/queues/cli-exec/worktrees-boundary.js', () => ({
+  worktreesBoundary: async () => [],
 }));
 vi.mock('../src/terminal/terminal-container.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/terminal/terminal-container.js')>()),

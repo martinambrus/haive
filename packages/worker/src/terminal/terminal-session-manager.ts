@@ -5,6 +5,7 @@ import {
 } from '../repo/interactive-checkout.js';
 import { pinnedTaskStepIds } from '@haive/shared/modularity';
 import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
 import { Duplex } from 'node:stream';
 import Docker from 'dockerode';
 import { and, eq } from 'drizzle-orm';
@@ -38,7 +39,13 @@ import {
   resolveTaskSandboxWorkdir,
 } from '../queues/cli-exec-queue.js';
 import type { DockerVolumeMount } from '../sandbox/docker-runner.js';
-import { repoGitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
+import {
+  lookupInRepoMount,
+  repoGitDataBoundary,
+  type GitDataBoundary,
+} from '../queues/cli-exec/gitfile-mask.js';
+import { containerRepoBoundary, mountsIdentity } from '../sandbox/runner-mounts.js';
+import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { McpServerSpec } from '../sandbox/mcp-config.js';
 import { buildDefaultMcpServers } from '../sandbox/mcp-config.js';
@@ -51,6 +58,34 @@ const log = logger.child({ module: 'terminal-session-manager' });
 
 const TMUX_SESSION = 'haive-task';
 const STOP_WAIT_MS = 5_000;
+
+/** A task shell's mounts match the agent sandbox: the boundary of the repository root, and the
+ *  worktree the shell starts in writable, with its own boundary. */
+async function taskShellMounts(
+  repoMount: DockerVolumeMount,
+  ptyWorkingDir: string,
+  hasRepo: boolean,
+): Promise<GitDataBoundary & { identity: string }> {
+  const root = await containerRepoBoundary(repoMount, { hasRepo });
+  const { source, subpath } = repoMount;
+  const rel = posix.relative(SANDBOX_WORKDIR, ptyWorkingDir);
+  if (hasRepo && subpath && rel.startsWith(`${WORKTREE_SUBDIR}/`)) {
+    const { entry } = await lookupInRepoMount(subpath, rel);
+    if (entry?.kind === 'directory') {
+      const own = { source, target: ptyWorkingDir, subpath: `${subpath}/${rel}` };
+      const inner = await repoGitDataBoundary(own, { hasWorktree: false, hasRepo });
+      const boundary = {
+        mounts: [...root.mounts, own, ...inner.mounts],
+        masks: [...root.masks, ...inner.masks],
+      };
+      // A recreated directory can take over the inode number, so the birth time is in too. The
+      // device number is not: it can change on remount.
+      const { ino, birthtimeMs } = entry.stats;
+      return { ...boundary, identity: mountsIdentity(boundary, `${rel}:${ino}:${birthtimeMs}`) };
+    }
+  }
+  return { ...root, identity: mountsIdentity(root) };
+}
 
 interface SessionState {
   sessionId: string;
@@ -374,7 +409,7 @@ export class TerminalSessionManager {
 
     let scopeId: string;
     let repoMount: DockerVolumeMount | null;
-    let nestedMounts: DockerVolumeMount[] = [];
+    let taskHasRepo = false;
     let mcpServers: McpServerSpec[];
 
     if (scope === 'repo') {
@@ -448,17 +483,7 @@ export class TerminalSessionManager {
         hasRepo: task.repositoryId != null,
         hasGitDirectory: await resolveRepoGitDirectory(this.db, task.repositoryId, req.userId),
       });
-      // A task shell is mounted at the repository ROOT, where a real `.git` directory exposes
-      // `.git/hooks` and `.git/config` to host-side git. The shell's own git still
-      // reads it, and the PTY starts in the worktree, where git could not work anyway (its
-      // gitfile names a host path that exists in no container). The REPO shell keeps its
-      // writable `.git`: committing and pushing from there is what it is for.
-      nestedMounts = (
-        await repoGitDataBoundary(repoMount, {
-          hasWorktree: false,
-          hasRepo: task.repositoryId != null,
-        })
-      ).mounts;
+      taskHasRepo = task.repositoryId != null;
       scopeId = taskId;
     }
 
@@ -477,6 +502,13 @@ export class TerminalSessionManager {
     const ptyWorkingDir =
       scope === 'task' ? await resolveTaskSandboxWorkdir(this.db, scopeId) : SANDBOX_WORKDIR;
 
+    // A task shell is mounted at the repository ROOT and starts in the task's worktree, with the
+    // mounts an agent sandbox gets: the repository's `.git` and the other worktrees read-only, and
+    // an empty file over the worktree's own `.git`. The REPO shell keeps its writable `.git`:
+    // committing and pushing from there is what it is for.
+    const shellMounts =
+      scope === 'task' ? await taskShellMounts(repoMount, ptyWorkingDir, taskHasRepo) : null;
+
     const ensureKey = terminalSessionKey(req.userId, scope, scopeId, providerId);
     let ensurePromise = this.ensureInFlight.get(ensureKey);
     if (!ensurePromise) {
@@ -488,7 +520,9 @@ export class TerminalSessionManager {
         scopeId,
         providerId,
         repoMount,
-        nestedMounts,
+        nestedMounts: shellMounts?.mounts ?? [],
+        masks: shellMounts?.masks,
+        mountsIdentity: shellMounts?.identity,
         mcpServers,
         providerEnv,
         trustedWorkdirs: [SANDBOX_WORKDIR, ptyWorkingDir],

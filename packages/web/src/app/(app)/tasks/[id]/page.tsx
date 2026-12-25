@@ -3047,7 +3047,8 @@ function TerminalTab({
           </select>
         </label>
         <span className="text-[10px] text-neutral-500">
-          Shell runs inside the same sandbox image used for CLI execs.
+          Shell runs inside the same sandbox image used for CLI execs. Git commands that write
+          (commit, checkout) fail here.
         </span>
       </div>
       {selectedCliProviderId && usableProviders.some((p) => p.id === selectedCliProviderId) && (

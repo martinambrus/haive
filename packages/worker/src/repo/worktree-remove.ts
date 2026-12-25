@@ -145,9 +145,8 @@ export async function removeWorktreeDir(
 
   if (repoRoot) {
     // A CLI agent can repoint the gitfile at a container-side path, which leaves git unable to
-    // resolve the worktree. Repair it — but only when it IS a regular file: cli-exec masks it
-    // read-only while the terminal and IDE containers do not, so a link or a directory can sit
-    // there, and `git worktree repair` would then act on whatever that names.
+    // resolve the worktree. Repair it — but only when it IS a regular file: a link or a directory
+    // can sit there, and `git worktree repair` would then act on whatever that names.
     const gitfile = await lstatNoFollow(split.anchor, `${split.rel}/.git`);
     if (gitfile?.kind === 'file') {
       await gitExec(['-C', repoRoot, 'worktree', 'repair', worktreePath]).catch(() => undefined);

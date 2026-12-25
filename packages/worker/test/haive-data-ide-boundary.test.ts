@@ -70,6 +70,8 @@ describe('the repository editor is a human surface', () => {
     const repos = volumeName(SHARED_VOLUME.repos);
     expect(args.filter((_arg, index) => args[index - 1] === '--mount')).toEqual([
       `type=volume,source=${repos},destination=/workspace/.git,volume-subpath=${SUBPATH}/.git,volume-nocopy=true,readonly`,
+      `type=volume,source=${repos},destination=/workspace/.haive,volume-subpath=${SUBPATH}/.haive,volume-nocopy=true`,
+      `type=volume,source=${repos},destination=/workspace/.haive/worktrees,volume-subpath=${SUBPATH}/.haive/worktrees,volume-nocopy=true,readonly`,
       `type=volume,source=${repos},destination=/workspace,volume-subpath=${SUBPATH},volume-nocopy=true`,
     ]);
   });
