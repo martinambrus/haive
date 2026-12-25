@@ -12,6 +12,7 @@ import {
   checkPromptSteps,
   customTaskTypeCreateSchema,
   derivedTaskTypeCreateSchema,
+  derivePromptStepComposable,
   mergePromptStepCatalog,
   parsePromptSteps,
   publicTaskTypeSchema,
@@ -307,8 +308,9 @@ adminTaskTypeRoutes.post('/preview', async (c) => {
 // Largest stock path is 58 steps (full workflow plus environment prelude).
 // 256 leaves over four times that size for custom drafts. Only projection is capped.
 export const MAX_PORT_DRAFT_STEPS = 256;
-// Only identity/labels affect prompt ports today; templates, tools, defaults and
-// other execution/save constraints are deliberately outside this read-only boundary.
+// A prompt step brings its label and role declarations; templates, tools, defaults and other
+// execution/save constraints are deliberately outside this read-only boundary. A declaration
+// still being typed is left out instead of refusing the whole preview.
 const portDraftFields = z.object({
   dataRoleBindings: dataRoleBindingsSchema.optional(),
   slug: z.string(),
@@ -317,6 +319,9 @@ const portDraftFields = z.object({
       z.string(),
       promptStepEntrySchema.pick({ slug: true }).extend({
         title: z.string().optional(),
+        consumesRoles: promptStepEntrySchema.shape.consumesRoles.catch(undefined),
+        providesRoles: promptStepEntrySchema.shape.providesRoles.catch(undefined),
+        outputMode: promptStepEntrySchema.shape.outputMode.catch(undefined),
       }),
     )
     .optional(),
@@ -341,16 +346,15 @@ function portDraftCatalog(catalog: Catalog, body: z.infer<typeof portDraftFields
     composable: new Map(catalog.composable),
   };
   for (const entry of Object.values(body.promptSteps ?? {})) {
-    const stepId = promptStepId(body.slug, entry.slug);
-    own.stepIds.add(stepId);
-    own.composable.set(stepId, {
-      stepId,
-      label: entry.title || stepId,
-      group: 'build',
-      dispatchesCli: true,
-      requires: [],
-      provides: [],
-    });
+    // The same derivation Save and admission use. Capabilities only shape composition
+    // requirements, which a port projection does not read.
+    const composable = derivePromptStepComposable(
+      { ...entry, capabilities: [], title: entry.title || promptStepId(body.slug, entry.slug) },
+      body.slug,
+      body.requiresRepository ?? true,
+    );
+    own.stepIds.add(composable.stepId);
+    own.composable.set(composable.stepId, composable);
   }
   return own;
 }
@@ -416,7 +420,7 @@ adminTaskTypeRoutes.get('/:slug/ports', async (c) => {
     return c.json(
       projectPortCandidates(
         diagnostics.candidates,
-        catalog,
+        mergePromptStepCatalog(catalog, row),
         dataRoleBindingsSchema.parse(row.dataRoleBindings ?? []),
       ),
     );

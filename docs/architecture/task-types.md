@@ -1364,6 +1364,9 @@ Clear binding actions remain usable, even after a module or input disappears or 
 Draft port projection alone caps static lists at
 `MAX_PORT_DRAFT_STEPS` (256), over four times the 59-step stock workflow (including the environment
 prelude). Invalid or reserved in-progress editor slugs use a projection-only placeholder.
+A draft prompt step contributes its title and role declarations through
+`derivePromptStepComposable`, the derivation Save and admission use; a declaration still being
+typed is left out rather than refusing the preview.
 Ports show role, exact contract version, authorship, optionality and
 wired/ambiguous/dangling/optional-absent state from the shared pure `validatePortEdges`.
 The validator indexes earlier producers by role and exact contract once, with work linear
