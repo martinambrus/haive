@@ -1,3 +1,4 @@
+import type { ProviderFatalClass } from '@haive/shared/step';
 import {
   CLI_AUTH_BUSY,
   CLI_AUTH_PROBE_UNKNOWN,
@@ -226,14 +227,7 @@ export function cliTimeoutBudgetMinutes(errorMessage: string | null | undefined)
 /* Fatal (non-retryable) provider failures                             */
 /* ------------------------------------------------------------------ */
 
-/** A provider-level failure that will NOT recover within this task run, so
- *  retrying or escalating (DAG advisor/replanner, merge-fix loop) only burns
- *  more doomed CLI calls. The right reaction is to fail the task fast; the user
- *  retries (existing Retry resumes the failed step) once the provider is back.
- *  - rate_limit: 429 / quota / weekly-or-monthly usage limit exhausted.
- *  - auth:       persistent 401/403 — credentials invalid/expired, re-auth needed.
- *  - server_error: provider 5xx / overloaded / service unavailable. */
-export type ProviderFatalClass = 'rate_limit' | 'auth' | 'server_error' | 'content_filter';
+export type { ProviderFatalClass };
 
 /** A field of the claude-family stream-json contract, not wording: the top-level `error` code
  *  the binary stamps on an assistant event it authored for an API failure. Compared exactly,
