@@ -1,4 +1,5 @@
 import postgres from 'postgres';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const logged = vi.hoisted(() => ({ warn: vi.fn() }));
@@ -6,7 +7,11 @@ vi.mock('@haive/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared')>()),
   logger: { child: () => ({ warn: logged.warn, info: () => {} }) },
 }));
-import { ensureRagSchema } from '../src/step-engine/steps/onboarding/_rag-connection.js';
+import {
+  ensureRagSchema,
+  indexableChunks,
+  RAG_INDEX_KEY_MAX_BYTES,
+} from '../src/step-engine/steps/onboarding/_rag-connection.js';
 import {
   ACCENT_TSV_SENTINEL,
   IDENTIFIER_TSV_SENTINEL,
@@ -526,4 +531,53 @@ describe.skipIf(!ADMIN_URL)('the identifier backfill against Postgres', () => {
     expect(await whole('legacy'), 'the legacy row').toBe(true);
     expect([await xmin('prose'), await xmin('legacy')]).toEqual(before);
   }, 30_000);
+
+  it('takes a row at the index key limit and refuses one past the btree row size', async () => {
+    await ensureRagSchema(conn);
+    const repositoryId = randomUUID();
+    const text = (bytes: number) => randomBytes(bytes).toString('base64url').slice(0, bytes);
+    const put = (total: number) =>
+      pg.unsafe(
+        `INSERT INTO ai_rag_embeddings
+           (repository_id, source_type, source_path, section_id, content, vector)
+         VALUES ($1, 'code', $2, $3, 'x', $4::vector)`,
+        [repositoryId, text(2000), text(total - 2000), `[${Array(8).fill(0.1).join(',')}]`],
+      );
+    try {
+      await put(RAG_INDEX_KEY_MAX_BYTES);
+      await expect(put(2_700)).rejects.toMatchObject({ code: '54000' });
+    } finally {
+      await pg.unsafe(`DELETE FROM ai_rag_embeddings WHERE repository_id = $1`, [repositoryId]);
+    }
+  }, 30_000);
+});
+
+describe('indexableChunks', () => {
+  const chunk = (sectionId: string) => ({ sectionId });
+
+  it('keeps a chunk at the limit and drops one a byte over, logging once', () => {
+    const logger = { warn: vi.fn() };
+    const kept = indexableChunks(
+      'ab',
+      [chunk('x'.repeat(8)), chunk('x'.repeat(9)), chunk('y'.repeat(9))],
+      logger,
+      10,
+    );
+    expect(kept).toEqual([chunk('x'.repeat(8))]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls[0]![0]).toMatchObject({ file: 'ab', pathBytes: 2, skipped: 2 });
+  });
+
+  it('counts bytes, not characters', () => {
+    const logger = { warn: vi.fn() };
+    expect(indexableChunks('ab', [chunk('é'.repeat(4))], logger, 10)).toHaveLength(1);
+    expect(indexableChunks('ab', [chunk('é'.repeat(5))], logger, 10)).toHaveLength(0);
+  });
+
+  it('logs nothing when every chunk fits', () => {
+    const logger = { warn: vi.fn() };
+    expect(indexableChunks('ab', [chunk('a')], logger)).toEqual([chunk('a')]);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(RAG_INDEX_KEY_MAX_BYTES).toBe(2_600);
+  });
 });

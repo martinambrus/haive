@@ -751,3 +751,37 @@ it('fix2 L4 preserves the repository owner gateway path in the population form s
   );
   expect(form?.description).toContain(`Ollama: reachable at ${target}`);
 });
+
+describe('onboarding populate and the index row limit', () => {
+  it('skips a chunk whose path and section name exceed it, and stores the rest', async () => {
+    const rel = `${Array(8).fill('d'.repeat(255)).join('/')}/${'f'.repeat(252)}.ts`;
+    expect(Buffer.byteLength(rel)).toBe(2303);
+    const long = `l${'o'.repeat(399)}`;
+    const pad = 'const value = 1;\n'.repeat(20);
+    await mkdir(join(root, dirname(rel)), { recursive: true });
+    await writeFile(
+      join(root, rel),
+      `export function ${long}() {\n${pad}}\n\nexport function brief() {\n${pad}}\n`,
+    );
+    const pg = (conn as { pg: { unsafe: (q: string, p?: unknown[]) => Promise<unknown> } }).pg;
+    const unsafe = pg.unsafe;
+    pg.unsafe = async (query, params = []) => {
+      if (
+        query.includes('INSERT INTO') &&
+        Buffer.byteLength(params[3] as string) + Buffer.byteLength(params[4] as string) > 2665
+      )
+        throw Object.assign(new Error('index row size exceeds'), { code: '54000' });
+      return unsafe(query, params);
+    };
+    const warn = vi.fn();
+    ctx.logger.warn = warn;
+    await populate(detected({ kbFiles: [], codeFiles: [{ relPath: rel, sizeBytes: 0 }] }));
+    const stored = [...rows.values()].map((r) => String(r.params[4]));
+    expect(stored.some((id) => id.includes('brief'))).toBe(true);
+    expect(stored.some((id) => id.includes(long))).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ file: rel, skipped: 1 }),
+      expect.stringContaining('RAG index row limit'),
+    );
+  });
+});
