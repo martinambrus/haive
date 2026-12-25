@@ -1,4 +1,4 @@
-import { CODEX_AUTO_COMPACT } from '@haive/shared';
+import { CODEX_AUTO_COMPACT, configArgValue, normalizeCliArgsArray } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import type {
   CliCommandSpec,
@@ -72,6 +72,38 @@ const CODEX_APP_SERVER_ARGS: readonly string[] = [
   ...CODEX_PROJECT_DOC_LIMIT,
 ];
 
+/** The base URL a codex key row is routed to, or null when it is not routed.
+ *
+ *  Codex reads neither OPENAI_BASE_URL nor the OPENAI_API_KEY Haive sets. MEASURED on 0.149.1 and
+ *  0.180.0 against a local gateway with no network: `codex exec` reads CODEX_API_KEY beside
+ *  `openai_base_url`, but `codex app-server` does not, and sends a stored ChatGPT login to the
+ *  gateway instead. A model provider of the row's own with `env_key` sends the key alone in both,
+ *  never the login, and refuses the run when the key is missing. */
+export function codexGatewayUrl(
+  provider: CliProviderRecord,
+  env: Record<string, string> | null | undefined,
+): string | null {
+  const url = env?.OPENAI_BASE_URL?.trim();
+  if (provider.authMode !== 'api_key' || !url) return null;
+  // A row that names its own model provider keeps it.
+  const own = configArgValue(normalizeCliArgsArray(provider.cliArgs ?? []), 'model_provider');
+  return own === undefined ? url : null;
+}
+
+/** The `-c` overrides that route a run to `url`, with the key read from `keyEnv`. */
+function codexGatewayArgs(url: string | null, keyEnv: string): string[] {
+  if (url === null) return [];
+  const table = 'model_providers.haive_gateway';
+  return [
+    'model_provider="haive_gateway"',
+    `${table}.name="Haive gateway"`,
+    // A JSON string is a TOML basic string.
+    `${table}.base_url=${JSON.stringify(url)}`,
+    `${table}.env_key="${keyEnv}"`,
+    `${table}.requires_openai_auth=false`,
+  ].flatMap((setting) => ['-c', setting]);
+}
+
 export class CodexAdapter extends BaseCliAdapter {
   readonly providerName = 'codex' as const;
   readonly defaultExecutable = 'codex';
@@ -117,6 +149,8 @@ export class CodexAdapter extends BaseCliAdapter {
     const execPolicy = this.resolvePolicy('codex-exec', opts);
     const appPolicy = opts.steeringMode ? this.resolvePolicy('codex-app-server', opts) : null;
     const effort = execPolicy?.effort ?? this.resolveEffortLevel(provider, opts);
+    const env = this.mergedEnv(provider, opts);
+    const gateway = codexGatewayArgs(codexGatewayUrl(provider, env), this.apiKeyEnvName);
     if (opts.steeringMode) {
       return {
         command: this.resolveExecutable(provider),
@@ -125,8 +159,9 @@ export class CodexAdapter extends BaseCliAdapter {
           ...CODEX_APP_SERVER_ARGS,
           ...(appPolicy?.webDenied ? CODEX_WEB_DENIED : []),
           ...this.autoCompactArgs(provider),
+          ...gateway,
         ]),
-        env: this.mergedEnv(provider, opts),
+        env,
         cwd: opts.cwd,
         outputFormat: 'codex-app-server',
         steerable: true,
@@ -134,7 +169,10 @@ export class CodexAdapter extends BaseCliAdapter {
           prompt,
           model: appPolicy?.model ?? provider.model ?? null,
           effort,
-          execArgs: this.mergedArgs(provider, this.execBaseArgs(provider, effort, execPolicy)),
+          execArgs: this.mergedArgs(
+            provider,
+            this.execBaseArgs(provider, effort, gateway, execPolicy),
+          ),
           ...(execPolicy ? { execTransportPolicy: execPolicy.stamp } : {}),
         },
         ...(appPolicy ? { transportPolicy: appPolicy.stamp } : {}),
@@ -148,11 +186,11 @@ export class CodexAdapter extends BaseCliAdapter {
       command: this.resolveExecutable(provider),
       autoCompactLever: this.autoCompactWindow,
       args: this.mergedArgs(provider, [
-        ...this.execBaseArgs(provider, effort, execPolicy),
+        ...this.execBaseArgs(provider, effort, gateway, execPolicy),
         ...delivery.argv,
       ]),
       ...(delivery.stdinPrompt ? { stdinPrompt: delivery.stdinPrompt } : {}),
-      env: this.mergedEnv(provider, opts),
+      env,
       cwd: opts.cwd,
       outputFormat: 'codex-jsonl',
       ...(execPolicy ? { transportPolicy: execPolicy.stamp } : {}),
@@ -164,6 +202,7 @@ export class CodexAdapter extends BaseCliAdapter {
   private execBaseArgs(
     provider: CliProviderRecord,
     effort: string | null,
+    gateway: readonly string[],
     policy: ResolvedTransportPolicy | null = null,
   ): string[] {
     // Codex expects reasoning effort as a `codex exec -c key=value` override,
@@ -200,6 +239,7 @@ export class CodexAdapter extends BaseCliAdapter {
       ...reasoningArgs,
       ...webArgs,
       ...this.autoCompactArgs(provider),
+      ...gateway,
       ...modelArgs,
       '--skip-git-repo-check',
     ];

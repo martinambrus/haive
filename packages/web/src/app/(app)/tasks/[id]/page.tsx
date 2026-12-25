@@ -3546,6 +3546,7 @@ function HeaderUsageChip({
       providerId: primaryId,
       providerName: row?.name ?? null,
       providerAuthMode: row?.authMode,
+      providerEnvVars: row?.envVars,
       snapshots,
     });
     if (state.kind !== 'fault') return null;

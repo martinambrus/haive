@@ -2092,13 +2092,15 @@ async function recordFailedStepHint(
   if (outage) {
     let providerName: string | undefined;
     let providerAuthMode: string | undefined;
+    let providerEnvVars: Record<string, string> | null | undefined;
     if (outage.cliProviderId) {
       const prov = await db.query.cliProviders.findFirst({
         where: eq(schema.cliProviders.id, outage.cliProviderId),
-        columns: { name: true, authMode: true },
+        columns: { name: true, authMode: true, envVars: true },
       });
       providerName = prov?.name ?? undefined;
       providerAuthMode = prov?.authMode;
+      providerEnvVars = prov?.envVars;
     }
     try {
       await writeStepHint(db, failedRow, failedTask, {
@@ -2131,7 +2133,7 @@ async function recordFailedStepHint(
       watchMode !== 'off' &&
       outage.reason === 'rate_limit' &&
       outage.cliProviderId &&
-      hasUsageWindow(providerName, providerAuthMode)
+      hasUsageWindow(providerName, providerAuthMode, providerEnvVars)
     ) {
       // Rate limit: capture the window the task is blocked until (latest reset over the
       // exhausted windows) so the poller can fire on the authoritative vendor reset,

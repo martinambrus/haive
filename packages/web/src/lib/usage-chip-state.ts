@@ -38,6 +38,7 @@ export function resolveUsageChipState(args: {
   providerId: string | null;
   providerName: CliProviderName | null;
   providerAuthMode?: 'subscription' | 'api_key';
+  providerEnvVars?: Readonly<Record<string, string>> | null;
   snapshots: readonly UsageWindowSnapshot[] | null;
 }): UsageChipState {
   const { providerId, providerName, snapshots } = args;
@@ -52,7 +53,7 @@ export function resolveUsageChipState(args: {
     // never got a reading for this provider — not signed in, or never polled — a fault a user
     // can act on. For any other CLI it is the normal permanent state, stated rather than left
     // blank so the header keeps a line where the bars were on the previous step's CLI.
-    if (hasUsageWindow(providerName, args.providerAuthMode))
+    if (hasUsageWindow(providerName, args.providerAuthMode, args.providerEnvVars))
       return { kind: 'fault', fault: 'not_connected' };
     // Which CLI this is has not been established yet (the provider list loads after the task),
     // so there is nothing to make a claim about. Blank, not "no meter" — the latter would be a

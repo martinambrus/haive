@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { resolveCliAuthUserVolumeName } from '@haive/shared';
@@ -14,9 +15,18 @@ const docker = vi.hoisted(() => {
   const holders = new Set<string>();
   /** The mounts each container was run with. */
   const runs: Array<{ source: string; kind?: string }> = [];
+  /** Each command run, and what a `codex exec` one answers. */
+  const commands: Array<{ cmd: string[]; env?: Record<string, string> }> = [];
+  const answer = { exitCode: 0, stdout: '', stderr: '' };
   const runner = {
-    async run(opts?: { cmd: string[]; mounts?: Array<{ source: string; kind?: string }> }) {
+    async run(opts?: {
+      cmd: string[];
+      env?: Record<string, string>;
+      mounts?: Array<{ source: string; kind?: string }>;
+    }) {
       runs.push(...(opts?.mounts ?? []));
+      if (opts) commands.push({ cmd: opts.cmd, env: opts.env });
+      if (opts?.cmd.includes('exec')) return { ...answer, durationMs: 1, timedOut: false };
       const reads = opts?.cmd[2]?.includes('cat "/vol/') && holders.has(opts.mounts![0]!.source);
       const stdout = reads ? '{}' : '';
       return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false };
@@ -45,7 +55,7 @@ const docker = vi.hoisted(() => {
       return { ok: true, removed: [], stderr: '' };
     },
   };
-  return { volumes, inUse, removed, created, holders, runs, runner };
+  return { volumes, inUse, removed, created, holders, runs, commands, answer, runner };
 });
 const login = vi.hoisted(() => ({ create: vi.fn() }));
 
@@ -62,14 +72,11 @@ vi.mock('../src/sandbox/image-cache.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/image-cache.js')>()),
   resolveImageTag: () => ({ tag: 'probe-test' }),
 }));
-vi.mock('../src/queues/cli-exec/exec-core.js', async (original) => ({
-  ...(await original<typeof import('../src/queues/cli-exec/exec-core.js')>()),
-  createSandboxSpawner: () => async () => ({ exitCode: 0, stdout: 'ready', stderr: '' }),
-}));
 
 const { handleLoginCreateJob } = await import('../src/queues/cli-exec/handlers.js');
 const { resolveAuthMounts } = await import('../src/queues/cli-exec/resolvers.js');
 const { probeCliPath } = await import('../src/queues/cli-exec/images.js');
+const { cliAdapterRegistry } = await import('../src/cli-adapters/registry.js');
 const { ensureShellContainer } = await import('../src/terminal/terminal-container.js');
 
 /** The label the volume of a login carries: where it was made for. */
@@ -124,6 +131,8 @@ beforeEach(() => {
   docker.created.length = 0;
   docker.holders.clear();
   docker.runs.length = 0;
+  docker.commands.length = 0;
+  Object.assign(docker.answer, { exitCode: 0, stdout: '', stderr: '' });
   login.create.mockReset().mockResolvedValue({ containerRowId: 'r', dockerContainerId: 'c' });
 });
 
@@ -213,11 +222,27 @@ describe('using the stored login', () => {
     expect(result.error).toMatch(/Log in to codex/);
   });
 
+  // `codex login status` reads no env key, so such a row is asked through the run's own argv.
+  it('tests a gateway key row by asking the gateway, as a run would', async () => {
+    const keyRow = { ...row(GATEWAY), authMode: 'api_key' } as CliProviderRecord;
+    const secrets = { OPENAI_API_KEY: randomBytes(24).toString('hex') };
+    const test = () =>
+      probeCliPath(database(keyRow), cliAdapterRegistry.get('codex'), keyRow, secrets);
+    // The model's words and token counts are not an auth failure.
+    docker.answer.stdout = '{"input_tokens":401}';
+    expect(await test()).toMatchObject({ ok: true, authStatus: 'ok' });
+    const asked = docker.commands.at(-1)!;
+    expect(asked.cmd).toEqual(expect.arrayContaining(['exec', 'model_provider="haive_gateway"']));
+    expect(asked.env?.OPENAI_API_KEY).toBe(secrets.OPENAI_API_KEY);
+    Object.assign(docker.answer, { exitCode: 1, stderr: 'unexpected status 401 Unauthorized' });
+    expect(await test()).toMatchObject({ ok: false, authStatus: 'auth_expired' });
+  });
+
   it('leaves a login made elsewhere out of the provider test of an api_key row', async () => {
     const keyRow = (envVars: Record<string, string> = {}) =>
       ({ ...row(envVars), authMode: 'api_key' }) as CliProviderRecord;
     const probe = (provider: CliProviderRecord) =>
-      probeCliPath(database(provider), { defaultExecutable: 'codex' } as BaseCliAdapter, provider);
+      probeCliPath(database(provider), cliAdapterRegistry.get('codex'), provider);
     const keyVolume = resolveCliAuthUserVolumeName(
       {
         userId: 'user',

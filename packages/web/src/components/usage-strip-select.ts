@@ -54,7 +54,8 @@ export function selectMetersForProviderIds(
   providerIds: readonly (string | null)[],
   snapshots: readonly UsageWindowSnapshot[] | null,
   allowanceKeys?: Readonly<Record<string, string>>,
-  providers?: readonly Pick<CliProvider, 'id' | 'name' | 'authMode'>[],
+  providers?: readonly (Pick<CliProvider, 'id' | 'name' | 'authMode'> &
+    Partial<Pick<CliProvider, 'envVars'>>)[],
 ): StripMeter[] {
   if (!snapshots) return [];
 
@@ -73,7 +74,7 @@ export function selectMetersForProviderIds(
     // filter and keep the snapshot's own name. Known rows gate retained snapshots by auth.
     if (providers) {
       const provider = providers.find((p) => p.id === snap.providerId);
-      if (provider && !hasUsageWindow(provider.name, provider.authMode)) continue;
+      if (provider && !hasUsageWindow(provider.name, provider.authMode, provider.envVars)) continue;
     }
     const key = allowanceKeyOf(snap.providerId, allowanceKeys);
     if (!visible.has(key)) continue;

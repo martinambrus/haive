@@ -24,6 +24,7 @@ import type { CliProviderRecord } from '../../cli-adapters/types.js';
 import { resolveCliAuthMounts } from '../../sandbox/cli-auth-volume.js';
 import {
   buildAuthProbeCommand,
+  buildGatewayProbeCommand,
   classifyAuthProbeOutput,
   detectAmpCreditsWarning,
   isAuthProbeSupported,
@@ -428,7 +429,8 @@ export async function probeCliPath(
       return { ok: true, detail: versionDetail, durationMs: Date.now() - startedAt };
     }
 
-    const authSpec = buildAuthProbeCommand(provider, resolvedCommand);
+    const gatewayProbe = buildGatewayProbeCommand(adapter, provider);
+    const authSpec = gatewayProbe ?? buildAuthProbeCommand(provider, resolvedCommand);
     const authResult = await spawner(
       {
         command: authSpec.command,
@@ -437,9 +439,12 @@ export async function probeCliPath(
       },
       { timeoutMs: 25_000 },
     );
+    // A model run answers in its own words, token counts included, so only its exit code says
+    // that it succeeded.
+    const answered = gatewayProbe !== null && authResult.exitCode === 0;
     const classification = classifyAuthProbeOutput({
-      stdout: authResult.stdout,
-      stderr: authResult.stderr,
+      stdout: answered ? '' : authResult.stdout,
+      stderr: answered ? '' : authResult.stderr,
       exitCode: authResult.exitCode ?? -1,
       timedOut: authResult.timedOut,
     });

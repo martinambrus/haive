@@ -45,13 +45,17 @@ export type UsageWindowProviderName = (typeof USAGE_WINDOW_PROVIDERS)[number];
 
 /** Whether this row can be polled for a usage window. Claude's separate usage OAuth
  * requires subscription auth, even when an API-key row retains a legacy grant/snapshot.
- * Other fetchers keep their existing auth-mode eligibility. Credential presence and
- * provider enablement are separate checks: this describes capability, not liveness.
+ * A codex key row with a gateway (`env` OPENAI_BASE_URL) runs on its key there, so a ChatGPT
+ * login it holds says nothing about it. Other fetchers keep their existing auth-mode
+ * eligibility. Credential presence and provider enablement are separate checks: this describes
+ * capability, not liveness.
  * Browser-safe subpath shared by polling, outage recovery and display callers. */
 export function hasUsageWindow(
   name: string | null | undefined,
   authMode: string | null | undefined,
+  env?: Readonly<Record<string, string>> | null,
 ): boolean {
+  if (name === 'codex' && authMode === 'api_key' && env?.OPENAI_BASE_URL?.trim()) return false;
   return (
     USAGE_WINDOW_PROVIDERS.some((provider) => provider === name) &&
     (name !== 'claude-code' || authMode === 'subscription')
