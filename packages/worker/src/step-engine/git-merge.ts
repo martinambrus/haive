@@ -91,8 +91,12 @@ export async function unmergedPaths(dir: string, required = false): Promise<stri
   return null;
 }
 
-export async function revParse(dir: string, spec: string): Promise<string | null> {
-  const res = await gitRun(dir, ['rev-parse', '-q', '--verify', spec]);
+export async function revParse(
+  dir: string,
+  spec: string,
+  env?: Record<string, string>,
+): Promise<string | null> {
+  const res = await gitRun(dir, ['rev-parse', '-q', '--verify', spec], env);
   if (res.code === 0) return res.stdout.trim();
   if (res.code === 1) return null;
   if (res.code === GIT_NO_EXIT && res.noExit === 'ENOENT') {

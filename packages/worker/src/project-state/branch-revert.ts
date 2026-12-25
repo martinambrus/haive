@@ -13,6 +13,7 @@ import {
 import { isBranchName } from '@haive/shared/git-args';
 import { PROJECT_STATE_DIR } from '@haive/shared/project-state';
 import { GIT_MAX_BUFFER, gitGaveNoAnswer, gitRun, type GitRunResult } from '../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
 import { resolveGitEnv } from '../secrets/user-git-identity.js';
 import { handBackAfterMove, isHaiveProjection, revParse } from '../step-engine/git-merge.js';
@@ -119,7 +120,7 @@ async function readEdits(
   const tip = await revParse(repoPath, `refs/heads/${branch}^{commit}`);
   const base = tip === null ? null : await resolveTarget(repoPath, target);
   if (tip === null || base === null) return null;
-  const found = await gitRun(repoPath, ['merge-base', base, tip]);
+  const found = await gitRun(repoPath, ['merge-base', base, tip], STORED_OBJECTS_GIT_ENV);
   if (found.code === 1) return null;
   if (found.code !== 0) throw new Error(`git merge-base failed: ${detail(found)}`);
   const mergeBase = found.stdout.trim();
@@ -363,7 +364,7 @@ export async function commitBeforeProjectionPutBack(
   for (const payload of await putBackPayloads(ctx.db, ctx.taskId)) {
     const recorded = recordedOf(payload);
     if (recorded?.branch !== branch || recorded.commit !== tip) continue;
-    if ((await revParse(ctx.repoPath, `${tip}^`)) === recorded.preRevertSha)
+    if ((await revParse(ctx.repoPath, `${tip}^`, STORED_OBJECTS_GIT_ENV)) === recorded.preRevertSha)
       return recorded.preRevertSha;
   }
   return null;
@@ -434,8 +435,13 @@ async function moveBranch(ctx: RevertCtx, branch: string, revert: ProjectionReve
 
 // A commit gone from the repository is in no history; git's other failures stop the pass, as in `readEdits`.
 async function isAncestor(repoPath: string, commit: string, tip: string): Promise<boolean> {
-  if ((await revParse(repoPath, `${commit}^{commit}`)) === null) return false;
-  const res = await gitRun(repoPath, ['merge-base', '--is-ancestor', commit, tip]);
+  if ((await revParse(repoPath, `${commit}^{commit}`, STORED_OBJECTS_GIT_ENV)) === null)
+    return false;
+  const res = await gitRun(
+    repoPath,
+    ['merge-base', '--is-ancestor', commit, tip],
+    STORED_OBJECTS_GIT_ENV,
+  );
   if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-base failed: ${detail(res)}`);
   return res.code === 0;
 }
@@ -471,7 +477,8 @@ async function resumePutBack(args: {
   const { commit, preRevertSha, mergeBase } = recorded;
   const landed = tip === commit;
   const unmoved =
-    tip === preRevertSha && (await revParse(ctx.repoPath, `${commit}^`)) === preRevertSha;
+    tip === preRevertSha &&
+    (await revParse(ctx.repoPath, `${commit}^`, STORED_OBJECTS_GIT_ENV)) === preRevertSha;
   if (!landed && !unmoved) {
     if (!(await isAncestor(ctx.repoPath, commit, tip))) await dropRecord(ctx, commit);
     return null;
