@@ -1781,7 +1781,7 @@ PRE-EXISTING for built-in seats. `packages/worker/src/orchestrator/dispatcher.ts
 
 ### T946 · security · IDE and task terminal mounts match the agent sandbox
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T19:22Z · (base main) · was: DECIDED 2026-12-25 (owner, evening Q&A, 19:21Z, directly to TASKS_02): the in-browser IDE and the task Terminal get the same mounts as the agent sandbox, as PR 1697 gave the runners) · kind: security · found: T903 driver (TASKS_02, PR 1697) · priority: P2
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T20:17Z · (IN REVIEW as PR #1730: the browser IDE and the task Terminal mount git data the way agent sandboxes and runners do (PR 1697's boundary), existing containers are recreated on next open; git commands that write fail in the task Terminal and Editor, which say so; the repository Terminal is unchanged; follow-up filed as T951) · was: DECIDED 2026-12-25 (owner, evening Q&A, 19:21Z, directly to TASKS_02): the in-browser IDE and the task Terminal get the same mounts as the agent sandbox, as PR 1697 gave the runners) · kind: security · found: T903 driver (TASKS_02, PR 1697) · priority: P2
 
 PRE-EXISTING. `packages/worker/src/sandbox/ide-runner.ts` ~:505 and `packages/worker/src/terminal/terminal-session-manager.ts` ~:457 use only part of the agent sandbox's mount rules. Details are kept off the public board.
 
@@ -1802,6 +1802,12 @@ PRE-EXISTING. MEASURED 2026-12-25 on rs_test_gl: step 12 `create_pr` submitted o
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:39Z · last: 2026-12-25T20:04Z · (IN REVIEW as PR #1728: claude-family terminals get the servers merged into `~/.claude.json` (user scope, outside every login mount; no argv carries `--mcp-config` for a CLI a person types); antigravity's write is exit-checked and logged; amp gets no write; codex, grok and gemini unchanged; servers are `filesystem` and `git` with no env or token; merge after PR 1726 preferred; [parked: diminishing returns] 2026-12-25: in a worktree task shell the `git` server reads the root checkout (`terminal/terminal-session-manager.ts` ~:829), a provider `CLAUDE_CONFIG_DIR` would hide the trust seed and servers unlogged (`terminal/terminal-container.ts` ~:51, not measured), terminals offer no `haive-rag` (`terminal-session-manager.ts` ~:816) (PRE-EXISTING; owner rule 2026-11-14; resume on a user report)) · was: open 2026-12-25 · kind: fix · found: T947 driver (TASKS_02, PR 1726), measured in both sandbox images · priority: P4
 
 PRE-EXISTING. `packages/worker/src/terminal/terminal-container.ts` ~:771-784 writes `/haive/mcp.json` as `node` into a root-owned `/haive` in task and repository terminals of claude-family CLIs; the write fails silently, and nothing passes `--mcp-config` to the CLI there, so Haive's MCP servers are never offered in those terminals. Fix: write the file where the shell user can (or as root, then chown) and point the CLI at it the way the agent sandbox does; fail loudly if it cannot be written. Control: a claude-code terminal's CLI lists Haive's MCP servers.
+
+### T951 · security · Host git hardening for nested repositories
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T20:17Z · last: 2026-12-25T20:17Z · (base main) · kind: security · found: T946 driver (TASKS_02, PR 1730), measured on git 2.43 and 2.56 · priority: P1
+
+PRE-EXISTING. Host-side git hardening (`packages/shared/src/git-args.ts`) does not yet cover repositories that contain nested repositories or submodules. Details are kept off the public board.
 
 ### T947 · security · Repository terminals mount the permanent CLI login volumes writable
 
