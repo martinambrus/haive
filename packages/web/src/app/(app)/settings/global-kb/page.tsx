@@ -673,6 +673,8 @@ export default function GlobalKbPage() {
       await loadConfig();
       await load();
       setCfgMsg('Saved.');
+      // The last test's verdict is about the string this save replaced.
+      if (canEnforce && (payload.connectionString || cfgUnreadable)) void testDb();
     } catch (err) {
       setCfgMsg((err as ApiError).message ?? 'Save failed');
     } finally {

@@ -242,7 +242,10 @@ export function moduleSourceRoutes(): Hono<AppEnv> {
                 fetchedAt: null,
                 lastError: null,
               }
-            : {};
+            : // A new or removed token answers the failure it fetched with; the pins stay.
+              (body.token || body.clearToken) && previous?.fetchStatus === 'failed'
+              ? { fetchStatus: null, lastError: null }
+              : {};
           const [row] =
             id === null
               ? await tx

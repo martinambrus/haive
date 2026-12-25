@@ -844,6 +844,17 @@ describe('an unreadable stored connection string', () => {
     expect(prose(view)).toContain('The stored connection string is unreadable, enter it again.');
   });
 
+  it('tests the database again after a typed string replaces it, so no old failure lingers', async () => {
+    const view = await mount({ ...UNREADABLE, mode: 'external' });
+    api.post.mockResolvedValue({ ok: true, message: 'External DB reachable' });
+    view.choose('cfg-conn', 'postgres://typed@elsewhere/kb');
+    await view.press('Save connection');
+    expect(api.post).toHaveBeenCalledWith('/global-kb/test-db', {
+      mode: 'external',
+      connectionString: 'postgres://typed@elsewhere/kb',
+    });
+  });
+
   it('does not report a non-admin healthy while the external store cannot be opened', async () => {
     const view = await mount({ ...UNREADABLE, mode: 'external', canEnforce: false });
     api.post.mockResolvedValue({ ok: true, message: 'OK' });

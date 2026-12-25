@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ db: undefined as unknown, config: new Map<string, string>() }));
+const h = vi.hoisted(() => ({
+  db: undefined as unknown,
+  config: new Map<string, string>(),
+  role: 'admin',
+}));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/queues.js', () => ({
   getModuleSourceQueue: () => ({ add: vi.fn() }),
@@ -12,7 +16,7 @@ vi.mock('../src/queues.js', () => ({
 vi.mock('../src/middleware/auth.js', async (original) => {
   const pass = async (c: { set: (k: string, v: string) => void }, next: () => unknown) => {
     c.set('userId', '00000000-0000-4000-8000-000000000589');
-    c.set('userRole', 'admin');
+    c.set('userRole', h.role);
     await next();
   };
   return {
@@ -93,9 +97,12 @@ beforeAll(async () => {
 beforeEach(async () => {
   h.db = fake.db;
   h.config.clear();
+  h.role = 'admin';
   secretsService.clearCache();
   for (const row of [...fake.rows(schema.systemSecrets)])
     await fake.db.delete(schema.systemSecrets).where(eq(schema.systemSecrets.key, String(row.key)));
+  for (const row of [...fake.rows(schema.moduleSources)])
+    await fake.db.delete(schema.moduleSources).where(eq(schema.moduleSources.id, String(row.id)));
   const read = async (key: string) => h.config.get(key) ?? null;
   vi.spyOn(configService, 'get').mockImplementation(read);
   vi.spyOn(configService, 'getFresh').mockImplementation(read);
@@ -220,6 +227,23 @@ describe('global KB settings with an unreadable connection string', () => {
     });
   });
 
+  it('removes an unreadable string beside the built-in store', async () => {
+    h.config.set(CONFIG_KEYS.GLOBAL_KB_MODE, 'internal');
+    await unreadable(KB_KEY);
+    const res = await send('PUT', '/global-kb/config', { clearConnectionString: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ connectionStringUnreadable: false });
+    expect(stored(KB_KEY)).toBeUndefined();
+  });
+
+  it('lets a user who is not an admin save while the external string is unreadable', async () => {
+    h.role = 'user';
+    const cipher = await unreadable(KB_KEY);
+    const res = await send('PUT', '/global-kb/config', { digestEnabled: false, mode: 'external' });
+    expect(res.status).toBe(200);
+    expect(stored(KB_KEY)).toBe(cipher);
+  });
+
   it('keeps the required error when nothing is stored', async () => {
     const res = await send('PUT', '/global-kb/config', { digestEnabled: false });
     expect(res.body).toMatchObject({ code: 'connection_string_required' });
@@ -271,6 +295,31 @@ describe('module sources with an unreadable token', () => {
       s.tokenUnreadable,
     ]);
   };
+
+  it('clears a failed fetch once the token it failed on is replaced', async () => {
+    const id = await add('d-failed', randomBytes(16).toString('hex'));
+    const source = () => fake.rows(schema.moduleSources).find((row) => row.id === id)!;
+    const save = (token?: string) =>
+      send('PUT', '/sources/' + id, {
+        kind: 'git',
+        moduleId: 'd-failed',
+        url: 'https://example.com/a.git',
+        ref: 'main',
+        ...(token ? { token } : {}),
+      });
+    await fake.db
+      .update(schema.moduleSources)
+      .set({ fetchStatus: 'failed', lastError: 'the old token', resolvedSha: 'a'.repeat(40) })
+      .where(eq(schema.moduleSources.id, id));
+    expect((await save()).status).toBe(200);
+    expect(source()).toMatchObject({ fetchStatus: 'failed', lastError: 'the old token' });
+    expect((await save(randomBytes(16).toString('hex'))).status).toBe(200);
+    expect(source()).toMatchObject({
+      fetchStatus: null,
+      lastError: null,
+      resolvedSha: 'a'.repeat(40),
+    });
+  });
 
   it('flags only the unreadable token, and a new token replaces it', async () => {
     const bad = await add('a-bad', randomBytes(16).toString('hex'));
