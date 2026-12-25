@@ -114,6 +114,7 @@ export function PromptStepEditor({
         <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-200">
           <input
             type="checkbox"
+            name="judgesChange"
             checked={entry.judgesChange === true}
             disabled={disabled}
             onChange={(e) => setJudgesChange(e.target.checked)}
@@ -132,6 +133,7 @@ export function PromptStepEditor({
           >
             <input
               type="checkbox"
+              name={`capability-${capability}`}
               checked={entry.capabilities.includes(capability)}
               disabled={disabled}
               onChange={(e) => setCapability(capability, e.target.checked)}
