@@ -1854,7 +1854,7 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 
 ### T912 · FNF[upgrade-commit-edges] · Upgrade commit edges: a cancel at the commit form, and no hold during a rebase or revert
 
-status: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:39Z · last: 2026-12-25T00:39Z · (item 2 being fixed on a fixture; item 1 waits on PR 1669) · was: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
 
 1. Cancelling at 03's (or, after PR 1669, 05's) commit form leaves the task `cancelled`, so the same upgrade (or rollback) is offered again, and the second run does not offer the first run's files for commit (`api/src/routes/upgrades.ts` ~:979-998). PRE-EXISTING for 03; a longer window for rollbacks with 05. Fix direction: a cancel at the commit form keeps the applied state recorded, or the next run reads the cancelled run's recorded paths.
 2. Onboarding and upgrade commits are refused during a merge or cherry-pick but not during a rebase or revert (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:389), while the plan mirror holds for all four (`GIT_OPERATION_STATE_ENTRIES` in `shared/src/git-args.ts` ~:168). PRE-EXISTING. Fix: use the shared four-state check.
