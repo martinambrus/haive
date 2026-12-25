@@ -305,6 +305,8 @@ export function CliProviderForm({
     text: '',
     loginNonce: secretsReloadNonce,
   });
+  // The newest reload nonce, for a save that was already running when a login completed.
+  const latestLoginNonce = useRef(secretsReloadNonce);
   // Set when a save was written but the stored secrets could not be read back.
   const [savedUnread, setSavedUnread] = useState(false);
   const [buildState, setBuildState] = useState<BuildState>({
@@ -553,6 +555,7 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return;
     let cancelled = false;
     const read = ++secretsReads.current;
+    latestLoginNonce.current = secretsReloadNonce;
     const loggedIn = secretsReloadNonce !== lastRead.current.loginNonce;
     setSecretsLoaded(false);
     setSecretsError(null);
@@ -783,8 +786,15 @@ export function CliProviderForm({
     const parsedSecrets = { ...movedSecrets, ...parseEnvVars(snapshot.secretsText) };
     const submittedNames = new Set(Object.keys(parsedSecrets));
 
+    // From a login until a read has seen what it stored, its token is newer than anything here:
+    // a save neither deletes nor replaces it.
+    const loginUnread = () => latestLoginNonce.current !== lastRead.current.loginNonce;
+    const heldBack = loginUnread() ? LOGIN_TOKEN_SECRET : undefined;
+    const keeps = (name: string) => submittedNames.has(name) || name === heldBack;
+    const written: Record<string, string> = {};
+
     for (const s of existingSecrets) {
-      if (!submittedNames.has(s.secretName)) {
+      if (!keeps(s.secretName)) {
         await api.delete(
           `/cli-providers/${provider.id}/secrets/${encodeURIComponent(s.secretName)}`,
         );
@@ -795,14 +805,15 @@ export function CliProviderForm({
     }
 
     for (const [secretName, value] of Object.entries(parsedSecrets)) {
-      if (value.length > 0) {
+      if (value.length > 0 && secretName !== heldBack) {
         await api.post(`/cli-providers/${provider.id}/secrets`, { secretName, value });
+        written[secretName] = value;
       }
     }
 
     // Every write above is committed: a failed read-back is not a failed save.
     let stored: CliProviderSecret[] | null = null;
-    secretsReads.current++;
+    const ownRead = ++secretsReads.current;
     try {
       const read = await api.get<{ secrets: CliProviderSecret[] }>(
         `/cli-providers/${provider.id}/secrets`,
@@ -812,11 +823,13 @@ export function CliProviderForm({
     } catch (err) {
       setSecretsError(err instanceof Error ? err.message : 'Request failed');
     }
+    // A read issued since, or a login no read has seen, gets a read of its own below.
+    const overtaken = ownRead !== secretsReads.current || loginUnread();
     // Unread, the box lists what this save left stored and stays closed until a read succeeds.
     const names = stored?.map((s) => s.secretName) ?? [
       ...new Set([
-        ...existingSecrets.map((s) => s.secretName).filter((name) => submittedNames.has(name)),
-        ...Object.keys(parsedSecrets).filter((name) => parsedSecrets[name] !== ''),
+        ...existingSecrets.map((s) => s.secretName).filter(keeps),
+        ...Object.keys(written),
       ]),
     ];
     setExistingSecrets(stored ?? names.map((secretName) => ({ secretName })));
@@ -824,22 +837,25 @@ export function CliProviderForm({
     lastRead.current = {
       ...lastRead.current,
       text: nextSecretsText,
-      tokenWrittenAt: stored ? loginTokenWrittenAt(stored) : lastRead.current.tokenWrittenAt,
+      // Overtaken, the older time is kept so that the next read sees a login's token as new.
+      tokenWrittenAt:
+        stored && !overtaken ? loginTokenWrittenAt(stored) : lastRead.current.tokenWrittenAt,
     };
 
     // A line typed while this save ran stays too.
     setState((prev) => ({
       ...prev,
-      envVarsText: withoutStoredSecrets(prev.envVarsText, movedSecrets, parsedSecrets),
+      envVarsText: withoutStoredSecrets(prev.envVarsText, movedSecrets, written),
       secretsText: withStoredNames(prev.secretsText, snapshot.secretsText, names),
     }));
     setSavedState({
       ...snapshot,
-      envVarsText: withoutStoredSecrets(snapshot.envVarsText, movedSecrets, parsedSecrets),
+      envVarsText: withoutStoredSecrets(snapshot.envVarsText, movedSecrets, written),
       secretsText: nextSecretsText,
     });
     setSecretsLoaded(stored !== null);
     setSavedUnread(stored === null);
+    if (overtaken) setSecretsRetry((n) => n + 1);
     return stored ? 'saved' : 'unread';
   }
 

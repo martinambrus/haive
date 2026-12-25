@@ -481,3 +481,71 @@ it.each([false, true])(
     expect(alerts()).toEqual([]);
   },
 );
+
+it('keeps the token a login stored when its read fails and a save comes first', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  const login = await mountRead();
+  type('STORED_NAME=');
+  refused = true;
+  await login();
+  await press('Save');
+
+  expect(h.delete).not.toHaveBeenCalled();
+  expect(h.post).not.toHaveBeenCalled();
+});
+
+it('does not post an env-box token over a login that was not read', async () => {
+  const login = await mountRead();
+  const line = `CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}`;
+  typeEnv(line);
+  refused = true;
+  await login();
+  await press('Rebuild image');
+
+  expect(posted().map(([path]) => path)).toEqual(['/cli-providers/provider/sandbox-image/build']);
+  expect(envBox().value).toBe(line);
+});
+
+it('reads again after a save that a login completed during', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+  const login = await mountRead();
+  const value = secretValue();
+  type(`CLAUDE_CODE_OAUTH_TOKEN=\nSTORED_NAME=\nNEW_NAME=${value}`);
+  let patched!: (body: object) => void;
+  h.patch.mockReturnValueOnce(new Promise((resolve) => (patched = resolve)));
+  await press('Rebuild image');
+  type(`CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}\nSTORED_NAME=\nNEW_NAME=${value}`);
+  writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME', 'NEW_NAME'];
+  const serve = h.get.getMockImplementation()!;
+  let answerAgain!: (body: unknown) => void;
+  h.get
+    .mockReturnValueOnce(new Promise(() => {})) // the login's read, never answered
+    .mockImplementationOnce(serve) // the save's own read
+    .mockReturnValueOnce(new Promise((resolve) => (answerAgain = resolve)));
+  await login();
+  await act(async () => {
+    patched({});
+  });
+
+  expect(button('Save').disabled).toBe(true);
+  await act(async () => {
+    answerAgain(await serve('/cli-providers/provider/secrets'));
+  });
+  expect(lines()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN=', 'STORED_NAME=', `NEW_NAME=${value}`]);
+});
+
+it('reads again when a login read answers before the read of the save', async () => {
+  const login = await mountRead();
+  type(`STORED_NAME=\nNEW_NAME=${secretValue()}`);
+  let answerSave!: (body: object) => void;
+  h.get.mockReturnValueOnce(new Promise((resolve) => (answerSave = resolve)));
+  await press('Rebuild image');
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME', 'NEW_NAME'];
+  await login();
+  await act(async () => {
+    answerSave({ secrets: [{ secretName: 'STORED_NAME' }, { secretName: 'NEW_NAME' }] });
+  });
+
+  expect(text()).toContain('3 secrets configured');
+});
