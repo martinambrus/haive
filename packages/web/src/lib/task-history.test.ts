@@ -609,6 +609,18 @@ describe('implementation overview', () => {
       'No issues found; nothing to fix.',
     ],
     [
+      'a failed dimension after a fix',
+      { ...validWith('FAIL', 'PASS'), fixesApplied: ['Renamed a variable.'] },
+      'success',
+      'Validation applied 1 fix; dimension correctness reported FAIL.',
+    ],
+    [
+      'fixes and no failed dimension',
+      { ...validWith('PASS', 'PASS'), fixesApplied: ['a', 'b'] },
+      'success',
+      'Validation applied 2 fixes.',
+    ],
+    [
       'a failed dimension over a capped list',
       { ...validWith('FAIL', 'PASS'), changedFilesCoverage: { listed: 2, total: 3 } },
       'warning',

@@ -220,17 +220,24 @@ function outcome(
   if (step.stepId === '08a-browser-verify' && output.ran === true && output.skipped === false) {
     return { message: 'No confirmed browser verdict was recorded.', tone: 'warning' };
   }
+  // Gate 2 and the commit stamp accept VALID over a failed dimension: name it, keep the outcome.
+  // 07b carries earlier fixes into its final result, so a fixed VALID run names it too.
+  const failed =
+    output.verdict === 'VALID'
+      ? failedDimensions(output).map((d) => text(d.name) || 'unnamed')
+      : [];
+  const failedNote = failed.length
+    ? `dimension${failed.length === 1 ? '' : 's'} ${failed.join(', ')} reported FAIL`
+    : '';
   if (fixes)
     return {
-      message: `Validation applied ${fixes} ${fixes === 1 ? 'fix' : 'fixes'}${narrowed ? '; some dimensions were excluded' : ''}.`,
+      message: `Validation applied ${fixes} ${fixes === 1 ? 'fix' : 'fixes'}${failedNote ? `; ${failedNote}` : ''}${narrowed ? '; some dimensions were excluded' : ''}.`,
       tone: narrowed ? 'warning' : 'success',
     };
   if (output.verdict === 'VALID') {
-    // Gate 2 and the commit stamp accept VALID over a failed dimension: name it, keep the outcome.
-    const failed = failedDimensions(output).map((d) => text(d.name) || 'unnamed');
     return {
       message: failed.length
-        ? `Valid; dimension${failed.length === 1 ? '' : 's'} ${failed.join(', ')} reported FAIL${narrowed ? '; some dimensions were excluded' : ''}.`
+        ? `Valid; ${failedNote}${narrowed ? '; some dimensions were excluded' : ''}.`
         : narrowed
           ? 'Selected dimensions passed; some dimensions were excluded.'
           : 'No issues found; nothing to fix.',
