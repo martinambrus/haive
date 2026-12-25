@@ -1805,19 +1805,30 @@ status: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) �
 1. `web/src/lib/task-history.ts` ~:148 (message ~:212) reads only `coverage.truncated`, which 07b never writes: a capped or scan-failed 07b that says VALID shows "No issues found; nothing to fix." as a success, and a failed scan in 08c/08d is ignored. PRE-EXISTING. Fix: move `isCappedCoverage` (T821, `worker/src/step-engine/check-result-output.ts`) to `@haive/shared` and use it in the web history too.
 2. Related: `shared/src/step-engine/output-contracts.ts` ~:550, ~:745 and `shared/src/step/review.ts` ~:49 still write `listed < total` by hand (consistent today); switch them to the shared helper in the same change.
 
-### T907 · FNF[private-auth-copies] · Agent-writable CLI homes persist between runs of a task (claude family, codex, antigravity)
+### T913 · design · Task terminals mount the permanent CLI login volumes writable
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:16Z · last: 2026-12-25T00:16Z · (plan first: per-run private homes with deliberate token write-back; build after #1661 merges; live checks with real logins on this PC; handed over by TASKS_02) · kind: security hardening · found: T828 driver (TASKS_02, PR 1661) · priority: P2
+status: open 2026-12-25 · kind: security design · found: T907 plan (was T907 item 3) · priority: P2
+
+A task terminal mounts the user's permanent CLI auth volumes read-write (`worker/src/terminal/terminal-container.ts` ~:283-291), so a repository script the person runs there can read and change the stored logins themselves, not only a task copy. PRE-EXISTING. Direction: the same per-run private copy as T907 in task terminals; the cost is that a `/login` typed in a task terminal no longer persists (the providers page stays the place to log in). Owner question queued.
+
+### T907 · FNF[private-auth-copies] · Agent-writable CLI homes persist between runs of a task (claude family, codex, antigravity) (+4)
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:16Z · last: 2026-12-25T00:16Z · (handed over by TASKS_02; PLAN written 2026-12-25T00:40Z: `.claude/tmp/codex-run/NIGHT-1224/t907/plan.md`. Claude family and antigravity: PR 1661's private copy, no write-back (all 41 claude subscription rows authenticate by `CLAUDE_CODE_OAUTH_TOKEN`, no credential file; Google does not rotate refresh tokens, docs). Codex 0.180.0 rotates and a reused refresh token fails for good, and same-task runs overlap (1986 pairs across 58 tasks, longest 89 min), so codex keeps `auth.json`/`auth.lock` in a shared writable `.haive-cred/` of the task volume, symlinked into the private home, mirrored back after each run. Two PRs after #1661 merges: A claude family + antigravity, B codex (live concurrent check from 2026-12-26 23:10 owner time). Build traps: 01b plugin installs must mount writable; PR 1661's old-volume rebuild stays gemini-only; every `auth.json` copy keeps its mtime and uid 1000. Item 3 moved to T913) · kind: security hardening · found: T828 driver (TASKS_02, PR 1661) · priority: P2
 
 T828 item 11 (PR 1661) gave gemini agent containers a private, per-run copy of their task auth volume (read-only volume plus a seeded tmpfs; `privateCopy` in `worker/src/sandbox/sandbox-runner.ts`), so nothing an agent writes under the CLI home survives a run. The other CLIs still mount their task volume writable, so what one run writes there is loaded by the next run of the same task. PRE-EXISTING.
 
 1. Claude family: `~/.claude` stays agent-writable and user settings load; the PR1 denies cover the file tools only (`docs/architecture/sandbox-masking.md` ~:65, `shared/src/tooling/project-tooling.ts` ~:982). Not proven end to end.
 2. codex and antigravity task volumes are mounted writable (`worker/src/sandbox/task-auth-volume.ts` ~:1136).
-3. Login terminals mount the permanent auth volumes writable (`worker/src/terminal/terminal-container.ts` ~:291). User-driven, low.
+3. Moved to T913.
 
 Fix direction: extend `usesPrivateAuthCopy` per CLI, keeping each CLI's token refresh (claude and codex rotate refresh tokens, so a refreshed token must be written back to the volume deliberately, not lost with the tmpfs). Related third-party risk from T828: if Google ever rotated refresh tokens, discarding a gemini run's copy would strand an OAuth login (`task-auth-volume.ts` ~:126; gemini is API-key only today).
 
 4. Related first-party, low: a `repositoryId` change can send one tooling-consent request with the previous CLI family (`web/src/components/repository-tooling-consent.tsx` ~:44). Read, not run.
+
+5. (T907 plan) Refuse a codex sync-back when the account id in `auth.json` changed (an agent can overwrite `auth.json` today and swap the account). PRE-EXISTING. Follow-up after PR B.
+6. (T907 plan) grok and amp task volumes stay writable; give them the same per-run copy once their refresh behaviour is measured. PRE-EXISTING.
+7. (T907 plan, watch) Haive looks for `antigravity-oauth-token` (`api/src/routes/cli-login-banner.ts` ~:1277, `benchmark/credential-broker.ts` ~:78); the sandbox agy writes that name today (both auth volumes checked 2026-12-25, names only), but the host agy 1.6.4 writes `antigravity-oauth-token-unified`. Check on the next sandbox agy bump.
+8. (T907 plan, read not measured) A claude task volume is recopied whenever anything in the user's login volume changes (whole-directory fingerprint), which would drop 01b plugin installs in a running task. PRE-EXISTING.
 
 ### T908 · FNF[price-refresh-reporting] · A failed OpenRouter catalog fetch still shows its prices as freshly synced
 
