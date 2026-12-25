@@ -117,14 +117,20 @@ const READY_MARKER = '.haive-ready';
 const SOURCE_MARKER = '.haive-source';
 /** Docker-owned identity: sandbox writers cannot alter a volume label. */
 const AUTH_SOURCE_LABEL = 'haive.auth-source';
-/** Set on a gemini task volume that no agent container has been able to write. One without it
- *  may hold planted hooks or settings, so it is rebuilt from the login volume. */
+/** Set on a task volume created for a CLI whose agent containers only get a private copy. A gemini
+ *  one without it may hold planted hooks or settings, so it is rebuilt from the login volume. */
 const AUTH_HOME_LABEL = 'haive.auth-home';
 const AUTH_HOME_PRIVATE_COPY = 'private-copy';
-/** Gemini runs hooks, MCP servers, extensions and `.env` from its home, so its agent
- *  containers get a copy of the volume (see DockerVolumeMount.privateCopy). */
+/** Gemini runs hooks, MCP servers, extensions and `.env` from its home, the claude binary loads
+ *  settings hooks, agents and plugins from its own, and agy keeps plugins and an executable shim
+ *  there, so their agent containers get a copy of the volume (see
+ *  DockerVolumeMount.privateCopy). */
 function usesPrivateAuthCopy(providerName: CliProviderName): boolean {
-  return providerName === 'gemini';
+  return (
+    providerName === 'gemini' ||
+    providerName === 'antigravity' ||
+    getCliProviderMetadata(providerName).defaultExecutable === 'claude'
+  );
 }
 function authSourceIdentity(ctx: ProviderAuthCtx, idx: number): string {
   return JSON.stringify({
@@ -791,9 +797,11 @@ async function ensureTaskAuthVolumesUnlocked(
       // A gemini copy made before agents got private copies may hold planted hooks, so it is
       // rebuilt. Only a login the rebuild could not put back keeps it: the login volume may be
       // gone, or recreated empty after a sign-out. A copy made from no login volume never held one.
+      // Gemini only: a claude or antigravity volume keeps what it holds, since an unlabelled one
+      // may carry the plugins 01b installed into a running task.
       let writableByAgents = false;
       if (
-        usesPrivateAuthCopy(ctx.providerName) &&
+        ctx.providerName === 'gemini' &&
         runner.volumeLabel &&
         (await runner.volumeLabel(taskVol, AUTH_HOME_LABEL)) !== AUTH_HOME_PRIVATE_COPY
       ) {
