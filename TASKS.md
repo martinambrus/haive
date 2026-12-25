@@ -1783,7 +1783,7 @@ All PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/onboarding/
 
 ### T921 · FNF[whole-index-commit-hold] · Gate 3 and the DAG issue commit still commit during a rebase, cherry-pick or revert
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:01Z · last: 2026-12-25T03:01Z · (being fixed on T915's branch, ships with T915 after PR 1678) · was: open 2026-12-25 · kind: fix · found: T915 driver (TASKS_02), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:01Z · last: 2026-12-25T03:10Z · (items 1-2 FIXED on T915's branch (`b0be9c3b8`, `45377a1b2`): gate 3 and the DAG issue commit refuse during a rebase, cherry-pick or revert, before `add -A`, which had staged and committed conflict markers; a merge stopped inside `rebase -r` counts as the rebase; item 3 (an unresolved plain merge: `add -A` stages the markers and concludes it) being fixed there too; ships with T915 after PR 1678) · was: open 2026-12-25 · kind: fix · found: T915 driver (TASKS_02), code read, not reproduced · priority: P3
 
 Both PRE-EXISTING, paths under `worker/src/`.
 
