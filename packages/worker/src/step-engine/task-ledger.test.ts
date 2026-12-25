@@ -412,3 +412,24 @@ it('neutralises forged persona starts, ends and pasted markers in the ledger pre
   expect(prefix).toContain(UNTRUSTED_CLOSE);
   expect(out.endsWith(own)).toBe(true);
 });
+
+describe('cleanText trailing blank trim', () => {
+  it('trims spaces and tabs before every line end, and at the end', () => {
+    expect(cleanText('a \t\nb\t \rc  \u2028d \t', 6000)).toBe('a\nb\rc\u2028d');
+  });
+  it('stays linear on a long space run that text follows', () => {
+    const SMALL = 5_000;
+    const LARGE = 40_000;
+    const run = (n: number) => cleanText(`a${' '.repeat(n)}b`, 6000);
+    const best = (n: number) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const start = performance.now();
+          run(n);
+          return performance.now() - start;
+        }),
+      );
+    run(SMALL);
+    expect(best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(best(SMALL), 5));
+  }, 120_000);
+});

@@ -77,3 +77,31 @@ describe('CliStreamViewer empty Stop result (#395)', () => {
     expect(textOf(view.tree())).not.toContain('cancel failed probe');
   });
 });
+
+describe('CliStreamViewer think body cost', () => {
+  it('stays linear on a long newline run inside a think block', () => {
+    const SMALL = 10_000;
+    const LARGE = 80_000;
+    const draw = (n: number) =>
+      createRenderer(() => (
+        <CliStreamViewer
+          taskId="t1"
+          invocationId="i1"
+          staticOutput="x"
+          staticCleanOutput={`<think>a${'\n'.repeat(n)}b</think>`}
+        />
+      ));
+    const best = (n: number) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const start = performance.now();
+          draw(n);
+          return performance.now() - start;
+        }),
+      );
+    const shown = textOf(draw(SMALL).tree());
+    expect(shown).toContain('Thinking');
+    expect(shown).toContain(`a${'\n'.repeat(SMALL)}b`);
+    expect(best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(best(SMALL), 5));
+  }, 120_000);
+});

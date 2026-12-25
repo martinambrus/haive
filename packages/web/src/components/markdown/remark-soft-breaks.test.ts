@@ -90,3 +90,22 @@ describe('remarkSoftBreaks', () => {
     ]);
   });
 });
+
+describe('remarkSoftBreaks trim cost', () => {
+  it('stays linear on a long space run that text follows', () => {
+    const SMALL = 10_000;
+    const LARGE = 80_000;
+    const once = (n: number) =>
+      run({ type: 'root', children: [para(text(`a${' '.repeat(n)}b\nc`))] });
+    const best = (n: number) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const start = performance.now();
+          once(n);
+          return performance.now() - start;
+        }),
+      );
+    once(SMALL);
+    expect(best(LARGE)).toBeLessThan(2.5 * (LARGE / SMALL) * Math.max(best(SMALL), 5));
+  }, 120_000);
+});
