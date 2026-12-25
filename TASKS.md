@@ -1748,7 +1748,7 @@ On a Retry of `onboarding-upgrade/02-upgrade-apply.ts`, removals, hook strips, r
 
 ### T901 · FNF[check-tamper-tables] · check-tamper framework table leftovers after T825
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T01:40Z · (fixing on a fixture, stacked on PR 1654's branch) · was: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:30Z · (items 1-5 FIXED locally on `fix/t901-check-tamper-tables`, stacked on PR 1654; opens as a PR after 1654 merges; item 2 reverses the original "added zero retry is evidence" test to match T825's newer rule; the remaining count gaps (it.each tables, non-literal retryTimes, config retry count, PHP helper calls, commented-out tests in other languages) [parked: diminishing returns] 2026-12-25, file:line in the driver ledger; T919 filed) · was: open 2026-12-24 · kind: fix · found: T825 driver (TASKS_02, PR 1654) · priority: P4
 
 1. `worker/src/step-engine/steps/workflow/_check-tamper.ts` ~:263: Pest `it()`/`test()` calls are not counted, so removing Pest tests raises no `test-count-drop`. PRE-EXISTING.
 2. Same file ~:388: the config and call retry rules report `retries: 0` or `jest.retryTimes(0)` as added retries (the T825 declaration rule skips a literal 0; these older rules do not). PRE-EXISTING.
@@ -1788,6 +1788,12 @@ The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the proje
 2. `branch-revert.ts` ~:122 and ~:438.
 3. `push.ts` ~:225.
    Fix: pass `STORED_OBJECTS_GIT_ENV` (`repo/stored-objects.ts`) to these git calls, with a graft control per site.
+
+### T919 · FNF[rag-mask-quadratic] · RAG chunking masks repository text in quadratic time
+
+status: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
+
+`worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:350 and ~:550: `maskNonCode` is quadratic on repository text (measured 18 s for 200 KB of `\'`, 24 s for 180 KB of `=<T,>(` in TSX). RAG indexing accepts files up to 512 KB (2 MB for own code), so one repository file can hold the worker's event loop for minutes (by extrapolation). Repository text is untrusted. PRE-EXISTING. Fix: a linear scanner (T901's check-tamper skipper in `steps/workflow/_check-tamper.ts` is linear and bounded), with a size-scaled timing test (testing.md: injectable limits). Read `docs/architecture/rag-embedding-failures.md` and `identifier-search.md` first.
 
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
