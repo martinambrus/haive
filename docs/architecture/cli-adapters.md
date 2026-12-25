@@ -333,18 +333,32 @@ assumption, the old refresh token is then spent and reconnect is required. Force
 is the worst outcome of this gap; the CAS prevents overwriting a newer connection. Closing
 the gap would need vendor idempotency or a verified token grace period.
 
-Allowance-watch arming and reset backfill both require an `ok` snapshot no older than the
-existing 13-minute UI freshness bound (`USAGE_SNAPSHOT_STALE_AFTER_MS`). The recovery percentage
-probe uses that same age bound, so a refresh outage cannot feed it hours-old `ok` numbers.
-A reset captured earlier from a fresh `ok` snapshot remains authoritative even if a later
-snapshot errors or ages out. No existing snapshots or captured resets are rewritten.
+Allowance-watch arming and reset backfill take a reset from a snapshot only when it is `ok` and
+no older than the existing 13-minute UI freshness bound (`USAGE_SNAPSHOT_STALE_AFTER_MS`). The
+recovery percentage probe uses that same age bound, so a refresh outage cannot feed it hours-old
+`ok` numbers. A reset captured earlier remains authoritative even if a later snapshot errors or
+ages out. No existing snapshots or captured resets are rewritten.
+
+A rate-limit watch judges the limit that refused, not the account (T955). The claude-family refusal
+(`LLM blocked by rate limit (<type>, resets <ISO>)`, built and parsed in `failure-class.ts`, read
+back from the failed step's invocation of the awaited provider) names that limit and when it lifts.
+A snapshot carries only `five_hour`, `seven_day` and gemini's daily window, so a per-model weekly
+limit, overage, a spend cap or a CLI that names nothing may be in no snapshot: a Claude Extra plan
+reports the weekly window alone. `refusalResetAt` takes the refusal's own reset, else the named
+window's, never another window's in its place; a snapshot reset from before the refusal is ignored.
+A refusal that names no limit takes an exhausted window's reset only from a snapshot fetched no
+later than 13 minutes after the refusal, since a window that fills later did so on other work. The
+percentage path needs a snapshot fetched after the watch was armed that shows the named limit, with
+every window under `RECOVERED_PCT`, so it never runs for a refusal that names none. When such a
+snapshot cannot show the limit and no reset is known, the task stays armed and one
+`task.allowance_waiting` event says so.
 
 Usage-window eligibility is one browser-safe shared predicate, `hasUsageWindow`
 (`@haive/shared/usage-window`), used by poll target selection, outage probe expectations,
 rate-limit watch arming and snapshot display. API-key Claude rows use the existing five-minute
 server-error cool-off without waiting for a snapshot the poller cannot produce. Subscription
-Claude still requires a post-failure `ok` probe. Rate-limit recovery retains its existing
-captured-reset/percentage verdict, including a reset captured before an auth-mode change;
+Claude still requires a post-failure `ok` probe. Rate-limit recovery keeps its
+captured-reset/percentage verdict (above), including a reset captured before an auth-mode change;
 there is no rate-limit cool-off fallback. Provider enablement and credential presence remain
 separate from this capability check.
 

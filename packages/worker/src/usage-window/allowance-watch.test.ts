@@ -3,6 +3,7 @@ import {
   maxConsumedPct,
   constrainingResetAt,
   allowanceVerdict,
+  refusalResetAt,
   serverErrorVerdict,
   RECOVERED_PCT,
   SERVER_ERROR_COOLOFF_MS,
@@ -72,6 +73,8 @@ describe('allowanceVerdict', () => {
   it('reports back via reset once the captured reset has passed (authoritative)', () => {
     const v = allowanceVerdict({
       resetAt: new Date(now - 1000),
+      since: new Date(now - 60_000),
+      limit: 'five_hour',
       windows: win({ fiveHourPct: 100 }),
       snapshotOk: true,
       now,
@@ -81,6 +84,8 @@ describe('allowanceVerdict', () => {
   it('reports back via usage_dropped when max consumed falls below RECOVERED_PCT', () => {
     const v = allowanceVerdict({
       resetAt: null,
+      since: new Date(now - 60_000),
+      limit: 'five_hour',
       windows: win({ fiveHourPct: RECOVERED_PCT - 1 }),
       snapshotOk: true,
       now,
@@ -90,6 +95,8 @@ describe('allowanceVerdict', () => {
   it('is not back while the reset is in the future and usage stays high', () => {
     const v = allowanceVerdict({
       resetAt: new Date(now + 3_600_000),
+      since: new Date(now - 60_000),
+      limit: 'five_hour',
       windows: win({ fiveHourPct: 99 }),
       snapshotOk: true,
       now,
@@ -99,6 +106,8 @@ describe('allowanceVerdict', () => {
   it('ignores the %-path on a non-ok snapshot but still honours a passed reset', () => {
     const stale = allowanceVerdict({
       resetAt: null,
+      since: new Date(now - 60_000),
+      limit: 'five_hour',
       windows: win({ fiveHourPct: 10 }),
       snapshotOk: false,
       now,
@@ -106,6 +115,8 @@ describe('allowanceVerdict', () => {
     expect(stale).toEqual({ back: false });
     const reset = allowanceVerdict({
       resetAt: new Date(now - 1),
+      since: new Date(now - 60_000),
+      limit: 'five_hour',
       windows: win({ fiveHourPct: 99 }),
       snapshotOk: false,
       now,
@@ -113,9 +124,66 @@ describe('allowanceVerdict', () => {
     expect(reset).toEqual({ back: true, via: 'reset' });
   });
   it('is not back when nothing is known (no reset, no windows)', () => {
-    expect(allowanceVerdict({ resetAt: null, windows: null, snapshotOk: true, now })).toEqual({
-      back: false,
-    });
+    expect(
+      allowanceVerdict({
+        resetAt: null,
+        windows: null,
+        snapshotOk: true,
+        since: new Date(now - 60_000),
+        limit: null,
+        now,
+      }),
+    ).toEqual({ back: false });
+  });
+});
+
+describe('refusalResetAt', () => {
+  const now = Date.parse('2026-07-03T12:00:00Z');
+  const since = new Date(now - 60_000);
+  const at = (ms: number) => new Date(now + ms);
+  const reading = (o: Partial<UsageWindows & { status: string }> = {}) =>
+    win({ fetchedAt: new Date(now), ...o });
+  const reset = (
+    limit: string | null,
+    resetsAt: Date | null,
+    r: ReturnType<typeof reading> | null,
+  ) => refusalResetAt({ refusal: { limit, resetsAt }, reading: r, since, now });
+
+  it('takes the later of the stated reset and an exhausted window, named limit or not', () => {
+    const r = reading({ sevenDayPct: 100, sevenDayResetAt: at(9_000) });
+    expect(reset('five_hour', at(1_000), r)).toEqual(at(9_000));
+    expect(reset(null, at(1_000), r)).toEqual(at(9_000));
+    expect(reset(null, at(10_000), r)).toEqual(at(10_000));
+  });
+
+  it('falls back to the named window own reset', () => {
+    const r = reading({ fiveHourPct: 40, fiveHourResetAt: at(1_000) });
+    expect(reset('five_hour', null, r)).toEqual(at(1_000));
+  });
+
+  it('gives nothing for a named limit the reading does not show', () => {
+    const r = reading({ fiveHourPct: 100, fiveHourResetAt: at(1_000) });
+    expect(reset('seven_day_opus', null, r)).toBeNull();
+    expect(reset('seven_day', null, r)).toBeNull();
+  });
+
+  it('ignores a window reset at or before the refusal', () => {
+    const r = reading({ fiveHourPct: 100, fiveHourResetAt: since });
+    expect(reset('five_hour', null, r)).toBeNull();
+    expect(reset(null, null, r)).toBeNull();
+  });
+
+  it('takes an unnamed refusal window only from a reading close to the refusal', () => {
+    const r = reading({ fiveHourPct: 100, fiveHourResetAt: at(3_600_000) });
+    const unnamed = { limit: null, resetsAt: null };
+    const before = (ms: number) =>
+      refusalResetAt({ refusal: unnamed, reading: r, since: at(-ms), now });
+    expect(before(13 * 60_000)).toEqual(at(3_600_000));
+    expect(before(13 * 60_000 + 1)).toBeNull();
+  });
+
+  it('takes the stated reset with no reading', () => {
+    expect(reset('overage', at(1_000), null)).toEqual(at(1_000));
   });
 });
 
@@ -211,6 +279,8 @@ describe('allowance evidence freshness', () => {
       );
       const verdict = allowanceVerdict({
         resetAt: null,
+        since: new Date(now - 14 * 60_000),
+        limit: 'five_hour',
         windows: { ...windows, fiveHourPct: 10 },
         snapshotOk: true,
         now,
@@ -219,7 +289,14 @@ describe('allowance evidence freshness', () => {
         age === 13 * 60_000 ? { back: true, via: 'usage_dropped' } : { back: false },
       );
       expect(
-        allowanceVerdict({ resetAt: new Date(now - 1), windows, snapshotOk: true, now }),
+        allowanceVerdict({
+          resetAt: new Date(now - 1),
+          windows,
+          snapshotOk: true,
+          since: null,
+          limit: null,
+          now,
+        }),
       ).toEqual({ back: true, via: 'reset' });
     },
   );

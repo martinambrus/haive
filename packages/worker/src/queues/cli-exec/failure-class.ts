@@ -56,6 +56,40 @@ export function isOutputTruncationMessage(message: string | null | undefined): b
 }
 
 /* ------------------------------------------------------------------ */
+/* Structured rate-limit refusal                                       */
+/* ------------------------------------------------------------------ */
+
+export interface RateLimitRefusal {
+  limit: string | null;
+  resetsAt: Date | null;
+}
+
+export function buildRateLimitRefusalMessage(info: {
+  rateLimitType?: string | null;
+  /** Unix seconds. */
+  resetsAt?: number | null;
+  overageDisabledReason?: string | null;
+}): string {
+  const kind = info.rateLimitType ? `${info.rateLimitType}, ` : '';
+  const resets = info.resetsAt
+    ? `resets ${new Date(info.resetsAt * 1000).toISOString()}`
+    : (info.overageDisabledReason ?? 'no reset time reported');
+  return `LLM blocked by rate limit (${kind}${resets})`;
+}
+
+const RATE_LIMIT_REFUSAL_RE =
+  /LLM blocked by rate limit \((?:([a-z0-9_]+), )?(?:resets ([^)\s]+)\))?/;
+
+export function rateLimitRefusalFromMessage(message: string | null | undefined): RateLimitRefusal {
+  const m = typeof message === 'string' ? RATE_LIMIT_REFUSAL_RE.exec(message) : null;
+  const resetsAt = m?.[2] ? new Date(m[2]) : null;
+  return {
+    limit: m?.[1] ?? null,
+    resetsAt: resetsAt && !Number.isNaN(resetsAt.getTime()) ? resetsAt : null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Transient (recoverable) failures — killed / orphaned / timed out    */
 /* ------------------------------------------------------------------ */
 

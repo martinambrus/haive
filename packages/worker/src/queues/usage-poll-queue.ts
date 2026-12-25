@@ -28,7 +28,7 @@ import {
 } from '@haive/shared/claude-oauth';
 import { USAGE_PROVIDERS, type ProviderUsageConfig } from '../usage-window/fetchers/index.js';
 import {
-  constrainingResetAt,
+  refusalResetAt,
   allowanceVerdict,
   serverErrorVerdict,
 } from '../usage-window/allowance-watch.js';
@@ -54,6 +54,8 @@ import {
 } from './_revive-check.js';
 import { autoResumeFailedStep } from './_step-reset.js';
 import { pruneJobSchedulers } from './job-scheduler-prune.js';
+import { latestOutageInvocation } from './_outage-invocation.js';
+import { rateLimitRefusalFromMessage, type RateLimitRefusal } from './cli-exec/failure-class.js';
 
 /** Max consecutive auto-resumes the poller performs before falling back to notify-only
  *  (anti-thrash). Reset to 0 on any manual action or the next successful step progress. */
@@ -614,16 +616,71 @@ export async function runUsagePollTick(db: Database): Promise<void> {
   await checkProviderRecovery(db);
 }
 
+const ALLOWANCE_WAITING_NOTE =
+  'Haive cannot tell when the limit that refused this request lifts: the usage reading does ' +
+  'not show it and the refusal gave no reset time. Retry the step once you know it has lifted.';
+
+/** What the awaited provider's refusal of the failed step said about the limit that refused it. */
+async function refusalOfFailedStep(
+  db: Database,
+  task: { id: string; currentStepId: string | null; currentRound: number | null },
+  providerId: string,
+): Promise<RateLimitRefusal> {
+  const [step] = task.currentStepId
+    ? await db
+        .select({ id: schema.taskSteps.id })
+        .from(schema.taskSteps)
+        .where(
+          and(
+            eq(schema.taskSteps.taskId, task.id),
+            eq(schema.taskSteps.stepId, task.currentStepId),
+            eq(schema.taskSteps.round, task.currentRound ?? 0),
+          ),
+        )
+        .limit(1)
+    : [];
+  const outage = step ? await latestOutageInvocation(db, step.id, providerId) : null;
+  return rateLimitRefusalFromMessage(outage?.errorMessage);
+}
+
+/** Records, once per arm, that the watch cannot judge this refusal. The watch stays armed. */
+async function noteAllowanceWaiting(
+  db: Database,
+  taskId: string,
+  payload: { providerId: string; limit: string | null; since: string },
+): Promise<void> {
+  const earlier = await db
+    .select({ payload: schema.taskEvents.payload })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        eq(schema.taskEvents.taskId, taskId),
+        eq(schema.taskEvents.eventType, 'task.allowance_waiting'),
+      ),
+    );
+  if (earlier.some((e) => (e.payload as { since?: unknown } | null)?.since === payload.since)) {
+    return;
+  }
+  await db.insert(schema.taskEvents).values({
+    taskId,
+    taskStepId: null,
+    eventType: 'task.allowance_waiting',
+    payload: { ...payload, note: ALLOWANCE_WAITING_NOTE },
+  });
+  log.info({ taskId, ...payload }, 'allowance watch cannot judge the refused limit; waiting');
+}
+
 /** Detect half of the provider-outage watch. For every task the arm path parked
  *  (status='failed', awaiting_allowance_provider_id set, not yet resolved), decide whether the
  *  provider is back and, if so, either AUTO-resume the task or stamp allowance_replenished_at
  *  (the signal the web notifier diffs) + append a task_events row.
  *
- *  What "back" means depends on why the watch armed. rate_limit: the captured vendor reset has
- *  passed (authoritative) OR the snapshot's max consumed % fell below RECOVERED_PCT (covers
- *  providers with no readable reset, e.g. zai, and early recovery). server_error: the cool-off
- *  elapsed and, for a usage-readable CLI, a post-failure OK snapshot proves the vendor answers
- *  again — see serverErrorVerdict.
+ *  What "back" means depends on why the watch armed. rate_limit: the reset of the limit that
+ *  refused has passed (authoritative), OR a reading taken after the refusal shows the limit it
+ *  named and max consumed % fell below RECOVERED_PCT (early recovery). Otherwise the watch stays
+ *  armed, and says so once when such a reading cannot show the limit and no reset is known.
+ *  server_error: the cool-off elapsed and, for a usage-readable CLI, a post-failure OK snapshot
+ *  proves the vendor answers again — see serverErrorVerdict.
  *
  *  Reads only stored snapshots, so it ignores the per-provider 429 backoff. Skipped entirely in
  *  watch mode 'off': armed rows simply stop resolving, and resume resolving if the mode is
@@ -728,17 +785,28 @@ export async function checkProviderRecovery(db: Database): Promise<void> {
         // infer probe capability from a provider name or use the server-error cool-off.
         // Backfill the reset if the arm path couldn't capture it (no snapshot yet) but the
         // window is now visible — so a later tick can fire on the authoritative reset.
-        let resetAt = task.resetAt;
-        if (!resetAt && snap) resetAt = constrainingResetAt(snap) ?? null;
+        const refusal = await refusalOfFailedStep(db, task, task.providerId);
+        const resetAt =
+          task.resetAt ??
+          refusalResetAt({ refusal, reading: snap ?? null, since: task.since, now });
 
         const verdict = allowanceVerdict({
           resetAt,
           windows: snap ?? null,
           snapshotOk: snap?.status === 'ok',
+          since: task.since,
+          limit: refusal.limit,
           now,
         });
 
         if (!verdict.back) {
+          if (verdict.unjudgeable && task.since) {
+            await noteAllowanceWaiting(db, task.id, {
+              providerId: task.providerId,
+              limit: refusal.limit,
+              since: task.since.toISOString(),
+            });
+          }
           // Not back yet. Persist a freshly-backfilled reset so the next tick can fire on it.
           if (resetAt && resetAt !== task.resetAt) {
             await db
