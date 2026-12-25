@@ -629,6 +629,18 @@ describe.skipIf(!url)(
       );
     });
 
+    it('leaves a row that clears its token as it joins the set without one', async () => {
+      await db
+        .update(schema.cliProviders)
+        .set({ envVars: { ANTHROPIC_BASE_URL: 'https://gateway.test' } })
+        .where(eq(schema.cliProviders.id, rows.C.id));
+      const held = await plain(rows.B.id, TOKEN);
+      const res = await patch('C', { isolateAuth: false, envVars: {}, clearSecrets: NAMES });
+      expect(res.status).toBe(200);
+      expect(await plain(rows.C.id, TOKEN)).toBeUndefined();
+      expect((await plain(rows.B.id, TOKEN)) === held).toBe(true);
+    });
+
     it('deletes through a row that no longer has the token when a sibling still does', async () => {
       await dropToken('A');
       const before = await outside(['C', 'D', 'E', 'F']);

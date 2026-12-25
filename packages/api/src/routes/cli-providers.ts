@@ -1136,7 +1136,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
           masterKek: await secretsService.getMasterKek(),
           assertHeld,
         });
-      } else if (joinsSet) {
+      } else if (joinsSet && !cleared.includes('CLAUDE_CODE_OAUTH_TOKEN')) {
         const seeded = await seedJoinerFromSet(tx, {
           userId,
           joinerId: id,

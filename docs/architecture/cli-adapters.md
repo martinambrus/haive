@@ -118,8 +118,8 @@ save changes no key. An endpoint variable is never stored as a secret (400
 `cli_provider_endpoint_secret`): secrets are merged over env vars, so it would move the key unseen,
 and `splitSecretLikeEnv` leaves one in `envVars` even when its name looks secret. A row that joins a
 Claude login set by create, clone or settings save takes the set's token only if it sends nowhere a
-member holding it does not already send it (`seedJoinerFromSet`). The zai usage poll asks the host the
-run uses (`Z_AI_API_URL` first).
+member holding it does not already send it (`seedJoinerFromSet`), and never when that save clears the row's token. The zai usage poll asks the
+host the run uses (`Z_AI_API_URL` first).
 
 Not covered: a token typed or signed in on one member of a shared login set still reaches every
 member (the form says so), a subscription login kept in an auth volume follows the row's base URL with
