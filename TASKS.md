@@ -1637,12 +1637,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 
 
 PRE-EXISTING. Details are kept off this public board: TASKS_02 holds them in its private ledger (`SECURITY-T903.md`) and has sent the owner the fix options. Area: the app and DDEV runners' unmasked view of the repository (`docs/architecture/sandbox-masking.md` ~:288) meeting the known host-git residual described there (~:294).
 
-### T917 · design · Custom judging prompt steps read their persona from the change under review
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:30Z · last: 2026-12-25T10:11Z · (in review as PR 1695: a per-prompt-step "Judges the change" option; a ticked step reads its personas from the starting commit with no fallback, needs a worktree step before it, and gate 2 lists edits to its personas; T932 filed; one owner question for the evening list: should a judging step also hide the worktree's own CLAUDE.md/AGENTS.md and agent files from the CLI, as the built-in reviewers do not today) · was: DECIDED 2026-12-25 (owner, decision 103): a per-prompt-step "judges the change" option in the task-type composer; when ticked the persona comes from the task's starting commit and a missing one stops the step; TASKS_02 builds it · kind: feature · found: T904 driver · priority: P3
-
-A task type's prompt step that uses `{{agent:id}}` reads the persona from the mounted worktree (`worker/src/orchestrator/agent-isolation.ts` ~:340, called from `orchestrator/dispatcher.ts` ~:592), so a change under review can edit the persona of the step that judges it; built-in reviewers read personas from the fork point. Prompt steps cannot declare that they judge, and the two persona readers differ (the fork reader takes only the provider's markdown dir, no Codex TOML). PRE-EXISTING. Recommended: a per-prompt-step "judges the change" option in the task-type composer; when set, personas come from the fork point and a missing one fails strictly. Needs a fork-point version of `readTemplatePersonas`. Owner question queued.
-
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
 status: DONE 2026-12-25 #1675 (`50399f094`, 24 CI pass, Greptile 5/5 after one review fix (a Retry picking another existing branch recomputes the fork point) and three rebases; Codex unreviewed: usage limit), installed 08:41Z (backups first, pull + `pnpm docker libs` applied migration 0267, restart api worker web, 0 errors); live check PASSED 08:50Z: a test workflow task recorded base `main` at the fixture main commit, its worktree HEAD matched, and gate 3 listed only the changed README.md (22 CLI calls, all exit 0) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:35Z · last: 2026-12-25T08:41Z · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
@@ -4698,6 +4692,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T917 — a task-type prompt step can be marked "Judges the change": it reads its `{{agent:id}}` personas from the task's starting commit with no fallback, needs a worktree step before it, and gate 2 lists edits to its personas (owner decision 103); composer browser check owed (steps in the PR); follow-ups T932; owner question on hiding the worktree's CLAUDE.md/AGENTS.md from judging steps queued with TASKS_01 — PR #1695 (`f22bd6de6`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (one stale gate 2 test fixed); shared, api, web and worker, no migration, deploy the worker with or before the api
 
 T915 + T921 — every commit path reads git's operation state from the git dir, not a MERGE_HEAD ref; the knowledge-base, skill and Run app commits hold on every state in the shared list; gate 3 and the DAG issue commit refuse during a rebase, cherry-pick or revert (before `add -A`, which had committed conflict markers) and over unmerged paths, naming up to three; T921's owned-file case stays [parked: diminishing returns] — PR #1685 (`c541c1865`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (rebased once over #1682's `revParse`); worker only
 
