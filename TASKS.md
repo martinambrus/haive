@@ -1676,7 +1676,7 @@ A task type's prompt step that uses `{{agent:id}}` reads the persona from the mo
 
 ### T918 · FNF[project-state-stored-objects] · project-state git ancestry reads still honour replace refs and grafts
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T03:23Z · (all three sites plus a sweep of project-state/) · was: open 2026-12-25 · kind: fix bundle (low) · found: T904 driver and its tester · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T03:42Z · (in review as PR 1682: every project-state ancestry read plus two parent reads uses `STORED_OBJECTS_GIT_ENV`; `_external-drift.ts` `git()` too, which PR 1675 changes identically, so the second to merge resolves an import line; T922 filed) · was: open 2026-12-25 · kind: fix bundle (low) · found: T904 driver and its tester · priority: P4
 
 The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the project-state ancestry reads did not. PRE-EXISTING, all paths under `packages/worker/src/project-state/`:
 
@@ -1793,6 +1793,17 @@ Both PRE-EXISTING, paths under `worker/src/`.
 
 1. Gate 3 with staged changes commits during a rebase, cherry-pick or revert: `repo/git-commit.ts` ~:80 skips the state read for a whole-index commit (caller `step-engine/steps/workflow/10-gate-3-commit.ts` ~:817). During a rebase the commit lands on a detached HEAD. Fix: read `gitOperationMarker` before the commit, as the scoped path does after T915, and refuse with the same wording. Read `docs/architecture/workflow-commits.md` (the submit tree re-check) first; reproduce on a real-git fixture.
 2. The DAG issue commit has no operation check (`step-engine/dag-executor.ts` ~:597). Same fix.
+
+### T922 · FNF[stored-objects-ancestry] · Ancestry reads outside project-state still honour replace refs and grafts
+
+status: open 2026-12-25 · kind: fix bundle (low) · found: T918 driver (TASKS_02, PR 1682) · priority: P4
+
+All PRE-EXISTING, paths under `packages/worker/src/`; the fork-point and project-state readers use `STORED_OBJECTS_GIT_ENV` (`repo/stored-objects.ts`) since T811, T904 and T918.
+
+1. Untested ancestry reads of the same shape: `plan/merge.ts` ~:158 and ~:297, `plan/mirror.ts` ~:1168, `step-engine/git-merge.ts` ~:67, ~:117, ~:173, ~:696, ~:1555, `repo/refresh.ts` ~:429, ~:439, ~:448. Reproduce per site with a graft control first; leave a read alone where git's own operation honours grafts too.
+2. DECISION: `plan/projection-merge.ts` ~:341 takes the record's merge base with grafts honoured, the same shape as the push bug T918 fixed, but git's own merge honours grafts too. Not reproduced.
+3. Content reads still honour replace refs (`project-state/branch-revert.ts` ~:105 `diff-tree`, ~:178 `read-tree`; `push.ts` ~:212, ~:235 `readStateTree`). [parked: diminishing returns] 2026-12-25 (each needs write access to `.git`, which the sandbox masks; owner rule 2026-11-14; resume on a user report, a measured failure or a related change)
+4. NEW, low: `STORED_OBJECTS_GIT_ENV` does not cover a forged `.git/objects/info/commit-graph`: `git log` followed a forged parent with the env set (`merge-base` and `X^` did not); `core.commitGraph=false` through `GIT_CONFIG_*` stopped it. [parked: diminishing returns] 2026-12-25 (each needs write access to `.git`, which the sandbox masks; owner rule 2026-11-14; resume on a user report, a measured failure or a related change)
 
 ### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD (+2)
 
