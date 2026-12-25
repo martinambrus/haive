@@ -872,7 +872,8 @@ The same step covers what a spelling reaches outside an advisory key. `ragSyncLo
 parameter and the worker a database id. A route that already read the row builds from `row.id`
 (PostgreSQL prints the lowercase form), never from the parameter: the task attachment routes'
 uploads directory and stored paths (`requireOwnedTask`, `resolveTaskUploadsDir`), the job ids and
-payloads of the browser-access, merge abort/undo/resync and module-source fetch routes, and the
+payloads of the browser-access, merge abort/undo/resync and module-source fetch routes, the
+tooling routes' app-login secret names (`app_auth:<id>:*`, which the worker reads by the database id), and the
 module-source delete's token secret key and the audit target of its delete and fetch (a delete through
 an upper-case id once left `module_source:<id>:token` behind).
 `enqueueCheckoutSync` and `enqueuePlanMirrorRefresh` take a route parameter or a body id from many

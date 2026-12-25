@@ -68,8 +68,8 @@ describe.skipIf(!url)('PATCH /repositories/:id/tooling app-login credentials, on
 
   const keyOf = (suffix: 'username' | 'password') => `app_auth:${repositoryId}:${suffix}`;
 
-  const patch = (body: Record<string, unknown>) =>
-    app.request(`/repositories/${repositoryId}/tooling`, {
+  const patch = (body: Record<string, unknown>, id = repositoryId) =>
+    app.request(`/repositories/${id}/tooling`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify(body),
@@ -341,6 +341,49 @@ describe.skipIf(!url)('PATCH /repositories/:id/tooling app-login credentials, on
       expect(await storedRtkVersion()).toBeNull();
       expect(await stored()).toEqual(OLD);
       expect(await audited()).toEqual([]);
+    });
+
+    // PostgreSQL finds the row by any spelling of its uuid; a secret name is text.
+    it.each(['upper-case', 'hyphen-less'] as const)(
+      'is refused through the %s spelling of the repository id too',
+      async (spelling) => {
+        const id =
+          spelling === 'upper-case' ? repositoryId.toUpperCase() : repositoryId.replaceAll('-', '');
+
+        const res = await patch({ appAuth: elsewhere }, id);
+
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: 'app_login_origin' });
+        expect(await storedUrl()).toBe('https://app.test/login');
+        expect(await stored()).toEqual(OLD);
+      },
+    );
+
+    it('writes and clears the login the worker reads through an upper-case repository id', async () => {
+      const id = repositoryId.toUpperCase();
+
+      const retyped = await patch(
+        { appAuth: elsewhere, appAuthUsername: NEXT.username, appAuthPassword: NEXT.password },
+        id,
+      );
+      expect(retyped.status).toBe(200);
+      expect(await stored()).toEqual(NEXT);
+
+      const cleared = await patch({ appAuthUsername: '', appAuthPassword: '' }, id);
+      expect(cleared.status).toBe(200);
+      expect(await stored()).toEqual({ username: null, password: null });
+    });
+
+    it('reports the stored login through an upper-case repository id', async () => {
+      const res = await app.request(`/repositories/${repositoryId.toUpperCase()}/tooling-config`, {
+        headers: { cookie },
+      });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        appAuthUsernameSet: true,
+        appAuthPasswordSet: true,
+      });
     });
 
     it('is saved with the username and password typed again', async () => {

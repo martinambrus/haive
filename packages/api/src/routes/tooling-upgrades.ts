@@ -494,11 +494,13 @@ async function forceRagReembed(
 /** Current per-repo tooling config + available versions, for the management page. */
 toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
   const userId = c.get('userId');
-  const repositoryId = c.req.param('id');
   const db = getDb();
 
   const repo = await db.query.repositories.findFirst({
-    where: and(eq(schema.repositories.id, repositoryId), eq(schema.repositories.userId, userId)),
+    where: and(
+      eq(schema.repositories.id, c.req.param('id')),
+      eq(schema.repositories.userId, userId),
+    ),
     columns: {
       id: true,
       renderContext: true,
@@ -526,6 +528,8 @@ toolingUpgradeRoutes.get('/:id/tooling-config', async (c) => {
     },
   });
   if (!repo) throw new HttpError(404, 'Repository not found');
+  // PostgreSQL reads a uuid in any spelling and a secret name is text: build from the row's id.
+  const repositoryId = repo.id;
 
   // Effective active LSP set + browser-testing flag from the repo's latest
   // env-template when there is no explicit repo-level LSP override.
@@ -796,14 +800,18 @@ const toolingPatchBodySchema = z.looseObject({
  *  files for removal and takes the RTK block out of the rules files. */
 toolingUpgradeRoutes.patch('/:id/tooling', async (c) => {
   const userId = c.get('userId');
-  const repositoryId = c.req.param('id');
   const db = getDb();
 
   const repo = await db.query.repositories.findFirst({
-    where: and(eq(schema.repositories.id, repositoryId), eq(schema.repositories.userId, userId)),
+    where: and(
+      eq(schema.repositories.id, c.req.param('id')),
+      eq(schema.repositories.userId, userId),
+    ),
     columns: { id: true },
   });
   if (!repo) throw new HttpError(404, 'Repository not found');
+  // PostgreSQL reads a uuid in any spelling and a secret name is text: build from the row's id.
+  const repositoryId = repo.id;
 
   // Not caught: a body that is not JSON is answered 400 by `jsonBodyErrors`, where `{}` would be a
   // save of nothing that reports success.
