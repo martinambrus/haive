@@ -19,6 +19,15 @@ export type ModuleSourceTarget = {
   source?: ModuleInstallSource;
 };
 
+// Null for text that is not a URL yet, so nothing is asked while the address is being typed.
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function ModuleSourceDialog({
   target,
   onClose,
@@ -38,6 +47,14 @@ export function ModuleSourceDialog({
   const [clearToken, setClearToken] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const origin = originOf(url);
+  // The api refuses a blank token on such an edit: it would offer the stored token to the new host.
+  const movesToken =
+    !!source?.hasToken &&
+    !token &&
+    !clearToken &&
+    origin !== null &&
+    origin !== originOf(source.url ?? '');
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -137,7 +154,7 @@ export function ModuleSourceDialog({
                 onChange={(event) => setToken(event.target.value)}
               />
               <InlineMarkdown
-                className="text-sm text-neutral-400"
+                className={movesToken ? 'hidden' : 'text-sm text-neutral-400'}
                 body={
                   source?.tokenUnreadable
                     ? 'The stored token is unreadable, enter it again.'
@@ -148,6 +165,12 @@ export function ModuleSourceDialog({
                         : 'Optional. The token is write-only and is never displayed.'
                 }
               />
+              {movesToken && (
+                <InlineMarkdown
+                  className="text-sm text-amber-300"
+                  body="The URL now points at another host, so the stored token is not sent there: enter the token again or clear it."
+                />
+              )}
               {source?.hasToken && (
                 <Label className="flex items-center gap-2">
                   <input

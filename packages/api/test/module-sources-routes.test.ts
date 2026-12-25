@@ -229,6 +229,52 @@ describe.skipIf(!url)('module install sources (real database)', () => {
     expect(await cleared.json()).toMatchObject({ hasToken: false });
     expect(await secretsService.getFresh(key(source.id))).toBeNull();
   });
+  // The route's writes only; the variants of the decision are in module-source-token-origin.test.ts.
+  describe('a URL edit that moves the source to another origin', () => {
+    const moved = 'https://other.example.com/alpha.git';
+    it('refuses a blank token field and writes nothing', async () => {
+      const source = await add();
+      const pin = {
+        resolvedSha: 'a'.repeat(40),
+        resolvedRef: 'refs/heads/main',
+        fetchStatus: 'pinned',
+      };
+      await db.update(schema.moduleSources).set(pin).where(eq(schema.moduleSources.id, source.id));
+      const res = await send('PUT', '/' + source.id, { ...git, url: moved });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({
+        code: 'module_source_token_origin',
+        error: expect.stringContaining('enter the token again or clear it'),
+      });
+      expect(await db.select().from(schema.moduleSources)).toMatchObject([
+        { url: git.url, hasToken: true, ...pin },
+      ]);
+      expect(await secretsService.getFresh(key(source.id))).toBe(token);
+      expect(
+        await db
+          .select()
+          .from(schema.auditEvents)
+          .where(eq(schema.auditEvents.targetId, source.id)),
+      ).toHaveLength(1);
+    });
+    it('keeps the token for another path on the same origin', async () => {
+      const source = await add();
+      const res = await send('PUT', '/' + source.id, {
+        ...git,
+        url: 'https://example.com/other/alpha.git',
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ hasToken: true });
+      expect(await secretsService.getFresh(key(source.id))).toBe(token);
+    });
+    it('moves the source when the token is cleared', async () => {
+      const source = await add();
+      const res = await send('PUT', '/' + source.id, { ...git, url: moved, clearToken: true });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ url: moved, hasToken: false });
+      expect(await secretsService.getFresh(key(source.id))).toBeNull();
+    });
+  });
   it('refuses creating and updating registry sources with 400', async () => {
     const source = await add();
     expect((await send('POST', '', registry)).status).toBe(400);

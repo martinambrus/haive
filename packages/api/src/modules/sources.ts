@@ -72,6 +72,20 @@ const writable = () => process.env.HAIVE_PUBLISHED_INSTALL === 'true';
 const secretKey = (id: string) => 'module_source:' + id + ':token';
 const fetching = (status: string | null | undefined) =>
   status === 'queued' || status === 'fetching';
+// Null matches no URL, so a stored registry row, which has none, never passes its token on.
+const originOf = (url: string | null) => (url && URL.canParse(url) ? new URL(url).origin : null);
+/** True when an edit would keep the stored token for an origin it was not entered for. */
+export function keptTokenMovesOrigin(
+  previous: { hasToken: boolean; url: string | null },
+  edit: { url: string; token?: string; clearToken?: boolean },
+): boolean {
+  return (
+    previous.hasToken &&
+    !edit.token &&
+    !edit.clearToken &&
+    originOf(previous.url) !== originOf(edit.url)
+  );
+}
 
 function assertWritable() {
   if (!writable())
@@ -224,6 +238,14 @@ export function moduleSourceRoutes(): Hono<AppEnv> {
           if (id !== null && !previous) throw new HttpError(404, 'Module source not found');
           if (fetching(previous?.fetchStatus))
             throw new HttpError(409, 'This source is being fetched', 'module_source_busy');
+          // A kept token is offered to whatever host the URL names at the next fetch.
+          if (previous && keptTokenMovesOrigin(previous, body))
+            throw new HttpError(
+              400,
+              'The URL points at another host, so the stored token is not sent there: ' +
+                'enter the token again or clear it',
+              'module_source_token_origin',
+            );
           const values = {
             kind: body.kind,
             moduleId: body.moduleId,
