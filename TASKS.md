@@ -1618,12 +1618,6 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 `RELEASE_BUNDLE_FILES` (`packages/shared/src/release/manifest.ts` ~:31) lists only the four compose files, so a fix to either script reaches fresh installs only (T893 items 1 and 2 are such fixes). The scripts are not release files: `install.sh` generates `haive` from an unquoted heredoc with install values baked in (~:961) and `uninstall.sh` with per-channel edits (~:1024, ~:1244), and `install.ps1` has its own pair, so the bundle's hash-and-swap cannot carry them as they are. The T648 plan's risks name this (`docs/plans/release-compose-bundle.md` ~:194). Options to decide: ship templates in the release image and have the updater render them from `.env` values (journalled with the bundle swap and its rollback; the running `haive` must be replaced by rename, never rewritten in place), or move the baked values into `.env` so the scripts become static release files the existing swap can carry. Needs a plan before code.
 
-### T897 · FNF[rollback-uncommitted] · An upgrade rollback's file changes are never committed
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:09Z · last: 2026-12-25T00:34Z · (in review as PR 1669: confirmed (04 made no git call); new step 05-upgrade-rollback-commit asks 03's commit-or-skip question over exactly what 04 wrote or deleted, shared code in _upgrade-commit.ts; T912 filed) · was: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P4
-
-`onboarding-upgrade/04-upgrade-rollback.ts` ~:906-930 deletes and restores files, and no step commits them (03 runs only for upgrades, `03-upgrade-commit.ts` ~:198), so HEAD keeps the upgraded files and task worktrees see them. PRE-EXISTING. Possibly intended (a rollback may want the person to review before committing): check the plan and docs (`docs/architecture/onboarding-upgrades.md`, upgrade apply and rollback) first; if unintended, record the rollback's paths and stage them like 03 does.
-
 ### T898 · FNF[cli-run-lost-after-start] · A step's CLI run that fails after it is marked started leaves the step waiting
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:13Z · (in review as PR 1674: the minute sweep ends a started step run with no job, no holding handler and no sandbox as failed; the per-task agent cap counts only runs a handler is on (found in review: a failed first attempt held the cap against its own retry); T916 filed) · was: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
@@ -4751,6 +4745,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T897 — an onboarding upgrade rollback's file changes are now committed: new step 05-upgrade-rollback-commit asks 03's commit-or-skip question over exactly what 04 wrote or deleted (shared `_upgrade-commit.ts`); a file edited between rollback attempts stays out of the commit (per-path hash, `kept` overrides); T912 filed — PR #1669 (`398fd7b5f`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
 T816 — stale-check stamps: items 1, 2, 3 (apply side), 6, 8-11 fixed (whole files read, bounded and cancellable; 07b stamped like the other checks); 12 dropped (fixed by #1633); 4, 5, 7 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change); T902 filed — PR #1655 (`eb2127a64`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24 (one e2e rerun after a provider-image timeout); shared touched
 
