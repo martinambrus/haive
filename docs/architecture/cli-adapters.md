@@ -346,12 +346,15 @@ A snapshot carries only `five_hour`, `seven_day` and gemini's daily window, so a
 limit, overage, a spend cap or a CLI that names nothing may be in no snapshot: a Claude Extra plan
 reports the weekly window alone. `refusalResetAt` takes the refusal's own reset, else the named
 window's, never another window's in its place; a snapshot reset from before the refusal is ignored.
+The refusal moment is the failed invocation's end, not the arm, which the task's cleanup delays. An
+overage refusal keeps its own name, `overage`, and lifts only at a reset it states itself.
 A refusal that names no limit takes an exhausted window's reset only from a snapshot fetched no
 later than 13 minutes after the refusal, since a window that fills later did so on other work. The
-percentage path needs a snapshot fetched after the watch was armed that shows the named limit, with
-every window under `RECOVERED_PCT`, so it never runs for a refusal that names none. When such a
-snapshot cannot show the limit and no reset is known, the task stays armed and one
-`task.allowance_waiting` event says so.
+percentage path needs a snapshot fetched after the refusal that shows the named limit, with every
+window under `RECOVERED_PCT`, so it never runs for a refusal that names none. When no reset is known
+and such a snapshot cannot show the limit, or none has arrived 13 minutes after the refusal (no usage
+connection, or a stale or failed read), the task stays armed and one `task.allowance_waiting` event
+per arm says so.
 
 Usage-window eligibility is one browser-safe shared predicate, `hasUsageWindow`
 (`@haive/shared/usage-window`), used by poll target selection, outage probe expectations,

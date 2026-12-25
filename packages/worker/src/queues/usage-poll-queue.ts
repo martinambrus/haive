@@ -617,15 +617,15 @@ export async function runUsagePollTick(db: Database): Promise<void> {
 }
 
 const ALLOWANCE_WAITING_NOTE =
-  'Haive cannot tell when the limit that refused this request lifts: the usage reading does ' +
-  'not show it and the refusal gave no reset time. Retry the step once you know it has lifted.';
+  'Haive cannot tell when the limit that refused this request lifts: no usage reading taken ' +
+  'after the refusal shows it, and no reset time is known. Retry the step once you know it has lifted.';
 
 /** What the awaited provider's refusal of the failed step said about the limit that refused it. */
 async function refusalOfFailedStep(
   db: Database,
   task: { id: string; currentStepId: string | null; currentRound: number | null },
   providerId: string,
-): Promise<RateLimitRefusal> {
+): Promise<RateLimitRefusal & { refusedAt: Date | null }> {
   const [step] = task.currentStepId
     ? await db
         .select({ id: schema.taskSteps.id })
@@ -640,7 +640,10 @@ async function refusalOfFailedStep(
         .limit(1)
     : [];
   const outage = step ? await latestOutageInvocation(db, step.id, providerId) : null;
-  return rateLimitRefusalFromMessage(outage?.errorMessage);
+  return {
+    ...rateLimitRefusalFromMessage(outage?.errorMessage),
+    refusedAt: outage?.endedAt ?? null,
+  };
 }
 
 /** Records, once per arm, that the watch cannot judge this refusal. The watch stays armed. */
@@ -786,15 +789,16 @@ export async function checkProviderRecovery(db: Database): Promise<void> {
         // Backfill the reset if the arm path couldn't capture it (no snapshot yet) but the
         // window is now visible — so a later tick can fire on the authoritative reset.
         const refusal = await refusalOfFailedStep(db, task, task.providerId);
+        // Evidence counts from the refusal; `task.since` (the arm) stays the watch's identity.
+        const since = refusal.refusedAt ?? task.since;
         const resetAt =
-          task.resetAt ??
-          refusalResetAt({ refusal, reading: snap ?? null, since: task.since, now });
+          task.resetAt ?? refusalResetAt({ refusal, reading: snap ?? null, since, now });
 
         const verdict = allowanceVerdict({
           resetAt,
           windows: snap ?? null,
           snapshotOk: snap?.status === 'ok',
-          since: task.since,
+          since,
           limit: refusal.limit,
           now,
         });

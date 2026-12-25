@@ -13,6 +13,7 @@ import { createFakeDb } from '@haive/database/testing';
 import { RevivalBusy } from '../src/queues/_revive-check.js';
 import * as stepReset from '../src/queues/_step-reset.js';
 import { PROVIDER_FATAL_HEADLINES } from '../src/queues/cli-exec/failure-class.js';
+import { createStreamJsonCollector } from '../src/queues/cli-exec/stream.js';
 
 const h = vi.hoisted(() => ({
   queued: [] as { name: string; data: unknown }[],
@@ -908,6 +909,7 @@ it.each([10, 100])(
     config('notify', 'normal');
     const t = setup();
     t.armed.resetAt = null;
+    t.armed.since = new Date(Date.now() - 60_000);
     t.fake.patch(schema.tasks, TASK, { allowanceResetAt: null });
     t.fake.insert(schema.usageWindowSnapshots, {
       providerId: PROVIDER,
@@ -1014,6 +1016,53 @@ describe('allowance recovery counts only evidence about the refused limit', () =
     t.read({ sevenDayPct: 5 });
     await checkProviderRecovery(t.db);
     expect(t.task().allowanceReplenishedAt).toBeInstanceOf(Date);
+  });
+
+  it('C8 takes no usage window reset for an overage refusal', async () => {
+    const collector = createStreamJsonCollector();
+    collector.onChunk(
+      `${JSON.stringify({
+        type: 'rate_limit_event',
+        rate_limit_info: {
+          status: 'allowed',
+          overageStatus: 'rejected',
+          overageDisabledReason: 'org_level_disabled',
+          isUsingOverage: true,
+        },
+      })}\n`,
+    );
+    const t = refused(collector.getNoResultReason()!, ago(600_000));
+    t.read({ fiveHourPct: 100, fiveHourResetAt: ago(60_000) });
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+  });
+
+  it('C9 counts a reading taken after the refusal ended, though before the watch armed', async () => {
+    const t = refused(
+      'LLM blocked by rate limit (five_hour, no reset time reported)',
+      ago(600_000),
+    );
+    t.armed.since = ago(60_000);
+    t.read({ fiveHourPct: 5 }, ago(300_000));
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeInstanceOf(Date);
+  });
+
+  it('C10 says once that it cannot judge when no reading ever follows the refusal', async () => {
+    const t = refused(
+      'LLM blocked by rate limit (five_hour, no reset time reported)',
+      ago(1_200_000),
+    );
+    await checkProviderRecovery(t.db);
+    await checkProviderRecovery(t.db);
+    expect(t.task().allowanceReplenishedAt).toBeNull();
+    expect(t.events()).toEqual(['task.allowance_waiting']);
+  });
+
+  it('C11 says nothing while the first reading after the refusal is still due', async () => {
+    const t = refused('LLM blocked by rate limit (five_hour, no reset time reported)', ago(60_000));
+    await checkProviderRecovery(t.db);
+    expect(t.events()).toEqual([]);
   });
 
   it('C6 recovers once the reset the refusal stated has passed, with no reading', async () => {

@@ -80,6 +80,8 @@ export function refusalResetAt(args: {
   now?: number;
 }): Date | null {
   const { refusal, reading, since, now = Date.now() } = args;
+  // Extra usage is lifted by its own reset only: a usage window says nothing about it.
+  if (refusal.limit === 'overage') return refusal.resetsAt;
   // A reset at or before the refusal is not the one that refused.
   const afterRefusal = (d: Date | null) =>
     d && (since == null || d.getTime() > since.getTime()) ? d : null;
@@ -106,8 +108,8 @@ export type AllowanceVerdict =
 
 /** Decide whether a depleted allowance is back. `reset` (the stated reset having passed) is
  *  authoritative and wins. The %-recovered path counts only an ok, fresh reading taken after
- *  the refusal that shows the limit that refused; `unjudgeable` says such a reading lacks it
- *  and no reset is known. */
+ *  the refusal (`since`) that shows the limit that refused. `unjudgeable` says no reset is known
+ *  and either such a reading lacks the limit or none has arrived when one was overdue. */
 export function allowanceVerdict(args: {
   resetAt: Date | null;
   windows: (UsageWindows & { fetchedAt: Date }) | null;
@@ -118,6 +120,8 @@ export function allowanceVerdict(args: {
 }): AllowanceVerdict {
   const { resetAt, windows, snapshotOk, since, limit, now } = args;
   if (resetAt != null && now >= resetAt.getTime()) return { back: true, via: 'reset' };
+  const cannotJudge: AllowanceVerdict =
+    resetAt == null ? { back: false, unjudgeable: true } : { back: false };
   if (
     !windows ||
     !snapshotOk ||
@@ -125,11 +129,11 @@ export function allowanceVerdict(args: {
     since == null ||
     windows.fetchedAt.getTime() <= since.getTime()
   ) {
-    return { back: false };
+    // Just after a refusal a newer reading is only due; say nothing until it is overdue.
+    const overdue = since != null && now - since.getTime() > USAGE_SNAPSHOT_STALE_AFTER_MS;
+    return overdue ? cannotJudge : { back: false };
   }
-  if (!namedWindow(windows, limit)) {
-    return resetAt == null ? { back: false, unjudgeable: true } : { back: false };
-  }
+  if (!namedWindow(windows, limit)) return cannotJudge;
   const maxPct = maxConsumedPct(windows);
   if (maxPct != null && maxPct < RECOVERED_PCT) return { back: true, via: 'usage_dropped' };
   return { back: false };

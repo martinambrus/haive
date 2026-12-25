@@ -639,6 +639,7 @@ export function createStreamJsonCollector(
       }
       if (lastRateLimit?.overageStatus === 'rejected' && lastRateLimit.isUsingOverage) {
         return buildRateLimitRefusalMessage({
+          rateLimitType: 'overage',
           overageDisabledReason: lastRateLimit.overageDisabledReason ?? 'overage rejected',
         });
       }

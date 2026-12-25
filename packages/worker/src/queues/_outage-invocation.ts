@@ -12,11 +12,13 @@ export async function latestOutageInvocation(
   reason: 'rate_limit' | 'server_error';
   cliProviderId: string | null;
   errorMessage: string | null;
+  endedAt: Date | null;
 } | null> {
   const ended = await db
     .select({
       errorMessage: schema.cliInvocations.errorMessage,
       cliProviderId: schema.cliInvocations.cliProviderId,
+      endedAt: schema.cliInvocations.endedAt,
     })
     .from(schema.cliInvocations)
     .where(

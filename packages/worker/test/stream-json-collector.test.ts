@@ -781,6 +781,21 @@ describe('createStreamJsonCollector: structured rate-limit rejection', () => {
     });
   });
 
+  it('names an overage-only refusal, so no usage window stands in for it', () => {
+    const c = createStreamJsonCollector();
+    feed(c, [
+      { type: 'system', subtype: 'init' },
+      {
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'allowed', overageStatus: 'rejected', isUsingOverage: true },
+      },
+    ]);
+    expect(rateLimitRefusalFromMessage(c.getNoResultReason())).toEqual({
+      limit: 'overage',
+      resetsAt: null,
+    });
+  });
+
   it.each([
     ['(five_hour, org_level_disabled)', 'five_hour'],
     ['(org_level_disabled)', null],

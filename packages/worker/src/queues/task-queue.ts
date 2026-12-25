@@ -2157,7 +2157,8 @@ async function recordFailedStepHint(
       const resetAt = refusalResetAt({
         refusal: rateLimitRefusalFromMessage(outage.errorMessage),
         reading: snap ?? null,
-        since: armedAt,
+        // The refusal, not the arm: the task's cleanup runs between them.
+        since: outage.endedAt ?? armedAt,
       });
       const armed = await armAllowanceWatch(db, taskId, epoch, {
         awaitingAllowanceProviderId: outage.cliProviderId,

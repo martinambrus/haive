@@ -182,6 +182,12 @@ describe('refusalResetAt', () => {
     expect(before(13 * 60_000 + 1)).toBeNull();
   });
 
+  it('takes only its own stated reset for an overage refusal', () => {
+    const r = reading({ fiveHourPct: 100, fiveHourResetAt: at(9_000) });
+    expect(reset('overage', null, r)).toBeNull();
+    expect(reset('overage', at(1_000), r)).toEqual(at(1_000));
+  });
+
   it('takes the stated reset with no reading', () => {
     expect(reset('overage', at(1_000), null)).toEqual(at(1_000));
   });
@@ -286,7 +292,9 @@ describe('allowance evidence freshness', () => {
         now,
       });
       expect(verdict).toEqual(
-        age === 13 * 60_000 ? { back: true, via: 'usage_dropped' } : { back: false },
+        age === 13 * 60_000
+          ? { back: true, via: 'usage_dropped' }
+          : { back: false, unjudgeable: true },
       );
       expect(
         allowanceVerdict({

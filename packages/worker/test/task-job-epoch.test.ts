@@ -741,12 +741,13 @@ describe("a failed step's hand-off", () => {
     ]);
   });
 
-  const refusal = (detail: string) => {
+  const refusal = (detail: string, endedAt = new Date(Date.now() - 30_000)) => {
     outage('rate_limit');
     h.state.endedRuns = [
       {
         errorMessage: `${PROVIDER_FATAL_HEADLINES.rate_limit}: (LLM blocked by rate limit (${detail}))`,
         cliProviderId: 'prov-1',
+        endedAt,
       },
     ];
     vi.spyOn(configService, 'get').mockResolvedValue('notify');
@@ -770,6 +771,14 @@ describe("a failed step's hand-off", () => {
     h.state.usageSnapshot = exhausted(new Date(Date.now() - 60_000));
     await expect(finish()).resolves.toBe(true);
     expect(armed()).toEqual([expect.objectContaining({ allowanceResetAt: null })]);
+  });
+
+  it('A4 keeps a window reset that passed between the refusal and the arm', async () => {
+    refusal('five_hour, no reset time reported', new Date(Date.now() - 600_000));
+    const reset = new Date(Date.now() - 60_000);
+    h.state.usageSnapshot = exhausted(reset);
+    await expect(finish()).resolves.toBe(true);
+    expect(armed()).toEqual([expect.objectContaining({ allowanceResetAt: reset })]);
   });
 
   it("A3 does not stand another window's reset in for the refused limit", async () => {
