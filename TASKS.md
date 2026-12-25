@@ -1788,7 +1788,7 @@ PRE-EXISTING, data-loss risk. `packages/worker/src/step-engine/steps/onboarding/
 
 ### T939 · FNF[onboarding-person-edits] · Onboarding still commits or overwrites some of a person's edits
 
-status: open 2026-12-25 · kind: fix bundle · found: T933 driver (TASKS_02) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T14:35Z · last: 2026-12-25T14:35Z · (stacked on the T933 branch, whose staging records it builds on) · was: open 2026-12-25 · kind: fix bundle · found: T933 driver (TASKS_02) · priority: P3
 
 Paths under `packages/worker/src/step-engine/steps/onboarding/`, all PRE-EXISTING:
 
@@ -1814,7 +1814,7 @@ PRE-EXISTING, same class as T936/T937. Editing `ANTHROPIC_BASE_URL` (or another 
 
 ### T942 · FNF[skill-writes-ownership] · Skill writers that still overwrite a person's skills
 
-status: open 2026-12-25 · kind: fix bundle · found: T938 driver (TASKS_02) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T14:35Z · last: 2026-12-25T14:35Z · (stacked on the T938 branch for its `_skill-ownership.ts`) · was: open 2026-12-25 · kind: fix bundle · found: T938 driver (TASKS_02) · priority: P3
 
 Paths under `packages/worker/src/step-engine/steps/`; reuse T938's `onboarding/_skill-ownership.ts`:
 
@@ -1826,7 +1826,7 @@ Paths under `packages/worker/src/step-engine/steps/`; reuse T938's `onboarding/_
 
 ### T943 · FNF[provider-secret-destinations] · CLI provider secrets that can still reach a destination they were not entered for
 
-status: open 2026-12-25 · kind: fix bundle · found: T941 driver (TASKS_02), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T14:35Z · last: 2026-12-25T14:35Z · (stacked on the T941 branch for its provider origin checks) · was: open 2026-12-25 · kind: fix bundle · found: T941 driver (TASKS_02), code read · priority: P3
 
 All PRE-EXISTING; reuse T937's shared origin rule and T941's provider checks:
 
