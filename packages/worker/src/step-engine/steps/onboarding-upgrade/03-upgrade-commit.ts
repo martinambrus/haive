@@ -65,20 +65,25 @@ export function appliedDeletedPaths(applyOutput: unknown): string[] {
 }
 
 /** What 02 recorded across every attempt, a written path only while it still holds that write,
- *  except the updates the person has since unticked. */
+ *  except the updates the person has since unticked: `untickedHeld` names those whose earlier
+ *  write is still on disk, so no other route stages it either. */
 async function recordedApplied(
   ctx: StepContext,
   unticked: ReadonlySet<string>,
-): Promise<{ written: string[]; removed: string[] }> {
+): Promise<{ written: string[]; removed: string[]; untickedHeld: Set<string> }> {
   const written: string[] = [];
   const removed: string[] = [];
+  const untickedHeld = new Set<string>();
   for (const [path, hash] of await loadAppliedPaths(ctx.db, ctx.taskId)) {
     const rel = safeDiskRel(path);
-    if (rel === null || unticked.has(rel)) continue;
-    if (hash === null) removed.push(rel);
-    else if ((await diskHashes(ctx.repoPath, rel))?.raw === hash) written.push(rel);
+    if (rel === null) continue;
+    const held = hash !== null && (await diskHashes(ctx.repoPath, rel))?.raw === hash;
+    if (unticked.has(rel)) {
+      if (held) untickedHeld.add(rel);
+    } else if (hash === null) removed.push(rel);
+    else if (held) written.push(rel);
   }
-  return { written, removed };
+  return { written, removed, untickedHeld };
 }
 
 /** The rules files 02 left delivering AGENTS.md: a stub holding the import, whether or not it
@@ -251,7 +256,7 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
         ...stubPaths,
         ...(agentsRules.verdict === 'stage' ? [CLI_RULES_DISK_PATH] : []),
       ]),
-    ];
+    ].filter((rel) => !recorded.untickedHeld.has(rel));
     const existingPaths = await presentPaths(ctx.repoPath, stagePaths);
     existingPaths.push(...linkPaths);
     const removedPaths = await provenGone(

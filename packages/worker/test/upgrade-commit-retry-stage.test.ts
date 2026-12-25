@@ -1,12 +1,19 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { logger, normalizeContent, sha256Hex } from '@haive/shared';
+import {
+  CLI_RULES_END,
+  CLI_RULES_START,
+  CLI_RULES_TEMPLATE_KIND,
+  logger,
+  normalizeContent,
+  sha256Hex,
+} from '@haive/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type {
@@ -28,6 +35,9 @@ const EDITED = '.claude/agents/edited.md';
 const REMOVED = '.claude/agents/removed.md';
 const OLD = 'OLD RENDER\n';
 const NEW = 'NEW RENDER\n';
+const RULES = 'AGENTS.md';
+const OLD_REGION = `${CLI_RULES_START}\nOLD RULES\n${CLI_RULES_END}`;
+const NEW_REGION = `${CLI_RULES_START}\nNEW RULES\n${CLI_RULES_END}`;
 const hashOf = (text: string) => sha256Hex(normalizeContent(text));
 
 /** A Retry from 01 finds every applied file already current, so 02 reports writing nothing (T920). */
@@ -47,6 +57,7 @@ describe('03 after a retried upgrade', () => {
     await gitIn(seed, 'config', 'gc.auto', '0');
     await mkdir(join(seed, '.claude/agents'), { recursive: true });
     for (const rel of [CLEAN, EDITED, REMOVED]) await writeFile(join(seed, rel), OLD);
+    await writeFile(join(seed, RULES), `${OLD_REGION}\n`);
     await gitIn(seed, 'add', '-A');
     await gitIn(seed, 'commit', '-qm', 'seed');
   });
@@ -57,7 +68,7 @@ describe('03 after a retried upgrade', () => {
   });
 
   /** A checkout the upgrade has not touched, its plan, and 02 and 03 against it. */
-  async function setup() {
+  async function setup(withRules = false) {
     repo = await mkdtemp(join(tmpdir(), 'haive-t920-'));
     repos.push(repo);
     await cp(seed, repo, { recursive: true });
@@ -136,6 +147,34 @@ describe('03 after a retried upgrade', () => {
       entry(EDITED, 'clean_update', OLD, NEW),
       entry(REMOVED, 'obsolete', OLD, null),
     ];
+    if (withRules) {
+      const rulesRow = fake.insert(schema.onboardingArtifacts, {
+        userId,
+        repositoryId,
+        taskId: randomUUID(),
+        diskPath: RULES,
+        templateId: 'cli-rules',
+        templateKind: CLI_RULES_TEMPLATE_KIND,
+        templateSchemaVersion: 1,
+        templateContentHash: hashOf(OLD_REGION),
+        writtenHash: hashOf(OLD_REGION),
+        writtenContent: OLD_REGION,
+        lastObservedDiskHash: hashOf(OLD_REGION),
+        formValuesSnapshot: {},
+        sourceStepId: '12-post-onboarding',
+        source: 'onboarding',
+      }).id as string;
+      entries.push({
+        ...entry(RULES, 'clean_update', null, NEW_REGION),
+        templateId: 'cli-rules',
+        templateKind: CLI_RULES_TEMPLATE_KIND,
+        liveArtifactId: rulesRow,
+        currentContent: OLD_REGION,
+        currentHash: hashOf(OLD_REGION),
+        baselineWrittenHash: hashOf(OLD_REGION),
+        baselineTemplateContentHash: hashOf(OLD_REGION),
+      });
+    }
     const plan = {
       repositoryId,
       ranBackfill: false,
@@ -163,7 +202,7 @@ describe('03 after a retried upgrade', () => {
       logger: logger.child({ test: 'upgrade-commit-retry-stage' }),
     } as unknown as StepContext;
     const ticked = {
-      selectedUpdates: [`e:${CLEAN}`, `e:${EDITED}`],
+      selectedUpdates: [`e:${CLEAN}`, `e:${EDITED}`, ...(withRules ? [`e:${RULES}`] : [])],
       selectedNew: [`e:${CREATED}`],
       selectedObsoleteRemovals: [`e:${REMOVED}`],
     };
@@ -220,5 +259,16 @@ describe('03 after a retried upgrade', () => {
     expect(files).not.toContain(CREATED);
     expect(files).not.toContain(REMOVED);
     expect(await head(CLEAN)).toBe(OLD);
+  });
+
+  it('leaves out a rules update the retried apply has unticked', async () => {
+    const { plan, apply, commit, head } = await setup(true);
+    await apply(plan);
+    expect(await readFile(join(repo, RULES), 'utf8')).toContain('NEW RULES');
+
+    const out = await commit(await apply(plan, {}));
+
+    expect(out.commitPerformed, out.warnings.join('\n')).toBe(true);
+    expect(await head(RULES)).toBe(`${OLD_REGION}\n`);
   });
 });
