@@ -31,6 +31,7 @@ import {
   type SandboxExtraFile,
 } from '../sandbox/sandbox-runner.js';
 import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
+import { loginRefusal } from '../sandbox/login-destinations.js';
 import {
   CONTAINER_FAMILY,
   INSTALL_LABEL,
@@ -224,6 +225,9 @@ export async function ensureShellContainer(
   if (!provider.enabled) {
     throw new TerminalProviderDisabledError();
   }
+  // Before a container is reused or made: either would mount the stored login.
+  const refusal = await loginRefusal(db, provider);
+  if (refusal) throw new Error(refusal);
 
   // Resolve the same composed sandbox image cli-exec-queue uses so the
   // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template

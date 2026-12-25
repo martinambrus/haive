@@ -72,6 +72,19 @@ by terminal-summary cleanup (see [Worker restarts](worker-restarts.md)). A Retry
 sync keeps the copies. A task whose row is gone has no ledger to sync; its copies are removed.
 Ambiguous task-id slugs are retained rather than choosing one task's credentials.
 
+**A file login goes only where it was made for.** codex, amp, antigravity and grok keep a
+subscription login in their auth volume, and the CLI sends it wherever the row's variables point. A
+login volume therefore carries a Docker-owned `haive.login-destinations` label: where the row it was
+made through connects, plus the vendor, which issued it (`sandbox/login-destinations.ts`). A volume
+with no label, made before this, counts as the vendor's only, so a row with a custom address logs in
+once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal refuse
+and ask for a new login. Logging in through a row whose addresses differ from the label first removes
+the volume and makes a labelled one, and is refused while something still mounts it. A task copy
+carries the label too. It is recreated for a row it does not cover, never reused while Docker holds it
+(`cli_auth_busy`), and never synced back into a volume whose label reaches further than its own. A
+Grok copy recreated for this is kept as the scope's recovery copy first. To undo, revert and restart
+the worker; older code ignores the label.
+
 Every newly prepared task auth volume has a Docker-owned `haive.auth-source` label recording
 version 1, its source user-volume name, auth mode and isolation; a copy with no source records
 `none`. The sandbox cannot alter that label. Every sync-back path, including mid-task harvest,

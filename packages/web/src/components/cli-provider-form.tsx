@@ -41,6 +41,7 @@ import { Button, FormError, Input, Label } from '@/components/ui';
 import { LatestRefresh } from '@/components/latest-refresh';
 import { RefreshFailures } from '@/components/refresh-failures';
 import { runCatalogVersionRefresh, type QueuedJobPhase } from '@/lib/cli-jobs';
+import { CLI_LOGIN_PROVIDERS } from '@/lib/usage-reconnect';
 import { OllamaModelDownload } from '@/components/ollama-model-download';
 import { OpenRouterModelPicker } from '@/components/openrouter-model-picker';
 import { Dialog } from '@/components/dialog';
@@ -511,6 +512,17 @@ export function CliProviderForm({
   };
   const movesKey = movesDestination(state);
   const movesStoredKey = movesKey && keptSecrets(state).length > 0;
+  // A login kept in a file is used only where it was made for, and at its vendor.
+  const movesStoredLogin =
+    movesKey &&
+    !!provider &&
+    provider.name !== 'claude-code' &&
+    CLI_LOGIN_PROVIDERS.includes(provider.name) &&
+    state.authMode === 'subscription' &&
+    sendsSecretElsewhere(
+      providerKeyDestinations(provider.name, {}),
+      destinationsOf(provider.name, state.envVarsText),
+    );
   // A token typed here is written to the Claude providers that share this one's login and connect
   // where it does.
   const movesSharedToken =
@@ -1696,6 +1708,12 @@ export function CliProviderForm({
           <InlineMarkdown
             className="text-xs text-amber-300"
             body="This change sends the stored key to a new address: enter it again or clear it (remove its line)."
+          />
+        )}
+        {movesStoredLogin && (
+          <InlineMarkdown
+            className="text-xs text-amber-300"
+            body="The stored login is not sent to a new address: log in again after saving."
           />
         )}
         {movesSharedToken && (

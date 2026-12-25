@@ -10,6 +10,8 @@ const docker = vi.hoisted(() => ({
   build: vi.fn(),
   remove: vi.fn(),
   run: vi.fn(),
+  volumeExists: vi.fn(async () => false),
+  volumeCreate: vi.fn(async () => ({ ok: true, stderr: '' })),
 }));
 const engine = vi.hoisted(() => ({ createContainer: vi.fn() }));
 vi.mock('../src/sandbox/docker-runner.js', async (original) => {
@@ -67,7 +69,11 @@ const tagFor = (name = 'codex', cliVersion = '1.2.3', id = A) =>
   })!.tag;
 
 function setup(...rows: Record<string, unknown>[]) {
-  const fake = createFakeDb({ cliProviders: schema.cliProviders, containers: schema.containers });
+  const fake = createFakeDb({
+    cliProviders: schema.cliProviders,
+    cliProviderSecrets: schema.cliProviderSecrets,
+    containers: schema.containers,
+  });
   for (const r of rows) fake.insert(schema.cliProviders, r);
   const row = (id: string) => fake.rows(schema.cliProviders).find((r) => r.id === id)!;
   return { db: fake.db as unknown as Database, row, fake };

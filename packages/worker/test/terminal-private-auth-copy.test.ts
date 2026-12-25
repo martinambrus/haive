@@ -72,7 +72,10 @@ function harness(providerName: CliProviderName, firstExitCode = 0) {
     getNetwork: () => ({ connect: async () => undefined }),
   } as unknown as Docker;
   const db = {
-    query: { cliProviders: { findFirst: async () => provider } },
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      cliProviderSecrets: { findMany: async () => [] },
+    },
   } as unknown as Database;
   const auth = resolveCliAuthMounts(
     {

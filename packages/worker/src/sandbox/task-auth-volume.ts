@@ -28,6 +28,14 @@ import {
 } from '../usage-window/token-source.js';
 import { shellQuote } from './shell-quote.js';
 import { waitForCliAuthLock } from './cli-auth-lock.js';
+import {
+  connectsElsewhere,
+  coversDestinations,
+  keepsVolumeLogin,
+  labelledDestinations,
+  LOGIN_DESTINATIONS_LABEL,
+  loginDestinations,
+} from './login-destinations.js';
 import { CliLoginRequiredError, CliAuthRetryableError } from './cli-auth-errors.js';
 import { parseGrokAuthFile } from '../cli-adapters/grok-oauth.js';
 import {
@@ -44,6 +52,8 @@ export interface ProviderAuthCtx {
   /** Docker-owned baseline; refresh and harvest never advance this. */
   volumeLoginId?: string;
   volumeLoginAt?: Date;
+  /** Where the row connects; set only for a CLI that keeps its login in its volumes. */
+  destinations?: string[];
 }
 
 function userVolumeForCtx(ctx: ProviderAuthCtx, idx: number): string {
@@ -480,7 +490,8 @@ export function ensureTaskAuthVolumes(
   const grok = ctx.providerName === 'grok';
   const scope = cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId });
   const taskKey = `${taskId}:${ctx.providerName}`;
-  const key = `${taskKey}:${scope}`;
+  // Rows that connect elsewhere are checked apart: they may not use each other's copy.
+  const key = `${taskKey}:${scope}:${ctx.destinations?.join(' ') ?? ''}`;
   let group = authAdmissionGroups.get(key);
   if (!group || !ensureVolumeRuns.has(key)) {
     group = { taskKey, active: true, ids: new Set() };
@@ -775,8 +786,19 @@ async function ensureTaskAuthVolumesUnlocked(
         }
       }
       const newerLogin = preserveGrokCopy && (await hasNewGrokLogin(db!, ctx, taskId, label));
+      // A copy whose login was made for other addresses is never handed to this row.
+      const elsewhere =
+        ctx.destinations !== undefined &&
+        connectsElsewhere(ctx.providerName, ctx.destinations) &&
+        !coversDestinations(
+          labelledDestinations(
+            ctx.providerName,
+            await runner.volumeLabel?.(taskVol, LOGIN_DESTINATIONS_LABEL),
+          ),
+          ctx.destinations,
+        );
       let retired = false;
-      if (preserveGrokCopy && (scopeChanged || newerLogin)) {
+      if (preserveGrokCopy && (scopeChanged || newerLogin || elsewhere)) {
         // A subscription must have a credential to replace the old one. API-key
         // mode deliberately starts with an empty auth volume, using injected env.
         if (ctx.authMode === 'subscription') {
@@ -816,17 +838,18 @@ async function ensureTaskAuthVolumesUnlocked(
             runner,
           ));
       }
-      const readiness = retired
-        ? 'source_moved'
-        : writableByAgents
-          ? 'not_ready'
-          : await isTaskVolumeReady(
-              taskVol,
-              runner,
-              userHasData ? userVol : null,
-              credRelPath,
-              preserveGrokCopy,
-            );
+      const readiness =
+        retired || elsewhere
+          ? 'source_moved'
+          : writableByAgents
+            ? 'not_ready'
+            : await isTaskVolumeReady(
+                taskVol,
+                runner,
+                userHasData ? userVol : null,
+                credRelPath,
+                preserveGrokCopy,
+              );
       if (readiness === 'recovery_required') throw new GrokCopyRecoveryError(ctx);
       if (
         readiness === 'source_moved' &&
@@ -859,7 +882,9 @@ async function ensureTaskAuthVolumesUnlocked(
         log.warn({ taskVol }, 'task auth volume exists but not ready, recreating');
       }
       let removed = await runner.volumeRemove(taskVol);
-      if (!removed.ok && preserveGrokCopy) throw new CliAuthRetryableError('cli_auth_busy');
+      if (!removed.ok && (preserveGrokCopy || elsewhere)) {
+        throw new CliAuthRetryableError('cli_auth_busy');
+      }
       if (!removed.ok && /in use/i.test(removed.stderr)) {
         // In use → a CONCURRENT sibling agent (08c fans out 2 agents that share this
         // per-task volume) is mid-setup with the volume mounted by its populate helper,
@@ -911,7 +936,24 @@ async function ensureTaskAuthVolumesUnlocked(
       }
     }
 
+    // What the copy holds a login for: its source's, else (no login of the row's own to copy, as
+    // in API-key mode) what the row itself may receive.
+    const madeFor =
+      ctx.destinations === undefined
+        ? undefined
+        : ctx.authMode === 'subscription' && userHasData
+          ? labelledDestinations(
+              ctx.providerName,
+              await runner.volumeLabel?.(userVol, LOGIN_DESTINATIONS_LABEL),
+            )
+          : loginDestinations(ctx.providerName, ctx.destinations);
+    // A login made since admission may be for elsewhere; the retry refuses it in words.
+    if (madeFor && !coversDestinations(madeFor, ctx.destinations!)) {
+      throw new CliAuthRetryableError('cli_auth_busy');
+    }
+
     const created = await runner.volumeCreate(taskVol, {
+      ...(madeFor ? { [LOGIN_DESTINATIONS_LABEL]: JSON.stringify(madeFor) } : {}),
       [AUTH_SOURCE_LABEL]: userHasData ? authSourceIdentity(ctx, idx) : NO_SOURCE_SENTINEL,
       ...(usesPrivateAuthCopy(ctx.providerName)
         ? { [AUTH_HOME_LABEL]: AUTH_HOME_PRIVATE_COPY }
@@ -2161,6 +2203,25 @@ export async function syncProviderAuthBack(
     // A sign-out that won the lock must not be undone by a helper mount recreating it.
     if (!(await runner.volumeExists(userVol, { throwOnFailure: true }))) return false;
     await release.assertHeld();
+    // Nor may a login move into a volume whose login goes further than the copy's was made for.
+    if (keepsVolumeLogin(provider.name)) {
+      const stored = await runner.volumeLabel?.(userVol, LOGIN_DESTINATIONS_LABEL);
+      const copied = await runner.volumeLabel?.(taskVol, LOGIN_DESTINATIONS_LABEL);
+      if (
+        !coversDestinations(
+          labelledDestinations(provider.name, copied),
+          labelledDestinations(provider.name, stored),
+        )
+      ) {
+        warnAuthCopyOnce(
+          taskVol,
+          'login_destinations_changed',
+          { taskId, providerId: provider.id, provider: provider.name, retained: false },
+          'auth sync-back refused',
+        );
+        return false;
+      }
+    }
     if (provider.name === 'grok' && provider.authMode === 'subscription') {
       // Admission's refusal must survive the failed invocation's settlement and
       // subsequent boots. Mtime alone cannot order two different login lineages.

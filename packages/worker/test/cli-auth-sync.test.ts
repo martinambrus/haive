@@ -131,6 +131,41 @@ describe('task auth sync shares the sign-out critical section', () => {
   });
 });
 
+describe('sync-back and the addresses a login was made for', () => {
+  const LABEL = 'haive.login-destinations';
+  const vendor = JSON.stringify(['https://api.openai.com', 'read https://api.openai.com']);
+  const both = JSON.stringify([...JSON.parse(vendor), 'https://gateway.test']);
+
+  it.each([
+    ['goes to a volume whose login goes no further than the copy login', both, vendor, true],
+    ['stays out of a volume logged in for an address it was not made for', vendor, both, false],
+  ])('a rotated credential %s', async (_what, copy, stored, synced) => {
+    const runner = {
+      volumeExists: vi.fn(async () => true),
+      volumeLabel: async (name: string, key: string) =>
+        key === LABEL ? (name.includes('_task_') ? copy : stored) : sourceLabel(defaultUserVolume),
+      run: vi.fn(async (opts: DockerRunOpts) => {
+        const task = opts.mounts?.[0]?.source.includes('_task_') === true;
+        const script = opts.cmd[2] as string;
+        const token = randomBytes(32).toString('hex');
+        return {
+          exitCode: 0,
+          stdout: script.startsWith('stat')
+            ? task
+              ? '200'
+              : '100'
+            : JSON.stringify({ tokens: { access_token: token } }),
+          stderr: '',
+        };
+      }),
+    };
+    expect(
+      await syncProviderAuthBack('task', provider, syncDb(), runner as unknown as DockerRunner),
+    ).toBe(synced);
+    expect(runner.run.mock.calls.some(([opts]) => opts.mounts?.length === 2)).toBe(synced);
+  });
+});
+
 describe('sync-back temporary files', () => {
   async function scripts(): Promise<string[]> {
     const copies: string[] = [];

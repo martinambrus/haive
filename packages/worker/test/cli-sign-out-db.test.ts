@@ -23,7 +23,13 @@ vi.mock('../src/sandbox/login-container.js', () => ({
 }));
 vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/docker-runner.js')>()),
-  defaultDockerRunner: { run: login.run, inspect: login.inspect },
+  defaultDockerRunner: {
+    run: login.run,
+    inspect: login.inspect,
+    // A first login: no volume yet, and one is made for it.
+    volumeExists: async () => false,
+    volumeCreate: async () => ({ ok: true, stderr: '' }),
+  },
 }));
 vi.mock('../src/queues/cli-exec/images.js', async (original) => ({
   ...(await original<typeof import('../src/queues/cli-exec/images.js')>()),

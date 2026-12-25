@@ -1725,3 +1725,61 @@ describe('Gemini settings writers share the PR2 merge lock', () => {
     },
   );
 });
+
+describe('a task copy and the addresses its login was made for', () => {
+  const LABEL = 'haive.login-destinations';
+  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
+  const gateway = ['https://gateway.test', 'read https://gateway.test'];
+  const userVol = 'haive_cli_auth_abc_codex_0';
+  const taskVol = 'haive_cli_auth_task_task1_codex_0';
+
+  function labelledRunner(labels: Record<string, string[]>, ready = true) {
+    const runner = makeRunner({
+      preExistingVolumes: Object.keys(labels),
+      readyVolumes: ready && taskVol in labels ? [taskVol] : [],
+    });
+    const stored = new Map<string, Readonly<Record<string, string>>>(
+      Object.entries(labels).map(([name, made]) => [name, { [LABEL]: JSON.stringify(made) }]),
+    );
+    const create = runner.volumeCreate.bind(runner);
+    runner.volumeCreate = async (name, given = {}) => {
+      stored.set(name, given);
+      return create(name, given);
+    };
+    runner.volumeLabel = async (name, key) => stored.get(name)?.[key] ?? null;
+    return { runner, stored };
+  }
+  const connecting = (destinations: string[], authMode: 'subscription' | 'api_key') => ({
+    ...ctx('abc', 'codex'),
+    authMode,
+    destinations,
+  });
+
+  it('records on a copy what its source login was made for', async () => {
+    const made = [...vendor, ...gateway];
+    const { runner, stored } = labelledRunner({ [userVol]: made });
+    await ensureTaskAuthVolumes(connecting(vendor, 'subscription'), 'task-1', runner);
+    expect(JSON.parse(stored.get(taskVol)![LABEL]!)).toEqual(made);
+  });
+
+  it('is copied again for a row its login was not made for', async () => {
+    const { runner, stored } = labelledRunner({ [taskVol]: vendor });
+    await ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([taskVol]);
+    expect(JSON.parse(stored.get(taskVol)![LABEL]!)).toEqual(expect.arrayContaining(gateway));
+  });
+
+  it('is never handed to such a row while it cannot be removed', async () => {
+    const { runner } = labelledRunner({ [taskVol]: vendor });
+    runner.volumeRemove = async () => ({ ok: false, stderr: 'volume is in use' });
+    await expect(
+      ensureTaskAuthVolumes(connecting(gateway, 'api_key'), 'task-1', runner),
+    ).rejects.toThrow(/cli_auth_busy/);
+  });
+
+  it('is reused by a row its login was made for', async () => {
+    const { runner } = labelledRunner({ [taskVol]: [...vendor, ...gateway] });
+    await ensureTaskAuthVolumes(connecting(vendor, 'api_key'), 'task-1', runner);
+    expect(runner.removeCalls).toEqual([]);
+  });
+});

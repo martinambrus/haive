@@ -133,8 +133,11 @@ usage poll asks the first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names 
 the vendor's, and is skipped when that is not one of the row's destinations: a blank or malformed
 value never falls back to api.z.ai.
 
-Not covered: a subscription login kept in an auth volume follows the row's base URL with no key to
-type again, a key posted after a save moved the row is taken as entered for the new address, a login
+A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
+rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made
+for"). The form says to log in again when a save moves the address away from the vendor.
+
+Not covered: a key posted after a save moved the row is taken as entered for the new address, a login
 that finishes while such a save is in flight can be replaced or cleared by it, and `cliArgs`, a
 wrapper or a proxy variable can still redirect a run.
 

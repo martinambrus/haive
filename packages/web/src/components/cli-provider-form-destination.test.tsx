@@ -49,9 +49,9 @@ async function open() {
   });
 }
 const field = (label: string) => screen.getByLabelText(label);
-const baseUrl = (url: string) =>
+const baseUrl = (url: string, name = 'ANTHROPIC_BASE_URL') =>
   fireEvent.change(field('Environment variables'), {
-    target: { value: `ANTHROPIC_BASE_URL=${url}` },
+    target: { value: `${name}=${url}` },
   });
 const secrets = (text: string) => fireEvent.change(field('Secrets'), { target: { value: text } });
 const env = (text: string) =>
@@ -119,6 +119,24 @@ it('deletes an endpoint stored as a secret after the keys, which the api require
     '/cli-providers/provider/secrets/ANTHROPIC_AUTH_TOKEN',
     '/cli-providers/provider/secrets/ANTHROPIC_BASE_URL',
   ]);
+});
+
+it('says a stored file login must be made again once the address moves elsewhere', async () => {
+  const relogin = /stored login is not sent to a new address/;
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="edit"
+        metadata={{ ...metadata, name: 'codex' } as CliProviderCatalogEntry}
+        provider={{ ...provider, name: 'codex', authMode: 'subscription', envVars: {} }}
+      />,
+    );
+  });
+  expect(screen.queryByText(relogin)).toBeNull();
+  baseUrl('https://gateway.test', 'OPENAI_BASE_URL');
+  expect(screen.getByText(relogin)).toBeTruthy();
+  baseUrl('https://api.openai.com/v1', 'OPENAI_BASE_URL');
+  expect(screen.queryByText(relogin)).toBeNull();
 });
 
 it('says that a Claude login token is shared, typed again or removed', async () => {

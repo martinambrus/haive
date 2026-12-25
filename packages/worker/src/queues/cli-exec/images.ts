@@ -37,6 +37,7 @@ import { log } from './_shared.js';
 import { createSandboxSpawner } from './exec-core.js';
 import { handleBuildSandboxImageJob } from './handlers.js';
 import { providerPlainEnv } from '../../secrets/provider-secrets.js';
+import { loginRefusal } from '../../sandbox/login-destinations.js';
 
 /** How long a background caller waits for ANOTHER builder to finish the image it needs,
  *  and how often it re-checks. Giving up instantly instead turns a routine rebuild into a
@@ -308,6 +309,21 @@ export async function probeCliPath(
   }
   const startedAt = Date.now();
   const resolvedCommand = resolveProviderExecutable(adapter, provider);
+  // The auth probe mounts the stored login and sends it where the row connects.
+  try {
+    const refusal = await loginRefusal(db, provider);
+    if (refusal) {
+      return {
+        ok: false,
+        error: refusal,
+        durationMs: Date.now() - startedAt,
+        authStatus: 'auth_expired',
+        authMessage: refusal,
+      };
+    }
+  } catch (err) {
+    return { ok: false, error: safeErrorMessage(err), durationMs: Date.now() - startedAt };
+  }
   let sandboxImage: string | null;
   try {
     sandboxImage = await ensureProviderSandboxImage(db, provider);
