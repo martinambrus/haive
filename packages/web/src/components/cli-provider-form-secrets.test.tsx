@@ -370,3 +370,37 @@ it('keeps a token typed during a save through its retry', async () => {
 
   expect(box().value).toBe(later);
 });
+
+const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+it('refuses a save while the secrets are being read', async () => {
+  const login = await mountRead();
+  type(`STORED_NAME=${secretValue()}`);
+  let answer!: (body: object) => void;
+  h.get.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await login();
+
+  expect(button('Save').disabled).toBe(true);
+  expect(button('Rebuild image').disabled).toBe(true);
+  await act(async () => {
+    fireEvent.submit(document.querySelector('form')!);
+  });
+  expect(h.patch).not.toHaveBeenCalled();
+  await act(async () => {
+    answer({ secrets: [{ secretName: 'STORED_NAME' }] });
+  });
+  await press('Save');
+  expect(h.patch).toHaveBeenCalledTimes(1);
+});
+
+it('offers no retry while a save is in flight', async () => {
+  await mount();
+  let answer!: (body: object) => void;
+  h.patch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await press('Save');
+
+  expect(button('Retry').disabled).toBe(true);
+  await act(async () => {
+    answer({});
+  });
+});

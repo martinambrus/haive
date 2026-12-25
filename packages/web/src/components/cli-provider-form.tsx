@@ -276,6 +276,8 @@ export function CliProviderForm({
   const [secretsLoaded, setSecretsLoaded] = useState(mode !== 'edit');
   const [secretsError, setSecretsError] = useState<string | null>(null);
   const [secretsRetry, setSecretsRetry] = useState(0);
+  // A save waits for this read: its answer would otherwise replace what the save left.
+  const readingSecrets = !secretsLoaded && !secretsError;
   // The box as last read or saved, which tells typed lines from loaded ones, and the reload nonce
   // of that read, which tells whether a login completed since.
   const lastRead = useRef<{ text: string; tokenWrittenAt?: string; loginNonce: number }>({
@@ -814,7 +816,7 @@ export function CliProviderForm({
   }
 
   async function handleRebuildImage() {
-    if (mode !== 'edit' || !provider?.id || persistenceInFlight.current) return;
+    if (mode !== 'edit' || !provider?.id || persistenceInFlight.current || readingSecrets) return;
     persistenceInFlight.current = true;
     setBuildRequesting(true);
     clearError();
@@ -853,7 +855,7 @@ export function CliProviderForm({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (persistenceInFlight.current || createBlocked) return;
+    if (persistenceInFlight.current || createBlocked || readingSecrets) return;
     persistenceInFlight.current = true;
     clearError();
     setSubmitting(true);
@@ -1484,7 +1486,12 @@ export function CliProviderForm({
                 type="button"
                 variant="ghost"
                 onClick={handleRebuildImage}
-                disabled={submitting || buildRequesting || buildState.status === 'building'}
+                disabled={
+                  submitting ||
+                  buildRequesting ||
+                  readingSecrets ||
+                  buildState.status === 'building'
+                }
               >
                 {buildState.status === 'building'
                   ? 'Building...'
@@ -1547,6 +1554,7 @@ export function CliProviderForm({
               size="sm"
               variant="secondary"
               onClick={() => setSecretsRetry((n) => n + 1)}
+              disabled={submitting || buildRequesting}
             >
               Retry
             </Button>
@@ -1558,7 +1566,7 @@ export function CliProviderForm({
           className="block w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 font-mono text-sm text-neutral-100 read-only:opacity-60"
           value={state.secretsText}
           readOnly={!secretsLoaded}
-          aria-busy={!secretsLoaded && !secretsError}
+          aria-busy={readingSecrets}
           onChange={(e) => update('secretsText', e.target.value)}
           placeholder={metadata.apiKeyEnvName ? `${metadata.apiKeyEnvName}=sk-...` : 'KEY=VALUE'}
         />
@@ -1801,7 +1809,10 @@ export function CliProviderForm({
         </p>
       )}
       <div className="flex gap-2">
-        <Button type="submit" disabled={submitting || buildRequesting || createBlocked}>
+        <Button
+          type="submit"
+          disabled={submitting || buildRequesting || createBlocked || readingSecrets}
+        >
           {submitting ? 'Saving...' : mode === 'create' ? 'Create' : 'Save'}
         </Button>
         <Button type="button" variant="ghost" onClick={() => router.back()}>
