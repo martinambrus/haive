@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -250,6 +250,28 @@ describe('checkReviewerPersonas with persona paths committed as links', () => {
     await linkBase(PEER, `../../${SHARED}/peer-reviewer.md`, SHARED);
     expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
   });
+
+  it.each([
+    ['agents directory', () => linkAgentsDir(), DIR],
+    [
+      'persona file',
+      async () => {
+        await put(`${SHARED}/peer-reviewer.md`, persona('BEFORE'), root);
+        await linkBase(PEER, `../../${SHARED}/peer-reviewer.md`, SHARED);
+      },
+      PEER,
+    ],
+  ])(
+    'says nothing about a linked %s checked out as a file, as core.symlinks=false does',
+    async (_label, link, at) => {
+      await link();
+      await git(root, 'config', 'core.symlinks', 'false');
+      await rm(join(tree, at));
+      await git(tree, 'checkout', '--', at);
+      expect((await lstat(join(tree, at))).isFile()).toBe(true);
+      expect(await checkReviewerPersonas(tree, 'main')).toEqual({ state: 'unchanged' });
+    },
+  );
 
   it('follows no link out of the repository', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'haive-persona-edits-outside-'));

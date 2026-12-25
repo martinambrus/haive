@@ -94,6 +94,17 @@ async function workingLink(
   return null;
 }
 
+/** Whether `at` holds the file git writes for a link with `core.symlinks` off: its target and
+ *  nothing else. */
+async function isLinkFile(workspace: string, at: string, target: string | null): Promise<boolean> {
+  if (target === null) return false;
+  const { anchor, prefix } = workspaceAnchor(workspace);
+  const read = await readFileNoFollow(anchor, `${prefix}${at}`, {
+    maxBytes: Buffer.byteLength(target),
+  });
+  return read !== null && !read.truncated && read.data.toString('utf8') === target;
+}
+
 /** The target each link records at the fork point, read once per path. */
 function forkLinkTargets(workspace: string, atFork: ReadonlyMap<string, ForkPointEntry>) {
   const targets = new Map<string, Promise<string | null>>();
@@ -145,13 +156,15 @@ export async function checkReviewerPersonas(
   for (const { id, rel } of candidates) {
     const forkLink = pathsTo(rel).find((at) => atFork.get(at)?.mode === LINK_MODE);
     const workLink = await workingLink(workspace, rel);
-    // Judging seats follow neither side of the same link, so nothing behind it is a change.
-    if (
-      forkLink !== undefined &&
-      forkLink === workLink?.at &&
-      workLink.target === (await forkTarget(forkLink))
-    ) {
-      continue;
+    // Judging seats follow neither side of the same link, so nothing behind it is a change. A link
+    // checked out as a plain file is the same link.
+    if (forkLink !== undefined && (workLink === null || workLink.at === forkLink)) {
+      const target = await forkTarget(forkLink);
+      const same =
+        workLink === null
+          ? await isLinkFile(workspace, forkLink, target)
+          : workLink.target === target;
+      if (same) continue;
     }
     const linkEdit = (at: string, change: ReviewerPersonaEdit['change']): ReviewerPersonaEdit =>
       at === rel ? { id, rel, change, link: true } : { rel: at, change, link: true };
