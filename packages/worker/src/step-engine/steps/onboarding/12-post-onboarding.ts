@@ -68,7 +68,7 @@ import {
   newStageEvidence,
   stageNamed,
   stagedChanges,
-  waitingRemovals,
+  waitingOnLeftOut,
   writtenSkillPaths,
   type StageEvidence,
 } from './_stage-paths.js';
@@ -76,6 +76,7 @@ import { backfillRecord, readDiskContent } from '../onboarding-upgrade/01-upgrad
 import {
   diskHashes,
   heldCommitBytes,
+  holdsContent,
   loadCommitBytes,
   loadGeneratedWrites,
   type LeftContent,
@@ -267,18 +268,66 @@ function heldRemovalsWarning(held: readonly string[]): string {
   );
 }
 
-/** The removals to keep for later: what they held went to one of `unready`, and HEAD has them. */
-async function removalsToHold(
+function heldWritesWarning(held: ReadonlyMap<string, string>): string {
+  return (
+    'Not committed, since content moved between these files and ones left out: ' +
+    `${firstTen([...held].map(([rel, on]) => `${rel} (with ${on})`))}. Commit each pair together.`
+  );
+}
+/** Whether HEAD at `rel`, or one of `others`, holds `left`. */
+async function heldElsewhere(
+  repoPath: string,
+  rel: string,
+  left: LeftContent,
+  others: readonly string[],
+): Promise<boolean> {
+  const blob = await gitRun(repoPath, ['cat-file', 'blob', `HEAD:${rel}`]);
+  if (blob.code === 0 && holdsContent(blob.stdout, left)) return true;
+  for (const other of others) {
+    if ((await heldCommitBytes(repoPath, other, left)) !== null) return true;
+  }
+  return false;
+}
+/** Where onboarding moved content that the commit would not hold: not among `committed`, and HEAD
+ *  does not have it. A missing one that onboarding removed or moved on is not lost. */
+async function lostDestinations(
+  repoPath: string,
+  { movedTo, removed }: StageEvidence,
+  committed: ReadonlySet<string>,
+  leftAt: (rel: string) => LeftContent | undefined,
+): Promise<string[]> {
+  const lost: string[] = [];
+  for (const rel of new Set([...movedTo.values()].flat())) {
+    if (committed.has(rel)) continue;
+    if ((await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null) {
+      if (removed.has(rel)) continue;
+      const left = leftAt(rel);
+      // The other places its sources went to: one may hold the same content.
+      const beside = [...movedTo.values()]
+        .filter((to) => to.includes(rel))
+        .flat()
+        .filter((to) => committed.has(to));
+      if (left && (await heldElsewhere(repoPath, rel, left, beside))) continue;
+    }
+    lost.push(rel);
+  }
+  return uncommittedOf(repoPath, lost);
+}
+/** What waits for a file left out: a removal of what HEAD has, and a write over content that went
+ *  into such a file. Each with that file. */
+async function heldBack(
   repoPath: string,
   removals: readonly string[],
+  writes: readonly string[],
   evidence: StageEvidence,
-  unready: readonly string[],
-): Promise<string[]> {
-  const held: string[] = [];
-  for (const rel of waitingRemovals(removals, evidence.movedTo, new Set(unready))) {
-    if (await inHead(repoPath, rel)) held.push(rel);
+  leftOut: readonly string[],
+): Promise<{ removals: Map<string, string>; writes: Map<string, string> }> {
+  const unready = new Set(leftOut);
+  const removed = new Map<string, string>();
+  for (const [rel, on] of waitingOnLeftOut(removals, evidence.movedTo, unready)) {
+    if (await inHead(repoPath, rel)) removed.set(rel, on);
   }
-  return held;
+  return { removals: removed, writes: waitingOnLeftOut(writes, evidence.movedTo, unready) };
 }
 
 /** The paths this commit may touch: what the task's own step outputs and artifact rows record,
@@ -1397,13 +1446,15 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const commitBytes = await loadCommitBytes(ctx.db, ctx.taskId);
     const byName = [...commitBytes.values()].some((r) => r.writer === undefined);
     const own = new Set(ownFiles);
+    const leftAt = (rel: string): LeftContent | undefined =>
+      evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel);
     const changed: string[] = [];
     const checked = new Map<string, Buffer>();
     const existingPaths: string[] = [];
     for (const rel of plan.add) {
       if (leftAsIs.has(rel)) continue;
       if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null) continue;
-      const left = evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel);
+      const left = leftAt(rel);
       const verdict = await commitVerdict(ctx.repoPath, rel, own, left, byName, plan);
       if (verdict === 'changed') changed.push(rel);
       if (verdict === 'changed' || verdict === 'skip') continue;
@@ -1417,14 +1468,19 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null)
         gone.push(rel);
     }
-    // Nor while what it held is in a file left out, so the commit drops nothing.
+    // Nor is content dropped that went to a file left out: its removal, or a write over its old
+    // place, waits for that file.
     const unready = await uncommittedOf(ctx.repoPath, changed);
-    const held = await removalsToHold(ctx.repoPath, gone, evidence, unready);
-    const removedPaths = gone.filter((rel) => !held.includes(rel));
+    const lost = await lostDestinations(ctx.repoPath, evidence, new Set(existingPaths), leftAt);
+    const blocked = [...unready, ...lost];
+    const held = await heldBack(ctx.repoPath, gone, existingPaths, evidence, blocked);
+    const removedPaths = gone.filter((rel) => !held.removals.has(rel));
+    const addedPaths = existingPaths.filter((rel) => !held.writes.has(rel));
 
-    if (existingPaths.length === 0 && removedPaths.length === 0) {
+    if (addedPaths.length === 0 && removedPaths.length === 0) {
       if (unready.length > 0) warnings.push(changedFilesWarning(unready));
-      if (held.length > 0) warnings.push(heldRemovalsWarning(held));
+      if (held.removals.size > 0) warnings.push(heldRemovalsWarning([...held.removals.keys()]));
+      if (held.writes.size > 0) warnings.push(heldWritesWarning(held.writes));
       warnings.push('no generated files found to stage');
       ctx.logger.warn('post-onboarding: no existing paths to stage');
       return result();
@@ -1452,7 +1508,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       // After any init, so a repository that had no git yet is checked against its .gitignore too.
       const { keep, warnings: ignored } = await dropIgnoredRulesFiles(
         ctx.repoPath,
-        existingPaths,
+        addedPaths,
         new Set([...EXTRA_RULES_STAGE_PATHS, ...RTK_SETTINGS_PATHS]),
       );
       warnings.push(...ignored);
@@ -1485,9 +1541,16 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
           putBack: async (index) => {
             const saved = await savedSinceCheck(ctx.repoPath, keep, checked, index);
             changed.push(...saved);
-            const waiting = await removalsToHold(ctx.repoPath, removedPaths, evidence, saved);
-            held.push(...waiting);
-            return [...saved, ...waiting];
+            const late = await heldBack(
+              ctx.repoPath,
+              removedPaths,
+              keep.filter((rel) => !saved.includes(rel)),
+              evidence,
+              [...blocked, ...saved],
+            );
+            for (const [rel, on] of late.removals) held.removals.set(rel, on);
+            for (const [rel, on] of late.writes) held.writes.set(rel, on);
+            return [...saved, ...late.removals.keys(), ...late.writes.keys()];
           },
         });
       }
@@ -1495,7 +1558,8 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       // A new repository's first commit takes the whole tree, so there nothing is left out.
       const uncommitted = didInit ? [] : await uncommittedOf(ctx.repoPath, changed);
       if (uncommitted.length > 0) warnings.push(changedFilesWarning(uncommitted));
-      if (held.length > 0) warnings.push(heldRemovalsWarning(held));
+      if (held.removals.size > 0) warnings.push(heldRemovalsWarning([...held.removals.keys()]));
+      if (!didInit && held.writes.size > 0) warnings.push(heldWritesWarning(held.writes));
 
       if (staged.length === 0) {
         warnings.push('no changes to commit (files already committed or identical)');

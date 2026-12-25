@@ -189,7 +189,7 @@ git-ignored file beside Haive's. 12 stages (`collectOnboardingStagePaths`,
 `mergedRemoved`, plus the KB `INDEX.md` it rewrites; 09_3's `kbWritten`; 09_5's `written` for each
 `mirroredDirs` entry (SKILL.md, the `subSkillSlugs`, the dir's README) and 09_5b's repairs, whose
 removals come from git (every file HEAD tracks under a repaired skill's directory that is gone from
-disk, since the repair clears the whole directory); and the
+disk and that the latest write does not list, since the repair clears the whole directory); and the
 files 12 writes itself (the `.haive-data` plan mirror, the project state, the legacy mirrors it writes when no record was written, and the `.haive/install.json` and legacy mirrors it retires), kept
 even when a write threw after some of the files landed. The plan mirror reports what it wrote and
 removed through an accumulator (`writePlanMirror`'s `changes`), also on a throw, so a plan file the
@@ -261,9 +261,13 @@ content went to another file (a quarantine, KB or legacy move or a rename) waits
 out, so the commit drops no content, and is named in its own warning. Where the destination is not
 known, the removal waits on every candidate: a page 09_3's agent removed on every page it changed, a
 failed run's deletion on every page changed before the next run, and a file a repair dropped on every
-file it wrote in that skill. `git add` reads each file again, so one saved after that check is left out
-too: a name staged as anything but git's form of the checked bytes goes back to `HEAD`'s entry, with the
-removals waiting on it. A by-name rules file 07 never considered, such as a person's CLAUDE.md when no
+file it wrote in that skill. A page written over whose old content is now at another path (a swap, or a
+page displaced to a new name, seen against the runs' baselines and recorded by 09_3's apply) goes with
+that path: if either is left out, both are, named in a warning of their own. A destination that is gone
+counts as left out, unless onboarding removed or moved it itself, or `HEAD` at that path, or another
+committed destination of the same source, holds what was left there. `git add` reads each file again, so
+one saved after that check is left out too: a name staged as anything but git's form of the checked bytes
+goes back to `HEAD`'s entry, with whatever waits on it. A by-name rules file 07 never considered, such as a person's CLAUDE.md when no
 Claude-family CLI is maintained, is not staged either. A task whose 07 recorded nothing is from before
 the records, and what no step recorded is staged by name, as before.
 09_5 and 09_5b record each skill they write, per destination and also when a later write fails

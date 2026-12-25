@@ -647,22 +647,28 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(leftOutWarnings(out.warnings).join()).not.toContain('SKILL.md');
     });
 
-    it.each(['SKILL.md', 'sub-skills/new.md'])(
-      'keeps what a repair removed while its %s cannot be committed',
-      async (edited) => {
+    it.each([
+      ['SKILL.md', 'edited', add],
+      ['sub-skills/new.md', 'edited', add],
+      ['sub-skills/new.md', 'deleted', (rel: string) => rm(join(repo, rel))],
+    ])(
+      'keeps what a repair removed while its %s, %s since, cannot be committed',
+      async (name, _how, change) => {
         for (const dir of SKILL_DIRS) {
           await put(repo, `${dir}/broken/SKILL.md`, '# Before\n');
+          await put(repo, `${dir}/broken/sub-skills/new.md`, '# Stale\n');
           await put(repo, `${dir}/broken/sub-skills/old.md`, '# Old\n');
         }
         await git('add', '-A');
         await git('commit', '-qm', 'broken skill');
         await repairSkill('broken', ['new']);
-        await add(`.claude/skills/broken/${edited}`);
+        await change(`.claude/skills/broken/${name}`);
         await commit();
         const files = await headFiles();
         expect(files).toContain('.claude/skills/broken/sub-skills/old.md');
+        expect(files).toContain('.claude/skills/broken/sub-skills/new.md');
         // The other target is untouched, so it takes the whole repair.
-        expect(files).toContain('.gemini/skills/broken/sub-skills/new.md');
+        expect(await headText('.gemini/skills/broken/sub-skills/new.md')).toContain('broken-new');
         expect(files).not.toContain('.gemini/skills/broken/sub-skills/old.md');
       },
     );
@@ -675,6 +681,51 @@ describe('12 commits what each writing step left (T933)', () => {
       await expect(generateSkills([skill('a', ['beta'])])).rejects.toThrow();
       await commit();
       expect(await headFiles()).toContain('.claude/skills/a/sub-skills/alpha.md');
+    });
+
+    const notRemoved = (warnings: string[], rel: string) =>
+      warnings.some((w) => w.startsWith('Not removed') && w.includes(rel));
+    const move = { placements: [{ path: 'legacy-notes.md', canonical: 'ARCHITECTURE' }] };
+
+    it('keeps the old page of a move whose new file was deleted', async () => {
+      await acquire(move);
+      await rm(join(repo, KB, 'ARCHITECTURE.md'));
+      const out = await commit();
+      expect(await headFiles()).toContain(legacy);
+      expect(notRemoved(out.warnings, legacy)).toBe(true);
+    });
+
+    it('removes the old page of a move whose deleted new file HEAD holds', async () => {
+      await acquire(move);
+      await git('add', `${KB}/ARCHITECTURE.md`);
+      await git('commit', '-qm', 'mine');
+      await rm(join(repo, KB, 'ARCHITECTURE.md'));
+      await commit();
+      expect(await headFiles()).not.toContain(legacy);
+    });
+
+    it('removes a moved page a later 09_3 run deleted on purpose', async () => {
+      await acquire(move);
+      // It changed nothing else, so its apply fails, after recording the removal.
+      await expect(
+        answeredBy(() => rm(join(repo, KB, 'ARCHITECTURE.md')), 'gone.md'),
+      ).rejects.toThrow('could not be verified');
+      await commit();
+      expect(await headFiles()).not.toContain(legacy);
+    });
+
+    it('removes a page whose deleted copy another committed page still holds', async () => {
+      await answeredBy(async () => {
+        const text = await readFile(join(repo, legacy), 'utf8');
+        await put(repo, `${KB}/one.md`, text);
+        await put(repo, `${KB}/two.md`, text);
+        await rm(join(repo, legacy));
+      }, 'one.md');
+      await rm(join(repo, KB, 'one.md'));
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/two.md`);
+      expect(files).not.toContain(legacy);
     });
   });
 
@@ -732,8 +783,13 @@ describe('12 commits what each writing step left (T933)', () => {
       for (const rel of rels) await utimes(join(repo, KB, rel), hourAgo(), hourAgo());
       await tick();
     };
-    /** A run live from now, so nothing the test did before it counts as the run's. */
-    const runFromNow = () => dispatch({ ...liveWindow(), startedAt: new Date(Date.now() - 10) });
+    /** A run live from now, so nothing the test did before it counts as the run's. File times come
+     *  from a coarser clock than the window's, so what the run does waits a moment. */
+    const runFromNow = async () => {
+      const run = await dispatch({ ...liveWindow(), startedAt: new Date(Date.now() - 10) });
+      await tick();
+      return run;
+    };
 
     it('commits both sides of a page renamed by one failed run and again by the next', async () => {
       await age('legacy-notes.md');
@@ -759,6 +815,54 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(files).not.toContain(`${KB}/legacy-notes.md`);
       expect(await headText(`${KB}/other.md`)).toContain('Kept.');
     });
+
+    const swap = async () => {
+      await move('legacy-notes.md', 'swap.tmp');
+      await move('other.md', 'legacy-notes.md');
+      await move('swap.tmp', 'other.md');
+    };
+    const unswapped = async () => {
+      expect(await headText(`${KB}/legacy-notes.md`)).toContain('Kept.');
+      expect(await headText(`${KB}/other.md`)).toBe('# Other\n');
+    };
+
+    it.each([
+      ['legacy-notes.md', 'other.md'],
+      ['other.md', 'legacy-notes.md'],
+    ])('keeps both pages of a swap while %s, edited since, is left out', async (edited, kept) => {
+      await age('legacy-notes.md', 'other.md');
+      const { invocationId } = await runFromNow();
+      await swap();
+      fake.patch(schema.cliInvocations, invocationId, { endedAt: new Date() });
+      await tick();
+      await add(`${KB}/${edited}`);
+      const out = await commit();
+      await unswapped();
+      expect(out.warnings.join('\n')).toContain(`${KB}/${kept}`);
+    });
+
+    it('keeps both pages of an applied swap while the deleted one is left out', async () => {
+      await answeredBy(swap, 'other.md');
+      await rm(join(repo, KB, 'other.md'));
+      await commit();
+      await unswapped();
+    });
+
+    it.each(['kept.md', 'legacy-notes.md'])(
+      'keeps a displaced page and its group out while %s cannot be committed',
+      async (edited) => {
+        await answeredBy(async () => {
+          await move('legacy-notes.md', 'kept.md');
+          await move('other.md', 'legacy-notes.md');
+        }, 'kept.md');
+        await add(`${KB}/${edited}`);
+        await commit();
+        const files = await headFiles();
+        expect(files).not.toContain(`${KB}/kept.md`);
+        expect(files).toContain(`${KB}/other.md`);
+        expect(await headText(`${KB}/legacy-notes.md`)).toContain('Kept.');
+      },
+    );
 
     it('commits the pages of a renamed KB directory', async () => {
       await age('tech/stack.md', 'tech');

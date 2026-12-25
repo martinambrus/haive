@@ -54,36 +54,51 @@ export interface StageEvidence {
   proven: Map<string, CommitBytes>;
   /** What an earlier onboarding recorded leaving at the pages added for it. */
   earlier: Map<string, LeftContent>;
-  /** Paths whose content went to other paths: the removal of one waits for those. */
+  /** Paths whose content went to other paths: the removal of one, or a write over it, waits for
+   *  those. */
   movedTo: Map<string, string[]>;
+  /** Paths onboarding removed or moved away: a destination among them is not lost when gone. */
+  removed: Set<string>;
 }
 
 export function newStageEvidence(): StageEvidence {
-  return { proven: new Map(), earlier: new Map(), movedTo: new Map() };
+  return { proven: new Map(), earlier: new Map(), movedTo: new Map(), removed: new Set() };
 }
 
 function addMove(movedTo: Map<string, string[]>, from: string, to: string): void {
   if (from !== to) movedTo.set(from, [...(movedTo.get(from) ?? []), to]);
 }
 
-/** The removals whose content went, directly or through later moves, to one of `unready`. */
-export function waitingRemovals(
-  removals: readonly string[],
+/** Content that moved between two paths that are both still there: both go in, or neither. */
+function addSwap(movedTo: Map<string, string[]>, a: string, b: string): void {
+  addMove(movedTo, a, b);
+  addMove(movedTo, b, a);
+}
+
+/** Those of `paths` whose content went, directly or through later moves, to one of `unready`,
+ *  each with that one. */
+export function waitingOnLeftOut(
+  paths: readonly string[],
   movedTo: ReadonlyMap<string, readonly string[]>,
   unready: ReadonlySet<string>,
-): string[] {
-  return removals.filter((from) => {
-    const seen = new Set([from]);
+): Map<string, string> {
+  const waiting = new Map<string, string>();
+  for (const from of paths) {
+    // Not seeded with `from`: a swap leads back to it, and it may be the one left out.
+    const seen = new Set<string>();
     const queue = [...(movedTo.get(from) ?? [])];
     while (queue.length > 0) {
       const to = queue.pop()!;
       if (seen.has(to)) continue;
-      if (unready.has(to)) return true;
+      if (unready.has(to)) {
+        waiting.set(from, to);
+        break;
+      }
       seen.add(to);
       queue.push(...(movedTo.get(to) ?? []));
     }
-    return false;
-  });
+  }
+  return waiting;
 }
 
 type Json = Record<string, unknown> | null | undefined;
@@ -148,13 +163,15 @@ async function collectLegacyMoves(
       if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) !== null) continue;
       plan.remove.push(src);
       const rel = src.slice(from.length + 1);
-      // 08 records which slot it gave a file; without a record it may be either.
-      const recorded = movedTo.has(src);
-      for (const dest of [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`]) {
-        if (!recorded) addMove(movedTo, src, dest);
+      const slots = [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`];
+      const present: string[] = [];
+      for (const dest of slots) {
         if ((await lstatNoFollow(repoPath, dest, { rethrow: RESOURCE_LIMITS }))?.kind === 'file')
-          plan.add.push(dest);
+          present.push(dest);
       }
+      plan.add.push(...present);
+      // 08 records which slot it gave a file. Without a record it is one of those there.
+      if (!movedTo.has(src)) for (const dest of present) addMove(movedTo, src, dest);
     }
   }
 }
@@ -198,11 +215,13 @@ export function writtenSkillPaths(
 }
 
 /** The repair clears a skill's whole directory, so every file HEAD tracks under it that is gone
- *  from the disk was dropped by it, whichever step wrote it. */
+ *  from the disk was dropped by it, whichever step wrote it. Not one the latest write lists: that
+ *  one was deleted since. */
 async function collectRepairRemovals(
   repoPath: string,
   skillRoots: ReadonlySet<string>,
   plan: StagePlan,
+  written: ReadonlySet<string>,
 ): Promise<void> {
   for (const root of skillRoots) {
     const tree = await gitRun(repoPath, [
@@ -220,7 +239,7 @@ async function collectRepairRemovals(
     if (tree.code !== 0) continue;
     for (const srcRel of tree.stdout.split('\0')) {
       const src = repoRel(srcRel);
-      if (src === null || !src.startsWith(`${root}/`)) continue;
+      if (src === null || !src.startsWith(`${root}/`) || written.has(src)) continue;
       if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) === null)
         plan.remove.push(src);
     }
@@ -300,7 +319,8 @@ export function decideReviewPages({
   times: Record<string, { mtimeMs: number; ctimeMs: number }>;
   add: ReadonlySet<string>;
   tracked: ReadonlySet<string>;
-  found?: { written: Set<string>; movedTo: Map<string, string[]> };
+  /** `removed` takes only what failed runs did: a successful one's apply records its removals. */
+  found?: { written: Set<string>; movedTo: Map<string, string[]>; removed?: Set<string> };
 }): { add: string[]; remove: string[] } {
   const added = new Set(add);
   const remove = new Set<string>();
@@ -340,11 +360,18 @@ export function decideReviewPages({
     }
     return names;
   };
-  const moveAway = (names: readonly string[], to: string): void => {
+  const failed = ({ exitCode, errorMessage }: ReviewRun): boolean =>
+    exitCode !== 0 || !!errorMessage;
+  const moveAway = (run: number, names: readonly string[], to: string): void => {
     for (const old of names) {
-      if (old in current || !owned(old)) continue;
-      remove.add(old);
-      addMove(movedTo, old, to);
+      if (!owned(old)) continue;
+      // Written over rather than gone: a swap, or a page displaced to another name.
+      if (old in current) addSwap(movedTo, old, to);
+      else {
+        remove.add(old);
+        addMove(movedTo, old, to);
+        if (failed(runs[run]!)) found?.removed?.add(old);
+      }
     }
   };
   for (const [run, { baseline, window }] of runs.entries()) {
@@ -355,7 +382,7 @@ export function decideReviewPages({
       added.add(rel);
       written.add(rel);
       // Renamed by an earlier run, edited by this one.
-      if (was !== undefined) moveAway(namesBefore(run, rel, was), rel);
+      if (was !== undefined) moveAway(run, namesBefore(run, rel, was), rel);
     }
     // Names that no longer hold those bytes: deleted, or written over.
     const gone = Object.keys(baseline)
@@ -372,14 +399,15 @@ export function decideReviewPages({
       added.add(rel);
       written.add(rel);
       renamed.add(rel);
-      moveAway(names, rel);
+      moveAway(run, names, rel);
     }
   }
-  for (const [i, { baseline, window, exitCode, errorMessage }] of runs.entries()) {
+  for (const [i, run] of runs.entries()) {
+    const { baseline, window } = run;
     // Only a failed run: apply records a successful one's deletions, and where apply never ran
     // one is missed rather than guessed.
     const next = runs[i + 1]?.baseline;
-    if (!window || !next || (exitCode === 0 && !errorMessage)) continue;
+    if (!window || !next || !failed(run)) continue;
     const moved = new Set(Object.entries(next).flatMap(([r, h]) => (baseline[r] === h ? [] : [h])));
     // A page changed before the next dispatch that the run did not write may be where a removed
     // one went, edited since the move (a move keeps its write time). One edited since that
@@ -404,6 +432,7 @@ export function decideReviewPages({
     for (const [rel, hash] of Object.entries(baseline)) {
       if (rel in next || moved.has(hash)) continue;
       remove.add(rel);
+      found?.removed?.add(rel);
       for (const to of since) addMove(movedTo, rel, to);
     }
   }
@@ -498,7 +527,11 @@ async function readReviewPages(
         errorMessage: run?.errorMessage ?? null,
       };
     });
-    const found = { written: new Set<string>(), movedTo: evidence.movedTo };
+    const found = {
+      written: new Set<string>(),
+      movedTo: evidence.movedTo,
+      removed: evidence.removed,
+    };
     decided = decideReviewPages({
       runs,
       current,
@@ -576,6 +609,7 @@ export async function collectOnboardingStagePaths(
     add.add(to);
     remove.add(from);
     addMove(evidence.movedTo, from, to);
+    evidence.removed.add(from);
     movedReadmes.add(readme);
   }
   for (const rel of [...rels(field(generated, 'wroteFiles')), ...rels(agentMoves.wrote)]) {
@@ -607,10 +641,15 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  for (const move of recorded.moved) {
-    const from = repoRel(move.from);
-    const to = repoRel(move.to);
-    if (from !== null && to !== null) addMove(evidence.movedTo, from, to);
+  for (const [moves, record] of [
+    [recorded.moved, addMove],
+    [recorded.over, addSwap],
+  ] as const) {
+    for (const move of moves) {
+      const from = repoRel(move.from);
+      const to = repoRel(move.to);
+      if (from !== null && to !== null) record(evidence.movedTo, from, to);
+    }
   }
   if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings, evidence);
 
@@ -621,6 +660,9 @@ export async function collectOnboardingStagePaths(
     if (safe?.ok) add.add(`${KB_DIR}/${safe.normalized}`);
   }
   await collectReviewPages(repoPath, db, taskId, add, remove, warnings, evidence);
+  // The records' order decides over what the pages show now.
+  for (const rel of rels(recorded.rewritten)) evidence.removed.delete(rel);
+  for (const rel of rels(recorded.dropped)) evidence.removed.add(rel);
 
   const skills = await stepOutput('09_5-skill-generation');
   const repair = await loadPreviousStepOutput(db, taskId, '09_5b-skill-repair');
@@ -645,21 +687,27 @@ export async function collectOnboardingStagePaths(
       if (record.repaired) repairRoots.add(root);
     }
   }
-  for (const [root, slugs] of latest) {
-    add.add(`${root}/SKILL.md`);
-    for (const slug of slugs) add.add(`${root}/sub-skills/${slug}.md`);
-  }
+  const latestFiles = new Map(
+    [...latest].map(([root, slugs]) => [
+      root,
+      [`${root}/SKILL.md`, ...slugs.map((slug) => `${root}/sub-skills/${slug}.md`)],
+    ]),
+  );
+  const listed = new Set([...latestFiles.values()].flat());
+  for (const rel of listed) add.add(rel);
 
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
   if (knowledge) await collectLegacyMoves(repoPath, plan, evidence.movedTo);
-  await collectRepairRemovals(repoPath, repairRoots, plan);
+  await collectRepairRemovals(repoPath, repairRoots, plan, listed);
   // What a repair dropped from a skill went into what it wrote there.
   for (const root of repairRoots) {
     const under = (paths: readonly string[]) => paths.filter((p) => p.startsWith(`${root}/`));
+    // The record's list where there is one: an output also names files the repair removed.
+    const written = latestFiles.get(root) ?? under(plan.add);
     for (const from of under(plan.remove)) {
-      for (const to of under(plan.add)) addMove(evidence.movedTo, from, to);
+      for (const to of written) addMove(evidence.movedTo, from, to);
     }
   }
   return plan;

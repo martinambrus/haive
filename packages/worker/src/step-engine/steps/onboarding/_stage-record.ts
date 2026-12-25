@@ -67,17 +67,28 @@ async function loadRecords<T>(
   return rows.flatMap((r) => (r.payload ? [r.payload as T] : []));
 }
 
+/** A page written over whose content went to another page. */
+export interface PageMove {
+  from: string;
+  to: string;
+}
+
 /** `into` names the pages the removed ones' content may have gone to. */
 export async function recordKbWrites(
   ctx: StepContext,
-  paths: { add?: string[]; remove?: string[]; into?: string | string[] },
+  paths: { add?: string[]; remove?: string[]; into?: string | string[]; over?: PageMove[] },
 ): Promise<void> {
-  const { add = [], remove = [], into } = paths;
+  const { add = [], remove = [], into, over = [] } = paths;
   if (add.length === 0 && remove.length === 0) return;
   await insertRecord(
     ctx,
     KB_WRITES_EVENT,
-    { add, remove, ...(into === undefined ? {} : { into }) },
+    {
+      add,
+      remove,
+      ...(into === undefined ? {} : { into }),
+      ...(over.length === 0 ? {} : { over }),
+    },
     'kb write could not be recorded for the commit',
   );
 }
@@ -85,13 +96,36 @@ export async function recordKbWrites(
 export async function loadKbWrites(
   db: Database,
   taskId: string,
-): Promise<{ add: string[]; remove: string[]; moved: { from: string; to: string }[] }> {
+): Promise<{
+  add: string[];
+  remove: string[];
+  moved: PageMove[];
+  over: PageMove[];
+  dropped: string[];
+  rewritten: string[];
+}> {
   const payloads = await loadRecords<{
     add?: string[];
     remove?: string[];
     into?: string | string[];
+    over?: PageMove[];
   }>(db, taskId, KB_WRITES_EVENT);
+  // In record order: removed last, and written again after a removal.
+  const dropped = new Set<string>();
+  const rewritten = new Set<string>();
+  for (const { add = [], remove = [], into = [] } of payloads) {
+    for (const rel of [...add, ...[into].flat()]) {
+      if (dropped.delete(rel)) rewritten.add(rel);
+    }
+    for (const rel of remove) {
+      dropped.add(rel);
+      rewritten.delete(rel);
+    }
+  }
   return {
+    over: payloads.flatMap((p) => p.over ?? []),
+    dropped: [...dropped],
+    rewritten: [...rewritten],
     add: payloads.flatMap((p) => p.add ?? []),
     remove: payloads.flatMap((p) => p.remove ?? []),
     moved: payloads.flatMap(({ remove = [], into = [] }) =>
