@@ -90,8 +90,8 @@ export function UsageOauthModal({
         <DialogHeader>
           <DialogTitle>Reconnect usage tracking</DialogTitle>
           <p className="text-sm text-neutral-400">
-            {providerLabel} — re-authorize the usage token so its 5-hour and weekly meters come
-            back. This is separate from the login used to run the CLI.
+            {providerLabel} — re-authorize the usage token so its usage meters come back. This is
+            separate from the login used to run the CLI.
           </p>
         </DialogHeader>
 

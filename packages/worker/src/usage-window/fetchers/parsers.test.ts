@@ -23,6 +23,41 @@ describe('parseClaudeUsage', () => {
     expect(parseClaudeUsage({})).toEqual({});
     expect(parseClaudeUsage(null)).toEqual({});
   });
+
+  // A plan without a 5-hour limit (the Extra plan, seen 2026-12-25) reports only the weekly window. Every
+  // spelling of "no 5-hour window" must leave fiveHour out rather than read it as 0% used.
+  it.each([
+    ['omitted', {}],
+    ['null', { five_hour: null }],
+    ['null utilization', { five_hour: { utilization: null, resets_at: null } }],
+  ])('keeps only the weekly window when five_hour is %s', (_label, fiveHour) => {
+    const w = parseClaudeUsage({
+      ...fiveHour,
+      seven_day: { utilization: 48, resets_at: '2026-12-31T00:00:00+00:00' },
+    });
+    expect(w).toEqual({
+      sevenDay: { usedPct: 48, resetsAt: '2026-12-31T00:00:00.000Z' },
+    });
+  });
+});
+
+describe('fetchClaudeUsage without a 5-hour window', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('is a successful poll, not an unexpected shape', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ five_hour: null, seven_day: { utilization: 48 } })),
+      ),
+    );
+    expect(
+      await USAGE_PROVIDERS['claude-code']!.fetch('fixture-token', { providerName: 'claude-code' }),
+    ).toEqual({ ok: true, windows: { sevenDay: { usedPct: 48, resetsAt: null } } });
+  });
 });
 
 describe('parseCodexUsage', () => {
