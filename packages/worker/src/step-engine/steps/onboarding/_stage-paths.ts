@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   RESOURCE_LIMITS,
   lstatNoFollow,
+  readFileNoFollow,
   readTextNoFollow,
   relUnder,
   toSafeRel,
@@ -15,6 +16,7 @@ import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
 import { schema, type Database } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { inArray } from 'drizzle-orm';
+import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import {
   GitOperationUnreadableError,
@@ -30,6 +32,7 @@ import {
   loadKbReviewBaselines,
   loadKbWrites,
   loadSkillWrites,
+  PERSON_EDITS,
   readCommitBytes,
   type CommitBytes,
   type KbReviewBaseline,
@@ -143,6 +146,24 @@ function strings(raw: unknown): string[] {
   return list(raw).filter((s): s is string => typeof s === 'string');
 }
 
+/** Whether HEAD holds `data` at `rel`, as git would store it. */
+export async function headHolds(repoPath: string, rel: string, data: Buffer): Promise<boolean> {
+  const head = await gitRun(repoPath, ['rev-parse', '-q', '--verify', `HEAD:${rel}`]);
+  if (head.code !== 0) return false;
+  const oid = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], undefined, {
+    input: data,
+  });
+  return oid.code === 0 && oid.stdout.trim() === head.stdout.trim();
+}
+
+/** Whether the file at `rel` holds what HEAD holds at `headRel`. */
+async function fileHoldsHead(repoPath: string, rel: string, headRel: string): Promise<boolean> {
+  const read = await readFileNoFollow(repoPath, rel, { maxBytes: RULES_FILE_READ_CAP }).catch(
+    () => null,
+  );
+  return read !== null && !read.truncated && headHolds(repoPath, headRel, read.data);
+}
+
 export async function inHead(repoPath: string, rel: string): Promise<boolean> {
   const res = await gitRun(repoPath, ['cat-file', '-e', `HEAD:${rel}`]);
   if (gitGaveNoAnswer(res)) {
@@ -154,11 +175,13 @@ export async function inHead(repoPath: string, rel: string): Promise<boolean> {
 /** The legacy knowledge move, read from git and the disk instead of a record, so an 08 Retry that
  *  found the move already done changes nothing. A legacy file tracked in HEAD and gone from disk
  *  was moved: its deletion is staged, and so is the file at the slot 08 gave it. An untracked one
- *  is the person's own, so its destination is left to them, as with 07's quarantine. */
+ *  is the person's own, so its destination is left to them, as with 07's quarantine. Without a
+ *  record of the slot, it is the one holding what HEAD holds at the old name, and the other file is
+ *  a person's page; where neither holds it, each must hold what a record says was left there. */
 async function collectLegacyMoves(
   repoPath: string,
   plan: StagePlan,
-  movedTo: Map<string, string[]>,
+  evidence: StageEvidence,
 ): Promise<void> {
   for (const { from, to } of LEGACY_KNOWLEDGE_MIGRATIONS) {
     const tree = await gitRun(repoPath, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', from]);
@@ -173,14 +196,29 @@ async function collectLegacyMoves(
       plan.remove.push(src);
       const rel = src.slice(from.length + 1);
       const slots = [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`];
-      const present: string[] = [];
-      for (const dest of slots) {
-        if ((await lstatNoFollow(repoPath, dest, { rethrow: RESOURCE_LIMITS }))?.kind === 'file')
-          present.push(dest);
+      const files: string[] = [];
+      for (const slot of slots) {
+        const entry = await lstatNoFollow(repoPath, slot, { rethrow: RESOURCE_LIMITS });
+        if (entry?.kind === 'file') files.push(slot);
       }
-      plan.add.push(...present);
       // 08 records which slot it gave a file. Without a record it is one of those there.
-      if (!movedTo.has(src)) for (const dest of present) addMove(movedTo, src, dest);
+      const recorded = evidence.movedTo.get(src);
+      if (recorded) {
+        plan.add.push(...files.filter((file) => recorded.includes(file)));
+        continue;
+      }
+      const holding: string[] = [];
+      for (const file of files) {
+        if (await fileHoldsHead(repoPath, file, src)) holding.push(file);
+      }
+      const dests = holding.length > 0 ? holding : files;
+      for (const dest of dests) addMove(evidence.movedTo, src, dest);
+      plan.add.push(...dests);
+      if (holding.length > 0) continue;
+      // Nothing but a record can say such a file is not a person's.
+      for (const file of files) {
+        if (!evidence.earlier.has(file)) evidence.earlier.set(file, PERSON_EDITS);
+      }
     }
   }
 }
@@ -785,7 +823,7 @@ export async function collectOnboardingStagePaths(
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
-  if (knowledge) await collectLegacyMoves(repoPath, plan, evidence.movedTo);
+  if (knowledge) await collectLegacyMoves(repoPath, plan, evidence);
   await collectRepairRemovals(repoPath, repairRoots, plan, listed);
   // What a repair dropped from a skill went into what it wrote there.
   for (const root of repairRoots) {

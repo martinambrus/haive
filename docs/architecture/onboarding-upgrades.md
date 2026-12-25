@@ -203,10 +203,14 @@ path is still absent from disk, never with `add -u <dir>`. Both also add the rem
 reset recorded, which no step of the task did ([Onboarding reset](onboarding-reset.md)). The legacy knowledge
 move (`.claude/knowledge_base` and `.claude/learnings` into `.haive-data/`, done by 08's `detect`) has
 no record, so a Retry of 08 cannot lose it: 12 reads it from git and the disk. A file tracked in HEAD
-under a legacy directory and gone from disk has its deletion staged, and so is the file now at
-`legacy/<rel>` and `<rel>` under the destination (`LEGACY_KNOWLEDGE_MIGRATIONS`), whichever exist: the
-migration moves to `<rel>` whenever that slot was free, whatever sits at `legacy/<rel>`. A legacy file git
-never tracked is the person's, so its destination is not staged, as with 07's quarantine. A Retry
+under a legacy directory and gone from disk has its deletion staged, and so is the file now at the
+slot 08 recorded moving it to (`legacy/<rel>` or `<rel>` under the destination,
+`LEGACY_KNOWLEDGE_MIGRATIONS`): the other slot can hold a person's page of the same name, which only
+the step that writes it puts in the commit. The migration moves to `<rel>` whenever that slot was free,
+whatever sits at `legacy/<rel>`. With no record of the slot (an earlier onboarding moved it), it is the
+one holding what `HEAD` holds at the old name; where neither does, each must hold what a record says
+was left there, else it is left out and the source's deletion waits. A legacy file git never tracked is
+the person's, so its destination is not staged, as with 07's quarantine. A Retry
 nulls a step's output, so 08 and 09_3 also record each KB write and removal in `task_events` as it
 happens (`onboarding.kb_writes`), and 07 each quarantine move and the legacy README it writes
 (`onboarding.agent_moves`), both hidden from the activity feed (`_stage-record.ts`), and 12 stages

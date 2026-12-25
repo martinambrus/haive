@@ -106,6 +106,7 @@ describe('12 commits what each writing step left (T933)', () => {
       formValues: {},
     } as never);
     save(rows.ripgrep, output);
+    return output;
   };
 
   const info = (description: string | null): ProjectInfo => ({
@@ -896,6 +897,68 @@ describe('12 commits what each writing step left (T933)', () => {
       const files = await headFiles();
       expect(files).toContain(`${KB}/stack-docs/stack.md`);
       expect(files).not.toContain(`${KB}/tech/stack.md`);
+    });
+  });
+
+  const commitAll = async (message: string) => {
+    await git('add', '-A');
+    await git('commit', '-qm', message);
+  };
+  const source = '.claude/knowledge_base/old-guide.md';
+  const moved = `${KB}/legacy/old-guide.md`;
+  const slot = `${KB}/old-guide.md`;
+  const notRemoved = (warnings: string[]) =>
+    warnings.filter((w) => w.startsWith('Not removed')).join();
+
+  describe("a person's page at the slot a legacy file of its name wanted (T939)", () => {
+    /** The person's page takes the slot, so 08 moves the legacy file to `legacy/`. */
+    const taken = async (tracked: boolean) => {
+      await put(repo, slot, '# Ours\n');
+      if (tracked) {
+        await commitAll('a page at the canonical slot');
+        await add(slot);
+      }
+    };
+
+    it.each([true, false])(
+      'leaves the page to them (tracked: %s) and commits the moved file',
+      async (tracked) => {
+        await taken(tracked);
+        await knowledgeAcquisitionStep.detect!(ctx(rows.knowledge));
+        await acquire({});
+        await commit();
+        const files = await headFiles();
+        if (tracked) expect(await headText(slot)).toBe('# Ours\n');
+        else expect(files).not.toContain(slot);
+        expect(await headText(moved)).toBe('# Old guide\n');
+        expect(files).not.toContain(source);
+      },
+    );
+
+    it('leaves it to them when no record says where the file went', async () => {
+      await taken(true);
+      // As a cancelled, earlier onboarding left it: moved, with no record in this task.
+      await mkdir(join(repo, KB, 'legacy'), { recursive: true });
+      await rename(join(repo, source), join(repo, moved));
+      await acquire({});
+      await commit();
+      expect(await headText(slot)).toBe('# Ours\n');
+      expect(await headText(moved)).toBe('# Old guide\n');
+      expect(await headFiles()).not.toContain(source);
+    });
+
+    it('keeps the legacy file in the repository while neither slot can be told to hold it', async () => {
+      await taken(true);
+      await mkdir(join(repo, KB, 'legacy'), { recursive: true });
+      await rename(join(repo, source), join(repo, moved));
+      await add(moved);
+      await acquire({});
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).toContain(source);
+      expect(files).not.toContain(moved);
+      expect(await headText(slot)).toBe('# Ours\n');
+      expect(notRemoved(out.warnings)).toContain(source);
     });
   });
 });

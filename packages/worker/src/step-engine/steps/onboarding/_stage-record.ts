@@ -421,6 +421,13 @@ export interface NormalizedHash {
 /** What a step left at a path. */
 export type LeftContent = CommitBytes | NormalizedHash;
 
+/** A record no file holds: the path carries what a person left there, so 12 leaves it out. */
+export const PERSON_EDITS: CommitBytes = { raw: '', bytes: 0 };
+
+export function isPersonEdits(left: LeftContent | undefined): boolean {
+  return left !== undefined && 'raw' in left && left.raw === '';
+}
+
 export type RecordedContent = LeftContent & { writer?: CommitWriter };
 
 export function holdsContent(text: string, left: LeftContent): boolean {
