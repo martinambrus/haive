@@ -1839,7 +1839,7 @@ status: open 2026-12-25 · kind: design · found: T840 driver (TASKS_02, PR 1664
 
 ### T910 · FNF[retry-stage-plan] · A Retry of onboarding step 08 before the onboarding commit leaves the earlier run's KB writes out of HEAD
 
-status: open 2026-12-25 · kind: fix · found: T789 driver (TASKS_02, PR 1666), code read, not reproduced · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:11Z · last: 2026-12-25T00:11Z · (reproducing on a fixture, then fixing) · was: open 2026-12-25 · kind: fix · found: T789 driver (TASKS_02, PR 1666), code read, not reproduced · priority: P3
 
 If step 08 is retried before the onboarding commit, step 12 stages only the latest run's recorded writes and removals, so KB pages written and files moved by the earlier run stay out of HEAD, and task worktrees (which check out HEAD) never see them, or still see moved files (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:157, `api/src/routes/tasks/steps.ts` ~:441). PRE-EXISTING. Same family as T892 (#1650: stage what an earlier actor removed): reproduce on a fixture first, then union the earlier runs' recorded paths (or record them durably like T892's reset removals) under the same HEAD pinning. Related, test-only: the fake db stamps `createdAt` but not `updatedAt` and cannot compare two columns, so T789's purge condition is testable on real Postgres only (`database/src/testing/fake-db.ts` ~:679; T507 bundle).
 
