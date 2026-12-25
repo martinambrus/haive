@@ -9,7 +9,8 @@ import {
 import { RTK_BLOCK_FILES, RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import type { StepDefinition } from '../../step-definition.js';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { diskHashes, loadAppliedPaths } from '../onboarding/_stage-record.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
@@ -61,6 +62,23 @@ export function appliedWrittenPaths(applyOutput: unknown): string[] {
 /** The paths 02 reports removing, validated the same way. */
 export function appliedDeletedPaths(applyOutput: unknown): string[] {
   return repoPathsOf((applyOutput as { deletedPaths?: unknown } | null)?.deletedPaths);
+}
+
+/** What 02 recorded across every attempt, a written path only while it still holds that write,
+ *  except the updates the person has since unticked. */
+async function recordedApplied(
+  ctx: StepContext,
+  unticked: ReadonlySet<string>,
+): Promise<{ written: string[]; removed: string[] }> {
+  const written: string[] = [];
+  const removed: string[] = [];
+  for (const [path, hash] of await loadAppliedPaths(ctx.db, ctx.taskId)) {
+    const rel = safeDiskRel(path);
+    if (rel === null || unticked.has(rel)) continue;
+    if (hash === null) removed.push(rel);
+    else if ((await diskHashes(ctx.repoPath, rel))?.raw === hash) written.push(rel);
+  }
+  return { written, removed };
 }
 
 /** The rules files 02 left delivering AGENTS.md: a stub holding the import, whether or not it
@@ -222,9 +240,14 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
         `AGENTS.md was not compared with HEAD (${agentsRules.reason}), so it is staged only if the upgrade wrote it`,
       );
     }
+    const recorded = await recordedApplied(
+      ctx,
+      new Set(repoPathsOf((applied?.output as { untickedPaths?: unknown } | null)?.untickedPaths)),
+    );
     const stagePaths = [
       ...new Set([
         ...appliedWrittenPaths(applied?.output),
+        ...recorded.written,
         ...stubPaths,
         ...(agentsRules.verdict === 'stage' ? [CLI_RULES_DISK_PATH] : []),
       ]),
@@ -233,7 +256,7 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
     existingPaths.push(...linkPaths);
     const removedPaths = await provenGone(
       ctx.repoPath,
-      appliedDeletedPaths(applied?.output),
+      [...new Set([...appliedDeletedPaths(applied?.output), ...recorded.removed])],
       warnings,
     );
     const [task] = await ctx.db

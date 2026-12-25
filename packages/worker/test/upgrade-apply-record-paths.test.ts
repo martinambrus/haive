@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { UPGRADE_APPLY_PATHS_EVENT } from '@haive/shared';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { UpgradePlanOutput } from '../src/step-engine/steps/onboarding-upgrade/01-upgrade-plan.js';
 import {
@@ -95,6 +96,17 @@ async function setup(installJson?: string) {
     renderCtxSnapshot: REFERENCE_CONTEXT as unknown as Record<string, unknown>,
     backfilledRows: 0,
   } as UpgradePlanOutput;
+  // 02's applied-path records are not what these tests hook or count.
+  const insert = fake.db.insert;
+  fake.db.insert = ((table) =>
+    table === schema.taskEvents
+      ? {
+          values: (row: Record<string, unknown>) =>
+            row.eventType === UPGRADE_APPLY_PATHS_EVENT
+              ? Promise.resolve()
+              : insert(table).values(row),
+        }
+      : insert(table)) as typeof insert;
   const noop = () => undefined;
   let crash = false;
   // A real apply owns a live task and an existing repository; these fixtures exercise the same fence.

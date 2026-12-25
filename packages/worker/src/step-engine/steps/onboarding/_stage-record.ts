@@ -5,6 +5,7 @@ import {
   GENERATED_WRITES_EVENT,
   KB_REVIEW_BASELINE_EVENT,
   KB_WRITES_EVENT,
+  UPGRADE_APPLY_PATHS_EVENT,
   normalizeContent,
   sha256Hex,
 } from '@haive/shared';
@@ -162,4 +163,31 @@ export async function loadKbReviewBaselines(
   taskId: string,
 ): Promise<{ invocationId: string; baseline: Record<string, string> }[]> {
   return loadRecords(db, taskId, KB_REVIEW_BASELINE_EVENT);
+}
+
+/** Record a path the upgrade wrote (its raw hash) or removed (null). */
+export async function recordAppliedPath(
+  ctx: StepContext,
+  path: string,
+  hash: string | null,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    UPGRADE_APPLY_PATHS_EVENT,
+    { path, hash },
+    'upgraded path could not be recorded for the commit',
+  );
+}
+
+/** The latest upgrade record for each path. */
+export async function loadAppliedPaths(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, string | null>> {
+  const payloads = await loadRecords<{ path: string; hash: string | null }>(
+    db,
+    taskId,
+    UPGRADE_APPLY_PATHS_EVENT,
+  );
+  return new Map(payloads.map((p) => [p.path, p.hash]));
 }

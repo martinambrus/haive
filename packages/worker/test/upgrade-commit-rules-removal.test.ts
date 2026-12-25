@@ -154,7 +154,11 @@ async function setup() {
       limit: async () => rows,
     });
     const db = {
-      select: () => chain,
+      // 02's events are read from the fake store; everything else is its persisted output.
+      select: (fields: Parameters<typeof fake.db.select>[0]) => ({
+        from: (table: Parameters<ReturnType<typeof fake.db.select>['from']>[0]) =>
+          table === schema.taskEvents ? fake.db.select(fields).from(table) : chain,
+      }),
       query: {
         cliProviders: { findMany: async () => [] },
         tasks: { findFirst: async () => null },

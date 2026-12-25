@@ -12,6 +12,7 @@ import {
   headLacksImport,
   upgradeCommitStep,
 } from '../src/step-engine/steps/onboarding-upgrade/03-upgrade-commit.js';
+import { schema } from '@haive/database';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { killGit, type KilledGit } from './support/kill-git.js';
 import { gitTemplate } from './support/git-template.js';
@@ -272,7 +273,11 @@ describe('03 apply stages the rules delivery HEAD lacks', () => {
       limit: async () => rows,
     });
     return {
-      select: () => chain,
+      // No events: 03 reads only 02's output here.
+      select: () => ({
+        ...chain,
+        from: (table: unknown) => (table === schema.taskEvents ? { where: async () => [] } : chain),
+      }),
       query: {
         cliProviders: { findMany: async () => [] },
         tasks: { findFirst: async () => null },
@@ -475,7 +480,10 @@ describe('03 apply on a repository with no git yet', () => {
       limit: async () => rows,
     });
     const db = {
-      select: () => chain,
+      select: () => ({
+        ...chain,
+        from: (table: unknown) => (table === schema.taskEvents ? { where: async () => [] } : chain),
+      }),
       query: {
         cliProviders: { findMany: async () => [] },
         tasks: { findFirst: async () => null },
