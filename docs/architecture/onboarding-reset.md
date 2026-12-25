@@ -51,7 +51,8 @@ there names directories nothing was written to (which is also why the query filt
 `status = 'done'`). `wroteFiles` additionally covers the two cases a target list misses: the
 fallback write to `.claude/agents` when NO provider has an agents dir (amp alone, where
 `agentTargets` is empty), and the LLM-discovered custom agents, which have no manifest id at
-all. 09_5 contributes `written[].mirroredDirs`, each `written[].id` with the `SKILL.md` and
+all. A Retry of 07 replaces its output, so what an earlier run recorded writing and the last run
+did not is reported as `earlierWrites` (path to hash), and claimed like `wroteFiles`. 09_5 contributes `written[].mirroredDirs`, each `written[].id` with the `SKILL.md` and
 `sub-skills` inside it, and the `README.md` index it rebuilds every pass. `.claude` itself needs
 no gate — it is Haive's own directory, and every `ONBOARDING_MARKERS` path lives in it.
 

@@ -145,6 +145,13 @@ AGENTS.md is reported apart (`linkedRulesFiles`) and never offers an upgrade, si
 refuses to write through a link, and a repository root the api cannot read claims nothing.
 `03-upgrade-commit` stages the paths 02 reports writing (`writtenPaths`) and removing (`deletedPaths`),
 because a workflow task checks out HEAD: a refreshed block left uncommitted never reaches one. A
+Retry nulls 02's output, and a re-planned run writes nothing where an earlier attempt already stored
+its rows, so 02 also records each path it writes or removes in `task_events` as it happens
+(`upgrade.apply_paths`, hidden, with a hash of the exact bytes left on disk, none for a removal). 03
+stages a recorded write only while the disk still holds those bytes, so a later edit, whitespace
+included, stays the person's, and a recorded removal only while the path is proven absent. An update
+offered ticked (`clean_update`, `new_artifact`) that the latest run left unticked is listed as
+`untickedPaths`, and 03 stages no earlier record of it. A
 rules region 02 takes out counts as written, since the file stays: 02 lists it also on a retry that
 finds the region gone and holds the earlier attempt's removal record, because
 `agentsRulesVerdict` sees only a region still on disk. It
@@ -205,9 +212,16 @@ finished or failed part-way, also when the later run does not write it again, si
 and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word,
 and a replayed quarantine move keeps the move rules above. 09_3 records every page its agent changed
 before it verifies them, so an edit it refuses is committed too, also when a retried run finds it there
-and changes nothing; an agent run that fails before 09_3's apply records nothing. 07 also lists as `alreadyCurrent` the files
-it skipped because they already hold what it renders, and 12 stages them: that is how a custom agent
-an earlier run wrote, which has no artifact row, reaches the commit. Skills an earlier run of 09_5 or 09_5b
+and changes nothing, and a page the agent deletes is recorded as a removal. 09_3 also keeps the
+knowledge base as it stood before each agent run (`onboarding.kb_review_baseline`, with the invocation
+id), so a run that failed or was cancelled before apply still counts: 12 stages the pages that differ
+from that baseline and were last written between the run's start and its end. Only an end the worker
+measured counts (`duration_ms`), since a restart stamps one at boot that would take in edits made while
+the worker was down, and a page such a run deleted is not attributed. 07 also lists as
+`alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
+earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
+how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
+later run renders it differently. Skills an earlier run of 09_5 or 09_5b
 wrote are not recorded this way. A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there

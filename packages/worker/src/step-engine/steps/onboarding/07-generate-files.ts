@@ -29,7 +29,6 @@ import {
   PROJECT_INFO_START,
   PROJECT_INFO_END,
   normalizeContent,
-  sha256Hex,
   unmanagedAgentsDir,
   CLI_PROVIDER_CATALOG,
 } from '@haive/shared';
@@ -69,7 +68,13 @@ import {
   planRulesFiles,
   RULES_IMPORT_LINE,
 } from './_rules-files.js';
-import { recordAgentMoves } from './_stage-record.js';
+import {
+  diskHashes,
+  loadGeneratedWrites,
+  recordAgentMoves,
+  recordGeneratedWrite,
+  textHashes,
+} from './_stage-record.js';
 
 export { planRulesFiles, type RulesPlan } from './_rules-files.js';
 
@@ -270,8 +275,8 @@ export interface GenerateFilesApply {
    *  existed where a template would go, and a rules file that is not UTF-8. 12 never stages them.
    *  Optional: outputs written before this existed must still parse. */
   leftAsIs?: string[];
-  /** Files this run skipped because they already held exactly what it renders (an earlier run
-   *  wrote them; 12 commits them). Not proof of authorship, so never in `wroteFiles`. */
+  /** Files this run skipped because they already held what it renders, or what an earlier run
+   *  recorded writing (12 commits them). Never in `wroteFiles`. */
   alreadyCurrent?: string[];
   agentCount: number;
   /** Unmanaged agent definitions moved out of the pick list, when the user asked.
@@ -294,6 +299,8 @@ export interface GenerateFilesApply {
    *  existed must still be readable. It then carries no hash and the reset falls back to the
    *  path claim, which is exactly the behaviour that shipped before this field. */
   wroteFileHashes?: Record<string, string>;
+  /** What earlier runs recorded writing at paths this run did not; the reset claims them. */
+  earlierWrites?: Record<string, string>;
   /** The repository's rules override this run rendered the AGENTS.md region from: read live when it
    *  wrote it, null for none (the default rules), '' for an empty one (no region). 12 records the
    *  region from it, so what it records is what was written even if the override moved since.
@@ -832,12 +839,17 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
     const quarantinedAgentFiles: { from: string; to: string }[] = [];
     const wroteFileHashes: Record<string, string> = {};
 
+    // Loaded before any write, so it holds only what earlier runs wrote.
+    const earlier = await loadGeneratedWrites(ctx.db, ctx.taskId);
+
     /** Record a path as written, with the hash of the bytes that went to disk. One helper so
      *  the two write sites cannot disagree about normalisation — the reset compares against
      *  `normalizeContent` too, and a hash taken any other way silently never matches. */
-    const recordWrite = (rel: string, contents: string): void => {
+    const recordWrite = async (rel: string, contents: string): Promise<void> => {
       wroteFiles.push(rel);
-      wroteFileHashes[rel] = sha256Hex(normalizeContent(contents));
+      const hashes = textHashes(contents);
+      wroteFileHashes[rel] = hashes.normalized;
+      await recordGeneratedWrite(ctx, rel, hashes);
     };
 
     const holdsRender = async (rel: string, contents: string): Promise<boolean> => {
@@ -846,6 +858,11 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       if (read === null || read.data.length >= cap) return false;
       return normalizeContent(read.data.toString('utf8')) === normalizeContent(contents);
     };
+
+    /** Whether the disk holds this render, or what an earlier run recorded writing. */
+    const holdsOurs = async (rel: string, contents: string): Promise<boolean> =>
+      (await holdsRender(rel, contents)) ||
+      (earlier.has(rel) && (await diskHashes(ctx.repoPath, rel))?.raw === earlier.get(rel)?.raw);
 
     const writeIfAllowed = async (rel: string, contents: string): Promise<void> => {
       // A target dir comes from the stored detect payload, which nothing validated.
@@ -862,13 +879,13 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
         !overwrite
       ) {
         skippedFiles.push(rel);
-        // A file already holding this render is not the person's (an interrupted earlier apply).
-        if (await holdsRender(rel, contents)) alreadyCurrent.push(rel);
+        // A file holding this render or an earlier run's write is not the person's.
+        if (await holdsOurs(rel, contents)) alreadyCurrent.push(rel);
         else leftAsIs.push(rel);
         return;
       }
       await writeFileNoFollow(ctx.repoPath, rel, contents, { createParents: true });
-      recordWrite(rel, contents);
+      await recordWrite(rel, contents);
     };
 
     /** A rules file that is not UTF-8 is left byte for byte: reported skipped, never rewritten. */
@@ -1029,7 +1046,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
           await writeFileNoFollow(ctx.repoPath, readmeRel, readmeBody, {
             createParents: true,
           });
-          recordWrite(readmeRel, readmeBody);
+          await recordWrite(readmeRel, readmeBody);
           await recordAgentMoves(ctx, { wrote: [readmeRel] });
         }
       }
@@ -1091,11 +1108,13 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
     ])) {
       const stub = await ensureRulesImportStub(ctx.repoPath, rf).catch(refuseNotUtf8(rf));
       if (stub === 'refused') continue;
-      if (stub === 'created') wroteFiles.push(rf);
-      else if (stub === 'appended') appendedFiles.push(rf);
-      else {
+      if (stub === 'created' || stub === 'appended') {
+        (stub === 'created' ? wroteFiles : appendedFiles).push(rf);
+        const hashes = await diskHashes(ctx.repoPath, rf);
+        if (hashes !== null) await recordGeneratedWrite(ctx, rf, hashes);
+      } else {
         skippedFiles.push(rf);
-        if (stub === 'skipped-link' || !(await holdsRender(rf, `${RULES_IMPORT_LINE}\n`))) {
+        if (stub === 'skipped-link' || !(await holdsOurs(rf, `${RULES_IMPORT_LINE}\n`))) {
           leftAsIs.push(rf);
         }
       }
@@ -1158,6 +1177,11 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       },
       'generate-files apply complete',
     );
+    const earlierWrites = Object.fromEntries(
+      [...earlier]
+        .filter(([rel]) => !(rel in wroteFileHashes))
+        .map(([rel, hashes]) => [rel, hashes.normalized]),
+    );
     return {
       wroteFiles: [...wroteFiles, ...appendedFiles],
       skippedFiles,
@@ -1171,6 +1195,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       // is more than twice that budget on its own — declared last, the slice cuts the hashes and
       // keeps the fields the recap is actually about.
       ...(Object.keys(wroteFileHashes).length > 0 ? { wroteFileHashes } : {}),
+      ...(Object.keys(earlierWrites).length > 0 ? { earlierWrites } : {}),
     };
   },
 };

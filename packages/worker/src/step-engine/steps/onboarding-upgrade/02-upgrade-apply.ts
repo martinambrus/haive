@@ -59,6 +59,7 @@ import {
   retireLegacyMirrors,
   toolingOutsideRecord,
 } from '../../_retire-install-manifest.js';
+import { diskHashes, recordAppliedPath } from '../onboarding/_stage-record.js';
 import { loadLiveArtifacts, unionExpandedFor } from '../../_upgrade-render.js';
 import {
   failIfCheckoutUnavailable,
@@ -466,6 +467,9 @@ export interface UpgradeApplyOutput {
   writtenPaths?: string[];
   /** Every repository path this run removed, for 03 to stage the removal. Optional likewise. */
   deletedPaths?: string[];
+  /** Updates offered ticked that the person left out; 03 does not stage an earlier attempt's
+   *  write of them. Optional likewise. */
+  untickedPaths?: string[];
   /** Every path this run wrote where nothing stood (no file, or for the rules region no region),
    *  with the live row it retired there, so a rollback puts the absence back. Optional likewise. */
   createdPaths?: CreatedPath[];
@@ -973,6 +977,20 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     }[] = [];
     const writtenPaths: string[] = [];
     const deletedPaths: string[] = [];
+    /** Updates the person unticked: 03 leaves out what an earlier attempt wrote there. */
+    const untickedPaths: string[] = [];
+    // Kept in events too: a Retry finds these files current and reports writing none of them.
+    const notePaths = async (written: string[], removed: string[] = []): Promise<void> => {
+      for (const rel of written) {
+        writtenPaths.push(rel);
+        const hashes = await diskHashes(ctx.repoPath, rel);
+        if (hashes !== null) await recordAppliedPath(ctx, rel, hashes.raw);
+      }
+      for (const rel of removed) {
+        deletedPaths.push(rel);
+        await recordAppliedPath(ctx, rel, null);
+      }
+    };
     const created: {
       diskPath: string;
       fileCreated: boolean;
@@ -1112,6 +1130,14 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
 
     for (const entry of plan.entries) {
       const action = classifyApplyAction(entry, plan.entries, selections);
+      // These are offered ticked, so unticked was a choice.
+      if (
+        action === 'skip' &&
+        entry.unread === undefined &&
+        (entry.bucket === 'clean_update' || entry.bucket === 'new_artifact')
+      ) {
+        untickedPaths.push(entry.diskPath);
+      }
       const artifactRow = (record: ArtifactRecord, source: 'upgrade' | 'backfill') => ({
         userId: ctx.userId,
         repositoryId: plan.repositoryId,
@@ -1442,10 +1468,10 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             skippedCount += 1;
             continue;
           }
-          if (entry.templateKind !== CLI_RULES_TEMPLATE_KIND) deletedPaths.push(rel);
+          if (entry.templateKind !== CLI_RULES_TEMPLATE_KIND) await notePaths([], [rel]);
           // The file stays without its region, so the commit stages the file, also when the region
           // is gone because an earlier attempt of this step took it (`earlier` is its record).
-          else if (removal.outcome === 'removed' || earlier !== null) writtenPaths.push(rel);
+          else if (removal.outcome === 'removed' || earlier !== null) await notePaths([rel]);
           if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
           if (removal.outcome === 'removed') {
             const id = recorded ?? (await recordRemoval(removal.content));
@@ -1557,7 +1583,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         baseline(record(edit.before));
         rowsToInsert.push(artifactRow(record(edit.after), 'upgrade'));
         if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
-        writtenPaths.push(rel);
+        await notePaths([rel]);
         appliedCount += 1;
         continue;
       }
@@ -1620,7 +1646,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         );
         await writeFileNoFollow(ctx.repoPath, rel, entry.newContent, { createParents: true });
       }
-      writtenPaths.push(rel);
+      await notePaths([rel]);
       appliedCount += 1;
 
       if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
@@ -1648,7 +1674,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         : await enabledImportRulesFiles(ctx.db, ctx.userId),
     );
     for (const stub of rulesImportStubs) {
-      if (stub.result === 'created' || stub.result === 'appended') writtenPaths.push(stub.file);
+      if (stub.result === 'created' || stub.result === 'appended') await notePaths([stub.file]);
       if (stub.result === 'refused') {
         warnings.push(`did not restore the @AGENTS.md import in ${stub.file}: ${stub.error}`);
       }
@@ -1715,7 +1741,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         const unwritten = recorded.get(strip.file);
         if (strip.result !== 'stripped' && unwritten !== undefined) await dropRecords([unwritten]);
         if (recordId === undefined) continue;
-        writtenPaths.push(strip.file);
+        await notePaths([strip.file]);
         rtkBlockStrips.push({ file: strip.file, recordId });
       }
     }
@@ -1766,7 +1792,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             ? await earlierRecord(RTK_BLOCK_RESTORE_RECORD, RTK_BLOCK_HOME)
             : undefined;
       if (recordId !== undefined) {
-        writtenPaths.push(RTK_BLOCK_HOME);
+        await notePaths([RTK_BLOCK_HOME]);
         rtkBlockRestores.push({ file: RTK_BLOCK_HOME, recordId });
       }
     }
@@ -1969,8 +1995,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
           : {}),
       });
       recordWritten = true;
-      writtenPaths.push(...state.written);
-      deletedPaths.push(...state.removed);
+      await notePaths(state.written, state.removed);
       const retiredEarlier = await retiredByThisTask(ctx.db, ctx.taskId);
       const recordRetired = async (path: string) => {
         seenPresent.add(path);
@@ -1994,7 +2019,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             outcome === 'removed' ||
             (outcome === 'absent' && retiredEarlier.has(path) && !seenPresent.has(path))
           ) {
-            deletedPaths.push(path);
+            await notePaths([], [path]);
           } else if (seenPresent.has(path) && retiredEarlier.has(path)) {
             await voidEarlier(path, retiredEarlier.get(path) ?? []);
             retiredEarlier.delete(path);
@@ -2017,8 +2042,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       if (err instanceof ProjectStateMovedError) throw new Error(PLAN_NO_LONGER_HOLDS);
       // The files stand on disk whatever the database kept, and the commit stages what is listed here.
       if (err instanceof ProjectStateWriteError) {
-        writtenPaths.push(...err.written);
-        deletedPaths.push(...err.removed);
+        await notePaths(err.written, err.removed);
       }
       const message = safeErrorMessage(err);
       const failed = recordWritten
@@ -2045,7 +2069,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
               return undefined;
             },
           );
-          if (entry === null) deletedPaths.push(path);
+          if (entry === null) await notePaths([], [path]);
           else if (entry !== undefined) await voidEarlier(path, ids);
         }
       } catch (lookupErr) {
@@ -2078,6 +2102,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       rulesImportStubs,
       writtenPaths,
       deletedPaths,
+      ...(untickedPaths.length > 0 ? { untickedPaths } : {}),
       createdPaths: created.map((c) => ({
         diskPath: c.diskPath,
         fileCreated: c.fileCreated,

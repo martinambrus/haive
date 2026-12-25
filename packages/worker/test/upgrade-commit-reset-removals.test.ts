@@ -89,6 +89,7 @@ function setup(record: Removal[], applyOutput: unknown) {
     taskSteps: schema.taskSteps,
     onboardingArtifacts: schema.onboardingArtifacts,
     users: schema.users,
+    taskEvents: schema.taskEvents,
   });
   fake.insert(schema.repositories, {
     id: REPO,

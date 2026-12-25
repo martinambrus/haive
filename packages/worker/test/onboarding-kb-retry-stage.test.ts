@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
@@ -299,5 +299,89 @@ describe('a Retry of 08 before the onboarding commit', () => {
     expect(files).toContain(`${KB}/DEPLOYMENT.md`);
     expect(files).not.toContain(`${KB}/deploy-notes.md`);
     expect(files).not.toContain(`${KB}/personal-notes.md`);
+  });
+
+  const reviewRow = () =>
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId,
+      stepId: '09_3-qa-review',
+      round: 0,
+      status: 'running',
+      output: null,
+    }).id as string;
+
+  const newAnswer = {
+    reviewable: [],
+    unanswered: [{ key: '0', question: 'Why?', reason: 'not found' }],
+    passthrough: [],
+  };
+
+  it('commits a page a 09_3 agent wrote before the run died, not a later edit of the person', async () => {
+    const context = ctx({ taskStepId: reviewRow() });
+    const prepare = (invocationId: string) => {
+      const args = { ctx: context, detected: { ...newAnswer }, formValues: {}, invocationId };
+      return knowledgeQaReviewStep.llm!.prepareWorkspace!(args);
+    };
+    const at = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000);
+    const agentPage = `${KB}/agent-page.md`;
+    const personPage = `${KB}/legacy-notes.md`;
+    const invocationId = randomUUID();
+    await prepare(invocationId);
+    fake.insert(schema.cliInvocations, {
+      id: invocationId,
+      taskId,
+      startedAt: at(60),
+      endedAt: null,
+      supersededAt: null,
+    });
+    await writeFile(join(repo, agentPage), '# By the agent\n');
+    await utimes(join(repo, agentPage), at(45), at(45));
+    fake.patch(schema.cliInvocations, invocationId, { endedAt: at(30), durationMs: 30_000 });
+    await writeFile(join(repo, personPage), '# Edited by the person\n');
+    await utimes(join(repo, personPage), at(10), at(10));
+    // The retry: a fresh dispatch whose baseline already holds both edits.
+    await prepare(randomUUID());
+    expect((await commit()).commitPerformed).toBe(true);
+    expect(await headFiles()).toContain(agentPage);
+    expect(await git('show', `HEAD:${personPage}`)).toBe('# Legacy notes\n');
+    expect(await headFiles()).not.toContain(`${KB}/personal-notes.md`);
+  });
+
+  it('takes nothing from a run whose end a restart stamped', async () => {
+    const context = ctx({ taskStepId: reviewRow() });
+    const invocationId = randomUUID();
+    const args = { ctx: context, detected: { ...newAnswer }, formValues: {}, invocationId };
+    await knowledgeQaReviewStep.llm!.prepareWorkspace!(args);
+    const personPage = `${KB}/legacy-notes.md`;
+    fake.insert(schema.cliInvocations, {
+      id: invocationId,
+      taskId,
+      startedAt: new Date(Date.now() - 60_000),
+      endedAt: null,
+      supersededAt: null,
+      durationMs: null,
+    });
+    // The worker died, the person edited, and the next boot stamped the run's end.
+    await writeFile(join(repo, personPage), '# Edited by the person\n');
+    fake.patch(schema.cliInvocations, invocationId, { endedAt: new Date(Date.now() + 1000) });
+    await commit();
+    expect(await git('show', `HEAD:${personPage}`)).toBe('# Legacy notes\n');
+  });
+
+  it('commits the removal of a page the 09_3 agent deleted', async () => {
+    const context = ctx({ taskStepId: reviewRow() });
+    const detected = { ...newAnswer };
+    await knowledgeQaReviewStep.llm!.prepareWorkspace!({ ctx: context, detected, formValues: {} });
+    await rm(join(repo, KB, 'legacy-notes.md'));
+    await writeFile(join(repo, KB, 'why.md'), '# Why\n');
+    await knowledgeQaReviewStep.apply(context, {
+      detected,
+      formValues: { unanswered__0: 'Because.' },
+      llmOutput: { kbWrites: [{ relPath: 'why.md', section: 'Why', question: 'Why?' }] },
+    } as never);
+    expect((await commit()).commitPerformed).toBe(true);
+    expect(await headFiles()).toContain(`${KB}/why.md`);
+    expect(await headFiles()).not.toContain(`${KB}/legacy-notes.md`);
   });
 });

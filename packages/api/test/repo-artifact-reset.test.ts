@@ -320,6 +320,23 @@ describe('collectWrittenCliContent', () => {
     expect(entries.get('.codex/agents/README.md')).toBe('bbb');
   });
 
+  it('claims what an earlier run of 07 wrote before a Retry', () => {
+    const { entries } = collectWrittenCliContent(
+      [
+        {
+          stepId: '07-generate-files',
+          output: {
+            wroteFiles: [],
+            earlierWrites: { '.codex/agents/test-writer.toml': 'aaa' },
+          },
+        },
+      ],
+      [],
+    );
+
+    expect(entries.get('.codex/agents/test-writer.toml')).toBe('aaa');
+  });
+
   it('claims a path with NO hash when the output carries none', async () => {
     // Every output written before the field existed, and every generator that records none. The
     // claim still stands — it is the hash that is absent, not the claim — so this is byte for

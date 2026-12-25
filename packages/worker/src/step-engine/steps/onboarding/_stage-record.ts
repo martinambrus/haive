@@ -1,6 +1,16 @@
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { AGENT_MOVES_EVENT, KB_WRITES_EVENT } from '@haive/shared';
+import {
+  AGENT_MOVES_EVENT,
+  GENERATED_WRITES_EVENT,
+  KB_REVIEW_BASELINE_EVENT,
+  KB_WRITES_EVENT,
+  UPGRADE_APPLY_PATHS_EVENT,
+  normalizeContent,
+  sha256Hex,
+} from '@haive/shared';
+import { readFileNoFollow } from '@haive/shared/fs-safe';
+import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import type { StepContext } from '../../step-definition.js';
 
 /** A Retry nulls the step output, so what a run wrote is also kept in the task's events, from
@@ -22,10 +32,13 @@ async function insertRecord(
 
 async function loadRecords<T>(db: Database, taskId: string, eventType: string): Promise<T[]> {
   const rows = await db
-    .select({ payload: schema.taskEvents.payload })
+    .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
     .from(schema.taskEvents)
     .where(and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, eventType)));
-  return rows.flatMap((r) => (r.payload ? [r.payload as T] : []));
+  // Oldest first, so the latest record of a path wins.
+  return [...rows]
+    .sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
+    .flatMap((r) => (r.payload ? [r.payload as T] : []));
 }
 
 export async function recordKbWrites(
@@ -84,4 +97,97 @@ export async function loadAgentMoves(
     moved: payloads.flatMap((p) => p.moved ?? []),
     wrote: payloads.flatMap((p) => p.wrote ?? []),
   };
+}
+
+/** `raw` proves the exact bytes Haive wrote; `normalized` is what a reset compares. */
+export interface TextHashes {
+  raw: string;
+  normalized: string;
+}
+
+export function textHashes(text: string): TextHashes {
+  return { raw: sha256Hex(text), normalized: sha256Hex(normalizeContent(text)) };
+}
+
+/** The hashes of the text on disk, or null when it cannot be read whole: then it is not ours. */
+export async function diskHashes(repoPath: string, rel: string): Promise<TextHashes | null> {
+  const read = await readFileNoFollow(repoPath, rel, { maxBytes: RULES_FILE_READ_CAP }).catch(
+    () => null,
+  );
+  if (read === null || read.data.length >= RULES_FILE_READ_CAP) return null;
+  return textHashes(read.data.toString('utf8'));
+}
+
+/** Record what 07 wrote at a path. */
+export async function recordGeneratedWrite(
+  ctx: StepContext,
+  path: string,
+  hashes: TextHashes,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    GENERATED_WRITES_EVENT,
+    { path, ...hashes },
+    'generated file could not be recorded for the commit',
+  );
+}
+
+/** The latest hashes 07 recorded for each path. */
+export async function loadGeneratedWrites(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, TextHashes>> {
+  const payloads = await loadRecords<{ path: string } & TextHashes>(
+    db,
+    taskId,
+    GENERATED_WRITES_EVENT,
+  );
+  return new Map(payloads.map(({ path, raw, normalized }) => [path, { raw, normalized }]));
+}
+
+export async function recordKbReviewBaseline(
+  ctx: StepContext,
+  invocationId: string,
+  baseline: Record<string, string>,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    KB_REVIEW_BASELINE_EVENT,
+    { invocationId, baseline },
+    'kb baseline could not be recorded for the commit',
+  );
+}
+
+export async function loadKbReviewBaselines(
+  db: Database,
+  taskId: string,
+): Promise<{ invocationId: string; baseline: Record<string, string> }[]> {
+  return loadRecords(db, taskId, KB_REVIEW_BASELINE_EVENT);
+}
+
+/** Record a path the upgrade wrote (its raw hash) or removed (null). */
+export async function recordAppliedPath(
+  ctx: StepContext,
+  path: string,
+  hash: string | null,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    UPGRADE_APPLY_PATHS_EVENT,
+    { path, hash },
+    'upgraded path could not be recorded for the commit',
+  );
+}
+
+/** The latest upgrade record for each path. */
+export async function loadAppliedPaths(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, string | null>> {
+  const payloads = await loadRecords<{ path: string; hash: string | null }>(
+    db,
+    taskId,
+    UPGRADE_APPLY_PATHS_EVENT,
+  );
+  return new Map(payloads.map((p) => [p.path, p.hash]));
 }

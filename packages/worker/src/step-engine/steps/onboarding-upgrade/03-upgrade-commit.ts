@@ -9,7 +9,8 @@ import {
 import { RTK_BLOCK_FILES, RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import type { StepDefinition } from '../../step-definition.js';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { diskHashes, loadAppliedPaths } from '../onboarding/_stage-record.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
@@ -61,6 +62,28 @@ export function appliedWrittenPaths(applyOutput: unknown): string[] {
 /** The paths 02 reports removing, validated the same way. */
 export function appliedDeletedPaths(applyOutput: unknown): string[] {
   return repoPathsOf((applyOutput as { deletedPaths?: unknown } | null)?.deletedPaths);
+}
+
+/** What 02 recorded across every attempt, a written path only while it still holds that write,
+ *  except the updates the person has since unticked: `untickedHeld` names those whose earlier
+ *  write is still on disk, so no other route stages it either. */
+async function recordedApplied(
+  ctx: StepContext,
+  unticked: ReadonlySet<string>,
+): Promise<{ written: string[]; removed: string[]; untickedHeld: Set<string> }> {
+  const written: string[] = [];
+  const removed: string[] = [];
+  const untickedHeld = new Set<string>();
+  for (const [path, hash] of await loadAppliedPaths(ctx.db, ctx.taskId)) {
+    const rel = safeDiskRel(path);
+    if (rel === null) continue;
+    const held = hash !== null && (await diskHashes(ctx.repoPath, rel))?.raw === hash;
+    if (unticked.has(rel)) {
+      if (held) untickedHeld.add(rel);
+    } else if (hash === null) removed.push(rel);
+    else if (held) written.push(rel);
+  }
+  return { written, removed, untickedHeld };
 }
 
 /** The rules files 02 left delivering AGENTS.md: a stub holding the import, whether or not it
@@ -222,18 +245,26 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
         `AGENTS.md was not compared with HEAD (${agentsRules.reason}), so it is staged only if the upgrade wrote it`,
       );
     }
+    const recorded = await recordedApplied(
+      ctx,
+      new Set(repoPathsOf((applied?.output as { untickedPaths?: unknown } | null)?.untickedPaths)),
+    );
+    // What this apply wrote itself is the person's current choice, even in the file of an update
+    // they unticked (a selected RTK restore in AGENTS.md); staging is whole-file.
+    const writtenNow = appliedWrittenPaths(applied?.output);
     const stagePaths = [
       ...new Set([
-        ...appliedWrittenPaths(applied?.output),
+        ...writtenNow,
+        ...recorded.written,
         ...stubPaths,
         ...(agentsRules.verdict === 'stage' ? [CLI_RULES_DISK_PATH] : []),
       ]),
-    ];
+    ].filter((rel) => writtenNow.includes(rel) || !recorded.untickedHeld.has(rel));
     const existingPaths = await presentPaths(ctx.repoPath, stagePaths);
     existingPaths.push(...linkPaths);
     const removedPaths = await provenGone(
       ctx.repoPath,
-      appliedDeletedPaths(applied?.output),
+      [...new Set([...appliedDeletedPaths(applied?.output), ...recorded.removed])],
       warnings,
     );
     const [task] = await ctx.db

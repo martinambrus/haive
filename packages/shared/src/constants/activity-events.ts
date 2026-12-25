@@ -4,6 +4,15 @@ export const KB_WRITES_EVENT = 'onboarding.kb_writes';
 /** A quarantine move or its README written by 07, kept for the onboarding commit. */
 export const AGENT_MOVES_EVENT = 'onboarding.agent_moves';
 
+/** A file 07 wrote and its hash, kept so a Retry can tell it from the person's. */
+export const GENERATED_WRITES_EVENT = 'onboarding.generated_writes';
+
+/** The KB page hashes before a 09_3 agent run, kept for the onboarding commit. */
+export const KB_REVIEW_BASELINE_EVENT = 'onboarding.kb_review_baseline';
+
+/** A path the upgrade apply wrote (hash) or removed (null), kept for the upgrade commit. */
+export const UPGRADE_APPLY_PATHS_EVENT = 'upgrade.apply_paths';
+
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
@@ -28,4 +37,7 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'task.pr_merged',
   KB_WRITES_EVENT,
   AGENT_MOVES_EVENT,
+  GENERATED_WRITES_EVENT,
+  KB_REVIEW_BASELINE_EVENT,
+  UPGRADE_APPLY_PATHS_EVENT,
 ];
