@@ -128,7 +128,16 @@ describe('buildUpcomingCliSteps', () => {
     },
   );
 
+  const panelSettings = (values: Record<string, boolean | number>) => {
+    vi.spyOn(configService, 'getBoolean').mockImplementation(
+      async (key, fallback) => (values[key] as boolean | undefined) ?? fallback!,
+    );
+    vi.spyOn(configService, 'getNumber').mockImplementation(
+      async (key, fallback) => (values[key] as number | undefined) ?? fallback!,
+    );
+  };
   const REFUTERS = ['refuter:reach', 'refuter:impact', 'refuter:defense'];
+  const GENERIC_REFUTER = 'refuter';
   const BASE = ['peer-reviewer', 'security-code-reviewer'];
   const LENSES = [
     'operational-reviewer',
@@ -141,8 +150,9 @@ describe('buildUpcomingCliSteps', () => {
     ['an enterprise task', 'task-1', 'enterprise', [...BASE, ...LENSES, ...REFUTERS]],
     ['a none task', 'task-1', 'none', [...BASE, ...REFUTERS]],
     ['a task with no level yet', 'task-1', null, [...BASE, ...REFUTERS]],
-    ['no task yet', null, undefined, [...BASE, ...LENSES, ...REFUTERS]],
+    ['no task yet', null, undefined, [...BASE, ...LENSES, ...REFUTERS, GENERIC_REFUTER]],
   ] as const)("lists 08c's lens seats for %s by its QA level", async (_, taskId, level, seats) => {
+    panelSettings({});
     const out = await buildUpcomingCliSteps(
       makeFakeDb(undefined, level),
       flags,
@@ -165,15 +175,18 @@ describe('buildUpcomingCliSteps', () => {
     'chaos-creator',
   ];
   const VERIFIERS = ['qa-verify:execute', 'qa-verify:target', 'qa-verify:linkage'];
+  const GENERIC_VERIFIER = 'qa-verify';
+  const ALL_VERIFIERS = [...VERIFIERS, GENERIC_VERIFIER];
   it.each([
-    ['a poc task', 'task-1', 'poc', [...ADVERSARIES.slice(0, 2), ...VERIFIERS]],
-    ['a standard task', 'task-1', 'standard', [...ADVERSARIES.slice(0, 4), ...VERIFIERS]],
-    ['an enterprise task', 'task-1', 'enterprise', [...ADVERSARIES, ...VERIFIERS]],
+    ['a poc task', 'task-1', 'poc', [...ADVERSARIES.slice(0, 2), ...ALL_VERIFIERS]],
+    ['a standard task', 'task-1', 'standard', [...ADVERSARIES.slice(0, 4), ...ALL_VERIFIERS]],
+    ['an enterprise task', 'task-1', 'enterprise', [...ADVERSARIES, ...ALL_VERIFIERS]],
     // 08d is skipped at none or with no level, so it dispatches neither adversary nor verifier.
     ['a none task', 'task-1', 'none', []],
     ['a task with no level yet', 'task-1', null, []],
-    ['no task yet', null, undefined, [...ADVERSARIES, ...VERIFIERS]],
+    ['no task yet', null, undefined, [...ADVERSARIES, ...ALL_VERIFIERS]],
   ] as const)("lists 08d's seats for %s by its QA level", async (_, taskId, level, seats) => {
+    panelSettings({});
     const out = await buildUpcomingCliSteps(
       makeFakeDb(undefined, level),
       flags,
@@ -187,14 +200,6 @@ describe('buildUpcomingCliSteps', () => {
     expect(Object.keys(qa?.miningSeatProviders ?? {})).toEqual(seats);
   });
 
-  const panelSettings = (values: Record<string, boolean | number>) => {
-    vi.spyOn(configService, 'getBoolean').mockImplementation(
-      async (key, fallback) => (values[key] as boolean | undefined) ?? fallback!,
-    );
-    vi.spyOn(configService, 'getNumber').mockImplementation(
-      async (key, fallback) => (values[key] as number | undefined) ?? fallback!,
-    );
-  };
   const seatsOf = async (stepId: string): Promise<string[] | undefined> => {
     const out = await buildUpcomingCliSteps(
       makeFakeDb(undefined, 'standard'),
@@ -211,17 +216,27 @@ describe('buildUpcomingCliSteps', () => {
   it.each([
     ['default settings', {}, [...REVIEWERS, ...REFUTERS]],
     ['the refuter pass off', { [CONFIG_KEYS.REVIEW_REFUTE_ENABLED]: false }, REVIEWERS],
-    ['one refuter lens', { [CONFIG_KEYS.REVIEW_REFUTE_LENSES]: 1 }, REVIEWERS],
+    [
+      'one refuter lens',
+      { [CONFIG_KEYS.REVIEW_REFUTE_LENSES]: 1 },
+      [...REVIEWERS, GENERIC_REFUTER],
+    ],
   ])("lists 08c's refuter seats under %s", async (_, values, seats) => {
     panelSettings(values);
     expect(await seatsOf('08c-code-review')).toEqual(seats);
   });
 
+  it('lists every seat when the panel settings cannot be read', async () => {
+    vi.spyOn(configService, 'getBoolean').mockRejectedValue(new Error('database down'));
+    vi.spyOn(configService, 'getNumber').mockRejectedValue(new Error('database down'));
+    expect(await seatsOf('08c-code-review')).toEqual([...REVIEWERS, ...REFUTERS, GENERIC_REFUTER]);
+  });
+
   const RUNNERS = ADVERSARIES.slice(0, 4);
   it.each([
-    ['default settings', {}, [...RUNNERS, ...VERIFIERS]],
+    ['default settings', {}, [...RUNNERS, ...ALL_VERIFIERS]],
     ['the verifier pass off', { [CONFIG_KEYS.QA_VERIFY_ENABLED]: false }, RUNNERS],
-    ['one verifier lens', { [CONFIG_KEYS.QA_VERIFY_LENSES]: 1 }, RUNNERS],
+    ['one verifier lens', { [CONFIG_KEYS.QA_VERIFY_LENSES]: 1 }, [...RUNNERS, GENERIC_VERIFIER]],
   ])("lists 08d's verifier seats under %s", async (_, values, seats) => {
     panelSettings(values);
     expect(await seatsOf('08d-adversarial-qa')).toEqual(seats);
@@ -247,12 +262,23 @@ describe('buildUpcomingCliSteps', () => {
     ],
     ['08c-code-review', 'none', { refuteEnabled: false, refuteLensCount: 3 }, REVIEWERS],
     [
+      '08c-code-review',
+      'none',
+      { refuteEnabled: true, refuteLensCount: 1 },
+      [...REVIEWERS, GENERIC_REFUTER],
+    ],
+    [
       '08d-adversarial-qa',
       CONFIG_KEYS.QA_VERIFY_ENABLED,
       { verifyEnabled: true, verifyLensCount: 3 },
-      [...RUNNERS, ...VERIFIERS],
+      [...RUNNERS, ...ALL_VERIFIERS],
     ],
-    ['08d-adversarial-qa', 'none', { verifyEnabled: true, verifyLensCount: 1 }, RUNNERS],
+    [
+      '08d-adversarial-qa',
+      'none',
+      { verifyEnabled: true, verifyLensCount: 1 },
+      [...RUNNERS, GENERIC_VERIFIER],
+    ],
   ])(
     'lists a started %s by the panel settings its detect stored (live off: %s)',
     async (stepId, off, detectOutput, seats) => {

@@ -1939,6 +1939,10 @@ describe('codeReviewStep refutation pass', () => {
     expect(dispatches).toHaveLength(1);
     expect(dispatches[0]!.agentId).toBe(refuterId);
     expect(dispatches[0]!.prompt).not.toContain('YOUR LENS');
+    // The generalist must be a seat the UI offers, or nothing can pick its model.
+    expect(STEP_MINING_SEATS['08c-code-review']!.map((s) => s.id)).toContain(
+      dispatches[0]!.roleKey,
+    );
   });
 
   it('keeps a finding two of three lenses refuted', async () => {
@@ -2469,6 +2473,7 @@ describe('08c mining seats', () => {
       'refuter:reach',
       'refuter:impact',
       'refuter:defense',
+      'refuter',
     ];
     const registered = STEP_MINING_SEATS['08c-code-review']!.map((s) => s.id);
     expect([...emitted].sort()).toEqual([...registered].sort());

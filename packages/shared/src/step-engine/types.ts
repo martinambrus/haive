@@ -202,10 +202,13 @@ export interface PanelSettings {
   lensCount: number;
 }
 
-/** 08c's refuter seats, one per lens (`REFUTE_LENSES`). */
+/** 08c's refuter seats, one per lens (`REFUTE_LENSES`). Below the full panel its one generic
+ *  refuter runs on the `refuter` seat. */
 export const REFUTER_SEAT_IDS = ['refuter:reach', 'refuter:impact', 'refuter:defense'] as const;
 
-/** 08d's PoC verifier seats, one per lens (`VERIFY_LENSES`). */
+/** 08d's PoC verifier seats, one per lens (`VERIFY_LENSES`). Its one generic verifier, which checks
+ *  the advisory findings and, below the full panel, the blocking ones too, runs on the `qa-verify`
+ *  seat. */
 export const VERIFIER_SEAT_IDS = [
   'qa-verify:execute',
   'qa-verify:target',
@@ -213,17 +216,20 @@ export const VERIFIER_SEAT_IDS = [
 ] as const;
 
 /** A panel's lens seats are dispatched only while its pass is on and at the full panel size: fewer
- *  lenses run one generic agent, whose roleKey is no seat. Other seats are not the panel's. */
+ *  lenses run one generic agent, on the panel's generic seat. Other seats are not the panel's. */
 function panelSeatRuns(panel: readonly string[], seatId: string, settings: PanelSettings): boolean {
   if (!panel.includes(seatId)) return true;
   return settings.enabled && settings.lensCount >= panel.length;
 }
 
 export function refuterSeatRuns(seatId: string, settings: PanelSettings): boolean {
+  if (seatId === 'refuter') return settings.enabled && settings.lensCount < REFUTER_SEAT_IDS.length;
   return panelSeatRuns(REFUTER_SEAT_IDS, seatId, settings);
 }
 
 export function verifierSeatRuns(seatId: string, settings: PanelSettings): boolean {
+  // 08d's advisory tier asks the generic verifier at any lens count (`verificationTiers`).
+  if (seatId === 'qa-verify') return settings.enabled;
   return panelSeatRuns(VERIFIER_SEAT_IDS, seatId, settings);
 }
 
@@ -236,8 +242,8 @@ export function verifierSeatRuns(seatId: string, settings: PanelSettings): boole
  *  DELIBERATELY SEPARATE FROM STEP_CLI_ROLES, not an extension of it. That map's
  *  PRESENCE is the api/web marker for a multi-pass LOOP step and its LENGTH is
  *  `loopPassesPerRound` (api `_helpers.ts` / `_step-label.ts`, web `iterationBadgeLabel`
- *  and `isResumableStep`). Listing 08c's eight seats there would make a parallel fan-out
- *  report eight sequential passes per round and render loop badges and Resume semantics
+ *  and `isResumableStep`). Listing 08c's seats there would make a parallel fan-out
+ *  report as many sequential passes per round and render loop badges and Resume semantics
  *  that do not apply to it. Every loop-semantics read must keep reading STEP_CLI_ROLES.
  *
  *  A seat left unset resolves through `resolvePreferredCli`'s existing fall-through to
@@ -276,6 +282,7 @@ export const STEP_MINING_SEATS: Record<string, readonly CliRoleDescriptor[]> = {
     { id: 'refuter:reach', label: 'Refuter: reachability' },
     { id: 'refuter:impact', label: 'Refuter: impact' },
     { id: 'refuter:defense', label: 'Refuter: defenses' },
+    { id: 'refuter', label: 'Refuter: general' },
   ],
   '08d-adversarial-qa': [
     { id: 'edge-case-breaker', label: 'Edge Case Breaker' },
@@ -290,6 +297,7 @@ export const STEP_MINING_SEATS: Record<string, readonly CliRoleDescriptor[]> = {
     { id: 'qa-verify:execute', label: 'PoC verifier: executes' },
     { id: 'qa-verify:target', label: 'PoC verifier: target real' },
     { id: 'qa-verify:linkage', label: 'PoC verifier: code linkage' },
+    { id: 'qa-verify', label: 'PoC verifier: general' },
   ],
 };
 

@@ -327,8 +327,9 @@ describe('08d mining seats', () => {
       },
     } as never);
     const registered = STEP_MINING_SEATS['08d-adversarial-qa']!.map((s) => s.id);
-    const verifierSeats = registered.filter((id) => id.startsWith('qa-verify:'));
+    const verifierSeats = registered.filter((id) => id.startsWith('qa-verify'));
     expect(verifierSeats.sort()).toEqual([
+      'qa-verify',
       'qa-verify:execute',
       'qa-verify:linkage',
       'qa-verify:target',
@@ -1125,6 +1126,10 @@ describe('08d verifier wave dispatch and downgrade', () => {
     const dispatches = (err as MiningWaveError).dispatches;
     expect(dispatches).toHaveLength(1);
     expect(dispatches[0]!.roleKey).toBe('qa-verify');
+    // The generalist must be a seat the UI offers, or nothing can pick its model.
+    expect(STEP_MINING_SEATS['08d-adversarial-qa']!.map((s) => s.id)).toContain(
+      dispatches[0]!.roleKey,
+    );
   });
 
   it('dispatches nothing when no finding has a proof to run', async () => {
