@@ -161,9 +161,18 @@ function loginTokenWrittenAt(secrets: CliProviderSecret[]): string | undefined {
   return secrets.find((s) => s.secretName === LOGIN_TOKEN_SECRET)?.updatedAt;
 }
 
+// `name=`, the stored marker, in place of every line that sets `name`.
+function withoutValue(text: string, name: string): string {
+  return text
+    .split('\n')
+    .map((line) => (Object.hasOwn(parseEnvVars(line), name) ? `${name}=` : line))
+    .join('\n');
+}
+
 // The box after the stored names are read again. Typed lines stay, and a name stored since the last
 // read is added, because a save deletes every stored secret the text does not list. `rewritten` is
-// stored anew under an old name: the box never showed that value, so no removed line was about it.
+// stored anew under an old name by a login: the box never showed that value, so no removed line was
+// about it, and whatever was typed for it gives way to the marker.
 function withStoredNames(
   typed: string,
   lastRead: string,
@@ -171,13 +180,14 @@ function withStoredNames(
   rewritten?: string,
 ): string {
   if (typed === lastRead) return secretNameLines(names);
-  const listed = parseEnvVars(typed);
+  const kept = rewritten ? withoutValue(typed, rewritten) : typed;
+  const listed = parseEnvVars(kept);
   const seen = parseEnvVars(lastRead);
   const added = names.filter(
     (name) => !Object.hasOwn(listed, name) && (name === rewritten || !Object.hasOwn(seen, name)),
   );
-  if (added.length === 0) return typed;
-  return `${typed.trimEnd()}\n${secretNameLines(added)}`.trimStart();
+  if (added.length === 0) return kept;
+  return `${kept.trimEnd()}\n${secretNameLines(added)}`.trimStart();
 }
 
 function parseCliArgs(text: string): string[] {
@@ -266,8 +276,12 @@ export function CliProviderForm({
   const [secretsLoaded, setSecretsLoaded] = useState(mode !== 'edit');
   const [secretsError, setSecretsError] = useState<string | null>(null);
   const [secretsRetry, setSecretsRetry] = useState(0);
-  // The box as last read or saved, which tells typed lines from loaded ones.
-  const lastRead = useRef<{ text: string; tokenWrittenAt?: string }>({ text: '' });
+  // The box as last read or saved, which tells typed lines from loaded ones, and the reload nonce
+  // of that read, which tells whether a login completed since.
+  const lastRead = useRef<{ text: string; tokenWrittenAt?: string; loginNonce: number }>({
+    text: '',
+    loginNonce: secretsReloadNonce,
+  });
   // Set when a save was written but the stored secrets could not be read back.
   const [savedUnread, setSavedUnread] = useState(false);
   const [buildState, setBuildState] = useState<BuildState>({
@@ -515,6 +529,7 @@ export function CliProviderForm({
   useEffect(() => {
     if (mode !== 'edit' || !provider?.id) return;
     let cancelled = false;
+    const loggedIn = secretsReloadNonce !== lastRead.current.loginNonce;
     setSecretsLoaded(false);
     setSecretsError(null);
     (async () => {
@@ -528,8 +543,13 @@ export function CliProviderForm({
         const nextSecretsText = secretNameLines(names);
         const previous = lastRead.current;
         const tokenWrittenAt = loginTokenWrittenAt(secrets);
-        const newToken = tokenWrittenAt !== previous.tokenWrittenAt;
-        lastRead.current = { text: nextSecretsText, tokenWrittenAt };
+        const newToken =
+          loggedIn && tokenWrittenAt !== undefined && tokenWrittenAt !== previous.tokenWrittenAt;
+        lastRead.current = {
+          text: nextSecretsText,
+          tokenWrittenAt,
+          loginNonce: secretsReloadNonce,
+        };
         // Auto-filled placeholder text is not a user edit, so the baseline is
         // updated in lockstep to keep the dirty flag from tripping on mount.
         setState((prev) => ({
@@ -547,6 +567,13 @@ export function CliProviderForm({
         // The box stays read-only: a save cannot list what was never read.
         if (!cancelled) {
           setSecretsError(err instanceof Error ? err.message : 'Request failed');
+          // The login's token is unread: a save must not write an older typed one over it.
+          if (loggedIn) {
+            setState((prev) => ({
+              ...prev,
+              secretsText: withoutValue(prev.secretsText, LOGIN_TOKEN_SECRET),
+            }));
+          }
         }
       }
     })();
@@ -770,6 +797,7 @@ export function CliProviderForm({
     setExistingSecrets(stored ?? names.map((secretName) => ({ secretName })));
     const nextSecretsText = secretNameLines(names);
     lastRead.current = {
+      ...lastRead.current,
       text: nextSecretsText,
       tokenWrittenAt: stored ? loginTokenWrittenAt(stored) : lastRead.current.tokenWrittenAt,
     };

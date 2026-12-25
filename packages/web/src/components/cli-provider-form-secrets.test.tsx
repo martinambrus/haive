@@ -314,3 +314,59 @@ it("takes the token's write time from its own save's read-back", async () => {
 
   expect(lines()).toEqual(['STORED_NAME=']);
 });
+
+it.each([false, true])(
+  'shows the stored marker over a token typed before a login (reload fails first: %s)',
+  async (fails) => {
+    serverNames = ['CLAUDE_CODE_OAUTH_TOKEN', 'STORED_NAME'];
+    const login = await mountRead();
+    const value = secretValue();
+    type(`export CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}\nSTORED_NAME=\nTYPED_NAME=${value}`);
+    writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+    refused = fails;
+    await login();
+    const kept = ['CLAUDE_CODE_OAUTH_TOKEN=', 'STORED_NAME=', `TYPED_NAME=${value}`];
+    expect(lines()).toEqual(kept);
+    if (fails) {
+      refused = false;
+      await press('Retry');
+      expect(lines()).toEqual(kept);
+    }
+
+    await press('Save');
+    expect(posted()).toEqual([
+      ['/cli-providers/provider/secrets', { secretName: 'TYPED_NAME', value }],
+    ]);
+    expect(h.delete).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps a typed token when the login stored nothing new', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN'];
+  const login = await mountRead();
+  const typed = `CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}`;
+  type(typed);
+  await login();
+
+  expect(box().value).toBe(typed);
+});
+
+it('keeps a token typed during a save through its retry', async () => {
+  serverNames = ['CLAUDE_CODE_OAUTH_TOKEN'];
+  await mountRead();
+  type(`CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}`);
+  let answer!: (body: object) => void;
+  h.patch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await press('Rebuild image');
+  const later = `CLAUDE_CODE_OAUTH_TOKEN=${secretValue()}`;
+  type(later);
+  writtenAt.CLAUDE_CODE_OAUTH_TOKEN = 1;
+  refused = true;
+  await act(async () => {
+    answer({});
+  });
+  refused = false;
+  await press('Retry');
+
+  expect(box().value).toBe(later);
+});
