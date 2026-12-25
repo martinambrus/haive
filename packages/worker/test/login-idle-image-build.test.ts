@@ -5,14 +5,21 @@ import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
 // Docker and the core image build are controlled; provider rows, the image build single-flight,
 // the tag lock and the readiness writes are the real ones.
-const docker = vi.hoisted(() => ({
-  inspect: vi.fn(),
-  build: vi.fn(),
-  remove: vi.fn(),
-  run: vi.fn(),
-  volumeExists: vi.fn(async () => false),
-  volumeCreate: vi.fn(async () => ({ ok: true, stderr: '' })),
-}));
+const docker = vi.hoisted(() => {
+  const labels = new Map<string, Record<string, string>>();
+  return {
+    inspect: vi.fn(),
+    build: vi.fn(),
+    remove: vi.fn(),
+    run: vi.fn(),
+    volumeExists: vi.fn(async () => false),
+    volumeCreate: vi.fn(async (name: string, given: Record<string, string> = {}) => {
+      labels.set(name, given);
+      return { ok: true, stderr: '' };
+    }),
+    volumeLabel: vi.fn(async (name: string, key: string) => labels.get(name)?.[key] ?? null),
+  };
+});
 const engine = vi.hoisted(() => ({ createContainer: vi.fn() }));
 vi.mock('../src/sandbox/docker-runner.js', async (original) => {
   const actual = await original<typeof import('../src/sandbox/docker-runner.js')>();

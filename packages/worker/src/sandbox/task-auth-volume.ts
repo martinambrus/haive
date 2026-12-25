@@ -505,7 +505,7 @@ export function ensureTaskAuthVolumes(
         // Heal a missing helper image before any readiness/credential read, outside
         // the auth lock: building the image can take minutes.
         await ensureSandboxCoreImage(HELPER_IMAGE, runner);
-        if (!grok) return ensureTaskAuthVolumesUnlocked(ctx, taskId, runner);
+        if (!grok) return ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db);
         if (!db) throw new Error('Grok auth preparation requires the authentication lock database');
         // No task/step/run row or transaction may be held while waiting for this lock.
         const release = await waitForCliAuthLock(db, scope, 30_000).catch(() => {
@@ -881,6 +881,11 @@ async function ensureTaskAuthVolumesUnlocked(
       } else {
         log.warn({ taskVol }, 'task auth volume exists but not ready, recreating');
       }
+      // It may hold the only copy of a token its CLI rotated, for another row. (Grok's was kept
+      // as a recovery copy above.)
+      if (elsewhere && !preserveGrokCopy && db) {
+        await returnCopiesToSource(db, taskId, ctx.providerName, runner);
+      }
       let removed = await runner.volumeRemove(taskVol);
       if (!removed.ok && (preserveGrokCopy || elsewhere)) {
         throw new CliAuthRetryableError('cli_auth_busy');
@@ -1198,6 +1203,22 @@ async function isTaskVolumeReady(
   if (preserveGrokCopy && result.exitCode === VOLUME_RECOVERY_REQUIRED_EXIT)
     return 'recovery_required';
   return result.exitCode === VOLUME_SOURCE_MOVED_EXIT ? 'source_moved' : 'not_ready';
+}
+
+/** Puts a task's copies of one CLI back into the volumes they were taken from, before one of them
+ *  is replaced. A copy that cannot be put back now stays, and the run is tried again. */
+async function returnCopiesToSource(
+  db: Database,
+  taskId: string,
+  providerName: CliProviderName,
+  runner: DockerRunner,
+): Promise<void> {
+  const outcome = { retry: false };
+  for (const provider of await taskAuthProviders(db, taskId)) {
+    if (provider.name !== providerName) continue;
+    await syncProviderAuthBack(taskId, provider, db, runner, undefined, outcome, true);
+  }
+  if (outcome.retry) throw new CliAuthRetryableError('cli_auth_busy');
 }
 
 /** True when at least one of the provider's per-path user auth volumes exists.

@@ -147,6 +147,22 @@ describe('logging in through a row', () => {
     expect((result as { error: string }).error).toMatch(/in use/);
     expect(login.create).not.toHaveBeenCalled();
   });
+
+  it('is refused when something made the volume again before it could be labelled', async () => {
+    stored(vendorLogin);
+    // A helper mounting a volume that is gone creates it, with no label.
+    const remove = docker.runner.volumeRemove;
+    const spy = vi.spyOn(docker.runner, 'volumeRemove').mockImplementation(async (name) => {
+      const result = await remove.call(docker.runner, name);
+      docker.volumes.set(name, {});
+      return result;
+    });
+    const result = await attempt(row(GATEWAY));
+    spy.mockRestore();
+    expect(result).toMatchObject({ ok: false });
+    expect((result as { error: string }).error).toMatch(/Log in again/);
+    expect(login.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('using the stored login', () => {

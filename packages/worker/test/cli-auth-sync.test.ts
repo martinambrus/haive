@@ -3,16 +3,18 @@ import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import {
+  ensureTaskAuthVolumes,
   syncProviderAuthBack,
   syncRefreshedAuthToUserVolumes,
 } from '../src/sandbox/task-auth-volume.js';
+import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveCliAuthUserVolumeName } from '@haive/shared';
+import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
 import type { SQL } from 'drizzle-orm';
 
 const h = vi.hoisted(() => ({
@@ -163,6 +165,80 @@ describe('sync-back and the addresses a login was made for', () => {
       await syncProviderAuthBack('task', provider, syncDb(), runner as unknown as DockerRunner),
     ).toBe(synced);
     expect(runner.run.mock.calls.some(([opts]) => opts.mounts?.length === 2)).toBe(synced);
+  });
+});
+
+describe('a task copy replaced for a row that connects elsewhere', () => {
+  const vendor = JSON.stringify(['https://api.openai.com', 'read https://api.openai.com']);
+  const gatewayRow = {
+    userId: 'user',
+    providerId: 'gateway-row',
+    providerName: 'codex' as const,
+    authMode: 'api_key' as const,
+    isolateAuth: false,
+    destinations: ['https://gateway.test', 'read https://gateway.test'],
+  };
+
+  /** A copy holding the vendor row's login, about to be replaced for the gateway row. */
+  function copyOf(taskId: string) {
+    const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+    const events: string[] = [];
+    const runner = {
+      inspect: async () => ({
+        exists: true,
+        imageId: 'sha256:x',
+        labels: { [CORE_IDENTITY_LABEL]: sandboxCoreIdentity() },
+      }),
+      volumeExists: async (name: string) => name === taskVol || name === defaultUserVolume,
+      volumeLabel: async (_name: string, key: string) =>
+        key === 'haive.login-destinations' ? vendor : sourceLabel(defaultUserVolume),
+      volumeRemove: async (name: string) => {
+        events.push(`remove ${name}`);
+        return { ok: true, stderr: '' };
+      },
+      volumeCreate: async () => ({ ok: true, stderr: '' }),
+      removeStoppedContainersUsingVolume: async () => {},
+      run: async (opts: DockerRunOpts) => {
+        const [from, to] = opts.mounts ?? [];
+        if (
+          from?.source === taskVol &&
+          from.target === '/src' &&
+          to?.source === defaultUserVolume
+        ) {
+          events.push('sync back');
+        }
+        const script = opts.cmd[2] as string;
+        const token = randomBytes(32).toString('hex');
+        return {
+          exitCode: 0,
+          stdout: script.startsWith('stat')
+            ? from?.source === taskVol
+              ? '200'
+              : '100'
+            : JSON.stringify({ tokens: { access_token: token } }),
+          stderr: '',
+        };
+      },
+    };
+    return { runner: runner as unknown as DockerRunner, events, taskVol };
+  }
+
+  it('puts its login back in the volume it came from before replacing it', async () => {
+    const { runner, events, taskVol } = copyOf('task-moved');
+    await ensureTaskAuthVolumes(gatewayRow, 'task-moved', runner, syncDb());
+    expect(events).toEqual(['sync back', `remove ${taskVol}`]);
+  });
+
+  it('keeps the copy while that volume is held by a login or sign-out', async () => {
+    vi.useFakeTimers();
+    h.acquire.mockResolvedValue(null);
+    const { runner, events } = copyOf('task-held');
+    const refused = expect(
+      ensureTaskAuthVolumes(gatewayRow, 'task-held', runner, syncDb()),
+    ).rejects.toThrow(/cli_auth_busy/);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await refused;
+    expect(events).toEqual([]);
   });
 });
 

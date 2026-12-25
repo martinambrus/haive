@@ -124,10 +124,16 @@ export async function prepareLoginVolumes(
         return `${row.name}: the login stored for another address is still in use. Close the terminals using it, then log in again.`;
       }
     }
-    const created = await runner.volumeCreate(volume, {
-      [LOGIN_DESTINATIONS_LABEL]: JSON.stringify(madeFor),
-    });
+    const wanted = JSON.stringify(madeFor);
+    const created = await runner.volumeCreate(volume, { [LOGIN_DESTINATIONS_LABEL]: wanted });
     if (!created.ok) return `${row.name}: the login volume could not be created.`;
+    // A helper mounting the volume meanwhile makes it first, and an existing one keeps its labels.
+    if (
+      runner.volumeLabel &&
+      (await runner.volumeLabel(volume, LOGIN_DESTINATIONS_LABEL)) !== wanted
+    ) {
+      return `${row.name}: the login volume was made again meanwhile. Log in again.`;
+    }
   }
   return null;
 }
