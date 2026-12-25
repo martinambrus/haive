@@ -170,6 +170,18 @@ const SETTINGS_TABS = [
   { key: 'data', label: 'Data & access' },
 ];
 
+type SettingRead = { tab: string; title: string; run: () => Promise<() => void> };
+type LoadFailure = { tab: string; title: string; status?: number; message: string };
+
+function settingRead<T>(
+  tab: string,
+  title: string,
+  path: string,
+  apply: (data: T) => void,
+): SettingRead {
+  return { tab, title, run: () => api.get<T>(path).then((data) => () => apply(data)) };
+}
+
 function isSettingsTab(v: string | null): boolean {
   return !!v && SETTINGS_TABS.some((t) => t.key === v);
 }
@@ -341,190 +353,430 @@ function AdminPageInner() {
   });
   const [savingRuntimeLimits, setSavingRuntimeLimits] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const [
-        ,
-        concurrencyData,
-        steeringData,
-        codexAppServerData,
-        agentIsolationData,
-        softTimeoutData,
-        timeoutLadderData,
-        ideData,
-        claimsData,
-        planCanvasData,
-        taskTypesData,
-        registrationModeData,
-        privateAllowlistData,
-        ollamaAllowlistData,
-        debugModeData,
-        browserAccessData,
-        dbAccessData,
-        ddevRegistryCacheData,
-        allowanceWatchData,
-        ddevControlData,
-        fairData,
-        claudeSettingsProtectionData,
-        geminiSettingsProtectionData,
-        modelIdentityStrictData,
-        perTaskData,
-        attachmentData,
-        promptCaching1hData,
-        pricingData,
-        tersenessData,
-        specViewData,
-        stepGuidanceData,
-        reviewRefuteData,
-        qaVerifyData,
-        usageWindowData,
-        usageAlertData,
-        usageScopeOnlyData,
-        prWorkflowData,
-        runtimeLimitsData,
-        streamLogRetentionData,
-        promptRetentionData,
-        chromeMcpTimeoutData,
-        ragEmbeddingData,
-        agentRulesInjectionData,
-        houseRulesData,
-        customToolsData,
-        gateSignalsData,
-      ] = await Promise.all([
-        // Health stays visible even when the config requests in this batch fail.
-        api.get<AdminHealthResponse>('/admin/health').then(setHealth),
-        api.get<{ maxParallelAgents: number }>('/admin/config/concurrency'),
-        api.get<{ enabled: boolean }>('/admin/config/steering'),
-        api.get<{ enabled: boolean; viewerId: string; recentFailures: CodexAppServerFailure[] }>(
-          '/admin/config/codex-app-server',
-        ),
-        api.get<{ enabled: boolean }>('/admin/config/agent-isolation'),
-        api.get<{ enabled: boolean; percent: number }>('/admin/config/cli-soft-timeout'),
-        api.get<{ baseMinutes: number; ladder: string; rungs: number[] }>(
-          '/admin/config/cli-timeout-ladder',
-        ),
-        api.get<{ enabled: boolean }>('/admin/config/ide'),
-        api.get<CrossTaskClaimsSettings>('/admin/config/cross-task-claims'),
-        api.get<{ enabled: boolean }>('/admin/config/plan-canvas'),
-        api.get<{ customEnabled: boolean; moduleEnabled: boolean }>('/admin/config/task-types'),
-        api.get<{ mode: RegistrationMode }>('/admin/config/registration-mode'),
-        api.get<{ allowlist: string }>('/admin/config/private-endpoint-allowlist'),
-        api.get<{ allowlist: string }>('/admin/config/ollama-model-allowlist'),
-        api.get<{ enabled: boolean }>('/admin/config/debug-mode'),
-        api.get<{ enabled: boolean }>('/admin/config/browser-access'),
-        api.get<{ enabled: boolean }>('/admin/config/db-access'),
-        api.get<{ enabled: boolean }>('/admin/config/ddev-registry-cache'),
-        api.get<{ mode: string }>('/admin/config/allowance-watch'),
-        api.get<{ enabled: boolean }>('/admin/config/ddev-control'),
-        api.get<{ enabled: boolean }>('/admin/config/fair-scheduling'),
-        api.get<{ enabled: boolean }>('/admin/config/claude-project-settings-protection'),
-        api.get<{ enabled: boolean }>('/admin/config/gemini-project-settings-protection'),
-        api.get<{ enabled: boolean }>('/admin/config/model-identity-strict'),
-        api.get<{ maxAgentsPerTask: number }>('/admin/config/max-agents-per-task'),
-        api.get<{ maxBytes: number }>('/admin/config/attachment-max-bytes'),
-        api.get<{ enabled: boolean }>('/admin/config/prompt-caching-1h'),
-        api.get<{ autoUpdateEnabled: boolean; displayCurrency: string; currencies: string[] }>(
-          '/admin/config/cli-pricing',
-        ),
-        api.get<{ level: string }>('/admin/config/terseness'),
-        api.get<{ mode: string }>('/admin/config/spec-view'),
-        api.get<{ enabled: boolean }>('/admin/config/step-guidance'),
-        api.get<{ enabled: boolean; lenses: number }>('/admin/config/review-refute'),
-        api.get<{ enabled: boolean; lenses: number }>('/admin/config/qa-verify'),
-        api.get<{ enabled: boolean }>('/admin/config/usage-window'),
-        api.get<{ enabled: boolean; thresholdPct: number }>('/admin/config/usage-alert'),
-        api.get<{ enabled: boolean }>('/admin/config/claude-usage-profile-scope-only'),
-        api.get<{ enabled: boolean }>('/admin/config/pr-workflow'),
-        api.get<RuntimeLimitsResponse>('/admin/config/runtime-limits'),
-        api.get<{ retentionDays: number }>('/admin/config/cli-stream-log-retention'),
-        api.get<{ retentionDays: number }>('/admin/config/cli-prompt-retention'),
-        api.get<{ timeoutMs: number }>('/admin/config/chrome-mcp-timeout'),
-        api.get<RagEmbeddingSettings>('/admin/config/rag-embedding'),
-        api.get<{ enabled: boolean }>('/admin/config/agent-rules-injection'),
-        api.get<{ enabled: boolean }>('/admin/config/house-rules'),
-        getCustomToolsSwitch(),
-        api.get<Record<GateSignal, GateSignalMode>>('/admin/config/gate-signals'),
-      ]);
-      setMaxParallel(concurrencyData.maxParallelAgents);
-      setMaxParallelInput(String(concurrencyData.maxParallelAgents));
-      setSteeringEnabled(steeringData.enabled);
-      setCodexAppServerEnabled(codexAppServerData.enabled);
-      setCodexAppServerFailures(codexAppServerData.recentFailures);
-      setCodexAppServerViewerId(codexAppServerData.viewerId);
-      setAgentIsolationEnabled(agentIsolationData.enabled);
-      setAgentRulesInjectionEnabled(agentRulesInjectionData.enabled);
-      setHouseRulesEnabled(houseRulesData.enabled);
-      setCustomToolsEnabled(customToolsData.enabled);
-      setPrWorkflowEnabled(prWorkflowData.enabled);
-      setSoftTimeoutEnabled(softTimeoutData.enabled);
-      setSoftTimeoutPercentInput(String(softTimeoutData.percent));
-      setRagEmbedding(ragEmbeddingData);
-      setRagEmbedInputs({
-        embedTimeoutMs: String(ragEmbeddingData.embedTimeoutMs),
-        queryTimeoutMs: String(ragEmbeddingData.queryTimeoutMs),
-        warmupTimeoutMs: String(ragEmbeddingData.warmupTimeoutMs),
-        batchSize: String(ragEmbeddingData.batchSize),
-      });
-      setTimeoutBaseInput(String(timeoutLadderData.baseMinutes));
-      setTimeoutLadderInput(timeoutLadderData.ladder);
-      setTimeoutRungs(timeoutLadderData.rungs);
-      setIdeEnabled(ideData.enabled);
-      setClaimsEnabled(claimsData.enabled);
-      setClaimParkEnabled(claimsData.parkEnabled);
-      setHolderIdleInput(String(claimsData.holderIdleMinutes));
-      setPlanCanvasEnabled(planCanvasData.enabled);
-      setTaskTypes(taskTypesData);
-      setRegistrationMode(registrationModeData.mode);
-      setOllamaAllowlist(ollamaAllowlistData.allowlist);
-      setOllamaAllowlistInput(ollamaAllowlistData.allowlist);
-      setPrivateAllowlist(privateAllowlistData.allowlist);
-      setPrivateAllowlistInput(privateAllowlistData.allowlist);
-      setDebugModeEnabled(debugModeData.enabled);
-      setBrowserAccessEnabled(browserAccessData.enabled);
-      setDbAccessEnabled(dbAccessData.enabled);
-      setDdevRegistryCacheEnabled(ddevRegistryCacheData.enabled);
-      setAllowanceWatchModeState(allowanceWatchData.mode);
-      setDdevControlEnabled(ddevControlData.enabled);
-      setFairEnabled(fairData.enabled);
-      setClaudeSettingsProtected(claudeSettingsProtectionData.enabled);
-      setGeminiSettingsProtected(geminiSettingsProtectionData.enabled);
-      setModelIdentityStrict(modelIdentityStrictData.enabled);
-      setPromptCaching1hEnabled(promptCaching1hData.enabled);
-      setPricing(pricingData);
-      setTersenessLevel(tersenessData.level);
-      setSpecViewMode(specViewData.mode);
-      setGateSignals(gateSignalsData);
-      setStepGuidanceEnabled(stepGuidanceData.enabled);
-      setReviewRefuteEnabled(reviewRefuteData.enabled);
-      setReviewRefuteLenses(reviewRefuteData.lenses ?? 3);
-      setQaVerifyEnabled(qaVerifyData.enabled);
-      setQaVerifyLenses(qaVerifyData.lenses ?? 3);
-      setUsageWindowEnabled(usageWindowData.enabled);
-      setUsageAlertEnabled(usageAlertData.enabled);
-      setUsageAlertThresholdInput(String(usageAlertData.thresholdPct));
-      setUsageScopeOnly(usageScopeOnlyData.enabled);
-      setMaxPerTask(perTaskData.maxAgentsPerTask);
-      setMaxPerTaskInput(String(perTaskData.maxAgentsPerTask));
-      setAttachmentMaxBytes(attachmentData.maxBytes);
-      setAttachmentMaxMbInput(
-        String(Math.round((attachmentData.maxBytes / 1024 / 1024) * 100) / 100),
-      );
-      setRuntimeLimits(runtimeLimitsData);
-      setRuntimeLimitsForm(runtimeLimitsFormOf(runtimeLimitsData));
-      setStreamLogRetentionDays(streamLogRetentionData.retentionDays);
-      setStreamLogRetentionInput(String(streamLogRetentionData.retentionDays));
-      setPromptRetentionDays(promptRetentionData.retentionDays);
-      setPromptRetentionInput(String(promptRetentionData.retentionDays));
-      setChromeMcpTimeoutMs(chromeMcpTimeoutData.timeoutMs);
-      setChromeMcpTimeoutInput(String(chromeMcpTimeoutData.timeoutMs));
-      setError(null);
-    } catch (err) {
-      const e = err as { status?: number; message?: string };
-      if (e.status === 403) {
-        setError('Admin access required');
-      } else {
-        setError(e.message ?? 'Failed to load admin data');
+  const [loadFailures, setLoadFailures] = useState<LoadFailure[]>([]);
+
+  const load = useCallback(async (only?: string[]) => {
+    const reads: SettingRead[] = [
+      {
+        tab: 'overview',
+        title: 'Platform health',
+        // Applied on arrival: health must not wait for the config reads.
+        run: () =>
+          api.get<AdminHealthResponse>('/admin/health').then((data) => {
+            setHealth(data);
+            return () => {};
+          }),
+      },
+      settingRead<{ maxParallelAgents: number }>(
+        'capacity',
+        'Performance',
+        '/admin/config/concurrency',
+        (concurrencyData) => {
+          setMaxParallel(concurrencyData.maxParallelAgents);
+          setMaxParallelInput(String(concurrencyData.maxParallelAgents));
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Mid-run steering',
+        '/admin/config/steering',
+        (steeringData) => {
+          setSteeringEnabled(steeringData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean; viewerId: string; recentFailures: CodexAppServerFailure[] }>(
+        'execution',
+        'Codex steering (app-server)',
+        '/admin/config/codex-app-server',
+        (codexAppServerData) => {
+          setCodexAppServerEnabled(codexAppServerData.enabled);
+          setCodexAppServerFailures(codexAppServerData.recentFailures);
+          setCodexAppServerViewerId(codexAppServerData.viewerId);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Per-call agent isolation',
+        '/admin/config/agent-isolation',
+        (agentIsolationData) => {
+          setAgentIsolationEnabled(agentIsolationData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean; percent: number }>(
+        'execution',
+        'CLI soft timeout',
+        '/admin/config/cli-soft-timeout',
+        (softTimeoutData) => {
+          setSoftTimeoutEnabled(softTimeoutData.enabled);
+          setSoftTimeoutPercentInput(String(softTimeoutData.percent));
+        },
+      ),
+      settingRead<{ baseMinutes: number; ladder: string; rungs: number[] }>(
+        'execution',
+        'CLI timeout ladder',
+        '/admin/config/cli-timeout-ladder',
+        (timeoutLadderData) => {
+          setTimeoutBaseInput(String(timeoutLadderData.baseMinutes));
+          setTimeoutLadderInput(timeoutLadderData.ladder);
+          setTimeoutRungs(timeoutLadderData.rungs);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'environments',
+        'In-task editor (IDE)',
+        '/admin/config/ide',
+        (ideData) => {
+          setIdeEnabled(ideData.enabled);
+        },
+      ),
+      settingRead<CrossTaskClaimsSettings>(
+        'workflow',
+        'Cross-task claims',
+        '/admin/config/cross-task-claims',
+        (claimsData) => {
+          setClaimsEnabled(claimsData.enabled);
+          setClaimParkEnabled(claimsData.parkEnabled);
+          setHolderIdleInput(String(claimsData.holderIdleMinutes));
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'workflow',
+        'Plan canvas',
+        '/admin/config/plan-canvas',
+        (planCanvasData) => {
+          setPlanCanvasEnabled(planCanvasData.enabled);
+        },
+      ),
+      settingRead<{ customEnabled: boolean; moduleEnabled: boolean }>(
+        'workflow',
+        'Non-built-in task types',
+        '/admin/config/task-types',
+        (taskTypesData) => {
+          setTaskTypes(taskTypesData);
+        },
+      ),
+      settingRead<{ mode: RegistrationMode }>(
+        'data',
+        'Who may create an account',
+        '/admin/config/registration-mode',
+        (registrationModeData) => {
+          setRegistrationMode(registrationModeData.mode);
+        },
+      ),
+      settingRead<{ allowlist: string }>(
+        'data',
+        'Private endpoint allowlist',
+        '/admin/config/private-endpoint-allowlist',
+        (privateAllowlistData) => {
+          setPrivateAllowlist(privateAllowlistData.allowlist);
+          setPrivateAllowlistInput(privateAllowlistData.allowlist);
+        },
+      ),
+      settingRead<{ allowlist: string }>(
+        'data',
+        'Ollama model allowlist',
+        '/admin/config/ollama-model-allowlist',
+        (ollamaAllowlistData) => {
+          setOllamaAllowlist(ollamaAllowlistData.allowlist);
+          setOllamaAllowlistInput(ollamaAllowlistData.allowlist);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'environments',
+        'Step debugging',
+        '/admin/config/debug-mode',
+        (debugModeData) => {
+          setDebugModeEnabled(debugModeData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'environments',
+        'Direct browser access',
+        '/admin/config/browser-access',
+        (browserAccessData) => {
+          setBrowserAccessEnabled(browserAccessData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'environments',
+        'Direct database access',
+        '/admin/config/db-access',
+        (dbAccessData) => {
+          setDbAccessEnabled(dbAccessData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'environments',
+        'DDEV image cache',
+        '/admin/config/ddev-registry-cache',
+        (ddevRegistryCacheData) => {
+          setDdevRegistryCacheEnabled(ddevRegistryCacheData.enabled);
+        },
+      ),
+      settingRead<{ mode: string }>(
+        'execution',
+        'Provider-outage recovery',
+        '/admin/config/allowance-watch',
+        (allowanceWatchData) => {
+          setAllowanceWatchModeState(allowanceWatchData.mode);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'environments',
+        'DDEV control (agent MCP)',
+        '/admin/config/ddev-control',
+        (ddevControlData) => {
+          setDdevControlEnabled(ddevControlData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'capacity',
+        'Fair scheduling',
+        '/admin/config/fair-scheduling',
+        (fairData) => {
+          setFairEnabled(fairData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Claude project settings protection',
+        '/admin/config/claude-project-settings-protection',
+        (claudeSettingsProtectionData) => {
+          setClaudeSettingsProtected(claudeSettingsProtectionData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Gemini project settings protection',
+        '/admin/config/gemini-project-settings-protection',
+        (geminiSettingsProtectionData) => {
+          setGeminiSettingsProtected(geminiSettingsProtectionData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Strict model identity',
+        '/admin/config/model-identity-strict',
+        (modelIdentityStrictData) => {
+          setModelIdentityStrict(modelIdentityStrictData.enabled);
+        },
+      ),
+      settingRead<{ maxAgentsPerTask: number }>(
+        'capacity',
+        'Per-task agent cap',
+        '/admin/config/max-agents-per-task',
+        (perTaskData) => {
+          setMaxPerTask(perTaskData.maxAgentsPerTask);
+          setMaxPerTaskInput(String(perTaskData.maxAgentsPerTask));
+        },
+      ),
+      settingRead<{ maxBytes: number }>(
+        'data',
+        'Task attachment size',
+        '/admin/config/attachment-max-bytes',
+        (attachmentData) => {
+          setAttachmentMaxBytes(attachmentData.maxBytes);
+          setAttachmentMaxMbInput(
+            String(Math.round((attachmentData.maxBytes / 1024 / 1024) * 100) / 100),
+          );
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'cost',
+        '1-hour prompt cache (claude-family)',
+        '/admin/config/prompt-caching-1h',
+        (promptCaching1hData) => {
+          setPromptCaching1hEnabled(promptCaching1hData.enabled);
+        },
+      ),
+      settingRead<{ autoUpdateEnabled: boolean; displayCurrency: string; currencies: string[] }>(
+        'cost',
+        'Model pricing and spend',
+        '/admin/config/cli-pricing',
+        (pricingData) => {
+          setPricing(pricingData);
+        },
+      ),
+      settingRead<{ level: string }>(
+        'workflow',
+        'Output terseness',
+        '/admin/config/terseness',
+        (tersenessData) => {
+          setTersenessLevel(tersenessData.level);
+        },
+      ),
+      settingRead<{ mode: string }>(
+        'workflow',
+        'Spec sent to agents',
+        '/admin/config/spec-view',
+        (specViewData) => {
+          setSpecViewMode(specViewData.mode);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'workflow',
+        'Learned step guidance',
+        '/admin/config/step-guidance',
+        (stepGuidanceData) => {
+          setStepGuidanceEnabled(stepGuidanceData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean; lenses: number }>(
+        'workflow',
+        'Refute blocking review findings',
+        '/admin/config/review-refute',
+        (reviewRefuteData) => {
+          setReviewRefuteEnabled(reviewRefuteData.enabled);
+          setReviewRefuteLenses(reviewRefuteData.lenses ?? 3);
+        },
+      ),
+      settingRead<{ enabled: boolean; lenses: number }>(
+        'workflow',
+        'Verify adversarial QA proofs-of-concept',
+        '/admin/config/qa-verify',
+        (qaVerifyData) => {
+          setQaVerifyEnabled(qaVerifyData.enabled);
+          setQaVerifyLenses(qaVerifyData.lenses ?? 3);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'cost',
+        'Subscription usage display',
+        '/admin/config/usage-window',
+        (usageWindowData) => {
+          setUsageWindowEnabled(usageWindowData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean; thresholdPct: number }>(
+        'cost',
+        'Subscription usage alerts',
+        '/admin/config/usage-alert',
+        (usageAlertData) => {
+          setUsageAlertEnabled(usageAlertData.enabled);
+          setUsageAlertThresholdInput(String(usageAlertData.thresholdPct));
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'cost',
+        'Claude usage login scope',
+        '/admin/config/claude-usage-profile-scope-only',
+        (usageScopeOnlyData) => {
+          setUsageScopeOnly(usageScopeOnlyData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'workflow',
+        'Pull-request close-out',
+        '/admin/config/pr-workflow',
+        (prWorkflowData) => {
+          setPrWorkflowEnabled(prWorkflowData.enabled);
+        },
+      ),
+      settingRead<RuntimeLimitsResponse>(
+        'capacity',
+        'Runtime resource limits',
+        '/admin/config/runtime-limits',
+        (runtimeLimitsData) => {
+          setRuntimeLimits(runtimeLimitsData);
+          setRuntimeLimitsForm(runtimeLimitsFormOf(runtimeLimitsData));
+        },
+      ),
+      settingRead<{ retentionDays: number }>(
+        'data',
+        'CLI transcript retention',
+        '/admin/config/cli-stream-log-retention',
+        (streamLogRetentionData) => {
+          setStreamLogRetentionDays(streamLogRetentionData.retentionDays);
+          setStreamLogRetentionInput(String(streamLogRetentionData.retentionDays));
+        },
+      ),
+      settingRead<{ retentionDays: number }>(
+        'data',
+        'CLI prompt retention',
+        '/admin/config/cli-prompt-retention',
+        (promptRetentionData) => {
+          setPromptRetentionDays(promptRetentionData.retentionDays);
+          setPromptRetentionInput(String(promptRetentionData.retentionDays));
+        },
+      ),
+      settingRead<{ timeoutMs: number }>(
+        'execution',
+        'Chrome MCP tool timeout',
+        '/admin/config/chrome-mcp-timeout',
+        (chromeMcpTimeoutData) => {
+          setChromeMcpTimeoutMs(chromeMcpTimeoutData.timeoutMs);
+          setChromeMcpTimeoutInput(String(chromeMcpTimeoutData.timeoutMs));
+        },
+      ),
+      settingRead<RagEmbeddingSettings>(
+        'data',
+        'RAG embedding budgets',
+        '/admin/config/rag-embedding',
+        (ragEmbeddingData) => {
+          setRagEmbedding(ragEmbeddingData);
+          setRagEmbedInputs({
+            embedTimeoutMs: String(ragEmbeddingData.embedTimeoutMs),
+            queryTimeoutMs: String(ragEmbeddingData.queryTimeoutMs),
+            warmupTimeoutMs: String(ragEmbeddingData.warmupTimeoutMs),
+            batchSize: String(ragEmbeddingData.batchSize),
+          });
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Agent rules in every prompt',
+        '/admin/config/agent-rules-injection',
+        (agentRulesInjectionData) => {
+          setAgentRulesInjectionEnabled(agentRulesInjectionData.enabled);
+        },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'House rules in every prompt',
+        '/admin/config/house-rules',
+        (houseRulesData) => {
+          setHouseRulesEnabled(houseRulesData.enabled);
+        },
+      ),
+      {
+        tab: 'workflow',
+        title: 'Custom tools',
+        run: () =>
+          getCustomToolsSwitch().then((customToolsData) => () => {
+            setCustomToolsEnabled(customToolsData.enabled);
+          }),
+      },
+      settingRead<Record<GateSignal, GateSignalMode>>(
+        'workflow',
+        'Gate 2 signals',
+        '/admin/config/gate-signals',
+        (gateSignalsData) => {
+          setGateSignals(gateSignalsData);
+        },
+      ),
+    ];
+    const wanted = only ? reads.filter((read) => only.includes(read.title)) : reads;
+    const titles = new Set(wanted.map((read) => read.title));
+    const others = (failures: LoadFailure[]) => failures.filter((f) => !titles.has(f.title));
+    setLoadFailures(others);
+    const results = await Promise.allSettled(wanted.map((read) => read.run()));
+    const failed: LoadFailure[] = [];
+    results.forEach((result, i) => {
+      const { tab, title } = wanted[i]!;
+      try {
+        if (result.status === 'rejected') throw result.reason;
+        result.value();
+      } catch (err) {
+        const e = err as { status?: number; message?: string };
+        const message = e.message ?? 'Failed to load admin data';
+        failed.push({ tab, title, status: e.status, message });
       }
+    });
+    // No setError(null) on success: a retry must not erase another card's save error.
+    if (failed.some((f) => f.status === 403)) {
+      setError('Admin access required');
+    } else {
+      setLoadFailures((current) => [...others(current), ...failed]);
     }
   }, []);
 
@@ -532,9 +784,8 @@ function AdminPageInner() {
     void load();
   }, [load]);
 
-  // Retention sizes are display-only, so they get their own fetch rather than a slot in
-  // load()'s Promise.all: a failure there would reject the whole batch and blank the page,
-  // and this figure is the one thing on it nothing depends on.
+  // Retention sizes are display-only and nothing depends on them, so they are fetched apart from
+  // load(): a failure needs no error card.
   useEffect(() => {
     let cancelled = false;
     api
@@ -1396,6 +1647,13 @@ function AdminPageInner() {
   return (
     <div className="flex flex-col gap-6">
       <FormError message={error} />
+      <FormError
+        message={
+          loadFailures.length > 0
+            ? `${loadFailures.length === 1 ? loadFailures[0]!.title : `${loadFailures.length} settings`} could not be loaded: ${loadFailures[0]!.message}`
+            : null
+        }
+      />
 
       {/* Every card below carries its own `tab === '<key>'` guard, so a new setting is only
           reachable once it has been filed under one of these. */}
@@ -1405,6 +1663,22 @@ function AdminPageInner() {
         onSelect={(key) => setParam('tab', key)}
         variant="pill"
       />
+
+      {loadFailures
+        .filter((f) => f.tab === tab)
+        .map((f) => (
+          <Card key={f.title}>
+            <CardHeader>
+              <CardTitle>{f.title}</CardTitle>
+            </CardHeader>
+            <div className="flex flex-col items-start gap-2">
+              <FormError message={f.message} />
+              <Button size="sm" variant="secondary" onClick={() => void load([f.title])}>
+                Retry
+              </Button>
+            </div>
+          </Card>
+        ))}
 
       {tab === 'overview' && health && (
         <section className="grid gap-3 md:grid-cols-5">
@@ -1814,7 +2088,7 @@ function AdminPageInner() {
         </Card>
       )}
 
-      {tab === 'data' && streamLogRetentionDays !== null && (
+      {tab === 'data' && (streamLogRetentionDays !== null || promptRetentionDays !== null) && (
         <Card>
           <CardHeader>
             <CardTitle>CLI text retention</CardTitle>
@@ -1865,33 +2139,35 @@ function AdminPageInner() {
             </div>
           )}
           <div className="flex flex-col gap-4">
-            <div>
-              <div className="flex items-end gap-2">
-                <label className="flex flex-col gap-1 text-xs text-neutral-400">
-                  Transcripts (days, 0 = keep forever)
-                  <input
-                    type="number"
-                    min={0}
-                    max={3650}
-                    value={streamLogRetentionInput}
-                    onChange={(e) => setStreamLogRetentionInput(e.target.value)}
-                    className="w-24 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100"
-                  />
-                </label>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={savingStreamLogRetention}
-                  onClick={() => void saveStreamLogRetention()}
-                >
-                  {savingStreamLogRetention ? 'Saving...' : 'Save'}
-                </Button>
+            {streamLogRetentionDays !== null && (
+              <div>
+                <div className="flex items-end gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-neutral-400">
+                    Transcripts (days, 0 = keep forever)
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      value={streamLogRetentionInput}
+                      onChange={(e) => setStreamLogRetentionInput(e.target.value)}
+                      className="w-24 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100"
+                    />
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={savingStreamLogRetention}
+                    onClick={() => void saveStreamLogRetention()}
+                  >
+                    {savingStreamLogRetention ? 'Saving...' : 'Save'}
+                  </Button>
+                </div>
+                <p className="mt-1 text-[11px] text-neutral-500">
+                  The full CLI transcript behind each step&apos;s Raw terminal tab. Dropping it
+                  leaves the Raw tab showing the parsed result instead.
+                </p>
               </div>
-              <p className="mt-1 text-[11px] text-neutral-500">
-                The full CLI transcript behind each step&apos;s Raw terminal tab. Dropping it leaves
-                the Raw tab showing the parsed result instead.
-              </p>
-            </div>
+            )}
             {promptRetentionDays !== null && (
               <div>
                 <div className="flex items-end gap-2">
@@ -3218,57 +3494,63 @@ function AdminPageInner() {
         </Card>
       )}
 
-      {tab === 'execution' && claudeSettingsProtected !== null && (
-        <Card>
-          <CardHeader>
-            <CardTitle>CLI project settings protection</CardTitle>
-            <CardDescription>
-              Enabled by default. Managed Claude-family calls ignore the current directory’s
-              .claude/settings.json and .claude/settings.local.json hooks, environment variables and
-              permissions, and deny native file-tool edits to both settings files. Repository
-              skills, agents and CLAUDE.md remain available. Skill/agent/command frontmatter hooks,
-              plugin hooks and .mcp.json servers remain outside this protection. Haive supplies the
-              RTK hook when the repository enables RTK and the sandbox image supports it. Turning
-              this off restores repository settings on new calls within ~30s. Interactive terminals
-              are outside this protection.
-            </CardDescription>
-          </CardHeader>
-          <label className="flex items-center gap-2 text-sm text-neutral-200">
-            <input
-              type="checkbox"
-              checked={claudeSettingsProtected}
-              disabled={savingClaudeSettings}
-              onChange={(e) => void setClaudeSettingsProtectionSwitch(e.target.checked)}
-              className="h-4 w-4"
-            />
-            Claude project settings protection: {claudeSettingsProtected ? 'Enabled' : 'Disabled'}
-            {savingClaudeSettings && <span className="text-xs text-neutral-500">saving…</span>}
-          </label>
-          {geminiSettingsProtected !== null && (
-            <div className="mt-4 space-y-2">
+      {tab === 'execution' &&
+        (claudeSettingsProtected !== null || geminiSettingsProtected !== null) && (
+          <Card>
+            <CardHeader>
+              <CardTitle>CLI project settings protection</CardTitle>
+              <CardDescription>
+                Enabled by default. Managed Claude-family calls ignore the current directory’s
+                .claude/settings.json and .claude/settings.local.json hooks, environment variables
+                and permissions, and deny native file-tool edits to both settings files. Repository
+                skills, agents and CLAUDE.md remain available. Skill/agent/command frontmatter
+                hooks, plugin hooks and .mcp.json servers remain outside this protection. Haive
+                supplies the RTK hook when the repository enables RTK and the sandbox image supports
+                it. Turning this off restores repository settings on new calls within ~30s.
+                Interactive terminals are outside this protection.
+              </CardDescription>
+            </CardHeader>
+            {claudeSettingsProtected !== null && (
               <label className="flex items-center gap-2 text-sm text-neutral-200">
                 <input
                   type="checkbox"
-                  checked={geminiSettingsProtected}
-                  disabled={savingGeminiSettings}
-                  onChange={(e) => void setGeminiSettingsProtectionSwitch(e.target.checked)}
+                  checked={claudeSettingsProtected}
+                  disabled={savingClaudeSettings}
+                  onChange={(e) => void setClaudeSettingsProtectionSwitch(e.target.checked)}
                   className="h-4 w-4"
                 />
-                Gemini project settings protection:{' '}
-                {geminiSettingsProtected ? 'Enabled' : 'Disabled'}
-                {savingGeminiSettings && <span className="text-xs text-neutral-500">saving…</span>}
+                Claude project settings protection:{' '}
+                {claudeSettingsProtected ? 'Enabled' : 'Disabled'}
+                {savingClaudeSettings && <span className="text-xs text-neutral-500">saving…</span>}
               </label>
-              <CardDescription>
-                Enabled by default. Managed Gemini calls ignore the current directory’s
-                .gemini/settings.json and .gemini/.env and skip local .env loading. Haive keeps its
-                RTK hook in user settings. Repository context, skills and commands remain available;
-                agents follow the image’s settings. Turning this off restores previous settings and
-                dotenv loading. Interactive terminals are outside this protection.
-              </CardDescription>
-            </div>
-          )}
-        </Card>
-      )}
+            )}
+            {geminiSettingsProtected !== null && (
+              <div className="mt-4 space-y-2">
+                <label className="flex items-center gap-2 text-sm text-neutral-200">
+                  <input
+                    type="checkbox"
+                    checked={geminiSettingsProtected}
+                    disabled={savingGeminiSettings}
+                    onChange={(e) => void setGeminiSettingsProtectionSwitch(e.target.checked)}
+                    className="h-4 w-4"
+                  />
+                  Gemini project settings protection:{' '}
+                  {geminiSettingsProtected ? 'Enabled' : 'Disabled'}
+                  {savingGeminiSettings && (
+                    <span className="text-xs text-neutral-500">saving…</span>
+                  )}
+                </label>
+                <CardDescription>
+                  Enabled by default. Managed Gemini calls ignore the current directory’s
+                  .gemini/settings.json and .gemini/.env and skip local .env loading. Haive keeps
+                  its RTK hook in user settings. Repository context, skills and commands remain
+                  available; agents follow the image’s settings. Turning this off restores previous
+                  settings and dotenv loading. Interactive terminals are outside this protection.
+                </CardDescription>
+              </div>
+            )}
+          </Card>
+        )}
 
       {tab === 'execution' && modelIdentityStrict !== null && (
         <Card>

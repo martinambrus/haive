@@ -551,7 +551,7 @@ async function putConfig(c: Context<AppEnv>) {
   }
   const given = d.connectionString?.trim() ?? '';
   const clearing = d.clearConnectionString === true;
-  // The page sends every field on every save, so only a CHANGED value needs admin rights.
+  // Only a CHANGED value needs admin rights, since a caller may re-send a value it did not edit.
   // An unchanged DSN is not written, so it cannot undo a concurrent admin change,
   // but it must still pass DSN validation below.
   if (!isAdmin) {

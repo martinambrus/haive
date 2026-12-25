@@ -26,7 +26,7 @@ vi.mock('@/components/markdown/markdown-view', () => ({
   MarkdownView: ({ body }: { body: string }) => body,
 }));
 
-const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock('@/lib/api-client', () => ({ api: h }));
 
 let status: Record<string, unknown>;
@@ -577,4 +577,164 @@ it('links each visible short invocation id to its task with an accessible full-i
     expect(textOf(links[0]!)).toBe(invocation!.slice(0, 8));
     expect(links[0]!.props['aria-label']).toBe(`View task for invocation ${invocation}`);
   }
+});
+
+describe('rates that could not be read again', () => {
+  const base = {
+    inputRate: 1e-7,
+    outputRate: 2e-7,
+    cacheReadRate: null,
+    cacheWriteRate: null,
+    cacheWrite1hRate: null,
+  };
+  const row = (tiered: boolean) => ({
+    id: 'x',
+    provider: null,
+    modelKey: 'tiered',
+    source: 'manual',
+    rates: tiered ? { ...base, tiers: [{ ...base, aboveTokens: 100000, inclusive: false }] } : base,
+    currency: 'USD',
+    note: null,
+    effectiveFrom: '2026-11-01T00:00:00Z',
+  });
+  let refused: boolean;
+  let tiered: boolean;
+  // When set, the next rate read answers only once the test says what with.
+  let held: Promise<unknown> | null;
+  const table = (withTiers: boolean) => ({
+    currencies: [],
+    feeds: [],
+    providers: [],
+    prices: [row(withTiers)],
+  });
+
+  beforeEach(() => {
+    refused = false;
+    tiered = true;
+    held = null;
+    h.delete.mockReset().mockResolvedValue({});
+    const original = h.get.getMockImplementation()!;
+    h.get.mockImplementation(async (path: string) => {
+      if (path !== '/cli-pricing') return original(path);
+      if (held) {
+        const answer = held;
+        held = null;
+        return answer;
+      }
+      if (refused) throw new Error('rates are down');
+      return table(tiered);
+    });
+  });
+
+  async function open() {
+    const view = createRenderer(() => createElement(PricingPage));
+    await settle(view);
+    return view;
+  }
+  type View = ReturnType<typeof createRenderer>;
+  const button = (view: View, name: RegExp) => buttons(view.tree(), name)[0]!;
+  async function press(view: View, name: RegExp) {
+    fire.click(button(view, name));
+    await settle(view);
+  }
+  function enter(view: View, label: string, value: string) {
+    fire.type(controls(view.tree(), label)[0]!, value);
+    view.draw();
+  }
+
+  function hold() {
+    let answer!: (value: unknown) => void;
+    held = new Promise((resolve) => {
+      answer = resolve;
+    });
+    return answer;
+  }
+  // Runs the Refresh job and leaves the read it ends with unanswered.
+  async function refreshHoldingItsRead(view: View) {
+    status = { status: 'done', result: { ok: true, refreshed: [], errors: [] } };
+    const answer = hold();
+    await press(view, /^refresh now$/i);
+    await vi.advanceTimersByTimeAsync(2000);
+    view.draw();
+    expect(held).toBeNull();
+    return answer;
+  }
+
+  it('keeps Reload rates off while its read runs', async () => {
+    refused = true;
+    const view = await open();
+    const answer = hold();
+    await press(view, /^reload rates$/i);
+    expect(isDisabled(button(view, /^reload rates$/i))).toBe(true);
+    answer(table(true));
+    await settle(view);
+    expect(textOf(view.tree())).not.toContain('Reload them before saving a rate.');
+  });
+
+  it('ignores a rate read that started before a later save', async () => {
+    const view = await open();
+    const answer = await refreshHoldingItsRead(view);
+    enter(view, 'model', 'tiered');
+    await press(view, /^remove tier$/i);
+    enter(view, 'input /m', '1');
+    refused = true;
+    await press(view, /^save rate$/i);
+    answer(table(true));
+    await settle(view);
+    enter(view, 'model', 'tiered');
+    enter(view, 'input /m', '2');
+    expect(textOf(view.tree())).toContain('Reload them before saving a rate.');
+    expect(isDisabled(button(view, /^save rate$/i))).toBe(true);
+  });
+
+  it('ignores a rate read that answers while a later write is still out', async () => {
+    const view = await open();
+    const answer = await refreshHoldingItsRead(view);
+    h.delete.mockReturnValue(new Promise(() => {}));
+    await press(view, /^retire$/i);
+    answer({ ...table(true), prices: [{ ...row(true), modelKey: 'from-before-the-retire' }] });
+    await settle(view);
+    expect(textOf(view.tree())).not.toContain('from-before-the-retire');
+  });
+
+  it('does not save tiers inherited from a row read before the last save', async () => {
+    const view = await open();
+    enter(view, 'model', 'tiered');
+    await press(view, /^remove tier$/i);
+    enter(view, 'input /m', '1');
+    refused = true;
+    await press(view, /^save rate$/i);
+    expect(h.post).toHaveBeenCalledTimes(1);
+    enter(view, 'model', 'tiered');
+    enter(view, 'input /m', '2');
+    expect(isDisabled(button(view, /^save rate$/i))).toBe(true);
+    expect(textOf(view.tree())).toContain('Reload them before saving a rate.');
+    refused = false;
+    tiered = false;
+    await press(view, /^reload rates$/i);
+    expect(textOf(view.tree())).not.toContain('rates are down');
+    await press(view, /^save rate$/i);
+    expect(h.post).toHaveBeenCalledTimes(2);
+    expect(h.post.mock.calls[1]![1].rates).not.toHaveProperty('tiers');
+  });
+
+  it('closes Save and Edit when the reload after a retire fails', async () => {
+    const view = await open();
+    enter(view, 'model', 'tiered');
+    refused = true;
+    await press(view, /^retire$/i);
+    expect(h.delete).toHaveBeenCalledTimes(1);
+    expect(isDisabled(button(view, /^save rate$/i))).toBe(true);
+    expect(isDisabled(button(view, /^edit$/i))).toBe(true);
+  });
+
+  it('reloads after a failed first read', async () => {
+    refused = true;
+    const view = await open();
+    expect(textOf(view.tree())).toContain('rates are down');
+    refused = false;
+    await press(view, /^reload rates$/i);
+    expect(textOf(view.tree())).not.toContain('rates are down');
+    expect(isDisabled(button(view, /^edit$/i))).toBe(false);
+  });
 });
