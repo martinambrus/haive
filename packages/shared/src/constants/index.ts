@@ -570,6 +570,8 @@ export interface CliSignOutJobResult {
   ok: boolean;
   /** A later completed login superseded this request; nothing was removed. */
   superseded?: boolean;
+  /** The job deleted at least one saved token row. Absent on results stored by an older worker. */
+  tokensDeleted?: boolean;
   removed: string[];
   failed: { name: string; stderr: string }[];
 }

@@ -67,6 +67,8 @@ function makeProviderRow(overrides: ProviderRowOverrides = {}) {
 interface DbCalls {
   updateSet: Record<string, unknown> | null;
   deleted?: boolean;
+  /** What a secret delete's `returning()` yields. */
+  tokenRows?: { id: string }[];
 }
 
 function makeDb(row: ReturnType<typeof makeProviderRow> | null, calls: DbCalls): Database {
@@ -90,8 +92,11 @@ function makeDb(row: ReturnType<typeof makeProviderRow> | null, calls: DbCalls):
     },
     delete() {
       return {
-        where: async () => {
+        where: () => {
           calls.deleted = true;
+          return Object.assign(Promise.resolve(), {
+            returning: async () => calls.tokenRows ?? [],
+          });
         },
       };
     },
@@ -306,6 +311,22 @@ describe('handleSignOutJob', () => {
 });
 
 // A job snapshots the completed login, never the start of an attempt.
+describe('sign-out reports whether saved tokens were deleted', () => {
+  it.each([
+    ['token rows existed', [{ id: 'secret' }], true],
+    ['no token row existed', [], false],
+  ])('claude-code without an auth volume, %s', async (_label, tokenRows, expected) => {
+    const row = makeProviderRow({ name: 'claude-code' });
+    const result = await handleSignOutJob(
+      makeDb(row, { updateSet: null, tokenRows }),
+      { providerId: row.id, userId: row.userId },
+      makeRunner(),
+    );
+    expect(result).toMatchObject({ ok: true, removed: [] });
+    expect(result.tokensDeleted === true).toBe(expected);
+  });
+});
+
 describe('queued sign-out credential generation', () => {
   it.each(['gemini', 'claude-code'])(
     'preserves a newer %s login, volume, secrets and health',

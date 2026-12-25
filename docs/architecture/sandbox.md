@@ -1335,7 +1335,10 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
   the delete of a login or usage token never advance it. The sign-out job carries the
   value read at request time and, when the row's value differs, removes nothing and returns
   `{ ok: true, superseded: true }`; the poll route reports it as `done` and the page says the user
-  signed in again. A job queued without the field (older release) deletes as before.
+  signed in again. A job queued without the field (older release) deletes as before. The result lists the
+  removed volumes and, as `tokensDeleted`, whether saved login or usage token rows went, so a sign-out that
+  removed no volume (a token-only Claude row, or a retry after a partial removal) does not read as "Already
+  signed out.".
 - **Lock.** Every credential writer and the sign-out job serialise on a session advisory lock keyed
   by the auth volume's name (`cliAuthScope`, path index 0, so shared and isolated rows resolve as a
   task mounts them). `tryCliAuthLock` (`@haive/database`) takes it with `pg_try_advisory_lock` on a
