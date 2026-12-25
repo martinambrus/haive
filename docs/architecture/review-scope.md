@@ -316,8 +316,8 @@ query's `->skip(10)` or a collection's `->only([...])` does not flag. A PHP test
 PHPUnit method or annotation, or a Pest `it()`/`test()` call with a description or an `arch()` call
 at the start of a statement, comments and string bodies aside; a bare `test()` is the running test
 case and is not counted. The JavaScript, TypeScript and Ruby counts skip comments and string bodies
-too. In JavaScript and TypeScript a method call, `RE.test(v)` for one, is no declaration; a
-`t.test('…')` subtest is one.
+too. In JavaScript and TypeScript a method call, `RE.test(v)` for one, is no declaration, except
+`test` or `it` on a test context or runner (`t`, `st`, `tt`, `Deno`, `QUnit`, `globalThis`).
 Occurrences compare as multisets of the fork side against the working side, so moving or removing
 an existing marker never flags; retry settings compare by their maxima and a value stops at a
 comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are

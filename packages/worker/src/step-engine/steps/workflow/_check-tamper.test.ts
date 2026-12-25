@@ -1057,6 +1057,12 @@ it.each([
   "it.sequential('a', f);",
   "test.for([1])('a', f);",
   "t.test('sub', f);",
+  't.test(c.name, f);',
+  "t.test.skip('a', f);",
+  "st.test('a', f);",
+  "Deno.test('a', f);",
+  "QUnit.test('a', f);",
+  "globalThis.it('a', f);",
 ])('%s declares a test', (line) => {
   expect(scanCheckFile('tests/a.ts', line, '')).toContainEqual(countDrop);
   expect(scanCheckFile('tests/a.ts', "test('a', f);", line)).not.toContainEqual(countDrop);

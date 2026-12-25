@@ -443,10 +443,10 @@ function scriptCode(text: string, ruby: boolean): string {
   }
   return code + text.substring(from);
 }
-// A declaration callee, a `t.test('…')` subtest (node:test, Tape) included; a method of any other
-// object, `RE.test(v)` among them, is none.
+// A declaration callee, or the `test` of a test context or runner (`t.test`, `Deno.test`); a
+// method of any other object, `RE.test(v)` among them, is none.
 const JS_DECLARATION =
-  /\b(?:(?<![.$#]\s*)(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|serial|sequential|each|for|fixme|skipIf|runIf|fails|failing))*|t\.test(?=\s*\(\s*["'`]))\s*\(/g;
+  /\b(?:(?<![.$#]\s*)(?:test|it|specify|xit|fit)|(?:t|st|tt|Deno|QUnit|globalThis)\.(?:test|it))(?:\.(?:skip|only|todo|concurrent|serial|sequential|each|for|fixme|skipIf|runIf|fails|failing))*\s*\(/g;
 // A Pest call starts a statement: `it(`/`test(` with a description, or `arch(`. A bare `test()`
 // is the running test case.
 const PEST_DECLARATION = /(?:^|[;{}]|<\?php)\s*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/g;
