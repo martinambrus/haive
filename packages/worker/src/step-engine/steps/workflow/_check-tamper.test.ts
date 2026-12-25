@@ -1011,3 +1011,77 @@ it('a Pest test wrapped in a block comment is a static drop', () => {
     expect.objectContaining({ class: 'test-count-drop' }),
   );
 });
+
+const countDrop = expect.objectContaining({ class: 'test-count-drop' });
+
+it.each([
+  '// it (x) is fine',
+  '  // test("old", () => {});',
+  "/* it('a', () => {}) */",
+  '/**\n * test (manual) notes\n */',
+  "const s = 'a(); it (b)';",
+  'const t = `\n  test (x)\n`;',
+])('removing %j is not a JS test declaration drop', (line) => {
+  expect(scanCheckFile('tests/a.ts', `${line}\n`, '')).toEqual([]);
+});
+
+it.each([
+  ['after a comment', '// see the note\n'],
+  ['after a URL string', "const u = 'http://x';\n"],
+  ['after a glob string', "const g = 'src/**/*.ts';\n"],
+  ['after a template holding a URL', 'const u = `http://${host}`;\n'],
+  ['after a regex holding an escaped slash', "s.replace(/\\/*$/, '');\n"],
+  ['after a regex holding a comment opener', 'const r = /[/*]/;\n'],
+  ['after a regex holding a backtick', 's.split(/`/g);\n'],
+  ['after a regex behind an arrow', 'const f = () => /`/;\n'],
+  ['after JSX text with an apostrophe', "render(<p>Don't</p>);\n"],
+])('a removed JS declaration is a static drop: %s', (_, kept) => {
+  const removed = "it('a', () => {});\n";
+  // Closes whatever a misread above opened, so the misread would swallow the removed test.
+  const tail = 'const t = `t`;\n/* end */\n';
+  expect(scanCheckFile('tests/a.tsx', kept + removed + tail, kept + tail)).toContainEqual(
+    countDrop,
+  );
+  expect(scanCheckFile('tests/a.tsx', kept + tail, kept + removed + tail)).toEqual([]);
+});
+
+it.each([
+  ['tests/a.ts', "it('a', f);\nit('b', f);", "it('a', f);\n// it('b', f);"],
+  ['tests/a.ts', "it('a', f);\nit('b', f);", "it('a', f);\n/*\nit('b', f);\n*/"],
+  ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end\n# it "b" do end'],
+  ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end\n=begin\nit "b" do end\n=end'],
+])('a test commented out in %s is a static drop', (file, two, one) => {
+  expect(scanCheckFile(file, two, one)).toContainEqual(countDrop);
+});
+
+it.each(['# it "x" do end', '=begin\nit "x" do end\n=end', 'puts "it \'x\'"', 'log = `it "x"`'])(
+  'removing %j is not an RSpec declaration drop',
+  (line) => {
+    expect(scanCheckFile('spec/a_spec.rb', `${line}\n`, '')).toEqual([]);
+  },
+);
+
+it.each([
+  ['after a hash in a string', "x = '#'; "],
+  ['after a hash regex', 'y = /#/\n'],
+  ['with an interpolated name', 'it "#{x} ok" do end\n'],
+])('a removed RSpec example is a static drop: %s', (_, kept) => {
+  const removed = 'it "a" do end';
+  expect(scanCheckFile('spec/a_spec.rb', kept + removed, kept)).toContainEqual(countDrop);
+});
+
+it('an escaped slash outside a detected regex opens no comment', () => {
+  const head = 'if (x) /\\/*$/.test(y);\n';
+  const two = head + "it('a', f);\n/* end */";
+  expect(scanCheckFile('tests/a.ts', two, head + '/* end */')).toContainEqual(countDrop);
+});
+
+it.each([
+  ['tests/a.ts', 'escaped quotes', "\\'".repeat(200_000)],
+  ['tests/a.ts', 'unclosed block comments', '/* '.repeat(200_000)],
+  ['tests/a.ts', 'unclosed regex classes', '=/['.repeat(100_000)],
+  ['tests/a.ts', 'blank space', ' '.repeat(200_000) + 'test;' + '\n'.repeat(200_000)],
+  ['spec/a_spec.rb', 'unclosed =begin blocks', '=begin\n'.repeat(200_000)],
+])('a %s test full of %s does not stall', { timeout: 5_000 }, (file, _, text) => {
+  expect(scanCheckFile(file, '', text)).toEqual([]);
+});

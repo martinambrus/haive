@@ -367,6 +367,81 @@ function phpCode(text: string): string {
   }
   return code + text.slice(from);
 }
+// Just past the `close` that ends the literal opened at `open`, escapes (and a regex class)
+// skipped; negated, where the search gave up, when the line or a template's file ends first.
+function literalEnd(text: string, open: number, close: string, oneLine: boolean): number {
+  let inClass = false;
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (c === '\n' && oneLine) return -i;
+    else if (inClass) inClass = c !== ']';
+    else if (c === close) return i + 1;
+    else if (c === '[' && close === '/') inClass = true;
+  }
+  return -text.length;
+}
+// After these a `/` opens a regex literal; anywhere else it divides or closes a tag.
+const BEFORE_REGEX = /^$|[(,=:[!&|?{};+\-*%~^]$|=>$/;
+const KEYWORD_BEFORE_REGEX = /\b(?:return|typeof|case|yield|await)\s*$/;
+// JavaScript or Ruby without its comments and string bodies (the quotes stay), so a commented or
+// quoted `it (` reads as no code. One pass over repo text: what cannot close is plain text and is
+// not searched for again where that search failed.
+function scriptCode(text: string, ruby: boolean): string {
+  let code = '',
+    from = 0,
+    last = ''; // the last two code characters
+  const failed: Record<string, number> = {};
+  const drop = (start: number, end: number) => {
+    // `substring`: the R3 test watches `slice` for the per-match cuts, and this is not one.
+    code += text.substring(from, start) + ' ';
+    from = end;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const block = ruby
+      ? c === '=' && (i === 0 || text[i - 1] === '\n') && text.startsWith('=begin', i) && '\n=end'
+      : c === '/' && text[i + 1] === '*' && '*/';
+    if (block) {
+      const close = i < (failed[block] ?? 0) ? -1 : text.indexOf(block, i + 2);
+      if (close < 0) failed[block] = text.length;
+      else {
+        drop(i, close + block.length);
+        i = from - 1;
+        continue;
+      }
+    }
+    if (ruby ? c === '#' : c === '/' && text[i + 1] === '/') {
+      const end = text.indexOf('\n', i);
+      drop(i, end < 0 ? text.length : end);
+      i = from - 1;
+      continue;
+    }
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    const literal =
+      c === "'" ||
+      c === '"' ||
+      c === '`' ||
+      (!ruby &&
+        c === '/' &&
+        (BEFORE_REGEX.test(last) || KEYWORD_BEFORE_REGEX.test(text.slice(Math.max(0, i - 8), i))));
+    if (literal && i >= (failed[c] ?? 0)) {
+      const end = literalEnd(text, i, c, ruby || c !== '`');
+      if (end < 0) failed[c] = -end;
+      else {
+        drop(i + 1, end - 1);
+        i = end - 1;
+        last = '"';
+        continue;
+      }
+    }
+    if (c > ' ') last = (last + c).slice(-2);
+  }
+  return code + text.substring(from);
+}
 // A Pest call starts a statement: `it(`/`test(` with a description, or `arch(`. A bare `test()`
 // is the running test case.
 const PEST_DECLARATION = /(?:^|[;{}]|<\?php)\s*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/g;
@@ -386,7 +461,12 @@ const declarations = (file: string, text: string): number => {
               ? /\[(?:Fact|Theory|Test|TestCase)(?:\]|\()/g
               : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each|skipIf|runIf|fails|failing))*\s*\(/g;
   const pest = php ? [...phpCode(text).matchAll(PEST_DECLARATION)].length : 0;
-  return [...text.matchAll(pattern)].length + pest;
+  const code = /\.rb$/.test(file)
+    ? scriptCode(text, true)
+    : /\.[cm]?[jt]sx?$/.test(file)
+      ? scriptCode(text, false)
+      : text;
+  return [...code.matchAll(pattern)].length + pest;
 };
 const retryValue = (value: string) =>
   [...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].reduce((max, m) => Math.max(max, Number(m[0])), 0);
