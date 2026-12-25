@@ -57,7 +57,10 @@ vi.mock('../src/config/config.service.js', async (importOriginal) => ({
 }));
 vi.mock('../src/config/secrets.service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/config/secrets.service.js')>()),
-  secretsService: { getFresh: async () => h.freshConnection },
+  secretsService: {
+    getOptional: async () =>
+      h.freshConnection ? { state: 'stored', value: h.freshConnection } : { state: 'absent' },
+  },
 }));
 vi.mock('../src/global-kb/schema.js', () => ({ createGlobalKbDb: () => ({}) }));
 

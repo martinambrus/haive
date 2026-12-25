@@ -82,14 +82,14 @@ async function ensureAndRun<T>(
   // Fresh, not cached: the api may have saved a new width a moment ago in another process. It
   // applies only while the configured store is still the one this call opened.
   const configuredStore = async () => {
-    const [mode, connectionString] = await Promise.all([
+    const [mode, secret] = await Promise.all([
       configService.getFresh(CONFIG_KEYS.GLOBAL_KB_MODE),
-      secretsService.getFresh(SECRET_KEYS.GLOBAL_KB_CONNECTION_STRING),
+      secretsService.getOptional(SECRET_KEYS.GLOBAL_KB_CONNECTION_STRING),
     ]);
     return storeKey({
       ...settings,
       mode: mode === 'external' ? 'external' : 'internal',
-      connectionString: connectionString || null,
+      connectionString: secret.state === 'stored' ? secret.value || null : null,
     });
   };
   const resolveDims = async () => {

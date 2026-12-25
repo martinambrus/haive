@@ -70,9 +70,17 @@ describe('administrator SMTP settings', () => {
   it('GET exposes only settings and password presence', async () => {
     const response = await request('GET');
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ...settings, passwordSet: true });
+    expect(await response.json()).toEqual({
+      ...settings,
+      passwordSet: true,
+      passwordUnreadable: false,
+    });
     password = null;
-    expect(await (await request('GET')).json()).toEqual({ ...settings, passwordSet: false });
+    expect(await (await request('GET')).json()).toEqual({
+      ...settings,
+      passwordSet: false,
+      passwordUnreadable: false,
+    });
   });
   it('GET loads an incomplete saved state so the card can repair it', async () => {
     stored.set('config:mail:enabled', 'true');

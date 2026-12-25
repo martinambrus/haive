@@ -11,6 +11,7 @@ interface GlobalKbConfig {
   embedModel: string;
   embedDimensions: number;
   canEnforce: boolean;
+  connectionStringUnreadable?: boolean;
 }
 
 interface TestResult {
@@ -89,8 +90,10 @@ export function GlobalKbStatusPanel({
     };
   }, []);
 
-  const dbUnchecked = !!cfg && !dbChecked;
-  const allOk = !!cfg?.enabled && (!!db?.ok || dbUnchecked) && !!ollama?.ok;
+  // An external store whose string cannot be read is down for everyone, admin or not.
+  const storeUnreadable = cfg?.mode === 'external' && cfg.connectionStringUnreadable === true;
+  const dbUnchecked = !!cfg && !dbChecked && !storeUnreadable;
+  const allOk = !!cfg?.enabled && !storeUnreadable && (!!db?.ok || dbUnchecked) && !!ollama?.ok;
   const params = new URLSearchParams();
   if (repositoryId) params.set('repo', repositoryId);
   if (cliProviderId) params.set('cli', cliProviderId);
@@ -114,13 +117,25 @@ export function GlobalKbStatusPanel({
         />
         <StatusRow
           label="Database"
-          state={dbUnchecked ? 'unchecked' : !db ? 'pending' : db.ok ? 'ok' : 'fail'}
+          state={
+            storeUnreadable
+              ? 'fail'
+              : dbUnchecked
+                ? 'unchecked'
+                : !db
+                  ? 'pending'
+                  : db.ok
+                    ? 'ok'
+                    : 'fail'
+          }
           detail={
-            dbUnchecked
-              ? 'not checked — only an admin can test the database'
-              : !db
-                ? 'checking…'
-                : db.message
+            storeUnreadable
+              ? 'The stored connection string is unreadable, enter it again.'
+              : dbUnchecked
+                ? 'not checked — only an admin can test the database'
+                : !db
+                  ? 'checking…'
+                  : db.message
           }
         />
         <StatusRow

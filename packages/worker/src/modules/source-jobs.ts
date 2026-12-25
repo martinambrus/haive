@@ -41,7 +41,11 @@ export async function runModuleSourceFetch(
         moduleSourceUpdatedAtMatches(source.updatedAt),
         eq(schema.moduleSources.fetchStatus, 'fetching'),
       );
-      token = await secretsService.getFresh('module_source:' + source.id + ':token');
+      const stored = await secretsService.getOptional('module_source:' + source.id + ':token');
+      // The sources table asks for it again, so the fetch says that, not the decrypt failure.
+      if (stored.state === 'unreadable')
+        throw new Error('The stored access token is unreadable, enter it again.');
+      token = stored.state === 'stored' ? stored.value : null;
       const sha = await fetchModuleSource(
         source,
         token,

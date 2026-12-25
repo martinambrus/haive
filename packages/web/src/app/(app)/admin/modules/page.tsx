@@ -412,7 +412,13 @@ export default function ModulesPage() {
                       <code>{source.url ?? source.packageName}</code>
                     </td>
                     <td className="p-2 font-mono">{source.ref ?? source.version}</td>
-                    <td className="p-2">{source.hasToken ? 'Stored' : 'None'}</td>
+                    <td className="p-2">
+                      {source.tokenUnreadable
+                        ? 'Unreadable, enter it again'
+                        : source.hasToken
+                          ? 'Stored'
+                          : 'None'}
+                    </td>
                     <td className="p-2">
                       <span>
                         {source.kind === 'git'

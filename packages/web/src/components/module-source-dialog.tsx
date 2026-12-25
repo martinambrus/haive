@@ -139,9 +139,11 @@ export function ModuleSourceDialog({
               <InlineMarkdown
                 className="text-sm text-neutral-400"
                 body={
-                  source?.hasToken
-                    ? 'A token is stored. Leave blank to keep the stored token.'
-                    : 'Optional. The token is write-only and is never displayed.'
+                  source?.tokenUnreadable
+                    ? 'The stored token is unreadable, enter it again.'
+                    : source?.hasToken
+                      ? 'A token is stored. Leave blank to keep the stored token.'
+                      : 'Optional. The token is write-only and is never displayed.'
                 }
               />
               {source?.hasToken && (

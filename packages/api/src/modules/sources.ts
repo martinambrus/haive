@@ -96,16 +96,24 @@ function sourceWriteError(error: unknown): never {
 export function moduleSourceRoutes(): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
   routes.use('*', requireAdmin);
-  routes.get('/', async (c) =>
-    c.json({
+  routes.get('/', async (c) => {
+    const rows = await getDb()
+      .select()
+      .from(schema.moduleSources)
+      .orderBy(asc(schema.moduleSources.moduleId));
+    return c.json({
       writable: writable(),
       fetchConfigured: !!process.env.HAIVE_OWN_MODULES_HOST_DIR,
-      sources: await getDb()
-        .select()
-        .from(schema.moduleSources)
-        .orderBy(asc(schema.moduleSources.moduleId)),
-    }),
-  );
+      sources: await Promise.all(
+        rows.map(async (row) => ({
+          ...row,
+          tokenUnreadable:
+            row.hasToken &&
+            (await secretsService.getOptional(secretKey(row.id))).state === 'unreadable',
+        })),
+      ),
+    });
+  });
 
   routes.post('/:sourceId/fetch', async (c) => {
     assertWritable();

@@ -20,6 +20,9 @@ export const SECRET_KEYS = {
 
 const CACHE_TTL_MS = 30_000;
 
+export type OptionalSecret =
+  { state: 'absent' } | { state: 'stored'; value: string } | { state: 'unreadable' };
+
 export class SecretsService {
   private encryptionKey: string | null = null;
   private cache = new Map<string, { value: string; expiresAt: number }>();
@@ -82,6 +85,18 @@ export class SecretsService {
   async getFresh(key: string): Promise<string | null> {
     this.cache.delete(key);
     return this.get(key);
+  }
+
+  /** For a row an admin types in, so a save can replace one the key cannot read. Never for a row
+   * boot generates: those must keep throwing. */
+  async getOptional(key: string): Promise<OptionalSecret> {
+    try {
+      const value = await this.getFresh(key);
+      return value === null ? { state: 'absent' } : { state: 'stored', value };
+    } catch (err) {
+      if (err instanceof SecretUnreadableError) return { state: 'unreadable' };
+      throw err;
+    }
   }
 
   async set(key: string, value: string, description?: string, executor?: DbTx): Promise<void> {
