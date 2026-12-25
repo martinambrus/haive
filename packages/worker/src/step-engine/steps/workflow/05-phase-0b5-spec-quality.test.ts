@@ -226,6 +226,52 @@ describe('REVIEW prompt hardening', () => {
   });
 });
 
+describe('dimension scope on the review passes', () => {
+  const HEADER = 'DIMENSION SCOPE FOR THIS RUN';
+  const detected = (reviewDimensionIds: string[]) => ({
+    specSummary: '',
+    spec: 'SPEC',
+    specLength: 4,
+    currentBudget: 5,
+    revising: false,
+    reviewDimensionIds,
+  });
+  const narrowed = ALL_REVIEW_DIMENSION_IDS.filter((id) => id !== 'internationalization');
+  const passes: [string, (ids: string[]) => string][] = [
+    [
+      'the first review',
+      (ids) =>
+        phase0b5SpecQualityStep.llm!.buildPrompt!({
+          detected: detected(ids),
+          formValues: {},
+        } as never),
+    ],
+    [
+      'a re-review',
+      (ids) =>
+        phase0b5SpecQualityStep.loop!.buildIterationPrompt!({
+          detected: detected(ids),
+          formValues: { focusAreas: '' },
+          iteration: 2,
+          previousIterations: [],
+        }),
+    ],
+  ];
+
+  it.each(passes)('binds %s to a narrowed dimension set', (_name, build) => {
+    const prompt = build(narrowed);
+    expect(narrowed.length).toBeLessThan(ALL_REVIEW_DIMENSION_IDS.length);
+    expect(prompt.split(HEADER)).toHaveLength(2);
+    expect(prompt).toContain('Do NOT raise findings under: Internationalization.');
+    const end = prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`);
+    expect(prompt.indexOf(HEADER)).toBeGreaterThan(end);
+  });
+
+  it.each(passes)('adds no scope block to %s when nothing is excluded', (_name, build) => {
+    expect(build([...ALL_REVIEW_DIMENSION_IDS])).not.toContain(HEADER);
+  });
+});
+
 describe('05 form auto-submit on a spec revise', () => {
   const base = {
     specSummary: '',

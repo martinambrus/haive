@@ -782,6 +782,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       }
       return [
         ...reviewRules(),
+        ...dimensionScopeLines(det.reviewDimensionIds),
         '',
         REVIEW_PRE_REPORT_GATE,
         '',
