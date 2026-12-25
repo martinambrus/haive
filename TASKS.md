@@ -1774,7 +1774,7 @@ If step 08 is retried before the onboarding commit, step 12 stages only the late
 
 ### T923 · FNF[onboarding-commit] · onboarding commit leftovers found by T920
 
-status: open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T04:05Z · last: 2026-12-25T04:05Z · (stacked on `fix/t920-retry-paths`) · open 2026-12-25 · kind: fix bundle · found: T920 driver (code read) · priority: P3
 
 PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
