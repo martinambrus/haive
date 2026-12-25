@@ -522,7 +522,7 @@ export default function PricingPage() {
             />
           </label>
           <Button
-            disabled={busy || draft.modelKey.trim() === ''}
+            disabled={data === null || busy || draft.modelKey.trim() === ''}
             onClick={() => void saveOverride()}
           >
             Save rate

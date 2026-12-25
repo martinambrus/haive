@@ -314,6 +314,41 @@ describe('pricing refresh result', () => {
   });
 });
 
+describe('saving a rate before the table is read', () => {
+  async function typeModel(read: () => Promise<unknown>) {
+    const original = h.get.getMockImplementation()!;
+    h.get.mockImplementation((path: string) => (path === '/cli-pricing' ? read() : original(path)));
+    const view = createRenderer(() => createElement(PricingPage));
+    await settle(view);
+    fire.type(controls(view.tree(), 'model')[0]!, 'tiered');
+    view.draw();
+    return view;
+  }
+
+  it.each([
+    ['failed', () => Promise.reject(new Error('pricing read refused'))],
+    ['is pending', () => new Promise<never>(() => {})],
+  ])('is not offered while the read %s', async (_what, read) => {
+    const view = await typeModel(read);
+    const save = buttons(view.tree(), /^save rate$/i)[0]!;
+    if (!isDisabled(save)) fire.click(save);
+    await settle(view);
+
+    expect(h.post).not.toHaveBeenCalled();
+    expect(isDisabled(buttons(view.tree(), /^save rate$/i)[0]!)).toBe(true);
+  });
+
+  it('is offered once the table is read', async () => {
+    const view = await typeModel(async () => ({
+      currencies: [],
+      feeds: [],
+      providers: [],
+      prices: [],
+    }));
+    expect(isDisabled(buttons(view.tree(), /^save rate$/i)[0]!)).toBe(false);
+  });
+});
+
 it('lists complete prompt tiers below base rates and preserves them when replacing base rates', async () => {
   const rates = {
     inputRate: 1e-6,

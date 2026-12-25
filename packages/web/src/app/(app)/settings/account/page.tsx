@@ -143,7 +143,7 @@ export default function AccountPage() {
 
       <FormError message={loadError} />
 
-      {!passwordRequired && (
+      {account && !passwordRequired && (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Profile</CardTitle>

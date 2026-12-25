@@ -548,13 +548,16 @@ export default function GlobalKbPage() {
     msg: string | null;
   }>({ busy: false, ok: null, msg: null });
   const [cfgLoaded, setCfgLoaded] = useState(false);
+  const [cfgError, setCfgError] = useState<string | null>(null);
   const loadedConfig = useRef<ReturnType<typeof savedConfig> | null>(null);
   const [connExpanded, setConnExpanded] = useState(false);
   const connChecked = useRef(false);
 
-  async function loadConfig() {
+  // `known` is a config already in hand: the api answers a save with what it stored.
+  async function loadConfig(known?: GlobalKbConfig) {
+    setCfgError(null);
     try {
-      const cc = await api.get<GlobalKbConfig>('/global-kb/config');
+      const cc = known ?? (await api.get<GlobalKbConfig>('/global-kb/config'));
       setCfg((p) => ({
         ...p,
         enabled: cc.enabled,
@@ -576,8 +579,8 @@ export default function GlobalKbPage() {
       setInstanceNamespace(cc.namespace);
       setHouseRulesOn(cc.houseRulesEnabled !== false);
       setCfgLoaded(true);
-    } catch {
-      /* unavailable: the card shows its defaults */
+    } catch (err) {
+      setCfgError((err as ApiError).message ?? 'Failed to load the global KB settings');
     }
   }
 
@@ -636,6 +639,8 @@ export default function GlobalKbPage() {
   }, [cfgLoaded]);
 
   async function saveConfig() {
+    const stored = loadedConfig.current;
+    if (!stored) return;
     if (!cfg.namespace.trim() || cfg.namespace.length > 120) {
       setCfgMsg('Namespace must contain 1–120 characters.');
       return;
@@ -657,9 +662,7 @@ export default function GlobalKbPage() {
       return;
     }
     const current = effectiveConfig;
-    const payload: Record<string, unknown> = loadedConfig.current
-      ? changedFields(loadedConfig.current, current)
-      : current;
+    const payload: Record<string, unknown> = changedFields(stored, current);
     if (cfg.mode === 'external' && cfg.connectionString.trim())
       payload.connectionString = cfg.connectionString.trim();
     if (Object.keys(payload).length === 0) {
@@ -669,8 +672,9 @@ export default function GlobalKbPage() {
     setCfgBusy(true);
     setCfgMsg(null);
     try {
-      await api.put('/global-kb/config', payload);
-      await loadConfig();
+      const saved = await api.put<GlobalKbConfig>('/global-kb/config', payload);
+      // Applied from the answer, so no field or baseline stays at a value this save replaced.
+      await loadConfig(saved);
       await load();
       setCfgMsg('Saved.');
       // The last test's verdict is about the string this save replaced.
@@ -1544,7 +1548,7 @@ export default function GlobalKbPage() {
               </CardDescription>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {!connExpanded && (
+              {cfgLoaded && !connExpanded && (
                 <span
                   className={`text-xs ${
                     connChecking
@@ -1563,13 +1567,26 @@ export default function GlobalKbPage() {
                       : '⚠ needs attention'}
                 </span>
               )}
-              <Button size="sm" variant="ghost" onClick={() => setConnExpanded((v) => !v)}>
-                {connExpanded ? 'Collapse' : 'Edit'}
-              </Button>
+              {cfgLoaded && (
+                <Button size="sm" variant="ghost" onClick={() => setConnExpanded((v) => !v)}>
+                  {connExpanded ? 'Collapse' : 'Edit'}
+                </Button>
+              )}
             </div>
           </div>
         </CardHeader>
-        {connExpanded ? (
+        {!cfgLoaded ? (
+          cfgError ? (
+            <div className="flex flex-col items-start gap-2">
+              <FormError message={cfgError} />
+              <Button size="sm" onClick={() => void loadConfig()}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <p className="text-xs text-neutral-400">Loading settings…</p>
+          )
+        ) : connExpanded ? (
           <div className="flex flex-col gap-3">
             <label className="flex items-center gap-2 text-sm text-neutral-100">
               <input

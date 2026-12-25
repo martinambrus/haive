@@ -61,6 +61,8 @@ over-limit person-authored text without cutting it. Notes, article bodies, scope
 domains, connection strings and embedding model/URL fields have no application character cap
 (the entry table uses `TEXT`/`jsonb`, not length-limited columns). Connection settings validate
 whole-number dimensions from 1 to 8192 and archive retention from 0 to 3650 days before saving.
+The Connection card shows no settings and offers no Save until the stored configuration has been read,
+and a failed read shows its error with a Retry, so a default never replaces a stored value.
 
 Existing articles, including AI-written drafts and promoted replacements, offer **Edit body** in
 the Settings detail dialog through the shared `MarkdownEditor` WYSIWYG editor. Save PATCHes the
