@@ -1662,12 +1662,6 @@ status: open 2026-12-25 · kind: design (product choice) · found: T904 driver (
 
 A task type's prompt step that uses `{{agent:id}}` reads the persona from the mounted worktree (`worker/src/orchestrator/agent-isolation.ts` ~:340, called from `orchestrator/dispatcher.ts` ~:592), so a change under review can edit the persona of the step that judges it; built-in reviewers read personas from the fork point. Prompt steps cannot declare that they judge, and the two persona readers differ (the fork reader takes only the provider's markdown dir, no Codex TOML). PRE-EXISTING. Recommended: a per-prompt-step "judges the change" option in the task-type composer; when set, personas come from the fork point and a missing one fails strictly. Needs a fork-point version of `readTemplatePersonas`. Owner question queued.
 
-### T919 · FNF[rag-mask-quadratic] · RAG chunking masks repository text in quadratic time
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:30Z · last: 2026-12-25T04:37Z · (in review as PR 1684, merge HELD until the other session confirms no captured benchmark corpus or approved plan depends on the chunker recipe hash, which changes: masking, section reading, the Ruby walk, chunking and provenance stripping are linear, chunk header and section id text bounded; worst measured 22 s to 290 ms; byte-identical on 14,259 real files; T924 and T925 filed) · was: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
-
-`worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:350 and ~:550: `maskNonCode` is quadratic on repository text (measured 18 s for 200 KB of `\'`, 24 s for 180 KB of `=<T,>(` in TSX). RAG indexing accepts files up to 512 KB (2 MB for own code), so one repository file can hold the worker's event loop for minutes (by extrapolation). Repository text is untrusted. PRE-EXISTING. Fix: a linear scanner (T901's check-tamper skipper in `steps/workflow/_check-tamper.ts` is linear and bounded), with a size-scaled timing test (testing.md: injectable limits). Read `docs/architecture/rag-embedding-failures.md` and `identifier-search.md` first.
-
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
 status: items 1 and 3 IN REVIEW PR 1675 (head `776d3d02c`; migration 0267 adds `tasks.worktree_base_branch`/`worktree_base_commit`; one resolver `resolveForkPoint` for every reader; install = backup + pull + `pnpm docker libs`; merge with no benchmark capture waiting for preparation) · item 2 moved to T917 · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:35Z · last: 2026-12-25T02:19Z · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
@@ -4704,6 +4698,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T919 — RAG chunking masks, reads sections, walks Ruby, chunks and strips provenance in linear time (worst measured 22 s to 290 ms; byte-identical on 14,259 real files); chunk header and section id text bounded; the chunker recipe hash changes, and `EARLIER_CHUNKER_SOURCE_HASHES` (VOLATILE) keeps the 11 captured benchmark packs on `13fd30be…` restorable (TASKS_01's pack check passed); T924 and T925 filed — PR #1684 (`9f1435c5e`), 2026-12-25, by TASKS_02; Greptile 4/5 with no finding on the head, CI 24/24; shared touched
 
 T905 items 6-8 — the agent-config consent preview keeps a known piped command after a withheld URL, hides a default-port or non-ASCII env value, one marker for one cause; items 1 and 9 stay [parked: diminishing returns]; T926 filed — PR #1686 (`5f2a8a923`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only
 
