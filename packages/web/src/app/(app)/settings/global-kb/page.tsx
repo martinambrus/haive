@@ -553,10 +553,11 @@ export default function GlobalKbPage() {
   const [connExpanded, setConnExpanded] = useState(false);
   const connChecked = useRef(false);
 
-  async function loadConfig() {
+  // `known` is a config already in hand: the api answers a save with what it stored.
+  async function loadConfig(known?: GlobalKbConfig) {
     setCfgError(null);
     try {
-      const cc = await api.get<GlobalKbConfig>('/global-kb/config');
+      const cc = known ?? (await api.get<GlobalKbConfig>('/global-kb/config'));
       setCfg((p) => ({
         ...p,
         enabled: cc.enabled,
@@ -671,10 +672,9 @@ export default function GlobalKbPage() {
     setCfgBusy(true);
     setCfgMsg(null);
     try {
-      await api.put('/global-kb/config', payload);
-      // Stored now, so a failed reload cannot hide a later change back.
-      loadedConfig.current = current;
-      await loadConfig();
+      const saved = await api.put<GlobalKbConfig>('/global-kb/config', payload);
+      // Applied from the answer, so no field or baseline stays at a value this save replaced.
+      await loadConfig(saved);
       await load();
       setCfgMsg('Saved.');
       // The last test's verdict is about the string this save replaced.

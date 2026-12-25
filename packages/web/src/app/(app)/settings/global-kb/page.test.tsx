@@ -499,15 +499,33 @@ describe('the stored connection settings not read', () => {
 
     expect(configPuts()).toEqual([[CONFIG_PATH, { namespace: 'elsewhere' }]]);
   });
+});
 
-  it('still sends a revert when the reload after a save failed', async () => {
+// The api answers a save with what it stored, so the form must not depend on reading it again.
+describe('the form after a save', () => {
+  // Only the first read succeeds. A save is answered with the stored config, with `server` on top
+  // for what the api changes: a redacted URL, a connection string kept as a flag.
+  async function openOnce(config: Record<string, unknown> = {}, server: object = {}) {
+    let stored: Record<string, unknown> = { ...CONFIG, ...config };
+    api.put.mockImplementation(async (_path: string, body: object) => {
+      stored = { ...stored, ...body, ...server };
+      return stored;
+    });
     let reads = 0;
     const view = await mount({}, [], [], () =>
-      ++reads === 1 ? Promise.resolve(CONFIG) : refused(),
+      ++reads === 1 ? Promise.resolve(stored) : Promise.reject(new Error('config read refused')),
     );
     await view.press('Edit');
+    return view;
+  }
+  async function renameAndSave(view: Awaited<ReturnType<typeof mount>>) {
     view.choose('cfg-namespace', 'elsewhere');
     await view.press('Save connection');
+  }
+
+  it('sends a revert', async () => {
+    const view = await openOnce();
+    await renameAndSave(view);
 
     view.choose('cfg-namespace', 'default');
     await view.press('Save connection');
@@ -516,6 +534,65 @@ describe('the stored connection settings not read', () => {
       [CONFIG_PATH, { namespace: 'elsewhere' }],
       [CONFIG_PATH, { namespace: 'default' }],
     ]);
+  });
+
+  it.each([
+    ['an ordinary', 'http://old.lan:11434', 'http://new.lan:11434', 'http://new.lan:11434'],
+    [
+      'a credential-carrying',
+      'http://***@old.lan:11434/',
+      `http://user:${randomBytes(24).toString('hex')}@new.lan:11434`,
+      'http://***@new.lan:11434/',
+    ],
+  ])('keeps %s new Ollama URL when the field is cleared', async (_what, before, typed, shown) => {
+    const view = await openOnce({ ollamaUrl: before }, { ollamaUrl: shown });
+    view.choose('cfg-ollama', typed);
+    await view.press('Save connection');
+
+    view.choose('cfg-ollama', '');
+    await renameAndSave(view);
+
+    expect(configPuts()).toEqual([
+      [CONFIG_PATH, { ollamaUrl: typed }],
+      [CONFIG_PATH, { namespace: 'elsewhere' }],
+    ]);
+    expect(view.field('cfg-ollama').props).toMatchObject({ value: '', placeholder: shown });
+  });
+
+  it('does not bring the old Ollama URL back after a switch to the built-in one', async () => {
+    const view = await openOnce({ ollamaUrl: 'http://old.lan:11434' });
+    view.choose('cfg-ollama-mode', 'internal');
+    await view.press('Save connection');
+
+    view.choose('cfg-ollama-mode', 'external');
+    await view.press('Save connection');
+
+    expect(configPuts()).toEqual([
+      [CONFIG_PATH, { ollamaUrl: 'http://ollama:11434' }],
+      [CONFIG_PATH, { ollamaUrl: 'http://host.docker.internal:11434' }],
+    ]);
+  });
+
+  it('drops a typed connection string, so a later save does not send it again', async () => {
+    const view = await openOnce(
+      { mode: 'external', connectionStringSet: false },
+      { connectionStringSet: true },
+    );
+    // Built through URL setters: a user-and-password literal reads as a credential to scanners.
+    const typed = Object.assign(new URL('postgres://db.lan/kb'), {
+      username: 'kb',
+      password: randomBytes(24).toString('hex'),
+    }).href;
+    view.choose('cfg-conn', typed);
+    await view.press('Save connection');
+
+    await renameAndSave(view);
+
+    expect(configPuts()).toEqual([
+      [CONFIG_PATH, { connectionString: typed }],
+      [CONFIG_PATH, { namespace: 'elsewhere' }],
+    ]);
+    expect(view.connectionLabel()).toContain(STORED_NOTE);
   });
 });
 
@@ -898,6 +975,7 @@ describe('entry management controls', () => {
 describe('the write-only Ollama URL replacement', () => {
   it('starts blank, keeps the stored target on unrelated saves and sends a typed replacement once', async () => {
     const redacted = 'http://***@embed.example:11434/';
+    api.put.mockResolvedValue({ ...CONFIG, ollamaUrl: redacted });
     const view = await mount({ ollamaUrl: redacted });
     expect(view.field('cfg-ollama').props.value).toBe('');
     expect(view.field('cfg-ollama').props).toMatchObject({
