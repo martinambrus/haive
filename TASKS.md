@@ -1737,7 +1737,7 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 ### T897 · FNF[rollback-uncommitted] · An upgrade rollback's file changes are never committed
 
-status: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:09Z · last: 2026-12-25T00:09Z · (decided: a plain fix; 03 already asks per run to commit or skip, so the rollback gets the same per-run choice over exactly the paths it restored or deleted) · was: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P4
 
 `onboarding-upgrade/04-upgrade-rollback.ts` ~:906-930 deletes and restores files, and no step commits them (03 runs only for upgrades, `03-upgrade-commit.ts` ~:198), so HEAD keeps the upgraded files and task worktrees see them. PRE-EXISTING. Possibly intended (a rollback may want the person to review before committing): check the plan and docs (`docs/architecture/onboarding-upgrades.md`, upgrade apply and rollback) first; if unintended, record the rollback's paths and stage them like 03 does.
 
