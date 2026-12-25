@@ -157,6 +157,25 @@ function secretNameLines(names: string[]): string {
   return names.map((name) => `${name}=`).join('\n');
 }
 
+// A secret-like env line the save stored, or that holds no value, leaves the box as it left the
+// stored env vars: left there, it would store again a secret deleted later. A value the secrets box
+// overrode was not stored, so its line stays.
+function withoutStoredSecrets(
+  envText: string,
+  moved: Record<string, string>,
+  stored: Record<string, string>,
+): string {
+  return envText
+    .split('\n')
+    .filter(
+      (line) =>
+        !Object.entries(parseEnvVars(line)).some(
+          ([name, value]) => Object.hasOwn(moved, name) && (value === '' || value === stored[name]),
+        ),
+    )
+    .join('\n');
+}
+
 function loginTokenWrittenAt(secrets: CliProviderSecret[]): string | undefined {
   return secrets.find((s) => s.secretName === LOGIN_TOKEN_SECRET)?.updatedAt;
 }
@@ -807,9 +826,14 @@ export function CliProviderForm({
     // A line typed while this save ran stays too.
     setState((prev) => ({
       ...prev,
+      envVarsText: withoutStoredSecrets(prev.envVarsText, movedSecrets, parsedSecrets),
       secretsText: withStoredNames(prev.secretsText, snapshot.secretsText, names),
     }));
-    setSavedState({ ...snapshot, secretsText: nextSecretsText });
+    setSavedState({
+      ...snapshot,
+      envVarsText: withoutStoredSecrets(snapshot.envVarsText, movedSecrets, parsedSecrets),
+      secretsText: nextSecretsText,
+    });
     setSecretsLoaded(stored !== null);
     setSavedUnread(stored === null);
     return stored ? 'saved' : 'unread';

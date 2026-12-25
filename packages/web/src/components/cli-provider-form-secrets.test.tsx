@@ -404,3 +404,44 @@ it('offers no retry while a save is in flight', async () => {
     answer({});
   });
 });
+
+const envBox = () => document.getElementById('envVars') as HTMLTextAreaElement;
+const typeEnv = (value: string) => fireEvent.change(envBox(), { target: { value } });
+
+it.each([false, true])(
+  'takes a stored secret-like line out of the env box (read-back fails: %s)',
+  async (fails) => {
+    await mountRead();
+    const value = secretValue();
+    typeEnv(`# note\nPLAIN=1\nNEW_KEY=${value}\nEMPTY_TOKEN=`);
+    serverNames = ['NEW_KEY', 'STORED_NAME'];
+    refused = fails;
+    await press('Rebuild image');
+    expect(posted()[0]).toEqual([
+      '/cli-providers/provider/secrets',
+      { secretName: 'NEW_KEY', value },
+    ]);
+    expect(envBox().value).toBe('# note\nPLAIN=1');
+    if (fails) {
+      refused = false;
+      await press('Retry');
+    }
+
+    type('STORED_NAME=');
+    h.post.mockClear();
+    await press('Save');
+    expect(deleted()).toEqual(['/cli-providers/provider/secrets/NEW_KEY']);
+    expect(h.post).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps a secret-like env line whose value was not stored', async () => {
+  serverNames = ['API_KEY'];
+  await mountRead();
+  const line = `API_KEY=${secretValue()}`;
+  typeEnv(line);
+  await press('Rebuild image');
+
+  expect(posted().map(([path]) => path)).toEqual(['/cli-providers/provider/sandbox-image/build']);
+  expect(envBox().value).toBe(line);
+});
