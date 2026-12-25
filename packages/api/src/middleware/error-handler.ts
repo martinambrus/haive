@@ -20,7 +20,7 @@ import {
   isUniqueViolationOf,
   ONE_LIVE_UPGRADE_INDEX,
 } from '@haive/database';
-import { ConfigUnavailableError, logger } from '@haive/shared';
+import { ConfigUnavailableError, SECRET_KEYS, SecretUnreadableError, logger } from '@haive/shared';
 import { ClaimRevivalRaced } from '@haive/shared/task-claims';
 import { UserPostgresDsnError } from '@haive/shared/egress';
 import { TaskBudgetExceededError } from '../lib/task-budget-exceeded.js';
@@ -99,6 +99,14 @@ export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
   // Not logged per request: the config service logs an outage once per interval.
   if (err instanceof ConfigUnavailableError) {
     return c.json({ error: 'Service temporarily unavailable', code: 'config_unavailable' }, 503);
+  }
+  // Only the string an admin can type again. Any other unreadable secret is a server fault.
+  if (
+    err instanceof SecretUnreadableError &&
+    err.secretKeys.length === 1 &&
+    err.secretKeys[0] === SECRET_KEYS.GLOBAL_KB_CONNECTION_STRING
+  ) {
+    return c.json({ error: err.message, code: 'secret_unreadable' }, 409);
   }
   if (err instanceof HTTPException) {
     // A thrown response keeps its own body and headers (WWW-Authenticate, Retry-After).

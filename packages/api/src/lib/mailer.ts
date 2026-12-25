@@ -92,14 +92,25 @@ export async function sendMail(
   if (!settings.enabled) return { ok: false, code: 'mail_disabled', error: 'Mail is disabled.' };
   let transport: ReturnType<typeof nodemailer.createTransport> | undefined;
   try {
-    const password = await secretsService.getFresh(SECRET_KEYS.MAIL_SMTP_PASSWORD);
+    // Only an SMTP user authenticates, so a relay without one never reads the stored password.
+    const secret = settings.user
+      ? await secretsService.getOptional(SECRET_KEYS.MAIL_SMTP_PASSWORD)
+      : null;
+    if (secret?.state === 'unreadable') {
+      return {
+        ok: false,
+        code: 'mail_not_configured',
+        error: 'The stored SMTP password is unreadable, enter it again in Mail settings.',
+      };
+    }
+    const password = secret?.state === 'stored' ? secret.value : '';
     transport = nodemailer.createTransport({
       host: settings.smtpHost,
       port: settings.smtpPort,
       secure: settings.secure,
       // Credentials never cross a plaintext link: without implicit TLS, STARTTLS is required.
       ...(settings.user
-        ? { auth: { user: settings.user, pass: password ?? '' }, requireTLS: !settings.secure }
+        ? { auth: { user: settings.user, pass: password }, requireTLS: !settings.secure }
         : {}),
       ...timeouts,
       disableFileAccess: true,

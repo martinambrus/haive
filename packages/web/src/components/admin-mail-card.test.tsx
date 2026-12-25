@@ -139,4 +139,13 @@ describe('admin Mail card', () => {
       findAll(view.tree(), (node) => node.tag === 'input').every((node) => !node.props.disabled),
     ).toBe(true);
   });
+  it('says an unreadable stored password must be entered again, and sends no flag back', async () => {
+    const unreadable = { ...saved, passwordSet: false, passwordUnreadable: true };
+    vi.mocked(api.get).mockResolvedValue(unreadable);
+    await mount();
+    expect(textOf(view.tree())).toContain('The stored password is unreadable, enter it again.');
+    submit();
+    await view.flush();
+    expect(vi.mocked(api.put).mock.calls[0]![1]).not.toHaveProperty('passwordUnreadable');
+  });
 });

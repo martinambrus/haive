@@ -6,6 +6,7 @@ import { logger } from '../logger/index.js';
 import { IN_STACK_OLLAMA_URL } from '../constants/index.js';
 import { configService, CONFIG_KEYS, type ConfigService } from '../config/config.service.js';
 import { secretsService, SECRET_KEYS } from '../config/secrets.service.js';
+import { SecretUnreadableError } from '../config/secret-unreadable.js';
 import { GlobalKbDeadlineError } from './errors.js';
 import { assertUserPostgresDsn } from '../egress/user-postgres-dsn.js';
 
@@ -46,6 +47,8 @@ export interface GlobalKbSettings {
   namespace: string;
   /** External connection string (secret). Required when `mode='external'`. */
   connectionString: string | null;
+  /** A connection string is stored but the encryption key cannot read it. */
+  connectionStringUnreadable?: boolean;
   /** Both carry a default (see the constants above), so resolveGlobalKbSettings —
    *  the only producer — never returns null for either. The nullable type is kept
    *  because consumers declare their own copies of this shape and guard on it. */
@@ -106,7 +109,7 @@ export async function resolveGlobalKbSettings(): Promise<GlobalKbSettings> {
       DEFAULT_ARCHIVE_RETENTION_DAYS,
     ),
   ]);
-  const connectionString = await secretsService.getFresh(SECRET_KEYS.GLOBAL_KB_CONNECTION_STRING);
+  const secret = await secretsService.getOptional(SECRET_KEYS.GLOBAL_KB_CONNECTION_STRING);
   // Leaving external writes the mode before it removes the string, so external is read again.
   const settledMode =
     mode === 'external' ? await configService.getFresh(CONFIG_KEYS.GLOBAL_KB_MODE) : mode;
@@ -115,7 +118,8 @@ export async function resolveGlobalKbSettings(): Promise<GlobalKbSettings> {
     digestEnabled,
     mode: settledMode === 'external' ? 'external' : 'internal',
     namespace: namespace || 'default',
-    connectionString: connectionString || null,
+    connectionString: secret.state === 'stored' ? secret.value || null : null,
+    connectionStringUnreadable: secret.state === 'unreadable',
     ollamaUrl: ollamaUrl || IN_STACK_OLLAMA_URL,
     embedModel: embedModel || DEFAULT_EMBED_MODEL,
     embeddingDimensions,
@@ -277,6 +281,12 @@ export async function resolveGlobalKbConnection(
 ): Promise<GlobalKbConnection> {
   if (settings.mode === 'external') {
     if (!settings.connectionString) {
+      if (settings.connectionStringUnreadable) {
+        throw new SecretUnreadableError(
+          'The stored global KB connection string is unreadable, enter it again in the Global KB settings.',
+          [SECRET_KEYS.GLOBAL_KB_CONNECTION_STRING],
+        );
+      }
       throw new Error('external globalKbMode requires the GLOBAL_KB_CONNECTION_STRING secret');
     }
     return resolveExternal(settings, settings.connectionString, opts);

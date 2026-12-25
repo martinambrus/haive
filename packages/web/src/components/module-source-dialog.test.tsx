@@ -142,4 +142,9 @@ describe('install source dialog with real React and DOM events', () => {
     expect(view.onClose).not.toHaveBeenCalled();
     expect(view.onSaved).not.toHaveBeenCalled();
   });
+  it('says an unreadable stored token must be entered again', () => {
+    mount({ mode: 'edit', source: { ...source, tokenUnreadable: true } });
+    expect(screen.getByText('The stored token is unreadable, enter it again.')).toBeTruthy();
+    expect(screen.queryByText(/Leave blank to keep/)).toBeNull();
+  });
 });

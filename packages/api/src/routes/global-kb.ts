@@ -308,6 +308,7 @@ async function configResponse(
     embedDimensions: s.embeddingDimensions,
     archiveRetentionDays: s.archiveRetentionDays,
     connectionStringSet: !!s.connectionString,
+    connectionStringUnreadable: s.connectionStringUnreadable === true,
     canEnforce: role === 'admin',
     houseRulesEnabled: await resolveHouseRulesEnabled(configService),
   };
@@ -606,15 +607,25 @@ async function putConfig(c: Context<AppEnv>) {
       'connection_string_in_use',
     );
   }
-  if ((d.mode ?? saved.mode) === 'external' && given === '' && !saved.connectionString) {
-    throw new HttpError(
-      400,
-      'external mode needs a connection string, stored already or sent with it',
-      'connection_string_required',
-    );
-  }
   const dimsChange =
     d.embedDimensions !== undefined && d.embedDimensions !== saved.embeddingDimensions;
+  if ((d.mode ?? saved.mode) === 'external' && given === '' && !saved.connectionString) {
+    if (!saved.connectionStringUnreadable) {
+      throw new HttpError(
+        400,
+        'external mode needs a connection string, stored already or sent with it',
+        'connection_string_required',
+      );
+    }
+    // An unreadable string is kept like a blank password, but nothing may newly depend on it.
+    if (saved.mode !== 'external' || dimsChange) {
+      throw new HttpError(
+        400,
+        'The stored connection string is unreadable, enter it again.',
+        'connection_string_unreadable',
+      );
+    }
+  }
   if (
     dimsChange &&
     ((d.mode !== undefined && d.mode !== saved.mode) ||
@@ -831,7 +842,12 @@ globalKbRoutes.post('/test-db', requireAdmin, async (c) => {
       ? parsed.data.connectionString?.trim() || saved.connectionString
       : saved.connectionString;
   if (mode === 'external' && !connectionString) {
-    return c.json({ ok: false, message: 'No external connection string to test' });
+    return c.json({
+      ok: false,
+      message: saved.connectionStringUnreadable
+        ? 'The stored connection string is unreadable, enter it again.'
+        : 'No external connection string to test',
+    });
   }
   try {
     if (mode === 'external' && parsed.data.connectionString?.trim())

@@ -830,3 +830,48 @@ describe('the write-only Ollama URL replacement', () => {
     expect(view.field('cfg-ollama').props.value).toBe('');
   });
 });
+
+describe('an unreadable stored connection string', () => {
+  const UNREADABLE = { connectionStringSet: false, connectionStringUnreadable: true };
+  const prose = (view: Awaited<ReturnType<typeof mount>>) =>
+    view
+      .all()
+      .filter((e) => e.type === MarkdownView)
+      .map((e) => e.props.body);
+
+  it('asks for it again under the external store input', async () => {
+    const view = await mount({ ...UNREADABLE, mode: 'external' });
+    expect(prose(view)).toContain('The stored connection string is unreadable, enter it again.');
+  });
+
+  it('tests the database again after a typed string replaces it, so no old failure lingers', async () => {
+    const view = await mount({ ...UNREADABLE, mode: 'external' });
+    api.post.mockResolvedValue({ ok: true, message: 'External DB reachable' });
+    view.choose('cfg-conn', 'postgres://typed@elsewhere/kb');
+    await view.press('Save connection');
+    expect(api.post).toHaveBeenCalledWith('/global-kb/test-db', {
+      mode: 'external',
+      connectionString: 'postgres://typed@elsewhere/kb',
+    });
+  });
+
+  it('does not report a non-admin healthy while the external store cannot be opened', async () => {
+    const view = await mount({ ...UNREADABLE, mode: 'external', canEnforce: false });
+    api.post.mockResolvedValue({ ok: true, message: 'OK' });
+    await view.press('Test Ollama');
+    await view.press('Collapse');
+    expect(textOf(view.all())).toContain('⚠ needs attention');
+    expect(textOf(view.all())).not.toContain('embedding model OK');
+  });
+
+  it('offers removal beside the built-in store, and drops the note once removed', async () => {
+    const view = await mount(UNREADABLE);
+    expect(prose(view)).toContain(
+      'The stored connection string is unreadable, enter it again under the external store, or remove it.',
+    );
+    api.put.mockResolvedValue({ ...CONFIG, ...UNREADABLE, connectionStringUnreadable: false });
+    await view.press(REMOVE);
+    await view.pressInDialog(CONFIRM);
+    expect(view.button(REMOVE)).toBeUndefined();
+  });
+});

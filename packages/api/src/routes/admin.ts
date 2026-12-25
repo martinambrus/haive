@@ -643,10 +643,14 @@ const mailUpdateSchema = mailSettingsSchema.and(
   z.object({ password: z.string().max(4096).optional() }),
 );
 
+async function mailPasswordState() {
+  const { state } = await secretsService.getOptional(SECRET_KEYS.MAIL_SMTP_PASSWORD);
+  return { passwordSet: state === 'stored', passwordUnreadable: state === 'unreadable' };
+}
+
 adminRoutes.get('/mail', async (c) => {
   const settings = await readStoredMailSettings();
-  const passwordSet = Boolean(await secretsService.getFresh(SECRET_KEYS.MAIL_SMTP_PASSWORD));
-  return c.json({ ...settings, passwordSet });
+  return c.json({ ...settings, ...(await mailPasswordState()) });
 });
 
 adminRoutes.put('/mail', async (c) => {
@@ -669,10 +673,7 @@ adminRoutes.put('/mail', async (c) => {
         }
       : {}),
   });
-  return c.json({
-    ...settings,
-    passwordSet: Boolean(await secretsService.getFresh(SECRET_KEYS.MAIL_SMTP_PASSWORD)),
-  });
+  return c.json({ ...settings, ...(await mailPasswordState()) });
 });
 
 adminRoutes.post('/mail/test', async (c) => {

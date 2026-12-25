@@ -604,3 +604,15 @@ describe('Modules page retry and runtime state', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('an unreadable install source token', () => {
+  it('says so in the token cell', async () => {
+    api.getModuleSources.mockResolvedValue({
+      writable: false,
+      sources: [
+        { id: 's1', moduleId: 'alpha', kind: 'git', hasToken: true, tokenUnreadable: true },
+      ],
+    });
+    expect((await mount()).text()).toContain('Unreadable, enter it again');
+  });
+});

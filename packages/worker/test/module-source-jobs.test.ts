@@ -1,6 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDatabase, schema, type Database } from '@haive/database';
-import { configService, SecretsService, secretsService } from '@haive/shared';
+import {
+  configService,
+  encrypt,
+  generateEncryptionKey,
+  SecretsService,
+  secretsService,
+} from '@haive/shared';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import { runModuleSourceFetch, recoverModuleSourceFetches } from '../src/modules/source-jobs.js';
 
@@ -121,6 +128,24 @@ describe.skipIf(!url)('module fetch job persistence', () => {
     });
     expect(failed!.lastError).not.toMatch(/private-token|user:pass/);
     await secretsService.delete(key);
+  });
+  it('names an unreadable token in the failed status and never fetches with it', async () => {
+    const row = await source();
+    const key = 'module_source:' + row.id + ':token';
+    // A leftover unreadable row would fail the next boot's key check, so a failed run cleans up too.
+    onTestFinished(() => secretsService.delete(key));
+    await db.insert(schema.systemSecrets).values({
+      key,
+      encryptedValue: encrypt(randomBytes(16).toString('hex'), generateEncryptionKey()),
+    });
+    await expect(runModuleSourceFetch(db, row.id)).rejects.toThrow('enter it again');
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.moduleSources)).toMatchObject([
+      {
+        fetchStatus: 'failed',
+        lastError: 'The stored access token is unreadable, enter it again.',
+      },
+    ]);
   });
   it('recovers committed queued or fetching rows without re-resolving SHA', async () => {
     const row = await source();

@@ -155,7 +155,13 @@ Ollama host is gone. The shipped default `http://host.docker.internal:11434` sta
 origin; any other private host (another port, `https`) needs an allowlist entry, and the upgrade seed
 lists the Ollama host an install already stores. An admin's save that sets the
 connection string writes an audit row (`global_kb.connection_string.update`,
-`{connectionStringSet: true}`), never any part of the string. A blank string on a save means
+`{connectionStringSet: true}`), never any part of the string. A stored string the key cannot decrypt
+reads as `connectionStringUnreadable`, so the settings page and the built-in store keep working: an
+external store refuses to open until an admin types the string again (the settings header and the
+onboarding status panel say so to every role, since only an admin may test the database), and a save
+that switches to
+the external store or changes the embedding width without it is refused with 400
+`connection_string_unreadable`. A blank string on a save means
 "keep"; removing the stored one takes an explicit `clearConnectionString: true`, refused with 409
 `connection_string_in_use` while the store the save leaves in place is the external one, refused
 with 400 alongside a new string, and audited as `{connectionStringSet: false}`. A save that sets the

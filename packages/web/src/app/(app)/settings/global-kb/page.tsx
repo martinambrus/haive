@@ -190,6 +190,7 @@ interface GlobalKbConfig {
   embedDimensions: number;
   archiveRetentionDays: number;
   connectionStringSet: boolean;
+  connectionStringUnreadable?: boolean;
   canEnforce: boolean;
   houseRulesEnabled: boolean;
 }
@@ -527,6 +528,7 @@ export default function GlobalKbPage() {
   });
   const [ollamaUrlDraft, setOllamaUrlDraft] = useState('');
   const [cfgSet, setCfgSet] = useState(false);
+  const [cfgUnreadable, setCfgUnreadable] = useState(false);
   const [canEnforce, setCanEnforce] = useState(false);
   const [instanceNamespace, setInstanceNamespace] = useState<string | null>(null);
   const [houseRulesOn, setHouseRulesOn] = useState(true);
@@ -569,6 +571,7 @@ export default function GlobalKbPage() {
       loadedConfig.current = savedConfig({ ...cc, ollamaMode: deriveOllamaMode(cc.ollamaUrl) });
       setOllamaUrlDraft('');
       setCfgSet(cc.connectionStringSet);
+      setCfgUnreadable(cc.connectionStringUnreadable === true);
       setCanEnforce(cc.canEnforce === true);
       setInstanceNamespace(cc.namespace);
       setHouseRulesOn(cc.houseRulesEnabled !== false);
@@ -585,8 +588,14 @@ export default function GlobalKbPage() {
     ollamaUrl: ollamaUrlDraft.trim() || cfg.ollamaUrl,
   });
   const effectiveOllamaUrl = effectiveConfig.ollamaUrl;
+  // Nobody can open an external store whose string cannot be read, whatever the tests say.
+  const storeUnreadable = cfg.mode === 'external' && cfgUnreadable;
   // The database test is admin-only, so for anyone else the database is simply not checked.
-  const connOk = cfg.enabled && (!canEnforce || dbTest.ok === true) && ollamaTest.ok === true;
+  const connOk =
+    cfg.enabled &&
+    !storeUnreadable &&
+    (!canEnforce || dbTest.ok === true) &&
+    ollamaTest.ok === true;
   // Null until the first-load check resolves; keeps the collapsed header from
   // flashing a misleading "needs attention" while the test round-trips run.
   const connChecking = (canEnforce && dbTest.ok === null) || ollamaTest.ok === null;
@@ -621,7 +630,7 @@ export default function GlobalKbPage() {
       ]);
       if (dbR) setDbTest({ busy: false, ok: dbR.ok, msg: dbR.message });
       setOllamaTest({ busy: false, ok: olR.ok, msg: olR.message });
-      setConnExpanded(!(cfg.enabled && (dbR === null || dbR.ok) && olR.ok));
+      setConnExpanded(!(cfg.enabled && !storeUnreadable && (dbR === null || dbR.ok) && olR.ok));
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfgLoaded]);
@@ -664,6 +673,8 @@ export default function GlobalKbPage() {
       await loadConfig();
       await load();
       setCfgMsg('Saved.');
+      // The last test's verdict is about the string this save replaced.
+      if (canEnforce && (payload.connectionString || cfgUnreadable)) void testDb();
     } catch (err) {
       setCfgMsg((err as ApiError).message ?? 'Save failed');
     } finally {
@@ -680,6 +691,7 @@ export default function GlobalKbPage() {
         clearConnectionString: true,
       });
       setCfgSet(res.connectionStringSet);
+      setCfgUnreadable(res.connectionStringUnreadable === true);
       setCfg((p) => ({ ...p, connectionString: '' }));
       setClearOpen(false);
     } catch (err) {
@@ -1657,14 +1669,21 @@ export default function GlobalKbPage() {
                   onChange={(e) => setCfg({ ...cfg, connectionString: e.target.value })}
                   placeholder="postgres://user:pass@host:5432/db"
                 />
+                {cfgUnreadable && (
+                  <MarkdownView body="The stored connection string is unreadable, enter it again." />
+                )}
               </div>
             )}
-            {canEnforce && cfgSet && cfg.mode === 'internal' && (
+            {canEnforce && (cfgSet || cfgUnreadable) && cfg.mode === 'internal' && (
               <div className="flex flex-col items-start gap-1.5">
-                <p className="text-xs text-neutral-400">
-                  A connection string for an external database is still stored. The built-in store
-                  does not use it.
-                </p>
+                {cfgUnreadable ? (
+                  <MarkdownView body="The stored connection string is unreadable, enter it again under the external store, or remove it." />
+                ) : (
+                  <p className="text-xs text-neutral-400">
+                    A connection string for an external database is still stored. The built-in store
+                    does not use it.
+                  </p>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"

@@ -187,10 +187,17 @@ recovery claim gates read it as they read the no-key discard. A table with only 
 which the old behaviour could already have left behind, does not refuse boot, and the override does
 not apply to it: it fires only when the key reads none of the rows, so it can never delete a readable
 `master_kek`. Each unreadable row throws `SecretUnreadableError` at its reader instead of being
-replaced. The optional rows (`mail_smtp_password` behind `GET /admin/mail`,
-`global_kb_connection_string` behind every global KB reader and its config route, a
-`module_source:<id>:token`) then fail at their readers, as they already did in production, and now
-outside it too. When the unreadable row is one boot reads (`master_kek`, `jwt_secret`,
+replaced. The optional rows an admin types in (`mail_smtp_password`, `global_kb_connection_string`,
+a `module_source:<id>:token`) are a state on their admin pages, not an error there:
+`SecretsService.getOptional` reads a row as absent, stored or unreadable, `GET /admin/mail` answers
+`passwordUnreadable`, `GET /global-kb/config` `connectionStringUnreadable` and `GET /modules/sources`
+`tokenUnreadable`, the pages say "unreadable, enter it again", and a save writes the new value with
+the key in use without reading the old row. Readers that need the value still fail: a mail send with
+an SMTP user answers `mail_not_configured`, an external global KB store refuses to open with
+`SecretUnreadableError` (the api answers that one row 409 `secret_unreadable`; every other
+`SecretUnreadableError` stays 500) and a module fetch records that the token is unreadable instead
+of fetching. A send with no SMTP user never reads the password, and the built-in store never needs the string. Rows boot reads are never
+read through `getOptional`. When the unreadable row is one boot reads (`master_kek`, `jwt_secret`,
 `email_blind_index_pepper`), the service that reads it exits at boot with the row's name, and the log
 line before it points here. Restore the key that wrote that row. If that key is lost, delete that one
 row (`DELETE FROM system_secrets WHERE key = '<name>'`). A boot row is then generated again by a

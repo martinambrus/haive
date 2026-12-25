@@ -15,13 +15,14 @@ type MailSettings = {
   from: string;
   fromName: string;
 };
-type MailResponse = MailSettings & { passwordSet: boolean };
+type MailResponse = MailSettings & { passwordSet: boolean; passwordUnreadable?: boolean };
 type TestResponse = { ok: true } | { ok: false; code: string; error: string };
 
 export function AdminMailCard() {
   const [settings, setSettings] = useState<MailSettings | null>(null);
   const [port, setPort] = useState('587');
   const [passwordSet, setPasswordSet] = useState(false);
+  const [passwordUnreadable, setPasswordUnreadable] = useState(false);
   const [password, setPassword] = useState('');
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -30,10 +31,15 @@ export function AdminMailCard() {
   const [testPending, setTestPending] = useState(false);
   const [testNotice, setTestNotice] = useState<string | null>(null);
 
-  function apply({ passwordSet: present, ...values }: MailResponse) {
+  function apply({
+    passwordSet: present,
+    passwordUnreadable: unreadable,
+    ...values
+  }: MailResponse) {
     setSettings(values);
     setPort(String(values.smtpPort));
     setPasswordSet(present);
+    setPasswordUnreadable(unreadable === true);
   }
   useEffect(() => {
     let cancelled = false;
@@ -166,9 +172,11 @@ export function AdminMailCard() {
             />
             <MarkdownView
               body={
-                passwordSet
-                  ? 'A password is stored. Leave blank to keep it.'
-                  : 'No password is stored. Leave blank for a relay without authentication.'
+                passwordUnreadable
+                  ? 'The stored password is unreadable, enter it again.'
+                  : passwordSet
+                    ? 'A password is stored. Leave blank to keep it.'
+                    : 'No password is stored. Leave blank for a relay without authentication.'
               }
             />
           </div>

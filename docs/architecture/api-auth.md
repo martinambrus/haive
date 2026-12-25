@@ -425,7 +425,9 @@ its set. Both logs follow commit; unchanged settings add no update row.
 mutations also pass the app's origin check. The Mail card is on **Admin → Data & access**.
 Settings live in ConfigService under `config:mail:{enabled,smtpHost,smtpPort,secure,user,from,fromName}`.
 The password is encrypted by SecretsService as `mail_smtp_password`: reads return only
-`passwordSet`, and a blank or absent password on a save keeps the stored value. The retired
+`passwordSet` and `passwordUnreadable` (a stored row the key cannot decrypt, which a save with a
+password replaces), and a blank or absent password on a save keeps the stored value. `sendMail` reads
+the password only when an SMTP user is set. The retired
 `config:email:*` keys and `smtp_password` stay retired. Saves write `config.mail` audit rows
 (with password-change and username-presence flags only); tests commit a required `mail.test`
 attempt row before sending, and return `{ok: true}` or a typed `{ok: false, code, error}`.
