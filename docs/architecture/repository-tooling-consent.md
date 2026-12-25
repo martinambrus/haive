@@ -328,7 +328,8 @@ JSON-escaped `https:\/\/…`), protocol-relative `//host/…`, and without a sch
 `user:password@host`, `user@host/…` and `host/path?name=value`. A `mailto:` or other non-HTTP URL
 is withheld up to the first shell syntax glued to it, which stays shown. An HTTP(S) URL without
 userinfo that shell syntax in its host or after its port makes unparsable (`http://h:80;sh`) ends
-there too. A scheme-less `host/path` with neither userinfo nor query stays shown, because Go
+there too. A `;name=` property (JDBC) can hold a password with any character, so it and what
+follows stay withheld. A scheme-less `host/path` with neither userinfo nor query stays shown, because Go
 modules and container images are named that way, so a token in such a path shows. When the cut
 removes shell syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the host is followed by
 `[withheld]`. These fields also match each env value in its URL-cut form (at least eight

@@ -287,17 +287,22 @@ const HOST = String.raw`(?:(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}|(?:\d{1,3}\.){3
 const REST = String.raw`(?:\[env value\]|\S)*`;
 // The same, stopping where shell syntax starts.
 const UNTIL_SHELL = String.raw`(?:\[env value\]|(?!&&|\$\()[^\s|;<>\x60])*`;
+// The text of a URL Haive shows no part of: it ends where shell syntax starts. `;name=` properties
+// (JDBC) can hold a password with any character, so they and what follows stay part of it.
+const WITHHELD_REST = String.raw`(?:\[env value\]|;(?=[\w.-]*=)(?:\[env value\]|\S)*|(?!&&|\$\()[^\s|;<>\x60])*`;
+// Authority text, env markers included, so a replay reads a preview as the first pass did.
+const AUTHORITY = String.raw`(?:\[env value\]|[^\s/\\?#])`;
 // An authority no URL parser takes, for shell syntax in the host (`|<>`) or after the port.
-const REFUSED = String.raw`(?![^\s/\\?#]*@)[^\s/\\?#]*?(?:[|<>]|:\d+(?:;|&&|\$\(|\x60))`;
+const REFUSED = String.raw`(?!${AUTHORITY}*@)${AUTHORITY}*?(?:[|<>]|(?::\d+|\[env value\]\d*)(?:;|&&|\$\(|\x60))`;
 // Where a URL written without a scheme can start.
 const WORD_START = String.raw`(?<![^\s"'\x60=(){}\[\],;|&<>])`;
 const URL_LIKE = new RegExp(
   [
     // A non-HTTP URL is withheld, so it ends at shell syntax and a glued pipe stays visible.
     // Userinfo is taken first: a password can hold `;`.
-    String.raw`(?<![a-z0-9+.-])(?!https?:)[a-z0-9+.-]*:${SLASHES}(?:(?:\[env value\]|[^\s/\\?#])*@)?${UNTIL_SHELL}`,
+    String.raw`(?<![a-z0-9+.-])(?!https?:)[a-z0-9+.-]*:${SLASHES}(?:${AUTHORITY}*@)?${WITHHELD_REST}`,
     // An HTTP one the parser refuses would be withheld too.
-    String.raw`(?<![a-z0-9+.-])https?:(?=${SLASHES}${REFUSED})${SLASHES}${UNTIL_SHELL}`,
+    String.raw`(?<![a-z0-9+.-])https?:(?=${SLASHES}${REFUSED})${SLASHES}${WITHHELD_REST}`,
     String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
     // stops at shell syntax, so a pipe glued to the address stays visible
     String.raw`(?<![a-z0-9+.-])mailto:${UNTIL_SHELL}`,

@@ -861,6 +861,42 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
   });
 
+  // `;name=` properties can hold a password with any character, so nothing of them shows.
+  it.each([
+    [
+      'a braced JDBC password',
+      (t: string) => `jdbc:sqlserver://h.example;user=sa;password={${t}}`,
+      'jdbc:[withheld]',
+    ],
+    [
+      'a password with a pipe',
+      (t: string) => `sqlserver://h.example;uid=sa;pwd=a|${t}`,
+      '[withheld]',
+    ],
+  ])('T905 withholds a non-HTTP URL with %s', (_name, make, shown) => {
+    const token = hexToken();
+    const report = mcpArgs([make(token)]);
+    expect(shownArgs(report)).toBe(shown);
+    expect(JSON.stringify(report)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each([
+    ['in the host', (t: string) => t, 'X=HTTP://VALUE.example.com:443|sh'],
+    ['in the port', () => 'example.com:443', 'http://h.VALUE;/y'],
+  ])('T905 replays a refused HTTP URL with an env value %s unchanged', (_name, make, url) => {
+    const value = make(hexToken());
+    const report = extractAgentConfigReport([
+      input('.mcp.json', {
+        mcpServers: { demo: { cwd: url.replace('VALUE', value), env: { HOOK: value } } },
+      }),
+    ]);
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).cwd).toBe(
+      url.replace('VALUE', '[env value]'),
+    );
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it('T905 withholds non-HTTP userinfo that holds shell syntax', () => {
     const token = hexToken();
     const url = `ssh://user:pa;${token}@host.example/repo`;
