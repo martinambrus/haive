@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import {
@@ -37,6 +37,49 @@ const RECORD_RENDER = '.haive-data/state/project/render.json';
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+/** Git repositories built once and only ever copied from: a test writes to its copy alone. */
+const templates: string[] = [];
+afterAll(async () => {
+  await Promise.all(templates.map((d) => rm(d, { recursive: true, force: true })));
+});
+
+const copyRepo = (template: string, to: string) => cp(template, to, { recursive: true });
+
+async function commitFiles(root: string, files: Record<string, string>) {
+  for (const [rel, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, rel)), { recursive: true });
+    await writeFile(join(root, rel), content);
+  }
+  const git = promisify(execFile);
+  await git('git', ['-C', root, 'add', '-f', '--', ...Object.keys(files)]);
+  await git('git', ['-C', root, 'commit', '-qm', 'seed']);
+}
+
+/** A template holding one `seed` commit of `files`, or no commit when there are none. */
+async function buildTemplate(files: Record<string, string> = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'post-onboarding-record-seed-'));
+  templates.push(root);
+  if (Object.keys(files).length === 0) {
+    const git = promisify(execFile);
+    await git('git', ['-C', root, 'init', '-q', '-b', 'main']);
+    await git('git', ['-C', root, 'config', 'user.email', 't@example.com']);
+    await git('git', ['-C', root, 'config', 'user.name', 'T']);
+    await git('git', ['-C', root, 'config', 'gc.auto', '0']);
+  } else {
+    await copyRepo(emptyRepo, root);
+    await commitFiles(root, files);
+  }
+  return root;
+}
+
+const README = { 'README.md': 'hi\n' };
+let emptyRepo: string;
+let readmeRepo: string;
+beforeAll(async () => {
+  emptyRepo = await buildTemplate();
+  readmeRepo = await buildTemplate(README);
 });
 
 /** What step 07 detected: the render context it leaves for 12, and the providers whose rules it wrote. */
@@ -363,13 +406,7 @@ describe('12 commits the artifact claims it wrote into the record', () => {
 
   it('holds a claim file per live artifact row in its commit', async () => {
     const s = await setup('none');
-    await git('git', ['-C', s.root, 'init', '-q', '-b', 'main']);
-    await git('git', ['-C', s.root, 'config', 'user.email', 't@example.com']);
-    await git('git', ['-C', s.root, 'config', 'user.name', 'T']);
-    await git('git', ['-C', s.root, 'config', 'gc.auto', '0']);
-    await writeFile(join(s.root, 'README.md'), 'hi\n');
-    await git('git', ['-C', s.root, 'add', 'README.md']);
-    await git('git', ['-C', s.root, 'commit', '-qm', 'seed']);
+    await copyRepo(readmeRepo, s.root);
 
     const out = await recordWritten(s.applyCommit());
 
@@ -393,13 +430,7 @@ describe('12 commits a path only an artifact row names while it holds what the r
     const s = await setup('none');
     await recordWritten(s.apply());
     const written = s.liveRows().find((r) => r.diskPath === KEPT)!.writtenContent as string;
-    await git('git', ['-C', s.root, 'init', '-q', '-b', 'main']);
-    await git('git', ['-C', s.root, 'config', 'user.email', 't@example.com']);
-    await git('git', ['-C', s.root, 'config', 'user.name', 'T']);
-    await git('git', ['-C', s.root, 'config', 'gc.auto', '0']);
-    await writeFile(join(s.root, 'README.md'), 'hi\n');
-    await git('git', ['-C', s.root, 'add', 'README.md']);
-    await git('git', ['-C', s.root, 'commit', '-qm', 'seed']);
+    await copyRepo(readmeRepo, s.root);
     await mkdir(join(s.root, '.claude/agents'), { recursive: true });
     await writeFile(join(s.root, EDITED), 'my own words\n');
     await writeFile(join(s.root, KEPT), written);
@@ -427,13 +458,7 @@ describe('12 commits a path only an artifact row names while it holds what the r
     const s = await setup('none');
     await recordWritten(s.apply());
     const written = s.liveRows().find((r) => r.diskPath === KEPT)!.writtenContent as string;
-    await git('git', ['-C', s.root, 'init', '-q', '-b', 'main']);
-    await git('git', ['-C', s.root, 'config', 'user.email', 't@example.com']);
-    await git('git', ['-C', s.root, 'config', 'user.name', 'T']);
-    await git('git', ['-C', s.root, 'config', 'gc.auto', '0']);
-    await writeFile(join(s.root, 'README.md'), 'hi\n');
-    await git('git', ['-C', s.root, 'add', 'README.md']);
-    await git('git', ['-C', s.root, 'commit', '-qm', 'seed']);
+    await copyRepo(readmeRepo, s.root);
     await mkdir(join(s.root, '.claude/agents'), { recursive: true });
     await writeFile(join(s.root, KEPT), written);
     // Any record at all: a task without one is from before 07 recorded bytes.
@@ -462,10 +487,7 @@ describe('12 commits a path only an artifact row names while it holds what the r
   it('says nothing of a changed one that is committed and clean', async () => {
     const s = await setup('none');
     await recordWritten(s.apply());
-    await git('git', ['-C', s.root, 'init', '-q', '-b', 'main']);
-    await git('git', ['-C', s.root, 'config', 'user.email', 't@example.com']);
-    await git('git', ['-C', s.root, 'config', 'user.name', 'T']);
-    await git('git', ['-C', s.root, 'config', 'gc.auto', '0']);
+    await copyRepo(emptyRepo, s.root);
     await mkdir(join(s.root, '.claude/agents'), { recursive: true });
     await writeFile(join(s.root, EDITED), 'my own words\n');
     await git('git', ['-C', s.root, 'add', '-f', EDITED]);
@@ -486,19 +508,10 @@ describe('12 commits a path only an artifact row names while it holds what the r
   it('names a changed one inside a nested repository, which git status says nothing of', async () => {
     const s = await setup('none');
     await recordWritten(s.apply());
-    const init = async (dir: string) => {
-      await git('git', ['-C', dir, 'init', '-q', '-b', 'main']);
-      await git('git', ['-C', dir, 'config', 'user.email', 't@example.com']);
-      await git('git', ['-C', dir, 'config', 'user.name', 'T']);
-      await git('git', ['-C', dir, 'config', 'gc.auto', '0']);
-    };
-    await init(s.root);
-    await writeFile(join(s.root, 'README.md'), 'hi\n');
-    await git('git', ['-C', s.root, 'add', 'README.md']);
-    await git('git', ['-C', s.root, 'commit', '-qm', 'seed']);
+    await copyRepo(readmeRepo, s.root);
     const nested = join(s.root, '.claude/agents');
     await mkdir(nested, { recursive: true });
-    await init(nested);
+    await copyRepo(emptyRepo, nested);
     await writeFile(join(s.root, EDITED), 'my own words\n');
     await git('git', ['-C', nested, 'add', 'code-reviewer.md']);
     await git('git', ['-C', nested, 'commit', '-qm', 'theirs']);
@@ -529,10 +542,7 @@ describe('12 commits a checked file whatever git does to it on add', () => {
     await recordWritten(s.apply());
     const written = s.liveRows().find((r) => r.diskPath === KEPT)!.writtenContent as string;
     const run = async (...args: string[]) => (await git('git', ['-C', s.root, ...args])).stdout;
-    await run('init', '-q', '-b', 'main');
-    await run('config', 'user.email', 't@example.com');
-    await run('config', 'user.name', 'T');
-    await run('config', 'gc.auto', '0');
+    await copyRepo(emptyRepo, s.root);
     await mkdir(join(s.root, '.claude/agents'), { recursive: true });
     await writeFile(join(s.root, KEPT), 'old\r\n');
     await writeFile(join(s.root, 'README.md'), 'hi\n');
@@ -567,21 +577,20 @@ describe('12 retires .haive/install.json', () => {
   const gitOut = async (root: string, ...args: string[]): Promise<string> =>
     (await git('git', ['-C', root, ...args])).stdout;
 
+  let haiveRepo: string;
+  beforeAll(async () => {
+    haiveRepo = await buildTemplate({ ...README, '.haive/install.json': HAIVE_SHAPED });
+  });
+
   /** A repository with one commit, and `.haive/install.json` tracked in it when `installJson` is given. */
   async function seededSetup(installJson?: string) {
     const s = await setup('none');
-    await git('git', ['-C', s.root, 'init', '-q', '-b', 'main']);
-    await git('git', ['-C', s.root, 'config', 'user.email', 't@example.com']);
-    await git('git', ['-C', s.root, 'config', 'user.name', 'T']);
-    await git('git', ['-C', s.root, 'config', 'gc.auto', '0']);
-    await writeFile(join(s.root, 'README.md'), 'hi\n');
-    await git('git', ['-C', s.root, 'add', 'README.md']);
-    if (installJson !== undefined) {
-      await mkdir(join(s.root, '.haive'), { recursive: true });
-      await writeFile(join(s.root, '.haive', 'install.json'), installJson);
-      await git('git', ['-C', s.root, 'add', '-f', '.haive/install.json']);
+    if (installJson === undefined) await copyRepo(readmeRepo, s.root);
+    else if (installJson === HAIVE_SHAPED) await copyRepo(haiveRepo, s.root);
+    else {
+      await copyRepo(emptyRepo, s.root);
+      await commitFiles(s.root, { ...README, '.haive/install.json': installJson });
     }
-    await git('git', ['-C', s.root, 'commit', '-qm', 'seed']);
     return s;
   }
 
@@ -766,6 +775,19 @@ describe('12 retires the legacy environment, exclusions and tooling mirrors', ()
   const trackedFiles = async (root: string): Promise<string[]> =>
     (await gitOut(root, 'ls-tree', '-r', '--name-only', 'HEAD')).split('\n').filter(Boolean);
 
+  /** The seeds more than one test reads; any other is committed into the test's own copy. */
+  const shared = new Map<string, string>();
+  beforeAll(async () => {
+    const seeds: Record<string, string>[] = [
+      {},
+      { [ENV_LEGACY]: HAIVE_ENV, [GLOBS_LEGACY]: HAIVE_GLOBS },
+      { [TOOLING_LEGACY]: HAIVE_TOOLING },
+    ];
+    for (const legacy of seeds) {
+      shared.set(JSON.stringify(legacy), await buildTemplate({ ...README, ...legacy }));
+    }
+  });
+
   async function seeded(
     legacy: Record<string, string>,
     columns: Record<string, unknown> = {},
@@ -777,17 +799,13 @@ describe('12 retires the legacy environment, exclusions and tooling mirrors', ()
       scopeExcludeGlobs: ['vendor/**'],
       ...columns,
     });
-    await git('git', ['-C', s.root, 'init', '-q', '-b', 'main']);
-    await git('git', ['-C', s.root, 'config', 'user.email', 't@example.com']);
-    await git('git', ['-C', s.root, 'config', 'user.name', 'T']);
-    await git('git', ['-C', s.root, 'config', 'gc.auto', '0']);
-    await writeFile(join(s.root, 'README.md'), 'hi\n');
-    await mkdir(join(s.root, '.haive-data'), { recursive: true });
-    for (const [rel, content] of Object.entries(legacy)) {
-      await writeFile(join(s.root, rel), content);
+    const template = shared.get(JSON.stringify(legacy));
+    if (template) await copyRepo(template, s.root);
+    else {
+      await copyRepo(emptyRepo, s.root);
+      await commitFiles(s.root, { ...README, ...legacy });
     }
-    await git('git', ['-C', s.root, 'add', '-A']);
-    await git('git', ['-C', s.root, 'commit', '-qm', 'seed']);
+    await mkdir(join(s.root, '.haive-data'), { recursive: true });
     return s;
   }
 
