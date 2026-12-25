@@ -1780,7 +1780,7 @@ PRE-EXISTING. Details are kept off this public board: TASKS_02 holds them in its
 
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
-status: open 2026-12-25 · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:16Z · last: 2026-12-25T00:16Z · (design and plan first, then build; handed over by TASKS_02) · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
 
 1. The fork point still depends on refs: a moved base branch, or a tag or `refs/<name>` of the same name, moves it (`worker/src/orchestrator/fork-point-personas.ts` ~:45). Other readers still honour replace refs and grafts: `step-engine/review-diff.ts` ~:280, `steps/workflow/_impl-changes.ts` ~:175 (also scopes the judges' house rules), `_external-drift.ts` ~:122, `_change-size.ts` ~:123, `step-engine/task-claims.ts` ~:276, gate 3's credential base (`10-gate-3-commit.ts` ~:475); after T811 the review diff and the dependency policy can pick different fork points under replace refs or grafts, and nothing compares them. Proposed design: record the base commit id at worktree setup and use it everywhere. PRE-EXISTING. Includes T811 item 7 (tag-ambiguous base names).
 2. (T811 item 3) Custom judging steps (task types) still read template personas from the worktree (`orchestrator/agent-isolation.ts` ~:340): prompt steps cannot declare that they judge, and the two persona readers behave differently. PRE-EXISTING, design.
@@ -1807,7 +1807,7 @@ status: open 2026-12-25 · kind: fix · found: T821 driver (TASKS_02, PR 1659) �
 
 ### T907 · FNF[private-auth-copies] · Agent-writable CLI homes persist between runs of a task (claude family, codex, antigravity)
 
-status: open 2026-12-25 · kind: security hardening · found: T828 driver (TASKS_02, PR 1661) · priority: P2
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:16Z · last: 2026-12-25T00:16Z · (plan first: per-run private homes with deliberate token write-back; build after #1661 merges; live checks with real logins on this PC; handed over by TASKS_02) · kind: security hardening · found: T828 driver (TASKS_02, PR 1661) · priority: P2
 
 T828 item 11 (PR 1661) gave gemini agent containers a private, per-run copy of their task auth volume (read-only volume plus a seeded tmpfs; `privateCopy` in `worker/src/sandbox/sandbox-runner.ts`), so nothing an agent writes under the CLI home survives a run. The other CLIs still mount their task volume writable, so what one run writes there is loaded by the next run of the same task. PRE-EXISTING.
 
