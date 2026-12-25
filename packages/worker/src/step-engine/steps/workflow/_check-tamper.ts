@@ -381,8 +381,9 @@ function literalEnd(text: string, open: number, close: string, oneLine: boolean)
   }
   return -text.length;
 }
-// After these a `/` opens a regex literal; anywhere else it divides or closes a tag.
-const BEFORE_REGEX = /^$|[(,=:[!&|?{};+\-*%~^]$|=>$/;
+// After these a `/` opens a regex literal; anywhere else it divides or closes a tag. Not `}`, which
+// a JSX `{x} />` ends with.
+const BEFORE_REGEX = /^$|[(,=:[!&|?{;+\-*%~^]$|=>$/;
 const KEYWORD_BEFORE_REGEX = /\b(?:return|typeof|case|yield|await)\s*$/;
 // JavaScript or Ruby without its comments and string bodies (the quotes stay), so a commented or
 // quoted `it (` reads as no code. One pass over repo text: what cannot close is plain text and is

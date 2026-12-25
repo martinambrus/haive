@@ -1063,6 +1063,14 @@ it.each([
 });
 
 it.each([
+  'const r = () => render(<Nav user={u} />, { route: `/users` });\n',
+  'const r = () => <p>{done}/{`${total}/x`}</p>;\n',
+])('a JSX slash after a brace hides no test: %s', (added) => {
+  const tests = "it('a', f);\nit(`b ${x}`, f);\n";
+  expect(scanCheckFile('tests/a.test.tsx', tests, added + tests)).toEqual([]);
+});
+
+it.each([
   ['tests/a.ts', "it('a', f);\nit('b', f);", "it('a', f);\n// it('b', f);"],
   ['tests/a.ts', "it('a', f);\nit('b', f);", "it('a', f);\n/*\nit('b', f);\n*/"],
   ['spec/a_spec.rb', 'it "a" do end\nit "b" do end', 'it "a" do end\n# it "b" do end'],
