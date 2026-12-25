@@ -32,6 +32,7 @@ import {
   pushBranch,
   scrubSecret,
 } from '../repo/git-push.js';
+import { mergeStateHeld } from '../repo/git-operation.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import {
@@ -1091,7 +1092,9 @@ async function halt(
   }
   return inMergeDir(db, current, params, state.mergeDir, async (tx) => {
     await sweepPrePushRefs(state.mergeDir, current.id);
-    const open = await gitRun(state.mergeDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    let open = await gitRun(state.mergeDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+    if (open.code === 0 && !(await mergeStateHeld(state.mergeDir)))
+      open = { ...open, code: 1, stdout: '' };
     const baseline = state.fixBaseline;
     const feature =
       open.code === 0

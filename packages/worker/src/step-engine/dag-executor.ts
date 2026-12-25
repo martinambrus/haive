@@ -29,6 +29,7 @@ import {
   stripDagHostMarkers,
 } from './dag-outcomes.js';
 import { beginFixTestCapture, finishFixTestCapture } from './steps/workflow/_fix-test-store.js';
+import { wholeIndexRefusal } from '../repo/git-commit.js';
 import { stageAllArgs } from '../repo/git-stage.js';
 import { assertDependencyCommitSafe } from './steps/workflow/_dependency-policy.js';
 import { parsePorcelainZ } from './steps/workflow/_commit-diff.js';
@@ -524,6 +525,14 @@ async function commitIssueWork(
   issue: DagIssueRow,
   gitEnv: Record<string, string>,
 ): Promise<void> {
+  // Before anything is staged. The git dir of an issue worktree is read under the repository root.
+  const refused = await wholeIndexRefusal(worktreePath, ctx.repoPath);
+  if (refused) {
+    const where = issue.sandboxWorktreePath ? `, ${issue.sandboxWorktreePath}` : '';
+    throw new Error(
+      `Nothing was committed for DAG issue ${issue.issueKey}: ${refused}.\nAct in that issue's worktree${where}, then retry this step. The issue is not coded again; its work is committed as it stands.`,
+    );
+  }
   await assertDependencyCommitSafe(ctx, worktreePath);
   // A nested repository no `.gitmodules` entry registers is refused before anything is staged: the add
   // would record only its commit id, the level merge would leave an empty directory, and the content

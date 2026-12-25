@@ -832,6 +832,19 @@ describe("plan merge: discarding a cancelled conversation's merge", () => {
   });
 });
 
+describe('plan merge: a ref named MERGE_HEAD', () => {
+  it.each(['branch', 'tag'])('does not stop detect merging the remote (%s)', async (kind) => {
+    const local = await unrelatedPair();
+    await git(local, [kind, 'MERGE_HEAD']);
+    const { db } = fakeDb();
+
+    const detected = await planMergeStep.detect!(contextFor(local, db));
+
+    expect(detected.conflicts).toEqual(['README.md']);
+    expect(detected.mergeOpen).toBe(true);
+  });
+});
+
 describe('plan merge: detect on a failed MERGE_HEAD read', () => {
   it('rejects and leaves the open merge and HEAD untouched', async () => {
     const local = await unrelatedPair();

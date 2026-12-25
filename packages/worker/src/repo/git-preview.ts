@@ -7,6 +7,7 @@ import { removeNoFollow } from '@haive/shared/fs-safe';
 import { parsePorcelainZ } from '../step-engine/steps/workflow/_commit-diff.js';
 import { FS_RECOVERY_EXCLUDES } from './git-stage.js';
 import { GIT_MAX_BUFFER, gitRun } from './git-exec.js';
+import { gitOperationWord, openGitOperation } from './git-operation.js';
 
 /** Run-app edits never own the project record, plan, or internal writer files. */
 export const RUN_APP_PATHSPECS = [
@@ -180,14 +181,12 @@ export async function commitGitPreview(
   identity: Record<string, string>,
 ): Promise<boolean> {
   if (!preview.paths.length) return false;
-  const merge = await gitRun(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
-  if (merge.code !== 0 && merge.code !== 1) {
+  // `commit-tree` and `update-ref` run no git check of their own, so an operation is refused here.
+  const open = await openGitOperation(cwd);
+  if (open !== null)
     throw new Error(
-      `git merge read failed: ${merge.stderr || merge.stdout || `exit ${merge.code}`}`,
+      `Finish or abort the open ${gitOperationWord(open)} before committing session edits.`,
     );
-  }
-  if (merge.code === 0)
-    throw new Error('Finish or abort the open merge before committing session edits.');
   const made = await gitRun(
     cwd,
     ['commit-tree', preview.tree, '-p', preview.head, '-m', message],

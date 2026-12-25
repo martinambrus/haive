@@ -80,7 +80,7 @@ import type { Insight } from './08e-insights-triage.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../../../repo/git-exec.js';
-import { gitCommitStaged } from '../../../repo/git-commit.js';
+import { gitCommitStaged, wholeIndexRefusal } from '../../../repo/git-commit.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
 import { asPlainText } from './_similar-sites.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
@@ -794,6 +794,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const workspace = args.detected.workspacePath;
     let message = (values.commitMessage ?? generatedCommitMessage(args.llmOutput) ?? '').trim();
     if (!message) throw new Error('Enter a commit message before committing.');
+    // Before `add`, so a refused commit leaves the index as it was.
+    const refused = await wholeIndexRefusal(workspace);
+    if (refused) throw new Error(refused);
     // Re-read at submission: a checkout may have gained or lost its first commit
     // while the form was parked, and persisted detection may predate this field.
     const status = await gitRun(workspace, [

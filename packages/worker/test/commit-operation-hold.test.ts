@@ -4,6 +4,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import { describe, expect, it } from 'vitest';
+import { gitCommitStaged, gitStageScopedPaths, wholeIndexRefusal } from '../src/repo/git-commit.js';
+import { commitGitPreview, gitPreview } from '../src/repo/git-preview.js';
 import { commitRecorded } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 import { gitTemplate } from './support/git-template.js';
 
@@ -155,5 +157,223 @@ describe('a partial commit holds while a git operation is open', () => {
       /^could not check for a merge: .*outside the checkout anchor/,
     );
     expect(await head(worktree)).toBe(before);
+  });
+});
+
+/** The states a commit path can meet with a readable, resolved index: git itself refuses a partial
+ *  commit only during a merge or a cherry-pick, so it would commit in the others. */
+const HELD: [name: string, word: string, start: (repo: string) => Promise<void>][] = [
+  [
+    'a resolved merge',
+    'merge',
+    async (repo) => {
+      await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+      await resolve(repo);
+    },
+  ],
+  [
+    'a rebase stopped at an exec',
+    'rebase',
+    async (repo) => {
+      await expect(git(repo, ['rebase', '-x', 'false', 'HEAD~1'])).rejects.toThrow();
+    },
+  ],
+  [
+    'a resolved rebase conflict',
+    'rebase',
+    async (repo) => {
+      await expect(git(repo, ['rebase', 'side'])).rejects.toThrow();
+      await resolve(repo);
+    },
+  ],
+  [
+    'a resolved cherry-pick',
+    'cherry-pick',
+    async (repo) => {
+      await expect(git(repo, ['cherry-pick', 'side'])).rejects.toThrow();
+      await resolve(repo);
+    },
+  ],
+  [
+    'a revert',
+    'revert',
+    async (repo) => {
+      await git(repo, ['revert', '--no-commit', 'HEAD']);
+    },
+  ],
+  [
+    'a multi-commit cherry-pick resolved with git commit',
+    'cherry-pick or revert',
+    async (repo) => {
+      await expect(git(repo, ['cherry-pick', 'side', 'HEAD'])).rejects.toThrow();
+      await resolve(repo);
+      await git(repo, ['commit', '-q', '-m', 'resolved']);
+    },
+  ],
+  [
+    'a merge stopped inside a rebase',
+    'rebase',
+    async (repo) => {
+      await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+      await resolve(repo);
+      await git(repo, ['commit', '-q', '-m', 'merged']);
+      await expect(git(repo, ['rebase', '-f', '-r', 'HEAD~1'])).rejects.toThrow();
+      await access(path.join(repo, '.git', 'MERGE_HEAD'));
+      await access(path.join(repo, '.git', 'rebase-merge'));
+      await resolve(repo);
+    },
+  ],
+];
+
+async function resolve(repo: string): Promise<void> {
+  await git(repo, ['checkout', '--theirs', 'a.md']);
+  await git(repo, ['add', 'a.md']);
+}
+
+/** What `commitKnowledgeTrees` and skill sync do. */
+async function commitScoped(repo: string): Promise<boolean> {
+  const scope = await gitStageScopedPaths(repo, ['b.md'], []);
+  return gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>, scope);
+}
+
+const staged = async (repo: string) =>
+  (await git(repo, ['diff', '--cached', '--name-only'])).split('\n');
+
+describe('a scoped commit holds while a git operation is open', () => {
+  it.each(HELD)('%s', async (_name, word, start) => {
+    const repo = await fixture();
+    await start(repo);
+    const before = await head(repo);
+    await expect(commitScoped(repo)).rejects.toHaveProperty(
+      'message',
+      `git scoped commit refused during an open ${word}; finish or abort it first`,
+    );
+    expect(await head(repo)).toBe(before);
+    expect(await staged(repo)).not.toContain('b.md');
+  });
+
+  it('commits nothing already staged in a rebase', async () => {
+    const repo = await fixture();
+    // git will not start a rebase over a staged change, so it is staged once the rebase has stopped.
+    await expect(git(repo, ['rebase', '-x', 'false', 'HEAD~1'])).rejects.toThrow();
+    await git(repo, ['add', 'b.md']);
+    const before = await head(repo);
+    await expect(
+      gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>, ['b.md']),
+    ).rejects.toThrow('git scoped commit refused during an open rebase');
+    expect(await head(repo)).toBe(before);
+  });
+
+  it('a linked worktree mid-rebase is refused', async () => {
+    const { worktree } = await linkedFixture();
+    await expect(git(worktree, ['rebase', '-x', 'false', 'HEAD~1'])).rejects.toThrow();
+    const before = await head(worktree);
+    await expect(commitScoped(worktree)).rejects.toThrow(
+      'git scoped commit refused during an open rebase',
+    );
+    expect(await head(worktree)).toBe(before);
+  });
+
+  it('a linked worktree with no operation commits', async () => {
+    const { worktree } = await linkedFixture();
+    const before = await head(worktree);
+    expect(await commitScoped(worktree)).toBe(true);
+    expect(await head(worktree)).not.toBe(before);
+  });
+
+  it.each(['branch', 'tag'])('a %s named MERGE_HEAD is not a merge', async (kind) => {
+    const repo = await fixture();
+    await git(repo, [kind, 'MERGE_HEAD']);
+    const before = await head(repo);
+    expect(await commitScoped(repo)).toBe(true);
+    expect(await head(repo)).not.toBe(before);
+  });
+
+  it.each(['branch', 'tag'])(
+    'with nothing staged a %s named MERGE_HEAD leaves a whole-index commit a no-op',
+    async (kind) => {
+      const repo = await fixture();
+      await git(repo, [kind, 'MERGE_HEAD']);
+      const before = await head(repo);
+      expect(await gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>)).toBe(
+        false,
+      );
+      expect(await head(repo)).toBe(before);
+    },
+  );
+});
+
+/** What run-app's Finish does with a preview. */
+async function commitPreviewed(repo: string): Promise<boolean> {
+  const preview = await gitPreview(repo);
+  return commitGitPreview(repo, preview, 'chore: x', GIT_ENV as Record<string, string>);
+}
+
+describe('a pinned preview commit holds while a git operation is open', () => {
+  it.each(HELD)('%s', async (_name, word, start) => {
+    const repo = await fixture();
+    await start(repo);
+    const before = await head(repo);
+    await expect(commitPreviewed(repo)).rejects.toHaveProperty(
+      'message',
+      `Finish or abort the open ${word} before committing session edits.`,
+    );
+    expect(await head(repo)).toBe(before);
+  });
+
+  it.each(['branch', 'tag'])('a %s named MERGE_HEAD is not a merge', async (kind) => {
+    const repo = await fixture();
+    await git(repo, [kind, 'MERGE_HEAD']);
+    const before = await head(repo);
+    expect(await commitPreviewed(repo)).toBe(true);
+    expect(await head(repo)).not.toBe(before);
+  });
+});
+
+/** What gate 3 does: `add -A`, then the whole index. Only a lone merge is concluded by it. */
+describe('a whole-index commit holds while a rebase, cherry-pick or revert is open', () => {
+  it.each(HELD.filter(([name]) => name !== 'a resolved merge'))(
+    '%s',
+    async (_name, word, start) => {
+      const repo = await fixture();
+      await start(repo);
+      await git(repo, ['add', '-A']);
+      const before = await head(repo);
+      await expect(
+        gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>),
+      ).rejects.toHaveProperty(
+        'message',
+        `git commit refused during an open ${word}; finish or abort it first`,
+      );
+      expect(await head(repo)).toBe(before);
+    },
+  );
+
+  it('names three unmerged paths and counts the rest', async () => {
+    const repo = await fixture();
+    const write = async (body: string) => {
+      for (const name of ['f1', 'f2', 'f3', 'f4']) await writeFile(path.join(repo, name), body);
+      await git(repo, ['add', 'f1', 'f2', 'f3', 'f4']);
+      await git(repo, ['commit', '-q', '-m', body]);
+    };
+    await git(repo, ['checkout', '-q', 'side']);
+    await write('side');
+    await git(repo, ['checkout', '-q', 'main']);
+    await write('main');
+    await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+    expect(await wholeIndexRefusal(repo)).toBe(
+      'git commit refused: 5 unmerged paths ("a.md", "f1", "f2" and 2 more); resolve them first',
+    );
+  });
+
+  it('a lone resolved merge is concluded', async () => {
+    const repo = await fixture();
+    await expect(git(repo, ['merge', 'side'])).rejects.toThrow();
+    await resolve(repo);
+    await git(repo, ['add', '-A']);
+    expect(await gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>)).toBe(true);
+    expect(
+      (await git(repo, ['rev-list', '--parents', '-1', 'HEAD'])).trim().split(' '),
+    ).toHaveLength(3);
   });
 });

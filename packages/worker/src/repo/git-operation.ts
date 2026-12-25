@@ -3,6 +3,7 @@ import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { gitRun } from './git-exec.js';
 import { gitWorkspaceStatus } from './git-workspace.js';
+import { workspaceAnchor } from './worktree-paths.js';
 
 /** A checkout with a `.git` whose merge, rebase, cherry-pick or revert state could not be read. */
 export class GitOperationUnreadableError extends Error {
@@ -29,13 +30,15 @@ export async function gitOperationInProgress(
 /** The first state entry that holds this checkout, using the same read as the operation guard.
  * A caller inspecting a linked worktree may supply its trusted repository root as anchor;
  * git state outside that root is still unreadable. Never use a git-provided path as anchor.
- * `gitCwd` is a held-directory handle on `repoPath` for git to run in. */
+ * `gitCwd` is a held-directory handle on `repoPath` for git to run in, and `entries` narrows the read
+ * to some of the states. */
 export async function gitOperationMarker(
   repoPath: string,
   anchor = repoPath,
   gitCwd = repoPath,
+  entries: readonly string[] = GIT_OPERATION_STATE_ENTRIES,
 ): Promise<string | null> {
-  for (const ref of GIT_OPERATION_STATE_ENTRIES) {
+  for (const ref of entries) {
     const located = await gitRun(gitCwd, ['rev-parse', '--git-path', ref]);
     if (located.code !== 0) {
       if ((await gitWorkspaceStatus(repoPath)) === 'absent') return null;
@@ -64,4 +67,42 @@ export async function gitOperationMarker(
     }
   }
   return null;
+}
+
+/** The word a person would use for the operation a state entry marks. */
+export function gitOperationWord(entry: string | undefined): string {
+  if (entry === 'MERGE_HEAD') return 'merge';
+  if (entry === 'CHERRY_PICK_HEAD') return 'cherry-pick';
+  if (entry === 'REVERT_HEAD') return 'revert';
+  if (entry === 'sequencer') return 'cherry-pick or revert';
+  return 'rebase';
+}
+
+/** Whether the MERGE_HEAD a `rev-parse` found in `dir` is the merge's state file, not a branch or tag
+ *  of that name. A state that cannot be read is taken as the merge. */
+export function mergeStateHeld(dir: string): Promise<boolean> {
+  return gitOperationMarker(dir, workspaceAnchor(dir).anchor).then(
+    (entry) => entry === 'MERGE_HEAD',
+    () => true,
+  );
+}
+
+/** The open operation a commit path refuses on, or null. A linked worktree's git dir is read from the
+ *  repository root, and a state that cannot be read refuses too. A merge stopped inside a rebase
+ *  answers as the rebase. */
+export async function openGitOperation(
+  dir: string,
+  anchor = workspaceAnchor(dir).anchor,
+): Promise<string | null> {
+  try {
+    const open = await gitOperationMarker(dir, anchor);
+    if (open !== 'MERGE_HEAD') return open;
+    const others = GIT_OPERATION_STATE_ENTRIES.filter((entry) => entry !== 'MERGE_HEAD');
+    return (await gitOperationMarker(dir, anchor, dir, others)) ?? open;
+  } catch (err) {
+    if (!(err instanceof GitOperationUnreadableError)) throw err;
+    throw new Error(`git ${gitOperationWord(err.entry)} read failed: ${err.message}`, {
+      cause: err,
+    });
+  }
 }

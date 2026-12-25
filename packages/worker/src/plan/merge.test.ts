@@ -327,6 +327,29 @@ it('commitMerge rejects a failed post-commit HEAD read', async () => {
   }
 });
 
+it.each(['branch', 'tag'])(
+  'commitMerge takes a %s named MERGE_HEAD for no merge and returns HEAD',
+  async (kind) => {
+    const { local, remote } = await unrelatedPair();
+    await write(remote, 'README.md', '# vareska-claude\n\nCreated by Haive as a blank project.\n');
+    await write(remote, '.haive-data/plan.json', '{"nodes":["local"]}\n');
+    await write(remote, '.haive-data/plan.md', '# Plan\n\nlocal\n');
+    await git(remote, ['add', '-A']);
+    await git(remote, ['commit', '-m', 'same content']);
+    await git(local, ['fetch', 'origin', 'main']);
+    await git(local, [kind, 'MERGE_HEAD']);
+    const wt = await ensurePlanMergeWorktree(local);
+    // Nothing to resolve: git commits the merge itself, so nothing is left to commit.
+    const merged = await mergeOriginInto(wt, 'main', true, COMMIT_ENV);
+    expect(merged.clean).toBe(true);
+    const head = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+
+    await expect(commitMerge(wt, 'msg', COMMIT_ENV)).resolves.toBe(head);
+
+    expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(head);
+  },
+);
+
 describe('commitMerge on a failed MERGE_HEAD read', () => {
   it('rejects, leaves the merge open and makes no commit', async () => {
     const { wt } = await openMerge();

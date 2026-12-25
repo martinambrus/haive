@@ -127,6 +127,20 @@ describe('#280 fix5 halt ownership with an advanced feature and no fix baseline'
     expect(claimFake.released).toEqual([]);
   });
 
+  it.each(['branch', 'tag'])(
+    'releases the claim when only a %s named MERGE_HEAD is there and no merge is open',
+    async (kind) => {
+      const state = await openMerge(false);
+      await git(state.mergeDir, ['merge', '--abort']);
+      // At the root, an ancestor of the feature: what a held merge of the step would read as.
+      const root = await git(state.mergeDir, ['rev-list', '--max-parents=0', 'HEAD']);
+      await git(state.mergeDir, [kind, 'MERGE_HEAD', root]);
+      await halt(state);
+      expect(claimFake.claims.has(state.mergeDir)).toBe(false);
+      expect(claimFake.released).toEqual([{ mergeDir: state.mergeDir, inSection: true }]);
+    },
+  );
+
   it('releases the claim for a foreign MERGE_HEAD outside the feature ancestry', async () => {
     const state = await openMerge(true);
     await halt(state);

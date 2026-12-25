@@ -1,5 +1,6 @@
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
 import { originGitRun, buildCredentialHelper, gitRun, scrubSecret } from '../repo/git-push.js';
+import { mergeStateHeld } from '../repo/git-operation.js';
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
@@ -337,7 +338,8 @@ export async function commitMerge(
       `git rev-parse MERGE_HEAD failed in ${worktreePath}: ${(open.stderr || open.stdout).trim()}`,
     );
   }
-  if (open.code === 0) {
+  // A branch or tag named MERGE_HEAD answers that spec with no merge open.
+  if (open.code === 0 && (await mergeStateHeld(worktreePath))) {
     const commit = await gitRun(worktreePath, ['commit', '--no-edit', '-m', message], gitEnv);
     if (commit.code !== 0) {
       throw new Error(`git commit (plan merge) failed: ${commit.stderr || commit.stdout}`);

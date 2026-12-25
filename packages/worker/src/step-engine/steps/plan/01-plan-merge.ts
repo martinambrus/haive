@@ -75,6 +75,7 @@ import { commitPlanSnapshotFiles } from '../../../plan/snapshot-git.js';
 import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
 import { pushBranch, gitRun } from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
+import { mergeStateHeld } from '../../../repo/git-operation.js';
 import { checkoutHoldingTasks } from '../../../repo/refresh.js';
 import { WORKTREE_SUBDIR } from '../../../repo/worktree-paths.js';
 
@@ -214,7 +215,8 @@ async function currentBranch(repoPath: string): Promise<string> {
 
 async function mergeIsOpen(worktreePath: string): Promise<boolean> {
   const res = await gitRun(worktreePath, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
-  if (res.code === 0) return true;
+  // A branch or tag named MERGE_HEAD answers that spec with no merge open.
+  if (res.code === 0) return mergeStateHeld(worktreePath);
   if (res.code === 1) return false;
   throw new Error(
     `git rev-parse MERGE_HEAD failed in ${worktreePath}: ${(res.stderr || res.stdout).trim()}`,
