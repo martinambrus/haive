@@ -1734,7 +1734,7 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 ### T897 · FNF[rollback-uncommitted] · An upgrade rollback's file changes are never committed
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:09Z · last: 2026-12-25T00:09Z · (decided: a plain fix; 03 already asks per run to commit or skip, so the rollback gets the same per-run choice over exactly the paths it restored or deleted) · was: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:09Z · last: 2026-12-25T00:34Z · (in review as PR 1669: confirmed (04 made no git call); new step 05-upgrade-rollback-commit asks 03's commit-or-skip question over exactly what 04 wrote or deleted, shared code in _upgrade-commit.ts; T912 filed) · was: open 2026-12-24 · kind: fix (decide first) · found: T892 driver (TASKS_02, PR 1650), code read, not reproduced · priority: P4
 
 `onboarding-upgrade/04-upgrade-rollback.ts` ~:906-930 deletes and restores files, and no step commits them (03 runs only for upgrades, `03-upgrade-commit.ts` ~:198), so HEAD keeps the upgraded files and task worktrees see them. PRE-EXISTING. Possibly intended (a rollback may want the person to review before committing): check the plan and docs (`docs/architecture/onboarding-upgrades.md`, upgrade apply and rollback) first; if unintended, record the rollback's paths and stage them like 03 does.
 
@@ -1851,6 +1851,13 @@ All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T8
 3. After a cancelled onboarding, a new onboarding never records the pages it kept, so its `INDEX.md` can link to pages HEAD lacks (`onboarding/08-knowledge-acquisition.ts` ~:2434). Needs a decision on reading records across tasks.
 4. A rerun of `onboarding/09_5-skill-generation.ts` (~:1416) leaves first-run skills it did not regenerate out of HEAD and out of the skills README. Design: commit, remove or leave them.
 5. `workflow/11b-kb-commit.ts` ~:78 decides whether to run from step 11's latest output only, so a Retry reporting no changes could leave the first run's KB edits uncommitted. Low.
+
+### T912 · FNF[upgrade-commit-edges] · Upgrade commit edges: a cancel at the commit form, and no hold during a rebase or revert
+
+status: open 2026-12-25 · kind: fix · found: T897 driver (TASKS_02, PR 1669) · priority: P4
+
+1. Cancelling at 03's (or, after PR 1669, 05's) commit form leaves the task `cancelled`, so the same upgrade (or rollback) is offered again, and the second run does not offer the first run's files for commit (`api/src/routes/upgrades.ts` ~:979-998). PRE-EXISTING for 03; a longer window for rollbacks with 05. Fix direction: a cancel at the commit form keeps the applied state recorded, or the next run reads the cancelled run's recorded paths.
+2. Onboarding and upgrade commits are refused during a merge or cherry-pick but not during a rebase or revert (`worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:389), while the plan mirror holds for all four (`gitOperationInProgress` entries in `shared/src/git-args.ts`). PRE-EXISTING. Fix: use the shared four-state check.
 
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
