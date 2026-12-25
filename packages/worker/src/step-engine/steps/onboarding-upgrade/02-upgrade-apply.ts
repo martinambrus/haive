@@ -1597,10 +1597,8 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       /** Ahead of a write, with the hash of what it will write. */
       const choseApply = (newContent: string) =>
         chose('apply', { wrote: sha256Hex(renderAsWritten(entry.templateKind, newContent)) });
-      /** For a branch that ends having done nothing. */
-      const unchose = async () => {
-        if (prior) await chose(null);
-      };
+      /** For a branch that ends having done nothing: an earlier attempt's same pick still stands. */
+      const unchose = () => (prior?.choice === action ? recordChoice(ctx, prior) : chose(null));
       const artifactRow = (record: ArtifactRecord, source: 'upgrade' | 'backfill') => ({
         userId: ctx.userId,
         repositoryId: plan.repositoryId,
@@ -1938,7 +1936,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
             // An earlier attempt's record is the only copy of what its removal took, and that
             // removal is still one a Retry starts from.
             if (recorded !== null && recorded !== earlier) await dropRecord(recorded);
-            if (prior?.choice !== 'delete') await chose(null);
+            await unchose();
             warnings.push(removal.refusal);
             skippedCount += 1;
             continue;
@@ -1978,7 +1976,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
                 ctx.logger.warn({ err: dropErr, diskPath: entry.diskPath }, 'removal record left'),
               );
             }
-            await chose(null);
+            await unchose();
           }
           const msg = safeErrorMessage(err);
           warnings.push(`failed to delete ${entry.diskPath}: ${msg}`);
@@ -2031,7 +2029,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           warnings.push(`failed to remove the RTK hook from ${entry.diskPath}: ${msg}`);
-          await chose(null);
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -2039,7 +2037,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           warnings.push(
             `did not remove the RTK hook from ${entry.diskPath}: it could not be read (a link, not a regular file, or larger than ${RULES_FILE_READ_CAP} bytes)`,
           );
-          await chose(null);
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -2047,7 +2045,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           warnings.push(
             `did not remove the RTK hook from ${entry.diskPath}: it is not valid UTF-8, so writing it back would change more than the hook`,
           );
-          await chose(null);
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -2055,7 +2053,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           warnings.push(
             `did not remove the RTK hook from ${entry.diskPath}: it no longer holds one`,
           );
-          await chose(null);
+          await unchose();
           skippedCount += 1;
           continue;
         }

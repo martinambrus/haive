@@ -1495,6 +1495,59 @@ describe('a Retry of upgrade step 02', () => {
     expect(await s.read(GONE)).toBe(OLD);
   });
 
+  it('40. still takes a strip back after a Retry refused to strip again', async () => {
+    const s = await setup();
+    const first = await s.openForm();
+    await s.attempt(
+      first.detected,
+      { ...first.defaults, selectedRtkHookStrips: [e(SETTINGS)] },
+      'none',
+    );
+    const stripped = (await s.read(SETTINGS))!;
+    await writeFile(join(s.root, SETTINGS), Buffer.from([0xff]));
+    const again = await s.openForm();
+    const out = await s.submit(again.detected, again.defaults);
+    expect(out.warnings.join('\n')).toContain('not valid UTF-8');
+    await writeFile(join(s.root, SETTINGS), stripped);
+    const skip = await s.openForm();
+    await s.submit(skip.detected, without(skip.defaults, skip.conflictIds, SETTINGS));
+
+    expect(await s.read(SETTINGS)).toBe(HOOK_AND_MINE);
+  });
+
+  it('41. still gives the old version back after a Retry refused to keep again', async () => {
+    const s = await setup();
+    const rowBefore = s.rowCopy(EDITED);
+    const first = await s.tickEverything('keep_ours');
+    await s.attempt(first.detected, first.values, 'none');
+    await rm(join(s.root, EDITED));
+    const again = await s.openForm();
+    await s.submit(again.detected, again.defaults);
+    await writeFile(join(s.root, EDITED), MINE);
+    const skip = await s.openForm();
+    await s.submit(skip.detected, without(skip.defaults, skip.conflictIds, EDITED));
+
+    expect(s.rowCopy(EDITED)).toEqual(rowBefore);
+  });
+
+  it('42. still puts a removal back after a Retry failed to remove again', async () => {
+    const s = await setup('claim');
+    const first = await s.openForm();
+    await s.attempt(
+      first.detected,
+      { ...first.defaults, selectedObsoleteRemovals: [e(GONE)] },
+      'none',
+    );
+    const again = await s.openForm();
+    refuseTaskEvent(s);
+    const out = await s.submit(again.detected, again.defaults);
+    expect(out.warnings.join('\n')).toContain('failed to delete');
+    const skip = await s.openForm();
+    await s.submit(skip.detected, without(skip.defaults, skip.conflictIds, GONE));
+
+    expect(await s.read(GONE)).toBe(OLD);
+  });
+
   describe('controls', () => {
     it('opens a first attempt with the opt-ins empty and the conflict skipped', async () => {
       const s = await setup();

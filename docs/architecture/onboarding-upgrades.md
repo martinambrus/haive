@@ -1669,6 +1669,7 @@ one it replaced live again); and its pre-image records set aside, no longer read
 never deleted, since one may hold the only copy of something. The rows, those records and the cleared
 choice commit in one transaction, so a failure leaves the choice standing with its rows and Keep record,
 to be taken back again. A removal that fails after it took the file keeps its record and its choice.
+A pick that ends having done nothing leaves an earlier attempt's same pick standing.
 
 A file whose upgrade change is taken back, by this, by the Keep above or by unticking the RTK block
 box, is recorded as taken back first (`recordRestoredPath`, also when the put-back is then refused),
