@@ -48,7 +48,10 @@ async function launch(withMkcert: boolean) {
     await writeFile(file, `#!/usr/bin/env bash\n${body}\n`);
     await chmod(file, 0o755);
   }
-  await run(path.join(bin, 'bash'), [SCRIPT], { env: { PATH: bin, HOME: home, LOG: log } });
+  // The launcher logs under /tmp; this copy logs under the test's own directory.
+  const script = path.join(dir, 'start-browser-desktop.sh');
+  await writeFile(script, (await readFile(SCRIPT, 'utf8')).replaceAll('/tmp/', `${dir}/`));
+  await run(path.join(bin, 'bash'), [script], { env: { PATH: bin, HOME: home, LOG: log } });
   const lines = (await readFile(log, 'utf8')).split('\n').filter(Boolean);
   return { lines, home, caroot };
 }
