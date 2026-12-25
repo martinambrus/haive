@@ -24,7 +24,7 @@ vi.mock('../src/plan/mirror.js', async (original) => ({
 }));
 
 import { planCheckoutDatabase } from '../src/repo/checkout-access-scope.js';
-import { prepareProjectStatePush } from '../src/project-state/push.js';
+import { runProjectStatePush } from '../src/project-state/push.js';
 import { resyncWithKeptMetadata } from '../src/project-state/set-aside.js';
 import { writeProjectStateRecord } from '../src/project-state/write.js';
 import { save } from '../src/queues/plan-mirror-queue.js';
@@ -114,7 +114,7 @@ describe('the plan Save lease passes the project state writer and the sync', () 
       .where(eq(schema.projectStateOutbox.repositoryId, s.id));
 
     await s.saveWith((scoped) =>
-      prepareProjectStatePush(scoped, { repositoryId: s.id, sourcePath: s.root }),
+      runProjectStatePush(scoped, { repositoryId: s.id, sourcePath: s.root }, async () => {}),
     );
 
     const after = readFileSync(join(s.root, STATE_DIR, 'project/render.json'), 'utf8');

@@ -31,7 +31,7 @@ const h = vi.hoisted(() => ({
 // This pin/upstream fixture has no project-state record or real DB/filesystem. Keep
 // that projection boundary inert; its integration has separate push/SQL coverage.
 vi.mock('../src/project-state/push.js', () => ({
-  prepareProjectStatePush: async () => {},
+  runProjectStatePush: async (_db: unknown, _args: unknown, commit: () => unknown) => commit(),
   commitProjectStatePush: async () => null,
 }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));

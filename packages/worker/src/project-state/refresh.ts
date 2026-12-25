@@ -14,6 +14,7 @@ import {
   recoverProjectStateWrite,
   writeProjectStateColumn,
 } from './write.js';
+import { withProjectStateTurn } from './turn.js';
 
 const SWEEP_BATCH = 25;
 
@@ -88,12 +89,24 @@ export async function refreshProjectState(
   return outcome === 'written' || outcome === 'blocked';
 }
 
-export async function refreshProjectStateOutcome(
+/** Runs in the repository's turn, since its recovery would undo a push's live journal. */
+export function refreshProjectStateOutcome(
   db: Database,
   repositoryId: string,
   expectedCheckout?: NamedCheckout,
   /** A private recovery replacement, before it is published under the rebuild's task fence. */
   replacementPath?: string,
+): Promise<ProjectStateRefreshOutcome> {
+  const run = () => refreshInTurn(db, repositoryId, expectedCheckout, replacementPath);
+  // The rebuild writes its replacement inside the publication transaction, where no turn may wait.
+  return replacementPath === undefined ? withProjectStateTurn(repositoryId, run) : run();
+}
+
+async function refreshInTurn(
+  db: Database,
+  repositoryId: string,
+  expectedCheckout: NamedCheckout | undefined,
+  replacementPath: string | undefined,
 ): Promise<ProjectStateRefreshOutcome> {
   const [repo] = await db
     .select({

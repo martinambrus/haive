@@ -1,5 +1,5 @@
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
-import { prepareProjectStatePush, commitProjectStatePush } from '../../../project-state/push.js';
+import { runProjectStatePush, commitProjectStatePush } from '../../../project-state/push.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, inArray, ne, or } from 'drizzle-orm';
 import { lockRepositoryTasksKey, schema } from '@haive/database';
@@ -719,19 +719,19 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       where: eq(schema.repositories.id, d.repositoryId),
       columns: { credentialsSecretId: true, remoteUrl: true },
     });
-    await prepareProjectStatePush(ctx.db, {
-      repositoryId,
-      sourcePath: ctx.repoPath,
-      taskId: ctx.taskId,
-    });
-    await ctx.db.transaction((tx) =>
-      commitProjectStatePush(tx, {
-        repositoryId,
-        sourcePath: ctx.repoPath,
-        targetPath: ctx.repoPath,
-        identity,
-        taskId: ctx.taskId,
-      }),
+    await runProjectStatePush(
+      ctx.db,
+      { repositoryId, sourcePath: ctx.repoPath, taskId: ctx.taskId },
+      () =>
+        ctx.db.transaction((tx) =>
+          commitProjectStatePush(tx, {
+            repositoryId,
+            sourcePath: ctx.repoPath,
+            targetPath: ctx.repoPath,
+            identity,
+            taskId: ctx.taskId,
+          }),
+        ),
     );
     const upstream = await gitRun(ctx.repoPath, ['rev-parse', '--abbrev-ref', '@{upstream}']);
     const head = await gitRun(ctx.repoPath, [

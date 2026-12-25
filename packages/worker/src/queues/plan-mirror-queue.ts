@@ -6,7 +6,7 @@ import {
 import { assertCheckoutMutationOwner, withCheckoutMutation } from '@haive/shared/checkout-access';
 import { withSettledTransaction } from '@haive/database';
 import { withProjectionMove } from '../project-state/projection-move.js';
-import { prepareProjectStatePush, commitProjectStatePush } from '../project-state/push.js';
+import { runProjectStatePush, commitProjectStatePush } from '../project-state/push.js';
 import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { and, asc, eq, inArray, isNull, lt } from 'drizzle-orm';
@@ -466,20 +466,21 @@ const planSaveSeams: SaveSeams = {
     commitPlanSnapshotFiles({ repoPath, message, identity }),
   async beforePush({ repo, repoPath, identity }) {
     const access = planCheckoutAccess();
-    await prepareProjectStatePush(planCheckoutDatabase(getDb()), {
-      repositoryId: repo.id,
-      sourcePath: repoPath,
-    });
     // integrateOrigin has ended its transaction. The state commit takes its own ordered
     // projection locks here, once, with no nested pool operation or merge-lock reacquisition.
-    return withSettledTransaction(getDb(), (tx) =>
-      commitProjectStatePush(tx, {
-        repositoryId: repo.id,
-        sourcePath: repoPath,
-        targetPath: repoPath,
-        identity,
-        ...(access.mode === 'mutation' && access.owner ? { checkoutOwner: access.owner } : {}),
-      }),
+    return runProjectStatePush(
+      planCheckoutDatabase(getDb()),
+      { repositoryId: repo.id, sourcePath: repoPath },
+      () =>
+        withSettledTransaction(getDb(), (tx) =>
+          commitProjectStatePush(tx, {
+            repositoryId: repo.id,
+            sourcePath: repoPath,
+            targetPath: repoPath,
+            identity,
+            ...(access.mode === 'mutation' && access.owner ? { checkoutOwner: access.owner } : {}),
+          }),
+        ),
     );
   },
   async afterLanding({ repo, repoPath, message, identity, kept }) {

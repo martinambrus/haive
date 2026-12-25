@@ -1,5 +1,5 @@
 import {
-  prepareProjectStatePush,
+  runProjectStatePush,
   commitProjectStatePush,
   projectionPushIdentity,
 } from '../../../project-state/push.js';
@@ -1018,20 +1018,20 @@ async function openPullRequestForCleanup(
   );
 
   const repositoryId = existing?.repositoryId ?? null;
-  await prepareProjectStatePush(ctx.db, {
-    repositoryId,
-    sourcePath: ctx.repoPath,
-    taskId: ctx.taskId,
-  });
   const identity = await projectionPushIdentity(ctx.db, ctx.userId, repositoryId);
-  await ctx.db.transaction((tx) =>
-    commitProjectStatePush(tx, {
-      repositoryId,
-      sourcePath: ctx.repoPath,
-      targetPath: d.worktreePath!,
-      identity,
-      taskId: ctx.taskId,
-    }),
+  await runProjectStatePush(
+    ctx.db,
+    { repositoryId, sourcePath: ctx.repoPath, taskId: ctx.taskId },
+    () =>
+      ctx.db.transaction((tx) =>
+        commitProjectStatePush(tx, {
+          repositoryId,
+          sourcePath: ctx.repoPath,
+          targetPath: d.worktreePath!,
+          identity,
+          taskId: ctx.taskId,
+        }),
+      ),
   );
 
   let provider: string;

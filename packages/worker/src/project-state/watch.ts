@@ -8,6 +8,7 @@ import { refreshProjectState } from './refresh.js';
 import { readCheckout } from './sync.js';
 import { lockProjectState, ProjectStateMovedError, recoverProjectStateWrite } from './write.js';
 import { admitWatchedCheckout } from './watch-admission.js';
+import { withProjectStateTurn } from './turn.js';
 
 export type CheckoutWatchResult =
   'disabled' | 'held' | 'refused' | 'absent' | 'unchanged' | 'synced';
@@ -72,7 +73,10 @@ export async function watchCheckout(
   if (!head) return 'held';
   try {
     // Public recovery and refresh own their ordered transactions. Never call either under our lock.
-    await recoverProjectStateWrite(db, repositoryId, repoPath, head);
+    // Recovery takes the repository's turn, or it would undo a push's live journal.
+    await withProjectStateTurn(repositoryId, () =>
+      recoverProjectStateWrite(db, repositoryId, repoPath, head),
+    );
     const observed = await db.transaction(async (tx) => {
       await lockRepositoryTasksKey(tx, repositoryId);
       await lockProjectState(tx, repositoryId);

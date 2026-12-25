@@ -1,4 +1,4 @@
-import { prepareProjectStatePush, commitProjectStatePush } from '../src/project-state/push.js';
+import { runProjectStatePush, commitProjectStatePush } from '../src/project-state/push.js';
 import {
   resolveExternalDrift,
   stampExternalWatermark,
@@ -4914,17 +4914,18 @@ async function main(): Promise<void> {
         GIT_COMMITTER_NAME: 't',
         GIT_COMMITTER_EMAIL: 't@example.com',
       };
-      await prepareProjectStatePush(ra.db, {
-        repositoryId: ra.repositoryId,
-        sourcePath: ra.repoPath,
-      });
-      await ra.db.transaction((tx) =>
-        commitProjectStatePush(tx, {
-          repositoryId: ra.repositoryId,
-          sourcePath: ra.repoPath,
-          targetPath: ra.repoPath,
-          identity,
-        }),
+      await runProjectStatePush(
+        ra.db,
+        { repositoryId: ra.repositoryId, sourcePath: ra.repoPath },
+        () =>
+          ra.db.transaction((tx) =>
+            commitProjectStatePush(tx, {
+              repositoryId: ra.repositoryId,
+              sourcePath: ra.repoPath,
+              targetPath: ra.repoPath,
+              identity,
+            }),
+          ),
       );
       git(ra.repoPath, 'push', '-q', 'origin', 'HEAD:main');
       git(rb.repoPath, 'pull', '-q', '--ff-only');
