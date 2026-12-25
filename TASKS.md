@@ -1618,12 +1618,6 @@ status: open 2026-12-24 · kind: design · found: rc upgrade check (owner decisi
 
 `RELEASE_BUNDLE_FILES` (`packages/shared/src/release/manifest.ts` ~:31) lists only the four compose files, so a fix to either script reaches fresh installs only (T893 items 1 and 2 are such fixes). The scripts are not release files: `install.sh` generates `haive` from an unquoted heredoc with install values baked in (~:961) and `uninstall.sh` with per-channel edits (~:1024, ~:1244), and `install.ps1` has its own pair, so the bundle's hash-and-swap cannot carry them as they are. The T648 plan's risks name this (`docs/plans/release-compose-bundle.md` ~:194). Options to decide: ship templates in the release image and have the updater render them from `.env` values (journalled with the bundle swap and its rollback; the running `haive` must be replaced by rename, never rewritten in place), or move the baked values into `.env` so the scripts become static release files the existing swap can carry. Needs a plan before code.
 
-### T898 · FNF[cli-run-lost-after-start] · A step's CLI run that fails after it is marked started leaves the step waiting
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T01:40Z · last: 2026-12-25T02:13Z · (in review as PR 1674: the minute sweep ends a started step run with no job, no holding handler and no sandbox as failed; the per-task agent cap counts only runs a handler is on (found in review: a failed first attempt held the cap against its own retry); T916 filed) · was: open 2026-12-24 · kind: fix · found: T858 driver (TASKS_02, PR 1651), code read, not reproduced · priority: P3
-
-A step-linked CLI invocation can be marked started and then fail before it runs (`worker/src/queues/cli-exec/handlers.ts` ~:412-416: a throw while loading provider secrets or git identity fails both attempts and leaves the row started, unended). The minute sweep treats a started run as live (`queues/stalled-redrive.ts` ~:462), so the step stays waiting until a worker restart or a manual Retry. PRE-EXISTING. T858 (PR 1651) fixed the same shape for step recaps only: no live queue job and no sandbox labelled with the invocation id means the run is lost. Fix direction: apply that proof to step-linked runs and end them as failed so the step's normal failure path runs; read `docs/architecture/worker-restarts.md` first (boot recovery, stalled tasks).
-
 ### T899 · FNF[state-journal-gc] · The project-state write journal keeps one folder per write forever
 
 status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stated policy, fs-safe.ts ~:1929 and onboarding-upgrades.md ~:923; one small stage folder per state write; owner rule 2026-11-14; resume on a user report, a measured size problem or a related change); was: open 2026-12-24 · kind: design · found: T894 driver (TASKS_02, PR 1652) · priority: P4
@@ -1850,7 +1844,7 @@ Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T91
 
 ### T916 · FNF[cli-run-setup-error] · A run whose secrets or identity cannot load fails minutes later with a generic message
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T03:46Z · (both items FIXED locally on `fix/t916-cli-run-setup-error`; opens as a PR after PR 1674 merges, rewording its two texts the change makes stale: item 1, the last of the job's 2 attempts records "Could not load the secrets or git identity for this run: <safe message>" and the step fails at once, earlier attempts retry unrecorded; item 2, the idle gap starts at the latest observed run end (`duration_ms` set), not the latest start; three PRE-EXISTING lows in the ledger [parked: diminishing returns] 2026-12-25) · was: open 2026-12-25 · kind: fix · found: T898 driver (TASKS_02, PR 1674) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T04:28Z · (in review as PR 1683, the two PR 1674 texts reworded: item 1, the last of the job's 2 attempts records "Could not load the secrets or git identity for this run: <safe message>" and the step fails at once, earlier attempts retry unrecorded; item 2, the idle gap starts at the latest observed run end (`duration_ms` set), not the latest start; three PRE-EXISTING lows in the ledger [parked: diminishing returns] 2026-12-25) · was: open 2026-12-25 · kind: fix · found: T898 driver (TASKS_02, PR 1674) · priority: P4
 
 1. `worker/src/queues/cli-exec/handlers.ts` ~:416-422 reads provider secrets and git identity outside the run's `try`: the real error reaches only the worker log, and after PR 1674 the step fails 5+ minutes later (the lost-run sweep) with a generic message. Fix direction: on the last attempt, record the failure with a safe message (`safeErrorMessage`) and end the run; keep the retry on the first. PRE-EXISTING. Design choice: decide whether a missing secret should fail at once.
 2. `worker/src/queues/cli-park-timing.ts` ~:218-224 starts the idle gap at the latest run start, so in a fan-out a sibling's real work can be booked as idle (statistics only). Fix: start the gap at the latest end of the other runs. PRE-EXISTING; the lost-run sweep is a new caller.
@@ -4745,6 +4739,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T898 — a started step run whose job and sandbox are gone is ended by the stalled sweep (`endLostStepRuns`), so the step fails and Retry runs it; the per-task agent cap counts only rows a handler of this worker is on; T916 filed — PR #1674 (`2f6b97b38`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24
 
 T897 — an onboarding upgrade rollback's file changes are now committed: new step 05-upgrade-rollback-commit asks 03's commit-or-skip question over exactly what 04 wrote or deleted (shared `_upgrade-commit.ts`); a file edited between rollback attempts stays out of the commit (per-path hash, `kept` overrides); T912 filed — PR #1669 (`398fd7b5f`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; shared touched
 
