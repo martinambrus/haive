@@ -1796,9 +1796,19 @@ PRE-EXISTING. `packages/web/src/lib/task-type-draft-load.ts` ~:46, ~:88: a task-
 
 ### T936 · FNF[module-source-token-host] · Changing a module source's URL keeps its token, so the next fetch offers it to the new host
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:26Z · last: 2026-12-25T12:26Z · (decided by TASKS_02 under the owner's standing rule to decide with best recommendations: a URL change to another origin with a blank token field is refused with "enter the token again or clear it"; same-origin edits keep the token) · was: open 2026-12-25 · kind: fix · found: T589 ride-along driver (TASKS_02, PR 1705) · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:26Z · last: 2026-12-25T12:37Z · (in review as PR 1707: a cross-origin URL edit with a blank token answers 400 `module_source_token_origin` and the dialog asks for the token again or a clear; T937 filed for the same pattern elsewhere) · (decided by TASKS_02 under the owner's standing rule to decide with best recommendations: a URL change to another origin with a blank token field is refused with "enter the token again or clear it"; same-origin edits keep the token) · was: open 2026-12-25 · kind: fix · found: T589 ride-along driver (TASKS_02, PR 1705) · priority: P3
 
 PRE-EXISTING, admin-only. `packages/api/src/modules/sources.ts` ~:234: editing a module source's URL with the token field left blank keeps the stored token, so the next fetch sends it to whatever host the new URL names.
+
+### T937 · FNF[secret-follows-destination] · Stored secrets that survive a change of the host they are sent to
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:37Z · last: 2026-12-25T12:37Z · (same rule as T936, decided by TASKS_02: a change of destination origin with the secret field blank is refused with "enter it again or clear it"; same-origin edits keep it) · was: open 2026-12-25 · kind: fix bundle · found: T936 driver (TASKS_02, PR 1707), code read · priority: P3
+
+All PRE-EXISTING:
+
+1. Admin-only, most serious: a stored SMTP password survives a mail host change, so "Send test mail" sends it to the new host (`api/src/routes/admin.ts` ~:656-680, `api/src/lib/mailer.ts` ~:96-110).
+2. A user's Git credential secret survives an edit of its host (`api/src/routes/repo-credentials.ts` ~:271, ~:346-353).
+3. A repository's app-login password survives a `loginUrl` change, and the test browser types it there (`api/src/routes/tooling-upgrades.ts` ~:977-984, ~:1094-1098; `worker/src/step-engine/steps/workflow/_app-auth.ts` ~:139-175).
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
