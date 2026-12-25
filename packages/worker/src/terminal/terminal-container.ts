@@ -301,7 +301,7 @@ export async function ensureShellContainer(
     { writable: true },
   );
 
-  const privateCopy = scope === 'task' && usesPrivateAuthCopy(provider.name);
+  const privateCopy = usesPrivateAuthCopy(provider.name);
   const auth = expandPrivateCopies(
     privateCopy ? authMounts.map((m) => ({ ...m, privateCopy: true as const })) : authMounts,
   );
@@ -716,9 +716,9 @@ async function seedClaudeInteractiveState(
  * Put Haive's MCP servers in front of the CLI running in the terminal container.
  *
  * Unlike the cli-exec sandbox this NEVER bind-mounts — it writes through `docker exec` — but the
- * home it writes into depends on the shell. In a task shell of a private-copy CLI it is the private
- * copy, discarded with the container. In repo shells and codex/grok/amp task shells it is the user's
- * PERMANENT per-provider auth volume, mounted writable (see resolveCliAuthMounts above). So a
+ * home it writes into depends on the CLI. In a shell of a private-copy CLI it is the private copy,
+ * discarded with the container. In codex/grok/amp shells it is the user's PERMANENT per-provider
+ * auth volume, mounted writable (see resolveCliAuthMounts above). So a
  * wholesale `cat >` is only safe for a file Haive owns outright. For grok and codex that same file
  * also holds marketplace sources, installed plugins and user settings; for gemini it holds
  * `selectedAuthType`. Truncating any of those breaks the user's real CLI config, permanently, every

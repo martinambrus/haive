@@ -40,8 +40,11 @@ function harness(providerName: CliProviderName, firstExitCode = 0) {
   const execs: ExecCall[] = [];
   const created: CreateOptions[] = [];
   const remove = vi.fn(async (_opts: unknown) => undefined);
+  let running = false;
   const container = {
-    start: async () => undefined,
+    start: async () => {
+      running = true;
+    },
     remove,
     exec: async (call: ExecCall) => {
       const code = execs.push({ Cmd: call.Cmd, User: call.User }) === 1 ? firstExitCode : 0;
@@ -56,6 +59,7 @@ function harness(providerName: CliProviderName, firstExitCode = 0) {
       };
     },
     inspect: async () => {
+      if (running) return { State: { Running: true }, Config: { Labels: {} } };
       throw Object.assign(new Error('absent'), { statusCode: 404 });
     },
   };
@@ -94,12 +98,20 @@ function harness(providerName: CliProviderName, firstExitCode = 0) {
   return { open, auth, execs, created, remove };
 }
 
-describe('task terminal of a private-copy CLI', () => {
-  it.each(['claude-code', 'ollama', 'antigravity', 'gemini'] as const)(
-    '%s gets the login volumes read-only and a private copy',
-    async (name) => {
+const SCOPES = ['task', 'repo'] as const;
+
+describe('terminal of a private-copy CLI', () => {
+  it.each(
+    SCOPES.flatMap((scope) =>
+      (['claude-code', 'ollama', 'antigravity', 'gemini'] as const).map(
+        (name) => [scope, name] as const,
+      ),
+    ),
+  )(
+    '%s terminal of %s gets the login volumes read-only and a private copy',
+    async (scope, name) => {
       const { open, auth, execs, created } = harness(name);
-      await open('task');
+      await open(scope);
 
       expect(auth.length).toBeGreaterThan(0);
       const host = created[0]!.HostConfig;
@@ -115,21 +127,37 @@ describe('task terminal of a private-copy CLI', () => {
     },
   );
 
-  it('removes the container and runs nothing else when the copy fails', async () => {
-    const { open, execs, remove } = harness('claude-code', 97);
-    await expect(open('task')).rejects.toThrow('CLI login could not be copied');
-    expect(remove).toHaveBeenCalledExactlyOnceWith({ force: true });
-    expect(execs).toHaveLength(1);
+  it.each(SCOPES)('a reconnect reuses the %s container without copying again', async (scope) => {
+    const { open, execs, created } = harness('claude-code');
+    const first = await open(scope);
+    const before = execs.length;
+    const second = await open(scope);
+
+    expect(first.created).toBe(true);
+    expect(second.created).toBe(false);
+    expect(created).toHaveLength(1);
+    expect(execs.slice(before).some((e) => e.Cmd.join(' ').includes('/haive/private-copy'))).toBe(
+      false,
+    );
   });
+
+  it.each(SCOPES)(
+    'removes the %s container and runs nothing else when the copy fails',
+    async (scope) => {
+      const { open, execs, remove } = harness('claude-code', 97);
+      await expect(open(scope)).rejects.toThrow('CLI login could not be copied');
+      expect(remove).toHaveBeenCalledExactlyOnceWith({ force: true });
+      expect(execs).toHaveLength(1);
+    },
+  );
 });
 
 describe('terminals that keep the writable login volumes', () => {
-  it.each([
-    ['task', 'codex'],
-    ['task', 'grok'],
-    ['task', 'amp'],
-    ['repo', 'claude-code'],
-  ] as const)('%s terminal of %s', async (scope, name) => {
+  it.each(
+    SCOPES.flatMap((scope) =>
+      (['codex', 'grok', 'amp'] as const).map((name) => [scope, name] as const),
+    ),
+  )('%s terminal of %s', async (scope, name) => {
     const { open, auth, execs, created } = harness(name);
     await open(scope);
 
