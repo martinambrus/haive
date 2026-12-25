@@ -138,10 +138,13 @@ export async function loadKbWrites(
     rewritten: [...rewritten],
     add: payloads.flatMap((p) => p.add ?? []),
     remove: payloads.flatMap((p) => p.remove ?? []),
-    moved: payloads.flatMap(({ remove = [], into = [] }) =>
-      remove.flatMap((from) => [into].flat().map((to) => ({ from, to }))),
-    ),
+    moved: payloads.flatMap(movesOf),
   };
+}
+
+/** Where a KB write record says the content of each page it removed went. */
+function movesOf({ remove = [], into = [] }: { remove?: string[]; into?: string | string[] }) {
+  return remove.flatMap((from) => [into].flat().map((to) => ({ from, to })));
 }
 
 /** The earlier onboarding tasks of this task's repository. */
@@ -170,6 +173,21 @@ export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<s
   if (earlier.length === 0) return [];
   const payloads = await loadRecords<{ add?: string[] }>(db, earlier, KB_WRITES_EVENT);
   return payloads.flatMap((p) => p.add ?? []);
+}
+
+/** The moves the earlier onboarding tasks of this task's repository recorded. */
+export async function loadEarlierKbMoves(
+  db: Database,
+  taskId: string,
+): Promise<{ from: string; to: string }[]> {
+  const earlier = await earlierOnboardingTasks(db, taskId);
+  if (earlier.length === 0) return [];
+  const payloads = await loadRecords<{ remove?: string[]; into?: string | string[] }>(
+    db,
+    earlier,
+    KB_WRITES_EVENT,
+  );
+  return payloads.flatMap(movesOf);
 }
 
 export interface SkillWrite {

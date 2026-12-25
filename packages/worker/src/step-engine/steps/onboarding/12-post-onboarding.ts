@@ -66,6 +66,7 @@ import {
   savedSinceCheck,
   newStageEvidence,
   personHeldPaths,
+  withEarlierMoves,
   stageNamed,
   stagedChanges,
   uncommittedOf,
@@ -1450,7 +1451,8 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const byName = [...commitBytes.values()].some((r) => r.writer === undefined);
     const own = new Set(ownFiles);
     const earlierBytes = await loadEarlierCommitBytes(ctx.db, ctx.taskId);
-    const personHeld = personHeldPaths(commitBytes, earlierBytes, evidence.movedTo);
+    const movedTo = await withEarlierMoves(ctx.db, ctx.taskId, evidence.movedTo);
+    const personHeld = personHeldPaths(commitBytes, earlierBytes, movedTo);
     // A path holding a person's edits reads as changed, whatever a record or a run's window says.
     const leftAt = (rel: string): LeftContent | undefined =>
       personHeld.has(rel)

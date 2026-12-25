@@ -1185,6 +1185,21 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(leftOutWarnings(out.warnings).join()).toContain(renamed);
     });
 
+    it('leaves out a page that onboarding recorded folding it into', async () => {
+      await add(notes);
+      running = earlier;
+      await answeredBy(async () => {
+        await add(other, await readFile(join(repo, notes), 'utf8'));
+        await rm(join(repo, notes));
+      }, 'other.md');
+      running = taskId;
+      fake.patch(schema.taskSteps, rows.review, { output: null });
+      await acquire({});
+      const out = await commit();
+      expect(await headText(other)).toBe('# Other\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(other);
+    });
+
     it('leaves out the page this onboarding moves that name into', async () => {
       await add(notes);
       await cancelledRun(() => rename(join(repo, notes), join(repo, renamed)));

@@ -32,6 +32,7 @@ import {
   loadCommitBytes,
   loadEarlierCommitBytes,
   loadEarlierKbAdds,
+  loadEarlierKbMoves,
   loadEarlierKbReviewBaselines,
   loadKbReviewBaselines,
   loadKbWrites,
@@ -242,7 +243,8 @@ export async function personEditedPaths(
   ];
   const evidence = newStageEvidence();
   await readReviewPages(repoPath, db, runs, new Set(), [], evidence);
-  const held = personHeldPaths(own, earlier, evidence.movedTo);
+  const movedTo = await withEarlierMoves(db, taskId, evidence.movedTo);
+  const held = personHeldPaths(own, earlier, movedTo);
   for (const rel of uncommitted) {
     if (!held.has(rel)) {
       const left = records.get(rel);
@@ -273,6 +275,18 @@ export function personHeldPaths(
   const held = marked(own);
   for (const rel of marked(new Map([...earlier, ...own]))) if (!own.has(rel)) held.add(rel);
   return held;
+}
+
+/** `movedTo` with the moves the earlier onboarding tasks of the repository recorded, so what one of
+ *  them marked is followed to where its content went. */
+export async function withEarlierMoves(
+  db: Database,
+  taskId: string,
+  movedTo: ReadonlyMap<string, readonly string[]>,
+): Promise<Map<string, string[]>> {
+  const all = new Map([...movedTo].map(([from, to]) => [from, [...to]]));
+  for (const { from, to } of await loadEarlierKbMoves(db, taskId)) addMove(all, from, to);
+  return all;
 }
 
 export async function inHead(repoPath: string, rel: string): Promise<boolean> {
