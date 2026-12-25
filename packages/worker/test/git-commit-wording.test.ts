@@ -475,32 +475,29 @@ describe.each(sites)('%s commit decisions', (site) => {
     },
   );
 
-  it.runIf(site !== 'run-app').each(['branch', 'tag'])(
-    'a %s named MERGE_HEAD does not stand for a merge',
-    async (kind) => {
-      await command(repo, [kind, 'MERGE_HEAD']);
-      const file =
-        site === 'knowledge trees'
-          ? `${KB_DIR}/entry.md`
-          : site === 'skill sync'
-            ? '.claude/skills/kept/SKILL.md'
-            : 'README.md';
-      if (site !== 'gate 3') await writeFileNoFollow(repo, file, 'changed\n');
-      const head = await command(repo, ['rev-parse', 'HEAD']);
+  it.each(['branch', 'tag'])('a %s named MERGE_HEAD does not stand for a merge', async (kind) => {
+    await command(repo, [kind, 'MERGE_HEAD']);
+    const file =
+      site === 'knowledge trees'
+        ? `${KB_DIR}/entry.md`
+        : site === 'skill sync'
+          ? '.claude/skills/kept/SKILL.md'
+          : 'README.md';
+    if (site !== 'gate 3') await writeFileNoFollow(repo, file, 'changed\n');
+    const head = await command(repo, ['rev-parse', 'HEAD']);
 
-      const out = await apply();
+    const out = await apply();
 
-      if (site === 'gate 3') {
-        expect(out).toMatchObject({ committed: false, message: 'nothing to commit' });
-        expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
-      } else {
-        expect(out).toMatchObject({ committed: true });
-        expect(await command(repo, ['rev-parse', 'HEAD'])).not.toBe(head);
-      }
-    },
-  );
+    if (site === 'gate 3') {
+      expect(out).toMatchObject({ committed: false, message: 'nothing to commit' });
+      expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
+    } else {
+      expect(out).toMatchObject({ committed: true });
+      expect(await command(repo, ['rev-parse', 'HEAD'])).not.toBe(head);
+    }
+  });
 
-  if (site === 'knowledge trees' || site === 'skill sync') {
+  if (site !== 'gate 3') {
     it('holds a commit while a rebase is stopped', async () => {
       await command(repo, ['commit', '-q', '--allow-empty', '-m', 'second']);
       const stopped = await realGitRun(repo, ['rebase', '-x', 'false', 'HEAD~1'], identity);

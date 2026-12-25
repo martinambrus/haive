@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import { describe, expect, it } from 'vitest';
 import { gitCommitStaged, gitStageScopedPaths } from '../src/repo/git-commit.js';
+import { commitGitPreview, gitPreview } from '../src/repo/git-preview.js';
 import { commitRecorded } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 import { gitTemplate } from './support/git-template.js';
 
@@ -287,4 +288,31 @@ describe('a scoped commit holds while a git operation is open', () => {
       expect(await head(repo)).toBe(before);
     },
   );
+});
+
+/** What run-app's Finish does with a preview. */
+async function commitPreviewed(repo: string): Promise<boolean> {
+  const preview = await gitPreview(repo);
+  return commitGitPreview(repo, preview, 'chore: x', GIT_ENV as Record<string, string>);
+}
+
+describe('a pinned preview commit holds while a git operation is open', () => {
+  it.each(HELD)('%s', async (_name, word, start) => {
+    const repo = await fixture();
+    await start(repo);
+    const before = await head(repo);
+    await expect(commitPreviewed(repo)).rejects.toHaveProperty(
+      'message',
+      `Finish or abort the open ${word} before committing session edits.`,
+    );
+    expect(await head(repo)).toBe(before);
+  });
+
+  it.each(['branch', 'tag'])('a %s named MERGE_HEAD is not a merge', async (kind) => {
+    const repo = await fixture();
+    await git(repo, [kind, 'MERGE_HEAD']);
+    const before = await head(repo);
+    expect(await commitPreviewed(repo)).toBe(true);
+    expect(await head(repo)).not.toBe(before);
+  });
 });
