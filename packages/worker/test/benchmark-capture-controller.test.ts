@@ -346,6 +346,7 @@ describe('capture controller', () => {
       'steps/plan/01-plan-build.ts',
       'steps/workflow/08c-code-review.ts',
       'orchestrator/dispatcher.ts',
+      'orchestrator/fork-point-personas.ts',
       'orchestrator/dispatch-decisions.ts',
       'step-engine/dispatch-request.ts',
       'sandbox/mcp-surface.ts',

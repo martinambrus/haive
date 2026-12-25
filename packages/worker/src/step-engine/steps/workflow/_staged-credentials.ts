@@ -4,6 +4,7 @@ import {
   type CredentialCandidate,
 } from '../onboarding/_credential-scan.js';
 import { gitRun, GIT_TIMED_OUT, type GitRunResult } from '../../../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { withStagedIndex } from './_gitlink-registration.js';
@@ -114,7 +115,8 @@ export async function scanStagedCredentials(
     checkCancelled(options.signal);
     // A deletion adds no lines, and a deleted binary would take a probe slot.
     const listArgs = [...args, '--diff-filter=d', '--numstat', '-z'];
-    const listing = await run(workspace, listArgs, options.env, {
+    const env = { ...STORED_OBJECTS_GIT_ENV, ...options.env };
+    const listing = await run(workspace, listArgs, env, {
       maxBuffer: limits.inventoryBytes,
       encoding: 'latin1',
       timeout: Math.max(1, deadline - Date.now()),
@@ -175,7 +177,7 @@ export async function scanStagedCredentials(
         const patch = await run(
           workspace,
           [...args, '--unified=0', '--', `:(top,literal)${file}`],
-          options.env,
+          env,
           {
             maxBuffer: cap,
             encoding: 'latin1',

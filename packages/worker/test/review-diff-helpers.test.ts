@@ -91,6 +91,7 @@ it.each(['EMFILE', 'ENFILE'])(
   'preserves %s at every collector read for host review only',
   async (code) => {
     const normal = vi.mocked(gitExec).getMockImplementation()!;
+    const normalRun = vi.mocked(gitRun).getMockImplementation()!;
     const stages = [
       (args: string[]) => args.includes('status'),
       (args: string[]) => args.includes('merge-base'),
@@ -103,6 +104,9 @@ it.each(['EMFILE', 'ENFILE'])(
       vi.mocked(gitExec).mockImplementation((args, io) =>
         stage(args) ? Promise.reject(error) : normal(args, io),
       );
+      vi.mocked(gitRun).mockImplementation((cwd, args, env, io) =>
+        stage(args) ? Promise.reject(error) : normalRun(cwd, args, env, io),
+      );
       await expect(
         collectImplementationFiles(ctx, '/repo', {
           propagateResourceErrors: true,
@@ -110,6 +114,23 @@ it.each(['EMFILE', 'ENFILE'])(
       ).rejects.toBe(error);
       await expect(collectImplementationFiles(ctx, '/repo')).resolves.toBeDefined();
     }
+  },
+);
+
+// gitRun reports a git it could not start as a result, never as a rejection.
+it.each(['EMFILE', 'ENFILE'])(
+  'preserves %s when git cannot start for the fork point read, for host review only',
+  async (code) => {
+    const normal = vi.mocked(gitRun).getMockImplementation()!;
+    vi.mocked(gitRun).mockImplementation(async (cwd, args, env, io) =>
+      args.includes('merge-base')
+        ? { code: -1, noExit: code, stdout: '', stderr: '' }
+        : normal(cwd, args, env, io),
+    );
+    await expect(
+      collectImplementationFiles(ctx, '/repo', { propagateResourceErrors: true } as never),
+    ).rejects.toMatchObject({ code });
+    await expect(collectImplementationFiles(ctx, '/repo')).resolves.toBeDefined();
   },
 );
 

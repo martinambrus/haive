@@ -18,7 +18,15 @@ vi.mock('@haive/shared/fs-safe', () => ({
   openDirNoFollow: async () => ({ fd: 42, close: h.close }),
   relUnder: () => '.haive/worktrees/task',
 }));
-vi.mock('../src/repo/git-exec.js', () => ({ gitExec: h.git }));
+vi.mock('../src/repo/git-exec.js', () => ({
+  gitExec: h.git,
+  // The fork point is read through gitRun; both doubles record into the one call list.
+  gitRun: async (cwd: string, args: string[], _env: unknown, io: object) => ({
+    code: 0,
+    stderr: '',
+    ...(await h.git(args, { cwd, ...io })),
+  }),
+}));
 vi.mock('../src/step-engine/steps/onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: async (_db: unknown, _task: string, step: string) =>
     step === '01-worktree-setup' ? h.setup() : h.spec(),
@@ -119,7 +127,7 @@ describe('actual-file claim refresh', () => {
     expect(CLAIM_GIT_TIMEOUT_MS).toBe(10_000);
     await refreshClaimActualFiles(ctx, { gitTimeoutMs: 5 });
     expect(h.git.mock.calls.map(([args]) => args)).toEqual([
-      ['merge-base', '--end-of-options', 'HEAD', 'main'],
+      ['--no-optional-locks', 'merge-base', '--end-of-options', 'HEAD', 'refs/heads/main'],
       ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-renames', oid, '--'],
       ['--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z'],
     ]);

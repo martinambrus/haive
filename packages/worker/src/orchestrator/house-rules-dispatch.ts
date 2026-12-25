@@ -7,6 +7,7 @@ import type { GlobalKbErrorClass } from '@haive/shared/global-kb';
 import { TaskCancelledError } from '@haive/shared/step';
 import { gitRun } from '../repo/git-exec.js';
 import { nestedRepositoryHead } from '../repo/nested-repository.js';
+import { forkBaseOf, type ForkBase } from '../repo/task-worktree.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -35,7 +36,7 @@ export const CHANGE_READ_GIT_TIMEOUT_MS = 30_000;
  *  when a read fails: absent is not "unchanged". */
 export async function readChangedFiles(
   tree: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   gitTimeoutMs = CHANGE_READ_GIT_TIMEOUT_MS,
   options: {
     ignoreSubmodules?: 'none';
@@ -154,7 +155,7 @@ export async function readNonFileEntry(
  *  an aborted `signal` throws. */
 export async function changeFingerprint(
   tree: string,
-  baseBranch: string | null,
+  baseBranch: string | ForkBase | null,
   gitTimeoutMs = CHANGE_READ_GIT_TIMEOUT_MS,
   options: { signal?: AbortSignal; limits?: FingerprintLimits } = {},
 ): Promise<string | null> {
@@ -227,8 +228,7 @@ export async function readDispatchChange(
     const tree = await resolveInvocationWorkerTree(db, taskId, worktreeRel);
     if (tree === null) return null;
     const setup = await loadPreviousStepOutput(db, taskId, '01-worktree-setup');
-    const baseBranch = (setup?.output as { baseBranch?: string } | null)?.baseBranch ?? null;
-    return await readChangedFiles(tree, baseBranch);
+    return await readChangedFiles(tree, forkBaseOf(setup?.output));
   } catch (err) {
     log.warn({ err, taskId }, 'could not read the change to scope house rules');
     return null;

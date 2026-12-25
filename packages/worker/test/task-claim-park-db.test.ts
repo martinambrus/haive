@@ -2249,6 +2249,8 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         .set({ resolution: 'supplied_by_holder', filesModified: [] })
         .where(eq(schema.taskDagIssues.dagPlanId, h.plan.id));
       await inCleanTree(async () => {
+        // The tree is real, so the fork point, read through gitRun, must be read for real too.
+        vi.mocked(gitExec.gitRun).mockRestore();
         expect(await phase4ValidateStep.shouldRun!(ctx)).toBe(false);
       });
     } finally {

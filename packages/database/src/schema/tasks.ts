@@ -495,7 +495,7 @@ export const tasks = pgTable(
     budgetCostLimitUsd: numeric('budget_cost_limit_usd', { precision: 12, scale: 4 }),
     /** Reserved for P2.1b enforcement; no writer in P2.1a. */
     budgetParkedAt: timestamp('budget_parked_at'),
-    /** What the checks found when gate 3 committed. Survives step output resets. LAST for parity. */
+    /** What the checks found when gate 3 committed. Survives step output resets. */
     verificationStamp: jsonb('verification_stamp').$type<{
       version: 1;
       round: number;
@@ -515,6 +515,10 @@ export const tasks = pgTable(
       /** Gate signals approved over, with the person's reason. */
       acceptedBlocks?: { signal: string; reason: string }[];
     }>(),
+    /** The base branch and commit the task's branch was forked from, recorded by 01-worktree-setup
+     *  for fork-point reads. LAST for parity. */
+    worktreeBaseBranch: text('worktree_base_branch'),
+    worktreeBaseCommit: text('worktree_base_commit'),
   },
   (table) => [
     index('tasks_user_id_idx').on(table.userId),

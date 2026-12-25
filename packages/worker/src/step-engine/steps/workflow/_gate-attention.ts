@@ -8,6 +8,7 @@ import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { readChangedFiles } from '../../../orchestrator/house-rules-dispatch.js';
+import { forkBaseOf } from '../../../repo/task-worktree.js';
 import type { StepContext } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { code } from './_plan-ops.js';
@@ -140,7 +141,7 @@ export async function loadGateAttention(
         policyUnreadable = true;
       }
     }
-    const args = [setup?.worktreePath ?? ctx.workspacePath, setup?.baseBranch ?? null] as const;
+    const args = [setup?.worktreePath ?? ctx.workspacePath, forkBaseOf(setup)] as const;
     const files =
       options.resolvedBase === undefined
         ? await readChangedFiles(...args)

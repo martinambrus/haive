@@ -286,8 +286,8 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 ### Review
 
 - [Review scope](docs/architecture/review-scope.md): the changed-files collector, line-level
-  scope, DAG review cost, similar sites. `_impl-changes.ts`, `_scope-fence.ts`,
-  `sprintReviewEnabled`.
+  scope, the fork point, DAG review cost, similar sites. `_impl-changes.ts`, `_scope-fence.ts`,
+  `resolveForkPoint`, `sprintReviewEnabled`.
 - [Review findings and waivers](docs/architecture/review-findings.md): dispositions, recurrence,
   fingerprints. `_review-findings.ts`.
 - [Review dimensions](docs/architecture/review-dimensions.md): the 14 dimensions, repository

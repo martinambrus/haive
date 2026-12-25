@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { loadTaskBaseBranch } from '../src/repo/task-worktree.js';
+import { loadTaskBaseBranch, loadTaskForkBase } from '../src/repo/task-worktree.js';
 
 const row = (
   round: number,
@@ -58,5 +58,37 @@ describe('loadTaskBaseBranch', () => {
   );
   it('returns null without a setup row', async () => {
     expect(await loadTaskBaseBranch(db([]), '11111111-1111-4111-8111-111111111111')).toBeNull();
+  });
+});
+
+describe('loadTaskForkBase', () => {
+  const task = '11111111-1111-4111-8111-111111111111';
+  const commit = 'a'.repeat(40);
+  const recorded = (round: number, status: string, baseCommit?: unknown) => ({
+    ...row(round, status, 'main'),
+    output: { baseBranch: 'main', baseCommit },
+  });
+
+  it('carries the commit the latest setup round recorded', async () => {
+    const rows = [recorded(0, 'done', 'b'.repeat(40)), recorded(1, 'done', commit)];
+    expect(await loadTaskForkBase(db(rows), task)).toEqual({ branch: 'main', commit });
+    expect(await loadTaskBaseBranch(db(rows), task)).toBe('main');
+  });
+  it.each([undefined, null, 42])(
+    'answers the branch name alone without a recorded commit: %s',
+    async (baseCommit) => {
+      expect(await loadTaskForkBase(db([recorded(0, 'done', baseCommit)]), task)).toBe('main');
+    },
+  );
+  it('returns null for a skipped latest round or an invalid branch name', async () => {
+    expect(await loadTaskForkBase(db([recorded(0, 'skipped', commit)]), task)).toBeNull();
+    expect(
+      await loadTaskForkBase(
+        db([
+          { ...recorded(0, 'done', commit), output: { baseBranch: '--bad', baseCommit: commit } },
+        ]),
+        task,
+      ),
+    ).toBeNull();
   });
 });

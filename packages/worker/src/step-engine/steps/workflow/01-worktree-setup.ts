@@ -15,6 +15,7 @@ import { relUnder, removeNoFollow } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../../../repo/worktree-permissions.js';
 import { ensureGitExcludeEntry, initGitWorkspace } from '../../../repo/git-init.js';
 import { findBranchClaimant } from '../../../repo/worktree-claims.js';
+import { resolveForkPoint } from '../../../orchestrator/fork-point-personas.js';
 import { carryUntrackedForTask } from '../../../repo/carry-untracked.js';
 import {
   WORKTREE_SUBDIR,
@@ -63,6 +64,8 @@ interface WorktreeApply {
    *  merge the worktree branch back into it (and the safety check can verify the
    *  parent repo is still on it). */
   baseBranch: string;
+  /** The commit of `baseBranch` the branch was forked from, which fork-point reads keep. */
+  baseCommit?: string;
 }
 
 function slugify(input: string): string {
@@ -431,10 +434,20 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         });
         ctx.logger.warn({ worktreePath }, 'removed orphan worktree directory before re-add');
       }
-      const addArgs =
-        branchExists.code === 0
-          ? ['worktree', 'add', worktreePath, branchName]
-          : ['worktree', 'add', '-b', branchName, worktreePath, base];
+      let addArgs = ['worktree', 'add', worktreePath, branchName];
+      if (branchExists.code !== 0) {
+        // A tag named like the base would make the plain name ambiguous.
+        const ref = `refs/heads/${base}`;
+        const local = await gitRun(ctx.repoPath, ['show-ref', '--verify', '--quiet', ref]);
+        addArgs = [
+          'worktree',
+          'add',
+          '-b',
+          branchName,
+          worktreePath,
+          local.code === 0 ? ref : base,
+        ];
+      }
       const result = await gitRun(ctx.repoPath, addArgs);
       if (result.code !== 0) {
         throw new Error(
@@ -447,11 +460,36 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       );
     }
 
+    let baseCommit: string | null;
+    if (!isRegistered && branchExists.code !== 0) {
+      const forked = await gitRun(worktreePath, ['rev-parse', '--verify', 'HEAD']);
+      baseCommit = forked.code === 0 ? forked.stdout.trim() : null;
+    } else {
+      // A branch that already holds work: a Retry keeps what an earlier pass recorded for this
+      // branch and base. Another existing branch picked on Retry has a base of its own.
+      const recorded = await ctx.db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, ctx.taskId),
+        columns: { worktreeBranch: true, worktreeBaseBranch: true, worktreeBaseCommit: true },
+      });
+      const prior =
+        recorded?.worktreeBranch === branchName && recorded.worktreeBaseBranch === base
+          ? (recorded.worktreeBaseCommit ?? null)
+          : null;
+      baseCommit =
+        (await resolveForkPoint(worktreePath, prior ? { branch: base, commit: prior } : base)) ??
+        prior;
+    }
+
     // Durable record for the cancel reaper and a Retry's proposal, written once the worktree exists:
     // a Retry nulls this step's `output`, and either step below can still fail the apply.
     await ctx.db
       .update(schema.tasks)
-      .set({ worktreePath, worktreeBranch: branchName })
+      .set({
+        worktreePath,
+        worktreeBranch: branchName,
+        worktreeBaseBranch: base,
+        worktreeBaseCommit: baseCommit,
+      })
       .where(eq(schema.tasks.id, ctx.taskId));
 
     // `git worktree add` runs as the worker (root in compose), while cli-exec
@@ -475,6 +513,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       sandboxWorktreePath: sandboxWorktree,
       branchName,
       baseBranch: base,
+      ...(baseCommit ? { baseCommit } : {}),
     };
   },
 };

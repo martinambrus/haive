@@ -9,6 +9,7 @@ import {
 } from '../../../orchestrator/house-rules-dispatch.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { stagePathspec } from '../../../repo/git-stage.js';
+import type { ForkBase } from '../../../repo/task-worktree.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { ReopenStepFormError } from '../../step-definition.js';
 import { attentionPath } from './_gate-attention.js';
@@ -39,7 +40,8 @@ export type Gate3TreeLimits = typeof GATE3_TREE_LIMITS;
 const OWN_ARTIFACT = `.haive/${COMMIT_DIFF_ARTIFACT_NAME}`;
 
 export interface Gate3Tree {
-  base: string | null;
+  /** A string when no commit is recorded, and on a form parked before one was carried here. */
+  base: string | ForkBase | null;
   /** Null when the change could not be read at form time: nothing to compare then. */
   fingerprint: string | null;
   /** Path to the first 8 hex of its digest; absent when the change is too large to list. */
@@ -89,7 +91,7 @@ async function readStagedRemovals(workspace: string): Promise<Set<string> | null
 
 async function readDigests(
   workspace: string,
-  base: string | null,
+  base: string | ForkBase | null,
   maxHashBytes: number,
   throwIfCancelled?: () => void,
 ): Promise<Map<string, string> | null> {
@@ -147,7 +149,7 @@ const fingerprintOf = (digests: Map<string, string>) =>
 
 export async function readGate3Tree(
   workspace: string,
-  base: string | null,
+  base: string | ForkBase | null,
   throwIfCancelled?: () => void,
   limits: Gate3TreeLimits = GATE3_TREE_LIMITS,
 ): Promise<Gate3Tree> {

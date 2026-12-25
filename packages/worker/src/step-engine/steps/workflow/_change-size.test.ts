@@ -14,7 +14,15 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
   openDirNoFollow: async () => ({ fd: 123, close: fake.close }),
   readFileNoFollow: fake.read,
 }));
-vi.mock('../../../repo/git-exec.js', () => ({ gitExec: fake.git }));
+vi.mock('../../../repo/git-exec.js', () => ({
+  gitExec: fake.git,
+  // The fork point is read through gitRun; it answers as the same double, without the flag.
+  gitRun: async (cwd: string, args: string[], _env: unknown, io: object) => ({
+    code: 0,
+    stderr: '',
+    ...(await fake.git(args.slice(1), { cwd, ...io })),
+  }),
+}));
 vi.mock('./_impl-changes.js', () => ({
   collectImplementationFiles: fake.collect,
   collectChangeSet: fake.collect,

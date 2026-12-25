@@ -64,7 +64,7 @@ import type { HouseRulesStamp } from '@haive/shared/global-kb';
 import { lspDispatchState } from '../lsp/configured-lsp.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
-import { loadTaskBaseBranch } from '../repo/task-worktree.js';
+import { loadTaskForkBase } from '../repo/task-worktree.js';
 import { readForkPointPersonas } from './fork-point-personas.js';
 import {
   MAX_PERSONA_BODY_BYTES,
@@ -670,7 +670,7 @@ async function resolveForkPointPersonas(
     return null;
   }
   const workerTree = await resolveInvocationWorkerTree(db, taskId, resolved.worktreeRel);
-  const baseBranch = workerTree === null ? null : await loadTaskBaseBranch(db, taskId);
+  const baseBranch = workerTree === null ? null : await loadTaskForkBase(db, taskId);
   if (workerTree === null || baseBranch === null) return null;
   const mask = await resolvePersonaMaskPolicy(db, taskId, workerTree);
   if (mask === null) return null;
