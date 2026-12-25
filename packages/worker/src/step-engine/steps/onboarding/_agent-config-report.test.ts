@@ -810,11 +810,16 @@ describe('agent config report', () => {
     ['query without scheme', (t) => `hooks.example.com/x?sig=${t}`, 'hooks.example.com'],
     ['query with a pipe', (t) => `api.example.com/v1?sig=${t}|sh`, 'api.example.com [withheld]'],
     ['ftp before a pipe', (t) => `ftp://host.example/${t}|sh`, '[withheld]|sh'],
-    ['file before a redirect', (t) => `file:///${t}>out`, '[withheld]>out'],
-    ['ssh before a chain', (t) => `ssh://git@host.example/${t}&&sh`, '[withheld]&&sh'],
+    ['ssh before a chain', (t) => `ssh://git@host.example/${t}&&bash`, '[withheld]&&bash'],
     ['JSON-escaped ftp', (t) => `ftp:\\/\\/host.example\\/${t};sh`, '[withheld];sh'],
     ['ftp before a substitution', (t) => `ftp://host.example/${t}$(id)`, '[withheld]$(id)'],
-    ['glued ftp', (t) => `ftp://a.example|ftp://b.example/${t}`, '[withheld]|[withheld]'],
+    ['two commands', (t) => `ftp://host.example/${t}|tee;sh`, '[withheld]|tee;sh'],
+    ['quoted', (t) => `'ftp://host.example/${t}'|python3`, "'[withheld]'|python3"],
+    ['bracketed', (t) => `(ftp://host.example/${t}|sh)`, '([withheld]|sh)'],
+    ['unreadable-port HTTP', () => 'http://host.example:8080;sh', '[withheld];sh'],
+    ['redirected', (t) => `file:///${t}>out`, '[withheld] [withheld]'],
+    ['glued ftp', (t) => `ftp://a.example|ftp://b.example/${t}`, '[withheld] [withheld]'],
+    ['command-like', (t) => `ftp://host.example/|sh${t}`, '[withheld] [withheld]'],
   ];
 
   it.each(urlForms)('T905 cuts a %s URL in MCP args', (_name, arg, shown) => {
@@ -840,38 +845,66 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
   });
 
-  // What follows shell syntax in these can be part of a secret, so none of the URL shows.
+  // What follows shell syntax can be part of a secret, so none of it shows.
   it.each([
     ['a braced JDBC password', (t: string) => `jdbc:sqlserver://h.example;user=sa;password={${t}}`],
     ['a password property with a pipe', (t: string) => `sqlserver://h.example;uid=sa;pwd=a|${t}`],
-    ['an indexed property', (t: string) => `sqlserver://h.example;pass[0]=a|${t}`],
-    ['a braced segment', (t: string) => `sqlserver://h.example;{${t}}`],
     ['a query', (t: string) => `wss://host.example/ws?sig=a|${t}`],
-    ['a fragment', (t: string) => `ftp://host.example/x#a;${t}`],
+    ['a path', (t: string) => `redis://host.example/a;${t}`],
     ['a password holding a slash', (t: string) => `redis://:ab/cd|${t}@host.example:6379`],
-    ['a password holding a question mark', (t: string) => `redis://:ab?cd<${t}@host.example/0`],
-  ])('T905 withholds the whole non-HTTP URL with %s', (_name, make) => {
+    ['userinfo holding a command', (t: string) => `ftp://ab|sh${t}@host.example/0`],
+  ])('T905 shows nothing of a non-HTTP URL with %s', (_name, make) => {
     const token = hexToken();
     const report = mcpArgs([make(token)]);
-    expect(shownArgs(report).replace('jdbc:', '')).toBe('[withheld]');
+    expect(shownArgs(report).replace('jdbc:', '')).toBe('[withheld] [withheld]');
     expect(JSON.stringify(report)).not.toContain(token);
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
-  it.each([
-    ['a non-HTTP path', ';', 'redis://host.example/VALUE', '[withheld]'],
-    ['a mailto address', ';', 'mailto:VALUE', '[withheld]'],
-    ['an HTTP path', ' ', 'https://host.example/VALUE', 'https://host.example'],
-  ])('T905 replaces an env value the URL cut would split in %s', (_name, joint, url, shown) => {
-    const [head, tail] = [hexToken(), hexToken()];
-    const value = `${head}${joint}${tail}`;
+  it('T905 marks an env URL repeated in args, not every withheld URL', () => {
+    const value = `ftp://host.example/${hexToken()};x`;
     const report = extractAgentConfigReport([
       input('.mcp.json', {
-        mcpServers: { demo: { cwd: url.replace('VALUE', value), env: { KEY: value } } },
+        mcpServers: {
+          demo: { command: 'node', args: ['ssh://other.example/a;b'], env: { URL: value } },
+        },
       }),
     ]);
-    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).cwd).toBe(shown);
-    expect(JSON.stringify(report)).not.toContain(tail);
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).args).toBe('[withheld] [withheld]');
+  });
+
+  type Overlap = [string, (p: string, t: string) => [Record<string, string>, string], string];
+  const overlaps: Overlap[] = [
+    [
+      'a value holding shell syntax in userinfo',
+      (p, t) => [{ PW: `ab;${p}` }, `deploy:ab;${p}@db.example.com/p?k=${t}`],
+      'db.example.com [withheld]',
+    ],
+    [
+      'a value holding shell syntax in a path',
+      (p, t) => [{ PW: `ab;${p}` }, `api.example.com/ab;${p}/x?sig=${t}`],
+      'api.example.com [withheld]',
+    ],
+    [
+      'a value holding the scheme',
+      (p, t) => [{ DB: `sqlserver://h.example;db=${p}` }, `sqlserver://h.example;db=${p};pwd=${t}`],
+      '[withheld] [withheld]',
+    ],
+    [
+      'two overlapping values',
+      (p, t) => [{ A: `Bearer ${p}`, B: `${p}${t}` }, `Bearer ${p}${t}`],
+      '[env value]',
+    ],
+  ];
+
+  it.each(overlaps)('T905 shows no secret with %s', (_name, make, shown) => {
+    const token = hexToken();
+    const [env, arg] = make(randomBytes(8).toString('hex'), token);
+    const report = extractAgentConfigReport([
+      input('.mcp.json', { mcpServers: { demo: { command: 'node', args: [arg], env } } }),
+    ]);
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).args).toBe(shown);
+    expect(JSON.stringify(report)).not.toContain(token);
   });
 
   it('T905 withholds non-HTTP userinfo that holds shell syntax', () => {
@@ -880,7 +913,7 @@ describe('agent config report', () => {
     const report = extractAgentConfigReport([
       input('.mcp.json', { mcpServers: { demo: { cwd: url } } }),
     ]);
-    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).cwd).toBe('[withheld]');
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).cwd).toBe('[withheld] [withheld]');
     for (const sink of [report.entries, agentConfigReportForm(report)])
       expect(JSON.stringify(sink)).not.toContain(token);
   });
@@ -897,16 +930,31 @@ describe('agent config report', () => {
     expect(shownArgs(mcpArgs([arg]))).toBe(arg);
   });
 
-  it.each([';a:', '(a.io/', 'a.', '//a.', '\\/', ';ftp://', 'ftp://a;', ';a@', ';a', 'ftp://a|'])(
-    'T905 returns on a long adversarial argument of repeated %s',
-    (part) => {
-      const token = hexToken();
-      const long = part.repeat(Math.ceil(160_000 / part.length));
-      const report = mcpArgs([`//host.example/${token}`, long]);
-      expect(shownArgs(report).startsWith('//host.example\\u000a')).toBe(true);
-      expect(JSON.stringify(report)).not.toContain(token);
-    },
-  );
+  it.each([
+    ';a:',
+    '(a.io/',
+    'a.',
+    '//a.',
+    '\\/',
+    ';ftp://',
+    'ftp://a;',
+    ';a@',
+    ';a',
+    'ftp://a|',
+    ';sh',
+    'ftp://a)',
+  ])('T905 returns on a long adversarial argument of repeated %s', (part) => {
+    const token = hexToken();
+    const long = part.repeat(Math.ceil(160_000 / part.length));
+    const report = mcpArgs([`//host.example/${token}`, long]);
+    expect(shownArgs(report).startsWith('//host.example\\u000a')).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(token);
+  });
+
+  it('T905 returns on a long run of closing brackets before a glued command', () => {
+    const report = mcpArgs([`ftp://a.example/${')'.repeat(160_000)}x|sh`]);
+    expect(shownArgs(report)).toBe('[withheld]|sh');
+  }, 5_000);
 
   const mcpDetail = (definition: unknown) => {
     const report = extractAgentConfigReport([
@@ -946,6 +994,35 @@ describe('agent config report', () => {
       for (const sink of [report.entries, agentConfigReportForm(report)])
         expect(JSON.stringify(sink).toLowerCase()).not.toContain(token);
     }
+  });
+
+  it('T905 searches a long url only around its host for env values', () => {
+    const env = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`K${i}`, hexToken()]));
+    const report = extractAgentConfigReport([
+      input('.mcp.json', {
+        mcpServers: {
+          long: { url: `https://host.example.com/${'a'.repeat(240_000)}`, env },
+          next: { command: 'echo kept' },
+        },
+      }),
+    ]);
+    expect(report.notes).toEqual([]);
+    expect(JSON.parse(entries(report, 'mcp')[1]!.detail).command).toBe('echo kept');
+  });
+
+  it('T905 replays an IPv6 host with an env value inside its brackets', () => {
+    const hex = randomBytes(4).toString('hex');
+    const value = `${hex.slice(0, 4)}:${hex.slice(4)}`;
+    const url = `http://[fd00:${value}::1]/x`;
+    const { report, detail } = mcpDetail({
+      command: 'node',
+      args: [url],
+      url,
+      env: { HOOK: value },
+    });
+    expect(detail.args).toBe('http://[fd00:[env value]::1]');
+    expect(detail.url).toBe('http://[fd00:[env value]::1]');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
   it('T905 hides every env value written in the MCP url host', () => {
