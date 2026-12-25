@@ -271,8 +271,9 @@ A file that keeps changing therefore blocks the commit until it stops; the notic
 
 What counts is what `git add -A` would stage: the paths of `git status` read with the `stageAllArgs`
 pathspec (`stagePathspec`), unioned with the files changed since the fork point (`readChangedFiles`,
-the same union as the stamps), both with `--ignore-submodules=none`, since the add stages a submodule
-HEAD move that `submodule.<name>.ignore` hides from status. Each path counts by what it is: a regular
+the same union as the stamps). Neither passes `--ignore-submodules=none`: git 2.56 (the worker image's)
+does not stage a submodule HEAD move that `submodule.<name>.ignore = all` hides, so neither does this
+read (git 2.43 did stage it; measured in the worker image, 2026-12-25). Each path counts by what it is: a regular
 file by its size, bytes and owner execute bit (the only mode git records), a link by its target
 (never followed), a nested checkout by its HEAD, which is all the add records of it. A nested
 checkout whose HEAD cannot be read is marked unread rather than making the change unknown. Files are

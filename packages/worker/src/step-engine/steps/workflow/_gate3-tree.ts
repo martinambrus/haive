@@ -95,7 +95,6 @@ async function readDigests(
 ): Promise<Map<string, string> | null> {
   const changed = await readChangedFiles(workspace, base, CHANGE_READ_GIT_TIMEOUT_MS, {
     pathspec: stagePathspec(),
-    ignoreSubmodules: 'none',
   });
   if (changed === null) return null;
   const removed = await readStagedRemovals(workspace);
