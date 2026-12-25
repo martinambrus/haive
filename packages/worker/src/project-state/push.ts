@@ -30,6 +30,7 @@ import { commitHaiveProjections, type HaiveProjectionCommit } from './commit.js'
 import { readStateFiles } from './sync.js';
 import { reviewWatermarkOrder } from './review-watermarks.js';
 import { lockProjectState, writeProjectStateColumn, refuseReleasedCheckout } from './write.js';
+import { withProjectStateTurn } from './turn.js';
 
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 const FALLBACK_IDENTITY = {
@@ -40,16 +41,35 @@ const FALLBACK_IDENTITY = {
 };
 
 /** Only push boundaries call this. The ordinary observer still writes without committing.
- * The journaled writer imports unseen source bytes and retains its column/task/reset fences. */
-export async function prepareProjectStatePush(
+ * The record is flushed, then `commit` carries it into the push, under one turn of this repository:
+ * another push of it neither writes under the flush nor leaves its journal in front of the commit,
+ * and reads the column only once this one has stored it. */
+export function runProjectStatePush<T>(
   db: Database,
   args: {
     repositoryId: string | null;
     sourcePath: string;
     taskId?: string;
   },
+  commit: () => Promise<T>,
+): Promise<T> {
+  const { repositoryId } = args;
+  if (!repositoryId) return commit();
+  return withProjectStateTurn(repositoryId, async () => {
+    await flushProjectState(db, { ...args, repositoryId });
+    return commit();
+  });
+}
+
+/** The journaled writer imports unseen source bytes and retains its column/task/reset fences. */
+async function flushProjectState(
+  db: Database,
+  args: {
+    repositoryId: string;
+    sourcePath: string;
+    taskId?: string;
+  },
 ): Promise<void> {
-  if (!args.repositoryId) return;
   const [repo] = await db
     .select()
     .from(schema.repositories)

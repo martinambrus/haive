@@ -40,7 +40,10 @@ const h: { db: unknown; head: string } & Record<Hook, Mock> = vi.hoisted(() => (
 export { h };
 
 vi.mock('../../src/project-state/push.js', () => ({
-  prepareProjectStatePush: h.prepareProjectState,
+  runProjectStatePush: async (db: unknown, args: unknown, commit: () => Promise<unknown>) => {
+    await h.prepareProjectState(db, args);
+    return commit();
+  },
   commitProjectStatePush: h.commitProjectState,
 }));
 vi.mock('../../src/db.js', () => ({ getDb: () => h.db }));

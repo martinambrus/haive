@@ -61,7 +61,7 @@ import {
 import { resolveHaiveProjectionConflicts } from '../plan/projection-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import {
-  prepareProjectStatePush,
+  runProjectStatePush,
   commitProjectStatePush,
   projectionPushIdentity,
 } from '../project-state/push.js';
@@ -523,11 +523,6 @@ async function reachDone(
   // Idempotent on re-entry: a completed push reports "up-to-date".
   if (state.pushAfterMerge && !state.pushed) {
     const pushRepositoryId = await taskRepositoryId(db, params.taskId);
-    await prepareProjectStatePush(db, {
-      repositoryId: pushRepositoryId,
-      sourcePath: ctx.repoPath,
-      taskId: ctx.taskId,
-    });
     const pushIdentity = await projectionPushIdentity(db, ctx.userId, pushRepositoryId);
     const pushing: MergeResolveState = {
       ...state,
@@ -535,29 +530,34 @@ async function reachDone(
       merged: true,
       mergedAt: state.mergedAt ?? new Date().toISOString(),
     };
-    const sha = await inMergeDir(db, current, params, state.mergeDir, async (tx) => {
-      await saveMergeState(tx, current.id, pushing);
-      // A pushing retry can outlive its transient base worktree. Recreate it from the
-      // already-landed base ref before carrying newly dirty state into that branch.
-      if (
-        state.mode === 'cross-branch' &&
-        !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, state.mergeDir)))
-      )
-        await ensureBaseWorktree(ctx, state.mergeDir, state.baseBranch);
-      await commitProjectStatePush(tx, {
-        repositoryId: pushRepositoryId,
-        sourcePath: ctx.repoPath,
-        targetPath: state.mergeDir,
-        identity: pushIdentity,
-        taskId: ctx.taskId,
-      });
-      const tip = await gitRun(ctx.repoPath, [
-        'rev-parse',
-        '--verify',
-        `refs/heads/${state.baseBranch}^{commit}`,
-      ]);
-      return tip.code === 0 ? tip.stdout.trim() : undefined;
-    });
+    const sha = await runProjectStatePush(
+      db,
+      { repositoryId: pushRepositoryId, sourcePath: ctx.repoPath, taskId: ctx.taskId },
+      () =>
+        inMergeDir(db, current, params, state.mergeDir, async (tx) => {
+          await saveMergeState(tx, current.id, pushing);
+          // A pushing retry can outlive its transient base worktree. Recreate it from the
+          // already-landed base ref before carrying newly dirty state into that branch.
+          if (
+            state.mode === 'cross-branch' &&
+            !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, state.mergeDir)))
+          )
+            await ensureBaseWorktree(ctx, state.mergeDir, state.baseBranch);
+          await commitProjectStatePush(tx, {
+            repositoryId: pushRepositoryId,
+            sourcePath: ctx.repoPath,
+            targetPath: state.mergeDir,
+            identity: pushIdentity,
+            taskId: ctx.taskId,
+          });
+          const tip = await gitRun(ctx.repoPath, [
+            'rev-parse',
+            '--verify',
+            `refs/heads/${state.baseBranch}^{commit}`,
+          ]);
+          return tip.code === 0 ? tip.stdout.trim() : undefined;
+        }),
+    );
     if (!sha) {
       return haltFailed(
         db,

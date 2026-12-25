@@ -1383,6 +1383,20 @@ state commit before its push. Onboarding 12, upgrade 03 and the rollback's 05 de
 their origin is usable; Push remains an explicit opt-in. An absent or unreadable origin preserves the existing
 no-push outcome and warning behavior, and no-history repositories keep their initial-commit form.
 
+**One push of a repository runs at a time, flush and commit together** (`runProjectStatePush`,
+`withProjectStateTurn` in `project-state/turn.ts`; in memory, one worker per install). A record write
+commits its journal before it writes files, and any writer that finds a journal recovers it as
+abandoned. MEASURED with two `create_pr` submits of one repository: the second compared the column
+it had read with the one the first had just stored ("settings changed"), the first lost its live
+journal to the second the same way, and a commit that met the other's journal refused as "held by
+pending write". Every record refresh takes the same turn (`refreshProjectStateOutcome`: the dirty
+record sweep, a move's re-sync, the Save haive data flush), and so does the checkout watcher's
+recovery, since any of them could recover a push's live journal. No refusal changed: each
+is still judged once, on what the push reads inside its turn. A turn is never waited for inside a
+transaction, so the rebuild's replacement refresh, which runs inside its publication transaction,
+takes none. The writer steps (onboarding 12, upgrade apply 02 and rollback 04) take none either: one
+that writes in the same instant as a push can still fail one of the two, and a Retry clears it.
+
 `project-state/push.ts` uses the existing project-state, task-creation and plan locks, refuses an
 undo journal, a dirty revision, a root claim, an open Git operation or an unanswered record question,
 and uses `commitHaiveProjections`' exact-name private-index commit. The merge resolver commits
