@@ -108,6 +108,44 @@ async function collectLegacyMoves(repoPath: string, plan: StagePlan): Promise<vo
   }
 }
 
+/** The skill files 09_5 wrote (`skills` is its output) and 09_5b rewrote, each dir's index, and
+ *  what the repair rewrote where. Ids and slugs are as persisted: a caller staging them checks. */
+export function writtenSkillPaths(
+  skills: unknown,
+  repair: { output: unknown; detect: unknown } | null,
+): { files: string[]; readmes: string[]; repairDirs: string[]; repaired: string[] } {
+  const files = new Set<string>();
+  const readmes = new Set<string>();
+  for (const w of list(field(skills, 'written'))) {
+    const id = field(w, 'id');
+    if (typeof id !== 'string' || !isSkillPathId(id)) continue;
+    const slugs = strings(field(w, 'subSkillSlugs'));
+    for (const dir of filterCatalogSkillDirs(strings(field(w, 'mirroredDirs')))) {
+      readmes.add(`${dir}/README.md`);
+      files.add(`${dir}/${id}/SKILL.md`);
+      for (const slug of slugs) files.add(`${dir}/${id}/sub-skills/${slug}.md`);
+    }
+  }
+
+  const repaired = strings(field(repair?.output, 'repaired')).filter(isSkillPathId);
+  let repairDirs: string[] = [];
+  if (repaired.length > 0) {
+    const targets = filterCatalogSkillDirs(strings(field(repair?.detect, 'skillTargetDirs')));
+    repairDirs = Array.isArray(field(repair?.detect, 'skillTargetDirs'))
+      ? targets
+      : [DEFAULT_SKILLS_DIR];
+    for (const dir of repairDirs) {
+      readmes.add(`${dir}/README.md`);
+      for (const id of repaired) {
+        const slugs = strings(field(field(repair?.output, 'repairedSubSkillSlugs'), id));
+        files.add(`${dir}/${id}/SKILL.md`);
+        for (const s of slugs) files.add(`${dir}/${id}/sub-skills/${s}.md`);
+      }
+    }
+  }
+  return { files: [...files], readmes: [...readmes], repairDirs, repaired };
+}
+
 /** The repair clears a skill's whole directory, so every file HEAD tracks under it that is gone
  *  from the disk was dropped by it, whichever step wrote it. */
 async function collectRepairRemovals(
@@ -160,15 +198,98 @@ async function collectEarlierPages(
   }
 }
 
+export interface ReviewRun {
+  /** The KB pages and hashes when the run was dispatched. */
+  baseline: Record<string, string>;
+  /** When the run was live, in epoch ms; null when the worker did not measure its end. */
+  window: { from: number; to: number } | null;
+  exitCode: number | null;
+  errorMessage: string | null;
+}
+
 /** The KB pages a 09_3 agent run changed, for a run that failed or was cancelled before apply
  *  could record them: a page that differs from the run's baseline and was last written while the
- *  run was live. Only a run whose end the worker measured (`durationMs`) counts: a restart stamps
- *  `endedAt` at boot, so its window would take in edits made while the worker was down. A deleted
+ *  run was live. Only a run whose end the worker measured (`durationMs`) has a window: a restart
+ *  stamps `endedAt` at boot, so it would take in edits made while the worker was down. A deleted
  *  page has no write time: it is taken from a failed run only when the next dispatch's baseline
  *  already lacks it, which narrows the deletion to the time before that dispatch, and nothing says
  *  it was moved: no page that baseline changed holds its bytes, the run wrote every changed page
- *  still standing as that baseline saw it, and one edited since is committed too. Called after
- *  every other write is in `add`, since that last condition reads it. */
+ *  still standing as that baseline saw it, and one edited since is committed too. A rename keeps
+ *  the write time, so it is read from the change time of the new name: the same bytes under a name
+ *  the baseline lacked, for a page of Haive's (in `add`, or tracked in HEAD) that is gone. `runs`
+ *  are oldest first, `add` holds every other write, since the conditions above read it, and only
+ *  what these runs add and remove is returned. */
+export function decideReviewPages({
+  runs,
+  current,
+  times,
+  add,
+  tracked,
+}: {
+  runs: readonly ReviewRun[];
+  current: Record<string, string>;
+  times: Record<string, { mtimeMs: number; ctimeMs: number }>;
+  add: ReadonlySet<string>;
+  tracked: ReadonlySet<string>;
+}): { add: string[]; remove: string[] } {
+  const added = new Set(add);
+  const remove = new Set<string>();
+  const renamed = new Set<string>();
+  const stampedIn = (
+    window: { from: number; to: number },
+    rel: string,
+    stamp: 'mtimeMs' | 'ctimeMs',
+  ): boolean => {
+    const at = times[rel]?.[stamp];
+    return at !== undefined && at >= window.from && at <= window.to;
+  };
+  for (const { baseline, window } of runs) {
+    if (!window) continue;
+    for (const [rel, hash] of Object.entries(current)) {
+      if (baseline[rel] !== hash && stampedIn(window, rel, 'mtimeMs')) added.add(rel);
+    }
+    const gone = Object.keys(baseline)
+      .filter((rel) => !(rel in current))
+      .sort();
+    for (const rel of Object.keys(current).sort()) {
+      if (rel in baseline || !stampedIn(window, rel, 'ctimeMs')) continue;
+      const at = gone.findIndex(
+        (old) => baseline[old] === current[rel] && (added.has(old) || tracked.has(old)),
+      );
+      if (at < 0) continue;
+      const old = gone.splice(at, 1)[0]!;
+      added.add(rel);
+      remove.add(old);
+      renamed.add(rel);
+    }
+  }
+  for (const [i, { baseline, window, exitCode, errorMessage }] of runs.entries()) {
+    // Only a failed run: apply records a successful one's deletions, and where apply never ran
+    // one is missed rather than guessed.
+    const next = runs[i + 1]?.baseline;
+    if (!window || !next || (exitCode === 0 && !errorMessage)) continue;
+    const moved = new Set(Object.entries(next).flatMap(([r, h]) => (baseline[r] === h ? [] : [h])));
+    // A page changed before the next dispatch that the run did not write may be where a removed
+    // one went, edited since the move (a move keeps its write time). One edited since that
+    // dispatch keeps no write time from the run either, so the removal waits for it to be
+    // committed.
+    let unexplained = false;
+    for (const [rel, hash] of Object.entries(next)) {
+      if (baseline[rel] === hash || !(rel in current) || renamed.has(rel)) continue;
+      if (current[rel] === hash ? stampedIn(window, rel, 'mtimeMs') : added.has(rel)) continue;
+      unexplained = true;
+      break;
+    }
+    if (unexplained) continue;
+    for (const [rel, hash] of Object.entries(baseline)) {
+      if (!(rel in next) && !moved.has(hash)) remove.add(rel);
+    }
+  }
+  return { add: [...added].filter((rel) => !add.has(rel)), remove: [...remove] };
+}
+
+/** Reads what `decideReviewPages` needs and merges its answer into `add` and `remove`. Called
+ *  after every other write is in `add`. */
 async function collectReviewPages(
   repoPath: string,
   db: Database,
@@ -180,7 +301,7 @@ async function collectReviewPages(
   const baselines = await loadKbReviewBaselines(db, taskId);
   if (baselines.length === 0) return;
   try {
-    const runs = await db
+    const invocations = await db
       .select({
         id: schema.cliInvocations.id,
         startedAt: schema.cliInvocations.startedAt,
@@ -197,51 +318,45 @@ async function collectReviewPages(
         ),
       );
     const current = await snapshotKnowledgeBase(repoPath);
-    const measured = baselines.map(({ invocationId }) => {
-      const run = runs.find((r) => r.id === invocationId);
-      const from = run?.startedAt;
-      const to = run?.endedAt;
-      return run && from && to && run.durationMs !== null ? { run, from, to } : null;
-    });
-    const writtenIn = async (window: { from: Date; to: Date }, rel: string): Promise<boolean> => {
+    const times: Record<string, { mtimeMs: number; ctimeMs: number }> = {};
+    for (const rel of Object.keys(current)) {
       const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
-      const written = entry?.stats.mtimeMs;
-      return (
-        written !== undefined && written >= window.from.getTime() && written <= window.to.getTime()
-      );
-    };
-    for (const [i, { baseline }] of baselines.entries()) {
-      const window = measured[i];
-      if (!window) continue;
-      for (const [rel, hash] of Object.entries(current)) {
-        if (baseline[rel] !== hash && (await writtenIn(window, rel))) add.add(rel);
-      }
+      if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
     }
-    for (const [i, { baseline }] of baselines.entries()) {
-      const window = measured[i];
-      // Only a failed run: apply records a successful one's deletions, and where apply never ran
-      // one is missed rather than guessed.
-      const next = baselines[i + 1]?.baseline;
-      if (!window || !next || (window.run.exitCode === 0 && !window.run.errorMessage)) continue;
-      const moved = new Set(
-        Object.entries(next).flatMap(([r, h]) => (baseline[r] === h ? [] : [h])),
-      );
-      // A page changed before the next dispatch that the run did not write may be where a removed
-      // one went, edited since the move (a move keeps its write time). One edited since that
-      // dispatch keeps no write time from the run either, so the removal waits for it to be
-      // committed.
-      let unexplained = false;
-      for (const [rel, hash] of Object.entries(next)) {
-        if (baseline[rel] === hash || !(rel in current)) continue;
-        if (current[rel] === hash ? await writtenIn(window, rel) : add.has(rel)) continue;
-        unexplained = true;
-        break;
-      }
-      if (unexplained) continue;
-      for (const [rel, hash] of Object.entries(baseline)) {
-        if (!(rel in next) && !moved.has(hash)) remove.add(rel);
-      }
+    const tree = await gitRun(repoPath, [
+      'ls-tree',
+      '-r',
+      '-z',
+      '--name-only',
+      'HEAD',
+      '--',
+      KB_DIR,
+    ]);
+    if (gitGaveNoAnswer(tree)) {
+      throw new Error(`could not list ${KB_DIR} in HEAD: git gave no answer`);
     }
+    const decided = decideReviewPages({
+      runs: baselines.map(({ invocationId, baseline }) => {
+        const run = invocations.find((r) => r.id === invocationId);
+        const from = run?.startedAt;
+        const to = run?.endedAt;
+        return {
+          baseline,
+          window:
+            run && from && to && run.durationMs !== null
+              ? { from: from.getTime(), to: to.getTime() }
+              : null,
+          exitCode: run?.exitCode ?? null,
+          errorMessage: run?.errorMessage ?? null,
+        };
+      }),
+      current,
+      times,
+      add,
+      tracked: new Set(tree.code === 0 ? tree.stdout.split('\0') : []),
+    });
+    for (const rel of decided.add) add.add(rel);
+    for (const rel of decided.remove) remove.add(rel);
   } catch (err) {
     warnings.push(`knowledge base review edits were not checked: ${safeErrorMessage(err)}`);
   }
@@ -321,36 +436,12 @@ export async function collectOnboardingStagePaths(
   await collectReviewPages(repoPath, db, taskId, add, remove, warnings);
 
   const skills = await stepOutput('09_5-skill-generation');
-  const skillDirs = new Set<string>();
-  for (const w of list(field(skills, 'written'))) {
-    const id = field(w, 'id');
-    if (typeof id !== 'string' || !isSkillPathId(id)) continue;
-    const slugs = strings(field(w, 'subSkillSlugs'));
-    for (const dir of filterCatalogSkillDirs(strings(field(w, 'mirroredDirs')))) {
-      skillDirs.add(dir);
-      add.add(`${dir}/${id}/SKILL.md`);
-      for (const slug of slugs) add.add(`${dir}/${id}/sub-skills/${slug}.md`);
-    }
-  }
-  for (const dir of skillDirs) add.add(`${dir}/README.md`);
-
   const repair = await loadPreviousStepOutput(db, taskId, '09_5b-skill-repair');
-  const repaired = strings(field(repair?.output, 'repaired')).filter(isSkillPathId);
+  const written = writtenSkillPaths(skills, repair);
+  for (const rel of [...written.files, ...written.readmes]) add.add(rel);
   const repairRoots = new Set<string>();
-  if (repaired.length > 0) {
-    const targets = filterCatalogSkillDirs(strings(field(repair?.detect, 'skillTargetDirs')));
-    const repairDirs = Array.isArray(field(repair?.detect, 'skillTargetDirs'))
-      ? targets
-      : [DEFAULT_SKILLS_DIR];
-    for (const dir of repairDirs) {
-      add.add(`${dir}/README.md`);
-      for (const id of repaired) {
-        repairRoots.add(`${dir}/${id}`);
-        const slugs = strings(field(field(repair?.output, 'repairedSubSkillSlugs'), id));
-        add.add(`${dir}/${id}/SKILL.md`);
-        for (const s of slugs) add.add(`${dir}/${id}/sub-skills/${s}.md`);
-      }
-    }
+  for (const dir of written.repairDirs) {
+    for (const id of written.repaired) repairRoots.add(`${dir}/${id}`);
   }
 
   // Also what an earlier run of 09_5 or 09_5b wrote before a Retry nulled its output.
@@ -519,6 +610,9 @@ export async function commitRecorded(
     /** Held-directory cwd for Git, kept open by the caller through this operation. */
     gitCwd?: string;
     expectedHead?: string;
+    /** Names to put back to the parent's entry once staged: git reads each file again after any
+     *  check made on it. */
+    putBack?: (index: { GIT_INDEX_FILE: string }) => Promise<string[]>;
     repairUnchangedIndex?: boolean;
     waitForIndexRetry?: (ms: number) => Promise<void>;
   } = {},
@@ -584,7 +678,8 @@ export async function commitRecorded(
       )
         recreated.push(rel);
     }
-    const strays = [...children, ...turned, ...recreated];
+    const refused = (await options.putBack?.(temp)) ?? [];
+    const strays = [...children, ...turned, ...recreated, ...refused];
     if (strays.length > 0) {
       await run(
         parent !== ''
