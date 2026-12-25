@@ -1700,7 +1700,7 @@ PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 
 ### T927 · FNF[onboarding-record] · onboarding artifact rows and stage list leftovers found by T923
 
-status: open · open 2026-12-25 · kind: fix bundle · found: T923 driver (code read; items 1-3 connected, 4-6 not reproduced) · priority: P4 · ships after T923
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T09:01Z · last: 2026-12-25T09:01Z · (item 2 first, then 3, 7 and 1, each reproduced on main; 4-6 only if reproduced; agreed with TASKS_01) · was: open 2026-12-25 · kind: fix bundle · found: T923 driver (code read; items 1-3 connected, 4-6 not reproduced) · priority: P4 · ships after T923
 
 Paths under `packages/worker/src/step-engine/steps/`; all PRE-EXISTING against main or the T911/T920 stack:
 
