@@ -674,3 +674,112 @@ describe('admin page: gate signals card', () => {
     },
   );
 });
+
+describe('admin page: a refused setting read', () => {
+  const CONCURRENCY = '/admin/config/concurrency';
+  const STREAM_LOG = '/admin/config/cli-stream-log-retention';
+  const PROMPTS = '/admin/config/cli-prompt-retention';
+  const CLAUDE = '/admin/config/claude-project-settings-protection';
+
+  const refuse = (path: string, message: string, status = 500) => {
+    net.getRefused[path] = { status, body: { error: message } };
+  };
+
+  function openTab(view: Renderer, key: string): void {
+    nav.search = `?tab=${key}`;
+    view.draw();
+  }
+
+  function cardTitled(view: Renderer, title: string): Host | undefined {
+    const heading = findAll(
+      view.tree(),
+      (host) => /^h\d$/.test(host.tag) && textOf(host) === title,
+    )[0];
+    return heading?.parent?.parent ?? undefined;
+  }
+
+  async function retry(view: Renderer, title: string): Promise<void> {
+    const button = buttons(view.tree(), /^retry$/i, cardTitled(view, title)!)[0]!;
+    net.calls = [];
+    fire.click(button);
+    for (let i = 0; i < 5; i += 1) await view.flush();
+  }
+
+  const inputOf = (view: Renderer, title: string) =>
+    findAll(cardTitled(view, title)!, (host) => host.tag === 'input')[0]!;
+
+  it('hides only the card whose value was not read, and says why', async () => {
+    refuse(CONCURRENCY, 'concurrency is down');
+    const view = await mount({ enabled: true });
+    openTab(view, 'capacity');
+    expect(cardTitled(view, 'Per-task agent cap')).toBeDefined();
+    const failed = cardTitled(view, 'Performance')!;
+    expect(textOf(failed)).toContain('concurrency is down');
+    expect(buttons(view.tree(), /^save/i, failed)).toHaveLength(0);
+    expect(textOf(view.tree())).toContain('Performance could not be loaded: concurrency is down');
+    openTab(view, 'execution');
+    expect(cardTitled(view, 'Mid-run steering')).toBeDefined();
+  });
+
+  it('retries only the refused read and keeps unsaved input elsewhere', async () => {
+    refuse(CONCURRENCY, 'concurrency is down');
+    const view = await mount({ enabled: true });
+    openTab(view, 'capacity');
+    fire.type(inputOf(view, 'Per-task agent cap'), '9');
+    view.draw();
+    delete net.getRefused[CONCURRENCY];
+    await retry(view, 'Performance');
+    expect(net.calls).toEqual([{ method: 'GET', path: CONCURRENCY, body: undefined }]);
+    expect(valueOf(inputOf(view, 'Performance'))).toBe('0');
+    expect(valueOf(inputOf(view, 'Per-task agent cap'))).toBe('9');
+    expect(textOf(view.tree())).not.toContain('concurrency is down');
+  });
+
+  it.each([
+    [STREAM_LOG, 'CLI transcript retention', /Prompts \(days/, /Transcripts \(days/],
+    [PROMPTS, 'CLI prompt retention', /Transcripts \(days/, /Prompts \(days/],
+  ])('keeps the other retention half when %s is refused', async (path, title, shown, hidden) => {
+    refuse(path, 'retention is down');
+    const view = await mount({ enabled: true });
+    openTab(view, 'data');
+    const card = cardTitled(view, 'CLI text retention')!;
+    expect(textOf(card)).toMatch(shown);
+    expect(textOf(card)).not.toMatch(hidden);
+    expect(buttons(view.tree(), /^save/i, card)).toHaveLength(1);
+    expect(textOf(cardTitled(view, title)!)).toContain('retention is down');
+  });
+
+  it('keeps the Gemini protection switch when the Claude read is refused', async () => {
+    refuse(CLAUDE, 'claude is down');
+    const view = await mount({ enabled: true });
+    openTab(view, 'execution');
+    const card = cardTitled(view, 'CLI project settings protection')!;
+    expect(textOf(card)).toContain('Gemini project settings protection: Enabled');
+    expect(textOf(card)).not.toContain('Claude project settings protection:');
+    expect(textOf(cardTitled(view, 'Claude project settings protection')!)).toContain(
+      'claude is down',
+    );
+  });
+
+  it('says admin access is required, with no retry, when the reads are forbidden', async () => {
+    for (const path of [...Object.keys(GETS), CUSTOM_TOOLS_PATH]) refuse(path, 'Forbidden', 403);
+    const view = await mount({ enabled: true });
+    openTab(view, 'capacity');
+    expect(textOf(view.tree())).toContain('Admin access required');
+    expect(buttons(view.tree(), /^retry$/i)).toHaveLength(0);
+  });
+
+  it('keeps a refused save visible after another card is retried', async () => {
+    refuse(CONCURRENCY, 'concurrency is down');
+    net.refused['/admin/config/steering'] = 'steering save refused';
+    const view = await mount({ enabled: true });
+    openTab(view, 'execution');
+    fire.check(switchOf(cardTitled(view, 'Mid-run steering')!, /./)!, false);
+    for (let i = 0; i < 3; i += 1) await view.flush();
+    expect(textOf(view.tree())).toContain('steering save refused');
+    openTab(view, 'capacity');
+    delete net.getRefused[CONCURRENCY];
+    await retry(view, 'Performance');
+    expect(textOf(view.tree())).toContain('steering save refused');
+  });
+});
