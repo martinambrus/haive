@@ -266,16 +266,16 @@ too: a name staged as anything but git's form of the checked bytes goes back to 
 removals waiting on it. A by-name rules file 07 never considered, such as a person's CLAUDE.md when no
 Claude-family CLI is maintained, is not staged either. A task whose 07 recorded nothing is from before
 the records, and what no step recorded is staged by name, as before.
-09_5 and 09_5b record each skill they write
+09_5 and 09_5b record each skill they write, per destination and also when a later write fails
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
-09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names,
-so one gone from every destination is reported missing, unless it was written before a Regenerate,
-which replaced the library. 09_5b rebuilds the README from the skills on
-disk that the commit will hold: what HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and
-every one where there is no repository, since 12 then commits the whole tree. The record also carries
-the hashes of what was written, by which 12 checks it and the reset claims it
-([Onboarding reset](onboarding-reset.md)).
+09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names, so
+one gone from every destination is reported missing, unless it was written before a Regenerate, which
+replaced the library. 09_5b rebuilds the README from the skills on disk that the commit will hold: what
+HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and every one where there is no repository,
+since 12 then commits the whole tree. A skill a person has edited since it was written stays listed,
+while 12 leaves it out and names it. The record also carries the hashes of what was written, by which 12
+checks it and the reset claims it ([Onboarding reset](onboarding-reset.md)).
 A file an agent writes without reporting it stays uncommitted, also when it rewrites one 07 wrote. The commit is built
 in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real

@@ -150,6 +150,52 @@ export async function recordSkillWrite(ctx: StepContext, write: SkillWrite): Pro
   );
 }
 
+/** Writes a skill into one destination and records what landed there, also when a later write
+ *  throws: 12 commits a skill file only while it holds what a record says, and the reset claims by
+ *  it. */
+export async function writeSkillMirror(
+  ctx: StepContext,
+  dir: string,
+  skill: {
+    id: string;
+    description: string;
+    skillMd: string;
+    subs: readonly { slug: string; content: string }[];
+    repaired?: boolean;
+  },
+): Promise<void> {
+  const root = [...dir.split('/').filter((p) => p.length > 0), skill.id].join('/');
+  const hash = (text: string) => sha256Hex(normalizeContent(text));
+  const landed: { slug: string; content: string }[] = [];
+  let wrote = false;
+  try {
+    // `createParents` replaces both `mkdir`s, which is also why the sub-skill loop needs no length
+    // guard of its own: it cannot create an empty `sub-skills/`.
+    await writeFileNoFollow(ctx.repoPath, `${root}/SKILL.md`, skill.skillMd, {
+      createParents: true,
+    });
+    wrote = true;
+    for (const sub of skill.subs) {
+      await writeFileNoFollow(ctx.repoPath, `${root}/sub-skills/${sub.slug}.md`, sub.content, {
+        createParents: true,
+      });
+      landed.push(sub);
+    }
+  } finally {
+    if (wrote) {
+      await recordSkillWrite(ctx, {
+        dirs: [dir],
+        id: skill.id,
+        slugs: landed.map((sub) => sub.slug),
+        description: skill.description,
+        skillHash: hash(skill.skillMd),
+        subSkillHashes: Object.fromEntries(landed.map((sub) => [sub.slug, hash(sub.content)])),
+        ...(skill.repaired ? { repaired: true } : {}),
+      });
+    }
+  }
+}
+
 export async function loadSkillWrites(
   db: Database,
   taskId: string,

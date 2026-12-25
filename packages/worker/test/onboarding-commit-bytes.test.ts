@@ -633,6 +633,20 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(await headText(rel)).toContain('broken');
     });
 
+    it('commits what a skill step wrote before it failed', async () => {
+      await generateSkills([skill('a')]);
+      save(rows.skills, null);
+      // The Retry writes .claude, then fails on .gemini's sub-skill.
+      const blocked = join(repo, '.gemini/skills/a/sub-skills');
+      await rm(blocked, { recursive: true });
+      await writeFile(blocked, 'not a directory');
+      await expect(generateSkills([{ ...skill('a'), description: 'rewritten' }])).rejects.toThrow();
+      const out = await commit();
+      for (const dir of SKILL_DIRS)
+        expect(await headText(`${dir}/a/SKILL.md`)).toContain('rewritten');
+      expect(leftOutWarnings(out.warnings).join()).not.toContain('SKILL.md');
+    });
+
     it.each(['SKILL.md', 'sub-skills/new.md'])(
       'keeps what a repair removed while its %s cannot be committed',
       async (edited) => {

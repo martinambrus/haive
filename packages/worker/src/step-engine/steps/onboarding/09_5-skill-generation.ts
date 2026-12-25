@@ -3,7 +3,6 @@ import {
   lstatNoFollow,
   readdirNoFollow,
   readTextNoFollow,
-  writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
@@ -21,7 +20,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, recordSkillWrite, writeNoted } from './_stage-record.js';
+import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { extractFencedJsonObjects, parseJsonLoose } from '../_fenced-json.js';
 import { yamlScalar } from '../_yaml-scalar.js';
@@ -1416,25 +1415,13 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       let primaryPath = '';
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
-        // `createParents` replaces both `mkdir`s, which is also why the sub-skill loop no longer
-        // needs its own length guard — it was there to avoid creating an empty `sub-skills/`.
-        const skillRel = [...parts, entry.id].join('/');
-        const filePath = path.join(ctx.repoPath, skillRel, 'SKILL.md');
-        await writeFileNoFollow(ctx.repoPath, `${skillRel}/SKILL.md`, skillMd, {
-          createParents: true,
+        await writeSkillMirror(ctx, targetDir, {
+          id: entry.id,
+          description: entry.description,
+          skillMd,
+          subs: renderedSubs,
         });
-        if (!primaryPath) primaryPath = filePath;
-
-        for (const rs of renderedSubs) {
-          await writeFileNoFollow(
-            ctx.repoPath,
-            `${skillRel}/sub-skills/${rs.slug}.md`,
-            rs.content,
-            {
-              createParents: true,
-            },
-          );
-        }
+        if (!primaryPath) primaryPath = path.join(ctx.repoPath, ...parts, entry.id, 'SKILL.md');
       }
 
       // Hashed from the strings that were just written, which every mirror dir received
@@ -1443,15 +1430,6 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       const subHashes = Object.fromEntries(
         renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
       );
-      await recordSkillWrite(ctx, {
-        dirs: targetDirs,
-        id: entry.id,
-        slugs: renderedSubs.map((rs) => rs.slug),
-        description: entry.description,
-        skillHash,
-        subSkillHashes: subHashes,
-      });
-
       newSubSkills += renderedSubs.length;
       skillHashes[entry.id] = skillHash;
       if (renderedSubs.length > 0) skillSubSkillHashes[entry.id] = subHashes;
