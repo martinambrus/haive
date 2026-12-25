@@ -1779,7 +1779,7 @@ status: open 2026-12-25 · kind: design · found: T811 driver (TASKS_02, PR 1656
 
 ### T905 · FNF[agent-config-url] · agent-config report: URLs it still shows, and one plain-text note
 
-status: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T00:12Z · last: 2026-12-25T00:12Z · (fixing items 2-5; item 1 to be parked unless a narrow cut of query values and userinfo keeps commands readable) · was: open 2026-12-25 · kind: fix · found: T841/T842 driver (TASKS_02, PR 1657) · priority: P4
 
 In `worker/src/step-engine/steps/onboarding/_agent-config-report.ts`, all PRE-EXISTING:
 
