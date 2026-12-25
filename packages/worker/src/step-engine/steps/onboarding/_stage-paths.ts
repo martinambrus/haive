@@ -23,9 +23,13 @@ import {
   gitOperationMarker,
   gitOperationWord,
 } from '../../../repo/git-operation.js';
+import { gitWorkspaceStatus, requireUsableGit } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
 import {
+  heldCommitBytes,
+  isPersonEdits,
   loadAgentMoves,
+  loadCommitBytes,
   loadEarlierCommitBytes,
   loadEarlierKbAdds,
   loadEarlierKbReviewBaselines,
@@ -162,6 +166,103 @@ async function fileHoldsHead(repoPath: string, rel: string, headRel: string): Pr
     () => null,
   );
   return read !== null && !read.truncated && headHolds(repoPath, headRel, read.data);
+}
+
+/** The paths git tracks under `specs` with no uncommitted change. Status says nothing of a file
+ *  inside a submodule or nested repository, so only a path this repository tracks is one. */
+async function trackedClean(repoPath: string, specs: readonly string[]): Promise<Set<string>> {
+  const options = { cwd: repoPath, maxBuffer: GIT_MAX_BUFFER };
+  const listed = await gitExec(['ls-files', '-z', '--', ...specs], options);
+  const clean = new Set(listed.stdout.split('\0').filter((p) => p.length > 0));
+  const { stdout } = await gitExec(
+    ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=no', '--', ...specs],
+    options,
+  );
+  const fields = stdout.split('\0');
+  for (let i = 0; i < fields.length; i += 1) {
+    const entry = fields[i]!;
+    if (!entry) continue;
+    clean.delete(entry.slice(3));
+    // A rename or copy is followed by the path it came from.
+    if (/[RC]/.test(entry.slice(0, 2))) clean.delete(fields[(i += 1)] ?? '');
+  }
+  return clean;
+}
+
+/** The paths not proven tracked and unchanged, all of them when git gives no answer. */
+export async function uncommittedOf(repoPath: string, paths: readonly string[]): Promise<string[]> {
+  const all = [...paths];
+  if (all.length === 0) return all;
+  try {
+    if (!(await requireUsableGit(repoPath))) return all;
+    const clean = await trackedClean(repoPath, literal(all));
+    return all.filter((rel) => !clean.has(rel));
+  } catch {
+    return all;
+  }
+}
+
+/** The legacy knowledge files git holds as they are, read before 08 moves them: one that is not
+ *  among them takes a person's uncommitted edits with it. Null where there is no repository. */
+export async function cleanLegacyFiles(repoPath: string): Promise<Set<string> | null> {
+  try {
+    if (!(await requireUsableGit(repoPath))) return null;
+    const specs = literal(LEGACY_KNOWLEDGE_MIGRATIONS.map(({ from }) => from));
+    return await trackedClean(repoPath, specs);
+  } catch {
+    return new Set();
+  }
+}
+
+/** The files among `rels` holding what a person left uncommitted: not what git has, not what a
+ *  record says onboarding left there, and not what a 09_3 run's time window proves a run wrote. A
+ *  step asks before it writes, so what it adds never takes the person's edits into the commit. None
+ *  where there is no repository, since the first commit there takes the whole tree. */
+export async function personEditedPaths(
+  db: Database,
+  taskId: string,
+  repoPath: string,
+  rels: readonly string[],
+): Promise<Set<string>> {
+  const edited = new Set<string>();
+  if ((await gitWorkspaceStatus(repoPath)) === 'absent') return edited;
+  const files: string[] = [];
+  for (const rel of new Set(rels)) {
+    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+    if (entry?.kind === 'file') files.push(rel);
+  }
+  const uncommitted = await uncommittedOf(repoPath, files);
+  if (uncommitted.length === 0) return edited;
+  const records = new Map([
+    ...(await loadEarlierCommitBytes(db, taskId)),
+    ...(await loadCommitBytes(db, taskId)),
+  ]);
+  const runs = [
+    ...(await loadEarlierKbReviewBaselines(db, taskId)),
+    ...(await loadKbReviewBaselines(db, taskId)),
+  ];
+  const evidence = newStageEvidence();
+  await readReviewPages(repoPath, db, runs, new Set(), [], evidence);
+  for (const rel of uncommitted) {
+    const left = records.get(rel);
+    if (!isPersonEdits(left)) {
+      if (left && (await heldCommitBytes(repoPath, rel, left)) !== null) continue;
+      if (evidence.proven.has(rel)) continue;
+    }
+    edited.add(rel);
+  }
+  return edited;
+}
+
+/** The paths a record says carry a person's edits, and wherever their content went. */
+export function personHeldPaths(
+  records: ReadonlyMap<string, LeftContent>,
+  movedTo: ReadonlyMap<string, readonly string[]>,
+): Set<string> {
+  const held = new Set([...records].filter(([, left]) => isPersonEdits(left)).map(([rel]) => rel));
+  // A Set walks what is added while it is walked, so every chain of moves is followed.
+  for (const rel of held) for (const to of movedTo.get(rel) ?? []) held.add(to);
+  return held;
 }
 
 export async function inHead(repoPath: string, rel: string): Promise<boolean> {

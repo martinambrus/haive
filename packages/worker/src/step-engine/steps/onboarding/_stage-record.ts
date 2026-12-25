@@ -481,16 +481,18 @@ export async function recordCommitBytes(
   );
 }
 
-/** Write a file and note its bytes, so 12 commits it only while it holds them. */
+/** Write a file and note its bytes, so 12 commits it only while it holds them. `personEdits` says
+ *  what was written carries a person's edits, so 12 leaves the file out. */
 export async function writeNoted(
   ctx: StepContext,
   rel: string,
   content: string,
   writer: CommitWriter,
   mode: 'replace-atomic' | 'create-exclusive' = 'replace-atomic',
+  personEdits = false,
 ): Promise<void> {
   await writeFileNoFollow(ctx.repoPath, rel, content, { mode, createParents: true });
-  await recordCommitBytes(ctx, rel, commitBytesOf(content), writer);
+  await recordCommitBytes(ctx, rel, personEdits ? PERSON_EDITS : commitBytesOf(content), writer);
 }
 
 /** Record a file a step moved or had written for it, as it stands. */

@@ -65,8 +65,10 @@ import {
   inHead,
   savedSinceCheck,
   newStageEvidence,
+  personHeldPaths,
   stageNamed,
   stagedChanges,
+  uncommittedOf,
   waitingOnLeftOut,
   writtenSkillPaths,
   type StageEvidence,
@@ -78,6 +80,7 @@ import {
   holdsContent,
   loadCommitBytes,
   loadGeneratedWrites,
+  PERSON_EDITS,
   type LeftContent,
 } from './_stage-record.js';
 import {
@@ -208,6 +211,44 @@ async function uncommittedOf(repoPath: string, paths: readonly string[]): Promis
   } catch {
     return all;
   }
+}
+
+/** The names among `names` staged as something other than git's form of the bytes their check
+ *  passed on, so saved since. Where the index already holds CRLF, git stages the bytes as they are. */
+async function savedSinceCheck(
+  repoPath: string,
+  names: readonly string[],
+  checked: ReadonlyMap<string, Buffer>,
+  index: { GIT_INDEX_FILE: string },
+): Promise<string[]> {
+  const verify = names.filter((rel) => checked.has(rel));
+  if (verify.length === 0) return [];
+  const { stdout } = await gitExec(['ls-files', '-s', '-z', '--', ...literal(verify)], {
+    cwd: repoPath,
+    env: index,
+    maxBuffer: GIT_MAX_BUFFER,
+  });
+  const saved: string[] = [];
+  for (const line of stdout.split('\0')) {
+    const tab = line.indexOf('\t');
+    const rel = line.slice(tab + 1);
+    const bytes = tab < 0 ? undefined : checked.get(rel);
+    if (!bytes) continue;
+    const oid = line.split(' ')[1]!;
+    const asIs = createHash(oid.length === 64 ? 'sha256' : 'sha1')
+      .update(`blob ${bytes.length}\0`)
+      .update(bytes)
+      .digest('hex');
+    if (asIs === oid) continue;
+    const converted = await gitRun(repoPath, ['hash-object', `--path=${rel}`, '--stdin'], index, {
+      input: bytes,
+    });
+    if (converted.code !== 0) {
+      throw new Error(`could not hash ${rel}: ${converted.stderr.trim()}`);
+    }
+    if (converted.stdout.trim() !== oid) saved.push(rel);
+  }
+  return saved;
 }
 
 function firstTen(paths: readonly string[]): string {
@@ -1407,8 +1448,12 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     const commitBytes = await loadCommitBytes(ctx.db, ctx.taskId);
     const byName = [...commitBytes.values()].some((r) => r.writer === undefined);
     const own = new Set(ownFiles);
+    const personHeld = personHeldPaths(commitBytes, evidence.movedTo);
+    // A path holding a person's edits reads as changed, whatever a record or a run's window says.
     const leftAt = (rel: string): LeftContent | undefined =>
-      evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel);
+      personHeld.has(rel)
+        ? PERSON_EDITS
+        : (evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel));
     const changed: string[] = [];
     const checked = new Map<string, Buffer>();
     const existingPaths: string[] = [];
@@ -1424,17 +1469,22 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     }
     // A removal has nothing on disk to name, and only while the path is still absent.
     const gone: string[] = [];
+    const personRemovals: string[] = [];
     for (const rel of plan.remove) {
       if (leftAsIs.has(rel)) continue;
-      if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null)
-        gone.push(rel);
+      if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) !== null) continue;
+      // A page holding a person's edits that a step removed stays in the repository, so no commit
+      // drops it unseen.
+      if (personHeld.has(rel) && (await inHead(ctx.repoPath, rel))) personRemovals.push(rel);
+      else gone.push(rel);
     }
     // Nor is content dropped that went to a file left out: its removal, or a write over its old
     // place, waits for that file.
     const unready = await uncommittedOf(ctx.repoPath, changed);
     const lost = await lostDestinations(ctx.repoPath, evidence, new Set(existingPaths), leftAt);
-    const blocked = [...unready, ...lost];
+    const blocked = [...unready, ...lost, ...personRemovals];
     const held = await heldBack(ctx.repoPath, gone, existingPaths, evidence, blocked);
+    for (const rel of personRemovals) held.removals.set(rel, rel);
     const removedPaths = gone.filter((rel) => !held.removals.has(rel));
     const addedPaths = existingPaths.filter((rel) => !held.writes.has(rel));
 

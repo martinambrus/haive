@@ -907,6 +907,8 @@ describe('12 commits what each writing step left (T933)', () => {
   const source = '.claude/knowledge_base/old-guide.md';
   const moved = `${KB}/legacy/old-guide.md`;
   const slot = `${KB}/old-guide.md`;
+  const other = `${KB}/other.md`;
+  const notes = `${KB}/legacy-notes.md`;
   const notRemoved = (warnings: string[]) =>
     warnings.filter((w) => w.startsWith('Not removed')).join();
 
@@ -959,6 +961,144 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(files).not.toContain(moved);
       expect(await headText(slot)).toBe('# Ours\n');
       expect(notRemoved(out.warnings)).toContain(source);
+    });
+  });
+
+  describe("a page holding a person's uncommitted edits before a step wrote it (T939)", () => {
+    const update = (path: string, mergedFrom?: string[]) => ({
+      updates: [
+        {
+          path,
+          title: 'Notes',
+          sections: [{ heading: 'Overview', body: 'Improved.' }],
+          sourceFiles: [],
+          ...(mergedFrom ? { mergedFrom } : {}),
+        },
+      ],
+    });
+
+    it.each([
+      {
+        case: 'a tracked page',
+        rel: other,
+        arrange: () => add(other),
+        head: '# Other\n',
+      },
+      {
+        case: 'a page git never tracked',
+        rel: `${KB}/mine.md`,
+        arrange: () => put(repo, `${KB}/mine.md`, '# Mine\n'),
+        head: null,
+      },
+    ])('09_3 appends to $case and it is left out', async (c) => {
+      await c.arrange();
+      await answer(c.rel.slice(KB.length + 1));
+      const out = await commit();
+      if (c.head === null) expect(await headFiles()).not.toContain(c.rel);
+      else expect(await headText(c.rel)).toBe(c.head);
+      expect(leftOutWarnings(out.warnings).join()).toContain(c.rel);
+    });
+
+    it('09_3 appends to a clean page and it is committed', async () => {
+      await add(other, 'committed before the step');
+      await commitAll('mine');
+      await answer('other.md');
+      const out = await commit();
+      expect(await headText(other)).toContain('Because.');
+      expect(await headText(other)).toContain('committed before the step');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    it('08 updates the page and it is left out', async () => {
+      await add(notes);
+      await acquire(update('legacy-notes.md'));
+      const out = await commit();
+      expect(await headText(notes)).toBe('# Legacy notes\n\nKept.\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(notes);
+    });
+
+    it('08 moves the page, leaving the new one out and the old one in the repository', async () => {
+      await add(notes);
+      await acquire({ placements: [{ path: 'legacy-notes.md', canonical: 'ARCHITECTURE' }] });
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/ARCHITECTURE.md`);
+      expect(files).toContain(notes);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/ARCHITECTURE.md`);
+      expect(notRemoved(out.warnings)).toContain(notes);
+    });
+
+    it('08 moves a legacy knowledge file holding them, and the move waits', async () => {
+      await add(source);
+      await knowledgeAcquisitionStep.detect!(ctx(rows.knowledge));
+      await acquire({});
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(slot);
+      expect(files).toContain(source);
+      expect(leftOutWarnings(out.warnings).join()).toContain(slot);
+      expect(notRemoved(out.warnings)).toContain(source);
+    });
+
+    it('08 folds a legacy file holding them into a page, and the page is left out', async () => {
+      await put(repo, slot, '# Ours\n');
+      await commitAll('a page at the canonical slot');
+      await add(source);
+      await knowledgeAcquisitionStep.detect!(ctx(rows.knowledge));
+      await acquire(update('old-guide.md', ['legacy/old-guide.md']));
+      const out = await commit();
+      expect(await headText(slot)).toBe('# Ours\n');
+      expect(await headFiles()).toContain(source);
+      expect(leftOutWarnings(out.warnings).join()).toContain(slot);
+    });
+
+    it('a 09_3 run edits the page and it is left out', async () => {
+      await add(other);
+      await answeredBy(() => add(other, 'the run wrote this'), 'other.md');
+      const out = await commit();
+      expect(await headText(other)).toBe('# Other\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(other);
+    });
+
+    it('a 09_3 run edits a page 08 wrote and they changed since, and it is left out', async () => {
+      await acquire({ entries: [page('deploy-notes')] }, ['deploy-notes']);
+      await add(`${KB}/deploy-notes.md`);
+      await answeredBy(() => add(`${KB}/deploy-notes.md`, 'the run wrote this'), 'deploy-notes.md');
+      const out = await commit();
+      expect(await headFiles()).not.toContain(`${KB}/deploy-notes.md`);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/deploy-notes.md`);
+    });
+
+    it('a 09_3 run renames the page, leaving the new one out and the old one', async () => {
+      await add(notes);
+      await answeredBy(() => rename(join(repo, notes), join(repo, KB, 'notes.md')), 'notes.md');
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/notes.md`);
+      expect(files).toContain(notes);
+      expect(notRemoved(out.warnings)).toContain(notes);
+    });
+
+    it('a failed 09_3 run edits the page and it is left out', async () => {
+      await add(other);
+      const failed = await dispatch(liveWindow());
+      await add(other, 'the run wrote this');
+      fake.patch(schema.cliInvocations, failed.invocationId, { endedAt: new Date() });
+      await commit();
+      expect(await headText(other)).toBe('# Other\n');
+    });
+
+    it('a 09_3 run edits the index they changed since 08 rebuilt it, and it is left out', async () => {
+      await acquire({});
+      const index = `${KB}/INDEX.md`;
+      await add(index);
+      await answeredBy(async () => {
+        await add(index, 'the run listed this');
+        await add(other, 'the run wrote this');
+      }, 'other.md');
+      await commit();
+      expect(await headFiles()).not.toContain(index);
+      expect(await headText(other)).toContain('the run wrote this');
     });
   });
 });

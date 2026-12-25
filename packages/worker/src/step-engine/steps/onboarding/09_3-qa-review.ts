@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { FormField, FormSchema } from '@haive/shared';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
@@ -5,7 +6,14 @@ import { loadPreviousStepOutput } from './_helpers.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { applyKbWrites, sanitizeKbRelPath, type KbWrite } from './_kb-write.js';
 import { handOverKnowledgeBase, snapshotKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbReviewBaseline, recordKbWrites, recordLeftBytes } from './_stage-record.js';
+import {
+  PERSON_EDITS,
+  recordCommitBytes,
+  recordKbReviewBaseline,
+  recordKbWrites,
+  recordLeftBytes,
+} from './_stage-record.js';
+import { personEditedPaths } from './_stage-paths.js';
 import { updateOwnedStep } from '../../step-ownership.js';
 import type { KnowledgeQaResolveApply } from './09_2-qa-resolve.js';
 
@@ -49,6 +57,8 @@ interface UnansweredItem {
 export interface QaReviewDetect {
   /** Captured after this dispatch wins, before its agent can edit any KB page. */
   kbBefore?: Record<string, string>;
+  /** The pages that held a person's uncommitted edits when the agent was dispatched. */
+  kbPersonEdits?: string[];
   reviewable: ReviewItem[];
   unanswered: UnansweredItem[];
   /** Proposed writes for the agent's own questions (source `user`) — written
@@ -380,7 +390,11 @@ async function verifiedAgentWrites(
   // Before any check can fail: a Retry's baseline already holds these edits.
   // A removed page may have gone into any page the agent changed.
   await recordKbWrites(ctx, { add: changed, remove: removed, into: changed, over });
-  for (const rel of changed) await recordLeftBytes(ctx, rel, '09_3');
+  // A page marked at dispatch stays a person's, whatever the run wrote into it.
+  const marked = new Set(detected.kbPersonEdits);
+  for (const rel of changed) {
+    if (!marked.has(rel)) await recordLeftBytes(ctx, rel, '09_3');
+  }
   const summary = parseQaReviewOutput(raw);
   const normalize = (rel: string): string => {
     const check = sanitizeKbRelPath(rel);
@@ -517,6 +531,14 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
       await handOverKnowledgeBase(ctx.repoPath);
       const d = detected as QaReviewDetect;
       d.kbBefore = await snapshotKnowledgeBase(ctx.repoPath);
+      // Marked before the agent runs, the index included: what it writes into a page holding a
+      // person's uncommitted edits does not make them part of the commit.
+      const edited = await personEditedPaths(ctx.db, ctx.taskId, ctx.repoPath, [
+        ...Object.keys(d.kbBefore),
+        `${KB_DIR}/INDEX.md`,
+      ]);
+      d.kbPersonEdits = [...edited];
+      for (const rel of edited) await recordCommitBytes(ctx, rel, PERSON_EDITS, '09_3');
       if (invocationId) await recordKbReviewBaseline(ctx, invocationId, d.kbBefore);
       ctx.throwIfCancelled();
       await updateOwnedStep(ctx.db, ctx.taskStepId, { detectOutput: d });
@@ -547,13 +569,24 @@ export const knowledgeQaReviewStep: StepDefinition<QaReviewDetect, QaReviewApply
     // Deterministic writes: confirmed code-derived proposals + agent-question
     // answers (source user). Confirmed kb-derived answers are already in the KB.
     const deterministicWrites: KbWrite[] = [...review.confirmedWrites, ...detected.passthrough];
+    // Read before the appends: a page already holding a person's uncommitted edits stays out.
+    const edited = await personEditedPaths(
+      ctx.db,
+      ctx.taskId,
+      ctx.repoPath,
+      deterministicWrites.flatMap((write) => {
+        const check = sanitizeKbRelPath(write.relPath);
+        return check.ok ? [posix.join(KB_DIR, check.normalized)] : [];
+      }),
+    );
     const { written, skipped } = await applyKbWrites(
       ctx.repoPath,
       deterministicWrites,
       new Date().toISOString(),
       async (relPath) => {
         await recordKbWrites(ctx, { add: [relPath] });
-        await recordLeftBytes(ctx, relPath, '09_3');
+        if (edited.has(relPath)) await recordCommitBytes(ctx, relPath, PERSON_EDITS, '09_3');
+        else await recordLeftBytes(ctx, relPath, '09_3');
       },
     );
 

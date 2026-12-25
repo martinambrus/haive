@@ -252,9 +252,17 @@ the files it finds current, 01_5's `.ripgreprc`, 08's pages, `INDEX.md` and lega
 pages 09_3's agent changed and its appends, and 09_5's and 09_5b's READMEs. A skill file is checked
 against the hashes its `onboarding.skill_writes` record carries, so a change of whitespace or line
 endings alone passes. The latest record of a path decides. A page a 09_3 run's window proves it left
-(the rules above, and `INDEX.md` by its write time) decides over any record, so a failed run's changes
-are committed as it left them, and a page of an earlier onboarding is checked against that task's
-record. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
+(the rules above, and `INDEX.md` by its write time) decides over any record but that of a person's
+edits (below), so a failed run's changes are committed as it left them, and a page of an earlier
+onboarding is checked against that task's record. A step that writes into a knowledge page first asks
+whether it holds a person's uncommitted edits (`personEditedPaths`): git reports it uncommitted or
+untracked, and it holds neither what a record of this or an earlier onboarding says was left there nor
+what a 09_3 run's window proves it wrote. 08 asks before its updates and placements, 09_3 before its
+agent runs (the index included) and before its appends, and 08's legacy move asks git about the source
+before moving it (`cleanLegacyFiles`). Such a page is recorded as holding their edits (`PERSON_EDITS`,
+which no file holds), so 12 leaves it out and names it. Wherever its content went (a placement, merge
+or rename) stays out too, and the page it came from is not removed from the repository. A run a
+restart ended has no window, so to the next run a page it changed is a person's. That is a separate record from `generated_writes`, which the reset and the artifact rows read as
 Haive's own writing. A file 07 found current keeps an earlier record unless it is exactly this run's
 render or an earlier write, and a block 07 appends to or rewrites in `AGENTS.md` or a rules file is
 recorded only when the file it wrote over was unrecorded, still held the record, or had its changes
