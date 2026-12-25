@@ -503,7 +503,7 @@ step id, epoch, manifest hash, file count, state/reason and before-event referen
 also `protectedChanged` when set, a BEFORE also its
 `worktreeRel` when set and, with observation on, the fork point and `repairPass`), never full manifests, file content, patches
 or the workspace's host path. The before-event id pins that pass through later passes and
-step resets. `/events` (with `?type=` or without) and the history digest carry only these small references, independent of repository file count.
+step resets. Activity hides both events; `/events?type=` and the history digest carry only these small references, independent of repository file count.
 
 Migration `0238_fix_test_content.sql` creates `fix_test_blobs`, keyed by task and SHA-256,
 with raw content size metadata, nullable content bytea and an appended `manifest_gzip` bytea,

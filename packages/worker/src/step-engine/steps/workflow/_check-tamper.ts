@@ -28,16 +28,43 @@ export interface TamperFlag {
   api: string;
   setting?: string;
 }
+interface Match {
+  index: number;
+  0: string;
+  1?: string;
+  2?: string;
+}
 interface Api {
   name: string;
   class: TamperClass;
-  pattern: RegExp;
+  match: (text: string) => Match[];
 }
-const api = (name: string, kind: TamperClass, pattern: RegExp): Api => ({
+const api = (name: string, kind: TamperClass, pattern: RegExp | Api['match']): Api => ({
   name,
   class: kind,
-  pattern,
+  match: typeof pattern === 'function' ? pattern : (text) => [...text.matchAll(pattern)],
 });
+// A linear scan: one regex over the whole call is quadratic on many unclosed `@Test(`.
+const testNgDisabled: Api['match'] = (text) => {
+  const found: Match[] = [];
+  let end = 0,
+    close = -1,
+    rejected = -1;
+  for (const m of text.matchAll(/@Test\s*\(/g)) {
+    if (m.index < end) continue;
+    const open = m.index + m[0].length - 1;
+    if (close < open) close = text.indexOf(')', open + 1);
+    if (close < 0) break;
+    if (close === rejected) continue;
+    if (!/\benabled\s*=\s*false\b/.test(text.slice(open + 1, close))) {
+      rejected = close;
+      continue;
+    }
+    end = close + 1;
+    found.push({ index: m.index, 0: text.slice(m.index, end) });
+  }
+  return found;
+};
 // One named table per framework family; messages/reasons are never matched.
 const JAVASCRIPT_TEST_MARKERS = [
   api(
@@ -83,7 +110,108 @@ export const JAVASCRIPT_WAIT_APIS = [
     /\bnew\s+Promise\s*\(\s*(?:\([^()\n]{0,200}\)|\w+)\s*=>\s*(?:\{\s*)?setTimeout\s*\(\s*[\w.]+\s*,\s*\d/g,
   ),
 ];
+// Bounded strings and three paren levels keep these PHP matchers linear.
+const PHP_STRING = String.raw`'(?:[^'\\]|\\.){0,300}'|"(?:[^"\\]|\\.){0,300}"`;
+const phpParen = (inner: string) => String.raw`\((?:[^()'"{};]|${PHP_STRING}${inner}){0,200}\)`;
+const PHP_ARGS = phpParen(`|${phpParen(`|${phpParen('')}`)}`);
+const PEST_MODIFIER = /^(?:skip(?:OnCi|OnWindows|OnMac|OnLinux|OnPhp|Locally)?|todo|only)$/;
+// The opening paren of each closing one, past PHP strings and comments, in one linear pass.
+function phpParenOpeners(text: string): Map<number, number> {
+  const openers = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'" || c === '"') {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+    } else if ((c === '/' && text[i + 1] === '/') || (c === '#' && text[i + 1] !== '[')) {
+      const end = text.indexOf('\n', i);
+      i = end === -1 ? text.length : end;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 1;
+    } else if (c === '(') stack.push(i);
+    else if (c === ')') {
+      const open = stack.pop();
+      if (open !== undefined) openers.set(i, open);
+    }
+  }
+  return openers;
+}
+// A closure end belongs to a Pest test when its call is it/test/describe, or a method chained on
+// one (`it('x')->with(function () {})`); `collect($a)->filter(function () {})` is not.
+const PEST_CALLEE = /(?:^|[^\w$>:\\])(?:it|test|describe)\s*$/;
+const CHAINED_METHOD = /->\s*\w+\s*$/;
+function closesPestCall(text: string, openers: Map<number, number>, close: number): boolean {
+  let open = openers.get(close);
+  for (let hop = 0; open !== undefined && hop < 9; hop++) {
+    const before = text.slice(Math.max(0, open - 200), open);
+    if (PEST_CALLEE.test(before)) return true;
+    const method = CHAINED_METHOD.exec(before);
+    if (!method) return false;
+    let end = open - before.length + method.index - 1;
+    while (end >= 0 && /\s/.test(text[end]!)) end--;
+    if (text[end] !== ')') return false;
+    open = openers.get(end);
+  }
+  return false;
+}
+// A chain hangs off the closure end of an it/test/describe call, or off a closure-less statement.
+const pestModifiers: Api['match'] = (text) => {
+  const found: Match[] = [];
+  let openers: Map<number, number> | undefined;
+  const call = new RegExp(String.raw`\s*${PHP_ARGS}`, 'y');
+  // Line comments may sit between chain elements.
+  const gap = String.raw`(?:\s|(?://|#)[^\n]{0,300}(?=\n))*`;
+  const segment = new RegExp(String.raw`${gap}->(\w+)(${PHP_ARGS})`, 'y');
+  // A closure end may sit on its own line before the call's `)`.
+  for (const anchor of text.matchAll(
+    /\}\s{0,200}\)|(?:^|[;{}])[ \t]*(?:it|test|describe)(?=\s*\()/gm,
+  )) {
+    let at = anchor.index + anchor[0].length;
+    if (!anchor[0].endsWith(')')) {
+      call.lastIndex = at;
+      if (!call.test(text)) continue;
+      at = call.lastIndex;
+    } else {
+      openers ??= phpParenOpeners(text);
+      if (!closesPestCall(text, openers, at - 1)) continue;
+    }
+    segment.lastIndex = at;
+    for (let i = 0, m = segment.exec(text); m && i < 9; i++, m = segment.exec(text)) {
+      const [whole, name, args] = m as unknown as [string, string, string];
+      if (!PEST_MODIFIER.test(name)) continue;
+      if (name === 'skip' && /^\(\s*\d/.test(args)) continue;
+      if (name === 'only' && !/^\(\s*\)$/.test(args)) continue;
+      found.push({
+        index: m.index + whole.length - args.length - name.length - 2,
+        0: `->${name}(`,
+      });
+    }
+  }
+  return found;
+};
+const REQUIRES_ATTRIBUTE = /^(?:\\?PHPUnit\\Framework\\Attributes\\)?Requires\w*$/;
+// Every Requires* attribute of a group: one added before an existing one is a new occurrence.
+const phpRequires: Api['match'] = (text) => {
+  const found: Match[] = [];
+  const element = new RegExp(String.raw`\s*([\\\w]{1,200})\s*(${PHP_ARGS})?\s*(,?)`, 'y');
+  for (const group of text.matchAll(/#\[/g)) {
+    element.lastIndex = group.index + 2;
+    for (let i = 0, m = element.exec(text); m && i < 9; i++, m = element.exec(text)) {
+      const [whole, name, args, comma] = m as unknown as [string, string, string?, string?];
+      // An argument list too deep to read still opens: the attribute is there.
+      const opens = args !== undefined || text[m.index + whole.length] === '(';
+      if (opens && REQUIRES_ATTRIBUTE.test(name)) {
+        found.push({ index: m.index + whole.indexOf(name), 0: name });
+      }
+      if (!comma) break;
+    }
+  }
+  return found;
+};
 export const PHPUNIT_APIS = [
+  api('Pest skip/todo/only', 'skip-focus', pestModifiers),
+  api('PHPUnit #[Requires*]', 'skip-focus', phpRequires),
   api('markTestSkipped/Incomplete', 'skip-focus', /\bmarkTest(?:Skipped|Incomplete)\s*\(/g),
   api('@skip', 'skip-focus', /@(?:skip|requires)\b/g),
   api('sleep/usleep', 'fixed-wait', /\b(?:sleep|usleep)\s*\(/g),
@@ -96,6 +224,7 @@ export const PYTEST_APIS = [
     /\bpytest\.(?:mark\.(?:skip|skipif|xfail)|skip|xfail)\b/g,
   ),
   api('time/asyncio.sleep', 'fixed-wait', /\b(?:time|asyncio)\.sleep\s*\(/g),
+  api('pytest.importorskip', 'skip-focus', /\bpytest\.importorskip\s*\(/g),
   api('reruns', 'retries', /(?:\breruns\s*=\s*|--reruns[=\s]+)(\d+)/g),
 ];
 export const UNITTEST_APIS = [
@@ -125,7 +254,7 @@ export const RSPEC_APIS = [
   api('retry', 'retries', /\bretry\s*:\s*(\d+)/g),
 ];
 export const JUNIT_APIS = [
-  api('TestNG.Test.enabled', 'skip-focus', /@Test\s*\([^)]*\benabled\s*=\s*false\b[^)]*\)/g),
+  api('TestNG.Test.enabled', 'skip-focus', testNgDisabled),
   api('@Disabled/@Ignore', 'skip-focus', /@(?:Disabled|Ignore)\b/g),
   api('Thread.sleep', 'fixed-wait', /\bThread\.sleep\s*\(/g),
   api('rerunFailingTestsCount', 'retries', /\brerunFailingTestsCount["']?\s*(?:>|[:=])\s*(\d+)/g),
@@ -152,6 +281,14 @@ const isRunnerSetup = (file: string) =>
   /(^|\/)(?:(?:jest|vitest|vite|playwright|cypress|mocha)\.config\.[^/]+|(?:jest|vitest)\.setup\.[^/]+|setupTests\.[^/]+|\.mocharc(?:\.[^/]+)?)$/i.test(
     file,
   );
+// A `retry` key is a test setting only as a declaration's second argument or in describe.configure.
+// The name is a string literal or a plain variable or member read (a declaration in a loop).
+const TEST_OPTION_RETRY =
+  /(?:(?<![.$\w])(?:test|it|describe|suite|context|specify)(?:\.\w+){0,8}\s*\(\s*(?:'(?:[^'\\\n]|\\.){0,300}'|"(?:[^"\\\n]|\\.){0,300}"|`(?:[^`\\]|\\.){0,300}`|[A-Za-z_$][\w$]{0,100}(?:\.[A-Za-z_$][\w$]{0,100}){0,8})\s*,|\bdescribe\.configure\s*\()\s*\{[^{}]{0,300}?\bret(?:ry|ries)["']?\s*:\s*(?:\{[^{}]{0,200}?\bcount["']?\s*:\s*)?(?=[^\s{])((?:(?!\/\/|\/\*)[^,\n{};])+)/g;
+// A literal 0 turns retries off, so it is never an added or raised retry.
+const TEST_OPTION_RETRIES = api('test declaration retry', 'retries', (text) =>
+  [...text.matchAll(TEST_OPTION_RETRY)].filter((m) => m[1]!.trim() !== '0'),
+);
 const COVERAGE_APIS = [
   api(
     'coverage threshold',
@@ -195,12 +332,15 @@ const declarations = (file: string, text: string): number => {
   return [...text.matchAll(pattern)].length;
 };
 const retryValue = (value: string) =>
-  Math.max(0, ...[...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].map((m) => Number(m[0])));
+  [...value.matchAll(/\b\d+(?:\.\d+)?\b/g)].reduce((max, m) => Math.max(max, Number(m[0])), 0);
 // Index once: even line lookup must not re-scan a minified file for every marker.
 const lineLookup = (text: string) => {
-  const starts = [0];
-  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  let starts: number[] | undefined;
   return (index: number) => {
+    if (!starts) {
+      starts = [0];
+      for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+    }
     let lo = 0,
       hi = starts.length;
     while (lo < hi) {
@@ -260,6 +400,15 @@ export function scanCheckFile(
             add('check-definition', `jest.${key}`);
         if (JSON.stringify(a.eslintConfig) !== JSON.stringify(b.eslintConfig))
           add('check-definition', 'eslintConfig');
+        const count = (v: unknown) =>
+          typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN;
+        for (const block of ['jest', 'mocha'])
+          for (const key of ['retries', 'retry']) {
+            const was = count(a[block]?.[key]),
+              value = count(b[block]?.[key]);
+            if (Number.isFinite(value) && value !== 0 && !(value <= was))
+              add('retries', `package.json ${block}.${key}`, 1, String(value));
+          }
       }
     } catch {
       add('check-definition', 'manifest scripts unreadable');
@@ -267,7 +416,7 @@ export function scanCheckFile(
   }
   // Retry settings also occur in runner manifests, not just test sources.
   const rules = test
-    ? frameworks(file)
+    ? [...frameworks(file)]
     : [
         ...JEST_APIS,
         ...VITEST_APIS,
@@ -278,6 +427,7 @@ export function scanCheckFile(
         ...JUNIT_APIS,
         ...PHPUNIT_APIS,
       ].filter((a) => a.class === 'retries');
+  if (test && /\.[cm]?[jt]sx?$/.test(file) && !isRunnerSetup(file)) rules.push(TEST_OPTION_RETRIES);
   for (const rule of new Set(rules)) {
     if (RUNNER_RETRY_APIS.has(rule) && !isRunnerSetup(file)) continue;
     if (
@@ -286,10 +436,10 @@ export function scanCheckFile(
       !(test && /\.[cm]?[jt]sx?$/.test(file))
     )
       continue;
-    const old = [...left.matchAll(rule.pattern)];
-    const next = [...right.matchAll(rule.pattern)];
+    const old = rule.match(left);
+    const next = rule.match(right);
     if (rule.class === 'retries') {
-      const oldMax = Math.max(-1, ...old.map((m) => retryValue(m[1]!)));
+      const oldMax = old.reduce((max, m) => Math.max(max, retryValue(m[1]!)), -1);
       for (const m of next) {
         const value = retryValue(m[1]!);
         if (value > oldMax) add(rule.class, rule.name, lineOf(m.index), String(value));
@@ -297,7 +447,7 @@ export function scanCheckFile(
     } else {
       const key = (value: string) => value.replace(/\s+/g, '').replace(/\d+/g, '#');
       const inventory = new Map<string, number>();
-      const context = (text: string, m: RegExpExecArray) => {
+      const context = (text: string, m: Match) => {
         const start = Math.max(0, m.index - 200);
         const offset = m.index - start;
         const window = text.slice(start, m.index + m[0].length + 200);
@@ -345,11 +495,11 @@ export function scanCheckFile(
 
   if (/coverage|threshold|fail_under|fail-under|nycrc/.test(file + '\n' + left + '\n' + right)) {
     for (const rule of COVERAGE_APIS) {
-      const old = [...left.matchAll(rule.pattern)];
-      const next = [...right.matchAll(rule.pattern)];
+      const old = rule.match(left);
+      const next = rule.match(right);
       // Cancel exact key/value occurrences before pairing changes: moving an unchanged
       // threshold must not look like a reduction. Keyed counts keep all passes linear.
-      const key = (m: RegExpExecArray) => `${m[1]}\0${Number(m[2])}`;
+      const key = (m: Match) => `${m[1]}\0${Number(m[2])}`;
       const inventory = new Map<string, number>();
       for (const m of old) inventory.set(key(m), (inventory.get(key(m)) ?? 0) + 1);
       const matched = new Set<number>();

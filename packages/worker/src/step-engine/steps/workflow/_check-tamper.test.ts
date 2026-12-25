@@ -12,7 +12,11 @@ import {
   tamperRow,
   projectTamperHistory,
   tamperReviewNotice,
+  JUNIT_APIS,
 } from './_check-tamper.js';
+import { HIDDEN_ACTIVITY_EVENT_TYPES } from '@haive/shared/constants';
+import { FIX_TEST_AFTER, FIX_TEST_BEFORE } from './_fix-test-events.js';
+import { CHECK_TAMPER_EVENT } from './_check-tamper-store.js';
 
 const markers = [
   ['JS', 'tests/a.test.ts', 'test.skip("x", () => {});'],
@@ -41,6 +45,26 @@ const markers = [
   ['JUnit ignore', 'src/ATest.kt', '@Ignore'],
   ['xUnit', 'tests/ATests.cs', '[Fact(Skip = "x")]'],
   ['NUnit', 'tests/ATests.cs', '[Ignore("x")]'],
+  ['Pest skip after closure', 'tests/ATest.php', "it('x', function () {})->skip();"],
+  ['Pest skip reason', 'tests/ATest.php', "test('x', function () {\t})->group('a')->skip('why');"],
+  ['Pest skipOnCi', 'tests/ATest.php', "it('x', function () {})->skipOnCi();"],
+  ['Pest skipOnWindows', 'tests/ATest.php', "it('x', function () {})->skipOnWindows();"],
+  ['Pest skipOnMac', 'tests/ATest.php', "it('x', function () {})->skipOnMac();"],
+  ['Pest skipOnLinux', 'tests/ATest.php', "it('x', function () {})->skipOnLinux();"],
+  ['Pest skipOnPhp', 'tests/ATest.php', "it('x', function () {})->skipOnPhp('8.1');"],
+  ['Pest skipLocally', 'tests/ATest.php', "it('x', function () {})->skipLocally();"],
+  ['Pest only', 'tests/ATest.php', "it('x', function () {})->only();"],
+  ['Pest todo without closure', 'tests/ATest.php', "it('does (a) thing; {x}')->todo();"],
+  ['Pest arrow closure', 'tests/ATest.php', "it('x', fn () => expect(f(1))->toBe(1))->skip();"],
+  ['Pest describe', 'tests/ATest.php', "describe('x')->with([1, 2])->skip();"],
+  ['PHPUnit Requires', 'tests/ATest.php', "#[RequiresPhp('8.4')]"],
+  ['PHPUnit Requires list', 'tests/ATest.php', "#[TestDox('a'), RequiresPhpExtension('gd')]"],
+  [
+    'PHPUnit Requires FQN',
+    'tests/ATest.php',
+    "#[\\PHPUnit\\Framework\\Attributes\\RequiresOperatingSystem('Linux')]",
+  ],
+  ['pytest importorskip', 'tests/test_a.py', 'np = pytest.importorskip("numpy")'],
 ] as const;
 const waits = [
   ['tests/a.ts', 'await sleep(1000);'],
@@ -69,6 +93,14 @@ describe('fork-point check tamper evidence', () => {
       );
     },
   );
+  it('a Pest skip after a closure end on its own line flags the skip line', () => {
+    const file = 'tests/ATest.php';
+    const text = "it('x', function () {\n  expect(true)->toBeTrue();\n}\n)->skip();";
+    expect(scanCheckFile(file, '', '\n' + text)).toContainEqual(
+      expect.objectContaining({ file, line: 5, class: 'skip-focus' }),
+    );
+    expect(scanCheckFile(file, text, text)).toEqual([]);
+  });
   it.each(waits)('added wait in %s is evidence only', (file, text) => {
     expect(scanCheckFile(file, '', text)).toContainEqual(
       expect.objectContaining({ file, line: 1, class: 'fixed-wait' }),
@@ -679,4 +711,224 @@ it('prints unknown for a stored flag class that is not a string', () => {
   };
   expect(tamperReviewNotice(history)).toContain('tests/a.ts:1 — unknown;');
   expect(tamperRow(history)!.body).toContain(' — unknown (');
+});
+
+it.each([
+  ['unclosed', '@Test('.repeat(80_000)],
+  ['one shared close', '@Test('.repeat(80_000) + 'enabled = true)'],
+])('many @Test( openings (%s) do not stall the event loop', { timeout: 5_000 }, (_, text) => {
+  expect(scanCheckFile('src/ATest.java', '', text)).toEqual([]);
+});
+
+it.each([
+  '@Test(enabled = false) void a() {}',
+  '@Test\n  (\n  groups = "x",\n  enabled\n  =\n  false\n)\nvoid a() {}',
+  '@Test(enabled=false) void a() {}\n@Test ( enabled = false, priority = 1) void b() {}',
+  '@Test(enabled = true) void a() {}',
+  '@Test(dataProvider = name(), enabled = false) void a() {}',
+  '@Test(timeOut = f(1) + 2) @Test(enabled = false)',
+  '@Test( @Test(enabled = false) @Test(enabled = false)',
+  '@Test(x @Test(enabled = false)) @Test(enabled = false)',
+  '@Test(enabled = false',
+  '@Test(a @Test(b @Test(c',
+  '@Test(a) @Test(b @Test(enabled = false)',
+  '@Test void a() {} enabled = false)',
+  '@Test(disenabled = false) @Test(enabled = falsey) @Testx(enabled = false)',
+])('TestNG matcher finds what the replaced regex found: %j', (text) => {
+  const rule = JUNIT_APIS.find((a) => a.name === 'TestNG.Test.enabled')!;
+  const oracle = /@Test\s*\([^)]*\benabled\s*=\s*false\b[^)]*\)/g;
+  expect(rule.match(text).map((m) => [m.index, m[0]])).toEqual(
+    [...text.matchAll(oracle)].map((m) => [m.index, m[0]]),
+  );
+});
+
+it('very many retry matches, or numbers in one value, are compared without overflow', () => {
+  const lines = 'retries: 1\n'.repeat(200_000);
+  expect(
+    scanCheckFile('playwright.config.ts', lines, lines + 'retries: 2\n').filter(
+      (f) => f.class === 'retries',
+    ),
+  ).toMatchObject([{ setting: '2' }]);
+  expect(
+    scanCheckFile('playwright.config.ts', '', 'retries: ' + '1 '.repeat(200_000)).filter(
+      (f) => f.class === 'retries',
+    ),
+  ).toMatchObject([{ setting: '1' }]);
+});
+
+it('builds no newline index for a change with no marker', () => {
+  const after = 'const a = 2;\nconst b = 3;\n';
+  const indexOf = String.prototype.indexOf;
+  let calls = 0;
+  const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (
+    this: string,
+    search,
+    position,
+  ) {
+    if (search === '\n' && String(this) === after) calls++;
+    return indexOf.call(this, search, position);
+  });
+  try {
+    expect(scanCheckFile('tests/a.ts', 'const a = 1;\nconst b = 3;\n', after)).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(calls).toBe(0);
+});
+
+const retriesIn = (file: string, before: string, after: string) =>
+  scanCheckFile(file, before, after).filter((f) => f.class === 'retries');
+
+it.each([
+  ['second-argument number', "it('x', { retry: 3 }, async () => {});", '3'],
+  ['count object', "test('x', { retry: { count: 2, delay: 9 } }, f);", '2'],
+  ['template name', 'test(`a ${n}`, { timeout: 5, retries: 2 }, f);', '2'],
+  ['modifier chain', 'describe.skip("x", {\n  retry: 4,\n}, f);', '4'],
+  ['Playwright configure', 'test.describe.configure({ retries: process.env.CI ? 2 : 0 });', '2'],
+  ['configure', "describe.configure({ mode: 'serial', retries: 1 });", '1'],
+  ['count after delay', "test('x', { retry: { delay: 9, count: 3 } }, f);", '3'],
+  ['variable name', 'it(name, { retry: 3 }, fn);', '3'],
+  ['member name', 'test(c.title, { retries: 2 }, fn);', '2'],
+])('test declaration retries: %s', (_, text, setting) => {
+  const api = 'test declaration retry';
+  expect(retriesIn('tests/a.test.ts', '', text)).toMatchObject([{ api, setting }]);
+});
+
+it.each(['jest', 'mocha'])('package.json %s block retries are compared', (block) => {
+  for (const key of ['retries', 'retry']) {
+    const manifest = (v: unknown) => JSON.stringify({ [block]: { [key]: v } });
+    const api = `package.json ${block}.${key}`;
+    expect(retriesIn('package.json', '{}', manifest(2))).toMatchObject([
+      { api, setting: '2', line: 1 },
+    ]);
+    expect(retriesIn('package.json', manifest(1), manifest('3'))).toMatchObject([
+      { api, setting: '3' },
+    ]);
+    expect(retriesIn('package.json', manifest(3), manifest(1))).toEqual([]);
+    expect(retriesIn('package.json', manifest(3), manifest('3'))).toEqual([]);
+    expect(retriesIn('package.json', '{}', manifest(true))).toEqual([]);
+  }
+});
+
+it.each([
+  'await fetchWithRetry(u, { retry: 3 });',
+  "client.it('x', { retry: 3 });",
+  "$it('x', { retry: 3 });",
+  "commit('x', { retry: 3 });",
+  'const o = { retry: 3 };',
+  "it('x', async () => {\n  await run({ retry: 3 });\n});",
+])('not a test declaration retry: %j', (text) => {
+  expect(retriesIn('tests/a.test.ts', '', text)).toEqual([]);
+});
+
+it('unchanged and lowered declaration retries do not flag; a raised one does once', () => {
+  const at = (n: number) => `it('x', { retry: ${n} }, f);`;
+  expect(retriesIn('tests/a.test.ts', at(2), at(2) + '\n')).toEqual([]);
+  expect(retriesIn('tests/a.test.ts', at(3), at(2))).toEqual([]);
+  expect(retriesIn('tests/a.test.ts', at(1), at(2))).toMatchObject([{ setting: '2' }]);
+});
+
+it('a retry of 0 turns retries off, so the declaration and package.json rules skip it', () => {
+  for (const text of [
+    "it('x', { retry: 0 }, f);",
+    "test('x', { retry: { count: 0 } }, f);",
+    'test.describe.configure({ retries: 0 });',
+  ]) {
+    expect(retriesIn('tests/a.test.ts', '', text)).toEqual([]);
+  }
+  expect(retriesIn('package.json', '{}', '{"mocha":{"retries":0}}')).toEqual([]);
+});
+
+it('the Cypress object form stays with the runMode rule', () => {
+  const flags = retriesIn(
+    'cypress/e2e/a.cy.ts',
+    '',
+    "it('x', { retries: { runMode: 2, openMode: 0 } }, f);",
+  );
+  expect(flags.map((f) => f.api)).toEqual(['retries.runMode/openMode', 'retries.runMode/openMode']);
+});
+
+it.each([
+  'User::query()->skip(10)->take(5);',
+  "$c->only(['a']);",
+  '$q->skip($n)->get();',
+  "it('x', function () {\n  $q->skip($n)->get();\n});",
+  '$rows = collect($a)->filter(function ($x) {\n  return $x;\n})->skip(2);',
+  "it('x', function () {})->only(['a']);",
+  "#[TestDox('Requires login')]",
+  "#[TestDox('a, Requires(b)')]",
+  '$rows = collect($items)->filter(function ($item) {\n  return $item->active;\n})->skip($offset);',
+  '$q->where(function ($w) {})->only($keys);',
+  "it('x', function () {\n  $r = $c->map(function ($v) { return $v; })->skip($n);\n});",
+])('not a skip or focus marker: %j', (text) => {
+  expect(
+    scanCheckFile('tests/ATest.php', '', text).filter((f) => f.class === 'skip-focus'),
+  ).toEqual([]);
+});
+
+it.each([
+  ['a dataset closure', "it('x')->with(function () {\n  return [1];\n})->skip();"],
+  ['a nested test', "describe('d', function () {\n  it('x', function () {})->skip();\n});"],
+  ['a closure with a string paren', "test('x', function () {\n  f(')');\n})->skip();"],
+])('a Pest skip after %s is still a marker', (_, text) => {
+  expect(
+    scanCheckFile('tests/ATest.php', '', text).filter((f) => f.class === 'skip-focus'),
+  ).toHaveLength(1);
+});
+
+it('a Requires attribute added before an existing one in a group is a new marker', () => {
+  const flags = scanCheckFile(
+    'tests/ATest.php',
+    "#[RequiresPhp('8.1')]",
+    "#[RequiresOperatingSystem('Linux'), RequiresPhp('8.1')]",
+  ).filter((f) => f.class === 'skip-focus');
+  expect(flags).toMatchObject([{ api: 'PHPUnit #[Requires*]', line: 1 }]);
+});
+
+it('a Pest modifier on its own line is reported on that line, each one once', () => {
+  const after = "it('x', function () {\n  f();\n})\n  ->skip()\n  ->todo();";
+  expect(
+    scanCheckFile('tests/ATest.php', '', after).filter((f) => f.class === 'skip-focus'),
+  ).toMatchObject([{ line: 4 }, { line: 5 }]);
+});
+
+it('a comment between a closure end and its modifier hides neither the skip nor its line', () => {
+  const after = "it('x', function () {})\n  // see Foo->bar\n  # and ->baz\n  ->skip();";
+  expect(
+    scanCheckFile('tests/ATest.php', '', after).filter((f) => f.class === 'skip-focus'),
+  ).toMatchObject([{ line: 4 }]);
+});
+
+it.each([
+  ['statement starts', 'it(\n'.repeat(20_000)],
+  ['chains', '})->a()'.repeat(20_000)],
+  ['blank space', ' '.repeat(100_000) + '\n'.repeat(100_000) + '#['.repeat(20_000)],
+])('many Pest and attribute openings (%s) do not stall', { timeout: 5_000 }, (_, text) => {
+  expect(scanCheckFile('tests/ATest.php', '', text)).toEqual([]);
+});
+
+it('keeps every tamper-observation record out of the Activity feed', () => {
+  expect(HIDDEN_ACTIVITY_EVENT_TYPES).toEqual(
+    expect.arrayContaining([FIX_TEST_BEFORE, FIX_TEST_AFTER, CHECK_TAMPER_EVENT]),
+  );
+});
+
+it('a removed coverage threshold belongs to its first pass; a different one to the next', () => {
+  const full = 'coverage: { thresholds: { lines: 90, branches: 80 } }';
+  const pass = (id: string, after: string) => ({
+    invocationId: id,
+    stepId: 'writer',
+    round: 0,
+    pass: Number(id),
+    state: 'scanned' as const,
+    flags: scanCheckFile('vite.config.ts', full, after).filter((f) => f.class === 'coverage'),
+    omitted: 0,
+  });
+  const first = boundTamperHistory(
+    undefined,
+    pass('1', 'coverage: { thresholds: { branches: 80 } }'),
+  );
+  expect(first.records[0]!.flags).toMatchObject([{ api: 'coverage threshold: lines' }]);
+  const second = boundTamperHistory(first, pass('2', 'coverage: { thresholds: {} }'));
+  expect(second.records[1]!.flags).toMatchObject([{ api: 'coverage threshold: branches' }]);
 });

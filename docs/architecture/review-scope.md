@@ -308,14 +308,22 @@ reports line 1, one moved unchanged does not flag; a removed match counts in any
 scan reads, so a deleted `lines: 5` object in a test that mentions coverage flags too), and edits to
 check-defining files (CI, test, lint and coverage configs, test and lint scripts, personas,
 AGENTS.md / CLAUDE.md, skills).
-APIs live in one named table per framework (Jest, Vitest, Mocha, Playwright, Cypress, PHPUnit,
-pytest, unittest, Go, RSpec, JUnit, .NET), keyed on API names; messages are never matched.
+APIs live in one named table per framework (Jest, Vitest, Mocha, Playwright, Cypress, PHPUnit and
+Pest, pytest, unittest, Go, RSpec, JUnit, .NET), keyed on API names; messages are never matched.
+Pest's `->skip()`, `->skipOn…()`, `->skipLocally()`, `->todo()` and argument-less `->only()` count
+only in a Pest declaration chain (after a closure end, or an `it`/`test`/`describe` statement), so a
+query's `->skip(10)` or a collection's `->only([...])` does not flag.
 Occurrences compare as multisets of the fork side against the working side, so moving or removing
 an existing marker never flags; retry settings compare by their maxima and a value stops at a
 comment (`//`, `#` or `/*`). Key-style retry settings (Vitest's `retry:` and a `retries` key) are
 read only in runner config and setup files, `vite.config.*` included, so a test of
 an application's own retry option does not flag; call-style APIs (`jest.retryTimes`,
-`vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. A
+`vi.retryTimes`, Mocha `this.retries`) are read in every JavaScript test source too. There a
+`retry` or `retries` key also counts where it sets a test: the options object that is a
+declaration's second argument (`it('name', { retry: 2 }, fn)`, Vitest's `{ count }` form
+included) and `describe.configure({ retries })`. In `package.json`, the `retries` and `retry` keys
+of the `jest` and `mocha` blocks are compared too. A literal `0` in any of these turns retries off
+and is not reported. A
 `vite.config.*` is test evidence (captured and scanned) but not a check-defining file, so a plugin
 edit does not flag. Every source test the classifier knows, Cypress `*.cy.*` files included, is test
 evidence as well. P6's own row, notice, counters and patch budget see the legacy test-evidence
@@ -328,7 +336,8 @@ occurrence high-water mark, keyed on file, class, API and a setting (for a marke
 text with its trimmed line, read within 200 characters either side; for a retry its value; none for
 the other classes), outlives the window, so a
 later pass re-showing a marker does not take it over. A pass whose P6 after reference already committed is settled: a lost reply, replay or
-restart never rescans or re-attributes. Activity hides the event.
+restart never rescans or re-attributes. Activity hides this event and P6's capture events: the
+gate rows are where a person reads them.
 
 Gate 2 shows one informational row, "Check tamper observation" (OBSERVE); gate 3 shows it when no
 gate-2 approve or reject exists. Newest pass first, capped at 32 KiB / 240 lines with the cut
@@ -338,11 +347,12 @@ unavailable and omitted counts), never content. A flag is evidence, not a verdic
 unchanged and a skip the spec asked for is legitimate. Enforce, a flag blocking approval until a
 person accepts it with a reason, is a later owner decision (plan D5).
 
-Blind spots: lexical only, no framework is run; P6's skipped trees; Pest, PHP attributes and
-`pytest.importorskip` are not in the tables; a merge-resolver LLM merge is not captured; key-style
-retries inside test files (Vitest per-test `{ retry: n }`, Playwright `describe.configure`) and
-runner blocks in `package.json` are not read; a settlement whose transaction failed and was swallowed
-leaves that pass out of the tamper row (P6's row shows it as not captured). Rollback:
+Blind spots: lexical only, no framework is run; P6's skipped trees; a merge-resolver LLM merge is
+not captured; a retry option anywhere else (`.each(table)('name', …)`, a third argument, a nested
+object before the key) is not read; a Pest chain whose arguments hold a closure with a body is not
+read, and Pest's `it()`/`test()` calls are not counted as test declarations; a settlement whose
+transaction failed and was swallowed leaves that pass out of the tamper row (P6's row shows it as
+not captured). Rollback:
 set the constant false; the event rows stay unread. No migration.
 
 ## Implementation change sizes
