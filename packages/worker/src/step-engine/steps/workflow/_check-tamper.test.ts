@@ -1015,6 +1015,12 @@ it('a Pest test wrapped in a block comment is a static drop', () => {
 const countDrop = expect.objectContaining({ class: 'test-count-drop' });
 
 it.each([
+  'expect(RE.test(v)).toBe(true);',
+  'if (/^a$/.test (v)) ok();',
+  'schema?.test(value);',
+  'x\n  .test(y);',
+  'this.#test(1);',
+  '$test(1);',
   '// it (x) is fine',
   '  // test("old", () => {});',
   "/* it('a', () => {}) */",
@@ -1043,6 +1049,17 @@ it.each([
     countDrop,
   );
   expect(scanCheckFile('tests/a.tsx', kept + tail, kept + removed + tail)).toEqual([]);
+});
+
+it.each([
+  "test.serial('a', f);",
+  "test.fixme('a', f);",
+  "it.sequential('a', f);",
+  "test.for([1])('a', f);",
+  "t.test('sub', f);",
+])('%s declares a test', (line) => {
+  expect(scanCheckFile('tests/a.ts', line, '')).toContainEqual(countDrop);
+  expect(scanCheckFile('tests/a.ts', "test('a', f);", line)).not.toContainEqual(countDrop);
 });
 
 it.each([

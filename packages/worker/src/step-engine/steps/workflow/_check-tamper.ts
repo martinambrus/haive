@@ -442,6 +442,10 @@ function scriptCode(text: string, ruby: boolean): string {
   }
   return code + text.substring(from);
 }
+// A declaration callee, a `t.test('…')` subtest (node:test, Tape) included; a method of any other
+// object, `RE.test(v)` among them, is none.
+const JS_DECLARATION =
+  /\b(?:(?<![.$#]\s*)(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|serial|sequential|each|for|fixme|skipIf|runIf|fails|failing))*|t\.test(?=\s*\(\s*["'`]))\s*\(/g;
 // A Pest call starts a statement: `it(`/`test(` with a description, or `arch(`. A bare `test()`
 // is the running test case.
 const PEST_DECLARATION = /(?:^|[;{}]|<\?php)\s*(?:(?:it|test)(?=\s*\(\s*[^\s)])|arch(?=\s*\())/g;
@@ -459,7 +463,7 @@ const declarations = (file: string, text: string): number => {
             ? /@(?:Test|ParameterizedTest|RepeatedTest)\b/g
             : /\.cs$/.test(file)
               ? /\[(?:Fact|Theory|Test|TestCase)(?:\]|\()/g
-              : /\b(?:test|it|specify|xit|fit)(?:\.(?:skip|only|todo|concurrent|each|skipIf|runIf|fails|failing))*\s*\(/g;
+              : JS_DECLARATION;
   const pest = php ? [...phpCode(text).matchAll(PEST_DECLARATION)].length : 0;
   const code = /\.rb$/.test(file)
     ? scriptCode(text, true)
