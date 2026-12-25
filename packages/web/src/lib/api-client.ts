@@ -1031,6 +1031,8 @@ export interface TaskListResponse {
 export interface SystemStateResponse {
   globalPause: boolean;
   maintenance: 'normal' | 'draining' | 'maintenance';
+  /** The admin browser-access switch; absent from an api older than the panel. */
+  browserDirectAccess?: boolean;
 }
 
 /** GET /system/pause — the global switch, readable by any signed-in user (the admin config

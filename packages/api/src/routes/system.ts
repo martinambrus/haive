@@ -20,6 +20,7 @@ systemRoutes.get('/pause', async (c) => {
 
 /** System state every signed-in user may read, for the same reason `/pause` is readable: the
  *  banner has to render for everyone and a normal user cannot call the admin route to find out.
+ *  The browser-access switch rides along, so an open direct-access panel sees it change.
  *
  *  Reports both holds, because they are different things a user needs to distinguish — the
  *  orchestrator being paused (jobs held, app fully usable) and the system draining for maintenance
@@ -27,9 +28,14 @@ systemRoutes.get('/pause', async (c) => {
  *  gate refuses non-admins before this handler runs, and the 503 body is what tells the web app to
  *  render the maintenance page. */
 systemRoutes.get('/state', async (c) => {
-  const [globalPause, rawMaintenance] = await Promise.all([
+  const [globalPause, rawMaintenance, browserDirectAccess] = await Promise.all([
     configService.getBoolean(CONFIG_KEYS.GLOBAL_PAUSE, false),
     configService.getFresh(CONFIG_KEYS.MAINTENANCE_STATE),
+    configService.getBoolean(CONFIG_KEYS.BROWSER_DIRECT_ACCESS, true),
   ]);
-  return c.json({ globalPause, maintenance: parseMaintenanceState(rawMaintenance) });
+  return c.json({
+    globalPause,
+    maintenance: parseMaintenanceState(rawMaintenance),
+    browserDirectAccess,
+  });
 });

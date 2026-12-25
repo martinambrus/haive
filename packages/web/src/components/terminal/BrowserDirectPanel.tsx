@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, API_BASE_URL } from '@/lib/api-client';
+import { useBrowserDirectAccess } from '@/lib/use-global-pause';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
 import { useRuntimeProgress } from '@/lib/use-runtime-progress';
 
@@ -63,16 +64,22 @@ export function BrowserDirectPanel({
   const [copied, setCopied] = useState<string | null>(null);
   const retriesRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Only the newest load may write its answer: one asked before the access switch changed is stale.
+  const loadSeqRef = useRef(0);
+  const directAccess = useBrowserDirectAccess();
+  const seenAccessRef = useRef(directAccess);
   const progress = useRuntimeProgress(
     taskId,
     expanded && (state === 'loading' || state === 'pending'),
   );
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setState('loading');
     setMessage(null);
     try {
       const data = await api.post<AccessUrlsResponse>(`/tasks/${taskId}/access-urls`);
+      if (seq !== loadSeqRef.current) return;
       if (!data.enabled) {
         setState('disabled');
         return;
@@ -98,6 +105,7 @@ export function BrowserDirectPanel({
         setState('error');
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setMessage((err as Error).message ?? 'Failed to load the access URLs');
       setState('error');
     }
@@ -113,6 +121,19 @@ export function BrowserDirectPanel({
     },
     [],
   );
+
+  // An administrator switched browser access while the panel was mounted: what it shows was
+  // loaded under the other setting, so it starts over. The first value read is not a change.
+  useEffect(() => {
+    if (directAccess === undefined || directAccess === seenAccessRef.current) return;
+    const changed = seenAccessRef.current !== undefined;
+    seenAccessRef.current = directAccess;
+    if (!changed) return;
+    loadSeqRef.current += 1;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retriesRef.current = 0;
+    setState('idle');
+  }, [directAccess]);
 
   // Collapse once the owning step finishes (false→true edge only, not on mount, so a
   // reload of an already-finished step doesn't clobber a persisted "expanded").
