@@ -4,8 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { warnStep } from '../src/project-state/branch-revert.js';
 import { withMergeDirSection, claimMergeDir } from '../src/step-engine/merge-dir-claim.js';
-import { StepSupersededError, appendStepWarning } from '../src/step-engine/step-ownership.js';
-import { appendInvocationStepWarning } from '../src/queues/cli-exec/handlers.js';
+import {
+  StepSupersededError,
+  appendInvocationStepWarning,
+  appendStepWarning,
+} from '../src/step-engine/step-ownership.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 import {
   deleteUsers,

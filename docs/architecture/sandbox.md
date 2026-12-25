@@ -1596,9 +1596,20 @@ the gate, through the same marker-driven merge as every Haive server. A `step_su
 that step and boots what the volume holds, so codex, gemini and antigravity summary runs mount an
 empty `/haive/serena-off`, which the launcher refuses on.
 
-A start failure during a run: codex app-server reports `mcpServer/startupStatus/updated`, and a
-`failed` status for `haive-serena` writes one `navigation.start_failed` task event. `codex exec`,
-gemini and agy report nothing Haive reads, so their start failure stays unshown.
+A server that fails to start during a run. A Claude-family run is discarded and re-dispatched (see
+the git MCP server above); every other run keeps its result, and Haive only says what it can read
+(measured 2026-12-25 with codex-cli 0.180.0, gemini-cli 0.74.1 and agy 1.6.4, each against a server
+that is missing, exits at once or never answers):
+
+- codex app-server reports `mcpServer/startupStatus/updated`. A `failed` `haive-serena` writes one
+  `navigation.start_failed` task event; any other failed server adds a step warning naming it. A
+  server that never answers is reported only after about 60 s, so a shorter turn sees `starting`
+  and nothing else.
+- gemini prints `MCP issues detected. Run /mcp list for status.` on stderr, once per process, for
+  any MCP error or warning and with no server name. It adds a step warning that says only that. A
+  server that never answers blocks the run and prints nothing.
+- `codex exec --json` and agy report a failed server nowhere Haive reads, so theirs stay unshown.
+  agy logs `still connecting` while a server that never answers blocks the turn.
 
 **Memory** (2026-12-24, one run per row, `--network none`, 6 GiB limit, container `memory.peak`;
 the last two columns are the two processes' peak RSS, all in MiB):

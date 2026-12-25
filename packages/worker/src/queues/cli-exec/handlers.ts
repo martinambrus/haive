@@ -68,7 +68,7 @@ import {
 import { resolvePause } from '../../orchestrator/pause.js';
 import { cleanupTaskScratchWorkspace } from '../../repo/scratch-workspace.js';
 import { LEDGER_SUMMARY_MAX_CHARS, recordLedgerEntry } from '../../step-engine/task-ledger.js';
-import { appendStepWarning } from '../../step-engine/step-ownership.js';
+import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import {
   refreshAllCliVersions,
   refreshAllToolVersions,
@@ -217,28 +217,6 @@ export async function writeStepSummary(
       )
       .returning({ stepId: schema.taskSteps.stepId, round: schema.taskSteps.round });
     return step ?? null;
-  });
-}
-
-/** A fallback note belongs to its invocation's attempt. Take the run before the step, as
- *  Retry does, and hold it through the append so a reset cannot slip between check and write. */
-export async function appendInvocationStepWarning(
-  db: Database,
-  invocationId: string,
-  stepId: string,
-  note: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const [run] = await tx
-      .select({
-        supersededAt: schema.cliInvocations.supersededAt,
-        taskStepId: schema.cliInvocations.taskStepId,
-      })
-      .from(schema.cliInvocations)
-      .where(eq(schema.cliInvocations.id, invocationId))
-      .for('update');
-    if (!run || run.supersededAt || run.taskStepId !== stepId) return;
-    await appendStepWarning(tx, stepId, note);
   });
 }
 
