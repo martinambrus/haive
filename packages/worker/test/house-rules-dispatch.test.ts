@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
@@ -74,10 +74,12 @@ async function put(root: string, rel: string, text = `${rel}\n`): Promise<void> 
   await writeFile(path.join(root, rel), text);
 }
 
-/** main holds the base; `feature` committed one change on top of it; the working tree holds another. */
-async function repo(): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'haive-house-rules-'));
-  dirs.push(dir);
+/** main holds the base; `feature` committed one change on top of it. Built once (testing.md:
+ *  fixtures are built once) and copied per test by `repo()`. */
+let seed = '';
+beforeAll(async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'haive-house-rules-seed-'));
+  seed = dir;
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 'test@test.local');
   git(dir, 'config', 'user.name', 'Test');
@@ -93,6 +95,16 @@ async function repo(): Promise<string> {
   git(dir, 'rm', '-q', 'docs/old.md');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'task change');
+});
+afterAll(async () => {
+  if (seed) await rm(seed, { recursive: true, force: true });
+});
+
+/** A private copy of the seed repository, on `feature`. */
+async function repo(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'haive-house-rules-'));
+  dirs.push(dir);
+  await cp(seed, dir, { recursive: true });
   return dir;
 }
 
