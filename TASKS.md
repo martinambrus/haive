@@ -1871,13 +1871,6 @@ Both PRE-EXISTING, paths under `worker/src/`. Same family as T912 item 2 and T91
 1. `repo/git-commit.ts` ~:69 and `repo/git-preview.ts` ~:183 (also `plan/merge.ts` ~:334, `step-engine/steps/plan/01-plan-merge.ts` ~:216, `step-engine/merge-resolver.ts` ~:1094) probe `rev-parse -q --verify MERGE_HEAD`, which a branch or tag named `MERGE_HEAD` also satisfies. The merge paths create the merge themselves, so check each before changing it.
 2. `gitCommitStaged` (`repo/git-commit.ts` ~:50) refuses a scoped commit only during a merge (git itself refuses during a cherry-pick), so it would commit during a rebase or revert, through `step-engine/steps/workflow/_kb-commit.ts` ~:71 and `11d-skill-sync.ts` ~:558. Fix: read `gitOperationMarker` as `commitRecorded` does after PR 1671. Reproduce first.
 
-### T916 · FNF[cli-run-setup-error] · A run whose secrets or identity cannot load fails minutes later with a generic message
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T03:23Z · last: 2026-12-25T04:28Z · (in review as PR 1683, the two PR 1674 texts reworded: item 1, the last of the job's 2 attempts records "Could not load the secrets or git identity for this run: <safe message>" and the step fails at once, earlier attempts retry unrecorded; item 2, the idle gap starts at the latest observed run end (`duration_ms` set), not the latest start; three PRE-EXISTING lows in the ledger [parked: diminishing returns] 2026-12-25) · was: open 2026-12-25 · kind: fix · found: T898 driver (TASKS_02, PR 1674) · priority: P4
-
-1. `worker/src/queues/cli-exec/handlers.ts` ~:416-422 reads provider secrets and git identity outside the run's `try`: the real error reaches only the worker log, and after PR 1674 the step fails 5+ minutes later (the lost-run sweep) with a generic message. Fix direction: on the last attempt, record the failure with a safe message (`safeErrorMessage`) and end the run; keep the retry on the first. PRE-EXISTING. Design choice: decide whether a missing secret should fail at once.
-2. `worker/src/queues/cli-park-timing.ts` ~:218-224 starts the idle gap at the latest run start, so in a fan-out a sibling's real work can be booked as idle (statistics only). Fix: start the gap at the latest end of the other runs. PRE-EXISTING; the lost-run sweep is a new caller.
-
 ### T891 · design · The benchmark output seal has nothing to match for CLIs that log in with a credential file
 
 status: open 2026-12-24 · kind: design (new mechanism) · found: T860 analyst (2026-12-24, `.claude/tmp/codex-run/NIGHT-1224/t860/analysis/notes-b.md`) · priority: P3
@@ -4727,6 +4720,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T916 — a CLI run whose secrets or git identity cannot load: the last of the job's 2 attempts records "Could not load the secrets or git identity for this run: <safe message>" and the step fails at once (earlier attempts retry unrecorded); the fan-out idle gap starts at the latest observed run end; three PRE-EXISTING lows stay [parked: diminishing returns] — PR #1683 (`5be1cc833`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; worker only
 
 T918 — every project-state ancestry read, two parent reads and the external-drift `git()` ignore replace refs and grafts (`STORED_OBJECTS_GIT_ENV`); T922 filed for the reads outside project-state — PR #1682 (`acef0db87`), 2026-12-25, by TASKS_02; Greptile 5/5, CI 24/24; PR 1675 changes the drift `git()` identically, so it resolves an import line
 
