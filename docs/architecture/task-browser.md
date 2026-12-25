@@ -44,3 +44,10 @@ a field of it is blank: a login stored with no page is asked for again. `browser
 submits only while the page is on `loginUrl`'s origin, or the same host upgraded from http to https; a
 redirect anywhere else, an SSO page on another host included, fails the login with the origin it moved
 to, so such a page has to be the configured one.
+
+The desktop's Chromium checks certificates. `start-browser-desktop.sh` imports mkcert's CA into the
+runner user's NSS database before it starts Chromium (MEASURED on Chromium 156: `mkcert -install`
+creates no NSS database, so without the import a DDEV site is refused), and
+`--allow-insecure-localhost` covers an app that serves localhost with a certificate of its own. Every
+other invalid certificate is refused. `browser-check.js`, the headless page check, still ignores
+certificate errors, and types nothing.

@@ -74,13 +74,22 @@ if ! pgrep -f "socat.*${CDP_PUBLIC}" >/dev/null 2>&1; then
 fi
 
 if ! pgrep -f "chromium.*remote-debugging-port=${CDP_LOCAL}" >/dev/null 2>&1; then
+  # DDEV serves HTTPS with certificates from mkcert's CA. Chromium reads trust from the user's NSS
+  # database, which `mkcert -install` does not create, so the CA is imported here. Every other bad
+  # certificate is refused, localhost aside (--allow-insecure-localhost).
+  if command -v mkcert >/dev/null 2>&1; then
+    NSSDB="$HOME/.pki/nssdb"
+    mkdir -p "$NSSDB"
+    [ -f "$NSSDB/cert9.db" ] || certutil -d "sql:$NSSDB" -N --empty-password
+    certutil -d "sql:$NSSDB" -A -t C,, -n haive-mkcert -i "$(mkcert -CAROOT)/rootCA.pem"
+  fi
   DISPLAY="$DISPLAY_NUM" nohup chromium \
     --no-first-run \
     --no-default-browser-check \
     --disable-session-crashed-bubble \
     --disable-infobars \
     --test-type \
-    --ignore-certificate-errors \
+    --allow-insecure-localhost \
     --password-store=basic \
     --no-sandbox \
     --disable-dev-shm-usage \
