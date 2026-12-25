@@ -3,12 +3,18 @@ import { describe, expect, it } from 'vitest';
 import {
   JSX_PROBE_CHARS_BASE,
   JSX_PROBE_CHARS_PER_CHAR,
+  extractCodeSections,
   jsxProbeBudget,
   maskNonCode,
 } from '../src/step-engine/steps/onboarding/_rag-chunkers.js';
 
 const rep = (unit: string, chars: number): string =>
   unit.repeat(Math.ceil(chars / unit.length)).slice(0, chars);
+const pad = (head: string, unit: string, chars: number): string =>
+  head + rep(unit, chars - head.length);
+/** Sections as [id, breadcrumb, content] rows. */
+const sections = (src: string, file: string) =>
+  extractCodeSections(src, file).map((s) => [s.sectionId, s.breadcrumb.join(' > '), s.content]);
 
 /** The least of three runs, in ms: the work itself, not the pauses around it. */
 function best(run: () => void): number {
@@ -156,5 +162,132 @@ describe('maskNonCode on adversarial text', () => {
     ],
   ])('masks %s as before', (_name, src, syntax, jsx, expected) => {
     expect(maskNonCode(src, syntax, jsx)).toBe(expected);
+  });
+});
+
+describe('section readers on text that once took quadratic time', () => {
+  it.each<[string, string, (chars: number) => string]>([
+    ['blocks that never close', 'a.ts', (n) => rep('function a(){\n', n)],
+    ['classes that never close', 'a.ts', (n) => rep('class A {\n', n)],
+    ['a space run after a signature', 'a.ts', (n) => pad('function f()', ' ', n)],
+    ['annotations that reach no =', 'a.ts', (n) => rep('const a:', n)],
+    ['generics that reach no (', 'a.ts', (n) => rep('function a<', n)],
+    ['a space run after a member key', 'a.ts', (n) => pad('{a: function', ' ', n)],
+    ['a space run after an arrow brace', 'a.ts', (n) => pad('const f = () => {a', ' ', n)],
+    ['a run of modifier lines', 'a.ts', (n) => rep('public\n', n)],
+    ['many functions on one line', 'a.ts', (n) => rep('/*x*/function a(){}', n)],
+    ['PHP blocks that never close', 'a.php', (n) => pad('<?php ', 'function a(){\n', n)],
+    ['PHP class keywords', 'a.php', (n) => pad('<?php ', 'class ', n)],
+    ['a PHP modifier run', 'a.php', (n) => pad('<?php ', 'public ', n)],
+    ['a space run after a PHP function keyword', 'a.php', (n) => pad('<?php function', ' ', n)],
+    ['line separators after a PHP name', 'a.php', (n) => pad('<?php function f', '\u2028', n)],
+    ['Go heads that never close', 'a.go', (n) => rep('func a(', n)],
+    ['Go blocks that never close', 'a.go', (n) => rep('func a(){\n', n)],
+    ['Rust generics that never close', 'a.rs', (n) => rep('fn a<', n)],
+    ['Rust impl blocks that never open', 'a.rs', (n) => rep('impl <', n)],
+  ])('scales linearly over %s', (_name, file, build) => {
+    expectLinear(20_000, (chars) => void extractCodeSections(build(chars), file));
+  });
+});
+
+// Expected values are what the quadratic readers produced for the same text.
+describe('section readers on adversarial text', () => {
+  it('reads PHP heads, docblocks, modifiers and anonymous classes as before', () => {
+    const src =
+      '<?php\n/** File */\nnamespace X;\n\n/** Doc */\npublic static function & foo($a) {\n  return 1;\n}\n/**/ function g() {}\nclass A extends B {\n  /** m */\n  private\n  function bar(): ?string {\n    return 1;\n  }\n  abstract protected function baz();\n}\n$x = new class { function q() {} };\n';
+    expect(sections(src, 'a.php')).toEqual([
+      ['file-docblock', '', '<?php\n/** File */'],
+      [
+        'function-foo',
+        'function foo',
+        'namespace X;\n\n/** Doc */\npublic static function & foo($a) {\n  return 1;\n}\n/**/',
+      ],
+      ['function-g', 'function g', 'function g() {}'],
+      [
+        'method-A-bar',
+        'class A > function bar',
+        'class A extends B {\n  /** m */\n  private\n  function bar(): ?string {\n    return 1;\n  }',
+      ],
+      [
+        'function-q',
+        'function q',
+        'abstract protected function baz();\n}\n$x = new class { function q() {} };',
+      ],
+    ]);
+  });
+
+  it('reads Rust heads, generics and impl blocks as before', () => {
+    const src =
+      'pub async fn a<T: Into<U>>(x: T) -> U {\n}\nimpl<T> Trait for S<T> {\n    fn b(&self) {}\n}\nfn x<fn c(){>(\n';
+    expect(sections(src, 'a.rs')).toEqual([
+      [
+        'function-b',
+        'function b',
+        'pub async fn a<T: Into<U>>(x: T) -> U {\n}\nimpl<T> Trait for S<T> {\n    fn b(&self) {}\n}',
+      ],
+      // A head whose generics run past a later head does not swallow it.
+      ['function-c', 'function c', 'fn x<fn c(){>(\n'],
+    ]);
+  });
+
+  it('reads Go receivers and unfinished heads as before', () => {
+    const src = 'func (a *B) Foo(x int) (int, error) {\n}\nfunc bar(){}\nfunc baz(\n';
+    expect(sections(src, 'a.go')).toEqual([
+      ['function-Foo', 'function Foo', 'func (a *B) Foo(x int) (int, error) {\n}'],
+      ['function-bar', 'function bar', 'func bar(){}\nfunc baz('],
+    ]);
+  });
+
+  it('reads comment runs, members and owners as before', () => {
+    const src =
+      "// header\n\n// one\n// two\nexport async function a() {}\n/** doc */\nclass K {\n  static async *gen(): Promise<void> {}\n  prop: function () { return 1 },\n  'q': (x) => { return x }\n}\n/* b */ const f = <T,>(x: T): x is T => { return x };\n";
+    expect(sections(src, 'a.ts')).toEqual([
+      ['function-a', 'function a', '// header\n\n// one\n// two\nexport async function a() {}'],
+      [
+        'function-gen',
+        'class K > function gen',
+        '/** doc */\nclass K {\n  static async *gen(): Promise<void> {}',
+      ],
+      ['function-prop', 'class K > function prop', 'prop: function () { return 1 },'],
+      ['function-q', 'class K > function q', "'q': (x) => { return x }\n}"],
+      ['function-f', 'function f', '/* b */ const f = <T,>(x: T): x is T => { return x };'],
+    ]);
+  });
+
+  it('keeps the finest of nested sections and names the outermost class', () => {
+    const src =
+      'class Outer {\n  class Inner {\n    m() {}\n  }\n  n() {\n    function deep() {}\n  }\n}\nfunction open() {\n';
+    expect(sections(src, 'a.ts')).toEqual([
+      ['function-m', 'class Outer > function m', 'class Outer {\n  class Inner {\n    m() {}\n  }'],
+      ['function-deep', 'function deep', 'n() {\n    function deep() {}\n  }\n}'],
+      ['function-open', 'function open', 'function open() {\n'],
+    ]);
+  });
+});
+
+describe('a PHP function name', () => {
+  it('ends at a Unicode space, which PHP would read as part of the name', () => {
+    expect(sections('<?php function f\u00a0() { return 1; }', 'a.php')).toEqual([
+      ['function-f', 'function f', '<?php function f\u00a0() { return 1; }'],
+    ]);
+  });
+});
+
+// The patterns that could scan to the end of the file are capped, as a parameter list is.
+describe('the lengths a signature is read to', () => {
+  const named = (src: string) => sections(src, 'a.ts').map(([id]) => id);
+
+  it.each([
+    ['a type annotation', (len: number) => `const f:${'a'.repeat(len)}= () => { return 1; };`],
+    ['generic parameters', (len: number) => `function f<${'a'.repeat(len)}>() { return 1; }`],
+  ])('reads %s of 4,000 characters and no more', (_name, build) => {
+    expect(named(build(4_000))).toContain('function-f');
+    expect(named(build(4_001))).not.toContain('function-f');
+  });
+
+  it('reads 16 modifiers before a member name and no more', () => {
+    const src = (count: number) => `class A {\n  ${'static '.repeat(count)}m() { return 1; }\n}`;
+    expect(named(src(16))).toContain('function-m');
+    expect(named(src(17))).not.toContain('function-m');
   });
 });

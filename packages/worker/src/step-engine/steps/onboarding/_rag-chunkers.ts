@@ -314,13 +314,6 @@ function lineEnd(text: string, from: number, lfCrOnly: boolean): number {
   return -1;
 }
 
-/** Start of the physical line containing the position just before `at`. */
-function lineStartAt(text: string, at: number): number {
-  let i = at - 1;
-  while (i >= 0 && !isLineTerminator(text[i]!, false)) i -= 1;
-  return i + 1;
-}
-
 /** Original line bodies and offsets; CRLF counts once and is never normalised. */
 function sourceLines(text: string): { lines: string[]; offsets: number[] } {
   const lines: string[] = [];
@@ -1169,27 +1162,46 @@ export function maskNonCode(
 /* Code section extraction (regex fallback)                            */
 /* ------------------------------------------------------------------ */
 
-/** Index just past the '}' that closes the block opening at `start` (which must
- *  be a '{'), or null when it is not. An unclosed block runs to EOF — the
- *  section is still emitted whole rather than cut at an arbitrary offset. */
-function braceBlockEnd(content: string, start: number): number | null {
-  if (start < 0 || content[start] !== '{') return null;
-  let depth = 0;
-  for (let i = start; i < content.length; i += 1) {
-    if (content[i] === '{') depth += 1;
-    else if (content[i] === '}') {
-      depth -= 1;
-      if (depth === 0) return i + 1;
-    }
+/** For a '{' in `code`, the index just past the '}' that closes it, or the end of the text when
+ *  none does: the section is then emitted whole rather than cut at an arbitrary offset. Null when
+ *  `start` is no '{'. One pass, so a file of unclosed blocks is not rescanned from each. */
+function braceBlocks(code: string): (start: number) => number | null {
+  const ends = new Map<number, number>();
+  const open: number[] = [];
+  for (let i = 0; i < code.length; i += 1) {
+    if (code[i] === '{') open.push(i);
+    else if (code[i] === '}' && open.length > 0) ends.set(open.pop()!, i + 1);
   }
-  return content.length;
+  return (start) => (code[start] === '{' ? (ends.get(start) ?? code.length) : null);
 }
 
-/** End offset of the brace block a match opens. Every pattern below ends AT its
- *  opening '{', so that brace is the last character of the match. */
-function blockEndFromMatch(content: string, m: RegExpExecArray): number | null {
-  const braceStart = content.indexOf('{', m.index + m[0].length - 1);
-  return braceBlockEnd(content, braceStart);
+/** Index of the first of the ascending `sorted` that is at least `at`, else its length. */
+function lowerBound(sorted: readonly number[], at: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid]! < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** `text.indexOf(ch, from)` from positions collected once, so a stretch with no `ch` ahead is not
+ *  searched again from every position in it. */
+function indexesOf(text: string, ch: string): (from: number) => number {
+  const at: number[] = [];
+  for (let i = text.indexOf(ch); i >= 0; i = text.indexOf(ch, i + 1)) at.push(i);
+  return (from) => at[lowerBound(at, from)] ?? -1;
+}
+
+/** `find` keeping its last answer: heads that reach one '>' ask again from the same place. */
+function lastOnly<T>(find: (at: number) => T): (at: number) => T {
+  let last: { at: number; found: T } | undefined;
+  return (at) => {
+    if (last?.at !== at) last = { at, found: find(at) };
+    return last.found;
+  };
 }
 
 /** A longer parameter list is not read as a signature: a '(' inside a string would otherwise
@@ -1217,9 +1229,10 @@ function parenEnd(content: string, open: number): number | null {
 // An optional ': Type' that ends in a name, a bracket or a quote. A '{' after one of the excluded
 // last characters opens a type literal, so such a signature is skipped rather than cut short. No
 // parenthesis: after a call, ': function (a)' is the else branch of a ternary, not a return type.
-const RETURN_TYPE = String.raw`(?::[^;{}=()]*[^\s;{}=:<,()|&?])?`;
-const BLOCK_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}\s*\{`, 'y');
-const ARROW_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}\s*=>\s*\{`, 'y');
+// The space after the type is inside the group: outside, a run of spaces would be split every way.
+const RETURN_TYPE = String.raw`(?::[^;{}=()]*[^\s;{}=:<,()|&?]\s*)?`;
+const BLOCK_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}\{`, 'y');
+const ARROW_TAIL = new RegExp(String.raw`\s*${RETURN_TYPE}=>\s*\{`, 'y');
 
 /** Index of the '{' that opens the body of the function whose parameter list opens at `open`, with
  *  `tail` saying what may sit between the list and the brace. Null for a declaration with no body. */
@@ -1232,7 +1245,82 @@ function bodyAfterParams(content: string, open: number, tail: RegExp): number | 
 }
 
 // A docblock attaches to the construct it is directly followed by. '/**/' opens nothing.
-const PHP_FUNCTION_HEAD = String.raw`(\/\*\*(?!\/)(?:(?!\*\/)[\s\S])*\*\/\s*)?(?:(?:public|protected|private|static|abstract|final)\s+)*function\s+&?\s*(${PHP_LABEL})\s*\(`;
+const PHP_MODIFIERS = ['public', 'protected', 'private', 'static', 'abstract', 'final'];
+// A function name takes no Unicode space: a name and the `\s` around it could else split a run of
+// them every way.
+const PHP_NAME = String.raw`(?!\s)[A-Za-z_\u0080-\uFFFF](?:(?!\s)[\w\u0080-\uFFFF])*`;
+const PHP_FUNCTION_CORE = String.raw`function\s+(?:&\s*)?(${PHP_NAME})\s*\(`;
+const PHP_FUNCTION_HEAD = String.raw`(\/\*\*(?!\/)(?:(?!\*\/)[\s\S])*\*\/\s*)?(?:(?:${PHP_MODIFIERS.join('|')})\s+)*${PHP_FUNCTION_CORE}`;
+
+/** Where the leftmost match of PHP_FUNCTION_HEAD starts for the `function` at `at`: over the modifiers
+ *  before it and the docblock before those, never back past `floor`. Walked backwards, as searching
+ *  forward tries every position of a long modifier run. */
+function phpHeadStart(code: string, at: number, floor: number): number {
+  const spaceBefore = (end: number): number => {
+    while (end > floor && /\s/.test(code[end - 1]!)) end -= 1;
+    return end;
+  };
+  let start = at;
+  while (true) {
+    const end = spaceBefore(start);
+    if (end === start) break;
+    const word = PHP_MODIFIERS.find(
+      (w) => end - w.length >= floor && code.slice(end - w.length, end).toLowerCase() === w,
+    );
+    if (!word) break;
+    start = end - word.length;
+  }
+  const close = spaceBefore(start) - 2;
+  if (close < floor || !code.startsWith('*/', close)) return start;
+  // The docblock is the first '/**' (not '/**/') after the previous '*/' that this one closes.
+  const from = Math.max(floor, code.lastIndexOf('*/', close - 1) - 2);
+  const within = code.slice(from, close);
+  for (let open = within.indexOf('/**'); open >= 0; open = within.indexOf('/**', open + 1)) {
+    if (code[from + open + 3] !== '/') return from + open;
+  }
+  return start;
+}
+
+interface Extent {
+  start: number;
+  end: number;
+}
+
+/** The latest-starting of `classes` (in start order) holding [start, end], for queries in start
+ *  order. Kept: the ones whose end no later class reaches, ends falling from bottom to top. */
+function innermostHolding<T extends Extent>(
+  classes: T[],
+): (start: number, end: number) => T | undefined {
+  const stack: T[] = [];
+  let next = 0;
+  return (start, end) => {
+    while (next < classes.length && classes[next]!.start < start) {
+      const added = classes[next++]!;
+      while (stack.length > 0 && stack[stack.length - 1]!.end <= added.end) stack.pop();
+      stack.push(added);
+    }
+    let lo = 0;
+    let hi = stack.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (stack[mid]!.end >= end) lo = mid + 1;
+      else hi = mid;
+    }
+    return stack[lo - 1];
+  };
+}
+
+/** The earliest-starting of `classes` (in start order) holding [start, end]. */
+function outermostHolding<T extends Extent>(
+  classes: T[],
+): (start: number, end: number) => T | undefined {
+  const reach: number[] = [];
+  for (const c of classes) reach.push(Math.max(reach[reach.length - 1] ?? 0, c.end));
+  return (start, end) => {
+    const found = classes[lowerBound(reach, end)];
+    return found && found.start < start ? found : undefined;
+  };
+}
 
 function phpRanges(content: string): SectionRange[] {
   const ranges: SectionRange[] = [];
@@ -1255,13 +1343,19 @@ function phpRanges(content: string): SectionRange[] {
   // sits within, so a chunk can say which class it belongs to.
   const classes: Array<{ name?: string; kind: string; start: number; end: number }> = [];
   // An anonymous class is an owner boundary too, but contributes no invented name.
+  // A block opens where the next of '{' '}' ';' after a keyword is '{': one forward search, where
+  // a pattern would scan from every keyword.
   const classRe = new RegExp(
-    String.raw`\b(class|trait|interface|enum)\b(?:\s+(${PHP_LABEL}))?[^{};]*\{`,
+    String.raw`\b(class|trait|interface|enum)\b(?:\s+(${PHP_LABEL}))?`,
     'gi',
   );
+  const stopRe = /[{};]/g;
+  const blockEnd = braceBlocks(code);
   let match: RegExpExecArray | null;
   while ((match = classRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
+    stopRe.lastIndex = classRe.lastIndex;
+    const stop = stopRe.exec(code)?.index ?? code.length;
+    const end = blockEnd(stop);
     if (end !== null) {
       const name = match[2];
       classes.push({
@@ -1271,21 +1365,30 @@ function phpRanges(content: string): SectionRange[] {
         end,
       });
     }
+    // No keyword before `stop` opens another block.
+    classRe.lastIndex = stop + 1;
   }
 
   // Functions (standalone and methods)
   const fileDoc = ranges.find((r) => r.sectionId === 'file-docblock');
-  const funcRe = new RegExp(PHP_FUNCTION_HEAD, 'gi');
-  while ((match = funcRe.exec(code)) !== null) {
+  const ownerOf = innermostHolding(classes);
+  const coreRe = new RegExp(PHP_FUNCTION_CORE, 'gi');
+  const funcRe = new RegExp(PHP_FUNCTION_HEAD, 'giy');
+  let floor = 0;
+  let core: RegExpExecArray | null;
+  while ((core = coreRe.exec(code)) !== null) {
+    funcRe.lastIndex = phpHeadStart(code, core.index, floor);
+    match = funcRe.exec(code)!;
+    floor = funcRe.lastIndex;
     const brace = bodyAfterParams(code, match.index + match[0].length - 1, BLOCK_TAIL);
     // Interface methods have signatures ending at ';', without a body.
     const close = parenEnd(code, match.index + match[0].length - 1);
-    const declaration = close === null ? null : new RegExp(String.raw`\s*${RETURN_TYPE}\s*;`, 'y');
+    const declaration = close === null ? null : new RegExp(String.raw`\s*${RETURN_TYPE};`, 'y');
     if (declaration && close !== null) declaration.lastIndex = close;
     const signature = declaration?.exec(code);
     const end =
       brace !== null
-        ? braceBlockEnd(code, brace)
+        ? blockEnd(brace)
         : signature && close !== null
           ? close + signature[0].length
           : null;
@@ -1293,9 +1396,7 @@ function phpRanges(content: string): SectionRange[] {
     const name = match[2]!;
     // The file docblock stays its own section even when the function follows it directly.
     const start = match.index === fileDoc?.start ? match.index + match[1]!.length : match.index;
-    const owner = classes
-      .filter((c) => start > c.start && end <= c.end)
-      .sort((a, b) => b.start - a.start)[0];
+    const owner = ownerOf(start, end);
     if (brace === null && owner?.kind !== 'interface') continue;
     ranges.push({
       sectionId: owner?.name ? `method-${owner.name}-${name}` : `function-${name}`,
@@ -1311,7 +1412,9 @@ function phpRanges(content: string): SectionRange[] {
 }
 
 const JS_NAME = String.raw`[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*`;
-const JS_GENERICS = String.raw`(?:<[^(){};]*>\s*)?`;
+// A list or annotation past MAX_PARAMS_CHARS is not read, as a parameter list is not: each '<' or
+// ':' would otherwise send the scan on to its next stop character from every match.
+const JS_GENERICS = String.raw`(?:<[^(){};]{0,${MAX_PARAMS_CHARS}}>\s*)?`;
 const JS_MEMBER_START = String.raw`(?:^|(?<=[{,;}]))[ \t]*`;
 // A member key: a name, bare or in matching quotes. Any other quoted key ("my-key") is not read.
 const JS_KEY = String.raw`(?:"(?=${JS_NAME}"\s*:)|'(?=${JS_NAME}'\s*:)|(?=${JS_NAME}\s*:))(${JS_NAME})["']?`;
@@ -1327,7 +1430,7 @@ const JS_CONTROL_NAMES = new Set([
 ]);
 
 // After '=>', '{ key: Type' is an object type, not a function body.
-const TYPE_MEMBER = /\s*(?:readonly\s+)?(?:[A-Za-z_$][\w$]*|'[^'\n]*'|"[^"\n]*")\s*\??\s*:/y;
+const TYPE_MEMBER = /\s*(?:readonly\s+)?(?:[A-Za-z_$][\w$]*|'[^'\n]*'|"[^"\n]*")\s*(?:\?\s*)?:/y;
 
 // Every pattern captures the name first and ends at the '(' of the parameter list, or at the '{' of
 // an arrow with one bare parameter. The last three read a member of an object literal or a class.
@@ -1340,19 +1443,20 @@ const JS_FORMS: Array<{ source: string; arrow: boolean; member: boolean }> = [
   },
   {
     // const|let|var name[: Type] = [async] (...) => {
-    source: String.raw`(?:const|let|var)\s+(${JS_NAME})\s*(?::[^=;{}\n]+)?=\s*(?:async\s+)?${JS_GENERICS}(?:\(|${JS_NAME}\s*=>\s*\{)`,
+    source: String.raw`(?:const|let|var)\s+(${JS_NAME})\s*(?::[^=;{}\n]{1,${MAX_PARAMS_CHARS}})?=\s*(?:async\s+)?${JS_GENERICS}(?:\(|${JS_NAME}\s*=>\s*\{)`,
     arrow: true,
     member: false,
   },
   {
     // [modifiers] name(...) {
-    source: String.raw`${JS_MEMBER_START}(?:(?:static|async|get|set|public|private|protected|readonly|abstract|override)\s+)*(?:\*\s*)?(${JS_NAME})\s*${JS_GENERICS}\(`,
+    // Bounded: unbounded, a run of modifier lines was read again from each line in it.
+    source: String.raw`${JS_MEMBER_START}(?:(?:static|async|get|set|public|private|protected|readonly|abstract|override)\s+){0,16}(?:\*\s*)?(${JS_NAME})\s*${JS_GENERICS}\(`,
     arrow: false,
     member: true,
   },
   {
     // name: [async] function [*] [id](...) {
-    source: String.raw`${JS_MEMBER_START}${JS_KEY}\s*:\s*(?:async\s+)?function\b\s*\*?\s*(?:${JS_NAME}\s*)?${JS_GENERICS}\(`,
+    source: String.raw`${JS_MEMBER_START}${JS_KEY}\s*:\s*(?:async\s+)?function\b\s*(?:\*\s*)?(?:${JS_NAME}\s*)?${JS_GENERICS}\(`,
     arrow: false,
     member: true,
   },
@@ -1373,26 +1477,54 @@ function lineCommentAt(content: string, lineStart: number): number {
   return m ? lineStart + m[0].length - 2 : -1;
 }
 
+/** Line starts and block-comment delimiters of a file, so the comment above a construct is found
+ *  without walking back to the start of its line, or of the file, from each one. */
+function commentIndex(content: string) {
+  const lines = [0];
+  const opens: number[] = [];
+  const closes: number[] = [];
+  for (let i = 0; i < content.length; i += 1) {
+    const c = content[i]!;
+    if (isLineTerminator(c, false)) lines.push(i + 1);
+    else if (c === '/' && content[i + 1] === '*') opens.push(i);
+    else if (c === '*' && content[i + 1] === '/') closes.push(i);
+  }
+  return {
+    /** Start of the physical line containing the position just before `at`. */
+    lineStart: (at: number): number => lines[lowerBound(lines, at + 1) - 1]!,
+    /** `content.lastIndexOf('/*', at)` */
+    openAtOrBefore: (at: number): number => opens[lowerBound(opens, at + 1) - 1] ?? -1,
+    /** `content.indexOf('*\/', at)` */
+    closeAtOrAfter: (at: number): number => closes[lowerBound(closes, at)] ?? -1,
+  };
+}
+
 /** Start of the comment run directly above the construct at `start` (consecutive `//` lines, or one block
  *  that opens its line), or `start`. The run that opens the file is its header and stays out. */
-function commentRunStart(content: string, start: number, headerAt: number): number {
+function commentRunStart(
+  content: string,
+  index: ReturnType<typeof commentIndex>,
+  start: number,
+  headerAt: number,
+): number {
   const prefix = DECLARATION_PREFIX.exec(content.slice(Math.max(0, start - 64), start));
   let end = start - (prefix ? prefix[0].length : 0);
   while (end > 0 && /\s/.test(content[end - 1]!)) end -= 1;
 
   let runStart = -1;
   if (end >= 2 && content.startsWith('*/', end - 2)) {
-    const open = content.lastIndexOf('/*', end - 2);
-    if (open >= 0 && content.indexOf('*/', open + 2) === end - 2) {
-      const before = content.slice(lineStartAt(content, open), open);
-      if (before.trim() === '') runStart = open;
+    const open = index.openAtOrBefore(end - 2);
+    if (open >= 0 && index.closeAtOrAfter(open + 2) === end - 2) {
+      const lineStart = index.lineStart(open);
+      let before = open - 1;
+      while (before >= lineStart && /\s/.test(content[before]!)) before -= 1;
+      if (before < lineStart) runStart = open;
     }
   } else if (end > 0) {
-    let lineAt = lineStartAt(content, end);
+    let lineAt = index.lineStart(end);
     runStart = lineCommentAt(content, lineAt);
     while (runStart >= 0 && lineAt >= 2) {
-      const prevAt = lineStartAt(
-        content,
+      const prevAt = index.lineStart(
         lineAt - (content[lineAt - 2] === '\r' && content[lineAt - 1] === '\n' ? 2 : 1),
       );
       const prev = lineCommentAt(content, prevAt);
@@ -1414,9 +1546,11 @@ function jsRanges(
   const code = maskNonCode(content, members ? flavour : 'java', jsx);
   let match: RegExpExecArray | null;
   const headerAt = content.search(/\S/);
+  const comments = commentIndex(content);
+  const blockEnd = braceBlocks(code);
   // Java shares this reader but is read as before: no members, no comment join.
   const withComments = (start: number): number =>
-    members ? commentRunStart(content, start, headerAt) : start;
+    members ? commentRunStart(content, comments, start, headerAt) : start;
 
   // Classes. Their extents also name the class a member sits in.
   const classes: Array<{ name: string; start: number; end: number }> = [];
@@ -1425,7 +1559,7 @@ function jsRanges(
     'gu',
   );
   while ((match = classRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
+    const end = blockEnd(match.index + match[0].length - 1);
     if (end !== null) {
       classes.push({ name: match[1]!, start: match.index, end });
       ranges.push({
@@ -1438,6 +1572,7 @@ function jsRanges(
     }
   }
 
+  const ownerOf = outermostHolding(classes);
   for (const { source, arrow, member } of JS_FORMS) {
     if (member && !members) continue;
     const formRe = new RegExp(source, 'gmu');
@@ -1452,10 +1587,10 @@ function jsRanges(
         TYPE_MEMBER.lastIndex = brace + 1;
         if (TYPE_MEMBER.test(code)) continue;
       }
-      const end = braceBlockEnd(code, brace);
+      const end = blockEnd(brace);
       if (end === null) continue;
       const start = match.index + match[0].search(/\S/);
-      const owner = member ? classes.find((c) => start > c.start && end <= c.end) : undefined;
+      const owner = member ? ownerOf(start, end) : undefined;
       ranges.push({
         sectionId: `function-${name}`,
         start,
@@ -2097,54 +2232,132 @@ function rubyRanges(content: string): SectionRange[] {
 function goRanges(content: string): SectionRange[] {
   const code = maskNonCode(content, 'go');
   const ranges: SectionRange[] = [];
-  const funcRe = /func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)\s*\([^)]*\)[^{]*\{/g;
+  const blockEnd = braceBlocks(code);
+  // A signature is `\([^)]*\)[^{]*\{`: the next ')' and the next '{' after it, found by position,
+  // as matching that from every head scans to the next of each.
+  const funcRe = /func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)\s*\(/g;
+  const closeParen = indexesOf(code, ')');
+  const openBrace = indexesOf(code, '{');
   let match: RegExpExecArray | null;
   while ((match = funcRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
-    if (end !== null) {
-      ranges.push({
-        sectionId: `function-${match[1]!}`,
-        start: match.index,
-        end,
-        breadcrumb: [`function ${match[1]!}`],
-      });
-    }
+    const close = closeParen(funcRe.lastIndex);
+    const brace = close < 0 ? -1 : openBrace(close + 1);
+    // No later head can close either.
+    if (brace < 0) break;
+    ranges.push({
+      sectionId: `function-${match[1]!}`,
+      start: match.index,
+      end: blockEnd(brace)!,
+      breadcrumb: [`function ${match[1]!}`],
+    });
+    funcRe.lastIndex = brace + 1;
   }
   return ranges;
+}
+
+/** Where a `fn` head with its optional `pub ` and `async ` starts, never back past `floor`. */
+function rustFnStart(code: string, at: number, floor: number): number {
+  let start = at;
+  for (const word of ['async', 'pub']) {
+    let end = start;
+    while (end > floor && /\s/.test(code[end - 1]!)) end -= 1;
+    if (end < start && end - word.length >= floor && code.startsWith(word, end - word.length)) {
+      start = end - word.length;
+    }
+  }
+  return start;
+}
+
+/** Index after the whitespace that starts at `at`. */
+function skipSpace(code: string, at: number): number {
+  while (/\s/.test(code[at] ?? '')) at += 1;
+  return at;
 }
 
 function rustRanges(content: string): SectionRange[] {
   const code = maskNonCode(content, 'rust');
   const ranges: SectionRange[] = [];
+  const blockEnd = braceBlocks(code);
   let match: RegExpExecArray | null;
 
-  const fnRe = /(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\s*\([^)]*\)[^{]*\{/g;
+  // `fn name<..>(..)..{`, read by position for the reason given in goRanges.
+  const fnRe = /fn\s+(\w+)\s*/g;
+  const closeAngle = indexesOf(code, '>');
+  const closeParen = indexesOf(code, ')');
+  const openBrace = indexesOf(code, '{');
+  const afterSpace = lastOnly((at: number) => skipSpace(code, at));
+  let floor = 0;
   while ((match = fnRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
-    if (end !== null) {
-      ranges.push({
-        sectionId: `function-${match[1]!}`,
-        start: match.index,
-        end,
-        breadcrumb: [`function ${match[1]!}`],
-      });
+    let at = fnRe.lastIndex;
+    if (code[at] === '<') {
+      const angle = closeAngle(at + 1);
+      if (angle >= 0) at = afterSpace(angle + 1);
     }
+    const close = code[at] === '(' ? closeParen(at + 1) : -1;
+    const brace = close < 0 ? -1 : openBrace(close + 1);
+    if (brace < 0) {
+      // A later head may start inside this one, and its generics end before this one's do.
+      fnRe.lastIndex = match.index + 1;
+      continue;
+    }
+    ranges.push({
+      sectionId: `function-${match[1]!}`,
+      start: rustFnStart(code, match.index, floor),
+      end: blockEnd(brace)!,
+      breadcrumb: [`function ${match[1]!}`],
+    });
+    floor = brace + 1;
+    fnRe.lastIndex = floor;
   }
 
-  const implRe = /impl\s+(?:<[^>]*>\s+)?(\w+)(?:\s+for\s+\w+)?\s*\{/g;
+  const implRe = /impl\s+/g;
+  const tailRe = /(\w+)(?:\s+for\s+\w+)?\s*\{/y;
+  const implTail = lastOnly((at: number) => {
+    tailRe.lastIndex = at;
+    const tail = tailRe.exec(code);
+    return tail ? { name: tail[1]!, end: tailRe.lastIndex } : null;
+  });
   while ((match = implRe.exec(code)) !== null) {
-    const end = blockEndFromMatch(code, match);
-    if (end !== null) {
-      ranges.push({
-        sectionId: `impl-${match[1]!}`,
-        start: match.index,
-        end,
-        breadcrumb: [`impl ${match[1]!}`],
-      });
+    let at = implRe.lastIndex;
+    if (code[at] === '<') {
+      const angle = closeAngle(at + 1);
+      if (angle >= 0 && /\s/.test(code[angle + 1] ?? '')) at = afterSpace(angle + 1);
     }
+    const tail = implTail(at);
+    if (!tail) {
+      implRe.lastIndex = match.index + 1;
+      continue;
+    }
+    ranges.push({
+      sectionId: `impl-${tail.name}`,
+      start: match.index,
+      end: blockEnd(tail.end - 1)!,
+      breadcrumb: [`impl ${tail.name}`],
+    });
+    implRe.lastIndex = tail.end;
   }
 
   return ranges;
+}
+
+/** The ranges holding a finer one: a range starting later that ends no later, or one from the same
+ *  start that ends sooner. Sorted once, as comparing every pair is quadratic in the matches. */
+function holdingRanges(ranges: SectionRange[]): Set<SectionRange> {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  const holding = new Set<SectionRange>();
+  let laterEnd = Infinity;
+  for (let hi = sorted.length; hi > 0;) {
+    let lo = hi - 1;
+    while (lo > 0 && sorted[lo - 1]!.start === sorted[lo]!.start) lo -= 1;
+    let sameEnd = Infinity;
+    for (let i = lo; i < hi; i += 1) sameEnd = Math.min(sameEnd, sorted[i]!.end);
+    for (let i = lo; i < hi; i += 1) {
+      if (laterEnd <= sorted[i]!.end || sameEnd < sorted[i]!.end) holding.add(sorted[i]!);
+    }
+    laterEnd = Math.min(laterEnd, sameEnd);
+    hi = lo;
+  }
+  return holding;
 }
 
 /** Turn matched ranges into a section list that COVERS the whole file: matched
@@ -2161,13 +2374,8 @@ function rustRanges(content: string): SectionRange[] {
  *  line, holds no word character or ends the file, else the section after it, bar
  *  the closing lines it starts with, which stay with the section they close. */
 export function assembleSections(content: string, ranges: SectionRange[]): RagSection[] {
-  const kept = ranges.filter(
-    (r) =>
-      !ranges.some(
-        (s) =>
-          s !== r && s.start >= r.start && s.end <= r.end && (s.start > r.start || s.end < r.end),
-      ),
-  );
+  const holding = holdingRanges(ranges);
+  const kept = ranges.filter((r) => !holding.has(r));
   kept.sort((a, b) => a.start - b.start || a.end - b.end);
 
   const slices: Array<{ sectionId: string; breadcrumb: string[]; from: number; to: number }> = [];
