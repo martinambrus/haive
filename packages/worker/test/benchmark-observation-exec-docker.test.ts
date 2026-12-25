@@ -169,6 +169,7 @@ async function prepare(
     names: { cli, helpers: [] },
     leaseEnv: { [LEASE_NAME]: marker },
     leaseSeal: [],
+    leaseSealRead: null,
     limits: { timeoutMs: 60_000, maxRawBytes: 64 * 1024 },
     resources: {
       labels,

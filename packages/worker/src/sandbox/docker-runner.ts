@@ -154,6 +154,8 @@ export interface DockerRunOpts extends ExecutionControl {
   network?: string;
   /** Read-only image filesystem, used by advisory interpreter probes. */
   readOnly?: boolean;
+  /** `none` keeps a run that prints a secret out of the daemon's logs. */
+  logDriver?: 'none';
   /** Image acquisition policy; probes only use already-inspected local images. */
   pull?: 'never' | 'missing' | 'always';
   capDrop?: string[];
@@ -621,6 +623,7 @@ export const defaultDockerRunner: DockerRunner = {
       }
     }
     if (opts.readOnly) flagArgs.push('--read-only');
+    if (opts.logDriver) flagArgs.push('--log-driver', opts.logDriver);
     if (opts.pull) flagArgs.push('--pull', opts.pull);
     for (const capability of opts.capDrop ?? []) flagArgs.push('--cap-drop', capability);
     for (const security of opts.securityOpt ?? []) flagArgs.push('--security-opt', security);

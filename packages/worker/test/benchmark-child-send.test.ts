@@ -47,6 +47,7 @@ const runFrame = (): RunFrame => ({
   names: { cli: 'cli-one', helpers: ['helper-a'] },
   leaseEnv: Object.assign(Object.create(null), { CLAUDE_CODE_OAUTH_TOKEN: hex(16) }),
   leaseSeal: [],
+  leaseSealRead: null,
   limits: { timeoutMs: 60_000, maxRawBytes: 1024 },
   resources: {
     labels: { 'haive.benchmark.owner': 'x' },

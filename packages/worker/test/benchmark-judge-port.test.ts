@@ -530,6 +530,15 @@ describe('C2 the frame and the fake docker contract', () => {
     return { w, evidence };
   }
 
+  it('a file login names the file and a container for the read after the run', async () => {
+    const w = makeWorld();
+    Object.assign(w.lease, { sealFile: 'auth.json' });
+    await drive(w.execute());
+    const { frame } = w.child.calls[0]!;
+    expect(frame.leaseSealRead).toEqual({ file: 'auth.json', name: expect.any(String) });
+    expect(frame.leaseSealRead!.name).not.toBe(frame.names.cli);
+  });
+
   it('no docker argv or env carries the lease secret, and the scan finds it when planted', async () => {
     const { w } = await happy();
     expect(w.fake.calls.length).toBeGreaterThan(5);
@@ -618,6 +627,7 @@ describe('C2 the frame and the fake docker contract', () => {
     );
     expect(frame.leaseSeal).toEqual(lease.sealValues());
     expect(frame.leaseSeal).toHaveLength(1);
+    expect(frame.leaseSealRead).toBeNull();
     for (const v of lease.ownedVolumes) expect(frame.resources.owned.volumes).toContain(v);
     expect(frame.resources.owned.volumes).toContain(frame.resources.npmCacheVolume);
     expect(frame.image).toBe(SANDBOX);

@@ -799,6 +799,9 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         throw new Error('retrieval_delivery_failed');
       }
     }
+    const leaseSealRead = lease.sealFile
+      ? { file: lease.sealFile, name: await state.scope.containers.reserve('helper') }
+      : null;
     const frame: RunFrame = {
       kind: CHILD_RUN_KIND,
       projectSettingsPolicy: 'benchmark-managed',
@@ -807,6 +810,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       names: { cli: state.names.cli, helpers: [...state.names.helpers] },
       leaseEnv: { ...lease.delivery().env },
       leaseSeal: lease.sealValues(),
+      leaseSealRead,
       limits: { timeoutMs: opts.limits.timeoutMs, maxRawBytes: opts.limits.maxRawBytes },
       resources,
       repo: { source: state.repoPath, target: SANDBOX_WORKDIR },

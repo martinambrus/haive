@@ -14,6 +14,8 @@ export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
 export const MAX_RUN_HELPER_NAMES = 16;
 export const MAX_RUN_SEAL_VALUES = 64;
 export const MAX_RUN_SEAL_VALUE_CHARS = 8192;
+const MIN_SEAL_CHARS = 16;
+const MAX_SEAL_TOTAL_CHARS = 64 * 1024;
 /** The bounds the run frame codec holds a frame's limits to; the limits identity refuses what these refuse. */
 export const MAX_RUN_TIMEOUT_MS = 86_400_000;
 export const MAX_RUN_RAW_BYTES = 268_435_456;
@@ -109,6 +111,40 @@ export class FrameCodecError extends Error {
   }
 }
 
+/** What a login file must not show in a run's output: every long string leaf of a JSON document, else
+ *  the whole text. Keys are never consulted. Null rather than seal nothing or only a part. */
+export function sealValuesOf(content: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    // The parse error quotes the content: it is dropped here.
+  }
+  const found = new Set<string>();
+  const pending: unknown[] = [
+    typeof parsed === 'string' || (typeof parsed === 'object' && parsed !== null)
+      ? parsed
+      : content.trim(),
+  ];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (value.length >= MIN_SEAL_CHARS) found.add(value);
+    } else if (typeof value === 'object' && value !== null) {
+      for (const child of Object.values(value)) pending.push(child);
+    }
+  }
+  const values = [...found];
+  if (
+    values.length === 0 ||
+    values.length > MAX_RUN_SEAL_VALUES ||
+    values.some((v) => v.length > MAX_RUN_SEAL_VALUE_CHARS) ||
+    values.reduce((n, v) => n + v.length, 0) > MAX_SEAL_TOTAL_CHARS
+  )
+    return null;
+  return values;
+}
+
 export interface RunResources {
   labels: Record<string, string>;
   wrappers: { volume: string; workerPath: string; sandboxPath: string };
@@ -129,6 +165,9 @@ export interface RunFrame {
   leaseEnv: Record<string, string>;
   /** Values of the lease's login file, sealed out of the output; never an env. */
   leaseSeal: string[];
+  /** The login file the executor reads again after the run, in the first auth mount, and the
+   *  container name reserved for that read. Null for an env login. */
+  leaseSealRead: { file: string; name: string } | null;
   limits: { timeoutMs: number; maxRawBytes: number };
   resources: RunResources;
   projectSettingsPolicy?: ProjectSettingsPolicy;
@@ -244,7 +283,17 @@ function checkMount(value: unknown, sourceMax: number, targetMax: number, volume
 function checkRun(value: unknown, maxHelpers: number): RunFrame {
   const top = record(
     value,
-    ['kind', 'spec', 'image', 'names', 'leaseEnv', 'leaseSeal', 'limits', 'resources'],
+    [
+      'kind',
+      'spec',
+      'image',
+      'names',
+      'leaseEnv',
+      'leaseSeal',
+      'leaseSealRead',
+      'limits',
+      'resources',
+    ],
     ['repo', 'authMounts', 'projectSettingsPolicy'],
   );
   if (top.kind !== CHILD_RUN_KIND) invalid();
@@ -339,6 +388,16 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     top.authMounts === undefined
       ? undefined
       : list(top.authMounts, 4, (v) => checkMount(v, 512, 256, true));
+  let leaseSealRead: RunFrame['leaseSealRead'] = null;
+  if (top.leaseSealRead !== null) {
+    const s = record(top.leaseSealRead, ['file', 'name']);
+    // An empty segment also covers a leading slash.
+    const file = str(s.file, 1, 255);
+    if (file.split('/').some((part) => ['', '.', '..'].includes(part))) invalid();
+    const name = match(s.name, NAME);
+    if (name === cli || helpers.includes(name) || !authMounts?.length) invalid();
+    leaseSealRead = { file, name };
+  }
 
   return {
     kind: CHILD_RUN_KIND,
@@ -347,6 +406,7 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     names: { cli, helpers },
     leaseEnv,
     leaseSeal,
+    leaseSealRead,
     limits,
     resources: {
       labels,

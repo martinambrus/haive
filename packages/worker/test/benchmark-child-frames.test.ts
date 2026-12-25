@@ -35,6 +35,7 @@ const runFrame = (): Record<string, any> => ({
   names: { cli: 'cli-one', helpers: ['helper.a', 'helper_b'] },
   leaseEnv: Object.assign(Object.create(null), { CLAUDE_CODE_OAUTH_TOKEN: hex(16) }),
   leaseSeal: [] as string[],
+  leaseSealRead: null,
   limits: { timeoutMs: 60_000, maxRawBytes: 1024 },
   resources: {
     labels: { 'haive.benchmark.owner': 'x' },
@@ -188,6 +189,35 @@ describe('run frame codec', () => {
       expect(code(f)).toBe('frame_invalid');
     }
     delete f.leaseSeal;
+    expect(code(f)).toBe('frame_invalid');
+  });
+
+  it('round trips the seal read and refuses a path that leaves the auth home', () => {
+    const f = runFrame() as Record<string, any>;
+    f.authMounts = [{ source: 'auth-vol', target: '/home/node/.codex' }];
+    f.leaseSealRead = { file: 'auth.json', name: 'seal-read' };
+    const r = parseRunFrameLine(encodeRunFrame(f as never));
+    expect(r.ok && r.frame.leaseSealRead).toEqual(f.leaseSealRead);
+    for (const file of [
+      '',
+      '/auth.json',
+      '../auth.json',
+      'a/../b',
+      'a/..',
+      '.',
+      'a//b',
+      'a\0b',
+      5,
+    ]) {
+      f.leaseSealRead = { file, name: 'seal-read' };
+      expect(code(f)).toBe('frame_invalid');
+    }
+    for (const bad of [{ file: 'auth.json' }, { file: 'auth.json', name: 'cli-one' }, 'x', []]) {
+      f.leaseSealRead = bad;
+      expect(code(f)).toBe('frame_invalid');
+    }
+    f.leaseSealRead = { file: 'auth.json', name: 'seal-read' };
+    delete f.authMounts;
     expect(code(f)).toBe('frame_invalid');
   });
 

@@ -221,6 +221,7 @@ describe.skipIf(!enabled)(
                 names: { cli: await scope.containers.reserve('cli'), helpers: [] },
                 leaseEnv: { T867_TEST_TOKEN: w.secret },
                 leaseSeal: [],
+                leaseSealRead: null,
                 authMounts: [{ source: auth, target: '/home/node/.claude' }],
                 limits: { timeoutMs: 30_000, maxRawBytes: 65_536 },
                 resources: {

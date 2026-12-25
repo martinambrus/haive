@@ -502,6 +502,16 @@ describe('T891 file-login seal', () => {
     expect(frame.leaseSeal).toEqual(w.lease.sealValues());
     expect(frame.leaseSeal).toHaveLength(1);
     expect(leaks(frame.leaseEnv, frame.leaseSeal[0]!)).toBe(false);
+    expect(frame.leaseSealRead).toBeNull();
+  });
+
+  it('a file login names the file and its own container for the read after the run', async () => {
+    const w = world();
+    Object.assign(w.lease, { sealFile: 'auth.json' });
+    await run(w);
+    const { frame } = w.child.calls[0]!;
+    expect(frame.leaseSealRead).toEqual({ file: 'auth.json', name: expect.any(String) });
+    expect([frame.names.cli, ...frame.names.helpers]).not.toContain(frame.leaseSealRead!.name);
   });
 });
 

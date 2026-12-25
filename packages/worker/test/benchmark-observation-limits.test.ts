@@ -102,6 +102,7 @@ describe('limitsIdentity', () => {
         names: { cli: 'cli-one', helpers: [] },
         leaseEnv: {},
         leaseSeal: [],
+        leaseSealRead: null,
         limits: { timeoutMs: l.timeoutMs, maxRawBytes: l.maxRawBytes },
         resources: {
           labels: {},
