@@ -332,14 +332,19 @@ the tail of a password. So only a trailing chain into a known command stays show
 `[withheld]$(id)`), and other shell syntax is marked by a second `[withheld]`. A scheme-less
 `host/path` with neither userinfo nor query stays shown, because Go modules and container images are
 named that way, so a token in such a path shows. When the cut removes shell syntax (`| ; < > &&`, a
-backtick or `$(`) with a URL, the host is followed by `[withheld]`. These fields also match each env
-value in its URL-cut form (at least eight characters), so an env URL repeated there does not show its
-host. Env values are replaced before those markers and command names are added, and one inside an
-env value goes with it, so they never change what matches. The `url` field matches env values
-lowercased and as an origin, the form it is shown in. The origin drops a default port and userinfo and
-IDNA-encodes the host, so the field also matches its host and port as written: a value found only
-there is marked in the written text. Where origin and written text would mark different parts, or a
-report replay would not read the result, the whole URL is `scheme://[env value]`.
+backtick or `$(`) with a URL, the host is followed by `[withheld]` and the same trailing chain
+(`https://host [withheld]|sh`). A single `&` that no `name=` follows also gets a `[withheld]`, after a
+`mailto:` or any other cut URL, since it sends a command to the background. These fields also match
+each env value in its URL-cut form (at least eight characters), so an env URL repeated there does not
+show its host. A cut can run through an env value (`https://host/<a> <b>`, `mailto:<a>;<b>`): what it
+leaves of a value found in the field as written is replaced too. That reading looks only near the cut,
+has its own work budget, and withholds the preview when it runs out. Env values are replaced before
+markers and command names are added, a command name inside one goes with it, and a marker at the end
+of one stays. The `url` field matches env values lowercased and as an origin, the form it is shown in.
+The origin drops a default port and userinfo and IDNA-encodes the host, so the field also matches its
+host and port as written: a value found only there is marked in the written text. Where origin and
+written text would mark different parts, or a report replay would not read the result, the whole URL
+is `scheme://[env value]`.
 Hook commands and permission entries are not cut: the reviewer must read what a hook sends and
 where, and cutting query values would hide an exfiltration such as `?d=$(cat …)` or a payload URL
 while leaving a webhook's path token. Redaction still withholds a userinfo password, a token-like

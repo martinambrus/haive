@@ -145,20 +145,36 @@ interface EnvReplacementBudget {
   remaining: number;
   exhausted: () => void;
 }
-/** Text to add after a position in a URL-cut preview: what a withheld URL swallowed. */
-type Glued = Array<[number, string]>;
+/** Text to add after a position in a URL-cut preview, for what a cut URL swallowed: a fixed marker,
+ * then a chain, which is config text found at `from` in the field as written. */
+interface Glued {
+  at: number;
+  marker: string;
+  tail: string;
+  from: number;
+  /** The marker stays where an env value ends at `at`: nothing of the value is in it. */
+  stays: boolean;
+}
+type Range = [from: number, to: number];
+/** A URL-cut field. `kept` holds what it still has of the written field, as [from, to, at in text]. */
+interface Cut {
+  text: string;
+  kept: Array<[from: number, to: number, at: number]>;
+  glued: Glued[];
+}
 /** Writes `[env value]` over each match and adds each glued text after its position. A position inside
- * a match, or at its end, goes with the match. So env values are replaced as if nothing were glued. */
-function mark(text: string, matches: Array<[number, number]>, glued: Glued = []): string {
+ * a match, or at its end, goes with the match, but for a marker that stays at an end. So env values are
+ * replaced as if nothing were glued. */
+function mark(text: string, matches: Range[], glued: Glued[] = []): string {
   let out = '';
   let cursor = 0;
   let next = 0;
   // text[cursor, to), with the glued texts that fall in it.
   const copy = (to: number) => {
-    for (; next < glued.length && glued[next]![0] <= to; next++) {
-      const [at, add] = glued[next]!;
-      if (at <= cursor) continue;
-      out += text.slice(cursor, at) + add;
+    for (; next < glued.length && glued[next]!.at <= to; next++) {
+      const { at, marker, tail, stays } = glued[next]!;
+      if (at < cursor || (at === cursor && !stays)) continue;
+      out += text.slice(cursor, at) + marker + (at === cursor ? '' : tail);
       cursor = at;
     }
     out += text.slice(cursor, to);
@@ -171,13 +187,33 @@ function mark(text: string, matches: Array<[number, number]>, glued: Glued = [])
   copy(text.length);
   return out;
 }
+/** The matches in a joined text that fall in its part at [offset, offset + length), relative to it. */
+function clip(matches: Range[], offset: number, length: number): Range[] {
+  const inside: Range[] = [];
+  for (const [start, end] of matches) {
+    const from = Math.max(0, start - offset);
+    const to = Math.min(length, end - offset);
+    if (from < to) inside.push([from, to]);
+  }
+  return inside;
+}
+function union(some: Range[], more: Range[]): Range[] {
+  if (!more.length) return some;
+  const merged: Range[] = [];
+  for (const [start, end] of [...some, ...more].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}
 function envReplacer(values: string[], budget?: EnvReplacementBudget) {
   function exhausted() {
     if (!budget || budget.remaining > 0) return false;
     budget.exhausted();
     return true;
   }
-  function intervals(text: string): Array<[number, number]> | null {
+  function intervals(text: string): Range[] | null {
     if (!values.length) return [];
     if (exhausted()) return null;
     if (!text.length) return [];
@@ -202,7 +238,7 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
         from = start + 1; // Include overlapping occurrences.
       }
     }
-    const merged: Array<[number, number]> = [];
+    const merged: Range[] = [];
     for (let start = 0; start < ends.length; start++) {
       if (!ends[start]) continue;
       const last = merged.at(-1);
@@ -211,12 +247,28 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     }
     return merged;
   }
-  function replace(value: string, glued?: Glued) {
+  function replace(value: string) {
     const matches = intervals(value);
-    return matches === null ? WITHHELD : mark(value, matches, glued);
+    return matches === null ? WITHHELD : mark(value, matches);
   }
   return {
     replace,
+    /** `intervals` of the text, searched only where a match can cross one of the ranges. */
+    near(text: string, ranges: Range[]): Range[] | null {
+      if (!values.length) return [];
+      const reach = values.reduce((longest, value) => Math.max(longest, value.length), 0) - 1;
+      const windows = union(
+        [],
+        ranges.map(([from, to]) => [Math.max(0, from - reach), Math.min(text.length, to + reach)]),
+      );
+      const found: Range[] = [];
+      for (const [from, to] of windows) {
+        const inside = intervals(text.slice(from, to));
+        if (inside === null) return null;
+        for (const [start, end] of inside) found.push([start + from, end + from]);
+      }
+      return found;
+    },
     // Whether an env value touches text[from, to). A spent budget reads as yes.
     covers(text: string, from: number, to: number): boolean {
       for (const value of values) {
@@ -229,19 +281,14 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
       return false;
     },
     // Preserve field boundaries even when a multiline value crosses command + args.
-    parts(parts: string[], glued: Glued[] = []): string[] {
+    parts(parts: string[], glued: Glued[][] = [], also: Range[][] = []): string[] {
       const matches = intervals(parts.join('\n'));
       if (matches === null) return parts.map(() => WITHHELD);
       let offset = 0;
       return parts.map((part, i) => {
-        const inside: Array<[number, number]> = [];
-        for (const [matchStart, matchEnd] of matches) {
-          const start = Math.max(0, matchStart - offset);
-          const end = Math.min(part.length, matchEnd - offset);
-          if (start < end) inside.push([start, end]);
-        }
+        const inside = clip(matches, offset, part.length);
         offset += part.length + 1;
-        return mark(part, inside, glued[i]);
+        return mark(part, union(inside, also[i] ?? []), glued[i]);
       });
     },
   };
@@ -346,12 +393,13 @@ const BARE_ORIGIN = new RegExp(String.raw`^https?:${SLASHES}${MARKED_HOST}$`, 'i
 // A `url` preview with env values marked: an http(s) origin, or a host without its `//`.
 const MARKED_URL = new RegExp(String.raw`^(?:https?:[/\\]*)?${MARKED_HOST}$`);
 const SHELL_SYNTAX = /[|;<>\x60]|&&|\$\(/;
+// A single `&` sends what comes before it to the background; in a query a `name=` follows it.
+const LONE_AMP = /&(?![\w.%~[\]-]*=)/;
 const OPERATOR = /(\|[|&]?|&&|;|\$\()/;
 const COMMAND =
   /^(?:(?:ba|da|z|k|c|a|tc|fi)?sh|pwsh|powershell|cmd|iex|python[23]?|perl|ruby|php|node|deno|bun|lua|awk|sed|tee|xargs|sudo|env|exec|eval|source|nc|ncat|socat|curl|wget|cat|id|base64|openssl|tar|unzip|gunzip|chmod|rm)[)'"]*$/i;
-/** A withheld URL swallows shell syntax glued to it. Nothing tells a command there from the tail of a
- * password, so only a trailing chain into a known command shows, and other syntax is marked. */
-function swallowed(url: string): string {
+/** Splits a URL before a trailing chain into a known command. */
+function chain(url: string): [rest: string, tail: string] {
   const parts = url.split(OPERATOR);
   let end = parts.length;
   while (end > 2 && COMMAND.test(parts[end - 1]!)) end -= 2;
@@ -359,39 +407,153 @@ function swallowed(url: string): string {
   let tail = parts.slice(end).join('');
   // Keep quotes that close around the URL, or `'url'|sh` reads as a quoted pipe.
   if (tail) tail = /(?<![)'"])[)'"]*$/.exec(rest)![0] + tail;
-  return `${SHELL_SYNTAX.test(rest) ? ` ${WITHHELD}` : ''}${tail}`;
+  return [rest, tail];
 }
-/** Cuts each URL. What a withheld one swallowed goes to `glued`, to be added after env replacement. */
-function originsOnly(value: string, glued?: Glued): string {
+/** What a cut URL adds after itself. */
+type Added = Pick<Glued, 'marker' | 'tail' | 'stays'>;
+const NOTHING: Added = { marker: '', tail: '', stays: false };
+/** A withheld URL swallows shell syntax glued to it. Nothing tells a command there from the tail of a
+ * password, so only a trailing chain into a known command shows, and other syntax is marked. */
+function swallowed(url: string): Added {
+  const [rest, tail] = chain(url);
+  const syntax = SHELL_SYNTAX.test(rest);
+  return { marker: syntax || LONE_AMP.test(rest) ? ` ${WITHHELD}` : '', tail, stays: !syntax };
+}
+/** The marker for a single `&` in what a cut removed, where it removed no other shell syntax. */
+function ampersand(removed: string): Added {
+  return { marker: LONE_AMP.test(removed) ? ` ${WITHHELD}` : '', tail: '', stays: true };
+}
+/** Cuts each URL. What a cut one swallowed is glued on after env replacement. */
+function originsOnly(value: string): Cut {
+  const kept: Cut['kept'] = [];
+  const glued: Glued[] = [];
+  let copied = 0;
   let shift = 0;
-  return value.replace(URL_LIKE, (url, offset: number) => {
-    const [cut, gluedText] = cutUrl(url);
-    if (gluedText) glued?.push([offset + shift + cut.length, gluedText]);
+  const text = value.replace(URL_LIKE, (url, offset: number) => {
+    const [cut, keep, added] = cutUrl(url);
+    kept.push([copied, offset, copied + shift]);
+    let at = offset + shift;
+    for (const [from, to] of keep) {
+      kept.push([offset + from, offset + to, at]);
+      at += to - from;
+    }
+    const from = offset + url.length - added.tail.length;
+    if (added.marker || added.tail) glued.push({ at: offset + shift + cut.length, from, ...added });
+    copied = offset + url.length;
     shift += cut.length - url.length;
     return cut;
   });
+  kept.push([copied, value.length, copied + shift]);
+  return { text, kept, glued };
 }
-/** One URL as shown, and what of it shows only after env replacement. */
-function cutUrl(url: string): [string, string] {
-  if (BARE_ORIGIN.test(url)) return [url, ''];
-  // The mailto pattern stops at shell syntax, so it swallows none.
-  if (/^mailto:/i.test(url)) return [WITHHELD, ''];
+/** One URL as shown, the ranges of it that the shown text starts with, and what to glue after it. */
+function cutUrl(url: string): [cut: string, keep: Range[], added: Added] {
+  if (BARE_ORIGIN.test(url)) return [url, [[0, url.length]], NOTHING];
+  // The mailto pattern stops at shell syntax, so it swallows only a single `&`.
+  if (/^mailto:/i.test(url)) return [WITHHELD, [], ampersand(url)];
   const scheme = SCHEME.exec(url)?.[0];
-  if (scheme && endpointPreview(url) === WITHHELD) return [WITHHELD, swallowed(url)];
+  if (scheme && endpointPreview(url) === WITHHELD) return [WITHHELD, [], swallowed(url)];
   const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
   const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
   // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
   const at = authority.lastIndexOf('@') + 1;
   const origin = url.slice(0, start) + authority.slice(at);
+  const keep: Range[] = [
+    [0, start],
+    [start + at, start + authority.length],
+  ];
+  const rest = url.slice(start + authority.length);
+  const removed = authority.slice(0, at) + rest;
   // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
   // The space keeps a replay on the origin.
-  const removed = authority.slice(0, at) + url.slice(start + authority.length);
-  return [SHELL_SYNTAX.test(removed) ? `${origin} ${WITHHELD}` : origin, ''];
+  if (SHELL_SYNTAX.test(removed))
+    return [`${origin} ${WITHHELD}`, keep, { ...NOTHING, tail: chain(rest)[1] }];
+  return [origin, keep, ampersand(removed)];
 }
-/** `originsOnly` with what the withheld URLs swallowed, where no env value is replaced. */
+/** The links of a glued chain, found at `from`, that no env value touches. The values are in order,
+ * and none before `values[first]` ends past `from`. */
+function untouched(tail: string, from: number, values: Range[], first: number): string {
+  const [head = '', ...rest] = tail.split(OPERATOR);
+  const links = [head];
+  for (let i = 0; i < rest.length; i += 2) links.push(rest[i]! + rest[i + 1]!);
+  let out = '';
+  let at = from;
+  let next = first;
+  for (const link of links) {
+    while (next < values.length && values[next]![1] <= at) next++;
+    at += link.length;
+    if (!(next < values.length && values[next]![0] < at)) out += link;
+  }
+  return out;
+}
+/** A cut that runs through an env value leaves part of it, which no longer matches. Returns those
+ * parts as ranges of each cut text, and keeps glued commands off what a value holds. Null: no budget. */
+function leftovers(
+  fields: string[],
+  cuts: Cut[],
+  env: ReturnType<typeof envReplacer>,
+): Range[][] | null {
+  // A value is split only where a cut keeps text on one side of a point, or in a glued chain.
+  const points: Range[] = [];
+  let offset = 0;
+  fields.forEach((field, i) => {
+    const { text, kept, glued } = cuts[i]!;
+    if (text !== field) {
+      for (const [from, to] of kept)
+        points.push([offset + from, offset + from], [offset + to, offset + to]);
+      for (const { from, tail } of glued) points.push([offset + from, offset + from + tail.length]);
+    }
+    offset += field.length + 1;
+  });
+  const matches = env.near(fields.join('\n'), points);
+  if (matches === null) return null;
+  offset = 0;
+  return fields.map((field, i) => {
+    const inside = clip(matches, offset, field.length);
+    offset += field.length + 1;
+    const { kept, glued } = cuts[i]!;
+    // The matches, the glued chains and the kept ranges all run in the order of the field.
+    let k = 0;
+    for (const added of glued) {
+      while (k < inside.length && inside[k]![1] <= added.from) k++;
+      added.tail = untouched(added.tail, added.from, inside, k);
+    }
+    const left: Range[] = [];
+    k = 0;
+    for (const [start, end] of inside) {
+      while (k < kept.length && kept[k]![1] <= start) k++;
+      for (let j = k; j < kept.length && kept[j]![0] < end; j++) {
+        const [from, to, at] = kept[j]!;
+        let a = Math.max(start, from);
+        let b = Math.min(end, to);
+        // Blanks stay, or the marker reads as part of the URL before it.
+        while (a < b && /\s/.test(field[a]!)) a++;
+        while (b > a && /\s/.test(field[b - 1]!)) b--;
+        if (a < b) left.push([at + a - from, at + b - from]);
+      }
+    }
+    return left;
+  });
+}
+/** Cuts the URLs in each field, then replaces env values, also where a cut left part of one. */
+function shownCut(
+  fields: string[],
+  env: ReturnType<typeof envReplacer>,
+  raw: ReturnType<typeof envReplacer>,
+): string[] {
+  const cuts = fields.map((field) => originsOnly(field));
+  const left = leftovers(fields, cuts, raw);
+  if (left === null) return fields.map(() => WITHHELD);
+  return env.parts(
+    cuts.map((cut) => cut.text),
+    cuts.map((cut) => cut.glued),
+    left,
+  );
+}
+/** `originsOnly` with what the cut URLs swallowed, where no env value is replaced. */
 function shownUrls(value: string): string {
-  const glued: Glued = [];
-  return mark(originsOnly(value, glued), [], glued);
+  const { text, glued } = originsOnly(value);
+  return mark(text, [], glued);
 }
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
   if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
@@ -435,9 +597,13 @@ export function extractAgentConfigReport(
     remaining: limits.maxEnvReplacementWork,
     exhausted: () => note(report, 'env-replacement-budget'),
   };
-  // The url field also reads the text its origin drops. That has its own budget, so a long url cannot
-  // starve the previews that follow.
+  // The url field also reads the text its origin drops, and a URL cut reads the field as written.
+  // Each has its own budget, so a long url cannot starve the previews that follow.
   const urlBudget: EnvReplacementBudget = {
+    remaining: limits.maxEnvReplacementWork,
+    exhausted: envBudget.exhausted,
+  };
+  const rawBudget: EnvReplacementBudget = {
     remaining: limits.maxEnvReplacementWork,
     exhausted: envBudget.exhausted,
   };
@@ -511,7 +677,7 @@ export function extractAgentConfigReport(
     // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
     // cut. Match that form too, or its host shows.
     const cuts = values
-      .map((value) => originsOnly(value))
+      .map((value) => originsOnly(value).text)
       .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
     // The url field shows an origin with a lowercased host, so match env values in those forms too.
     const urlForms = values
@@ -534,6 +700,7 @@ export function extractAgentConfigReport(
     const sanitize = sanitizer(report, limits, forms.values, false, envBudget);
     const replaceEnv = envReplacer(forms.values, envBudget);
     const replaceExecution = envReplacer(forms.execution, envBudget);
+    const replaceRaw = envReplacer(forms.values, rawBudget);
     const replaceUrl = envReplacer(forms.url, envBudget);
     const replaceWritten = envReplacer(forms.url, urlBudget);
     const source = pathSafe(input.path);
@@ -665,13 +832,10 @@ export function extractAgentConfigReport(
             } else {
               // Display only: the checks above keep reading the raw strings.
               // No URL pattern crosses a newline, so the joined args cut as each one would.
-              const glued: Glued[] = [[], []];
-              const [command, argumentsPreview] = replaceExecution.parts(
-                [
-                  originsOnly(String(detail.command ?? ''), glued[0]),
-                  originsOnly(args.join('\n'), glued[1]),
-                ],
-                glued,
+              const [command, argumentsPreview] = shownCut(
+                [String(detail.command ?? ''), args.join('\n')],
+                replaceExecution,
+                replaceRaw,
               );
               if (detail.command !== undefined) detail.command = command!;
               detail.args = argumentsPreview!;
@@ -687,10 +851,8 @@ export function extractAgentConfigReport(
                 shown = full()
                   ? ''
                   : urlPreview(String(definition.url), replaceUrl, replaceWritten);
-              else if (field !== 'args' && !cut) {
-                const glued: Glued = [];
-                shown = full() ? '' : replaceExecution.replace(originsOnly(shown, glued), glued);
-              }
+              else if (field !== 'args' && !cut)
+                shown = full() ? '' : shownCut([shown], replaceExecution, replaceRaw)[0]!;
               detail[field] = (cut ? fallbackSafe : safe)(shown);
             }
           add('mcp', detail);
