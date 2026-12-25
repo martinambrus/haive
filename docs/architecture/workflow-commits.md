@@ -35,12 +35,7 @@ protects infrastructure when the current copy is broken or removes the framework
 
 `10-gate-3-commit` generates its message with a pre-form LLM invocation. Detection remains
 deterministic: the worker builds the commit-diff snapshot from the same staged, unstaged and
-untracked files `git add -A` will include. Gate 3's change list, preview, `diff --stat`, Sensitive
-paths and status reads pass `--ignore-submodules=none`, since the add stages a submodule move that
-`submodule.<name>.ignore` hides from status (a submodule with only uncommitted content of its own
-then lists as no change, as it does without that setting). Run app's preview does not: the tree it
-commits is pinned from plain status, so it neither shows nor commits such a move.
-The message invocation receives bounded before/after
+untracked files `git add -A` will include. The message invocation receives bounded before/after
 excerpts from that snapshot, with unchanged edges stripped so edits near the end of large files
 remain visible. Binary files, oversized content and files that could not be read carry metadata
 only; truncation is explicit. A symlink or a submodule carries its target text with a `link` mark,
@@ -321,9 +316,8 @@ change.
 Gates 2 and 3 each show one fixed **Sensitive paths** status row for CI workflows,
 agent configuration/hooks/personas/skills, database migration directories and secret-pattern
 paths (`_gate-attention.ts`). This is informational: neither approval nor commit defaults change.
-Both reuse the House rules change reader (dirty/untracked plus the task fork point, with
-`--ignore-submodules=none`), so deleted files, rename sources, submodule moves and clean DAG
-commits count. Agent directories come from the CLI catalog;
+Both reuse the House rules change reader (dirty/untracked plus the task fork point), so deleted
+files, rename sources and clean DAG commits count. Agent directories come from the CLI catalog;
 rules files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) at any depth count too. Secret paths use
 the effective commit-context masking policy: default deny globs and carve-outs, repository
 allow rules and deny extensions, even with masking off. Tracked paths count. A failed policy

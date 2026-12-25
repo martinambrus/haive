@@ -141,11 +141,10 @@ export async function loadGateAttention(
       }
     }
     const args = [setup?.worktreePath ?? ctx.workspacePath, setup?.baseBranch ?? null] as const;
-    // A submodule move status is told to ignore is still committed, so it is listed too.
-    const files = await readChangedFiles(...args, undefined, {
-      ignoreSubmodules: 'none',
-      ...(options.resolvedBase === undefined ? {} : { resolvedBase: options.resolvedBase }),
-    });
+    const files =
+      options.resolvedBase === undefined
+        ? await readChangedFiles(...args)
+        : await readChangedFiles(...args, undefined, { resolvedBase: options.resolvedBase });
     const data = collectGateAttention(files, { policy: policy ?? secretMaskPolicy({}) });
     if (policyUnreadable) data.incomplete = true;
     return data;

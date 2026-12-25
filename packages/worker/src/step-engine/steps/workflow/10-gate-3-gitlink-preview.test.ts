@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ensureDirNoFollow, removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import { gateContext, git, repoFixture } from '../../../../test/support/nested-repo.js';
@@ -88,61 +86,5 @@ describe('gate 3 unregistered nested repository preview', () => {
     await writeFileNoFollow(dir, 'a.txt', 'new\n');
     const { detected } = await preview(dir);
     expect(detected.unregisteredGitlinks).toEqual([]);
-  });
-});
-
-describe('gate 3 preview of a submodule move that status is told to ignore', () => {
-  const SUB = '.claude/skills/shared';
-  let seed: Awaited<ReturnType<typeof repoFixture>>;
-
-  beforeAll(async () => {
-    seed = await repoFixture();
-    const { repo } = seed;
-    await ensureDirNoFollow(repo, SUB);
-    const sub = path.join(repo, SUB);
-    await git(sub, ['init', '-q', '-b', 'main']);
-    await writeFileNoFollow(repo, `${SUB}/f.txt`, 'one\n');
-    await git(sub, ['add', '-A']);
-    await git(sub, ['commit', '-q', '-m', 'one']);
-    await writeFileNoFollow(
-      repo,
-      '.gitmodules',
-      `[submodule "shared"]\n\tpath = ${SUB}\n\turl = https://example.invalid/x.git\n\tignore = all\n`,
-    );
-    await git(repo, ['add', '-A']);
-    await git(repo, ['commit', '-q', '-m', 'add submodule']);
-    await git(repo, ['checkout', '-q', '-b', 'task']);
-  });
-  afterAll(async () => {
-    await seed.cleanup();
-  });
-
-  it('lists, previews and flags it, since git add -A stages it', async () => {
-    const repo = await mkdtemp(path.join(tmpdir(), 'gitlink-preview-'));
-    cleanups.push(() => rm(repo, { recursive: true, force: true }));
-    await promisify(execFile)('cp', ['-a', `${seed.repo}/.`, repo]);
-    const sub = path.join(repo, SUB);
-    const before = (await git(sub, ['rev-parse', 'HEAD'])).trim();
-    await writeFileNoFollow(repo, `${SUB}/f.txt`, 'two\n');
-    await git(sub, ['commit', '-q', '-am', 'two']);
-    const after = (await git(sub, ['rev-parse', 'HEAD'])).trim();
-
-    const detected = await gate3CommitStep.detect!(gateContext(repo, 'main'));
-    expect(detected.dirtyFiles).toBe(1);
-    expect(detected.diffSummary).toContain(SUB);
-    const artifact = JSON.parse(await readFile(detected.diffArtifactPath!, 'utf8'));
-    expect(artifact.files).toMatchObject([
-      {
-        path: SUB,
-        link: 'gitlink',
-        oldContent: `Subproject commit ${before}\n`,
-        newContent: `Subproject commit ${after}\n`,
-      },
-    ]);
-    expect(detected.sensitivePaths?.groups.flatMap((g) => g.files)).toContain(SUB);
-    await git(repo, ['add', '-A']);
-    expect(await git(repo, ['diff', '--cached', '--raw', '--ignore-submodules=none'])).toContain(
-      SUB,
-    );
   });
 });

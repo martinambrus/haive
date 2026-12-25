@@ -282,34 +282,6 @@ describe('C1b an edit that changes no file bytes reopens it', () => {
     expect(await staged(repo)).toBe('');
   });
 
-  it('when a tracked, ignored submodule that status ignores leaves the index', async () => {
-    const sub = 'cache/sub';
-    const commit = async (r: string) => {
-      await put(r, `${sub}/n.txt`);
-      await git(path.join(r, sub), ['add', '-A']);
-      await git(path.join(r, sub), ['commit', '-q', '-m', 'nested']);
-    };
-    const { repo, detected } = await parked(async (r) => {
-      await git(r, ['init', '-q', sub]);
-      await commit(r);
-      await put(
-        r,
-        '.gitmodules',
-        `[submodule "sub"]\n path = ${sub}\n url = ./${sub}\n ignore = all\n`,
-      );
-      await git(r, ['add', '-f', sub, '.gitmodules']);
-      await git(r, ['commit', '-q', '-m', 'track ignored submodule']);
-      await git(r, ['branch', '-f', 'main', 'HEAD']);
-      // Moved before the park, so the list already holds it when the index drops it.
-      await commit(r);
-    });
-    const at = await head(repo);
-    await git(repo, ['rm', '-q', '-f', '--cached', sub]);
-    const err = await rejection(submit(repo, detected));
-    expect(err.message).toContain(sub);
-    expect(await head(repo)).toBe(at);
-  });
-
   it('when a tracked, ignored link leaves the index with its target unchanged', async () => {
     const { repo, detected } = await parked(async (r) => {
       await relink(r, 'cache/l', '/outside/one');
