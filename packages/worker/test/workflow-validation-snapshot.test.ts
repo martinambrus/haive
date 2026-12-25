@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { TaskCancelledError } from '@haive/shared/step';
@@ -41,18 +41,29 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function checkout() {
-  const dir = await mkdtemp(path.join(tmpdir(), 'haive-validation-snapshot-'));
-  dirs.push(dir);
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+// The base repository is built once; each test writes to its own copy (testing.md, fixtures).
+let seed = '';
+beforeAll(async () => {
+  seed = await mkdtemp(path.join(tmpdir(), 'haive-validation-snapshot-seed-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: seed, stdio: 'pipe' });
   git('init', '-qb', 'main');
   git('config', 'user.email', 'test@test.local');
   git('config', 'user.name', 'Test');
-  await writeFile(path.join(dir, 'app.ts'), 'old');
-  await writeFile(path.join(dir, '.gitignore'), 'ignored-output\n');
+  await writeFile(path.join(seed, 'app.ts'), 'old');
+  await writeFile(path.join(seed, '.gitignore'), 'ignored-output\n');
   git('add', '-A');
   git('commit', '-qm', 'base');
   git('checkout', '-qb', 'task');
+});
+afterAll(async () => {
+  if (seed) await rm(seed, { recursive: true, force: true });
+});
+
+async function checkout() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'haive-validation-snapshot-'));
+  dirs.push(dir);
+  execFileSync('cp', ['-a', `${seed}/.`, dir]);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
   await writeFile(path.join(dir, 'app.ts'), 'implementation');
   const fake = createFakeDb({ taskSteps: schema.taskSteps });
   fake.insert(schema.taskSteps, {
