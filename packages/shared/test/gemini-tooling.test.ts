@@ -147,6 +147,22 @@ it('previews sources and endpoint origin only; reveals hooks but never dotenv va
     ),
   ).toContain('value hidden');
 });
+it('names the endpoint a shadowed dotenv sets, without listing its values or other keys', () => {
+  const hidden = randomBytes(12).toString('hex');
+  const source = inputs('{}', [
+    'OTHER=inactive',
+    `GOOGLE_GEMINI_BASE_URL=https://${hidden}.invalid\nSHADOWED_ONLY=1`,
+    'UNRELATED=1',
+    `GOOGLE_GEMINI_BASE_URL=${hidden}`,
+  ]);
+  const form = core.toolingPreviewForm(binding, source, null, 'now');
+  const names = form.infoSections!.find((s) => s.title === 'Environment key names only')!.body;
+  expect(names).toContain('GOOGLE_GEMINI_BASE_URL (apps/.gemini/.env): shadowed');
+  expect(names).toContain('GOOGLE_GEMINI_BASE_URL (.env): shadowed');
+  expect(names).not.toContain('SHADOWED_ONLY');
+  expect(names).not.toContain('(.gemini/.env)');
+  expect(JSON.stringify(form)).not.toContain(hidden);
+});
 it('rejects unsupported hooks and malformed bytes or injected small bounds without partial projection', () => {
   for (const settings of [
     '[]',

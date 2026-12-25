@@ -12,10 +12,15 @@ import { isPathContainmentError } from '@haive/shared/fs-safe';
 import { defaultDockerRunner } from '../../sandbox/docker-runner.js';
 import type { DockerRunner, DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
-import { probeProjectSettings, type ProjectSettingsPolicy } from './project-settings.js';
+import {
+  logRefusedDispatch,
+  probeProjectSettings,
+  projectSettingsRemedy,
+  type ProjectSettingsRefusal,
+  type ProjectSettingsPolicy,
+} from './project-settings.js';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { safeErrorDetails } from '@haive/shared/logger';
-import { log } from './_shared.js';
 import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
 import { SANDBOX_CORE_IMAGE } from '../../sandbox/image-composer.js';
 
@@ -30,8 +35,7 @@ export const CLAUDE_OWNED_SETTINGS_PATH = '/haive/claude-policy/settings.json';
 export class ClaudeProjectSettingsError extends Error {
   readonly code = 'CLAUDE_PROJECT_SETTINGS_FAILED';
   constructor(
-    readonly kind:
-      'link' | 'outside mount' | 'lookup failure' | 'non-regular settings entry' = 'lookup failure',
+    readonly kind: ProjectSettingsRefusal = 'lookup failure',
     cause?: unknown,
     policy?: ProjectSettingsPolicy,
   ) {
@@ -39,7 +43,7 @@ export class ClaudeProjectSettingsError extends Error {
       policy === 'benchmark-managed'
         ? `Claude benchmark project settings protection refused dispatch: ${kind}. ` +
             'The benchmark repository must be repaired before retrying.'
-        : `Claude project settings protection refused dispatch: ${kind}. Repair the workspace and Retry, ` +
+        : `Claude project settings protection refused dispatch: ${kind}. ${projectSettingsRemedy(kind)}, ` +
             'or ask an administrator to disable "Claude project settings protection" ' +
             '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
       // Preserve class/code, never a path, query parameter or credential from the cause's text.
@@ -165,10 +169,7 @@ export async function protectClaudeProjectSettings(
             cause,
             consent.projectSettingsPolicy,
           );
-    log.warn(
-      { taskId, kind: error.kind, cause: error.cause },
-      'Claude project settings protection refused dispatch',
-    );
+    logRefusedDispatch('Claude', { taskId, kind: error.kind, cause: error.cause });
     throw error;
   }
 }

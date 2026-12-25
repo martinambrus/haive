@@ -20,6 +20,7 @@ import type { OwnedSandboxResources } from '../src/sandbox/owned-resources.js';
 const storageRoot = await mkdtemp(join(tmpdir(), 'haive-helper-storage-'));
 vi.stubEnv('REPO_STORAGE_ROOT', storageRoot);
 const { createSandboxSpawner } = await import('../src/queues/cli-exec/exec-core.js');
+const { forgetGeminiSettings } = await import('../src/sandbox/gemini-settings.js');
 afterAll(async () => {
   vi.unstubAllEnvs();
   await rm(storageRoot, { recursive: true, force: true });
@@ -93,6 +94,8 @@ beforeEach(async () => {
   root = join(storageRoot, userId, repositoryId);
   await mkdir(root, { recursive: true });
   vi.clearAllMocks();
+  // The helper result is cached per image id: each test starts with no answer.
+  forgetGeminiSettings();
   vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(randomBytes(32).toString('hex'));
   vi.spyOn(configService, 'getBoolean').mockImplementation(async (key, fallback) =>
     key === 'config:sandbox:geminiProjectSettingsProtection' ? true : (fallback ?? false),

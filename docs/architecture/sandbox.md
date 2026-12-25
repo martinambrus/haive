@@ -2,6 +2,22 @@
 
 `packages/worker/src/sandbox/clawker-client.ts` wraps the clawker binary. The worker container mounts `/var/run/docker.sock` and uses Docker-in-Docker to spawn per-task containers. The cloned repository and the run-owned files described below are mounted into the per-task container. The worker filesystem and the user home directory are never exposed. CLI authentication files are copied into a named volume per task at startup and the volume is destroyed at task end. At worker boot `reapOrphanedAuthVolumes` removes a task's copy whose task ended, and an isolated provider's or a user's auth volumes once that row is gone, so a deleted provider or user leaves no CLI credential on the host. A login session still holding such a volume is removed with it, since its row went with the owner's and nothing else would. The owner is read back from the volume's name (`cliAuthVolumeOwner`, beside the builders).
 
+Gemini sandboxes do not get the task auth volume writable. Gemini loads hooks, MCP servers,
+extensions and `.env` (which can redirect the API endpoint) from `~/.gemini` and
+`~/.config/gemini`, and runs the RTK hook script stored there, so whatever one run's agent wrote,
+the task's next run executed (MEASURED on 0.73.0). `runInSandbox` mounts each gemini volume
+read-only at `/haive/private-copy/<n>` and copies it into an executable tmpfs at the usual path
+before the CLI starts; a failed copy stops the run (exit 97). Everything the agent writes to the
+gemini home is discarded with the container: gemini keeps no memory across runs, and a token it
+refreshes in a run is not synced back to the login volume. Haive's own helpers (populate, RTK
+seed, MCP merge, settings preparation) still write the volume. A gemini task volume without the
+`haive.auth-home=private-copy` label was writable by agents and is rebuilt from the login volume,
+unless a running container still holds it, or it holds a login the rebuild could not put back: an
+`oauth_creds.json` or `gemini-credentials.json` the login volume does not have, because it is gone
+or a sign-out left it empty. A copy made from no login volume never holds one, and a probe that
+cannot run keeps the copy. An agent that planted such a file before the upgrade therefore keeps
+that copy as it was. Only gemini does this; other providers mount the task volume writable.
+
 Boot auth-volume reaping starts in the background after the task and CLI queues start,
 so a login's auth lock or Docker helpers cannot delay queue consumption. Before reaping an
 existing completed, failed or cancelled task's copies, the reaper calls
@@ -489,7 +505,10 @@ env-template image installs the repository's pin. A 1.0 seed writes codex a PreT
 `rtk hook codex`, which 0.x rejects with exit 2 and a usage error on stderr, and codex takes that
 as the hook blocking the tool call, so every shell command of a codex task pinned to 0.x would be
 refused. `resolveAuthMounts` therefore takes the image the CLI runs in, and the seed first asks
-that image (`imageRunsRtkHook`: `rtk hook <agent> --help`, by exit code, once per image). A CLI
+that image (`imageRunsRtkHook`: `rtk hook <agent> --help`, by exit code, once per image id, so a
+tag and the id it names are one probe). A probe with no exit status (a timeout, a spawn failure)
+is logged, prepares the volume as for an image without the hook, and records nothing, so the next
+dispatch asks again. A CLI
 whose image runs its hook is seeded; one whose image cannot has rtk taken back out
 (`rtk init -g … --uninstall`, which removes only what its init wrote), since a seed for an
 earlier image of the same task may have written the hook. The seed is recorded per image, the

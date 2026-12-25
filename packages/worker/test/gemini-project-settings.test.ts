@@ -43,11 +43,13 @@ vi.mock('../src/sandbox/sandbox-runner.js', async (original) => ({
 }));
 vi.mock('../src/sandbox/task-auth-volume.js', () => ({ imageRunsRtkHook: stubs.rtk }));
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import { forgetGeminiSettings } from '../src/sandbox/gemini-settings.js';
 import { NPM_CACHE_ENV, NPM_CACHE_SEED_PRELUDE, npmCacheMount } from '../src/sandbox/npm-cache.js';
 // Isolate the worker-visible fixture tree without changing the host-repository boundary.
 const storageRoot = await mkdtemp(join(tmpdir(), 'haive-gemini-storage-'));
 vi.stubEnv('REPO_STORAGE_ROOT', storageRoot);
 const { createSandboxSpawner } = await import('../src/queues/cli-exec/exec-core.js');
+const { resetRefusedDispatchWarnings } = await import('../src/queues/cli-exec/project-settings.js');
 afterAll(async () => {
   vi.unstubAllEnvs();
   await rm(storageRoot, { recursive: true, force: true });
@@ -83,6 +85,7 @@ const spawn = (cwd = '/haive/workdir', input = spec(), invocationId: string | nu
 const policyPath = '/haive/gemini-policy/settings.json';
 
 beforeEach(async () => {
+  resetRefusedDispatchWarnings();
   vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(
     (await import('node:crypto')).randomBytes(32).toString('hex'),
   );
@@ -103,6 +106,9 @@ beforeEach(async () => {
     },
   };
   stubs.rtk.mockResolvedValue(true);
+  forgetGeminiSettings?.();
+  // No image id: nothing is cached, and no test reaches a Docker daemon.
+  vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({ exists: false, imageId: null });
   vi.spyOn(defaultDockerRunner, 'run').mockImplementation(stubs.prepare);
   stubs.prepare.mockResolvedValue({
     exitCode: 0,
@@ -262,6 +268,47 @@ it.each(['docker unavailable', 'helper failure', 'invalid policy'])(
     expect(stubs.run).not.toHaveBeenCalled();
   },
 );
+it('warns once per task and kind for a refused Gemini fan-out, system policy included', async () => {
+  const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+  stubs.prepare.mockResolvedValue({ exitCode: 1, stdout: '{}', stderr: '' });
+  for (const id of ['first', 'second']) await spawn(undefined, spec(), id).catch(() => undefined);
+  expect(warn).toHaveBeenCalledTimes(1);
+  await rm(root, { recursive: true });
+  const error = await spawn().catch((cause: unknown) => cause);
+  expect(error).toMatchObject({ kind: 'root-invisible' });
+  expect(String(error)).toContain('mount repository storage in the worker');
+  expect(String(error)).not.toContain('Repair the workspace');
+  await spawn().catch(() => undefined);
+  expect(warn).toHaveBeenCalledTimes(2);
+});
+it('reports an aborted run as the abort, never as a protection refusal', async () => {
+  const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+  const controller = new AbortController();
+  const reason = new Error('stopped');
+  stubs.prepare.mockImplementation(async (options: { signal?: AbortSignal }) => {
+    expect(options.signal).toBe(controller.signal);
+    controller.abort(reason);
+    return { exitCode: null, stdout: '', stderr: '' };
+  });
+  const spawner = createSandboxSpawner(
+    null,
+    null,
+    { source: root, target: '/haive/workdir' },
+    '/haive/workdir',
+    null,
+    [],
+    [],
+    [],
+    'task',
+    null,
+  );
+  await expect(spawner(spec(), { signal: controller.signal })).rejects.toBe(reason);
+  expect(warn).not.toHaveBeenCalledWith(
+    expect.anything(),
+    'Gemini project settings protection refused dispatch',
+  );
+  expect(stubs.run).not.toHaveBeenCalled();
+});
 it('leaves other adapters and repository-free probes unchanged', async () => {
   await spawn(undefined, { command: 'agy', args: ['--print'], env: {} });
   expect(stubs.prepare).not.toHaveBeenCalled();
@@ -807,13 +854,13 @@ it.each([
     name: 'GeminiProjectSettingsError',
     code: 'GEMINI_PROJECT_SETTINGS_FAILED',
     message: expect.stringMatching(
-      /^Gemini benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
+      /^Gemini benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry|root-invisible)\. The benchmark repository must be repaired before retrying\.$/,
     ),
     kind:
       shape === 'outside'
         ? 'outside mount'
         : shape === 'missing-root' || shape === 'root-link'
-          ? 'lookup failure'
+          ? 'root-invisible'
           : shape === 'directory'
             ? 'non-regular settings entry'
             : 'link',

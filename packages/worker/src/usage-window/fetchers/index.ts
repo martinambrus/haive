@@ -31,8 +31,9 @@ export interface ProviderUsageConfig {
   /** false = this provider has no in-product path to fix a rejected usage token, so a
    *  persistent auth denial records a hidden `error` rather than nagging `needs_reconnect`.
    *  Used for the volumeJson CLIs (codex/gemini) whose cached access token expires benignly
-   *  when the CLI is idle and is refreshed by the CLI itself on its next run. Defaults to
-   *  reconnectable (claude usage-OAuth re-auth; zai token edit). */
+   *  when the CLI is idle. codex refreshes it on its next run; a gemini task run refreshes only
+   *  its private copy of the auth volume, which is discarded. Defaults to reconnectable (claude
+   *  usage-OAuth re-auth; zai token edit). */
   reconnectable?: boolean;
 }
 

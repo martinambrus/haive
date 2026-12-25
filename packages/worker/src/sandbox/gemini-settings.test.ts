@@ -16,6 +16,7 @@ function prepare({
   mode = 0o644,
   system = {},
   user = {},
+  cli,
 }: {
   rtk?: boolean;
   selected?: string;
@@ -23,11 +24,18 @@ function prepare({
   mode?: number;
   system?: unknown;
   user?: unknown;
+  cli?: string;
 } = {}) {
   const files = new Map([
     [selected ?? '/etc/gemini-cli/settings.json', JSON.stringify(system)],
     ['/home/node/.gemini/settings.json', JSON.stringify(user)],
   ]);
+  const cliRoot = '/usr/local/lib/node_modules/@google/gemini-cli';
+  if (cli !== undefined)
+    files.set(
+      `${cliRoot}/package.json`,
+      JSON.stringify({ name: '@google/gemini-cli', version: cli }),
+    );
   const output = vi.fn();
   const setuid = vi.fn();
   const setgid = vi.fn();
@@ -37,6 +45,10 @@ function prepare({
       return { isFile: () => true, uid, mode, size: files.get(file)!.length };
     },
     readFileSync: (file: string) => files.get(file),
+    realpathSync: () => {
+      if (cli === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return `${cliRoot}/dist/index.js`;
+    },
     writeFileSync: (file: string, value: string) => {
       expect(setuid).toHaveBeenCalledWith(SANDBOX_UID);
       expect(setgid).toHaveBeenCalledWith(SANDBOX_GID);
@@ -54,6 +66,7 @@ function prepare({
     process: {
       env: {
         HOME: '/home/node',
+        PATH: '/usr/local/bin',
         HAIVE_GEMINI_RTK: String(rtk),
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: selected,
       },
@@ -62,11 +75,20 @@ function prepare({
       stdout: { write: output },
     },
   });
+  const { haiveGeminiCliVersion: version, ...written } = JSON.parse(output.mock.calls[0]![0]);
   return {
-    system: JSON.parse(output.mock.calls[0]![0]),
+    system: written,
+    version,
     user: JSON.parse(files.get('/home/node/.gemini/settings.json')!),
   };
 }
+it.each([
+  ['0.73.0', '0.73.0'],
+  ['latest', null],
+  [undefined, null],
+])('reports the installed gemini-cli version %s', (cli, version) => {
+  expect(prepare({ cli }).version).toBe(version);
+});
 it('merges Haive image policy and every unrelated system key, overriding only ignoreLocalEnv', () => {
   const system = {
     experimental: { enableAgents: false },

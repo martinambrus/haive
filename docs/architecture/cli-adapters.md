@@ -203,6 +203,16 @@ from later actions within the same displayed segment. Timing metadata is capped
 at 8,192 fragments per invocation; dropping old offsets leaves the display text
 intact. Older transcripts lack this metadata and remain valid.
 
+## Claude project settings protection
+
+Managed repository-mounted Claude-family spawns (claude-code, zai, ollama, muse, openrouter) go
+through `protectClaudeProjectSettings` (`queues/cli-exec/claude-project-settings.ts`), gated by
+`CLAUDE_PROJECT_SETTINGS_PROTECTION`. Its flags are root options, so the 01b plugin commands get
+them before the `plugin` subcommand. The Claude CLI rejects `plugin install --trust`
+(`error: unknown option '--trust'`, checked on 2.1.358): only grok passes `trust` to
+`_lsp-marketplace.ts`, so a Claude-family adapter must not set it. Masks, owned settings and measured
+limits are in [Claude-family project settings](sandbox-masking.md#claude-family-project-settings-ecc-p0b-pr1).
+
 ## Gemini project settings protection
 
 Managed repository-mounted Gemini spawns apply `GEMINI_PROJECT_SETTINGS_PROTECTION` at the

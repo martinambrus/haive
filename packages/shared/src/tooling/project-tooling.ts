@@ -875,10 +875,15 @@ export function toolingPreviewForm(
   const envText = gemini
     ? candidates
         .flatMap((i) =>
-          Object.keys(i.values ?? {}).map(
-            (name) =>
-              `${name} (${i.path}): ${i !== selected ? 'shadowed' : name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
-          ),
+          // A shadowed file is never parsed: only its raw bytes say it sets an endpoint.
+          i !== selected
+            ? i.bytes?.includes('GOOGLE_GEMINI_BASE_URL')
+              ? [`GOOGLE_GEMINI_BASE_URL (${i.path}): shadowed`]
+              : []
+            : Object.keys(i.values ?? {}).map(
+                (name) =>
+                  `${name} (${i.path}): ${name === 'GOOGLE_GEMINI_BASE_URL' ? 'eligible only when final launch env does not set this name; origin: ' + geminiEndpointOrigin(i.values![name]!) : 'inactive'}`,
+              ),
         )
         .join('\n') || 'No environment entries.'
     : Object.keys(projection.env ?? {})

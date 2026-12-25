@@ -21,6 +21,17 @@ import {
   type ProviderAuthCtx,
   type CliMcpMergeDiagnostics,
 } from '../src/sandbox/task-auth-volume.js';
+
+const logged = vi.hoisted(() => ({
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+vi.mock('@haive/shared', async (original) => {
+  const real = await original<typeof import('@haive/shared')>();
+  return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => logged }) };
+});
 import type { McpServerSpec } from '../src/sandbox/mcp-config.js';
 import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { CliProviderName } from '@haive/shared';
@@ -58,6 +69,8 @@ function makeRunner(
   opts: {
     preExistingVolumes?: string[];
     readyVolumes?: string[];
+    /** Volumes holding a gemini login file. */
+    logins?: string[];
     runHandler?: (opts: DockerRunOpts) => DockerRunResult;
   } = {},
 ): MockRunner {
@@ -81,6 +94,13 @@ function makeRunner(
         durationMs: 1,
         timedOut: false,
       };
+    }
+    // Login probe of a pre-private-copy gemini volume: 10 = a login only the copy has.
+    if (cmd[2]?.includes('gemini-credentials.json')) {
+      const holds = (target: string) =>
+        (runOpts.mounts ?? []).some((m) => m.target === target && opts.logins?.includes(m.source));
+      const exitCode = holds('/x') && !holds('/src') ? 10 : 0;
+      return { exitCode, stdout: '', stderr: '', durationMs: 1, timedOut: false };
     }
     // Copy helper — mark the dst volume ready.
     if (cmd[0] === 'bash' && cmd[1] === '-c') {
@@ -110,10 +130,11 @@ function makeRunner(
     // and the volume gets deleted), so a provisioned host reports it present, built from the
     // current definition — which is also what keeps the `build should not be called` guard
     // above meaningful.
-    async inspect() {
+    // One id per image: what is cached per image id must not be shared between two of them.
+    async inspect(tag) {
       return {
         exists: true,
-        imageId: 'sha256:test-base',
+        imageId: `sha256:${tag}`,
         labels: { [CORE_IDENTITY_LABEL]: sandboxCoreIdentity() },
       };
     },
@@ -616,6 +637,108 @@ describe('resolveTaskAuthMounts', () => {
   });
 });
 
+describe('gemini task auth volumes', () => {
+  const vols = [0, 1].map((i) => `haive_cli_auth_task_taskg_gemini_${i}`);
+  const home = { 'haive.auth-home': 'private-copy' };
+
+  it('are mounted as a private copy, and no other provider is', () => {
+    expect(resolveTaskAuthMounts('gemini', 'task-g').map((m) => m.privateCopy)).toEqual([
+      true,
+      true,
+    ]);
+    for (const name of ['codex', 'claude-code', 'grok'] as const) {
+      expect(resolveTaskAuthMounts(name, 'task-g').every((m) => !('privateCopy' in m))).toBe(true);
+    }
+  });
+
+  it('are labelled when created', async () => {
+    const runner = makeRunner();
+    const create = vi.spyOn(runner, 'volumeCreate');
+    await ensureTaskAuthVolumes(ctx('abc', 'gemini'), 'task-g', runner);
+    expect(create.mock.calls).toEqual(
+      vols.map((vol) => [vol, { 'haive.auth-source': 'none', ...home }]),
+    );
+  });
+
+  // Agent containers could write these before the private copy existed.
+  const userVols = [0, 1].map((i) => `haive_cli_auth_abc_gemini_${i}`);
+  const sourceLabel = (value: string | null) => async (_name: string, key: string) =>
+    key === 'haive.auth-source' ? value : null;
+
+  // gemini keeps its login in the second volume; the first one never holds one.
+  const [copy, login] = [vols[1]!, userVols[1]!];
+  const fromLogin = '{"version":1}';
+
+  it.each([
+    ['the login volume holds its own login', userVols, [copy, login], null],
+    ['the login volume holds one and the copy was made before it did', userVols, [login], 'none'],
+    ['the login volume is gone and the copy holds no login', [], [], fromLogin],
+    ['it was recreated empty and the copy holds no login', userVols, [], fromLogin],
+    ['it was made from no login volume, so no file in it is a login', [], [copy], 'none'],
+    ['it carries no source label and holds no login', [], [], null],
+  ])('are rebuilt when unlabelled and %s', async (_why, loginVols, logins, source) => {
+    const runner = makeRunner({
+      preExistingVolumes: [...loginVols, ...vols],
+      readyVolumes: vols,
+      logins,
+    });
+    runner.volumeLabel = sourceLabel(source);
+    await ensureTaskAuthVolumes(ctx('abc', 'gemini'), 'task-g', runner);
+    expect(runner.removeCalls).toEqual(vols);
+    expect(runner.createCalls).toEqual(vols);
+  });
+
+  it.each([
+    ['the login volume it came from is gone', [], fromLogin],
+    ['a sign-out left that login volume empty', userVols, fromLogin],
+    ['it carries no source label', userVols, null],
+  ])('keep the only login when unlabelled and %s', async (_why, loginVols, source) => {
+    const runner = makeRunner({
+      preExistingVolumes: [...loginVols, ...vols],
+      readyVolumes: vols,
+      logins: [copy],
+    });
+    runner.volumeLabel = sourceLabel(source);
+    await ensureTaskAuthVolumes(ctx('abc', 'gemini'), 'task-g', runner);
+    expect(runner.removeCalls).toEqual([vols[0]]);
+    expect(runner.createCalls).toEqual([vols[0]]);
+  });
+
+  it('keep an unlabelled copy when the login probe gives no answer', async () => {
+    const runner = makeRunner({ preExistingVolumes: [...userVols, ...vols], readyVolumes: vols });
+    const run = runner.run.bind(runner);
+    runner.run = async (o) =>
+      o.cmd[2]?.includes('gemini-credentials.json')
+        ? { exitCode: null, stdout: '', stderr: '', durationMs: 1, timedOut: true }
+        : run(o);
+    runner.volumeLabel = sourceLabel(fromLogin);
+    await ensureTaskAuthVolumes(ctx('abc', 'gemini'), 'task-g', runner);
+    expect(runner.removeCalls).toEqual([vols[0]]);
+  });
+
+  it('are reused when labelled, or when the runner cannot read labels', async () => {
+    const labelled = makeRunner({ preExistingVolumes: vols, readyVolumes: vols });
+    labelled.volumeLabel = async (_name, key) =>
+      key === 'haive.auth-home' ? 'private-copy' : null;
+    const blind = makeRunner({ preExistingVolumes: vols, readyVolumes: vols });
+    for (const runner of [labelled, blind]) {
+      await ensureTaskAuthVolumes(ctx('abc', 'gemini'), 'task-g', runner);
+      expect(runner.removeCalls).toEqual([]);
+      expect(runner.createCalls).toEqual([]);
+    }
+  });
+
+  it('leave a codex volume without the label alone', async () => {
+    const vol = 'haive_cli_auth_task_taskg_codex_0';
+    const runner = makeRunner({ preExistingVolumes: [vol], readyVolumes: [vol] });
+    const label = vi.fn(async () => null);
+    runner.volumeLabel = label;
+    await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-g', runner);
+    expect(label).not.toHaveBeenCalled();
+    expect(runner.removeCalls).toEqual([]);
+  });
+});
+
 describe('cleanupTaskAuthVolumes', () => {
   it('removes every existing task volume across all providers and indices', async () => {
     const taskId = 'task-999';
@@ -846,7 +969,7 @@ describe('seedRtkInTaskVolume', () => {
     });
     await seedRtkInTaskVolume('task-rtk-old-pin', 'codex', 'haive-sandbox:pinned-0x', runner);
     expect(runner.runCalls).toHaveLength(2);
-    expect(runner.runCalls[0]?.image).toBe('haive-sandbox:pinned-0x');
+    expect(runner.runCalls[0]?.image).toBe('sha256:haive-sandbox:pinned-0x');
     expect(runner.runCalls[0]?.cmd[2]).toContain('rtk hook codex --help');
     expect(runner.runCalls[1]?.cmd[2]).toContain(`rtk init -g '--codex' '--uninstall'`);
   });
@@ -857,7 +980,8 @@ describe('seedRtkInTaskVolume', () => {
   it('prepares the volume again whenever the task moves to another image', async () => {
     const runner = makeRunner({
       runHandler: (o) => ({
-        exitCode: o.image === 'haive-sandbox:moves-0x' && o.cmd[2]?.includes('--help') ? 2 : 0,
+        exitCode:
+          o.image === 'sha256:haive-sandbox:moves-0x' && o.cmd[2]?.includes('--help') ? 2 : 0,
         stdout: '',
         stderr: '',
         durationMs: 1,
@@ -903,6 +1027,38 @@ describe('seedRtkInTaskVolume', () => {
     expect(probes).toHaveLength(1);
     const seeds = runner.runCalls.filter((c) => c.cmd[2]?.includes('rtk init -g'));
     expect(seeds).toHaveLength(2);
+  });
+
+  it('asks one image once, whether it is named by tag or by id', async () => {
+    const runner = makeRunner();
+    runner.inspect = async () => ({ exists: true, imageId: 'sha256:one-image' });
+    await seedRtkInTaskVolume('task-rtk-tag', 'codex', 'haive-sandbox:one-image', runner);
+    await seedRtkInTaskVolume('task-rtk-id', 'codex', 'sha256:one-image', runner);
+    const probes = runner.runCalls.filter((c) => c.cmd[2]?.includes('rtk hook codex --help'));
+    expect(probes.map((c) => c.image)).toEqual(['sha256:one-image']);
+  });
+
+  it('says a probe gave no status, and seeds at the next dispatch', async () => {
+    logged.warn.mockClear();
+    let probes = 0;
+    const runner = makeRunner({
+      runHandler: (o) => {
+        const probe = o.cmd[2]?.includes('rtk hook codex --help') ?? false;
+        const timedOut = probe && (probes += 1) === 1;
+        return { exitCode: timedOut ? null : 0, stdout: '', stderr: '', durationMs: 1, timedOut };
+      },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await seedRtkInTaskVolume('task-rtk-timeout', 'codex', 'haive-sandbox:slow', runner);
+    }
+    expect(logged.warn).toHaveBeenCalledWith(
+      { image: 'haive-sandbox:slow', agent: 'codex', timedOut: true },
+      expect.stringContaining('without the RTK hook'),
+    );
+    const preparations = runner.runCalls
+      .filter((c) => c.cmd[2]?.includes('rtk init -g'))
+      .map((c) => (c.cmd[2]!.includes('--uninstall') ? 'out' : 'in'));
+    expect(preparations).toEqual(['out', 'in']);
   });
 
   it('asks nothing of the helper image, whose rtk is the one that seeds', async () => {

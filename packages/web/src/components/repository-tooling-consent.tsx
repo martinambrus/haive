@@ -38,7 +38,9 @@ const notice = (p: Preview) =>
         ? 'The current root configuration cannot be reviewed completely. Managed calls remain protected.'
         : `Repository ${p.family === 'gemini' ? 'Gemini' : 'Claude'} tooling is inactive for the current root configuration. Review it to enable the supported subset.`;
 export function RepositoryToolingConsent({ repositoryId }: { repositoryId: string }) {
-  const [family, setFamily] = useState<'claude' | 'gemini'>('claude');
+  // Null until the URL is read: the server renders without it, and a request made before would
+  // ask for the wrong family.
+  const [family, setFamily] = useState<'claude' | 'gemini' | null>(null);
   useEffect(() => {
     setFamily(
       new URLSearchParams(window.location.search).get('toolingFamily') === 'gemini'
@@ -55,6 +57,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
   const activeRepository = useRef<string | null>(null);
   const base = `/repositories/${repositoryId}/tooling-consent`;
   async function refresh() {
+    if (family === null) return;
     const id = {};
     rootRequest.current = id;
     try {
@@ -71,6 +74,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
     }
   }
   useEffect(() => {
+    if (family === null) return;
     activeRepository.current = `${base}:${family}`;
     setRoot(null);
     setReview(null);
@@ -172,7 +176,7 @@ export function RepositoryToolingConsent({ repositoryId }: { repositoryId: strin
         <select
           id="tooling-cli-family"
           className="h-10 w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 text-sm text-neutral-100"
-          value={family}
+          value={family ?? 'claude'}
           onChange={(e) => setFamily(e.target.value as 'claude' | 'gemini')}
         >
           <option value="claude">Claude</option>

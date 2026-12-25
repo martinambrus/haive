@@ -37,4 +37,40 @@ describe('buildMountArgs', () => {
       'auth:/x:ro',
     ]);
   });
+
+  it('renders an exec tmpfs owned by the given user', () => {
+    // Docker tmpfs is noexec by default, and the private copy holds the RTK hook script.
+    expect(
+      buildMountArgs([
+        {
+          source: '',
+          target: '/home/node/.gemini',
+          tmpfs: true,
+          tmpfsExec: { uid: 1000, gid: 1000 },
+        },
+      ]),
+    ).toEqual(['--tmpfs', '/home/node/.gemini:exec,uid=1000,gid=1000,mode=0700']);
+    expect(
+      buildMountArgs([
+        {
+          source: '',
+          target: '/t',
+          tmpfs: true,
+          tmpfsExec: { uid: 1000, gid: 1000 },
+          tmpfsSizeBytes: 1024,
+        },
+      ]),
+    ).toEqual(['--tmpfs', '/t:exec,uid=1000,gid=1000,mode=0700,size=1024']);
+  });
+
+  it('leaves every other tmpfs mount on the --mount form', () => {
+    expect(buildMountArgs([{ source: '', target: '/e', tmpfs: true, readOnly: true }])).toEqual([
+      '--mount',
+      'type=tmpfs,destination=/e,readonly',
+    ]);
+    expect(buildMountArgs([{ source: '', target: '/e', tmpfs: true, tmpfsSizeBytes: 5 }])).toEqual([
+      '--mount',
+      'type=tmpfs,destination=/e,tmpfs-size=5',
+    ]);
+  });
 });

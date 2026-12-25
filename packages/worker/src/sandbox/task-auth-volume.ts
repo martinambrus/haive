@@ -17,6 +17,7 @@ import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from '
 import { expandTildeToSandbox } from './cli-auth-volume.js';
 import { buildMcpAddArgv, type McpServerSpec } from './mcp-config.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
+import { forgetGeminiSettings } from './gemini-settings.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
 import { SANDBOX_USER, SANDBOX_USER_HOME } from './sandbox-runner.js';
 import { CLI_CREDENTIAL_FILES } from '../usage-window/credential-files.js';
@@ -116,6 +117,15 @@ const READY_MARKER = '.haive-ready';
 const SOURCE_MARKER = '.haive-source';
 /** Docker-owned identity: sandbox writers cannot alter a volume label. */
 const AUTH_SOURCE_LABEL = 'haive.auth-source';
+/** Set on a gemini task volume that no agent container has been able to write. One without it
+ *  may hold planted hooks or settings, so it is rebuilt from the login volume. */
+const AUTH_HOME_LABEL = 'haive.auth-home';
+const AUTH_HOME_PRIVATE_COPY = 'private-copy';
+/** Gemini runs hooks, MCP servers, extensions and `.env` from its home, so its agent
+ *  containers get a copy of the volume (see DockerVolumeMount.privateCopy). */
+function usesPrivateAuthCopy(providerName: CliProviderName): boolean {
+  return providerName === 'gemini';
+}
 function authSourceIdentity(ctx: ProviderAuthCtx, idx: number): string {
   return JSON.stringify({
     version: 1,
@@ -410,6 +420,7 @@ export function clearTaskAuthPreparationState(taskId: string, providerName?: str
   for (const scope of appliedAuthPreparations.keys()) {
     if (scope.startsWith(prefix)) appliedAuthPreparations.delete(scope);
   }
+  if (!providerName || providerName === 'gemini') forgetGeminiSettings(taskId);
 }
 
 /** Defines `$AS_NODE`, the privilege-drop prefix {@link asSandboxUser} expands to.
@@ -777,15 +788,36 @@ async function ensureTaskAuthVolumesUnlocked(
         )
           throw new GrokCopyRecoveryError(ctx);
       }
-      const readiness = retired
-        ? 'source_moved'
-        : await isTaskVolumeReady(
+      // A gemini copy made before agents got private copies may hold planted hooks, so it is
+      // rebuilt. Only a login the rebuild could not put back keeps it: the login volume may be
+      // gone, or recreated empty after a sign-out. A copy made from no login volume never held one.
+      let writableByAgents = false;
+      if (
+        usesPrivateAuthCopy(ctx.providerName) &&
+        runner.volumeLabel &&
+        (await runner.volumeLabel(taskVol, AUTH_HOME_LABEL)) !== AUTH_HOME_PRIVATE_COPY
+      ) {
+        writableByAgents =
+          !credRelPath ||
+          (await runner.volumeLabel(taskVol, AUTH_SOURCE_LABEL)) === NO_SOURCE_SENTINEL ||
+          !(await holdsIrreplaceableLogin(
             taskVol,
-            runner,
             userHasData ? userVol : null,
             credRelPath,
-            preserveGrokCopy,
-          );
+            runner,
+          ));
+      }
+      const readiness = retired
+        ? 'source_moved'
+        : writableByAgents
+          ? 'not_ready'
+          : await isTaskVolumeReady(
+              taskVol,
+              runner,
+              userHasData ? userVol : null,
+              credRelPath,
+              preserveGrokCopy,
+            );
       if (readiness === 'recovery_required') throw new GrokCopyRecoveryError(ctx);
       if (
         readiness === 'source_moved' &&
@@ -872,6 +904,9 @@ async function ensureTaskAuthVolumesUnlocked(
 
     const created = await runner.volumeCreate(taskVol, {
       [AUTH_SOURCE_LABEL]: userHasData ? authSourceIdentity(ctx, idx) : NO_SOURCE_SENTINEL,
+      ...(usesPrivateAuthCopy(ctx.providerName)
+        ? { [AUTH_HOME_LABEL]: AUTH_HOME_PRIVATE_COPY }
+        : {}),
     });
     if (!created.ok) {
       throw new Error(
@@ -943,6 +978,30 @@ async function ensureTaskAuthVolumesUnlocked(
 
     log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
   }
+}
+
+/** True when a gemini task volume holds a login its login volume cannot replace. Only a clean
+ *  "no" allows the rebuild: a probe that could not run keeps the copy for a later dispatch. */
+async function holdsIrreplaceableLogin(
+  taskVol: string,
+  userVol: string | null,
+  credRelPath: string,
+  runner: DockerRunner,
+): Promise<boolean> {
+  // The second file is gemini-cli's store under GEMINI_FORCE_ENCRYPTED_FILE_STORAGE.
+  const holds = (dir: string) =>
+    `{ [ -f '${dir}/${credRelPath}' ] || [ -f '${dir}/gemini-credentials.json' ]; }`;
+  const mounts: DockerVolumeMount[] = [{ source: taskVol, target: '/x', readOnly: true }];
+  if (userVol) mounts.push({ source: userVol, target: '/src', readOnly: true });
+  const result = await runner.run({
+    image: HELPER_IMAGE,
+    cmd: ['sh', '-c', `if ${holds('/x')} && ! ${holds('/src')}; then exit 10; fi`],
+    mounts,
+    entrypoint: '',
+    user: 'root',
+    timeoutMs: 15_000,
+  });
+  return result.exitCode !== 0;
 }
 
 /** Poll until the volume is ready or the wait elapses. A concurrent sibling agent
@@ -1115,6 +1174,7 @@ export function resolveTaskAuthMounts(
     target: expandTildeToSandbox(raw),
     readOnly: false,
     kind: 'auth' as const,
+    ...(usesPrivateAuthCopy(providerName) ? { privateCopy: true as const } : {}),
   }));
 }
 
@@ -1123,36 +1183,54 @@ export function resolveTaskAuthMounts(
  *  installs the repository's pin. MEASURED: 0.37.2 has no `hook codex` and rejects it with exit 2
  *  and a usage error on stderr, which codex takes as a hook blocking the tool call, so a 1.0
  *  seed blocked every shell command of a codex task pinned to 0.x. Asked of the image itself, by
- *  exit code rather than by version, once per image and agent; a run that produced no status (a
- *  spawn failure, a timeout) answers no and is asked again next time. */
-const rtkHookSupport = new Map<string, Promise<boolean>>();
+ *  exit code rather than by version, once per image id and agent: a caller names the image by tag
+ *  or by id. A run that produced no status (a spawn failure, a timeout) answers null and is asked
+ *  again next time. */
+const rtkHookSupport = new Map<string, Promise<boolean | null>>();
 
-export function imageRunsRtkHook(
+async function probeRtkHook(
   image: string,
   agent: string,
-  runner: DockerRunner = defaultDockerRunner,
-): Promise<boolean> {
-  if (image === HELPER_IMAGE) return Promise.resolve(true);
-  const key = `${image}|${agent}`;
+  runner: DockerRunner,
+): Promise<boolean | null> {
+  if (image === HELPER_IMAGE) return true;
+  const imageId = await runner.inspect(image).then(
+    (inspected) => inspected.imageId ?? image,
+    () => image,
+  );
+  const key = `${imageId}|${agent}`;
   const known = rtkHookSupport.get(key);
   if (known) return known;
+  const unanswered = (timedOut: boolean): null => {
+    rtkHookSupport.delete(key);
+    log.warn(
+      { image, agent, timedOut },
+      'rtk hook probe gave no status: this dispatch runs without the RTK hook',
+    );
+    return null;
+  };
   const probe = runner
     .run({
-      image,
+      image: imageId,
       cmd: ['sh', '-c', `rtk hook ${agent} --help >/dev/null 2>&1`],
       entrypoint: '',
       timeoutMs: HELPER_TIMEOUT_MS,
     })
-    .then((result) => {
-      if (result.exitCode === null) rtkHookSupport.delete(key);
-      return result.exitCode === 0;
-    })
-    .catch(() => {
-      rtkHookSupport.delete(key);
-      return false;
-    });
+    .then((result) =>
+      result.exitCode === null ? unanswered(result.timedOut) : result.exitCode === 0,
+    )
+    .catch(() => unanswered(false));
   rtkHookSupport.set(key, probe);
   return probe;
+}
+
+/** {@link probeRtkHook} for a caller that only adds the hook: no answer is no hook. */
+export async function imageRunsRtkHook(
+  image: string,
+  agent: string,
+  runner: DockerRunner = defaultDockerRunner,
+): Promise<boolean> {
+  return (await probeRtkHook(image, agent, runner)) === true;
 }
 
 /**
@@ -1190,7 +1268,10 @@ export async function seedRtkInTaskVolume(
   await applyAuthPreparationOnce(rtkSeedRuns, `${taskId}|${providerName}|rtk`, image, () =>
     providerName === 'gemini'
       ? withGeminiSettingsLock(cliAuthTaskVolumeName(taskId, 'gemini', 1), () =>
-          seedRtkInTaskVolumeUnlocked(taskId, providerName, image, runner),
+          // The seed rewrites settings.json, so the policy helper merges Haive's hook again.
+          seedRtkInTaskVolumeUnlocked(taskId, providerName, image, runner).finally(() =>
+            forgetGeminiSettings(taskId),
+          ),
         )
       : seedRtkInTaskVolumeUnlocked(taskId, providerName, image, runner),
   );
@@ -1217,7 +1298,11 @@ async function seedRtkInTaskVolumeUnlocked(
   // alone: a seed for an earlier image of this task may have written the hook, and codex
   // blocks every shell command on one its rtk rejects. rtk's own uninstall removes only what
   // its init wrote, and changes nothing in a volume it never seeded.
-  const supported = await imageRunsRtkHook(image, init.hookAgent, runner);
+  const answer = await probeRtkHook(image, init.hookAgent, runner);
+  const supported = answer === true;
+  // No answer prepares the volume as for an rtk without the hook, and records nothing, so the
+  // next dispatch asks again.
+  const answered = answer !== null;
   const initArgs = supported ? init.args : [...init.args, '--uninstall'];
 
   const mounts: DockerVolumeMount[] = meta.authConfigPaths.map((raw, idx) => ({
@@ -1262,7 +1347,7 @@ async function seedRtkInTaskVolumeUnlocked(
     );
     // A missing binary will not appear mid-task; record it so the warning is logged once
     // rather than once per invocation of the fan-out.
-    return true;
+    return answered;
   }
   if (result.exitCode === RTK_HELPER_INIT_FAILED_EXIT && !supported) {
     // Unlike a failed seed, a failed removal can leave a hook that blocks the CLI, so it is
@@ -1280,7 +1365,7 @@ async function seedRtkInTaskVolumeUnlocked(
     );
     // A rejected flag combination or a broken rtk will not repair itself mid-task, so record
     // it: one warning per task rather than one per invocation of a fan-out.
-    return true;
+    return answered;
   }
   if (result.exitCode !== 0) {
     log.warn(
@@ -1294,10 +1379,10 @@ async function seedRtkInTaskVolumeUnlocked(
       { taskId, providerName, image, hookAgent: init.hookAgent },
       "rtk taken out of the task auth volume: the task's image runs an rtk without this CLI's hook",
     );
-    return true;
+    return answered;
   }
   log.info({ taskId, providerName, args: initArgs }, 'rtk seeded in task auth volume');
-  return true;
+  return answered;
 }
 
 /** Merge `mcpServers` into the gemini task auth volume's settings.json

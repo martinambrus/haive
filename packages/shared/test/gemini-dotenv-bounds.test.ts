@@ -75,8 +75,10 @@ it('bounds endpoint values at the injected limit', () => {
   ).toThrow(expect.objectContaining({ reason: 'bounds' }));
 });
 
+// Room for the key-bearing head, so only the payload can put a file over the limit.
+const fileLimit = { dotenvBytes: Buffer.byteLength(prefix + '#') + 6 };
 const unparsedShapes = [
-  ['file size', Buffer.from('A=1\n'.repeat(5)), { dotenvBytes: 16 }, 'bounds'],
+  ['file size', Buffer.from('A=1\n'.repeat(9)), fileLimit, 'bounds'],
   ['long line', Buffer.from('A=' + 'x'.repeat(31)), { dotenvLineBytes: 32 }, 'bounds'],
   ['blank lines', Buffer.from('\n'.repeat(5)), { dotenvWhitespace: 4 }, 'bounds'],
   ['indent', Buffer.from(' '.repeat(5) + 'A=1'), { dotenvWhitespace: 4 }, 'bounds'],
@@ -103,6 +105,11 @@ it.each(unparsedShapes)(
     expect(parser.parse).not.toHaveBeenCalled();
   },
 );
+it('parses a selected key-bearing file at the size limit', () => {
+  const inputs = source(prefix + '#' + 'x'.repeat(6));
+  expect(core.projectGeminiSettings(inputs, {}, fileLimit).env?.GOOGLE_GEMINI_BASE_URL).toBe('x');
+  expect(parser.parse).toHaveBeenCalledTimes(1);
+});
 it.each(['', prefix])(
   'never validates or parses shadowed key-bearing bytes behind %j',
   (nearest) => {

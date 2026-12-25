@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { DockerVolumeMount } from '../src/sandbox/docker-runner.js';
 import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import { forgetGeminiSettings } from '../src/sandbox/gemini-settings.js';
 import * as taskAuth from '../src/sandbox/task-auth-volume.js';
 import { GeminiAdapter } from '../src/cli-adapters/gemini.js';
 import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -557,6 +558,12 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
       timedOut: false,
     });
     const rtk = vi.spyOn(taskAuth, 'imageRunsRtkHook').mockResolvedValue(false);
+    // The helper result is cached per image id: a fixed one and an empty cache, so it runs once
+    // however many launches there are, and nothing asks a Docker daemon.
+    forgetGeminiSettings();
+    const inspect = vi
+      .spyOn(defaultDockerRunner, 'inspect')
+      .mockResolvedValue({ exists: true, imageId: `sha256:${'a'.repeat(64)}` });
     provider.name = 'gemini';
     try {
       const repoMount = { source: 'haive_repos', target: WORKDIR, subpath: WORKTREE_SUBPATH };
@@ -571,7 +578,7 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
       await executeByKind(db, payload, {} as never, {});
       // Sequential runs rebuild both the work step and synthesis; pin every launch.
       expect(stubs.runInSandbox).toHaveBeenCalledTimes(kind === 'subagent_sequential' ? 2 : 1);
-      expect(prepare).toHaveBeenCalledTimes(stubs.runInSandbox.mock.calls.length);
+      expect(prepare).toHaveBeenCalledTimes(1);
       for (const [spec, options] of stubs.runInSandbox.mock.calls) {
         expect(spec.command).toBe('gemini');
         expect(options.extraMounts).toContainEqual(repoMount);
@@ -597,6 +604,7 @@ describe.each(KINDS)('Gemini settings at the actual %s spawn', (kind) => {
       provider.name = 'claude-code';
       prepare.mockRestore();
       rtk.mockRestore();
+      inspect.mockRestore();
     }
   });
 });

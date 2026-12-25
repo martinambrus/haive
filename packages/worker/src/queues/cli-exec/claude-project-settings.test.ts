@@ -17,8 +17,9 @@ import {
 } from './claude-project-settings.js';
 
 // Model the worker's /host-fs mount with an isolated temporary tree.
-vi.hoisted(() => {
-  process.env.HOST_REPO_ROOT = '/tmp';
+await vi.hoisted(async () => {
+  const { tmpdir } = await import('node:os');
+  process.env.HOST_REPO_ROOT = tmpdir();
 });
 
 const faults = vi.hoisted(() => ({ error: null as Error | null }));
@@ -32,8 +33,9 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
     },
   };
 });
-vi.mock('./_shared.js', () => ({ log: { warn: vi.fn() } }));
+vi.mock('./_shared.js', () => ({ log: { warn: vi.fn(), debug: vi.fn() } }));
 import { log } from './_shared.js';
+import { resetRefusedDispatchWarnings } from './project-settings.js';
 vi.mock('../../sandbox/task-auth-volume.js', () => ({ imageRunsRtkHook: vi.fn() }));
 import { imageRunsRtkHook } from '../../sandbox/task-auth-volume.js';
 
@@ -63,6 +65,7 @@ const protect = (args = ['-p', 'hello'], family = true, cwd = '/haive/workdir') 
   protectClaudeProjectSettings(() => db as never, 'task', mount(), cwd, family, args);
 
 beforeEach(async () => {
+  resetRefusedDispatchWarnings();
   root = await mkdtemp(join(tmpdir(), 'haive-claude-settings-'));
   enabled = true;
   faults.error = null;
@@ -213,6 +216,25 @@ it('masks read-only local-path repositories through the worker host-fs view', as
 it('refuses an invisible repository root instead of treating its settings as absent', async () => {
   await rm(root, { recursive: true });
   await expect(protect()).rejects.toMatchObject({ name: 'ClaudeProjectSettingsError' });
+});
+
+it('names a repository root the worker cannot see, and warns once per task and kind', async () => {
+  await rm(root, { recursive: true });
+  const refuse = (taskId: string) =>
+    protectClaudeProjectSettings(() => db as never, taskId, mount(), '/haive/workdir', true, []);
+  const error = await refuse('fan-out').catch((e) => e);
+  expect(error).toMatchObject({ name: 'ClaudeProjectSettingsError', kind: 'root-invisible' });
+  expect(error.message).toBe(
+    'Claude project settings protection refused dispatch: root-invisible. The worker cannot see ' +
+      'the repository directory; mount repository storage in the worker and Retry, ' +
+      'or ask an administrator to disable "Claude project settings protection" ' +
+      '(CLAUDE_PROJECT_SETTINGS_PROTECTION) to run without this protection.',
+  );
+  await refuse('fan-out').catch(() => undefined);
+  expect(log.warn).toHaveBeenCalledTimes(1);
+  expect(log.debug).toHaveBeenCalledTimes(1);
+  await refuse('other-task').catch(() => undefined);
+  expect(log.warn).toHaveBeenCalledTimes(2);
 });
 
 it.each(['file-link', 'directory-link', 'outside mount', 'lookup failure'])(
@@ -504,13 +526,13 @@ describe('task-less benchmark policy', () => {
       name: 'ClaudeProjectSettingsError',
       code: 'CLAUDE_PROJECT_SETTINGS_FAILED',
       message: expect.stringMatching(
-        /^Claude benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry)\. The benchmark repository must be repaired before retrying\.$/,
+        /^Claude benchmark project settings protection refused dispatch: (link|outside mount|lookup failure|non-regular settings entry|root-invisible)\. The benchmark repository must be repaired before retrying\.$/,
       ),
       kind:
         shape === 'outside'
           ? 'outside mount'
           : shape === 'missing-root' || shape === 'root-link'
-            ? 'lookup failure'
+            ? 'root-invisible'
             : shape === 'directory'
               ? 'non-regular settings entry'
               : 'link',
