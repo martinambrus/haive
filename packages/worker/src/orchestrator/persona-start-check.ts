@@ -178,6 +178,13 @@ export async function checkPinnedStepPersonas(args: {
           remaining -= result.used;
           continue;
         }
+        if (result.unread) {
+          logger.warn(
+            { taskId: args.taskId, reason: result.failure },
+            'start-time persona check could not read a persona',
+          );
+          continue;
+        }
         const known = unresolved.get(id);
         if (known) known.stepIds.push(stepId);
         else unresolved.set(id, { personaId: id, stepIds: [stepId], reason: result.failure });

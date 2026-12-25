@@ -381,18 +381,34 @@ describe('start-time check of a step that runs in the task worktree', () => {
     expect(events.map((e) => e.stepIds)).toEqual([[stepId('s2')]]);
   });
 
-  it('records nothing when git cannot say where a retried task forked from', async () => {
-    const started = await git('rev-parse', 'HEAD');
-    await git('branch', 'feature/x');
+  /** Makes every git call that names `command` time out. */
+  const timeOut = (command: string) => {
     const real = gitExec.gitRun;
     vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args, ...rest) =>
-      args.includes('merge-base')
+      args.includes(command)
         ? { code: 124, stdout: '', stderr: 'timed out' }
         : real(cwd, args, ...rest),
     );
+  };
+
+  it('records nothing when git cannot say where a retried task forked from', async () => {
+    const started = await git('rev-parse', 'HEAD');
+    await git('branch', 'feature/x');
+    timeOut('merge-base');
     await run(one(), { task: recorded(started) });
     expect(events).toEqual([]);
   });
+
+  it.each(['ls-tree', 'cat-file'])(
+    'records nothing when %s does not answer for a persona the commit holds',
+    async (command) => {
+      await put(REL, persona('Committed.'));
+      await commit('persona');
+      timeOut(command);
+      await run(one());
+      expect(events).toEqual([]);
+    },
+  );
 
   it("reads the checkout's HEAD when the recorded task branch is gone", async () => {
     const started = await git('rev-parse', 'HEAD');

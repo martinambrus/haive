@@ -330,7 +330,9 @@ const TOML_AGENT_DIRS: readonly string[] = [
 export type TemplatePersonas = Record<string, { body: string; rel: string; fromForkPoint?: true }>;
 
 export type TemplatePersonasResult =
-  { ok: true; personas: TemplatePersonas; used: number } | { ok: false; failure: string };
+  | { ok: true; personas: TemplatePersonas; used: number }
+  /** `unread`: git did not answer, so the failure says nothing about the persona itself. */
+  | { ok: false; failure: string; unread?: true };
 
 /** The step's failure text for a template persona that cannot be pasted: names the id and why. */
 export function templatePersonaFailure(id: string, reason: string): string {
