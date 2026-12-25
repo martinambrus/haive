@@ -14,8 +14,8 @@ export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
 export const MAX_RUN_HELPER_NAMES = 16;
 export const MAX_RUN_SEAL_VALUES = 64;
 export const MAX_RUN_SEAL_VALUE_CHARS = 8192;
-const MIN_SEAL_CHARS = 16;
-const MAX_SEAL_TOTAL_CHARS = 64 * 1024;
+export const MIN_SEAL_CHARS = 16;
+export const MAX_SEAL_TOTAL_CHARS = 64 * 1024;
 /** The bounds the run frame codec holds a frame's limits to; the limits identity refuses what these refuse. */
 export const MAX_RUN_TIMEOUT_MS = 86_400_000;
 export const MAX_RUN_RAW_BYTES = 268_435_456;
@@ -113,7 +113,19 @@ export class FrameCodecError extends Error {
 
 /** What a login file must not show in a run's output: every long string leaf of a JSON document, else
  *  the whole text. Keys are never consulted. Null rather than seal nothing or only a part. */
-export function sealValuesOf(content: string): string[] | null {
+export function sealValuesOf(
+  content: string,
+  limits: {
+    minChars?: number;
+    maxValues?: number;
+    maxValueChars?: number;
+    maxTotalChars?: number;
+  } = {},
+): string[] | null {
+  const minChars = limits.minChars ?? MIN_SEAL_CHARS;
+  const maxValues = limits.maxValues ?? MAX_RUN_SEAL_VALUES;
+  const maxValueChars = limits.maxValueChars ?? MAX_RUN_SEAL_VALUE_CHARS;
+  const maxTotalChars = limits.maxTotalChars ?? MAX_SEAL_TOTAL_CHARS;
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
@@ -129,7 +141,7 @@ export function sealValuesOf(content: string): string[] | null {
   while (pending.length > 0) {
     const value = pending.pop();
     if (typeof value === 'string') {
-      if (value.length >= MIN_SEAL_CHARS) found.add(value);
+      if (value.length >= minChars) found.add(value);
     } else if (typeof value === 'object' && value !== null) {
       for (const child of Object.values(value)) pending.push(child);
     }
@@ -137,9 +149,9 @@ export function sealValuesOf(content: string): string[] | null {
   const values = [...found];
   if (
     values.length === 0 ||
-    values.length > MAX_RUN_SEAL_VALUES ||
-    values.some((v) => v.length > MAX_RUN_SEAL_VALUE_CHARS) ||
-    values.reduce((n, v) => n + v.length, 0) > MAX_SEAL_TOTAL_CHARS
+    values.length > maxValues ||
+    values.some((v) => v.length > maxValueChars) ||
+    values.reduce((n, v) => n + v.length, 0) > maxTotalChars
   )
     return null;
   return values;
@@ -280,7 +292,11 @@ function checkMount(value: unknown, sourceMax: number, targetMax: number, volume
   };
 }
 
-function checkRun(value: unknown, maxHelpers: number): RunFrame {
+function checkRun(
+  value: unknown,
+  maxHelpers: number,
+  seal: { values: number; chars: number },
+): RunFrame {
   const top = record(
     value,
     [
@@ -313,9 +329,7 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     else leaseEnv[key] = str(v, 1, 8192);
   }
   if (poisoned) throw new Invalid('env_poison');
-  const leaseSeal = list(top.leaseSeal, MAX_RUN_SEAL_VALUES, (v) =>
-    str(v, 1, MAX_RUN_SEAL_VALUE_CHARS),
-  );
+  const leaseSeal = list(top.leaseSeal, seal.values, (v) => str(v, 1, seal.chars));
 
   const lim = record(top.limits, ['timeoutMs', 'maxRawBytes']);
   const limits = {
@@ -492,6 +506,7 @@ export function parseRunFrameLine(
   line: string,
   maxBytes = MAX_RUN_FRAME_BYTES,
   maxHelpers = MAX_RUN_HELPER_NAMES,
+  seal = { values: MAX_RUN_SEAL_VALUES, chars: MAX_RUN_SEAL_VALUE_CHARS },
 ): FrameParse<RunFrame> {
   if (Buffer.byteLength(line) > maxBytes) return { ok: false, code: 'frame_too_large' };
   return guard(() => {
@@ -501,7 +516,7 @@ export function parseRunFrameLine(
     } catch {
       return invalid();
     }
-    return checkRun(value, maxHelpers);
+    return checkRun(value, maxHelpers, seal);
   });
 }
 

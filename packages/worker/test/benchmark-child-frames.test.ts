@@ -16,6 +16,10 @@ import {
   MAX_RESULT_FRAME_BYTES,
   MAX_RUN_FRAME_BYTES,
   MAX_RUN_HELPER_NAMES,
+  MAX_RUN_SEAL_VALUES,
+  MAX_RUN_SEAL_VALUE_CHARS,
+  MAX_SEAL_TOTAL_CHARS,
+  MIN_SEAL_CHARS,
   encodeResultFrame,
   encodeRunFrame,
   isScopeRepoRoot,
@@ -23,6 +27,7 @@ import {
   parseResultFrame,
   parseRunFrameLine,
   scopeLayout,
+  sealValuesOf,
 } from '../src/benchmark/child-protocol.js';
 
 const hex = (n = 6): string => randomBytes(n).toString('hex');
@@ -171,25 +176,54 @@ describe('run frame codec', () => {
     f.leaseSeal = [hex(16), `${hex(8)}"\\${hex(8)}`];
     const r = parseRunFrameLine(encodeRunFrame(f as never));
     expect(r.ok && r.frame.leaseSeal).toEqual(f.leaseSeal);
-    f.leaseSeal = Array.from({ length: 64 }, () => 'x'.repeat(16));
-    expect(code(f)).toBeUndefined();
-    f.leaseSeal = ['x'.repeat(8192)];
-    expect(code(f)).toBeUndefined();
-    for (const bad of [
-      Array.from({ length: 65 }, () => 'x'.repeat(16)),
-      ['x'.repeat(8193)],
-      [''],
-      ['a\0b'],
-      [5],
-      {},
-      null,
-      'x',
-    ]) {
+    const bounds = { values: 2, chars: 20 };
+    const sealCode = (): string | undefined => {
+      const parsed = parseRunFrameLine(line(f), undefined, undefined, bounds);
+      return parsed.ok ? undefined : parsed.code;
+    };
+    f.leaseSeal = ['x'.repeat(16), 'x'.repeat(20)];
+    expect(sealCode()).toBeUndefined();
+    for (const over of [['x', 'x', 'x'], ['x'.repeat(21)]]) {
+      f.leaseSeal = over;
+      expect(sealCode()).toBe('frame_invalid');
+    }
+    for (const bad of [[''], ['a\0b'], [5], {}, null, 'x']) {
       f.leaseSeal = bad as never;
       expect(code(f)).toBe('frame_invalid');
     }
     delete f.leaseSeal;
     expect(code(f)).toBe('frame_invalid');
+  });
+
+  it('pins the production seal bounds', () => {
+    expect([
+      MIN_SEAL_CHARS,
+      MAX_RUN_SEAL_VALUES,
+      MAX_RUN_SEAL_VALUE_CHARS,
+      MAX_SEAL_TOTAL_CHARS,
+    ]).toEqual([16, 64, 8192, 64 * 1024]);
+  });
+
+  it('seals every long string leaf of a login file, within its bounds', () => {
+    const [a, b] = [hex(8), hex(8)];
+    expect(sealValuesOf(JSON.stringify({ k: a, n: { deep: [b, 'short'] } }))?.sort()).toEqual(
+      [a, b].sort(),
+    );
+    expect(sealValuesOf(` ${a} \n`)).toEqual([a]);
+    // Each case breaks exactly one bound.
+    const small = { minChars: 2, maxValues: 2, maxValueChars: 6, maxTotalChars: 10 };
+    expect(sealValuesOf(JSON.stringify(['abcd', 'efghij']), small)?.sort()).toEqual([
+      'abcd',
+      'efghij',
+    ]);
+    for (const [what, content] of [
+      ['nothing long enough', JSON.stringify(['a'])],
+      ['too many values', JSON.stringify(['ab', 'cd', 'ef'])],
+      ['one value too long', JSON.stringify(['abcdefg'])],
+      ['too much in total', JSON.stringify(['abcdef', 'ghijkl'])],
+    ] as const) {
+      expect(sealValuesOf(content, small), what).toBeNull();
+    }
   });
 
   it('round trips the seal read and refuses a path that leaves the auth home', () => {

@@ -673,19 +673,6 @@ describe('the seal values of a file-based login', () => {
       'seal_unavailable',
     ],
     ['text too short to seal', () => hex(7), undefined, 'seal_unavailable'],
-    ['one value over the frame bound', () => hex(5000), undefined, 'seal_unavailable'],
-    [
-      'too many values',
-      () => JSON.stringify(Array.from({ length: 65 }, () => hex(8))),
-      undefined,
-      'seal_unavailable',
-    ],
-    [
-      'too much in total',
-      () => JSON.stringify(Array.from({ length: 9 }, () => hex(4096))),
-      undefined,
-      'seal_unavailable',
-    ],
   ];
   it.each(refused)(
     '%s refuses the acquire and leaves nothing behind',

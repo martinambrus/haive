@@ -1244,7 +1244,8 @@ describe('the login file is read again after the run', () => {
       mounts: [{ source: home, readOnly: true }],
       network: 'none',
       logDriver: 'none',
-      maxOutputBytes: expect.any(Number),
+      timeoutMs: 30_000,
+      maxOutputBytes: 256 * 1024,
       supervision: { containerName: frame.leaseSealRead!.name },
     });
   });
