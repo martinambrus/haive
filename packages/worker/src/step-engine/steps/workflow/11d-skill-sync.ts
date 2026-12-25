@@ -655,6 +655,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         for (const rel of wrote) {
           // `commit --only` refuses a path git knows nothing of, as an ignored one is.
           const status = await gitRun(worktree, [
+            '--no-optional-locks',
             'status',
             '--porcelain',
             '-z',
