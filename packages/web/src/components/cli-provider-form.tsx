@@ -231,6 +231,8 @@ export function CliProviderForm({
   // The load rewrites the text when it answers, and a save deletes every secret the text does not
   // list, so the field takes no typing until then.
   const [secretsLoaded, setSecretsLoaded] = useState(mode !== 'edit');
+  const [secretsError, setSecretsError] = useState<string | null>(null);
+  const [secretsRetry, setSecretsRetry] = useState(0);
   const [buildState, setBuildState] = useState<BuildState>({
     status: provider?.sandboxImageBuildStatus ?? 'idle',
     error: provider?.sandboxImageBuildError ?? null,
@@ -477,6 +479,7 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return;
     let cancelled = false;
     setSecretsLoaded(false);
+    setSecretsError(null);
     (async () => {
       try {
         const { secrets } = await api.get<{ secrets: CliProviderSecret[] }>(
@@ -489,15 +492,18 @@ export function CliProviderForm({
         // updated in lockstep to keep the dirty flag from tripping on mount.
         setState((prev) => ({ ...prev, secretsText: nextSecretsText }));
         setSavedState((prev) => ({ ...prev, secretsText: nextSecretsText }));
-      } catch {
-        // Leave empty; user will see no existing secrets.
+        setSecretsLoaded(true);
+      } catch (err) {
+        // The box stays read-only: a save cannot list what was never read.
+        if (!cancelled) {
+          setSecretsError(err instanceof Error ? err.message : 'Request failed');
+        }
       }
-      if (!cancelled) setSecretsLoaded(true);
     })();
     return () => {
       cancelled = true;
     };
-  }, [mode, provider?.id, secretsReloadNonce]);
+  }, [mode, provider?.id, secretsReloadNonce, secretsRetry]);
 
   useEffect(() => {
     if (mode !== 'edit' || !provider?.id) return;
@@ -699,6 +705,8 @@ export function CliProviderForm({
 
     setState((prev) => ({ ...prev, secretsText: nextSecretsText }));
     setSavedState({ ...snapshot, secretsText: nextSecretsText });
+    setSecretsError(null);
+    setSecretsLoaded(true);
     return true;
   }
 
@@ -1427,13 +1435,26 @@ export function CliProviderForm({
             delete the line to remove.
           </p>
         )}
+        {secretsError && (
+          <div className="mb-2 flex flex-col items-start gap-2">
+            <FormError message={`The stored secrets could not be read: ${secretsError}`} />
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => setSecretsRetry((n) => n + 1)}
+            >
+              Retry
+            </Button>
+          </div>
+        )}
         <textarea
           id="secrets"
           rows={5}
           className="block w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 font-mono text-sm text-neutral-100 read-only:opacity-60"
           value={state.secretsText}
           readOnly={!secretsLoaded}
-          aria-busy={!secretsLoaded}
+          aria-busy={!secretsLoaded && !secretsError}
           onChange={(e) => update('secretsText', e.target.value)}
           placeholder={metadata.apiKeyEnvName ? `${metadata.apiKeyEnvName}=sk-...` : 'KEY=VALUE'}
         />
