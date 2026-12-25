@@ -2574,10 +2574,10 @@ function AdminPageInner() {
           <CardHeader>
             <CardTitle>Subscription usage display</CardTitle>
             <CardDescription>
-              Shows each logged-in CLI provider&apos;s 5-hour and weekly subscription windows in the
-              task header, following the active step&apos;s CLI. A gentle background poller reads
-              each vendor&apos;s usage endpoint. Global kill-switch; takes effect within ~30s and
-              persists across restarts.
+              Shows each logged-in CLI provider&apos;s subscription usage windows (5-hour, weekly or
+              daily, as each plan has them) in the task header, following the active step&apos;s
+              CLI. A gentle background poller reads each vendor&apos;s usage endpoint. Global
+              kill-switch; takes effect within ~30s and persists across restarts.
             </CardDescription>
           </CardHeader>
           <label className="flex items-center gap-2 text-sm text-neutral-200">

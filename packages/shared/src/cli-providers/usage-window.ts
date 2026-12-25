@@ -16,7 +16,9 @@ export interface UsageWindow {
 /**
  * Per-provider usage snapshot. A provider surfaces whichever windows its vendor
  * exposes: claude-code/codex -> fiveHour + sevenDay; zai -> fiveHour;
- * gemini -> daily. Windows the vendor doesn't expose are left undefined.
+ * gemini -> daily. Windows the vendor doesn't expose are left undefined. A plan
+ * without a 5-hour limit reports only sevenDay: an ok row with no fiveHour means
+ * the plan has no such limit, not that it is unknown.
  * `stale` is set by the API when the row is older than a couple of poll
  * intervals; `status` is 'error' when the last fetch failed or the response
  * shape didn't match (the chip hides that provider), 'needs_reconnect' when

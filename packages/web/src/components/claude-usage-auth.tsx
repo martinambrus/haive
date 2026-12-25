@@ -23,7 +23,7 @@ export const LOGIN_SET_NOTE =
 
 /**
  * Claude usage-tracking OAuth (PKCE). Mints a user:profile-scoped token — the one the
- * setup-token used to RUN claude lacks — so the task header can show 5h/weekly windows.
+ * setup-token used to RUN claude lacks — so the task header can show its usage windows.
  * Pure browser round-trip: start -> authorize in a new tab -> paste back code#state.
  */
 export function ClaudeUsageAuth({
@@ -140,7 +140,7 @@ export function ClaudeUsageAuth({
         <CardTitle>Usage tracking</CardTitle>
         <CardDescription>
           {canAuthorize
-            ? "Authorize a token Haive uses only to read usage, so the task header can show your Claude 5-hour and weekly subscription windows. This is separate from the login used to run Claude, which can't read usage. The token auto-refreshes; revoke anytime."
+            ? "Authorize a token Haive uses only to read usage, so the task header can show your Claude subscription usage windows (weekly, and 5-hour where your plan has one). This is separate from the login used to run Claude, which can't read usage. The token auto-refreshes; revoke anytime."
             : 'Subscription usage polling is disabled for API-key authentication. You can disconnect the stored usage token.'}
         </CardDescription>
       </CardHeader>

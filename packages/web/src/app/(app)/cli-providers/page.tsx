@@ -502,7 +502,7 @@ export default function CliProvidersPage() {
   async function handleDisconnectUsage(p: CliProvider) {
     if (
       !confirm(
-        `Disconnect usage tracking for ${p.label}${p.isolateAuth ? '' : ' and every row that shares its login'}? The task header will stop showing its 5h/weekly windows until you reconnect.`,
+        `Disconnect usage tracking for ${p.label}${p.isolateAuth ? '' : ' and every row that shares its login'}? The task header will stop showing its usage windows until you reconnect.`,
       )
     ) {
       return;
@@ -776,7 +776,7 @@ export default function CliProvidersPage() {
                                 disabled: usageState?.busy === true,
                                 onClick: () => handleStartUsage(p),
                                 title:
-                                  "Authorize a usage token so the task header can show Claude's 5h/weekly windows",
+                                  "Authorize a usage token so the task header can show Claude's usage windows",
                               },
                             upgradeLatest
                               ? {
