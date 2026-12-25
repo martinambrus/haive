@@ -119,15 +119,17 @@ After the last cooldown, a missing job ends the row with exit -1 and retries ord
 scratch cleanup; failed tasks keep scratch under that cleanup's existing policy.
 A worker death between the claim and enqueue spends that claim and waits for the next.
 
-**A started summary whose job is gone is ended, never re-run.** The handler can stamp
-`started_at` and then throw while resolving provider secrets or the git identity, failing
-both attempts, and a spent stall limit or a flushed Redis loses a job the same way. The row
-would then stay in flight for good: it keeps the task's scratch workspace and auth-volume
-copies and counts in the fair-priority backlog. The same pass ends it with exit -1 once no
-unfinished cli-exec job names it, no handler of this worker holds it, no CLI sandbox carries
-its `haive.invocation.id` label and it started more than five minutes ago (at boot, any time
-ago), then retries scratch cleanup. A queue or docker read that fails leaves it alone. The
-boot auth-volume reaper removes the auth copies once the row has ended.
+**A started summary whose job is gone is ended, never re-run.** A spent stall limit or a
+flushed Redis loses a job after its run has started. A failed read of the provider secrets or
+the git identity is not such a loss: the job retries it and the handler records it on the last
+attempt ([Error diagnostics](error-diagnostics.md)), so it leaves a row only when the job is
+lost between attempts. The row of a lost job would stay in flight for good: it keeps the
+task's scratch workspace and auth-volume copies and counts in the fair-priority backlog. The
+same pass ends it with exit -1 once no unfinished cli-exec job names it, no handler of this
+worker holds it, no CLI sandbox carries its `haive.invocation.id` label and it started more
+than five minutes ago (at boot, any time ago), then retries scratch cleanup. A queue or
+docker read that fails leaves it alone. The boot auth-volume reaper removes the auth copies
+once the row has ended.
 
 Recovery rebuilds only the CLI command from the stored effective prompt, provider and
 effort, using that provider's current configuration. It does not choose another provider

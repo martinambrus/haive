@@ -16,6 +16,8 @@ const stubs = vi.hoisted(() => ({
   markCliParkBegin: vi.fn(async (..._args: unknown[]) => {}),
   recordLedgerEntry: vi.fn(async (..._args: unknown[]) => {}),
   cleanupScratch: vi.fn(async (..._args: unknown[]) => false),
+  resolveGitEnv: vi.fn(async (..._args: unknown[]) => ({})),
+  publishCliExit: vi.fn(async (..._args: unknown[]) => {}),
 }));
 
 vi.mock('../src/repo/scratch-workspace.js', async (original) => ({
@@ -55,7 +57,7 @@ vi.mock('../src/queues/cli-exec/resolvers.js', async (importOriginal) => ({
 }));
 vi.mock('../src/queues/cli-stream-publisher.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  publishCliExit: async () => {},
+  publishCliExit: stubs.publishCliExit,
 }));
 vi.mock('../src/queues/cli-park-timing.js', () => ({
   foldCliParkOnResume: async () => {},
@@ -64,7 +66,7 @@ vi.mock('../src/queues/cli-park-timing.js', () => ({
 vi.mock('../src/queues/cli-exec/invocation-cost.js', () => ({
   resolveInvocationCost: async () => null,
 }));
-vi.mock('../src/secrets/user-git-identity.js', () => ({ resolveGitEnv: async () => ({}) }));
+vi.mock('../src/secrets/user-git-identity.js', () => ({ resolveGitEnv: stubs.resolveGitEnv }));
 vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   recordLedgerEntry: stubs.recordLedgerEntry,
@@ -120,6 +122,7 @@ function fakeDb(opts: {
   task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
+  providerSecretsError?: unknown;
   /** The step row a task_steps update lands on; unset, the update finds no row. */
   stepOwned?: boolean;
   hintError?: unknown;
@@ -141,7 +144,12 @@ function fakeDb(opts: {
         }),
       },
       tasks: { findFirst: async () => ({ status: 'running' }) },
-      cliProviderSecrets: { findMany: async () => opts.providerSecrets ?? [] },
+      cliProviderSecrets: {
+        findMany: async () => {
+          if (opts.providerSecretsError) throw opts.providerSecretsError;
+          return opts.providerSecrets ?? [];
+        },
+      },
       cliProviders: { findFirst: async () => ({ authMode: 'subscription' }) },
     },
     update: (table: unknown) => ({
@@ -220,6 +228,8 @@ beforeEach(() => {
   stubs.markCliParkBegin.mockClear();
   stubs.recordLedgerEntry.mockReset();
   stubs.cleanupScratch.mockReset().mockResolvedValue(false);
+  stubs.resolveGitEnv.mockReset().mockResolvedValue({});
+  stubs.publishCliExit.mockClear();
 });
 
 describe('a cli run start', () => {
@@ -923,4 +933,67 @@ it('logs a successful task budget defer with only task and invocation ids', asyn
   } finally {
     debug.mockRestore();
   }
+});
+
+describe('a run whose secrets or git identity cannot load', () => {
+  const PREFIX = 'Could not load the secrets or git identity for this run: ';
+  const job = { ...base, cliProviderId: 'provider-1' };
+  const queued = (attemptsMade: number) => ({
+    job: { id: 'load', moveToDelayed: async () => {}, attemptsMade, opts: { attempts: 2 } },
+    token: 'tok',
+  });
+  const boundError = () => {
+    const value = randomBytes(24).toString('base64url');
+    const err = new DrizzleQueryError('select $1', [value], new Error(value));
+    return { err, value };
+  };
+  const expectRecorded = (writes: Write[], message: string) => {
+    const ended = runWrites(writes).find((w) => w.set.exitCode === -1);
+    expect(ended?.set.errorMessage).toBe(message);
+    const failed = miningWrites(writes).find((w) => w.set.status === 'failed');
+    expect(failed?.set.errorMessage).toBe(message);
+    expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(job, false, message);
+    expect(stubs.publishCliExit).toHaveBeenCalledExactlyOnceWith(RUN, -1);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  };
+
+  it('is recorded failed on the last attempt, with no bound value in any write', async () => {
+    const { err, value } = boundError();
+    const { db, writes } = fakeDb({ providerSecretsError: err });
+    await expect(handleCliExecJob(db, job, undefined, queued(1))).rejects.toBe(err);
+    expectRecorded(writes, PREFIX + 'Database operation failed');
+    expect(JSON.stringify(writes.map((w) => w.set)).includes(value)).toBe(false);
+  });
+
+  it.each([
+    ['while an attempt remains', queued(0)],
+    ['for a caller with no job, whose attempts are unknown', undefined],
+  ])('is left unrecorded %s', async (_when, queue) => {
+    const { err } = boundError();
+    const { db, writes } = fakeDb({ providerSecretsError: err });
+    await expect(handleCliExecJob(db, job, undefined, queue)).rejects.toBe(err);
+    expect(writes.some((w) => 'endedAt' in w.set || 'errorMessage' in w.set)).toBe(false);
+    expect(miningWrites(writes).some((w) => w.set.status === 'failed')).toBe(false);
+    expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+    expect(stubs.publishCliExit).not.toHaveBeenCalled();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  });
+
+  it('is recorded the same way when the git identity read fails', async () => {
+    const err = new Error('identity unavailable');
+    stubs.resolveGitEnv.mockRejectedValue(err);
+    const { db, writes } = fakeDb({});
+    await expect(handleCliExecJob(db, job, undefined, queued(1))).rejects.toBe(err);
+    expectRecorded(writes, PREFIX + err.message);
+  });
+
+  it('leaves an execution failure recorded on the first attempt', async () => {
+    stubs.executeByKind.mockRejectedValue(new Error('sandbox died'));
+    const { db, writes } = fakeDb({});
+    await expect(handleCliExecJob(db, job, undefined, queued(0))).rejects.toThrow('sandbox died');
+    expect(runWrites(writes).find((w) => w.set.exitCode === -1)?.set.errorMessage).toBe(
+      'sandbox died',
+    );
+    expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(job, false, 'sandbox died');
+  });
 });

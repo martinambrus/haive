@@ -28,6 +28,13 @@ conversion. It then accounts the CLI park and resumes the step using the CLI fai
 which remains the thrown error. This applies to every hint-write failure, including a
 40P01 deadlock; it does not retry the hint or change locking.
 
+A cli-exec run that cannot read its provider secrets or git identity goes back to BullMQ
+unrecorded until the job's last attempt. On that attempt it is recorded like any other failure
+before the CLI starts, with the message `Could not load the secrets or git identity for this
+run: ` followed by the safe text, so its step fails at once with that reason. A recap records
+the same and its job completes. A caller with no job has no known last attempt and records
+nothing.
+
 Every BullMQ processor uses `safeProcessor`, which passes its job to `safeErrorForTransport`.
 The latter logs sanitized structured diagnostics with job identity before replacing a bound
 error with safe text and its database code for BullMQ's persisted reason and stack. An ordinary
