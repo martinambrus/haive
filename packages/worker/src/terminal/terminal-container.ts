@@ -720,9 +720,9 @@ async function seedClaudeInteractiveState(
  * discarded with the container. In codex/grok/amp shells it is the user's PERMANENT per-provider
  * auth volume, mounted writable (see resolveCliAuthMounts above). So a
  * wholesale `cat >` is only safe for a file Haive owns outright. For grok and codex that same file
- * also holds marketplace sources, installed plugins and user settings; for gemini it holds
- * `selectedAuthType`. Truncating any of those breaks the user's real CLI config, permanently, every
- * time a Terminal tab is opened.
+ * also holds marketplace sources, installed plugins and user settings, so truncating it breaks the
+ * user's real CLI config, permanently, every time a Terminal tab is opened. For gemini it holds
+ * `selectedAuthType`, which the CLI in the shell needs.
  *
  * `McpConfigFile.delivery` decides which of the two paths applies, so a new provider inherits the
  * rule instead of re-deriving it.
