@@ -1743,7 +1743,7 @@ PRE-EXISTING. `packages/web/src/app/(app)/settings/global-kb/page.tsx` ~:580 and
 
 ### T931 · FNF[onboarding-history] · Onboarding steps that read only the latest run of a step miss what an earlier run or task wrote
 
-status: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (code read) · priority: P4 · do after T927 lands (both touch `_stage-paths.ts`)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T12:05Z · (all four, stacked on PR 1698 while it is in review) · was: open 2026-12-25 · kind: fix bundle · found: T911 items 3-5 driver (code read) · priority: P4 · do after T927 lands (both touch `_stage-paths.ts`)
 
 1. `worker/src/step-engine/steps/onboarding/_stage-paths.ts` ~:172: only this task's 09_3 baseline is read, so pages a cancelled earlier 09_3 run wrote but never applied are not committed even when `INDEX.md` links them. PRE-EXISTING. Fix direction: read every recorded 09_3 baseline of the task, as item 3 of T911 now reads earlier tasks' KB records.
 2. `api/src/routes/repos.ts` ~:1733: onboarding reset claims skills from the latest step outputs only, so the first-run skills T911 item 4 now commits are treated as the person's and kept by a reset. PRE-EXISTING (consequential since #1696). Fix direction: read the `onboarding.skill_writes` records too.
@@ -1762,7 +1762,7 @@ Paths under `packages/`:
 
 ### T933 · FNF[onboarding-commit-bytes] · Onboarding files outside step 07 still commit whatever they hold
 
-status: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T12:05Z · (items 1-3, stacked on PR 1698 while it is in review; T931 runs alongside, the second to finish rebases) · was: open 2026-12-25 (items 4-8 [parked: diminishing returns] 2026-12-25 (owner rule 2026-11-14; resume on a user report, a measured failure or a related change)) · kind: fix bundle · found: T927 driver (TASKS_02, PR 1698) · priority: P4 · do after PR 1698 and T931
 
 Paths under `packages/worker/src/step-engine/`; PRE-EXISTING unless marked:
 
@@ -1790,7 +1790,7 @@ Paths under `packages/worker/src/`, step files in `step-engine/steps/onboarding-
 
 ### T935 · design · A creator draft that renames a step slug loses that step's settings
 
-status: open 2026-12-25 · kind: design · found: T932 driver (TASKS_02, PR 1704) · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T12:05Z · last: 2026-12-25T12:05Z · (decided by TASKS_02 under the owner's standing rule to decide with best recommendations: when a draft load drops a step and brings a new slug, the editor asks which removed step the new one replaces and carries its settings over on confirmation; no silent guess) · was: open 2026-12-25 · kind: design · found: T932 driver (TASKS_02, PR 1704) · priority: P4
 
 PRE-EXISTING. `packages/web/src/lib/task-type-draft-load.ts` ~:46, ~:88: a task-type creator draft names steps by slug only, so a draft that renames a step's slug drops its tools, integrations, description, parameter form and agent pool (and the "Judges the change" tick, which PR 1704 now names in the editor). Carrying them needs a step identity in drafts that survives a rename; decide whether drafts get a stable step id or the editor asks which old step a new slug replaces.
 
