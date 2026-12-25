@@ -964,7 +964,7 @@ Follow-ups found by the #1308 driver:
 7. `billing_error` files under `rate_limit`, whose watch assumes a resetting window (`task-queue.ts` ~:2022, `failure-class.ts` ~:296); bounded by notify mode and the auto-resume cap of 3. PRE-EXISTING for the text path, low.
 8. `api_error_status` on assistant and result events has no reader in `packages/*/src` (null for no-login, 401 for a rejected key): a possible second structural signal. PRE-EXISTING, low.
 
-Parked 2026-12-24: the stored runs hold 6 failures of these kinds in total (5 `invalid_request`, 1 model not found, none for billing), each in a different step and none repeated. Resume when one repeats.
+Parked 2026-12-24: the stored runs hold 6 failures of these kinds in total (5 `invalid_request`, 1 model not found, none for billing), each in a different step and none repeated. Resume when one repeats. 9. (T913 driver 2026-12-25) PRE-EXISTING, low: the auth-failure hint ignores the row's auth mode, so a claude-code row on an API key is told to log in on the providers page (`queues/cli-exec/exec-core.ts` ~:268 `buildProviderFatalMessage`); an API-key row should be told to check its key, as `PROVIDER_API_KEY_HINTS` does for key-only providers.
 
 ### T748 · FNF[empty-typed-secret] · the api stores a secret-named env var with an empty value
 
