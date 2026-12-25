@@ -28,6 +28,10 @@ from that tree, including base or run. Unknown file names are rejected by both r
 let the updater recognise an unmodified older install that predates a local bundle record.
 An older manifest still parses without `bundle`, and an older reader's plain zod `z.object`
 strips the new field. Targets without a bundle retain the existing upgrade behavior and emit `bundle-absent`.
+An optional `bundle.scripts` declares the static helper scripts in `install/static/`: its `files`
+maps `haive`, `uninstall.sh`, `haive.ps1` and `uninstall.ps1` to `sha256:` hashes (all four or
+none), and its `known` holds the script records of earlier tags, so the updater can recognise an
+unedited older helper. The generator reads them from `<tree>/install/static/`.
 
 `node scripts/build-release-manifest.mjs --version <tag> --bundle-dir <tree>` hashes the required
 base/run files and any allowed overlays present in `<tree>`. It validates
@@ -63,10 +67,11 @@ assignment grammar fails the control and requires updating its extractor.
 
 The release job checks out complete history and release tags (`fetch-depth: 0`, `fetch-tags: true`),
 uses Node 26 and installs the shared schema dependencies. After the service images and their
-multi-platform indexes are published, it snapshots the four allowlisted compose files and
-`install/bundle-env.json`, then passes that snapshot as `--bundle-dir` to the manifest generator.
+multi-platform indexes are published, it snapshots the four allowlisted compose files,
+`install/bundle-env.json` and the four helper scripts in `install/static/`, then passes that snapshot as `--bundle-dir` to the manifest generator.
 Base and run are required; GPU and Vulkan overlays may be absent. The env declaration is removed
-after generation, so the payload context contains only `release.json` and `bundle/<allowed files>`.
+after generation, so the payload context contains only `release.json`, `bundle/<allowed files>` and
+`bundle/install/static/<scripts>`.
 The Dockerfile lives outside that context; `.env` and other checkout files never enter it.
 
 Before `gh release create`, the job builds and pushes
@@ -186,7 +191,8 @@ The same writer protects staging, backup, restore and `.env` pin changes. On sha
 current uid and gid already equal the requested owner. A different owner or another error still
 fails the write; ownership preservation remains required.
 Only installed GPU/Vulkan overlays are deployed. When the target omits an installed overlay, the
-old overlay remains: generated shell helpers bake its filename in at install time. Staged pull
+old overlay remains: a generated shell helper bakes its filename in at install time, and the
+static helpers compose whichever overlay is present. Staged pull
 and config validation include that retained installed overlay, and the local record hashes the
 actual installed files. An unselected target overlay is never silently enabled.
 
@@ -259,7 +265,29 @@ regular `.env` files retain the installer's existing reinstall refusal.
 The record contains no secrets and covers only installed files, so the updater classifies a fresh
 install as pristine. A release without `bundle` retains the legacy install behavior and writes no
 record; the updater later classifies it as `legacy-known` or `legacy-unknown` using the target's
-history. The generated host helpers document and forward `--replace-modified-bundle` on their upgrade command.
+history. The host helpers, generated or static, document and forward `--replace-modified-bundle` on their upgrade command.
+When the manifest declares `bundle.scripts`, the installers place the static helpers instead of
+generating them: the POSIX installer fetches `haive` and `uninstall.sh`, the Windows installer
+`haive.ps1` and `uninstall.ps1`, from `install/static/` at the release tag, verifies each against
+its manifest hash with the compose files, and places it (mode 0700 on POSIX) through the same stage.
+A mismatch or a missing file refuses with its name and leaves the destination as above. The record
+then also holds `"scripts": { "<name>": "sha256:<hex>" }` for the placed helpers. A declaration
+without `files`, or without a valid hash for one of the installer's two scripts, fails manifest
+parsing; a script name the installer does not use is ignored. The new `.env` gets
+`HAIVE_REPO=<owner/name>`, which the static `haive` reads for the manifest URL, and the installer
+refuses a repository that is not `owner/name`. Because the static helpers and the updater compose
+whichever overlay file is present, the installer also removes a leftover GPU or Vulkan overlay it
+did not select (Windows selects none, so it removes both). Without `bundle.scripts` both installers
+generate the helpers as before, and their output is unchanged.
+
+On upgrade to a target with `bundle.scripts`, the updater inspects each helper the install has; it
+never creates a missing one. A helper whose hash matches the local record, the target, a `known`
+record or a recognised generated helper is replaced with the target's static script and recorded.
+An edited or unrecognised helper, or one that is not a regular file, is left as it is, saved as
+`keptScripts` in the run's metadata and named in the completion summary.
+`--replace-modified-bundle` also replaces an edited helper, never one that is not a regular file. A
+fork's generated `haive` carried its repository; when `.env` has no `HAIVE_REPO`, the updater adds it
+from that script and reports it as an added `.env` key.
 See the approved [compose bundle plan](../plans/release-compose-bundle.md).
 
 To run a published release instead of building from source:
@@ -277,7 +305,7 @@ database. `HAIVE_VERSION` has no default so the command fails rather than silent
 The updater preserves the GPU overlay already present in the install directory. Every deployment
 compose call uses `docker-compose.yml`, then `docker-compose.run.yml`, then
 `docker-compose.gpu.yml` when present, otherwise `docker-compose.vulkan.yml` when present. NVIDIA
-wins if both files exist, matching the installer's selection order for the generated helper.
+wins if both files exist, matching the installer's selection order and the static `haive` helper.
 Without either file the updater uses only base and run. It resolves the installed list at startup
 and refreshes it from the journalled hashes after swap or restore; staged pulls and config validation
 use staged counterparts for changed files, while snapshot stop/restart uses the installed list.
@@ -758,7 +786,7 @@ overwriting it. The temporary file is removed on success or refusal. Windows sha
 and antivirus behavior still require native live acceptance. It never prints `.env`. The operation returns messages such as `web moved to 3002 because 3000
 is in use`, and the UI retains them alongside status through subsequent polls in that
 tab. The new app URL comes from the updated settings. Selection does not rewrite the
-release bundle, version pins, generated helpers or secrets. A late listener race can
+release bundle, version pins, helper scripts or secrets. A late listener race can
 still fail Compose; refresh and Start repeats selection.
 
 After `up` fails, the helper reads this project's Compose status. A web/API/Mailpit
@@ -845,7 +873,7 @@ Updating or removing the extension replaces/removes its SDK-owned UI and executa
 only. Haive's stack, directory, log and volumes remain; a running stack keeps running.
 Upgrade Haive through the existing admin updater, with its drain, backup and rollback
 contract. Extension replacement never upgrades Haive. To stop before removing the
-extension, use Stop. To remove Haive itself, use its generated uninstaller separately:
+extension, use Stop. To remove Haive itself, use its uninstaller separately:
 the default deletes runtime volumes including PostgreSQL, and purge also deletes work
 volumes and owned built images. The directory and pulled release images remain. No
 extension removal path calls down -v or prunes volumes.
@@ -862,7 +890,7 @@ action. This also covers a container removed between listing and inspection.
 Status remains read-only. Install continues to use `--no-start`/`-NoStart`; only
 Start invokes Compose up.
 
-The API's in-app upgrade and the generated POSIX/PowerShell `haive` helpers launch
+The API's in-app upgrade and the POSIX/PowerShell `haive` helpers launch
 the updater outside Compose, without updater or Compose project labels. The helper
 therefore identifies the released image's exact `node packages/updater/dist/cli.js`
 entrypoint together with an exact `HAIVE_INSTALL_ID=haive_desktop` or

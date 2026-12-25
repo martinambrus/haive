@@ -137,6 +137,16 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.conclusion == 'success' }}
         run: node --test scripts/test/legacy-scripts-head.test.mjs
 
+      # BSD awk reads the manifest and BSD userland places the files. PowerShell runs in
+      # installer-controls; a temp directory without `+` keeps the channel path check happy.
+      - name: A release with static helper scripts installs
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.checkout.conclusion == 'success' }}
+        env:
+          HAIVE_INSTALLER_SKIP_PWSH: '1'
+          TMPDIR: /tmp
+        run: node --test --test-name-pattern='static scripts' scripts/test/install-channel.test.mjs
+
   macos-boot:
     name: Installer boots on macOS (item 7, Intel)
     # INTEL, and that is forced rather than preferred. GitHub's Apple Silicon runners cannot run

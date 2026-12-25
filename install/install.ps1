@@ -357,6 +357,12 @@ function Read-ReleaseManifest([string]$file) {
     foreach ($property in $manifest.bundle.files.PSObject.Properties) {
       if ($allowed -cnotcontains $property.Name -or $property.Value -isnot [string] -or $property.Value -cnotmatch '\Asha256:[0-9a-f]{64}\z') { throw "invalid release bundle hash: $($property.Name)" }
     }
+    if (@($manifest.bundle.PSObject.Properties.Name) -ccontains 'scripts') {
+      if ($manifest.bundle.scripts -isnot [pscustomobject] -or @($manifest.bundle.scripts.PSObject.Properties.Name) -cnotcontains 'files' -or $manifest.bundle.scripts.files -isnot [pscustomobject]) { throw 'invalid release bundle scripts' }
+      foreach ($name in @('haive.ps1', 'uninstall.ps1')) {
+        if (@($manifest.bundle.scripts.files.PSObject.Properties.Name) -cnotcontains $name -or $manifest.bundle.scripts.files.$name -isnot [string] -or $manifest.bundle.scripts.files.$name -cnotmatch '\Asha256:[0-9a-f]{64}\z') { throw "invalid release bundle script hash: $name" }
+      }
+    }
     if (@($manifest.PSObject.Properties.Name) -cnotcontains 'channel' -or @($manifest.PSObject.Properties.Name) -cnotcontains 'version' -or $manifest.channel -isnot [string] -or $manifest.version -isnot [string] -or $manifest.channel -cne $Channel -or $manifest.version -cne $pinned) { throw 'release bundle channel or version differs' }
   }
   return $manifest
@@ -594,6 +600,15 @@ $null = New-Item -ItemType Directory -Path $bundleDir
 
 Get-Bundle "$Raw/$tag/docker-compose.yml"     (Join-Path $bundleDir 'docker-compose.yml')
 Get-Bundle "$Raw/$tag/docker-compose.run.yml" (Join-Path $bundleDir 'docker-compose.run.yml')
+# A release that declares its helper scripts ships them; otherwise they are generated below.
+$scriptNames = @()
+if (@($releaseManifest.PSObject.Properties.Name) -ccontains 'bundle' -and @($releaseManifest.bundle.PSObject.Properties.Name) -ccontains 'scripts') {
+  # The repository name goes into .env and from there into the URL of a release manifest.
+  $parts = $Repo.Split('/')
+  if ($Repo -cnotmatch '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z' -or $parts -contains '.' -or $parts -contains '..') { Die "HAIVE_REPO must be owner/name, and was '$Repo'." }
+  $scriptNames = @('haive.ps1', 'uninstall.ps1')
+  foreach ($name in $scriptNames) { Get-Bundle "$Raw/$tag/install/static/$name" (Join-Path $bundleDir $name) }
+}
 # A release older than its installer may not pass the generated password to Mailpit; the
 # summary then says the inbox is open rather than promise a login it does not have.
 $mailLogin = if (Select-String -LiteralPath (Join-Path $bundleDir 'docker-compose.run.yml') -Pattern '^\s*MP_UI_AUTH:' -Quiet) {
@@ -617,7 +632,17 @@ if ($hasReleaseBundle) {
     if ($actual -cne $releaseManifest.bundle.files.$name) { Die "release bundle hash mismatch: $name; retry the installer; if it persists, report this release to its publisher" }
     $hashes[$name] = $actual
   }
-  $record = [ordered]@{ version = $pinned; files = $hashes } | ConvertTo-Json -Depth 10 -Compress
+  $record = [ordered]@{ version = $pinned; files = $hashes }
+  if ($scriptNames) {
+    $scriptHashes = [ordered]@{}
+    foreach ($name in $scriptNames) {
+      $actual = 'sha256:' + (Get-FileHash -LiteralPath (Join-Path $bundleDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actual -cne $releaseManifest.bundle.scripts.files.$name) { Die "release bundle hash mismatch: $name; retry the installer; if it persists, report this release to its publisher" }
+      $scriptHashes[$name] = $actual
+    }
+    $record['scripts'] = $scriptHashes
+  }
+  $record = $record | ConvertTo-Json -Depth 10 -Compress
   [IO.File]::WriteAllText((Join-Path $bundleDir '.haive-bundle.json'), $record + "`n", (New-Object Text.UTF8Encoding($false)))
 }
 # Refuse known destination conflicts before placing any part of the bundle.
@@ -644,7 +669,8 @@ function Place-BundleFile([string]$name) {
   if ([IO.Directory]::Exists($destination)) { throw "bundle destination is a directory: $name" }
   Move-Item -LiteralPath (Join-Path $bundleStage $name) -Destination $destination -Force
 }
-foreach ($name in $installedFiles) {
+# The scripts are staged with the compose files: a channel install removes scratch before placing them.
+foreach ($name in ($installedFiles + $scriptNames)) {
   Copy-Item -LiteralPath (Join-Path $bundleDir $name) -Destination (Join-Path $bundleStage $name)
 }
 if ($hasReleaseBundle) {
@@ -668,6 +694,13 @@ if ($hasReleaseBundle) {
 }
 # Ownership checks can refuse too, so finish them before the first destination file changes.
 foreach ($name in $placedFiles) { Place-BundleFile $name }
+# This installer selects no GPU overlay, so none may be left for a later helper or upgrade to pick up.
+if ($scriptNames) {
+  foreach ($name in @('docker-compose.gpu.yml', 'docker-compose.vulkan.yml')) {
+    $overlay = Join-Path $Dir $name
+    if (Test-Path -LiteralPath $overlay -PathType Leaf) { Remove-Item -LiteralPath $overlay -Force }
+  }
+}
 
 $webPort     = Get-FreePort 3000
 $apiPort     = Get-FreePort ($webPort + 1)
@@ -717,6 +750,7 @@ if (-not (Test-Path $envPath)) {
   }
   # LF, not CRLF, and written without a BOM: compose reads this file itself and a stray carriage
   # return lands inside the VALUE of the last variable on every line.
+  if ($scriptNames) { $lines += "HAIVE_REPO=$Repo" }
   if ($Channel -cne 'public') { $channelEnvCreated = $true }
   [System.IO.File]::WriteAllText((Join-Path $bundleStage '.env'), ($lines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
   Place-BundleFile '.env'
@@ -752,6 +786,10 @@ if ($Channel -cne 'public') {
 
 # ── Helper scripts ───────────────────────────────────────────────────────────
 
+if ($scriptNames) {
+  foreach ($name in $scriptNames) { Place-BundleFile $name }
+} else {
+# The generators stay unindented: a here-string is written out byte for byte.
 $haivePs1 = @'
 # Haive control script for this install. Generated by the installer.
 [CmdletBinding(PositionalBinding=$false)]
@@ -1097,6 +1135,7 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.docker')) {
 }
 [System.IO.File]::WriteAllText((Join-Path $bundleStage 'uninstall.ps1'), $uninstall, (New-Object System.Text.UTF8Encoding($false)))
 Place-BundleFile 'uninstall.ps1'
+}
 Remove-Item -LiteralPath $bundleStage -Force
 $bundleStage = $null
 Write-Note "helpers           .\haive.ps1, .\uninstall.ps1"

@@ -440,7 +440,7 @@ read_channel_manifest() {
 parse_release_manifest() {
   # Recursive JSON grammar, not a grep for strings that might be inside an unrelated object.
   # awk is already required by preflight and the port probe; no host JSON runtime is needed.
-  if ! LC_ALL=C awk -v channel="$CHANNEL" -v version="$PINNED" -v registry="$CHANNEL_REGISTRY" -v bundleFile="$CHANNEL_SCRATCH/bundle-files" '
+  if ! LC_ALL=C awk -v channel="$CHANNEL" -v version="$PINNED" -v registry="$CHANNEL_REGISTRY" -v bundleFile="$CHANNEL_SCRATCH/bundle-files" -v scriptFile="$CHANNEL_SCRATCH/script-files" '
     # Keep records separate: repeatedly appending the whole input is quadratic in mawk.
     # Only whitespace can cross records; an actual newline inside a string is invalid.
     # BusyBox recomputes the source length in substr(); scan bounded windows.
@@ -538,6 +538,15 @@ parse_release_manifest() {
           }
         }
       }
+      hasScripts=(("/bundle" SUBSEP "scripts") in keys)
+      split("haive uninstall.sh",scripts," ")
+      if (hasScripts) {
+        if (!objects["/bundle/scripts"] || !objects["/bundle/scripts/files"]) fail()
+        for (i=1;i<=2;i++) {
+          hash=strings["/bundle/scripts/files/" scripts[i]]
+          if (length(hash)!=71 || substr(hash,1,7)!="sha256:" || substr(hash,8) ~ /[^0-9a-f]/) fail()
+        }
+      }
       if (channel!="public" || hasBundle) {
         if(strings["/channel"]!=channel || strings["/version"]!=version) fail()
       }
@@ -552,6 +561,7 @@ parse_release_manifest() {
         hash=strings["/bundle/files/" names[i]]
         if (hash!="") print names[i],hash > bundleFile
       }
+      if (hasScripts && scriptFile!="") for(i=1;i<=2;i++) print scripts[i],strings["/bundle/scripts/files/" scripts[i]] > scriptFile
       if (channel!="public") for(i=1;i<=3;i++) print strings["/images/" hosts[i]]
     }
   ' "$CHANNEL_SCRATCH/release.json" > "$CHANNEL_SCRATCH/pins"; then
@@ -753,12 +763,37 @@ elif [ -e /dev/dri/renderD128 ]; then
 fi
 say "  ollama            ${GPU_MODE}"
 
+# A release that declares its helper scripts ships them; otherwise they are generated below.
+SCRIPTS=""
+if [ -s "$CHANNEL_SCRATCH/script-files" ]; then
+  # The repository name goes into .env and from there into the URL of a release manifest.
+  case "$REPO" in
+    *[!A-Za-z0-9_./-]* | */*/* | /* | */ | ./* | ../* | */. | */..) valid_repo=0 ;;
+    */*) valid_repo=1 ;;
+    *) valid_repo=0 ;;
+  esac
+  [ "$valid_repo" -eq 1 ] || die "HAIVE_REPO must be owner/name, and was '$REPO'."
+  SCRIPTS="haive uninstall.sh"
+  for name in $SCRIPTS; do
+    fetch "${RAW}/${TAG}/install/static/$name" "$CHANNEL_SCRATCH/bundle/$name"
+  done
+fi
+
 if [ -s "$CHANNEL_SCRATCH/bundle-files" ]; then
   # Hash only installed files: an unselected overlay must not be recorded as present.
   printf '{"version":"%s","files":{' "$PINNED" > "$CHANNEL_SCRATCH/bundle/.haive-bundle.json"
   separator=""
-  for name in docker-compose.yml docker-compose.run.yml ${GPU_FILE:+"$GPU_FILE"}; do
-    expected=$(awk -v name="$name" '$1==name {print $2}' "$CHANNEL_SCRATCH/bundle-files")
+  for name in docker-compose.yml docker-compose.run.yml ${GPU_FILE:+"$GPU_FILE"} $SCRIPTS; do
+    case "$name" in
+      haive | uninstall.sh)
+        list=script-files
+        if [ "$name" = haive ]; then
+          printf '},"scripts":{' >> "$CHANNEL_SCRATCH/bundle/.haive-bundle.json"
+          separator=""
+        fi ;;
+      *) list=bundle-files ;;
+    esac
+    expected=$(awk -v name="$name" '$1==name {print $2}' "$CHANNEL_SCRATCH/$list")
     if command -v sha256sum >/dev/null 2>&1; then
       actual=$(sha256sum "$CHANNEL_SCRATCH/bundle/$name") || die "could not hash bundle file: $name"
     elif command -v shasum >/dev/null 2>&1; then
@@ -829,6 +864,12 @@ for name in docker-compose.yml docker-compose.run.yml ${GPU_FILE:+"$GPU_FILE"}; 
   place_bundle_file "$name"
 done
 if [ -f "$BUNDLE_STAGE/.haive-bundle.json" ]; then place_bundle_file .haive-bundle.json; fi
+# The static helper composes whichever overlay file is present, so keep only the selected one.
+if [ -n "$SCRIPTS" ]; then
+  for name in docker-compose.gpu.yml docker-compose.vulkan.yml; do
+    if [ "$name" != "$GPU_FILE" ] && [ -f "$name" ]; then rm -f "$name"; fi
+  done
+fi
 
 WEB_PORT=$(free_port 3000)
 API_PORT=$(free_port "$((WEB_PORT + 1))")
@@ -886,6 +927,7 @@ HAIVE_WORKER_IMAGE=${WORKER_IMAGE}
 HAIVE_WEB_IMAGE=${WEB_IMAGE}
 EOF
   fi
+  if [ -n "$SCRIPTS" ]; then printf 'HAIVE_REPO=%s\n' "$REPO" >> "$BUNDLE_STAGE/.env"; fi
   chmod 600 "$BUNDLE_STAGE/.env"
   place_bundle_file .env
   say "  secrets           generated (.env, mode 600)"
@@ -923,6 +965,15 @@ fi
 
 COMPOSE_FILES="-f docker-compose.yml -f docker-compose.run.yml"
 [ -n "$GPU_FILE" ] && COMPOSE_FILES="$COMPOSE_FILES -f $GPU_FILE"
+
+if [ -n "$SCRIPTS" ]; then
+for name in $SCRIPTS; do
+  cp "$CHANNEL_SCRATCH/bundle/$name" "$BUNDLE_STAGE/$name"
+  chmod 700 "$BUNDLE_STAGE/$name"
+  place_bundle_file "$name"
+done
+else
+# The generators stay unindented: their heredoc bodies are written out byte for byte.
 
 # Empty substitutions preserve the public helper byte for byte.
 # These literals are expanded by the generated helper, not by the installer.
@@ -1283,6 +1334,7 @@ rm -rf .docker
 fi
 chmod 700 "$BUNDLE_STAGE/uninstall.sh"
 place_bundle_file uninstall.sh
+fi
 rmdir "$BUNDLE_STAGE"
 BUNDLE_STAGE=""
 say "  helpers           ./haive, ./uninstall.sh"
