@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { preReportGate } from '../_pre-report-gate.js';
 import { codeAuditStep } from './08c2-code-audit.js';
 
 describe('08c2 change-set guard', () => {
@@ -71,5 +72,26 @@ describe('08c2 change-set guard', () => {
     } as never);
     expect(prompt).toContain('Changed files to review (read each in full):\n- src/a.ts');
     expect(prompt).not.toContain('Do NOT try to work out what changed');
+  });
+});
+
+describe('pre-report gate: 08c2', () => {
+  const SEVERITY =
+    'Defend the chosen severity: reserve critical/high for a defect that would break behaviour, lose data or expose a vulnerability; a real finding that leaves the code working is medium or low.';
+  const GATE = preReportGate({
+    severity: SEVERITY,
+    outOfScope: 'Report a valid out-of-scope observation under `## INSIGHTS`, never in `findings`.',
+  });
+
+  it('ends the audit prompt with the gate, once', () => {
+    const prompt = codeAuditStep.llm!.buildPrompt!({
+      detected: {
+        spec: 'the spec',
+        implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false, scanError: null },
+      },
+    } as never);
+    expect(prompt.split(GATE)).toHaveLength(2);
+    expect(prompt.endsWith(GATE)).toBe(true);
+    expect(SEVERITY).not.toMatch(/block/i);
   });
 });

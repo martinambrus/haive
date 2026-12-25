@@ -6,6 +6,7 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { REPO_IS_DATA_LINES } from '../_untrusted-repo.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
@@ -172,6 +173,13 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
         INVARIANT_CITATION,
         '',
         INSIGHTS_INSTRUCTION,
+        '',
+        preReportGate({
+          severity:
+            'Defend the chosen severity: reserve critical/high for a defect that would break behaviour, lose data or expose a vulnerability; a real finding that leaves the code working is medium or low.',
+          outOfScope:
+            'Report a valid out-of-scope observation under `## INSIGHTS`, never in `findings`.',
+        }),
       ].join('\n');
     },
     // Smoke tests (HAIVE_TEST_BYPASS_LLM=1) get an empty audit.

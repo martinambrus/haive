@@ -794,6 +794,29 @@ describe('phase2ImplementStep person round needs the mark in the detect output',
     );
   });
 
+  const STRONGER_TEST =
+    'Where a review finding asks for a stronger test (one that cannot fail, or only checks that nothing\nwas thrown), strengthening it is not weakening it: make it assert the approved behaviour.';
+
+  it('tells a fix pass, and not the first pass, that a stronger test is not a weaker one', () => {
+    expect(prompt({})).toContain(STRONGER_TEST);
+    expect(prompt({ fixContext: '', round: 0 })).not.toContain(STRONGER_TEST);
+  });
+
+  it('does not repeat a block stored before a line was added to it', () => {
+    const stored = [
+      'Fix the behaviour required by the approved spec; do not weaken tests to make the run pass.',
+      'Change a test expectation only where the approved spec proves it wrong; name the spec section',
+      'and explain that mismatch in your notes. Without that evidence, fix the application behaviour.',
+      'Final checks are the workflow validation, related test run and code review that actually run,',
+      'using the current tree, including your test edits; report only the checks that actually ran.',
+      'Report checks that did not run as unknown; do not claim independent verification from them.',
+      'A human directive revising the spec or an expectation takes precedence over this repair guidance.',
+    ];
+    const text = prompt({ fixMarked: true, fixGuidance: [...stored, 'EXTRA-GUIDANCE'].join('\n') });
+    const count = (line: string) => text.split('\n').filter((l) => l === line).length;
+    for (const line of [...BEHAVIOUR_FIX_LINES, 'EXTRA-GUIDANCE']) expect(count(line)).toBe(1);
+  });
+
   it('drops prior rounds a detect output stored before the mark rendered', () => {
     const prior = 'PRIOR-ROUNDS-MARK';
     expect(prompt({ priorFixContext: prior })).not.toContain(prior);

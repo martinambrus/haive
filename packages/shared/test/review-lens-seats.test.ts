@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   ADVERSARY_SEAT_IDS,
+  REFUTER_SEAT_IDS,
   REVIEW_LENS_SEAT_IDS,
+  VERIFIER_SEAT_IDS,
   STEP_MINING_SEATS,
   adversarySeatRuns,
   codeReviewSeatRuns,
+  refuterSeatRuns,
+  verifierSeatRuns,
 } from '../src/step-engine/types.js';
 
 describe('codeReviewSeatRuns', () => {
@@ -47,5 +51,51 @@ describe('adversarySeatRuns', () => {
       (id) => (ADVERSARY_SEAT_IDS as readonly string[]).includes(id),
     );
     expect(registered).toEqual([...ADVERSARY_SEAT_IDS]);
+  });
+});
+
+describe('refuterSeatRuns', () => {
+  it.each([
+    [true, 3, [...REFUTER_SEAT_IDS]],
+    [true, 4, [...REFUTER_SEAT_IDS]],
+    [false, 3, []],
+    [true, 0, []],
+    [true, 1, []],
+    [true, 2, []],
+  ] as const)('with enabled=%s and %s lenses', (enabled, lensCount, seats) => {
+    const settings = { enabled, lensCount };
+    expect(REFUTER_SEAT_IDS.filter((id) => refuterSeatRuns(id, settings))).toEqual(seats);
+    expect(refuterSeatRuns('peer-reviewer', settings)).toBe(true);
+    expect(refuterSeatRuns('qa-verify:execute', settings)).toBe(true);
+  });
+
+  it('names the 08c refuter seats in the order the registry lists them', () => {
+    const registered = STEP_MINING_SEATS['08c-code-review']!.map((seat) => seat.id).filter((id) =>
+      id.startsWith('refuter:'),
+    );
+    expect(registered).toEqual([...REFUTER_SEAT_IDS]);
+  });
+});
+
+describe('verifierSeatRuns', () => {
+  it.each([
+    [true, 3, [...VERIFIER_SEAT_IDS]],
+    [true, 4, [...VERIFIER_SEAT_IDS]],
+    [false, 3, []],
+    [true, 0, []],
+    [true, 1, []],
+    [true, 2, []],
+  ] as const)('with enabled=%s and %s lenses', (enabled, lensCount, seats) => {
+    const settings = { enabled, lensCount };
+    expect(VERIFIER_SEAT_IDS.filter((id) => verifierSeatRuns(id, settings))).toEqual(seats);
+    expect(verifierSeatRuns('edge-case-breaker', settings)).toBe(true);
+    expect(verifierSeatRuns('refuter:reach', settings)).toBe(true);
+  });
+
+  it('names the 08d verifier seats in the order the registry lists them', () => {
+    const registered = STEP_MINING_SEATS['08d-adversarial-qa']!.map((seat) => seat.id).filter(
+      (id) => id.startsWith('qa-verify:'),
+    );
+    expect(registered).toEqual([...VERIFIER_SEAT_IDS]);
   });
 });

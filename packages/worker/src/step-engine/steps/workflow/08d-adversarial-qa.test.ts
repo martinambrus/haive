@@ -8,6 +8,7 @@ import {
   configService,
   logger,
   STEP_MINING_SEATS,
+  VERIFIER_SEAT_IDS,
 } from '@haive/shared';
 import {
   parseAdversaryOutput,
@@ -1555,5 +1556,11 @@ describe('pre-report gate: 08d', () => {
       lens,
     );
     expect(prompt).not.toContain(PRE_REPORT_GATE.split('\n')[0]);
+  });
+});
+
+describe('verifier lenses and the shared seat rule', () => {
+  it('names one seat per lens', () => {
+    expect(VERIFY_LENSES.map((lens) => `qa-verify:${lens.id}`)).toEqual([...VERIFIER_SEAT_IDS]);
   });
 });

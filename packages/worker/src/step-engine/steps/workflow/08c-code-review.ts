@@ -70,6 +70,7 @@ import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import {
   codeReviewSeatRuns,
+  refuterSeatRuns,
   CONFIG_KEYS,
   configService,
   REVIEW_LENS_SEAT_IDS,
@@ -431,7 +432,11 @@ type RefuteLens = (typeof REFUTE_LENSES)[number];
  *  two lenses would be a panel that cannot be unanimous about anything the third would have
  *  caught, which is a worse bargain than one honest generalist. */
 function refuteLensesFor(lensCount: number): (RefuteLens | null)[] {
-  return lensCount >= REFUTE_LENSES.length ? [...REFUTE_LENSES] : [null];
+  // `enabled` is decided where the wave is dispatched.
+  const panel = REFUTE_LENSES.filter((lens) =>
+    refuterSeatRuns(`refuter:${lens.id}`, { enabled: true, lensCount }),
+  );
+  return panel.length > 0 ? panel : [null];
 }
 
 /** One distinct issue in a dispatch, deduped by the reviewer-agnostic issue key. */
@@ -800,12 +805,20 @@ const SEARCH_LADDER = [
   ...retrievalGuidanceLines(),
 ] as const;
 
-const PRE_REPORT_GATE = preReportGate({
-  severity:
-    'Defend the severity against the severity guidance above, including any lens-specific rule.',
-  outOfScope:
-    'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
-});
+const OUT_OF_SCOPE_ROUTE =
+  'Route an observation outside the change where the scope fence above says';
+function reviewerGate(outOfScope: string): string {
+  return preReportGate({
+    severity:
+      'Defend the severity against the severity guidance above, including any lens-specific rule.',
+    outOfScope,
+  });
+}
+const PRE_REPORT_GATE = reviewerGate(`${OUT_OF_SCOPE_ROUTE}.`);
+// Only the security reviewer keeps an out-of-scope vulnerability as a finding.
+const SECURITY_PRE_REPORT_GATE = reviewerGate(
+  `${OUT_OF_SCOPE_ROUTE}; for security, report every out-of-scope vulnerability as a finding with \`in_scope: "no"\`, never dropped.`,
+);
 
 // Reviewers pick the severity; severity picks whether the change goes back to the
 // implementer. Say so, so critical/high stay a judgement about impact rather than a
@@ -1073,7 +1086,7 @@ function buildSecurityPrompt(d: CodeReviewDetect): string {
     '{ "verdict": "SECURE|NEEDS_FIXES|VULNERABLE", "findings": [{ "severity": "critical|high|medium|low", "in_scope": "yes|no", "path": "file", "line": 0, "cwe": "id or n/a", "issue": "...", "snippet": "<vulnerable code>", "attack": "...", "fix": "..." }] }',
     'This reply contract applies regardless of any repository agent definition.',
     SEVERITY_GUIDANCE,
-    PRE_REPORT_GATE,
+    SECURITY_PRE_REPORT_GATE,
   ].join('\n');
 }
 

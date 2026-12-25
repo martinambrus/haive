@@ -58,6 +58,7 @@ import {
   resolveReviewPhase,
   buildUpstreamDebt,
 } from './dag-executor.js';
+import { preReportGate } from './steps/_pre-report-gate.js';
 import { dagEnvironmentHaltReason } from './dag-failure-class.js';
 import { dagExecuteStep } from './steps/workflow/06c-dag-execute.js';
 import { SPEC_ARTIFACT_RELPATH } from './steps/workflow/_spec-artifact.js';
@@ -648,6 +649,26 @@ describe('review-loop prompts carry the spec', () => {
     expect(reviewerPrompt(issue, 'INDEX')).toContain(
       'The criteria are a summary — also check the code against the spec sections themselves.',
     );
+  });
+
+  it('gates the reviewer once, and not the fix coder', () => {
+    const gate = preReportGate({
+      severity:
+        'Defend the chosen severity: "high" for a defect that breaks behaviour, loses data, opens a vulnerability or leaves an acceptance criterion unmet; "medium" for a real defect that leaves every criterion met; "low" for a cosmetic point.',
+      outOfScope:
+        'Report an out-of-scope observation under `## INSIGHTS`; one you list in `issues` anyway needs `"in_scope": "no"`.',
+    });
+    const review = reviewerPrompt(issue, 'INDEX');
+    expect(review.split(gate)).toHaveLength(2);
+    expect(review.endsWith(gate)).toBe(true);
+    expect(fixCoderPrompt(issue, [{ severity: 'high' }], 'INDEX')).not.toContain('PRE-REPORT GATE');
+  });
+
+  it('tells the fix coder, and not the reviewer, that a stronger test is not a weaker one', () => {
+    const line =
+      'Where a review finding asks for a stronger test (one that cannot fail, or only checks that nothing\nwas thrown), strengthening it is not weakening it: make it assert the approved behaviour.';
+    expect(fixCoderPrompt(issue, [{ severity: 'high' }], 'INDEX')).toContain(line);
+    expect(reviewerPrompt(issue, 'INDEX')).not.toContain(line);
   });
 
   it('shows in_scope on the issue entry of the exact template', () => {

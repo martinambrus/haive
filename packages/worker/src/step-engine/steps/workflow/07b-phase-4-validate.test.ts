@@ -2426,7 +2426,11 @@ describe('pre-report gate: 07b', () => {
   const CODE_SEVERITY =
     'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.';
   const DOCS_SEVERITY =
-    'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, as the verification step says.';
+    'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, an undisclosed weakness that could expose data, credentials or access, or an omission without which a reader would act wrongly or get stuck, as the protocol above says.';
+  const DOC_RULES = [
+    'Severity for a weakness the document does not disclose: high when it could expose data, credentials or access, medium otherwise.',
+    'note any the document silently omits, and file each as an issue: severity high when, without it, a reader would act wrongly or get stuck, medium otherwise',
+  ];
   const gateFor = (docsOnly: boolean) =>
     preReportGate({
       severity: docsOnly ? DOCS_SEVERITY : CODE_SEVERITY,
@@ -2466,6 +2470,8 @@ describe('pre-report gate: 07b', () => {
           } as never);
     expect(prompt).toContain(docsOnly ? DOCS_SEVERITY : CODE_SEVERITY);
     expect(prompt).not.toContain(docsOnly ? CODE_SEVERITY : DOCS_SEVERITY);
+    const flat = prompt.replace(/\s+/g, ' ');
+    for (const rule of DOC_RULES) expect(flat.includes(rule)).toBe(docsOnly);
     expect(prompt).toContain(
       'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',
     );

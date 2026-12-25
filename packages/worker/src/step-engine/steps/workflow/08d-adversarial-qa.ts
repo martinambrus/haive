@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { adversarySeatRuns, CONFIG_KEYS, configService } from '@haive/shared';
+import { adversarySeatRuns, CONFIG_KEYS, configService, verifierSeatRuns } from '@haive/shared';
 import { readTolerant } from './_read-tolerant.js';
 import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
 import type {
@@ -305,7 +305,11 @@ type VerifyLens = (typeof VERIFY_LENSES)[number];
  *  rather than a subset, for 08c's reason: a two-lens panel cannot be unanimous about what
  *  the third would have caught, which is a worse bargain than one honest generalist. */
 function verifyLensesFor(lensCount: number): (VerifyLens | null)[] {
-  return lensCount >= VERIFY_LENSES.length ? [...VERIFY_LENSES] : [null];
+  // `enabled` is decided where the wave is dispatched.
+  const panel = VERIFY_LENSES.filter((lens) =>
+    verifierSeatRuns(`qa-verify:${lens.id}`, { enabled: true, lensCount }),
+  );
+  return panel.length > 0 ? panel : [null];
 }
 
 /** Deterministic, so the id is the same on the apply() that dispatches the wave and the

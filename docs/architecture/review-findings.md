@@ -67,10 +67,12 @@ The canonical `findingFingerprint` implementation lives in
 
 `preReportGate({ severity, outOfScope })` (`steps/_pre-report-gate.ts`) builds one
 shared assignment contract for 07b's initial and repeat validators (code and
-documentation), every 08c reviewer (peer, security and all four lenses), and every
-08d finding-producing adversary. It requires file:line evidence (08d may instead cite
-the URL it tested and the response it observed, as its reply shape allows), a concrete
-input/state-to-failure account, and reading callers/readers before claiming a broken
+documentation), every 08c reviewer (peer, security and all four lenses), every
+08d finding-producing adversary, 04a's spec audit, 05's review passes, 08c2's code
+audit and the DAG per-issue reviewer. It requires file:line evidence (08d may instead
+cite the URL it tested and the response it observed, as its reply shape allows; 04a
+and 05 cite the spec section, plus the file and line read for a claim about code), a
+concrete input/state-to-failure account, and reading callers/readers before claiming a broken
 contract. Five false-positive checks cover impossible inputs, style or narration
 preferences, established patterns without demonstrated failure, speculative
 performance, and unrequested features. Every finding that passes is still reported
@@ -81,25 +83,41 @@ existing guidance, including lens-specific rules; 07b sends critical/high to the
 agent and treats medium/low as advisory, reserving critical/high for behaviour,
 data-loss or security impact, or an unmet spec requirement (the documentation
 protocol instead reserves them for a claim a reader would act on that the tree does
-not support); 08d blocks on critical/high and treats medium/low as advisory,
+not support, an undisclosed weakness that could expose data, credentials or access, or
+an omission without which a reader would act wrongly or get stuck, and its Step 4 and
+coverage rows carry the same two rules); 08d blocks on critical/high and treats medium/low as advisory,
 reserving critical/high for an attack that succeeds, shown against the running app
 where one is available, with a data, security or user-visible effect. Verification still removes `not_reproduced` findings from 08d's blocking set;
 untestable findings remain blocking.
+04a and 05 use only high and medium, reserving high for a gap that would leave an
+implementation wrong, incomplete or stuck (05's sentence names it the tier that keeps
+its review/correct loop iterating). 08c2 reserves critical/high for broken behaviour,
+lost data or a vulnerability. The DAG reviewer uses high for broken behaviour, lost
+data, a vulnerability or an unmet acceptance criterion, medium for a real defect that
+leaves every criterion met and low for a cosmetic point. The report-only 04a and 08c2
+sentences never say a finding blocks.
 
 Out-of-scope routing is separate from the false-positive checks. 08c follows its
 scope fence: peer/lens observations go to `## INSIGHTS`, while security still reports
-every out-of-scope vulnerability in full as a finding with `in_scope: "no"`.
+every out-of-scope vulnerability in full as a finding with `in_scope: "no"`; only the
+security reviewer's gate says so.
 07b routes out-of-scope observations to its markdown report, never to in-scope
 `issues`; its verdict key lists every issue and identifies critical/high as the
 ones sent to the fixer. 08d has no scope fence and supplies no routing line:
-pre-existing weaknesses its adversaries reach remain findings.
+pre-existing weaknesses its adversaries reach remain findings. 04a and 08c2 route
+out-of-scope observations to `## INSIGHTS`; the DAG reviewer does the same, and one
+it lists in `issues` anyway needs `in_scope: "no"`. 05's strict reply has no other
+channel, so the reviewer's own unrequested ideas are left out.
 
 Placement is part of the contract: append the gate after the fallback persona,
 beside the assignment/reply shape and severity guidance. `agentDefinitionGuidance`
 gives a repository's own reviewer definition precedence over the embedded protocol;
 putting the gate inside that protocol loses it on onboarded repositories. 07b has no
 agent pointer and appends the gate in its shared output contract, after either inline
-protocol. 08d2 is a human decision form over existing findings, not a finding producer;
+protocol. 04a, 08c2 and the DAG reviewer have no agent pointer: 04a places the gate
+before the spec text, and the other two end with it. 05 appends it after its persona
+block and dimension scope override on both review passes; its corrector is not a
+producer. 08d2 is a human decision form over existing findings, not a finding producer;
 08c refuters and 08d PoC verifiers return verdicts on existing findings.
 Finding shapes, severity coercion, blocking thresholds and refutation stay unchanged.
 

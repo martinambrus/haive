@@ -32,7 +32,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
     description: 'Preserve existing permissions',
   })),
 }));
-import { configService, logger, STEP_MINING_SEATS } from '@haive/shared';
+import { configService, logger, REFUTER_SEAT_IDS, STEP_MINING_SEATS } from '@haive/shared';
 import { houseRuleShortIds, type HouseRulesStamp } from '@haive/shared/global-kb';
 import { schema } from '@haive/database';
 import { eq } from 'drizzle-orm';
@@ -3361,12 +3361,17 @@ describe('08c re-checks the house rules the peer reviewer was given', () => {
 });
 
 describe('pre-report gate: 08c', () => {
-  const PRE_REPORT_GATE = preReportGate({
-    severity:
-      'Defend the severity against the severity guidance above, including any lens-specific rule.',
-    outOfScope:
-      'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
-  });
+  const gateFor = (outOfScope: string) =>
+    preReportGate({
+      severity:
+        'Defend the severity against the severity guidance above, including any lens-specific rule.',
+      outOfScope,
+    });
+  const ROUTE = 'Route an observation outside the change where the scope fence above says';
+  const PRE_REPORT_GATE = gateFor(`${ROUTE}.`);
+  const SECURITY_GATE = gateFor(
+    `${ROUTE}; for security, report every out-of-scope vulnerability as a finding with \`in_scope: "no"\`, never dropped.`,
+  );
 
   it.each([
     'peer-reviewer',
@@ -3383,6 +3388,9 @@ describe('pre-report gate: 08c', () => {
       },
     } as never);
     const prompt = agents.find((agent) => agent.agentId === id)!.prompt;
+    const security = id === 'security-code-reviewer';
+    const gate = security ? SECURITY_GATE : PRE_REPORT_GATE;
+    expect(prompt.includes('report every out-of-scope vulnerability as a finding')).toBe(security);
     // Inspect the persona before the reply contract, so the shared gate cannot satisfy this.
     const persona = prompt.slice(0, prompt.indexOf('When finished emit ONE JSON object'));
     expect(persona.replace(/\s+/g, ' ')).toContain(
@@ -3391,20 +3399,17 @@ describe('pre-report gate: 08c', () => {
     expect(prompt).toContain(
       'Defend the severity against the severity guidance above, including any lens-specific rule.',
     );
-    expect(prompt).toContain(
-      'Route an observation outside the change where the scope fence above says; for security, report every out-of-scope vulnerability as a finding with `in_scope: "no"`, never dropped.',
-    );
     expect(
       prompt
         .split('\n')
         .filter((line) => line.trimStart().startsWith('- '))
         .join('\n'),
     ).not.toContain('A concern outside the change');
-    expect(prompt).toContain(PRE_REPORT_GATE);
+    expect(prompt).toContain(gate);
     expect(prompt).toContain('1. Cite the file and line you read.\n');
     expect(prompt).not.toContain('the URL you tested');
-    const at = prompt.indexOf(PRE_REPORT_GATE);
-    expect(prompt.split(PRE_REPORT_GATE)).toHaveLength(2);
+    const at = prompt.indexOf(gate);
+    expect(prompt.split(gate)).toHaveLength(2);
     expect(
       prompt.indexOf(`[[HAIVE_AGENT_DEFINITION_END#${activePersonaNonce()}]]`),
     ).toBeGreaterThan(0);
@@ -3425,10 +3430,8 @@ describe('pre-report gate: 08c', () => {
       forkPointPersonas: { [id]: { body: 'REPOSITORY REVIEWER METHOD' } },
     });
     expect(adapted).toContain('REPOSITORY REVIEWER METHOD');
-    expect(adapted).toContain(PRE_REPORT_GATE);
-    expect(adapted.indexOf(PRE_REPORT_GATE)).toBeGreaterThan(
-      adapted.indexOf('REPOSITORY REVIEWER METHOD'),
-    );
+    expect(adapted).toContain(gate);
+    expect(adapted.indexOf(gate)).toBeGreaterThan(adapted.indexOf('REPOSITORY REVIEWER METHOD'));
   });
 
   it.each([null, ...REFUTE_LENSES])('keeps refuter %s ungated', (lens) => {
@@ -3682,5 +3685,11 @@ describe('08c peer dimension checks', () => {
     expect(all.find((a) => a.agentId === 'peer-reviewer')!.prompt).toContain(
       `Include one checks row for EVERY enabled dimension: ${ALL_REVIEW_DIMENSION_IDS.join(', ')}.`,
     );
+  });
+});
+
+describe('refuter lenses and the shared seat rule', () => {
+  it('names one seat per lens', () => {
+    expect(REFUTE_LENSES.map((lens) => `refuter:${lens.id}`)).toEqual([...REFUTER_SEAT_IDS]);
   });
 });

@@ -4,6 +4,7 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
+import { preReportGate } from '../_pre-report-gate.js';
 import { REPO_IS_DATA_ONE_CLASS_LINES } from '../_untrusted-repo.js';
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
 import { coerceReviewSeverity } from '@haive/shared/review';
@@ -153,6 +154,15 @@ export const specAuditStep: StepDefinition<SpecAuditDetect, SpecAuditApply> = {
         ...AUDIT_RULES,
         '',
         INSIGHTS_INSTRUCTION,
+        '',
+        preReportGate({
+          citation:
+            'Cite the spec section the finding is about; for a claim about the code, also the file and line you read.',
+          severity:
+            'Defend the chosen severity: "high" only for a gap or mistake that would leave an implementation wrong or incomplete, or leave the implementer stuck; otherwise "medium". Use no other severity.',
+          outOfScope:
+            'Report a valid out-of-scope improvement under `## INSIGHTS`, never in `findings`.',
+        }),
         '',
         '=== Spec to audit ===',
         detected.spec || '(empty)',

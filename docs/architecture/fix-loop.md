@@ -487,8 +487,12 @@ for a root cause but record no attempt yet (`self-improvement-memory-lessons.md`
 
 The implementation fix prompt, 08b's fix passes and the DAG fix coder share
 `BEHAVIOUR_FIX_LINES`: fix approved behaviour, and change an expectation only when
-a named section of the spec proves it wrong. A human directive revising the spec or an
-expectation takes precedence. The 08b-to-07 hand-off carries that contract once.
+a named section of the spec proves it wrong. A test a review finding asks to be stronger
+(one that cannot fail, or only checks that nothing was thrown) may be strengthened to
+assert the approved behaviour; that is not weakening it. A human directive revising the
+spec or an expectation takes precedence. The 08b-to-07 hand-off carries that contract
+once: 07 drops the guidance lines its own block already holds one by one, so guidance
+stored before a line was added is not repeated.
 Final validation, related tests and review use the current tree, including test edits;
 only checks that actually ran count as evidence. This phase does not replay old tests.
 

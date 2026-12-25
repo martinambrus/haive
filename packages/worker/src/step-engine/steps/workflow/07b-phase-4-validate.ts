@@ -538,6 +538,8 @@ const DOC_VALIDATOR_DEFINITION = [
   'Naming the mechanism is not disclosure - saying plainly that it is weak, and why, is.',
   'The reverse is equally an issue: do not invent or imply a weakness the code does not have. If',
   'a mechanism is sound, the absence of a warning about it is correct.',
+  'Severity for a weakness the document does not disclose: high when it could expose data,',
+  'credentials or access, medium otherwise.',
   '',
   'Step 5 - Review dimensions validation (MANDATORY): score each dimension PASS / FAIL / N/A:',
   '1. Factual accuracy - every stated fact is traceable to a file:line in this repository',
@@ -545,7 +547,8 @@ const DOC_VALIDATOR_DEFINITION = [
   '2. Security posture disclosure - every security-relevant mechanism the document names is',
   '   labelled safe or unsafe rather than described neutrally (cross-reference Step 4)',
   '3. Coverage - the subsystems a reader of this document must know about are present; note any',
-  '   the document silently omits',
+  '   the document silently omits, and file each as an issue: severity high when, without it, a',
+  '   reader would act wrongly or get stuck, medium otherwise',
   '4. No invention - no API, table, column, config key, command or dependency that does not',
   '   exist in this tree',
   '5. No harness bleed - nothing belonging to the sandbox, container or toolchain this agent',
@@ -654,7 +657,7 @@ function outputContract(docsOnly: boolean, dimensions: readonly ReviewDimension[
     // Assignment contract, outside either validator protocol; shared by initial and repeat passes.
     preReportGate({
       severity: docsOnly
-        ? 'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, as the verification step says.'
+        ? 'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for a claim a reader would act on that this tree does not support, an undisclosed weakness that could expose data, credentials or access, or an omission without which a reader would act wrongly or get stuck, as the protocol above says.'
         : 'Critical/high block and go to the fix agent; medium/low are advisory; reserve critical/high for behaviour-breaking, data-loss or security impact, or a spec requirement the code does not meet.',
       outOfScope:
         'Route an observation outside the change to the markdown report, as the report-only fence says, never as an in-scope issue.',

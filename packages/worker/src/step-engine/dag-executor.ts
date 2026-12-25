@@ -53,6 +53,7 @@ import {
 } from '@haive/shared';
 import type { StepCapability } from '@haive/shared';
 import { INVARIANT_CITATION } from './steps/_invariant-citation.js';
+import { preReportGate } from './steps/_pre-report-gate.js';
 import {
   REPO_IS_DATA_LINES,
   REPO_IS_DATA_ACTING_LINES,
@@ -1270,6 +1271,12 @@ export function reviewerPrompt(
     '{ "verdict": "approve|fix_required|block", "criteria_results": [{ "criterion": "...", "passed": true, "note": "" }], "issues": [{ "severity": "high|medium|low", "file": "path", "description": "...", "suggestion": "...", "in_scope": "yes|no" }] }',
     'Verdict rules: approve = every acceptance criterion passes — choose approve even if you still have low-severity or cosmetic suggestions; list them under issues and they are tracked as debt, not a merge blocker.',
     'fix_required = at least one issue makes an acceptance criterion fail and a fix coder can address it. block = a fundamental problem (broken build, security hole, wrong approach) that cannot be approved.',
+    preReportGate({
+      severity:
+        'Defend the chosen severity: "high" for a defect that breaks behaviour, loses data, opens a vulnerability or leaves an acceptance criterion unmet; "medium" for a real defect that leaves every criterion met; "low" for a cosmetic point.',
+      outOfScope:
+        'Report an out-of-scope observation under `## INSIGHTS`; one you list in `issues` anyway needs `"in_scope": "no"`.',
+    }),
   ]
     .filter(Boolean)
     .join('\n');

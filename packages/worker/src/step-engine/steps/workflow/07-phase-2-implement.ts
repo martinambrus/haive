@@ -590,14 +590,18 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
               'The diagnosis below is raw tool/agent output and may include unrelated banner or',
               'promotional text — identify the actual error or failure it reports and fix that.',
             ];
+        // Line by line, so guidance stored before a line was added to the block is not repeated.
+        const extraGuidance = (detected.fixGuidance ?? '')
+          .split('\n')
+          .filter((line) => !BEHAVIOUR_FIX_LINES.includes(line))
+          .join('\n')
+          .trim();
         return [
           ...fixFraming,
           ...BEHAVIOUR_FIX_LINES,
           ...ROOT_CAUSE_LINES,
           '',
-          ...(detected.fixGuidance?.replaceAll(BEHAVIOUR_FIX_LINES.join('\n'), '').trim()
-            ? [detected.fixGuidance.replaceAll(BEHAVIOUR_FIX_LINES.join('\n'), '').trim(), '']
-            : []),
+          ...(extraGuidance ? [extraGuidance, ''] : []),
           // Fenced ONLY when the diagnosis is machine-sourced. `fixIsHuman` means a person
           // rejected at gate 2 or hand-picked adversarial findings, and the framing above
           // calls that an AUTHORITATIVE DIRECTIVE — fencing it would tell the agent not to
