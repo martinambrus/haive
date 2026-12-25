@@ -578,6 +578,45 @@ describe('implementation overview', () => {
       }),
     ).toMatchObject({ tone: 'success', message: 'No issues found; nothing to fix.' });
   });
+  const validWith = (...statuses: string[]) => ({
+    verdict: 'VALID',
+    dimensions: ['correctness', 'style'].map((name, i) => ({ name, status: statuses[i] })),
+    changedFilesCoverage: { listed: 3, total: 3 },
+  });
+  it.each([
+    [
+      'one failed dimension',
+      validWith('FAIL', 'PASS'),
+      'success',
+      'Valid; dimension correctness reported FAIL.',
+    ],
+    [
+      'two failed dimensions',
+      validWith('FAIL', 'FAIL'),
+      'success',
+      'Valid; dimensions correctness, style reported FAIL.',
+    ],
+    [
+      'a failed dimension among excluded ones',
+      { ...validWith('FAIL', 'PASS'), excludedDimensions: ['security'] },
+      'warning',
+      'Valid; dimension correctness reported FAIL; some dimensions were excluded.',
+    ],
+    [
+      'no failed dimension',
+      validWith('PASS', 'N/A'),
+      'success',
+      'No issues found; nothing to fix.',
+    ],
+    [
+      'a failed dimension over a capped list',
+      { ...validWith('FAIL', 'PASS'), changedFilesCoverage: { listed: 2, total: 3 } },
+      'warning',
+      'Review incomplete; some changes were not checked.',
+    ],
+  ])('words a VALID validation with %s', (_kind, output, tone, message) => {
+    expect(entry({ stepId: '07b-phase-4-validate', output })).toMatchObject({ tone, message });
+  });
   it('does not invent success for absent, null, skipped or stubbed checks', () => {
     expect(entry({ output: { testsPassed: null, passed: true } }).tone).toBe('neutral');
     expect(entry({ output: { test: { ran: false, passed: true } } }).tone).toBe('neutral');

@@ -1,4 +1,4 @@
-import { isCappedCoverage } from '@haive/shared/review';
+import { failedDimensions, isCappedCoverage } from '@haive/shared/review';
 import { STEP_ROLES } from '@haive/shared/step-outputs';
 import type { TaskEvent, TaskStep } from './api-client';
 
@@ -213,10 +213,14 @@ function outcome(
       tone: narrowed ? 'warning' : 'success',
     };
   if (output.verdict === 'VALID') {
+    // Gate 2 and the commit stamp accept VALID over a failed dimension: name it, keep the outcome.
+    const failed = failedDimensions(output).map((d) => text(d.name) || 'unnamed');
     return {
-      message: narrowed
-        ? 'Selected dimensions passed; some dimensions were excluded.'
-        : 'No issues found; nothing to fix.',
+      message: failed.length
+        ? `Valid; dimension${failed.length === 1 ? '' : 's'} ${failed.join(', ')} reported FAIL${narrowed ? '; some dimensions were excluded' : ''}.`
+        : narrowed
+          ? 'Selected dimensions passed; some dimensions were excluded.'
+          : 'No issues found; nothing to fix.',
       tone: narrowed ? 'warning' : 'success',
     };
   }
