@@ -35,7 +35,13 @@ import {
   type KbReviewBaseline,
   type LeftContent,
 } from './_stage-record.js';
-import { loadHaiveReadmeHashes, mayReplaceReadme } from './_skill-ownership.js';
+import {
+  isEditedSkillFile,
+  loadHaiveReadmeHashes,
+  loadHaiveSkillHashes,
+  mayReplaceReadme,
+  skillFileKey,
+} from './_skill-ownership.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 
@@ -697,11 +703,24 @@ export async function collectOnboardingStagePaths(
   const listed = new Set([...latestFiles.values()].flat());
   for (const rel of listed) add.add(rel);
 
-  // A README a step left alone stays the person's unless a later write made it Haive's.
-  const kept = [skills, repair?.output].flatMap((o) => strings(field(o, 'keptReadmeDirs')));
-  for (const dir of filterCatalogSkillDirs(kept)) {
-    const known = () => loadHaiveReadmeHashes(db, taskId);
-    if (!(await mayReplaceReadme(repoPath, dir, null, known))) add.delete(`${dir}/README.md`);
+  // A skill file a person edited since Haive wrote it, and a skills README that is not Haive's,
+  // stay theirs to commit.
+  let skillHashes: ReturnType<typeof loadHaiveSkillHashes> | undefined;
+  let readmeHashes: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
+  const knownReadmes = () => (readmeHashes ??= loadHaiveReadmeHashes(db, taskId));
+  for (const rel of [...add]) {
+    const dir = path.posix.dirname(rel);
+    const isIndex =
+      path.posix.basename(rel) === 'README.md' && filterCatalogSkillDirs([dir]).length > 0;
+    const theirs = isIndex
+      ? !(await mayReplaceReadme(repoPath, dir, null, knownReadmes))
+      : skillFileKey(rel) !== null &&
+        (await isEditedSkillFile(
+          repoPath,
+          rel,
+          await (skillHashes ??= loadHaiveSkillHashes(db, taskId)),
+        ));
+    if (theirs) add.delete(rel);
   }
 
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.

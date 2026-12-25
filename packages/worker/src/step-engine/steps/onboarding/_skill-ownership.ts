@@ -43,6 +43,29 @@ function addSkill(known: SkillHashes, id: string, skill: unknown, subs: unknown)
   }
 }
 
+/** The `SkillHashes` key of a repo-relative path, or null for one that is no skill file. */
+export function skillFileKey(rel: string): string | null {
+  return /^(?:.*\/)?skills\/([^/]+\/(?:SKILL\.md|sub-skills\/[^/]+\.md))$/.exec(rel)?.[1] ?? null;
+}
+
+/** Whether the file at `rel` is one Haive recorded writing and now holds none of those bytes. A file
+ *  with no record is not one. */
+export async function isEditedSkillFile(
+  repoPath: string,
+  rel: string,
+  known: SkillHashes,
+): Promise<boolean> {
+  const hashes = known.get(skillFileKey(rel) ?? '');
+  if (!hashes) return false;
+  const stat = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+  if (stat === null) return false;
+  if (stat.kind !== 'file') return true;
+  const data = await readTextBytesUnder(repoPath, rel, RULES_FILE_READ_CAP);
+  if (data === null) return true;
+  const current = textHashes(data.toString('utf8'));
+  return !hashes.has(current.normalized) && !hashes.has(current.raw);
+}
+
 /** This task and every task of its repository, whatever its type. */
 async function repositoryTaskIds(db: Database, taskId: string): Promise<string[]> {
   const [task] = await db

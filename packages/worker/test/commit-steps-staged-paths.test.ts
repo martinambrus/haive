@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { normalizeContent, sha256Hex } from '@haive/shared';
 import { namesGitData } from '@haive/shared/project-state';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
@@ -201,6 +202,8 @@ describe('commit steps stage only the paths their step outputs record', () => {
   ) => {
     const rowsFor = (table: unknown): unknown[] => {
       if (table === schema.tasks) return [{ repositoryId: 'r1' }];
+      if (table === schema.taskSteps)
+        return Object.values(stepOutputs.current).map((step) => ({ output: step?.output }));
       if (table === schema.repositories && repositoryRow) return [repositoryRow];
       if (table === schema.onboardingArtifacts)
         return artifactPaths.map((diskPath) => ({ diskPath }));
@@ -333,7 +336,10 @@ describe('commit steps stage only the paths their step outputs record', () => {
     });
     const out = await twelve(repo, {
       '09_5-skill-generation': {
-        output: { written: [{ id: 'a', mirroredDirs: ['.claude/skills'], subSkillSlugs: [] }] },
+        output: {
+          written: [{ id: 'a', mirroredDirs: ['.claude/skills'], subSkillSlugs: [] }],
+          skillReadmeHashes: { '.claude/skills': sha256Hex(normalizeContent('i\n')) },
+        },
       },
     });
     expect(out.commitPerformed).toBe(true);
