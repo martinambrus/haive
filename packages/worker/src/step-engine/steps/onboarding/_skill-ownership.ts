@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   RESOURCE_LIMITS,
@@ -14,9 +14,10 @@ import {
 } from '@haive/shared/fs-safe';
 import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import type { StepContext } from '../../step-definition.js';
+import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import {
-  earlierOnboardingTasks,
   loadSkillWrites,
+  loadWorkflowSkillWrites,
   readTextBytesUnder,
   recordSkillWrite,
   textHashes,
@@ -41,13 +42,29 @@ function addSkill(known: SkillHashes, id: string, skill: unknown, subs: unknown)
   }
 }
 
-/** Every file this task and the earlier onboarding tasks of its repository recorded writing into a
- *  skill. Both the write events and the 09_5 / 09_5b outputs: a released install has only the
- *  outputs, and a Retry nulls those. */
+/** This task and every task of its repository, whatever its type. */
+async function repositoryTaskIds(db: Database, taskId: string): Promise<string[]> {
+  const [task] = await db
+    .select({ repositoryId: schema.tasks.repositoryId })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId));
+  if (!task?.repositoryId) return [taskId];
+  const rows = await db
+    .select({ id: schema.tasks.id })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.repositoryId, task.repositoryId));
+  return [...new Set([taskId, ...rows.map((row) => row.id)])];
+}
+
+/** Every file a task of this repository recorded writing into a skill. Both the write events and
+ *  the 09_5 / 09_5b outputs: a released install has only the outputs, and a Retry nulls those. */
 export async function loadHaiveSkillHashes(db: Database, taskId: string): Promise<SkillHashes> {
   const known: SkillHashes = new Map();
-  const taskIds = [taskId, ...(await earlierOnboardingTasks(db, taskId))];
-  for (const write of await loadSkillWrites(db, taskIds)) {
+  const taskIds = await repositoryTaskIds(db, taskId);
+  for (const write of [
+    ...(await loadSkillWrites(db, taskIds)),
+    ...(await loadWorkflowSkillWrites(db, taskIds)),
+  ]) {
     addSkill(known, write.id, write.skillHash, write.subSkillHashes);
   }
   const rows = await db
@@ -86,7 +103,7 @@ const acceptor =
 
 /** The first thing under `<root>/<within>` that Haive did not leave there, as a reason. */
 async function foreignEntry(
-  repoPath: string,
+  wa: { anchor: string; prefix: string },
   root: string,
   id: string,
   within: string,
@@ -95,23 +112,55 @@ async function foreignEntry(
   shown = root,
 ): Promise<string | null> {
   const relDir = within ? `${root}/${within}` : root;
-  const entries = await readdirNoFollow(repoPath, relDir, { rethrow: RESOURCE_LIMITS });
+  const entries = await readdirNoFollow(wa.anchor, `${wa.prefix}${relDir}`, {
+    rethrow: RESOURCE_LIMITS,
+  });
   if (entries === null) return `${codeSpan(within ? `${shown}/${within}` : shown)} cannot be read`;
   for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
     const inSkill = within ? `${within}/${entry.name}` : entry.name;
     const name = codeSpan(`${shown}/${inSkill}`);
     if (entry.isDirectory()) {
-      const reason = await foreignEntry(repoPath, root, id, inSkill, accepted, shown);
+      const reason = await foreignEntry(wa, root, id, inSkill, accepted, shown);
       if (reason) return reason;
     } else if (!entry.isFile()) {
       return `${name} is a link or a special file`;
     } else {
-      const data = await readTextBytesUnder(repoPath, `${root}/${inSkill}`, RULES_FILE_READ_CAP);
+      const data = await readTextBytesUnder(
+        wa.anchor,
+        `${wa.prefix}${root}/${inSkill}`,
+        RULES_FILE_READ_CAP,
+      );
       if (data === null) return `${name} cannot be read as a text file`;
       if (!accepted(`${id}/${inSkill}`, textHashes(data.toString('utf8')).normalized)) {
         return `${name} was changed or added after Haive wrote it`;
       }
     }
+  }
+  return null;
+}
+
+const hasRecord = (known: SkillHashes, id: string): boolean =>
+  [...known.keys()].some((key) => key.startsWith(`${id}/`));
+
+/** The first thing in any `<dir>/<id>` that Haive did not write. `repoPath` may be a worktree. */
+async function foreignInSkill(
+  repoPath: string,
+  dirs: readonly string[],
+  id: string,
+  known: SkillHashes,
+  aboutToWrite: ReadonlyMap<string, string>,
+): Promise<string | null> {
+  const accepted = acceptor(known, aboutToWrite);
+  const wa = workspaceAnchor(repoPath);
+  for (const dir of dirs) {
+    const root = [...dir.split('/').filter((p) => p.length > 0), id].join('/');
+    const stat = await lstatNoFollow(wa.anchor, `${wa.prefix}${root}`, {
+      rethrow: RESOURCE_LIMITS,
+    });
+    if (stat === null) continue;
+    if (stat.kind !== 'directory') return `${codeSpan(root)} is not a directory`;
+    const reason = await foreignEntry(wa, root, id, '', accepted);
+    if (reason) return reason;
   }
   return null;
 }
@@ -127,19 +176,35 @@ export async function whyNotHaives(
   known: SkillHashes,
   aboutToWrite: ReadonlyMap<string, string> = new Map(),
 ): Promise<string | null> {
-  if (![...known.keys()].some((key) => key.startsWith(`${id}/`))) {
-    return 'Haive has no record of writing it';
-  }
-  const accepted = acceptor(known, aboutToWrite);
-  for (const dir of dirs) {
-    const root = [...dir.split('/').filter((p) => p.length > 0), id].join('/');
-    const stat = await lstatNoFollow(repoPath, root, { rethrow: RESOURCE_LIMITS });
-    if (stat === null) continue;
-    if (stat.kind !== 'directory') return `${codeSpan(root)} is not a directory`;
-    const reason = await foreignEntry(repoPath, root, id, '', accepted);
-    if (reason) return reason;
-  }
-  return null;
+  if (!hasRecord(known, id)) return 'Haive has no record of writing it';
+  return foreignInSkill(repoPath, dirs, id, known, aboutToWrite);
+}
+
+/** Why skill `id` must not be written or removed. Unlike `whyNotHaives`, a skill that is not there,
+ *  or holds only what the caller is writing, needs no record. */
+export async function whyNotWritable(
+  repoPath: string,
+  dirs: readonly string[],
+  id: string,
+  known: SkillHashes,
+  aboutToWrite: ReadonlyMap<string, string> = new Map(),
+): Promise<string | null> {
+  const reason = await foreignInSkill(repoPath, dirs, id, known, aboutToWrite);
+  return reason !== null && !hasRecord(known, id) ? 'Haive has no record of writing it' : reason;
+}
+
+/** The hashes `whyNotWritable` compares a write against. */
+export function writeHashes(
+  id: string,
+  skillHash: string,
+  subHashes: Record<string, string>,
+): Map<string, string> {
+  return new Map([
+    [`${id}/SKILL.md`, skillHash],
+    ...Object.entries(subHashes).map(
+      ([slug, hash]) => [`${id}/sub-skills/${slug}.md`, hash] as const,
+    ),
+  ]);
 }
 
 /** A directory `replaceHaiveSkill` builds or moves aside beside the skill. A run that died leaves
@@ -298,7 +363,7 @@ export async function replaceHaiveSkill(
         const stat = await lstatNoFollow(repoPath, place.aside, { rethrow: RESOURCE_LIMITS });
         left ??=
           stat?.kind === 'directory'
-            ? await foreignEntry(repoPath, place.aside, id, '', accepted, place.rel)
+            ? await foreignEntry(workspaceAnchor(repoPath), place.aside, id, '', accepted, place.rel)
             : `${codeSpan(place.rel)} is not a directory`;
       }
       if ((await lstatNoFollow(repoPath, place.rel, { rethrow: RESOURCE_LIMITS })) !== null) {

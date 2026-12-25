@@ -21,6 +21,7 @@ import {
   skillTargetRefusalNote,
 } from './_helpers.js';
 import { loadSkillWrites, writeNoted, writeSkillMirror } from './_stage-record.js';
+import { codeSpan, loadHaiveSkillHashes, whyNotWritable, writeHashes } from './_skill-ownership.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { extractFencedJsonObjects, parseJsonLoose } from '../_fenced-json.js';
 import { yamlScalar } from '../_yaml-scalar.js';
@@ -114,6 +115,9 @@ interface SkillGenApply {
   /** Set when stored targets are refused, or the loop stops short of `targetCount` above its failure floor.
    *  Lifted verbatim by computeDegradedNote. Optional: apply outputs are persisted. */
   degradedNote?: string;
+  /** Cumulative skills left as they are on disk because Haive cannot show it wrote them.
+   *  Optional: apply outputs are persisted. */
+  notWritten?: { skillId: string; reason: string }[];
   /* --- Content hashes of what this step WROTE, so the onboarding-artifact reset can tell a
    *  generated file the user has since edited from one still holding what Haive put there, and
    *  move it aside instead of deleting it. Keyed by skill id / target dir rather than nested in
@@ -826,8 +830,11 @@ function coveredSkillIds(
   bundleSkills: SkillEntry[],
 ): string[] {
   const last = previousIterations.at(-1)?.applyOutput as SkillGenApply | undefined;
-  if (last?.written && last.written.length > 0)
-    return last.written.map((w) => w.id).filter(isSkillPathId);
+  const ids = [
+    ...(last?.written ?? []).map((w) => w.id),
+    ...(last?.notWritten ?? []).map((n) => n.skillId),
+  ];
+  if (ids.length > 0) return ids.filter(isSkillPathId);
   return bundleSkills.map((s) => s.id).filter(isSkillPathId);
 }
 
@@ -1339,10 +1346,13 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // loop's final output is the complete library. Iteration 0 has no prior.
     const priorWritten = (prior?.written ?? []).filter((w) => allowedIds.has(w.id));
 
-    // Ids already on disk: bundle ids + everything prior passes wrote.
+    const priorNotWritten = prior?.notWritten ?? [];
+
+    // Ids already on disk: bundle ids + everything prior passes wrote or left.
     const seenIds = new Set<string>([
       ...bundleSkills.map((s) => s.id),
       ...priorWritten.map((w) => w.id),
+      ...priorNotWritten.map((n) => n.skillId),
     ]);
 
     // This pass asked for ONE new skill. Accept it only if new, valid, sub-skill-
@@ -1404,6 +1414,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       ...(prior?.skillSubSkillHashes ?? {}),
     };
     let newSubSkills = 0;
+    const notWritten = [...priorNotWritten];
     for (const entry of toWrite) {
       const skillMd = skillToMarkdown(entry);
       const subs = sanitizeSubSkills(entry);
@@ -1411,6 +1422,33 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         slug: sub.slug,
         content: subSkillToMarkdown(entry.id, sub),
       }));
+      // Hashed from the strings that are written, which every mirror dir receives identically.
+      const skillHash = sha256Hex(normalizeContent(skillMd));
+      const subHashes = Object.fromEntries(
+        renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
+      );
+      const aboutToWrite = writeHashes(entry.id, skillHash, subHashes);
+      // Records are read only when something on disk is not already what would be written.
+      let reason = await whyNotWritable(
+        ctx.repoPath,
+        targetDirs,
+        entry.id,
+        new Map(),
+        aboutToWrite,
+      );
+      if (reason !== null) {
+        reason = await whyNotWritable(
+          ctx.repoPath,
+          targetDirs,
+          entry.id,
+          await loadHaiveSkillHashes(ctx.db, ctx.taskId),
+          aboutToWrite,
+        );
+      }
+      if (reason !== null) {
+        notWritten.push({ skillId: entry.id, reason });
+        continue;
+      }
 
       let primaryPath = '';
       for (const targetDir of targetDirs) {
@@ -1424,12 +1462,6 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
         if (!primaryPath) primaryPath = path.join(ctx.repoPath, ...parts, entry.id, 'SKILL.md');
       }
 
-      // Hashed from the strings that were just written, which every mirror dir received
-      // identically — both renders sit above the loop and neither takes a directory.
-      const skillHash = sha256Hex(normalizeContent(skillMd));
-      const subHashes = Object.fromEntries(
-        renderedSubs.map((rs) => [rs.slug, sha256Hex(normalizeContent(rs.content))]),
-      );
       newSubSkills += renderedSubs.length;
       skillHashes[entry.id] = skillHash;
       if (renderedSubs.length > 0) skillSubSkillHashes[entry.id] = subHashes;
@@ -1513,7 +1545,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           `${llmSkillCount} of ${targetCount} business capabilities covered. The uncovered ` +
           `ones have no skill — treat them as un-documented rather than simple.`;
       }
-      if (written.length === 0) {
+      if (written.length === 0 && notWritten.length === 0) {
         throw new SkillGenParseError(
           'Skill generation produced no skills after repeated empty passes — surface failure.',
         );
@@ -1528,7 +1560,14 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       }
     }
 
-    const degradedNote = [refusalNote, coverageNote].filter(Boolean).join(' ') || undefined;
+    const keptNote =
+      notWritten.length > 0
+        ? `Left as they are, not written by Haive: ${notWritten
+            .map((n) => `${codeSpan(n.skillId)} (${n.reason})`)
+            .join('; ')}.`
+        : '';
+    const degradedNote =
+      [refusalNote, coverageNote, keptNote].filter(Boolean).join(' ') || undefined;
 
     ctx.logger.info(
       {
@@ -1568,14 +1607,18 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // total went wrong, which hides a broken dedupe behind the most visible surface. One
     // structural fix, and the duplicate-id case asserts all of these together.
     const writtenCount = written.length;
-    const importedCount = Math.max(0, writtenCount - llmSkillCount);
+    const bundleIds = new Set(bundleSkills.map((s) => s.id));
+    const importedCount = written.filter((w) => bundleIds.has(w.id)).length;
     const composition =
-      importedCount > 0 ? ` (${llmSkillCount} generated, ${importedCount} imported)` : '';
+      importedCount > 0
+        ? ` (${writtenCount - importedCount} generated, ${importedCount} imported)`
+        : '';
     const summary =
       `Wrote ${writtenCount} skill(s)${composition} with ${totalSubSkills} sub-skill(s), ` +
       `mirrored into ${targetDirs.length} CLI skills ` +
       `${targetDirs.length === 1 ? 'directory' : 'directories'}.` +
-      (droppedCount > 0 ? ` ${droppedCount} candidate(s) were dropped.` : '');
+      (droppedCount > 0 ? ` ${droppedCount} candidate(s) were dropped.` : '') +
+      (keptNote ? ` ${keptNote}` : '');
 
     return {
       summary,
@@ -1590,6 +1633,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
       llmSkillCount,
       consecutiveEmpty,
       ...(degradedNote ? { degradedNote } : {}),
+      ...(notWritten.length > 0 ? { notWritten } : {}),
       // `written` and the hash tables still come LAST, though the pressure that put them there is
       // gone: with a curated `summary` above, `maybeEnqueueStepSummary` never runs for this step
       // and nothing slices this object to 4,000 characters any more. Left in place because the

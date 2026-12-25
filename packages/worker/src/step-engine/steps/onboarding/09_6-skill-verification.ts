@@ -491,7 +491,7 @@ export const skillVerificationStep: StepDefinition<
             return `- ${codeSpan(skillId)}: not written by Haive: not repaired (${reason}). Fails: ${issues.join('; ')}`;
           }),
           '',
-          'Regenerate can write over a skill of the same name.',
+          'Regenerate leaves them as they are.',
         ].join('\n'),
         defaultOpen: true,
       });

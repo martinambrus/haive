@@ -7,8 +7,10 @@ import {
   GENERATED_WRITES_EVENT,
   KB_REVIEW_BASELINE_EVENT,
   KB_WRITES_EVENT,
+  SKILL_INDEX_WRITES_EVENT,
   SKILL_WRITES_EVENT,
   UPGRADE_APPLY_PATHS_EVENT,
+  WORKFLOW_SKILL_WRITES_EVENT,
   normalizeContent,
   sha256Hex,
 } from '@haive/shared';
@@ -237,6 +239,42 @@ export async function loadSkillWrites(
   after?: Date,
 ): Promise<SkillWrite[]> {
   return loadRecords<SkillWrite>(db, taskIds, SKILL_WRITES_EVENT, after);
+}
+
+export async function recordWorkflowSkillWrite(ctx: StepContext, write: SkillWrite): Promise<void> {
+  await insertRecord(
+    ctx,
+    WORKFLOW_SKILL_WRITES_EVENT,
+    { ...write },
+    'skill write could not be recorded',
+  );
+}
+
+export async function loadWorkflowSkillWrites(
+  db: Database,
+  taskIds: string[],
+): Promise<SkillWrite[]> {
+  return loadRecords<SkillWrite>(db, taskIds, WORKFLOW_SKILL_WRITES_EVENT);
+}
+
+export async function recordSkillIndexWrite(
+  ctx: StepContext,
+  dir: string,
+  hash: string,
+): Promise<void> {
+  await insertRecord(
+    ctx,
+    SKILL_INDEX_WRITES_EVENT,
+    { dir, hash },
+    'skills index write could not be recorded',
+  );
+}
+
+export async function loadSkillIndexWrites(
+  db: Database,
+  taskIds: string[],
+): Promise<{ dir: string; hash: string }[]> {
+  return loadRecords(db, taskIds, SKILL_INDEX_WRITES_EVENT);
 }
 
 export async function recordAgentMoves(
