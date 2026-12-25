@@ -45,6 +45,7 @@ import {
   type CommitWriter,
   type KbReviewBaseline,
   type LeftContent,
+  type PageMove,
 } from './_stage-record.js';
 import type { StepContext } from '../../step-definition.js';
 import {
@@ -231,8 +232,9 @@ async function nothingUncommitted(repoPath: string, paths: Iterable<string>): Pr
 /** The files among `rels` holding what a person left uncommitted: not what git has, not what a
  *  record says onboarding left there, and not what a 09_3 run's time window proves a run wrote. A
  *  step asks before it writes, so what it adds never takes the person's edits into the commit, and
- *  the first ask ends each earlier mark whose page, and all it went to, is committed. None where
- *  there is no repository, since the first commit there takes the whole tree. */
+ *  an ask ends each mark, this task's or an earlier one's, whose page, and all it went to, is
+ *  committed. None where there is no repository, since the first commit there takes the whole
+ *  tree. */
 export async function personEditedPaths(
   ctx: StepContext,
   rels: readonly string[],
@@ -249,9 +251,8 @@ export async function personEditedPaths(
   const uncommitted = await uncommittedOf(repoPath, files);
   const earlier = await loadEarlierCommitBytes(db, taskId);
   const own = await loadCommitBytes(db, taskId);
-  const marks = [...earlier].flatMap(([rel, left]) =>
-    isPersonEdits(left) && !own.has(rel) ? [rel] : [],
-  );
+  const records = new Map([...earlier, ...own]);
+  const marks = [...records].flatMap(([rel, left]) => (isPersonEdits(left) ? [rel] : []));
   if (uncommitted.length === 0 && marks.length === 0) return edited;
   const runs = [
     ...(await loadEarlierKbReviewBaselines(db, taskId)),
@@ -259,6 +260,7 @@ export async function personEditedPaths(
   ];
   const evidence = newStageEvidence();
   await readReviewPages(repoPath, db, runs, new Set(), [], evidence);
+  addRecordedMoves(evidence.movedTo, await loadKbWrites(db, taskId));
   const movedTo = await withEarlierMoves(db, taskId, evidence.movedTo);
   for (const mark of marks) {
     const went = new Set([mark]);
@@ -266,8 +268,8 @@ export async function personEditedPaths(
     if (!(await nothingUncommitted(repoPath, went))) continue;
     await recordCommitBytes(ctx, mark, SETTLED, writer);
     own.set(mark, SETTLED);
+    records.set(mark, SETTLED);
   }
-  const records = new Map([...earlier, ...own]);
   const held = personHeldPaths(own, earlier, movedTo);
   for (const rel of uncommitted) {
     if (!held.has(rel)) {
@@ -536,6 +538,23 @@ export interface ReviewRun {
   window: { from: number; to: number } | null;
   exitCode: number | null;
   errorMessage: string | null;
+}
+
+/** Adds to `movedTo` the moves a task's KB write records name. */
+function addRecordedMoves(
+  movedTo: Map<string, string[]>,
+  { moved, over }: { moved: readonly PageMove[]; over: readonly PageMove[] },
+): void {
+  for (const [moves, record] of [
+    [moved, addMove],
+    [over, addSwap],
+  ] as const) {
+    for (const move of moves) {
+      const from = repoRel(move.from);
+      const to = repoRel(move.to);
+      if (from !== null && to !== null) record(movedTo, from, to);
+    }
+  }
 }
 
 /** Whether a file time falls in a run's window. The window's ends are whole milliseconds and a
@@ -893,16 +912,7 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  for (const [moves, record] of [
-    [recorded.moved, addMove],
-    [recorded.over, addSwap],
-  ] as const) {
-    for (const move of moves) {
-      const from = repoRel(move.from);
-      const to = repoRel(move.to);
-      if (from !== null && to !== null) record(evidence.movedTo, from, to);
-    }
-  }
+  addRecordedMoves(evidence.movedTo, recorded);
   if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings, evidence);
 
   const review = await stepOutput('09_3-qa-review');

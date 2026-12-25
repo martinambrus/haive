@@ -19,7 +19,11 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 }));
 
 import type { AgentRenderTarget } from '../src/step-engine/steps/onboarding/_agent-templates.js';
-import { commitBytesOf, textHashes } from '../src/step-engine/steps/onboarding/_stage-record.js';
+import {
+  commitBytesOf,
+  SETTLED,
+  textHashes,
+} from '../src/step-engine/steps/onboarding/_stage-record.js';
 import { ripgrepConfigStep } from '../src/step-engine/steps/onboarding/01_5-ripgrep-config.js';
 import {
   findUnmanagedAgentFiles,
@@ -1346,6 +1350,50 @@ describe('12 commits what each writing step left (T933)', () => {
       expect(await headText(renamed)).toContain('Improved.');
       expect(await headText(other)).toContain('Improved.');
       expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+  });
+
+  describe('a mark this onboarding made on a page whose edits they then committed (T939)', () => {
+    /** A 09_3 run of this onboarding that fails without writing: it only asked about the pages. */
+    const failedRun = async () => {
+      const { invocationId } = await dispatch(liveWindow());
+      fake.patch(schema.cliInvocations, invocationId, { endedAt: new Date() });
+      await tick();
+    };
+
+    it('commits its global re-route', async () => {
+      await add(other);
+      await failedRun();
+      await commitAll('mine');
+      promote.mockResolvedValue({ id: randomUUID(), deduped: false });
+      await reroute('other.md');
+      const out = await commit();
+      expect(await headFiles()).not.toContain(other);
+      expect(notRemoved(out.warnings)).toBe('');
+    });
+
+    it('commits what a later failed run writes into it', async () => {
+      await add(other);
+      await failedRun();
+      await commitAll('mine');
+      const failed = await dispatch(liveWindow());
+      await add(other, 'this run wrote this');
+      fake.patch(schema.cliInvocations, failed.invocationId, { endedAt: new Date() });
+      const out = await commit();
+      expect(await headText(other)).toContain('this run wrote this');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    it('keeps the mark while the page a step moved the content to is uncommitted', async () => {
+      const draft = `${KB}/draft.md`;
+      await writeFile(join(repo, draft), '# Draft\n\nmine\n');
+      await failedRun();
+      await acquire({ placements: [{ path: 'draft.md', canonical: 'ARCHITECTURE' }] });
+      await failedRun();
+      const ended = fake
+        .rows(schema.taskEvents)
+        .filter((row) => (row.payload as { raw?: string } | null)?.raw === SETTLED.raw);
+      expect(ended).toEqual([]);
     });
   });
 
