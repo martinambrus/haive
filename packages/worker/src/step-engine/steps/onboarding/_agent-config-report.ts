@@ -716,9 +716,10 @@ export function extractAgentConfigReport(
       .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
       .filter((form) => form !== WITHHELD && form.length >= 8);
     const url = new Set([...values, ...urlForms]);
-    // Each value's host as an origin writes it, where that differs from the forms above.
+    // Each value's host as an origin writes it, where that differs from the forms above. The value
+    // already passed the length cutoff, so its host is kept however short dropping the port leaves it.
     const hosts = [...new Set(values.map(hostForm))].filter(
-      (form) => form !== WITHHELD && form.length >= 8 && !url.has(form),
+      (form) => form !== WITHHELD && form !== '' && !url.has(form),
     );
     const forms = { values, execution: [...values, ...cuts], url: [...url], hosts };
     envForms.set(cli, forms);

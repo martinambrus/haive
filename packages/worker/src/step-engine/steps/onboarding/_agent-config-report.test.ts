@@ -1491,6 +1491,17 @@ describe('agent config report', () => {
     },
   );
 
+  // The value passes the length cutoff; the host its default port leaves is shorter than it.
+  it('T926 hides an env host that dropping its default port leaves under the length cutoff', () => {
+    const { report, detail } = mcpDetail({
+      url: 'https://acme.io/x',
+      env: { A: 'acme.io:443' },
+    });
+    expect(detail.url).toBe('https://[env value]');
+    expect(JSON.stringify(report)).not.toContain('acme.io');
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
   it.each([
     ['a port it shows', ':8443'],
     ['a default port as written', ':443'],
