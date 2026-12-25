@@ -1675,7 +1675,7 @@ The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the proje
 
 ### T919 · FNF[rag-mask-quadratic] · RAG chunking masks repository text in quadratic time
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:30Z · last: 2026-12-25T02:30Z · (reproducing, then a linear scan) · was: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:30Z · last: 2026-12-25T04:37Z · (in review as PR 1684, merge HELD until the other session confirms no captured benchmark corpus or approved plan depends on the chunker recipe hash, which changes: masking, section reading, the Ruby walk, chunking and provenance stripping are linear, chunk header and section id text bounded; worst measured 22 s to 290 ms; byte-identical on 14,259 real files; T924 and T925 filed) · was: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
 
 `worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:350 and ~:550: `maskNonCode` is quadratic on repository text (measured 18 s for 200 KB of `\'`, 24 s for 180 KB of `=<T,>(` in TSX). RAG indexing accepts files up to 512 KB (2 MB for own code), so one repository file can hold the worker's event loop for minutes (by extrapolation). Repository text is untrusted. PRE-EXISTING. Fix: a linear scanner (T901's check-tamper skipper in `steps/workflow/_check-tamper.ts` is linear and bounded), with a size-scaled timing test (testing.md: injectable limits). Read `docs/architecture/rag-embedding-failures.md` and `identifier-search.md` first.
 
@@ -1770,6 +1770,21 @@ PRE-EXISTING, paths under `packages/worker/src/step-engine/steps/`:
 2. A KB page deleted by a 09_3 run that failed or was cancelled is not committed as a removal (`onboarding/_stage-paths.ts` ~:131): a deletion leaves no file time to attribute (limit of T920 item 2).
 3. Check intent: `.claude/onboarding-review.md` (`onboarding/11-final-review.ts` ~:254) is never committed by step 12, retry or not.
    Reproduce item 1 on a fixture first.
+
+### T924 · FNF[rag-input-limits] · Learning trim is quadratic after a newline run; a long repository path may fail the RAG unique index
+
+status: open 2026-12-25 · kind: fix bundle (low) · found: T919 driver (TASKS_02, PR 1684) · priority: P4
+
+Both PRE-EXISTING, paths under `packages/`.
+
+1. The learning writer trims with `/\n+$/`, quadratic when text follows a long newline run (80,000 newlines take 2 s): `shared/src/learning-provenance.ts` ~:75, `worker/src/step-engine/steps/workflow/11-phase-8-learning.ts` ~:1083, ~:1088, ~:2009. Fix: trim with an index loop. Measured on generated input.
+2. A repository path past about 2.7 KB that does not compress should fail the RAG unique index insert (`worker/src/step-engine/steps/onboarding/_rag-connection.ts` ~:271). The limit was reproduced for `section_id` (T919 bounds it at 500), not for a path. Reproduce first; then skip or hash such paths.
+
+### T925 · design · Own files and the KB have no RAG chunk cap
+
+status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684) · priority: P4
+
+`worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:114 caps chunks for third-party files only, by design: a 2 MB own file of tiny declarations gives 332,501 chunks to embed. Decide whether own code and the KB get a cap, and how a capped file is reported.
 
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
