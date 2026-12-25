@@ -1445,6 +1445,33 @@ A worker that predates the flag ignores it and reads the worktree: deploy
 the worker before the API that stores it, and keep capable workers while a marked type or task
 exists.
 
+**Its CLI loads the starting instruction files too** (`orchestrator/judge-instructions.ts`). A CLI
+reads CLAUDE.md, AGENTS.md, GEMINI.md (and their local, override and fallback names) at any depth,
+their `@` imports, rules and the agent directories by itself, from the tree it mounts. For a marked
+step each of those that differs from the starting commit, `.codex/config.toml` included, is replaced
+by that commit's version: a read-only mount over the file (empty where it did not exist), or a
+read-only tmpfs holding the starting files over a changed directory. An ordinary file is not
+mounted over, since the judge reads the change's code: an instruction file that imports one which
+differs is mounted with its `@` references made plain text and each import's starting text after it,
+and what the starting commit does not hold is not loaded. The one exception is a file an instruction
+file was already a link to at the start, which is that instruction file. Antigravity reads agent
+definitions from its home, so for a changed agent directory its mirror is built from the starting
+files.
+The change's versions of instruction files are mounted under `/haive/change-under-review/`, as
+`<path>.change`, and a `<haive_judged_instructions>` block lists what differs, so the judge can still
+review them. A removed file has no path to mount over, so its starting text goes into that block
+(64 KiB in all). No mount point is ever created in the repository, and what the change leaves alone is
+not touched. Submodules and nested repositories are searched, and nothing in them can be compared, so
+their instruction files are not loaded, nor is what a file imports from them. Not searched: `node_modules` outside the covered directories,
+and directories git ignores (of an ignored `.claude` and the like, only the files a CLI reads directly
+in it, and its rules). The step fails when there is no fork point, when the change points a covered
+directory or an instruction file at something a mount cannot replace (a new link to an ordinary file,
+a link out of the repository), and past the size and count limits. Dispatch plans it for the block and
+exec plans it again from `spec.judgeInstructions` for the mounts, and refuses a run whose block no
+longer says what differs, since the prompt is already written for its CLI. The step's recap is
+dispatched the same way. Unmarked steps and the built-in reviewer seats keep the worktree's files. Skills, commands
+and Claude and Gemini settings files are not covered.
+
 **Tokens:** `{{task.title}}`, `{{task.description}}`, `{{field:<id>}}`, `{{agent:<id>}}`,
 `{{step:<stepId>}}`, `{{role:<input>}}`, `{{integration:<id>.account}}`. The renderer makes one pass and never rescans a
 value; a value mid-line is collapsed to one line, and step/role quotes must sit on their own line.

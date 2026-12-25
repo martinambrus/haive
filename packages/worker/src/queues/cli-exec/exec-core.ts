@@ -103,6 +103,7 @@ import {
   removeAgentMaskStubs,
   resolveAgentDefinitionMasks,
 } from './agent-definition-mask.js';
+import { resolveJudgeInstructionMounts } from '../../orchestrator/judge-instructions.js';
 import { makeUsageSnapshotPersister } from './running-usage.js';
 import {
   classifyAntigravityDiagnostic,
@@ -503,6 +504,16 @@ export async function executeByKind(
         payload.spec as CliCommandSpec,
       );
       authMounts.push(...agentMasks.mounts);
+      // A step that judges the change loads the starting commit's instruction files, not the
+      // change's: planned again here, from the tree this run mounts. Throws, like a refused persona.
+      const judged = await resolveJudgeInstructionMounts(
+        db,
+        payload.taskId,
+        repoMount,
+        workspaceKind,
+        payload.spec as CliCommandSpec,
+      );
+      authMounts.push(...judged.mounts);
       // Filtered on a LOCAL binding, never on `maskFiles` itself: that array is built outside this
       // switch and the `subagent_sequential` case below consumes it unchanged, and the sub-agent
       // kinds are deliberately never isolated. A file mask under a masked directory cannot be
@@ -596,8 +607,8 @@ export async function executeByKind(
         : undefined;
       try {
         const spec = mcp.serenaDeclared
-          ? await addSerenaGuidance(db, payload.spec as CliCommandSpec, payload.invocationId)
-          : (payload.spec as CliCommandSpec);
+          ? await addSerenaGuidance(db, judged.spec, payload.invocationId)
+          : judged.spec;
         // `return await`, not `return`: a bare return would settle the finally BEFORE the
         // invocation completes, and the cleanup would remove a mount stub mid-run.
         return await executeCliSpec(
@@ -611,7 +622,7 @@ export async function executeByKind(
           sandboxWorkdir,
           networkPolicy,
           egressDomains,
-          [...mcp.files, ...branchMaskFiles],
+          [...mcp.files, ...branchMaskFiles, ...judged.files],
           authMounts,
           statusUpdater,
           payload.taskId ?? null,

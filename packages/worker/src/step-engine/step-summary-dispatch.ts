@@ -7,13 +7,14 @@ export const SUMMARY_DISPATCH_EVENT = 'cli.step_summary_dispatch';
 
 type SummaryDispatchMetadata = Pick<
   CliCommandSpec,
-  'maskAgentDefinitions' | 'agentRules' | 'houseRules' | 'sandboxToolchain'
+  'maskAgentDefinitions' | 'agentRules' | 'houseRules' | 'sandboxToolchain' | 'judgeInstructions'
 >;
 
 /** Only dispatch metadata: never persist argv, credentials or another copy of the prompt. */
 export function summaryDispatchMetadata(spec: SummaryDispatchMetadata): SummaryDispatchMetadata {
   return {
     maskAgentDefinitions: spec.maskAgentDefinitions,
+    judgeInstructions: spec.judgeInstructions,
     agentRules: spec.agentRules,
     houseRules: spec.houseRules,
     sandboxToolchain: spec.sandboxToolchain,

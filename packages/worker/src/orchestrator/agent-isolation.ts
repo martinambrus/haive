@@ -137,7 +137,7 @@ export async function instructionsNameAgentPath(args: {
 /** An `@` reference resolved where the CLI resolves it, in the sandbox, against the directory of the
  *  file that makes it: the rel it lands on inside the mounted tree, or null when it lands outside,
  *  where nothing is the repository's to name. */
-function resolveImport(fromRel: string, reference: string): string | null {
+export function resolveImport(fromRel: string, reference: string): string | null {
   const target = reference.startsWith('/')
     ? posix.normalize(reference)
     : posix.join(posix.dirname(posix.join(SANDBOX_WORKDIR, fromRel)), reference);
