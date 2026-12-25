@@ -9,6 +9,9 @@ import {
   ATTEMPT_READ_LIMIT,
   completedTargets,
   ATTEMPT_INSTRUCTION,
+  ENTRY_TARGET_LIMIT,
+  SCORE_STORAGE_LIMITS,
+  boundedScore,
   type Attempt,
 } from './_fix-attempts.js';
 import { lensesForLevel } from './08c-code-review.js';
@@ -211,6 +214,25 @@ describe('host scoring', () => {
       expect(text).toContain('c.ts): raised');
       expect(text).toContain('+4 more');
     }
+  });
+  it('keeps a stored score within its limits and counts what it cut', () => {
+    const unpredicted = ['abcdefgh', 'ijklmnop', 'qrstuvwx'].map((path) => ({ ...target, path }));
+    const limits = { targets: 2, idChars: 4, pathChars: 3 };
+    expect(boundedScore({ targets: [], unpredicted }, limits)).toEqual({
+      targets: [],
+      unpredicted: [
+        { kind: 'reviewer', id: 'peer', path: 'abc' },
+        { kind: 'reviewer', id: 'peer', path: 'ijk' },
+      ],
+      unpredictedOmitted: 1,
+    });
+    expect(
+      boundedScore({ targets: [], unpredicted }, { ...limits, targets: 3 }),
+    ).not.toHaveProperty('unpredictedOmitted');
+  });
+  it('stores as many unpredicted targets as an entry shows', () => {
+    expect(SCORE_STORAGE_LIMITS).toEqual({ targets: 3, idChars: 128, pathChars: 1024 });
+    expect(SCORE_STORAGE_LIMITS.targets).toBe(ENTRY_TARGET_LIMIT);
   });
   it('a replacement producer without a physical review row proves no absence', () => {
     const completed = completedTargets(

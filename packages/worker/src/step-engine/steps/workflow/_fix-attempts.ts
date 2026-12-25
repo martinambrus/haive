@@ -151,15 +151,31 @@ export function scoreAttempt(attempt: Attempt, obs: Observations): Score {
   };
 }
 
-/** The score as stored: unpredicted findings are unbounded, so only those an entry shows are kept. */
-function boundedScore(score: Score): Score {
-  const omitted = score.unpredicted.length - ENTRY_TARGET_LIMIT;
+export interface ScoreStorageLimits {
+  targets: number;
+  idChars: number;
+  pathChars: number;
+}
+/** What a stored score keeps of the unpredicted targets: as many as an entry shows, each string
+ *  within a claim's own limits. */
+export const SCORE_STORAGE_LIMITS: ScoreStorageLimits = {
+  targets: ENTRY_TARGET_LIMIT,
+  idChars: TARGET_ID_LIMIT,
+  pathChars: TARGET_PATH_LIMIT,
+};
+
+/** The score as stored: unpredicted findings are unbounded, so they are kept within `limits`. */
+export function boundedScore(
+  score: Score,
+  limits: ScoreStorageLimits = SCORE_STORAGE_LIMITS,
+): Score {
+  const omitted = score.unpredicted.length - limits.targets;
   return {
     targets: score.targets,
-    unpredicted: score.unpredicted.slice(0, ENTRY_TARGET_LIMIT).map((t) => ({
+    unpredicted: score.unpredicted.slice(0, limits.targets).map((t) => ({
       ...t,
-      id: t.id.slice(0, TARGET_ID_LIMIT),
-      path: t.path.slice(0, TARGET_PATH_LIMIT),
+      id: t.id.slice(0, limits.idChars),
+      path: t.path.slice(0, limits.pathChars),
     })),
     ...(omitted > 0 ? { unpredictedOmitted: omitted } : {}),
   };
@@ -774,7 +790,10 @@ export async function finalizeAttempts(
   round: number,
   returningCheck?: string,
   dag?: { issueId: string; iteration: number; observations: Observations },
-  { readLimit = ATTEMPT_READ_LIMIT }: { readLimit?: number } = {},
+  {
+    readLimit = ATTEMPT_READ_LIMIT,
+    scoreLimits = SCORE_STORAGE_LIMITS,
+  }: { readLimit?: number; scoreLimits?: ScoreStorageLimits } = {},
 ): Promise<void> {
   const all = await loadAttempts(
     db,
@@ -804,7 +823,7 @@ export async function finalizeAttempts(
           version: 1,
           startEventId: a.startEventId ?? null,
           key: a.key,
-          score: boundedScore(scoreAttempt(a, obs)),
+          score: boundedScore(scoreAttempt(a, obs), scoreLimits),
         },
       })
       .onConflictDoNothing();
