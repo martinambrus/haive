@@ -27,8 +27,12 @@ export interface ChoiceRecord {
 }
 
 /** No catch: an attempt that cannot record what it is about to do must not do it. */
-export async function recordChoice(ctx: StepContext, record: ChoiceRecord): Promise<void> {
-  await ctx.db.insert(schema.taskEvents).values({
+export async function recordChoice(
+  ctx: StepContext,
+  record: ChoiceRecord,
+  db: Database | DbTx = ctx.db,
+): Promise<void> {
+  await db.insert(schema.taskEvents).values({
     taskId: ctx.taskId,
     taskStepId: ctx.taskStepId,
     eventType: UPGRADE_APPLY_CHOICE_EVENT,
@@ -36,7 +40,11 @@ export async function recordChoice(ctx: StepContext, record: ChoiceRecord): Prom
   });
 }
 
-async function payloads(db: Database, taskId: string, eventType: string): Promise<unknown[]> {
+async function payloads(
+  db: Database | DbTx,
+  taskId: string,
+  eventType: string,
+): Promise<unknown[]> {
   const events = await db.query.taskEvents.findMany({
     where: and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, eventType)),
     orderBy: asc(schema.taskEvents.createdAt),
@@ -117,7 +125,7 @@ export async function forgetRemoval(ctx: StepContext, path: string): Promise<voi
 }
 
 /** Every row any attempt of this task retired. */
-export async function loadRetired(db: Database, taskId: string): Promise<Set<string>> {
+export async function loadRetired(db: Database | DbTx, taskId: string): Promise<Set<string>> {
   const all = await payloads(db, taskId, UPGRADE_APPLY_RETIRED_EVENT);
   return new Set(all.flatMap((p) => (p as { ids: string[] }).ids));
 }

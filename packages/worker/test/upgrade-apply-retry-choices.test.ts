@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -1440,6 +1440,59 @@ describe('a Retry of upgrade step 02', () => {
 
     expect(warnings.join('\n')).not.toContain(PUT_BACK);
     expect(await s.head(RULES)).toContain('MY RULES');
+  });
+
+  /** The next task event `when` accepts is refused, once. */
+  const refuseTaskEvent = (s: Awaited<ReturnType<typeof setup>>, when = () => true) => {
+    let refused = false;
+    s.fake.hooks.beforeInsert = (table) => {
+      if (refused || table !== schema.taskEvents || !when()) return;
+      refused = true;
+      throw new Error('insert refused');
+    };
+  };
+
+  it('38. gives the old version back to a later Skip when taking a Keep back failed', async () => {
+    const s = await setup();
+    const rowBefore = s.rowCopy(EDITED);
+    const first = await s.tickEverything('keep_ours');
+    await s.attempt(first.detected, first.values, 'none');
+
+    const undo = await s.openForm();
+    refuseTaskEvent(s);
+    await expect(
+      s.submit(undo.detected, without(undo.defaults, undo.conflictIds, EDITED)),
+    ).rejects.toThrow('insert refused');
+    const again = await s.openForm();
+    expect(again.defaults[again.conflictIds.get(EDITED)!]).toBe('keep_ours');
+    await s.submit(again.detected, again.defaults);
+    const skip = await s.openForm();
+    await s.submit(skip.detected, without(skip.defaults, skip.conflictIds, EDITED));
+
+    expect(s.rowCopy(EDITED)).toEqual(rowBefore);
+  });
+
+  it('39. puts back a file whose removal attempt failed after removing it', async () => {
+    const s = await setup('claim');
+    // Differs only in blank lines, so the removal takes it and rewrites its record afterwards.
+    await writeFile(join(s.root, GONE), `${OLD}\n`);
+    const first = await s.openForm();
+    let refused = false;
+    s.fake.hooks.beforeUpdate = (table) => {
+      if (refused || table !== schema.onboardingArtifacts || existsSync(join(s.root, GONE))) return;
+      refused = true;
+      throw new Error('update refused');
+    };
+    const out = await s.submit(first.detected, {
+      ...first.defaults,
+      selectedObsoleteRemovals: [e(GONE)],
+    });
+    expect(out.warnings.join('\n')).toContain('failed to delete');
+    s.fake.hooks.beforeUpdate = null;
+    const form = await s.openForm();
+    await s.submit(form.detected, without(form.defaults, form.conflictIds, GONE));
+
+    expect(await s.read(GONE)).toBe(OLD);
   });
 
   describe('controls', () => {

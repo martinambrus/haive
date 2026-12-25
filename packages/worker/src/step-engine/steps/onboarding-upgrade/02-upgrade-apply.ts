@@ -819,81 +819,77 @@ async function undoOnDisk(
 /** Put the rows back: this attempt's rows at the path retired, the one it retired live again, and
  *  what a Keep moved restored from its record. */
 async function undoRows(
+  tx: DbTx,
   ctx: StepContext,
   repositoryId: string,
   entry: UpgradePlanEntry,
   prior: ChoiceRecord,
 ): Promise<void> {
-  const retired = await loadRetired(ctx.db, ctx.taskId);
+  const retired = await loadRetired(tx, ctx.taskId);
   const rows = schema.onboardingArtifacts;
-  await ctx.db.transaction(async (tx) => {
-    const now = new Date();
-    await tx
-      .update(rows)
-      .set({ supersededAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(rows.taskId, ctx.taskId),
-          eq(rows.sourceStepId, '02-upgrade-apply'),
-          eq(rows.repositoryId, repositoryId),
-          eq(rows.diskPath, entry.diskPath),
-          eq(rows.templateId, entry.templateId),
-          isNull(rows.supersededAt),
-        ),
-      );
-    const at = await tx
-      .select({
-        id: rows.id,
-        templateId: rows.templateId,
-        supersededAt: rows.supersededAt,
-        taskId: rows.taskId,
-        sourceStepId: rows.sourceStepId,
-        source: rows.source,
-      })
-      .from(rows)
-      .where(and(eq(rows.repositoryId, repositoryId), eq(rows.diskPath, entry.diskPath)));
-    if (!at.some((r) => r.supersededAt === null)) {
-      const ours = at.filter((r) => retired.has(r.id));
-      const planned = at.find((r) => r.id === entry.liveArtifactId);
-      // This task's own upgrade row describes the write being taken back.
-      const ownWrite =
-        planned?.taskId === ctx.taskId &&
-        planned.sourceStepId === '02-upgrade-apply' &&
-        planned.source === 'upgrade';
-      const back =
-        // An untrack left the file alone, so the row the plan saw still describes it.
-        (prior.choice === 'untrack' ? planned : undefined) ??
-        ours.find((r) => r.id === entry.liveArtifactId) ??
-        ours.find((r) => r.templateId === entry.templateId) ??
-        // An attempt made before retired rows were recorded.
-        (ownWrite ? undefined : planned);
-      if (back) {
-        await tx
-          .update(rows)
-          .set({ supersededAt: null, updatedAt: now })
-          .where(eq(rows.id, back.id));
-      }
+  const now = new Date();
+  await tx
+    .update(rows)
+    .set({ supersededAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(rows.taskId, ctx.taskId),
+        eq(rows.sourceStepId, '02-upgrade-apply'),
+        eq(rows.repositoryId, repositoryId),
+        eq(rows.diskPath, entry.diskPath),
+        eq(rows.templateId, entry.templateId),
+        isNull(rows.supersededAt),
+      ),
+    );
+  const at = await tx
+    .select({
+      id: rows.id,
+      templateId: rows.templateId,
+      supersededAt: rows.supersededAt,
+      taskId: rows.taskId,
+      sourceStepId: rows.sourceStepId,
+      source: rows.source,
+    })
+    .from(rows)
+    .where(and(eq(rows.repositoryId, repositoryId), eq(rows.diskPath, entry.diskPath)));
+  if (!at.some((r) => r.supersededAt === null)) {
+    const ours = at.filter((r) => retired.has(r.id));
+    const planned = at.find((r) => r.id === entry.liveArtifactId);
+    // This task's own upgrade row describes the write being taken back.
+    const ownWrite =
+      planned?.taskId === ctx.taskId &&
+      planned.sourceStepId === '02-upgrade-apply' &&
+      planned.source === 'upgrade';
+    const back =
+      // An untrack left the file alone, so the row the plan saw still describes it.
+      (prior.choice === 'untrack' ? planned : undefined) ??
+      ours.find((r) => r.id === entry.liveArtifactId) ??
+      ours.find((r) => r.templateId === entry.templateId) ??
+      // An attempt made before retired rows were recorded.
+      (ownWrite ? undefined : planned);
+    if (back) {
+      await tx.update(rows).set({ supersededAt: null, updatedAt: now }).where(eq(rows.id, back.id));
     }
-    if (prior.choice !== 'keep' || !prior.row) return;
-    const [kept] = await tx
-      .select({
-        templateContentHash: rows.templateContentHash,
-        templateSchemaVersion: rows.templateSchemaVersion,
-        writtenHash: rows.writtenHash,
-        writtenContent: rows.writtenContent,
-        lastObservedDiskHash: rows.lastObservedDiskHash,
-        userModified: rows.userModified,
-        bundleItemId: rows.bundleItemId,
-      })
-      .from(rows)
-      .where(eq(rows.id, prior.row.recordId));
-    if (!kept) return;
-    await tx
-      .update(rows)
-      .set({ ...kept, templateId: prior.row.templateId, updatedAt: now })
-      .where(eq(rows.id, prior.row.id));
-    await tx.delete(rows).where(eq(rows.id, prior.row.recordId));
-  });
+  }
+  if (prior.choice !== 'keep' || !prior.row) return;
+  const [kept] = await tx
+    .select({
+      templateContentHash: rows.templateContentHash,
+      templateSchemaVersion: rows.templateSchemaVersion,
+      writtenHash: rows.writtenHash,
+      writtenContent: rows.writtenContent,
+      lastObservedDiskHash: rows.lastObservedDiskHash,
+      userModified: rows.userModified,
+      bundleItemId: rows.bundleItemId,
+    })
+    .from(rows)
+    .where(eq(rows.id, prior.row.recordId));
+  if (!kept) return;
+  await tx
+    .update(rows)
+    .set({ ...kept, templateId: prior.row.templateId, updatedAt: now })
+    .where(eq(rows.id, prior.row.id));
+  await tx.delete(rows).where(eq(rows.id, prior.row.recordId));
 }
 
 function groupEntriesForForm(entries: UpgradePlanEntry[]): {
@@ -1434,11 +1430,11 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
     const spendPreimages = (entry: { templateId: string; diskPath: string }) =>
       ctx.db.delete(schema.onboardingArtifacts).where(preimagesOf(entry));
     // Kept, and not read as pre-images again, where they may still hold the only copy.
-    const shelvePreimages = (entry: { templateId: string; diskPath: string }) =>
-      ctx.db
-        .update(schema.onboardingArtifacts)
-        .set({ source: 'rollback' })
-        .where(preimagesOf(entry));
+    const shelvePreimages = (
+      entry: { templateId: string; diskPath: string },
+      db: Database | DbTx = ctx.db,
+    ) =>
+      db.update(schema.onboardingArtifacts).set({ source: 'rollback' }).where(preimagesOf(entry));
     const selections: ApplySelections = {
       selectedUpdates,
       selectedNew,
@@ -1499,15 +1495,17 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       if (prior.choice === 'delete' || prior.choice === 'untrack') {
         await forgetRemoval(ctx, `${PROJECT_STATE_DIR}/${claimFileName(entry.diskPath)}`);
       }
-      await undoRows(ctx, plan.repositoryId, entry, prior);
-      // Set aside rather than deleted, since one may hold the only copy of something. An untrack
-      // or a Keep taken back consumed none.
-      if (prior.choice !== 'untrack' && prior.choice !== 'keep') await shelvePreimages(entry);
-      await recordChoice(ctx, {
-        templateId: entry.templateId,
-        diskPath: entry.diskPath,
-        bucket: entry.bucket,
-        choice: null,
+      // One commit: a choice left standing over rows already put back would be re-submitted
+      // against a Keep record that is gone.
+      await ctx.db.transaction(async (tx) => {
+        await undoRows(tx, ctx, plan.repositoryId, entry, prior);
+        // Set aside rather than deleted, since one may hold the only copy of something. An untrack
+        // or a Keep taken back consumed none.
+        if (prior.choice !== 'untrack' && prior.choice !== 'keep') {
+          await shelvePreimages(entry, tx);
+        }
+        const { templateId, diskPath, bucket } = entry;
+        await recordChoice(ctx, { templateId, diskPath, bucket, choice: null }, tx);
       });
       choices.delete(choiceKey(entry));
       leaveOut(entry.diskPath);
@@ -1972,13 +1970,16 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
           }
           deletedCount += 1;
         } catch (err) {
-          if (recorded !== null && recorded !== earlier) {
-            await dropRecord(recorded).catch((dropErr: unknown) =>
-              ctx.logger.warn({ err: dropErr, diskPath: entry.diskPath }, 'removal record left'),
-            );
+          // A removal that did not happen is not one a Retry starts from. One that did keeps its
+          // record, the only copy of what it took.
+          if (!taken) {
+            if (recorded !== null && recorded !== earlier) {
+              await dropRecord(recorded).catch((dropErr: unknown) =>
+                ctx.logger.warn({ err: dropErr, diskPath: entry.diskPath }, 'removal record left'),
+              );
+            }
+            await chose(null);
           }
-          // A removal that did not happen is not one a Retry starts from.
-          if (!taken) await chose(null);
           const msg = safeErrorMessage(err);
           warnings.push(`failed to delete ${entry.diskPath}: ${msg}`);
         }
