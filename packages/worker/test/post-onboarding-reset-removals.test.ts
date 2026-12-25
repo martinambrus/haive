@@ -79,6 +79,7 @@ const removal = async (repo: string, name: string): Promise<Removal> => ({
 
 function setup(record: Removal[], artifactPaths: string[] = []) {
   const fake = createFakeDb({
+    taskEvents: schema.taskEvents,
     repositories: schema.repositories,
     repoCredentials: schema.repoCredentials,
     tasks: schema.tasks,

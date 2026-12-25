@@ -39,6 +39,7 @@ it.each(['12', '03'])(
     await git(path.join(repo, 'nested'), ['add', '-A']);
     await git(path.join(repo, 'nested'), ['commit', '-qm', 'nested']);
     const fake = createFakeDb({
+      taskEvents: schema.taskEvents,
       tasks: schema.tasks,
       taskSteps: schema.taskSteps,
       users: schema.users,

@@ -85,6 +85,7 @@ describe('12-post-onboarding: a claim file a person deleted by hand', () => {
       cliProviders: [],
     };
     const fake = createFakeDb({
+      taskEvents: schema.taskEvents,
       repositories: schema.repositories,
       projectStateSync: schema.projectStateSync,
       projectStateOutbox: schema.projectStateOutbox,

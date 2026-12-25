@@ -66,6 +66,7 @@ async function setup(
   if (rules.agentsMd !== undefined) await writeFile(join(root, 'AGENTS.md'), rules.agentsMd);
   // No plan tables: the plan mirror warns and the record does not depend on it.
   const fake = createFakeDb({
+    taskEvents: schema.taskEvents,
     tasks: schema.tasks,
     taskSteps: schema.taskSteps,
     repositories: schema.repositories,
