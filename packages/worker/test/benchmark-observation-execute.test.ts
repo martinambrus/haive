@@ -276,7 +276,7 @@ const refusedFrame = (
   };
 };
 
-function fakeLease(secret: string): Lease {
+function fakeLease(secret: string, seal: string = hex(24)): Lease {
   const volume = `haive-auth-${hex(6)}`;
   return {
     credentialRef: 'cred_abcdefgh',
@@ -287,6 +287,7 @@ function fakeLease(secret: string): Lease {
       env: Object.assign(Object.create(null), { [`TOK${'EN'}_VALUE`]: secret }),
       privateEnvNames: [`TOK${'EN'}_VALUE`],
     }),
+    sealValues: () => [seal],
     toJSON: () => ({ leaseId: 'lease-1' }),
   } as unknown as Lease;
 }
@@ -492,6 +493,17 @@ const leaks = (v: unknown, secret: string): boolean => {
   const s = text(v);
   return s.includes(secret) || s.includes(JSON.stringify(secret).slice(1, -1));
 };
+
+describe('T891 file-login seal', () => {
+  it("the frame carries the lease's seal values, outside the lease env", async () => {
+    const w = world();
+    await run(w);
+    const { frame } = w.child.calls[0]!;
+    expect(frame.leaseSeal).toEqual(w.lease.sealValues());
+    expect(frame.leaseSeal).toHaveLength(1);
+    expect(leaks(frame.leaseEnv, frame.leaseSeal[0]!)).toBe(false);
+  });
+});
 
 describe('T867 G3 prereq E: observed contestant CLI version', () => {
   const pinned = '2.1.348';

@@ -44,6 +44,7 @@ function frame(withEgress: boolean): RunFrame {
     image: `sha256:${hex(32)}`,
     names: { cli: `${PREFIX}cli-${randomUUID()}`, helpers: [] },
     leaseEnv: {},
+    leaseSeal: [],
     limits: { timeoutMs: 1000, maxRawBytes: 4096 },
     resources: {
       labels: { 'haive.benchmark.owner': 't867p5-test' },

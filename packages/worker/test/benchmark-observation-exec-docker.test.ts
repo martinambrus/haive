@@ -168,6 +168,7 @@ async function prepare(
     image,
     names: { cli, helpers: [] },
     leaseEnv: { [LEASE_NAME]: marker },
+    leaseSeal: [],
     limits: { timeoutMs: 60_000, maxRawBytes: 64 * 1024 },
     resources: {
       labels,

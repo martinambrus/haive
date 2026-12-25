@@ -810,6 +810,7 @@ describe.skipIf(!url || !redisUrl)('benchmark observation runtime stores', () =>
       image: `sha256:${randomBytes(32).toString('hex')}`,
       names: { cli: 'foreign-cli', helpers: [] },
       leaseEnv: { CLAUDE_CODE_OAUTH_TOKEN: randomBytes(16).toString('hex') },
+      leaseSeal: [],
       limits: { timeoutMs: 60_000, maxRawBytes: 1024 },
       resources: {
         labels: { 'haive.benchmark.owner': OWNER },

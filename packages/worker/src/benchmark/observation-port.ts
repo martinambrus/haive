@@ -806,6 +806,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       image: opts.sandboxImage,
       names: { cli: state.names.cli, helpers: [...state.names.helpers] },
       leaseEnv: { ...lease.delivery().env },
+      leaseSeal: lease.sealValues(),
       limits: { timeoutMs: opts.limits.timeoutMs, maxRawBytes: opts.limits.maxRawBytes },
       resources,
       repo: { source: state.repoPath, target: SANDBOX_WORKDIR },

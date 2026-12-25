@@ -111,6 +111,8 @@ class FakeDocker {
   clock = 1000;
   failAt = -1;
   psFails = false;
+  /** The copy succeeds but prints nothing, or the port cuts its output off. */
+  printFault?: 'silent' | 'limited';
   exits: Partial<Record<Kind, number | null>> = {};
 
   readonly port: DockerPort = async (args, opts) => this.handle(args, opts);
@@ -240,7 +242,8 @@ class FakeDocker {
       if (!f) return res(4);
       to!.chowned = true;
       to!.files.set(rel, { data: f.data, mtime: (this.clock += 1) });
-      return res(0);
+      if (this.printFault === 'silent') return res(0);
+      return { ...res(0, f.data), outputLimited: this.printFault === 'limited' };
     }
     if (!f) return res(EXIT.homeAbsent);
     if (f.data === '') return res(EXIT.emptyHome);
@@ -590,6 +593,126 @@ describe('T2 secret hygiene', () => {
       generation: 0,
       envNames: [N.apiKey, N.authTok].sort(),
     });
+  });
+});
+
+describe('the seal values of a file-based login', () => {
+  const FILES = { codex: 'auth.json', antigravity: 'antigravity-oauth-token' } as const;
+  type FileCli = keyof typeof FILES;
+  const acquireFile = async (w: World, cli: FileCli, data: string) => {
+    const source = `src_${hex(4)}`;
+    w.fake.seed(source, { [FILES[cli]]: data });
+    const added = await addRef(w, { cli, authMode: 'subscription', source });
+    return { ...added, source, lease: () => w.broker.acquire(added.req) };
+  };
+
+  it.each(['codex', 'antigravity'] as const)(
+    '%s: every long string leaf is sealed at any depth, short ones are not',
+    async (cli) => {
+      const long = [hex(16), hex(24), hex(8)];
+      const short = hex(7);
+      const nested = part('access', 'token');
+      const doc = JSON.stringify({
+        [hex(4)]: long[0],
+        kind: short,
+        n: 12345678901234567,
+        tokens: { [nested]: long[1], list: [{ x: long[2] }, short, long[0]] },
+      });
+      const w = await world();
+      const lease = await (await acquireFile(w, cli, doc)).lease();
+      expect([...lease.sealValues()].sort()).toEqual([...long].sort());
+      lease.sealValues().pop();
+      expect(lease.sealValues()).toHaveLength(long.length);
+      expect(lease.delivery().env).toEqual({});
+      for (const value of long) {
+        expect(JSON.stringify(lease)).not.toContain(value);
+        expect(inspect(lease, { depth: 9, showHidden: true })).not.toContain(value);
+        expect(await filesText(w.dir)).not.toContain(value);
+      }
+    },
+  );
+
+  it('content that is not a JSON document is sealed whole, trimmed', async () => {
+    const w = await world();
+    const token = `${hex(12)} ${hex(12)}`;
+    const lease = await (await acquireFile(w, 'antigravity', `  ${token}\n`)).lease();
+    expect(lease.sealValues()).toEqual([token]);
+    const digits = `${Number.MAX_SAFE_INTEGER}`;
+    const other = await (await acquireFile(w, 'codex', `${digits}\n`)).lease();
+    expect(other.sealValues()).toEqual([digits]);
+  });
+
+  it('an env-based lease has no file seal', async () => {
+    const w = await world();
+    const added = await addRef(w, {
+      cli: 'claude-code',
+      authMode: 'subscription',
+      secrets: { [N.claude]: hex(16) },
+    });
+    expect((await w.broker.acquire(added.req)).sealValues()).toEqual([]);
+  });
+
+  const refused: [string, () => string, ((f: FakeDocker) => void) | undefined, string][] = [
+    ['a read that fails', () => hex(16), (f) => void (f.exits.copyin = 1), 'helper_failed'],
+    [
+      'a read that prints nothing',
+      () => hex(16),
+      (f) => void (f.printFault = 'silent'),
+      'seal_unavailable',
+    ],
+    [
+      'a read cut off by the port',
+      () => hex(16),
+      (f) => void (f.printFault = 'limited'),
+      'helper_failed',
+    ],
+    [
+      'a file with nothing long enough',
+      () => JSON.stringify({ a: hex(4) }),
+      undefined,
+      'seal_unavailable',
+    ],
+    ['text too short to seal', () => hex(7), undefined, 'seal_unavailable'],
+    ['one value over the frame bound', () => hex(5000), undefined, 'seal_unavailable'],
+    [
+      'too many values',
+      () => JSON.stringify(Array.from({ length: 65 }, () => hex(8))),
+      undefined,
+      'seal_unavailable',
+    ],
+    [
+      'too much in total',
+      () => JSON.stringify(Array.from({ length: 9 }, () => hex(4096))),
+      undefined,
+      'seal_unavailable',
+    ],
+  ];
+  it.each(refused)(
+    '%s refuses the acquire and leaves nothing behind',
+    async (_n, data, fault, code) => {
+      const w = await world();
+      const held = await acquireFile(w, 'codex', data());
+      fault?.(w.fake);
+      expect(await codeOf(held.lease())).toBe(code);
+      expect(await lockFiles(w)).toEqual([]);
+      expect(w.fake.owned([held.source])).toEqual([]);
+    },
+  );
+
+  it('a controller that dumps docker output to disk refuses before any docker call', async () => {
+    vi.stubEnv('DEBUG_CLI_STREAM_DIR', join(tmpdir(), hex(4)));
+    const w = await world();
+    const held = await acquireFile(w, 'codex', hex(16));
+    expect(await codeOf(held.lease())).toBe('seal_unavailable');
+    expect(w.fake.calls).toEqual([]);
+    vi.unstubAllEnvs();
+  });
+
+  it('the helper keeps its output out of the daemon log', async () => {
+    const w = await world();
+    await (await acquireFile(w, 'codex', hex(16))).lease();
+    const run = w.fake.calls.find((c) => c.args[0] === 'run')!.args;
+    expect(run[run.indexOf('--log-driver') + 1]).toBe('none');
   });
 });
 

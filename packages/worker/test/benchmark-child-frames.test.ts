@@ -34,6 +34,7 @@ const runFrame = (): Record<string, any> => ({
   image: `sha256:${id64()}`,
   names: { cli: 'cli-one', helpers: ['helper.a', 'helper_b'] },
   leaseEnv: Object.assign(Object.create(null), { CLAUDE_CODE_OAUTH_TOKEN: hex(16) }),
+  leaseSeal: [] as string[],
   limits: { timeoutMs: 60_000, maxRawBytes: 1024 },
   resources: {
     labels: { 'haive.benchmark.owner': 'x' },
@@ -161,6 +162,32 @@ describe('run frame codec', () => {
     f.leaseEnv = many(16);
     expect(code(f)).toBeUndefined();
     f.leaseEnv = many(17);
+    expect(code(f)).toBe('frame_invalid');
+  });
+
+  it('round trips the lease seal and holds it to its bounds', () => {
+    const f = runFrame();
+    f.leaseSeal = [hex(16), `${hex(8)}"\\${hex(8)}`];
+    const r = parseRunFrameLine(encodeRunFrame(f as never));
+    expect(r.ok && r.frame.leaseSeal).toEqual(f.leaseSeal);
+    f.leaseSeal = Array.from({ length: 64 }, () => 'x'.repeat(16));
+    expect(code(f)).toBeUndefined();
+    f.leaseSeal = ['x'.repeat(8192)];
+    expect(code(f)).toBeUndefined();
+    for (const bad of [
+      Array.from({ length: 65 }, () => 'x'.repeat(16)),
+      ['x'.repeat(8193)],
+      [''],
+      ['a\0b'],
+      [5],
+      {},
+      null,
+      'x',
+    ]) {
+      f.leaseSeal = bad as never;
+      expect(code(f)).toBe('frame_invalid');
+    }
+    delete f.leaseSeal;
     expect(code(f)).toBe('frame_invalid');
   });
 

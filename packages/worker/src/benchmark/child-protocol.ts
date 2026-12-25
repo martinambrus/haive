@@ -12,6 +12,8 @@ export const BENCHMARK_PROJECT_SETTINGS_POLICY: ProjectSettingsPolicy = 'benchma
 
 export const MAX_RUN_FRAME_BYTES = 1024 * 1024;
 export const MAX_RUN_HELPER_NAMES = 16;
+export const MAX_RUN_SEAL_VALUES = 64;
+export const MAX_RUN_SEAL_VALUE_CHARS = 8192;
 /** The bounds the run frame codec holds a frame's limits to; the limits identity refuses what these refuse. */
 export const MAX_RUN_TIMEOUT_MS = 86_400_000;
 export const MAX_RUN_RAW_BYTES = 268_435_456;
@@ -125,6 +127,8 @@ export interface RunFrame {
   image: string;
   names: { cli: string; helpers: string[] };
   leaseEnv: Record<string, string>;
+  /** Values of the lease's login file, sealed out of the output; never an env. */
+  leaseSeal: string[];
   limits: { timeoutMs: number; maxRawBytes: number };
   resources: RunResources;
   projectSettingsPolicy?: ProjectSettingsPolicy;
@@ -240,7 +244,7 @@ function checkMount(value: unknown, sourceMax: number, targetMax: number, volume
 function checkRun(value: unknown, maxHelpers: number): RunFrame {
   const top = record(
     value,
-    ['kind', 'spec', 'image', 'names', 'leaseEnv', 'limits', 'resources'],
+    ['kind', 'spec', 'image', 'names', 'leaseEnv', 'leaseSeal', 'limits', 'resources'],
     ['repo', 'authMounts', 'projectSettingsPolicy'],
   );
   if (top.kind !== CHILD_RUN_KIND) invalid();
@@ -260,6 +264,9 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     else leaseEnv[key] = str(v, 1, 8192);
   }
   if (poisoned) throw new Invalid('env_poison');
+  const leaseSeal = list(top.leaseSeal, MAX_RUN_SEAL_VALUES, (v) =>
+    str(v, 1, MAX_RUN_SEAL_VALUE_CHARS),
+  );
 
   const lim = record(top.limits, ['timeoutMs', 'maxRawBytes']);
   const limits = {
@@ -339,6 +346,7 @@ function checkRun(value: unknown, maxHelpers: number): RunFrame {
     image,
     names: { cli, helpers },
     leaseEnv,
+    leaseSeal,
     limits,
     resources: {
       labels,

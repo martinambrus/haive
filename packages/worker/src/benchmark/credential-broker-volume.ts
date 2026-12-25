@@ -25,6 +25,7 @@ export const BROKER_REFUSAL_CODES = [
   'secret_ambiguous',
   'secret_name_forbidden',
   'helper_failed',
+  'seal_unavailable',
   'lease_mismatch',
 ] as const;
 export type BrokerRefusalCode = (typeof BROKER_REFUSAL_CODES)[number];
@@ -47,13 +48,15 @@ const OWNER = `${SANDBOX_UID}:${SANDBOX_GID}`;
 /** The three scripts mount the credential-bearing side `:ro` at /src; only /dst is ever written. */
 export const scripts = {
   chown: `chown ${OWNER} /dst`,
+  /** Prints the copy, which the broker takes its output seal from. */
   copyIn: (rel: string): string => {
     const f = shellQuote(`/src/${rel}`);
     const t = `${shellQuote(`/dst/${rel}.tmp.`)}$$`;
+    const d = shellQuote(`/dst/${rel}`);
     return (
       `set -e; f=${f}; if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.notRegular}; fi; ` +
       `[ -f "$f" ] || exit ${EXIT.absent}; [ -s "$f" ] || exit ${EXIT.emptyHome}; chown ${OWNER} /dst; t=${t}; ` +
-      `install -m 600 -o ${SANDBOX_UID} -g ${SANDBOX_GID} "$f" "$t"; mv "$t" ${shellQuote(`/dst/${rel}`)}`
+      `install -m 600 -o ${SANDBOX_UID} -g ${SANDBOX_GID} "$f" "$t"; mv "$t" ${d}; cat ${d}`
     );
   },
   /** busybox -nt has one-second resolution, so a same-second rewrite with other content must still carry. */
@@ -99,6 +102,9 @@ export async function runHelper(
     '0',
     '--name',
     name,
+    // The copy helper prints a login file: the daemon must not keep it.
+    '--log-driver',
+    'none',
     ...Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]),
     '--cap-drop',
     'ALL',
@@ -120,7 +126,7 @@ export async function runHelper(
   ];
   const r = await h.docker(args, { timeoutMs: HELPER_TIMEOUT_MS }).catch(() => undefined);
   await h.journal.created(name);
-  if (!r || r.timedOut) {
+  if (!r || r.timedOut || r.outputLimited) {
     await h.docker(['rm', '-f', name], { timeoutMs: PS_TIMEOUT_MS }).catch(() => undefined);
     return { exitCode: null, stdout: '' };
   }

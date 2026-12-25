@@ -457,6 +457,7 @@ describe('A6 the port builds the docker probe runner', () => {
       ownedVolumes: [],
       mounts: [],
       delivery: () => ({ env: {}, privateEnvNames: [] }),
+      sealValues: () => [],
       toJSON: () => ({ leaseId: 'lease-1' }),
     } as unknown as Lease;
     const opts = {

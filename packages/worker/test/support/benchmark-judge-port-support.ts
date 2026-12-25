@@ -233,6 +233,7 @@ export const stoppedFrame = (
 /** An env-only lease: one home volume the broker created, mounted as the CLI's auth home. The value is a fresh secret. */
 export function fakeLease(secret: string): Lease {
   const volume = `haive-auth-${hex(6)}`;
+  const seal = hex(24);
   return {
     credentialRef: 'cred_abcdefgh',
     leaseId: 'lease-1',
@@ -244,6 +245,7 @@ export function fakeLease(secret: string): Lease {
       }),
       privateEnvNames: [`TOK${'EN'}_VALUE`],
     }),
+    sealValues: () => [seal],
     toJSON: () => ({ leaseId: 'lease-1' }),
   } as unknown as Lease;
 }

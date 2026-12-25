@@ -158,6 +158,7 @@ describe('run frame', () => {
     image: `sha256:${'a'.repeat(64)}`,
     names: { cli: 'bench-cli', helpers: [] },
     leaseEnv: {},
+    leaseSeal: [],
     limits: { timeoutMs: 1000, maxRawBytes: 1000 },
     resources: {
       labels: {},

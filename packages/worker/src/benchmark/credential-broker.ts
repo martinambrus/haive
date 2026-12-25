@@ -26,6 +26,7 @@ import {
   type BrokerRefusalCode,
   type Helper,
 } from './credential-broker-volume.js';
+import { MAX_RUN_SEAL_VALUES, MAX_RUN_SEAL_VALUE_CHARS } from './child-protocol.js';
 import {
   ResourceJournal,
   cleanupJournalled,
@@ -78,6 +79,8 @@ const SPECS: Record<BrokerCli, Spec> = {
   antigravity: { mode: 'subscription', file: 'antigravity-oauth-token' },
 };
 const PLACEHOLDER = 'ollama';
+const MIN_SEAL_CHARS = 16;
+const MAX_SEAL_TOTAL_CHARS = 64 * 1024;
 const REF = /^cred_[a-z0-9]{8,32}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LEASE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -139,11 +142,46 @@ async function readJson<T>(dir: string, rel: string, schema: z.ZodType<T>): Prom
 const putJson = (dir: string, rel: string, value: unknown): Promise<unknown> =>
   writeFileNoFollow(dir, rel, JSON.stringify(value), { fileMode: 0o600 });
 
+/** What a login file must not show in a run's output: every long string leaf of a JSON document, else
+ *  the whole text. Keys are never consulted. Refuses rather than seal nothing or only a part. */
+function sealValuesOf(content: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    // The parse error quotes the content: it is dropped here.
+  }
+  const found = new Set<string>();
+  const pending: unknown[] = [
+    typeof parsed === 'string' || (typeof parsed === 'object' && parsed !== null)
+      ? parsed
+      : content.trim(),
+  ];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (value.length >= MIN_SEAL_CHARS) found.add(value);
+    } else if (typeof value === 'object' && value !== null) {
+      for (const child of Object.values(value)) pending.push(child);
+    }
+  }
+  const values = [...found];
+  if (
+    values.length === 0 ||
+    values.length > MAX_RUN_SEAL_VALUES ||
+    values.some((v) => v.length > MAX_RUN_SEAL_VALUE_CHARS) ||
+    values.reduce((n, v) => n + v.length, 0) > MAX_SEAL_TOTAL_CHARS
+  )
+    throw new BrokerRefusal('seal_unavailable');
+  return values;
+}
+
 export class Lease {
   readonly ownedVolumes: readonly string[];
   readonly mounts: readonly { source: string; target: string; readOnly: false; kind: 'auth' }[];
   readonly labels: Readonly<Record<string, string>>;
   readonly #env: Readonly<Record<string, string>>;
+  readonly #seal: readonly string[];
 
   constructor(
     readonly credentialRef: string,
@@ -154,6 +192,7 @@ export class Lease {
     homes: readonly string[],
     targets: readonly string[],
     env: Record<string, string>,
+    seal: readonly string[],
   ) {
     this.ownedVolumes = homes;
     this.mounts = homes.map((source, i) => ({
@@ -164,6 +203,12 @@ export class Lease {
     }));
     this.labels = { [LEASE_LABEL]: leaseId };
     this.#env = env;
+    this.#seal = seal;
+  }
+
+  /** The login file's values, a fresh copy per call; empty for an env-based login. */
+  sealValues(): string[] {
+    return [...this.#seal];
   }
 
   /** A fresh null-prototype copy per call; every key is private so docker receives names, never values. */
@@ -268,6 +313,8 @@ export class CredentialBroker {
     if (entry.authMode !== req.authMode) throw new BrokerRefusal('auth_mode_mismatch');
     if (entry.routingHash !== req.routingHash) throw new BrokerRefusal('routing_mismatch');
     const spec = this.#readySpec(entry);
+    // `spawnAndCollect` writes a `docker run`'s stdout to this directory, and the copy helper prints the login.
+    if (spec.file && process.env.DEBUG_CLI_STREAM_DIR) throw new BrokerRefusal('seal_unavailable');
 
     await ensureDirNoFollow(this.opts.registryDir, 'locks', { mode: 0o700 });
     const leaseId = this.#newId();
@@ -293,6 +340,7 @@ export class CredentialBroker {
       for (let i = 0; i < paths.length; i += 1)
         homes.push(await createOwnedVolume(this.opts.docker, journal, 'authhome'));
       const h = this.#helper(journal, leaseId);
+      let seal: string[] = [];
       for (const [i, home] of homes.entries()) {
         const copy = spec.file !== undefined && i === 0;
         const r = await runHelper(h, copy ? scripts.copyIn(spec.file!) : scripts.chown, {
@@ -302,6 +350,7 @@ export class CredentialBroker {
         if (r.exitCode === EXIT.absent) throw new BrokerRefusal('secret_missing');
         if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
         if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+        if (copy) seal = sealValuesOf(r.stdout);
       }
       const targets = paths.map((p) =>
         p === '~' ? SANDBOX_USER_HOME : path.posix.join(SANDBOX_USER_HOME, p.slice(2)),
@@ -315,6 +364,7 @@ export class CredentialBroker {
         homes,
         targets,
         env,
+        seal,
       );
     } catch (e) {
       const rep = await cleanupJournalled(journal, this.opts.docker);

@@ -616,6 +616,8 @@ describe('C2 the frame and the fake docker contract', () => {
     expect(frame.authMounts).toEqual(
       lease.mounts.map((m) => ({ source: m.source, target: m.target })),
     );
+    expect(frame.leaseSeal).toEqual(lease.sealValues());
+    expect(frame.leaseSeal).toHaveLength(1);
     for (const v of lease.ownedVolumes) expect(frame.resources.owned.volumes).toContain(v);
     expect(frame.resources.owned.volumes).toContain(frame.resources.npmCacheVolume);
     expect(frame.image).toBe(SANDBOX);

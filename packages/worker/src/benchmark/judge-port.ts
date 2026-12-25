@@ -543,6 +543,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
           image: profile.imageIdentity,
           names: { cli: cliName, helpers: [] },
           leaseEnv: {},
+          leaseSeal: [],
           limits: {
             timeoutMs: profile.limits.timeoutMs,
             maxRawBytes: profile.limits.maxOutputBytes,
@@ -633,6 +634,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
         const sent: RunFrame = {
           ...frame,
           leaseEnv: { ...held.delivery().env },
+          leaseSeal: held.sealValues(),
           authMounts: held.mounts.map((m) => ({ source: m.source, target: m.target })),
           resources: {
             ...resources,

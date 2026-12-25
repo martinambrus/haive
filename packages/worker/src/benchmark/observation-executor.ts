@@ -175,9 +175,9 @@ export function outcomeDocument(
 }
 
 /** Every lease value in the two forms a document can carry it: as bytes and JSON-escaped. */
-function sealed(secrets: Readonly<Record<string, string>>, raw: Buffer, doc: string): boolean {
+function sealed(secrets: readonly string[], raw: Buffer, doc: string): boolean {
   const docBytes = Buffer.from(doc, 'utf8');
-  for (const value of Object.values(secrets)) {
+  for (const value of secrets) {
     const forms = [value, JSON.stringify(value).slice(1, -1)];
     for (const form of forms) {
       const needle = Buffer.from(form, 'utf8');
@@ -193,7 +193,7 @@ async function writeOutFiles(
   scopeDir: string,
   outcome: ExecutionOutcome,
   evidence: NonNullable<ExecutionOutcome['evidence']>,
-  secrets: Readonly<Record<string, string>>,
+  secrets: readonly string[],
 ): Promise<{ outcome: ResultFile; raw: ResultFile }> {
   const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
   const doc = outcomeDocument(outcome, evidence);
@@ -374,7 +374,8 @@ export async function runBenchmarkInvocation(
   if (evidence === undefined) return done('failed', 'no_evidence', pool);
   let files: { outcome: ResultFile; raw: ResultFile };
   try {
-    files = await writeOutFiles(ctx.scopeDir, outcome, evidence, frame.leaseEnv);
+    const values = [...Object.values(frame.leaseEnv), ...frame.leaseSeal];
+    files = await writeOutFiles(ctx.scopeDir, outcome, evidence, values);
   } catch (error) {
     return error instanceof SecretInOutputError
       ? done('failed', 'secret_in_output', pool)

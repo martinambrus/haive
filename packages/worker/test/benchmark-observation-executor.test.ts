@@ -115,6 +115,7 @@ function makeFrame(overrides: Partial<RunFrame> = {}, marker = hex(16)): RunFram
     image: `sha256:${hex(32)}`,
     names: { cli: `${PREFIX}cli-${randomUUID()}`, helpers: [] },
     leaseEnv: { [LEASE_NAME]: marker },
+    leaseSeal: [],
     limits: { timeoutMs: TIMEOUT_MS, maxRawBytes: 4096 },
     resources: {
       labels: { 'haive.benchmark.owner': hex(4) },
@@ -914,6 +915,25 @@ describe('the output seal', () => {
       awkward,
     ],
   ];
+  it.each(cases)('seals a file login: writes nothing when the %s', async (_n, build, gen) => {
+    const secret = (gen ?? (() => hex(16)))();
+    const ctx = await makeCtx();
+    spies.kernelOverride = async () => build(secret);
+    const result = await runBenchmarkInvocation(frameOf({ leaseSeal: [hex(16), secret] }), ctx);
+    expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+    expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+  });
+
+  it('keeps a file-login value out of the kernel and writes output without it', async () => {
+    const secret = hex(16);
+    const ctx = await makeCtx();
+    spies.kernelOverride = async () => outcomeOf([frameOfBytes(Buffer.from('clean'))]);
+    const result = await runBenchmarkInvocation(frameOf({ leaseSeal: [secret] }), ctx);
+    expect(result.status).toBe('executed');
+    expect(JSON.stringify(spies.kernelCalls[0]![0].runtime.secrets)).not.toContain(secret);
+    expect(await scopeText(ctx.scopeDir)).not.toContain(secret);
+  });
+
   it.each(cases)('fails closed and writes nothing when the %s', async (_n, build, gen) => {
     const secret = (gen ?? (() => hex(16)))();
     const ctx = await makeCtx();

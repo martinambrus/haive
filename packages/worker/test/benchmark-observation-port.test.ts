@@ -90,12 +90,13 @@ const outcomeOf = (c: ProbeCheck): string => {
   return { tcp: 'closed', dns: 'unresolved', connect: 'http-403', get: 'http-403' }[c.kind]!;
 };
 
-function fakeLease(secret: string): Lease {
+function fakeLease(secret: string, seal: string = hex(24)): Lease {
   return {
     credentialRef: 'cred_abcdefgh',
     leaseId: 'lease-1',
     ownedVolumes: [],
     delivery: () => ({ env: { [`TOK${'EN'}_VALUE`]: secret }, privateEnvNames: [] }),
+    sealValues: () => [seal],
     toJSON: () => ({ leaseId: 'lease-1' }),
   } as unknown as Lease;
 }
