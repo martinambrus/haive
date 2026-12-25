@@ -1143,6 +1143,11 @@ v1, pinned by a 62-row golden in `benchmark-retrieval-db.test.ts`) into a caller
 helpers, after binding the snapshot to the unit's tree and the recipe to the collector and chunker
 source hashes pinned in `recipe-hashes.ts` (constants, since a compiled worker has no `.ts` sources to
 hash; a test pins them to the files), and proves every row round-trips; the vectors are inert placeholders.
+The chunker hash may also be one listed in `EARLIER_CHUNKER_SOURCE_HASHES` there: an earlier chunker shown
+to make the same chunks for real input, so a corpus captured with it (`13fd30be…`, before T919) needs no
+recapture. Restore and the cohort measurement ask one predicate, `isAcceptedChunkerSource`, and a cohort
+records the corpus's own hash. A new chunker ends the proof: compare each listed hash with it again, or
+remove it. A test fails when the pinned hash moves.
 `createRetrievalHandler` serves `/rag/search` with `ragHybridSearch` in lexical-only mode for arbitrary
 queries, a per-observation signing key and a unit-bound `rag` token, one connection per request, no
 embedding and no global knowledge base. Every search runs in a `read only` transaction the service opens

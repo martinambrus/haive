@@ -8,7 +8,7 @@ import {
   type RagConnection,
 } from '@haive/shared/rag';
 import { ensureRagSchema } from '../step-engine/steps/onboarding/_rag-connection.js';
-import { RECIPE_SOURCE_HASHES } from './recipe-hashes.js';
+import { isAcceptedChunkerSource, RECIPE_SOURCE_HASHES } from './recipe-hashes.js';
 import { assertCorpusSnapshot, type LexicalCorpus, type LexicalSnapshot } from './payloads.js';
 
 type Tree = Parameters<typeof assertCorpusSnapshot>[1];
@@ -56,7 +56,8 @@ export async function restoreLexicalStore(input: {
   }
   const hashes = input.hashes ?? RECIPE_SOURCE_HASHES;
   if (corpus.recipe.collectorSourceHash !== hashes.collector) refuse('collector source hash');
-  if (corpus.recipe.chunkerSourceHash !== hashes.chunker) refuse('chunker source hash');
+  if (!isAcceptedChunkerSource(corpus.recipe.chunkerSourceHash, hashes.chunker))
+    refuse('chunker source hash');
 
   const { usedPgvector } = await ensureRagSchema(admin);
   const resolved = await admin.pg.unsafe(`SELECT (${RAG_TEXT_CONFIG_SQL})::text AS config`);

@@ -32,7 +32,7 @@ import {
   decodeLexicalCorpus,
   readLexicalSnapshot,
 } from './payloads.js';
-import { RECIPE_SOURCE_HASHES } from './recipe-hashes.js';
+import { isAcceptedChunkerSource, RECIPE_SOURCE_HASHES } from './recipe-hashes.js';
 import { deriveRuntimeCohort } from './runtime-cohort.js';
 import {
   parseRuntimeDocument,
@@ -217,7 +217,7 @@ export async function measureCohort(
       assertCorpusSnapshot(readLexicalSnapshot(fixture.retrievalSnapshot, pack.objects), tree);
       if (
         corpus.recipe.collectorSourceHash !== RECIPE_SOURCE_HASHES.collector ||
-        corpus.recipe.chunkerSourceHash !== RECIPE_SOURCE_HASHES.chunker
+        !isAcceptedChunkerSource(corpus.recipe.chunkerSourceHash, RECIPE_SOURCE_HASHES.chunker)
       )
         return unavailable();
       retrieval = {

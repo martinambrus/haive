@@ -641,6 +641,23 @@ describe.skipIf(!url)('benchmark retrieval store and service', () => {
       );
     });
 
+    it('restores a corpus captured with the pre-T919 chunker', async () => {
+      const s = await scratch();
+      const recipe = {
+        ...built.corpus.recipe,
+        chunkerSourceHash: '13fd30be087b0971e69c98be3606c9cbefab5b3c15471af8a34539ad003d9631',
+      };
+      expect(
+        await restoreLexicalStore({
+          admin: s.conn,
+          corpus: { ...built.corpus, recipe },
+          snapshot: built.snapshot,
+          treeBefore: built.tree,
+          repositoryId,
+        }),
+      ).toEqual({ textConfig, rows: built.chunks });
+    });
+
     it('K4b refuses a snapshot bound to another tree', async () => {
       const s = await scratch();
       await expect(
