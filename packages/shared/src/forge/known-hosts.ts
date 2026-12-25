@@ -1,4 +1,5 @@
 import { forgeProviderSchema, type ForgeProviderName } from '../schemas/repos.js';
+import { urlDestination } from '../schemas/secret-destination.js';
 import { isForgeProviderName, resolveForgeProvider } from './registry.js';
 import { ForgeError } from './types.js';
 
@@ -179,3 +180,18 @@ export const apiBaseFits = (b: ApiBaseTarget) => {
     return false;
   }
 };
+
+/** Where a Git credential's secret is sent: its own host, over git, and the forge API base in use. */
+export function credentialDestinations(c: ApiBaseTarget): string[] {
+  const host = c.host.trim().toLowerCase();
+  const forge = credentialForgeProvider(c.provider, host);
+  const apiBase =
+    c.apiBaseUrl?.trim() || (forge ? resolveForgeProvider(forge).defaultApiBase(host) : '');
+  // A public host's own API host, so switching its forge adapter does not read as a move.
+  const own = inferForgeProviderFromHost(host);
+  return [
+    `https://${host}`,
+    ...(own ? [resolveForgeProvider(own).defaultApiBase(host)] : []),
+    ...(apiBase ? [apiBase] : []),
+  ].map(urlDestination);
+}
