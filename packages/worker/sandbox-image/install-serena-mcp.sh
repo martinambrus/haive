@@ -6,13 +6,6 @@
 set -eu
 umask 022
 
-# Locked psutil 7.0.0 has no CPython 3.13 musllinux wheel. Do not turn an optional
-# navigation server into a failed task image or silently resolve/build another dependency.
-if ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
-  echo "haive: Serena MCP SKIPPED: glibc base required by the locked CPython 3.13 wheels" >&2
-  exit 0
-fi
-
 here="$(cd "$(dirname "$0")" && pwd)"
 lock="$here/serena-mcp-requirements.txt"
 # The toolchain is pinned with the lock: this uv, not the image's own (old on some Alpine
@@ -28,6 +21,26 @@ case "$version" in
     ;;
 esac
 root="/opt/haive-serena-$version"
+
+# A base the locked wheels cannot be installed on: do not turn an optional navigation server into
+# a failed task image, or silently resolve or build another dependency. The image's labels are
+# constant, so the reason is also written into the tree, which then holds nothing else.
+skip() {
+  echo "haive: Serena MCP SKIPPED: $1" >&2
+  mkdir -p "$root"
+  printf '%s\n' "$1" > "$root/install.skipped"
+  exit 0
+}
+# Locked psutil 7.0.0 has no CPython 3.13 musllinux wheel.
+if ! libc_release="$(getconf GNU_LIBC_VERSION 2>/dev/null)"; then
+  skip "glibc base required by the locked CPython 3.13 wheels"
+fi
+# The lock's floor: the highest minimum glibc of its wheels (tiktoken 0.12.0, manylinux_2_28).
+glibc_floor="2.28"
+libc_version="${libc_release##* }"
+if [ "$(printf '%s\n%s\n' "$glibc_floor" "$libc_version" | sort -V | head -n 1)" != "$glibc_floor" ]; then
+  skip "glibc $libc_version is older than the $glibc_floor the locked wheels need"
+fi
 # Everything that decides the tree: the hashed lock, and the script that carries the uv and
 # CPython pins.
 stamp="$(cat "$lock" "$here/serena-mcp-build-requirements.txt" "$0" "$here"/serena-*.json "$here/serena-launch.sh" | sha256sum | cut -d' ' -f1)"

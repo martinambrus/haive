@@ -53,6 +53,9 @@ import {
   CLI_TERMINATION_EXIT_CODES,
 } from './failure-class.js';
 
+/** Gemini prints this once per process for any MCP error or warning, without naming the server. */
+const GEMINI_MCP_ISSUES_HINT = 'MCP issues detected. Run /mcp list for status.';
+
 const log = logger.child({ module: 'cli-exec-queue' });
 const streamPublisherLog = logger.child({ module: 'cli-stream-publisher' });
 /** Throttle for persisting running token-usage snapshots during a CLI stream.
@@ -775,6 +778,7 @@ async function executeKernelBody(
   }
 
   if (outputFormat === 'gemini-json') {
+    if (result.stderr.includes(GEMINI_MCP_ISSUES_HINT)) sinks.mcpStartFailed?.(null);
     // Gemini JSON mode wraps the answer: {response, stats}. Unwrap so the
     // step parsers see the model's text; extraction failure (older binary,
     // ignored flag, crash output) falls through to the legacy plain return.

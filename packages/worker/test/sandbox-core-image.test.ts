@@ -1,6 +1,17 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CORE_IDENTITY_LABEL,
@@ -230,5 +241,80 @@ describe('sandboxCoreIdentity', () => {
     const r = makeRunner({ exists: false });
     await ensureSandboxCoreImage(CORE, r.runner);
     expect(r.builds[0]?.buildArgs).toEqual({ HAIVE_CORE_IDENTITY: unset });
+  });
+});
+
+/** The build-context sources a Dockerfile's COPY and ADD lines read. A stage copy (`--from`) reads
+ *  no context file. Globs and heredocs are refused: this cannot prove what they read. */
+function copySources(dockerfile: string): string[] {
+  const sources: string[] = [];
+  for (const line of dockerfile.replace(/\\\n/g, ' ').split('\n')) {
+    const match = /^\s*(?:COPY|ADD)\s+(.*)$/i.exec(line);
+    if (!match) continue;
+    let rest = match[1]!.trim();
+    let fromStage = false;
+    while (rest.startsWith('--')) {
+      const [flag, ...tail] = rest.split(/\s+/);
+      fromStage ||= flag!.startsWith('--from=');
+      rest = tail.join(' ');
+    }
+    if (fromStage) continue;
+    const args: string[] = rest.startsWith('[') ? JSON.parse(rest) : rest.split(/\s+/);
+    for (const source of args.slice(0, -1)) {
+      if (/[*?<]/.test(source)) throw new Error(`cannot check the COPY source ${source}`);
+      if (!/^[a-z]+:\/\//i.test(source)) sources.push(source);
+    }
+  }
+  return sources;
+}
+
+/** The copied context files whose content `sandboxCoreIdentity` does not read. */
+async function unhashedCopySources(dir: string): Promise<string[]> {
+  process.env.SANDBOX_CORE_CONTEXT = dir;
+  const files: string[] = [];
+  for (const source of copySources(await readFile(join(dir, 'Dockerfile'), 'utf8'))) {
+    const path = join(dir, source);
+    if (!(await stat(path)).isDirectory()) files.push(path);
+    else
+      for (const entry of await readdir(path, { recursive: true, withFileTypes: true }))
+        if (entry.isFile()) files.push(join(entry.parentPath, entry.name));
+  }
+  const unhashed: string[] = [];
+  for (const file of files) {
+    const before = sandboxCoreIdentity();
+    const original = await readFile(file);
+    await appendFile(file, '\n# probe\n');
+    if (sandboxCoreIdentity() === before) unhashed.push(relative(dir, file));
+    await writeFile(file, original);
+  }
+  return unhashed;
+}
+
+describe('sandboxCoreIdentity covers what the core Dockerfile copies', () => {
+  const shipped = fileURLToPath(new URL('../sandbox-image/', import.meta.url));
+  let dir: string;
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  async function context(): Promise<string> {
+    dir = await mkdtemp(join(tmpdir(), 'core-context-'));
+    await cp(shipped, dir, { recursive: true });
+    return dir;
+  }
+
+  it('hashes every file the shipped Dockerfile copies', async () => {
+    const copy = await context();
+    const sources = copySources(await readFile(join(copy, 'Dockerfile'), 'utf8'));
+    expect(sources).toContain('git-mcp-requirements.txt');
+    expect(sources).toContain('restore-claude.sh');
+    expect(await unhashedCopySources(copy)).toEqual([]);
+  });
+
+  // The control can fail: the identity skips every root file named `serena-*`.
+  it('names a copied file the identity skips', async () => {
+    const copy = await context();
+    await writeFile(join(copy, 'serena-extra.sh'), '#!/bin/sh\n');
+    await appendFile(join(copy, 'Dockerfile'), '\nCOPY serena-extra.sh /usr/local/bin/\n');
+    expect(await unhashedCopySources(copy)).toEqual(['serena-extra.sh']);
   });
 });

@@ -1480,7 +1480,9 @@ The image layer installs the assets; `resolveMcpExtraFiles` declares the server 
 worktree runs (below), and only a declared run's prompt names it. `serena-mcp-pin.ts` adds the layer
 to a composed image when its provider is catalogued, MCP-capable and lacks native/plugin LSP
 support (today codex, gemini and antigravity), the task owner's provider of that name is enabled,
-and the repository's current `lspServers` selection holds PHP (`intelephense`).
+and the repository's current `lspServers` selection holds PHP (`intelephense`). The environment
+image is a separate matter: `01-declare-deps` installs no language server for a task CLI without a
+Claude LSP plugin, and says so in the step's warning when the repository selected some.
 `resolveSandboxImageComposition` reads ownership, enabled state and repository selection for both
 ensure and peek. The CLIs with a Claude LSP plugin (claude-code, zai, ollama, muse, grok,
 openrouter) and Amp carry no Serena bytes. The existing contract-2 Claude provider restriction
@@ -1497,22 +1499,28 @@ into `lspBridge` (P3 dropped); five tools instead of ten.
 
 The layer carries `LABEL haive.serena-mcp="2.1.0"` and `haive.serena-mcp.libc="glibc"`.
 The labels name the requested recipe and its libc requirement, not proof of installation.
-On a base where `getconf GNU_LIBC_VERSION` fails (Alpine/musl included), the installer logs
-`Serena MCP SKIPPED: glibc base required by the locked CPython 3.13 wheels` and exits successfully
-before downloads or tree creation; the PHP fallback is also skipped. The shared Node prerequisite
-may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found that locked
-psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing `cc`.
-A label alone cannot certify this optional installation, so a run starts the server once before it
-declares it (below). The layer's ordered context digest covers
+On a base where `getconf GNU_LIBC_VERSION` fails (Alpine/musl included), or reports a glibc older
+than 2.28, the installer logs `Serena MCP SKIPPED: <reason>`, writes the same reason to
+`/opt/haive-serena-2.1.0/install.skipped` (the only file there) and exits successfully before any
+download. 2.28 is the floor of the lock: the highest minimum among its wheels' manylinux tags
+(tiktoken 0.12.0, both architectures; uv's aarch64 glibc build needs it too). Below it uv would try
+to compile from source and fail the whole task image. NodeSource's Node 22 needs 2.28 as well, so
+the guard is reached there only by a base that already holds Node 20 or newer. On a non-glibc base
+the PHP fallback is skipped too; below 2.28 it is still installed, which is harmless. The shared Node
+prerequisite may still run because the provider needs it. A real Alpine 3.23 amd64 attempt found
+that locked psutil 7.0.0 falls back to compilation without a musllinux wheel and fails for missing
+`cc`. A label alone cannot certify this optional installation, so a run starts the server once
+before it declares it (below). The layer's ordered context digest covers
 the installer, both Python locks, the launcher and five JSON configuration files, so any of them
 changes the composed tag.
 The composed build copies these application-owned assets through `writeSerenaMcpContext`; the two
 path-based filesystem calls read trusted image assets and copy them into the worker's own
 temporary build directory, never a repository. `fs-ratchet.json` records those two calls. The core
 identity excludes root-level `serena-*` assets and `install-serena-mcp.sh`: additions and bumps
-change only eligible composed images. The worker Dockerfile still copies the whole context,
-so these files remain available for runtime composition. Core files and pinned build args
-still change the core identity and per-provider tags.
+change only eligible composed images. A core file must therefore never be named like that:
+`sandbox-core-image.test.ts` fails when the core Dockerfile copies a file the identity skips. The
+worker Dockerfile still copies the whole context, so these files remain available for runtime
+composition. Core files and pinned build args still change the core identity and per-provider tags.
 
 Pins and fixed image paths:
 
@@ -1588,9 +1596,20 @@ the gate, through the same marker-driven merge as every Haive server. A `step_su
 that step and boots what the volume holds, so codex, gemini and antigravity summary runs mount an
 empty `/haive/serena-off`, which the launcher refuses on.
 
-A start failure during a run: codex app-server reports `mcpServer/startupStatus/updated`, and a
-`failed` status for `haive-serena` writes one `navigation.start_failed` task event. `codex exec`,
-gemini and agy report nothing Haive reads, so their start failure stays unshown.
+A server that fails to start during a run. A Claude-family run is discarded and re-dispatched (see
+the git MCP server above); every other run keeps its result, and Haive only says what it can read
+(measured 2026-12-25 with codex-cli 0.180.0, gemini-cli 0.74.1 and agy 1.6.4, each against a server
+that is missing, exits at once or never answers):
+
+- codex app-server reports `mcpServer/startupStatus/updated`. A `failed` `haive-serena` writes one
+  `navigation.start_failed` task event; any other failed server adds a step warning naming it. A
+  server that never answers is reported only after about 60 s, so a shorter turn sees `starting`
+  and nothing else.
+- gemini prints `MCP issues detected. Run /mcp list for status.` on stderr, once per process, for
+  any MCP error or warning and with no server name. It adds a step warning that says only that. A
+  server that never answers blocks the run and prints nothing.
+- `codex exec --json` and agy report a failed server nowhere Haive reads, so theirs stay unshown.
+  agy logs `still connecting` while a server that never answers blocks the turn.
 
 **Memory** (2026-12-24, one run per row, `--network none`, 6 GiB limit, container `memory.peak`;
 the last two columns are the two processes' peak RSS, all in MiB):
@@ -1644,6 +1663,8 @@ For 2.1.0 all 242 runtime/resource files match commit 5e4f5cd (only `src/README.
 from the wheel); PyPI's wheel SHA-256 is
 `cc6ae542c39b4de5d98cdf35a4ceb0b551f316c5f22e9d0f0b0c5f35d6b95d87`.
 The installer requires a wheel for Serena. Keep the lock header equal to its package metadata.
+Re-check the installer's glibc floor against the new lock: the highest minimum manylinux tag of
+its wheels, for both architectures.
 If a future version needs a GitHub archive, record that GitHub may regenerate its bytes:
 a hash mismatch fails the build closed and requires a reviewed artifact/hash update.
 The regeneration inputs are committed beside the locks: `serena-mcp-requirements.in`

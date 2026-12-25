@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,43 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 
 const imageFile = (name: string) =>
   readFileSync(fileURLToPath(new URL(`../sandbox-image/${name}`, import.meta.url)), 'utf8');
+const installScript = fileURLToPath(
+  new URL('../sandbox-image/install-serena-mcp.sh', import.meta.url),
+);
+
+/** Runs the installer on a PATH holding only the tools it may use before it downloads anything, with
+ *  a stubbed `getconf`, and its `/opt` tree moved under a temp dir. No curl is on that PATH, so a
+ *  run that gets past the libc guard stops at the curl check. */
+async function runInstaller(libcRelease: string | null) {
+  const dir = await mkdtemp(join(tmpdir(), 'serena-libc-'));
+  try {
+    const bin = join(dir, 'bin');
+    await mkdir(bin);
+    const stub = libcRelease === null ? 'exit 1' : `echo "${libcRelease}"`;
+    await writeFile(join(bin, 'getconf'), `#!/bin/sh\n${stub}\n`, { mode: 0o755 });
+    for (const tool of ['cat', 'cut', 'dirname', 'head', 'mkdir', 'sed', 'sha256sum', 'sort'])
+      await symlink(`/usr/bin/${tool}`, join(bin, tool));
+    const image = join(dir, 'context');
+    await cp(fileURLToPath(new URL('../sandbox-image/', import.meta.url)), image, {
+      recursive: true,
+    });
+    const source = await readFile(installScript, 'utf8');
+    expect(source).toContain('root="/opt/haive-serena-$version"');
+    const script = join(image, 'install-serena-mcp.sh');
+    await writeFile(
+      script,
+      source.replace('root="/opt/haive-serena-$version"', `root="${dir}/haive-serena-$version"`),
+    );
+    const result = spawnSync('/bin/sh', [script], { env: { PATH: bin }, encoding: 'utf8' });
+    const marker = await readFile(join(dir, 'haive-serena-2.1.0', 'install.skipped'), 'utf8').catch(
+      () => null,
+    );
+    return { status: result.status, stderr: result.stderr, stdout: result.stdout, marker };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 const input: ComposeInput = {
   envTemplateDockerfile: null,
   provider: { name: 'codex', cliVersion: '0.167.2', sandboxDockerfileExtra: null },
@@ -203,23 +240,38 @@ describe('P1 Serena install controls', () => {
     }
   });
 
-  it('skips before any install work on non-glibc bases, with a named diagnostic', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'serena-musl-'));
-    try {
-      await writeFile(join(dir, 'getconf'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      const script = fileURLToPath(
-        new URL('../sandbox-image/install-serena-mcp.sh', import.meta.url),
-      );
-      const result = spawnSync('/bin/sh', [script], { env: { PATH: dir }, encoding: 'utf8' });
-      expect(result.status).toBe(0);
-      expect(result.stderr).toContain('Serena MCP SKIPPED: glibc base required');
-      expect(result.stdout).toBe('');
-      expect(selected().dockerfileBody).toContain('LABEL haive.serena-mcp.libc="glibc"');
-      expect(selected().dockerfileBody).toContain('if getconf GNU_LIBC_VERSION >/dev/null 2>&1 &&');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+  it('skips before any install work on non-glibc bases, saying so in the image', async () => {
+    const result = await runInstaller(null);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('Serena MCP SKIPPED: glibc base required');
+    expect(result.stdout).toBe('');
+    expect(result.marker).toContain('glibc base required');
+    expect(selected().dockerfileBody).toContain('LABEL haive.serena-mcp.libc="glibc"');
+    expect(selected().dockerfileBody).toContain('if getconf GNU_LIBC_VERSION >/dev/null 2>&1 &&');
   });
+
+  it.each(['glibc 2.27', 'glibc 2.17', 'glibc 2.9'])(
+    'skips a glibc older than the locked wheels need (%s), instead of failing the image build',
+    async (release) => {
+      const version = release.split(' ')[1]!;
+      const result = await runInstaller(release);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain('Serena MCP SKIPPED:');
+      expect(result.stderr).toContain(`glibc ${version} is older than the 2.28`);
+      expect(result.marker).toContain(`glibc ${version} is older than the 2.28`);
+    },
+  );
+
+  it.each(['glibc 2.28', 'glibc 2.36', 'glibc 2.39', 'glibc 3.0'])(
+    'goes on to install on %s',
+    async (release) => {
+      const result = await runInstaller(release);
+      expect(result.stderr).not.toContain('SKIPPED');
+      expect(result.stderr).toContain('curl is required to bake the Serena MCP server');
+      expect(result.status).toBe(1);
+      expect(result.marker).toBeNull();
+    },
+  );
 
   it('follows a launcher edit in the composed tag only, not in the core identity', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'serena-launch-'));

@@ -14,6 +14,7 @@ import {
   type FormValues,
   type OnboardingEnvironmentMirror,
   type OnboardingToolingMirror,
+  type CliProviderName,
 } from '@haive/shared';
 import {
   ReopenStepFormError,
@@ -31,6 +32,8 @@ import {
 import { lockTaskForComposedLsp } from '@haive/shared/composed-lsp-provider-lock';
 import { loadCliProviderMetadata } from '../onboarding/_helpers.js';
 import { assertKnownLspInstallContract } from '../../../sandbox/lsp-install-contract.js';
+import { normalizeLspSelection } from '../../../sandbox/lsp-layer.js';
+import { serenaMcpProviderEligible } from '../../../sandbox/serena-mcp-pin.js';
 import {
   COMPOSED_LSP_NEW_ENVIRONMENT_ADOPTION,
   ComposedLspReplacementRefusedError,
@@ -40,12 +43,12 @@ import {
 } from '../../../lsp/composed-adoption.js';
 import { matchYamlField, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 
-/** Resolve capability from this decision's task default, including the current implicit default. */
-async function taskCliSupportsLsp(
+/** The CLI of this decision's task default, including the current implicit default. */
+async function taskCliName(
   db: Pick<Database, 'select'>,
   userId: string,
   own: string | null,
-): Promise<boolean> {
+): Promise<CliProviderName | undefined> {
   const providers = await db
     .select({
       id: schema.cliProviders.id,
@@ -56,8 +59,33 @@ async function taskCliSupportsLsp(
     .from(schema.cliProviders)
     .where(eq(schema.cliProviders.userId, userId));
   const providerId = resolveTaskCliProviderId(own, providers);
-  const name = providers.find((p) => p.id === providerId)?.name;
+  return providers.find((p) => p.id === providerId)?.name;
+}
+
+/** Resolve capability from this decision's task default, including the current implicit default. */
+async function taskCliSupportsLsp(
+  db: Pick<Database, 'select'>,
+  userId: string,
+  own: string | null,
+): Promise<boolean> {
+  const name = await taskCliName(db, userId, own);
   return name ? getCliProviderMetadata(name).supportsLsp : false;
+}
+
+/** Why a repository's language servers did not reach the environment image. */
+function droppedLspNote(servers: string[], cli: CliProviderName | undefined): string {
+  const label = cli ? getCliProviderMetadata(cli).displayName : "the task's CLI";
+  let php = false;
+  try {
+    php = normalizeLspSelection(servers).some(({ server }) => server === 'intelephense');
+  } catch {
+    // A selection nothing can read holds no server to speak for.
+  }
+  const covered =
+    cli && php && serenaMcpProviderEligible(cli)
+      ? ' PHP navigation is added to its sandbox image through the Serena server instead.'
+      : '';
+  return `The repository selects language servers (${servers.join(', ')}), but ${label} has no language-server plugin, so they were not installed in the environment image.${covered}`;
 }
 
 /** Step first, then task: Retry/Stop must win before a template can be linked.
@@ -888,7 +916,8 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
       columns: { repositoryId: true, cliProviderId: true },
     });
     const currentProviderId = task?.cliProviderId ?? null;
-    const cliSupportsLsp = await taskCliSupportsLsp(ctx.db, ctx.userId, currentProviderId);
+    const cliName = await taskCliName(ctx.db, ctx.userId, currentProviderId);
+    const cliSupportsLsp = cliName ? getCliProviderMetadata(cliName).supportsLsp : false;
     const baseImage = computeBaseImage(values.containerTool);
 
     const templateName = deriveEnvTemplateName(ctx.taskId);
@@ -1131,6 +1160,13 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
         'legacy env template replaced by a composed LSP template',
       );
       return { envTemplateId: replacement.id, baseImage };
+    }
+
+    // The form offers no server field to a CLI without the plugin, so a repository's own selection
+    // would otherwise vanish with nothing saying it did. After the replacement above, which only a
+    // CLI with the plugin passes: no refusal can follow and leave a note about an unwritten row.
+    if (!cliSupportsLsp && repoLspServers?.length) {
+      await appendStepWarning(ctx.db, ctx.taskStepId, droppedLspNote(repoLspServers, cliName));
     }
 
     // A changed base image or declared-deps set makes the previously saved

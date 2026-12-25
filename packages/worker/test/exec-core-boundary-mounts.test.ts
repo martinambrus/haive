@@ -24,6 +24,7 @@ process.env.REPO_STORAGE_ROOT = storageRoot;
 const stubs = vi.hoisted(() => ({
   runInSandbox: vi.fn(),
   appReach: null as any,
+  stepWarning: vi.fn(async (..._args: unknown[]) => undefined),
   error: null as Error | null,
   invocation: { repoMount: null as unknown, hasWorktree: false, hasRepo: true } as {
     repoMount: unknown;
@@ -103,12 +104,17 @@ vi.mock('../src/sandbox/npm-cache.js', async (original) => ({
 }));
 
 vi.mock('../src/db.js', () => ({ getDb: () => db }));
+vi.mock('../src/step-engine/step-ownership.js', async (original) => ({
+  ...(await original<typeof import('../src/step-engine/step-ownership.js')>()),
+  appendInvocationStepWarning: stubs.stepWarning,
+}));
 vi.mock('../src/queues/cli-exec/preempt-mark.js', () => ({
   consumePreemptionMark: async () => null,
 }));
 vi.mock('../src/queues/cli-stream-publisher.js', async (original) => ({
   ...(await original<typeof import('../src/queues/cli-stream-publisher.js')>()),
   publishCliChunk: vi.fn(),
+  publishCliSteerable: vi.fn(async () => undefined),
 }));
 vi.mock('../src/queues/cli-exec/run-superseded.js', async (original) => ({
   ...(await original<typeof import('../src/queues/cli-exec/run-superseded.js')>()),
@@ -219,6 +225,7 @@ beforeEach(async () => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   stubs.ensureRepoMountWritable.mockClear();
   stubs.mcp.mockClear();
+  stubs.stepWarning.mockClear();
   stubs.runInSandbox.mockReset();
   stubs.runInSandbox.mockResolvedValue({
     exitCode: 0,
@@ -753,6 +760,105 @@ it.each([true, false])(
     }
   },
 );
+
+describe('a failed MCP server in a codex or gemini run', () => {
+  const HINT = 'MCP issues detected. Run /mcp list for status.';
+  const status = (name: string, value: string) =>
+    `${JSON.stringify({ method: 'mcpServer/startupStatus/updated', params: { name, status: value } })}\n`;
+
+  async function run(name: string, spec: object, stdout: string, stderr = '') {
+    provider.name = name;
+    stubs.runInSandbox.mockImplementationOnce(async (s) => {
+      if (stdout) s.onStdoutChunk(stdout);
+      return { exitCode: 0, stdout: '', stderr, durationMs: 1, timedOut: false };
+    });
+    try {
+      await executeByKind(
+        db,
+        { ...payloadFor('cli'), invocationId: 'inv-1', taskStepId: 'step-1', spec } as never,
+        {} as never,
+        {},
+      );
+    } finally {
+      provider.name = 'claude-code';
+    }
+  }
+  const codex = {
+    command: 'codex',
+    args: ['app-server'],
+    env: {},
+    outputFormat: 'codex-app-server',
+    codexAppServer: { prompt: 'x', model: null, effort: null, execArgs: ['exec'] },
+  };
+  const gemini = { command: 'gemini', args: [], env: {}, outputFormat: 'gemini-json' };
+  const warnings = () => stubs.stepWarning.mock.calls.map((call) => call.slice(1));
+
+  it('warns on the step and names the server', async () => {
+    await run('codex', codex, status('git', 'failed'));
+    expect(warnings()).toEqual([
+      [
+        'inv-1',
+        'step-1',
+        'The MCP server "git" did not start for OpenAI Codex in a run of this step, so that run did not have its tools.',
+      ],
+    ]);
+  });
+
+  it('bounds the server name', async () => {
+    await run('codex', codex, status('a'.repeat(80) + 'b', 'failed'));
+    expect(warnings()[0]?.[2]).toContain(`"${'a'.repeat(80)}" did not start for`);
+  });
+
+  it('keeps the run when the step was taken from it', async () => {
+    stubs.stepWarning.mockRejectedValueOnce(new Error('superseded'));
+    await expect(run('codex', codex, status('git', 'failed'))).resolves.toBeUndefined();
+    expect(stubs.stepWarning).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing for a server that is ready', async () => {
+    await run('codex', codex, status('git', 'ready'));
+    expect(warnings()).toEqual([]);
+  });
+
+  it('records haive-serena as an event, not as a warning', async () => {
+    // Spread: the mock's inferred type has no serenaDeclared.
+    stubs.mcp.mockResolvedValueOnce({
+      files: [],
+      extraArgs: [],
+      ...{ serenaDeclared: true as const },
+    });
+    await run('codex', codex, status('haive-serena', 'failed'));
+    await vi.waitFor(() =>
+      expect(toolingEvents).toContainEqual({
+        taskId: 'task-1',
+        eventType: 'navigation.start_failed',
+        payload: { provider: 'codex' },
+      }),
+    );
+    expect(warnings()).toEqual([]);
+  });
+
+  it('warns for the gemini hint on stderr', async () => {
+    await run('gemini', gemini, '', `${HINT}\n`);
+    expect(warnings()).toEqual([
+      [
+        'inv-1',
+        'step-1',
+        'Google Gemini reported MCP issues in a run of this step; one of its MCP servers may not have started.',
+      ],
+    ]);
+  });
+
+  it('says nothing for a gemini run without the hint', async () => {
+    await run('gemini', gemini, '', 'some other line\n');
+    expect(warnings()).toEqual([]);
+  });
+
+  it('ignores the hint on a run of another format', async () => {
+    await run('claude-code', { command: 'claude', args: ['-p', 'x'], env: {} }, '', `${HINT}\n`);
+    expect(warnings()).toEqual([]);
+  });
+});
 
 it.each([true, false])(
   'adds the haive-serena guidance only for a run that declared it, declared=%s',

@@ -194,7 +194,8 @@ export interface InvocationSinks {
   model?(model: ObservedModel): void;
   turnSent?(): void;
   turnAccepted?(): void;
-  mcpStartFailed?(server: string): void;
+  /** Null when the CLI reported MCP trouble without naming a server. */
+  mcpStartFailed?(server: string | null): void;
   /** A kernel-owned phase deadline, distinct from an external cancellation. */
   phaseDeadline?(): void;
 }

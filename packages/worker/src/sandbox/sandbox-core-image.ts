@@ -50,6 +50,7 @@ export function sandboxCoreIdentity(): string {
     .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
     // These worker-shipped assets belong only to the optional composed Serena layer.
     // Keep them available for COPY without invalidating the core or per-provider images.
+    // sandbox-core-image.test.ts fails if the core Dockerfile copies a file named like this.
     .filter((rel) => !rel.startsWith('serena-') && rel !== 'install-serena-mcp.sh')
     .sort();
   const hash = createHash('sha256');

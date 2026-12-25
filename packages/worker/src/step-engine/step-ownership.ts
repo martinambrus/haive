@@ -82,6 +82,28 @@ export async function appendStepWarning(
   return updateOwnedStep(db, id, { warningMessage: stepWarningAppend(note) });
 }
 
+/** A fallback note belongs to its invocation's attempt. Take the run before the step, as
+ *  Retry does, and hold it through the append so a reset cannot slip between check and write. */
+export async function appendInvocationStepWarning(
+  db: Database,
+  invocationId: string,
+  stepId: string,
+  note: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [run] = await tx
+      .select({
+        supersededAt: schema.cliInvocations.supersededAt,
+        taskStepId: schema.cliInvocations.taskStepId,
+      })
+      .from(schema.cliInvocations)
+      .where(eq(schema.cliInvocations.id, invocationId))
+      .for('update');
+    if (!run || run.supersededAt || run.taskStepId !== stepId) return;
+    await appendStepWarning(tx, stepId, note);
+  });
+}
+
 /** Hold a pass's row for the rest of a transaction while it is still the pass's own; false once a
  *  Retry, a Skip or a Stop took it. A Retry writes the steps before the task's epoch, so a hand-off
  *  fenced on the epoch alone can land inside one. */

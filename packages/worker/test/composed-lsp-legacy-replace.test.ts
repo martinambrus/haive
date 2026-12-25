@@ -131,6 +131,13 @@ function buildFake(s: Scenario, storedDeps: Record<string, unknown> | null) {
   for (const c of s.choices ?? []) {
     fake.insert(schema.taskStepCliChoices, { taskId: TASK, role: 'default', ...c });
   }
+  // The row apply runs on: a dropped repository selection is noted there.
+  fake.insert(schema.taskSteps, {
+    id: uuid(98),
+    taskId: TASK,
+    stepId: '01-declare-deps',
+    status: 'running',
+  });
   if (storedDeps) {
     fake.insert(schema.envTemplates, {
       id: TEMPLATE,
@@ -160,6 +167,7 @@ function makeRun(s: Scenario, storedDeps: Record<string, unknown> | null) {
   const fake = buildFake(s, storedDeps);
   const ctx = {
     taskId: TASK,
+    taskStepId: uuid(98),
     userId: USER,
     cliProviderId: s.defaultProvider ?? CLAUDE,
     repoPath,

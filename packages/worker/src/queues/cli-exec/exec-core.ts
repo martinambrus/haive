@@ -31,6 +31,7 @@ import {
   CONFIG_KEYS,
   STEER_IN_CHANNEL_PREFIX,
   configService,
+  getCliProviderMetadata,
   parseCommittedSnapshotRefs,
   type CliExecInvocationKind,
   type CliExecJobPayload,
@@ -61,6 +62,7 @@ import {
 import { runInSandbox, finalSandboxEnvironmentNames } from '../../sandbox/sandbox-runner.js';
 import { assertMounts } from '../../benchmark/resource-guards.js';
 import { createUnlessSuperseded } from '../../sandbox/cli-sandbox-fence.js';
+import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import { getDb } from '../../db.js';
 import {
   publishCliChunk,
@@ -624,15 +626,30 @@ export async function executeByKind(
           appReach,
           payload.invocationId ? makeSteerableClearer(db, payload.invocationId) : undefined,
           {
-            onMcpStartFailed:
-              providerRow && mcp.serenaDeclared
-                ? (server) => {
-                    if (server !== 'haive-serena') return;
+            onMcpStartFailed: providerRow
+              ? (server) => {
+                  if (server === 'haive-serena') {
+                    if (!mcp.serenaDeclared) return;
                     void recordNavigationEvent(db, payload.taskId, 'navigation.start_failed', {
                       provider: providerRow.name as CliProviderName,
                     });
+                    return;
                   }
-                : undefined,
+                  const { taskStepId, invocationId } = payload;
+                  if (!taskStepId || !invocationId) return;
+                  const label = getCliProviderMetadata(
+                    providerRow.name as CliProviderName,
+                  ).displayName;
+                  // The name comes from a repository's MCP config, so it is bounded.
+                  const note =
+                    server === null
+                      ? `${label} reported MCP issues in a run of this step; one of its MCP servers may not have started.`
+                      : `The MCP server "${server.slice(0, 80)}" did not start for ${label} in a run of this step, so that run did not have its tools.`;
+                  appendInvocationStepWarning(db, invocationId, taskStepId, note).catch((err) => {
+                    log.warn({ err, invocationId }, 'could not add the MCP step warning');
+                  });
+                }
+              : undefined,
           },
         );
       } finally {
@@ -716,7 +733,7 @@ export async function executeCliSpec(
    *  and optional for the same reason as `appReach`. */
   onSteeringUnavailable?: () => Promise<void>,
   options: Pick<PreparedInvocation, 'fallbackPolicy' | 'signal'> & {
-    onMcpStartFailed?: (server: string) => void;
+    onMcpStartFailed?: (server: string | null) => void;
   } = {},
 ): Promise<ExecutionOutcome> {
   const { onMcpStartFailed, ...prepared } = options;
