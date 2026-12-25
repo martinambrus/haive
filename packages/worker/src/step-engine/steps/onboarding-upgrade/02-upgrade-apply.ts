@@ -39,15 +39,17 @@ import {
   type FormSchema,
 } from '@haive/shared';
 import {
+  claimFileName,
   isRtkChoiceRecorded,
   namesGitData,
+  PROJECT_STATE_DIR,
   rtkLeftoversToRemove,
   sameValue,
   readRenderContextColumn,
   recordedCliTargets,
   recoverCliMembership,
 } from '@haive/shared/project-state';
-import type { StepDefinition } from '../../step-definition.js';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
 import {
   updateApplicableTemplateIds,
   type TemplateRenderContext,
@@ -59,7 +61,13 @@ import {
   retireLegacyMirrors,
   toolingOutsideRecord,
 } from '../../_retire-install-manifest.js';
-import { diskHashes, recordAppliedPath } from '../onboarding/_stage-record.js';
+import {
+  diskHashes,
+  loadAppliedPaths,
+  loadRestoredPaths,
+  recordAppliedPath,
+  recordRestoredPath,
+} from '../onboarding/_stage-record.js';
 import { loadLiveArtifacts, unionExpandedFor } from '../../_upgrade-render.js';
 import {
   failIfCheckoutUnavailable,
@@ -87,6 +95,8 @@ import {
   RTK_BLOCK_RECORD,
   RTK_BLOCK_RESTORE_RECORD,
   stripRtkBlocks,
+  takeOutRestoredRtkBlock,
+  withoutRtkBlocks,
   type RulesImportStubOutcome,
 } from '../onboarding/_rules-files.js';
 import { buildRtkAwarenessBlock, withoutRtkHookEntry } from '../onboarding/_rtk-templates.js';
@@ -97,8 +107,24 @@ import {
   type UpgradePlanOutput,
   type UpgradePlanEntry,
 } from './01-upgrade-plan.js';
+import { putBackOverwritten, restoreRemoved } from './_restore.js';
+import {
+  choiceFor,
+  choiceKey,
+  forgetRemoval,
+  loadChoices,
+  loadRenders,
+  loadRetired,
+  recordChoice,
+  recordRetired,
+  type AppliedChoice,
+  type ChoiceRecord,
+} from './_retry-choices.js';
 
 const RESTORE_RTK_BLOCK_FIELD = 'restoreRtkBlock';
+
+/** The template id and kind of the record of a row a Keep moved; no manifest item has it. */
+const KEPT_ROW_RECORD = 'upgrade-kept-row';
 
 /** One per Haive file 02 removes, so a retry that finds it gone knows this task removed it. */
 export const HAIVE_FILE_RETIRED_EVENT = 'upgrade.haive_file_retired';
@@ -232,6 +258,36 @@ export function rtkHookStripPreview(entry: UpgradePlanEntry): string | null {
   return withoutRtkHookEntry(entry.templateId, entry.currentContent);
 }
 
+// 02 deletes a file only while it holds the bytes its row records, so deletion is offered for
+// those and for a path already gone, as the banner counts them. 01 stores a rules region already
+// cut out of AGENTS.md.
+function removes(e: UpgradePlanEntry): boolean {
+  return deletableClaim(
+    e.currentContent === null ? { kind: 'absent' } : { kind: 'text', text: e.currentContent },
+    { templateId: e.templateId, writtenHash: e.baselineWrittenHash ?? '' },
+    { regionExtracted: true },
+  );
+}
+
+/** Whether the form lets the person make this choice for the entry, and so take it back. */
+function offers(e: UpgradePlanEntry, choice: AppliedChoice): boolean {
+  if (e.unread !== undefined) return false;
+  switch (choice) {
+    case 'apply':
+      return ['clean_update', 'new_artifact', 'user_deleted', 'conflict'].includes(e.bucket);
+    case 'keep':
+      return e.bucket === 'conflict';
+    case 'delete':
+      return e.bucket === 'obsolete' && rtkHookStripPreview(e) === null && removes(e);
+    case 'strip':
+      return rtkHookStripPreview(e) !== null;
+    case 'untrack':
+      return (
+        e.bucket === 'obsolete' && !e.templateId.startsWith('custom.') && e.liveArtifactId !== null
+      );
+  }
+}
+
 /** Resolve a candidate `bundle_item_id` to either the live row's id or null.
  *  The bundle_item_id column is FK-enforced; templateIds may reference items
  *  that have since been deleted (e.g. user replaced the source ZIP). Use this
@@ -307,19 +363,24 @@ export type Removal =
   | { outcome: 'kept'; refusal: string };
 
 /** Remove the file at `rel`, or the rules region alone, only while it holds `writtenHash`, judged on
- *  the bytes removed: a row alone proves nothing, since 12 records one for a file 07 skipped. */
+ *  the bytes removed: a row alone proves nothing, since 12 records one for a file 07 skipped. With
+ *  `exact` (hashes of raw bytes) `writtenHash` is not read, and a save differing only in line
+ *  endings or blank lines stays. */
 export async function removeIfHaives(
   repoPath: string,
   rel: string,
   entry: { diskPath: string; templateKind: string; fileCreated?: boolean },
   writtenHash: string | null | undefined,
+  exact?: ReadonlySet<string>,
 ): Promise<Removal> {
   let judged = false;
   let undecodable = false;
   const haives = (text: string) => {
     judged = true;
-    return sha256Hex(normalizeContent(text)) === writtenHash;
+    return exact ? exact.has(sha256Hex(text)) : sha256Hex(normalizeContent(text)) === writtenHash;
   };
+  /** Whether a file left without its region holds nothing of the person's. */
+  const emptied = (rest: string) => (exact ? rest === '' || rest === '\n' : rest.trim() === '');
   const kept = (): Removal => ({
     outcome: 'kept',
     refusal: undecodable
@@ -365,7 +426,7 @@ export async function removeIfHaives(
           return (
             region !== null &&
             haives(region) &&
-            upsertRegion(current, '', CLI_RULES_START, CLI_RULES_END).trim() === ''
+            emptied(upsertRegion(current, '', CLI_RULES_START, CLI_RULES_END))
           );
         },
         cap,
@@ -470,6 +531,9 @@ export interface UpgradeApplyOutput {
   /** Updates offered ticked that the person left out; 03 does not stage an earlier attempt's
    *  write of them. Optional likewise. */
   untickedPaths?: string[];
+  /** Files something was put back into that still hold a change of this upgrade, which 03 therefore
+   *  leaves out and names. */
+  heldBackPaths?: string[];
   /** Every path this run wrote where nothing stood (no file, or for the rules region no region),
    *  with the live row it retired there, so a rollback puts the absence back. Optional likewise. */
   createdPaths?: CreatedPath[];
@@ -527,6 +591,307 @@ async function resolvePlanFromStep(ctx: {
   return plan;
 }
 
+/** The plan, and what earlier attempts of this step applied of it. */
+export interface UpgradeApplyDetect extends UpgradePlanOutput {
+  appliedEarlier?: Record<string, AppliedChoice>;
+  rtkRestoreApplied?: boolean;
+}
+
+/** The bytes an apply leaves at the entry's path: for a rules region, what upsertRegion actually
+ *  leaves between the markers. */
+function renderAsWritten(templateKind: string, newContent: string): string {
+  if (templateKind !== CLI_RULES_TEMPLATE_KIND) return newContent;
+  const file = upsertRegion('', newContent, CLI_RULES_START, CLI_RULES_END);
+  return extractRegion(file, CLI_RULES_START, CLI_RULES_END) ?? newContent;
+}
+
+/** The records this task's attempts of this step left, oldest first. */
+function loadTaskRecords(db: Database, taskId: string) {
+  return db
+    .select({
+      id: schema.onboardingArtifacts.id,
+      diskPath: schema.onboardingArtifacts.diskPath,
+      templateId: schema.onboardingArtifacts.templateId,
+      templateKind: schema.onboardingArtifacts.templateKind,
+      writtenContent: schema.onboardingArtifacts.writtenContent,
+      lastObservedDiskHash: schema.onboardingArtifacts.lastObservedDiskHash,
+      supersededAt: schema.onboardingArtifacts.supersededAt,
+    })
+    .from(schema.onboardingArtifacts)
+    .where(
+      and(
+        eq(schema.onboardingArtifacts.taskId, taskId),
+        eq(schema.onboardingArtifacts.sourceStepId, '02-upgrade-apply'),
+        eq(schema.onboardingArtifacts.source, 'backfill'),
+        isNotNull(schema.onboardingArtifacts.supersededAt),
+      ),
+    )
+    .orderBy(asc(schema.onboardingArtifacts.generatedAt));
+}
+
+type TaskRecord = Awaited<ReturnType<typeof loadTaskRecords>>[number];
+
+const isRtkBlockRecord = (r: TaskRecord) =>
+  r.templateKind === RTK_BLOCK_RECORD || r.templateKind === RTK_BLOCK_RESTORE_RECORD;
+
+/** The newest record of a path holding what stood before the upgrade: a later attempt also
+ *  records the render it replaces. */
+function preimageOf(
+  records: readonly TaskRecord[],
+  key: string,
+  renders: ReadonlySet<string>,
+): TaskRecord | undefined {
+  return records
+    .filter(
+      (r) =>
+        choiceKey(r) === key &&
+        (r.lastObservedDiskHash === null ||
+          r.writtenContent === null ||
+          !renders.has(sha256Hex(r.writtenContent))),
+    )
+    .at(-1);
+}
+
+async function textAt(repoPath: string, rel: string): Promise<string | null> {
+  const read = await readUpgradeFile(repoPath, rel);
+  return read.kind === 'text' ? read.text : null;
+}
+
+/** This task's RTK strip and restore records that describe their file as it stands, or as the task's
+ *  own last write left it with the block still as Haive left it (gone, or unedited). */
+async function standingRtkRecords(ctx: StepContext): Promise<TaskRecord[]> {
+  const records = (await loadTaskRecords(ctx.db, ctx.taskId)).filter(isRtkBlockRecord);
+  const applied = records.length > 0 ? await loadAppliedPaths(ctx.db, ctx.taskId) : new Map();
+  const standing: TaskRecord[] = [];
+  for (const record of records) {
+    const text = await textAt(ctx.repoPath, record.diskPath);
+    if (text === null) continue;
+    const blocks = withoutRtkBlocks(text)?.blocks ?? [];
+    const blockAsLeft =
+      record.templateKind === RTK_BLOCK_RECORD
+        ? blocks.length === 0
+        : blocks.length === 1 && blocks[0]!.trim() === buildRtkAwarenessBlock().trim();
+    if (
+      sha256Hex(normalizeContent(text)) === record.lastObservedDiskHash ||
+      (blockAsLeft && sha256Hex(text) === applied.get(record.diskPath))
+    ) {
+      standing.push(record);
+    }
+  }
+  return standing;
+}
+
+/** The upgrade changed a file an RTK record describes: the record follows, so a rollback and a
+ *  retry still read it as standing. */
+async function followRtkRecords(ctx: StepContext, standing: TaskRecord[]): Promise<void> {
+  for (const record of standing) {
+    const text = await textAt(ctx.repoPath, record.diskPath);
+    if (text === null) continue;
+    const hash = sha256Hex(normalizeContent(text));
+    if (hash === record.lastObservedDiskHash) continue;
+    let before: string;
+    if (record.templateKind === RTK_BLOCK_RECORD) {
+      const blocks = (withoutRtkBlocks(record.writtenContent ?? '')?.blocks ?? []).join('');
+      const sep = text.length === 0 || text.endsWith('\n') ? '' : '\n';
+      before = `${text}${sep}${blocks}`;
+    } else {
+      before = withoutRtkBlocks(text)?.text ?? text;
+    }
+    const beforeHash = sha256Hex(normalizeContent(before));
+    await ctx.db
+      .update(schema.onboardingArtifacts)
+      .set({
+        writtenContent: before,
+        writtenHash: beforeHash,
+        templateContentHash: beforeHash,
+        lastObservedDiskHash: hash,
+      })
+      .where(eq(schema.onboardingArtifacts.id, record.id));
+  }
+}
+
+/** Put the disk back to what stood before the attempt that made `prior`. A refusal is a warning. */
+async function undoOnDisk(
+  ctx: StepContext,
+  entry: UpgradePlanEntry,
+  prior: ChoiceRecord,
+  record: TaskRecord | undefined,
+  renders: ReadonlySet<string>,
+  warnings: string[],
+): Promise<void> {
+  const choice = prior.choice;
+  if (choice === 'untrack' || choice === 'keep') return;
+  if (choice === 'apply' && !record) return;
+  const notBack = (why: string) => warnings.push(`did not put back ${entry.diskPath}: ${why}`);
+  const rel = safeDiskRel(entry.diskPath);
+  if (rel === null) {
+    notBack('not a path inside the repository');
+    return;
+  }
+  const rules = entry.templateKind === CLI_RULES_TEMPLATE_KIND;
+
+  if (choice === 'delete') {
+    if (record?.writtenContent == null) {
+      const now = await pathContent(ctx.repoPath, rel, entry.templateKind).catch(() => undefined);
+      if (now === null) return;
+      notBack('there is no record of what was removed');
+      return;
+    }
+    const back = await restoreRemoved(
+      ctx.repoPath,
+      rel,
+      entry.templateKind,
+      record.writtenContent,
+      prior.regionAt,
+    );
+    if (back !== 'restored') notBack('something else is there now, or it cannot be read');
+    return;
+  }
+
+  if (choice === 'strip') {
+    const before = record?.writtenContent ?? entry.currentContent;
+    const after = before === null ? null : withoutRtkHookEntry(entry.templateId, before);
+    if (before === null || after === null) {
+      notBack('there is no record of what was there');
+      return;
+    }
+    let same = false;
+    let result;
+    try {
+      result = await rewriteFileIfNoFollow(
+        ctx.repoPath,
+        rel,
+        (data) => {
+          const current = decodeUtf8Strict(data);
+          same = current === before;
+          return current === after ? Buffer.from(before, 'utf8') : null;
+        },
+        { maxBytes: RULES_FILE_READ_CAP },
+      );
+    } catch (err) {
+      if (!(err instanceof ParkedFileError)) throw err;
+      notBack(err.message);
+      return;
+    }
+    if (result !== 'rewritten' && !same) notBack('it changed after the upgrade');
+    return;
+  }
+
+  if (!record || renders.size === 0) return;
+  if (record.lastObservedDiskHash === null) {
+    // A marker: nothing stood here before the write.
+    const removal = await removeIfHaives(
+      ctx.repoPath,
+      rel,
+      {
+        diskPath: entry.diskPath,
+        templateKind: entry.templateKind,
+        fileCreated: record.writtenContent === null,
+      },
+      null,
+      renders,
+    );
+    if (removal.outcome === 'kept') warnings.push(removal.refusal);
+    return;
+  }
+  const restore = record.writtenContent;
+  if (restore === null) return;
+  const read = await readUpgradeFile(ctx.repoPath, rel);
+  if (read.kind === 'unread') {
+    // Failing keeps the record, which is all that holds the old bytes.
+    throw new Error(
+      `could not put back ${entry.diskPath} (${unreadWording(read.reason)}); retry once it can be read`,
+    );
+  }
+  try {
+    const { restored, seen } = await putBackOverwritten(ctx.repoPath, rel, {
+      rules,
+      renders,
+      restore,
+    });
+    if (!restored && seen?.content !== restore) notBack('it changed after the upgrade');
+  } catch (err) {
+    if (!(err instanceof ParkedFileError)) throw err;
+    notBack(err.message);
+  }
+}
+
+/** Put the rows back: this attempt's rows at the path retired, the one it retired live again, and
+ *  what a Keep moved restored from its record. */
+async function undoRows(
+  tx: DbTx,
+  ctx: StepContext,
+  repositoryId: string,
+  entry: UpgradePlanEntry,
+  prior: ChoiceRecord,
+): Promise<void> {
+  const retired = await loadRetired(tx, ctx.taskId);
+  const rows = schema.onboardingArtifacts;
+  const now = new Date();
+  await tx
+    .update(rows)
+    .set({ supersededAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(rows.taskId, ctx.taskId),
+        eq(rows.sourceStepId, '02-upgrade-apply'),
+        eq(rows.repositoryId, repositoryId),
+        eq(rows.diskPath, entry.diskPath),
+        eq(rows.templateId, entry.templateId),
+        isNull(rows.supersededAt),
+      ),
+    );
+  const at = await tx
+    .select({
+      id: rows.id,
+      templateId: rows.templateId,
+      supersededAt: rows.supersededAt,
+      taskId: rows.taskId,
+      sourceStepId: rows.sourceStepId,
+      source: rows.source,
+    })
+    .from(rows)
+    .where(and(eq(rows.repositoryId, repositoryId), eq(rows.diskPath, entry.diskPath)));
+  if (!at.some((r) => r.supersededAt === null)) {
+    const ours = at.filter((r) => retired.has(r.id));
+    const planned = at.find((r) => r.id === entry.liveArtifactId);
+    // This task's own upgrade row describes the write being taken back.
+    const ownWrite =
+      planned?.taskId === ctx.taskId &&
+      planned.sourceStepId === '02-upgrade-apply' &&
+      planned.source === 'upgrade';
+    const back =
+      // An untrack left the file alone, so the row the plan saw still describes it.
+      (prior.choice === 'untrack' ? planned : undefined) ??
+      ours.find((r) => r.id === entry.liveArtifactId) ??
+      ours.find((r) => r.templateId === entry.templateId) ??
+      // An attempt made before retired rows were recorded.
+      (ownWrite ? undefined : planned);
+    if (back) {
+      await tx.update(rows).set({ supersededAt: null, updatedAt: now }).where(eq(rows.id, back.id));
+    }
+  }
+  if (prior.choice !== 'keep' || !prior.row) return;
+  const [kept] = await tx
+    .select({
+      templateContentHash: rows.templateContentHash,
+      templateSchemaVersion: rows.templateSchemaVersion,
+      writtenHash: rows.writtenHash,
+      writtenContent: rows.writtenContent,
+      lastObservedDiskHash: rows.lastObservedDiskHash,
+      userModified: rows.userModified,
+      bundleItemId: rows.bundleItemId,
+    })
+    .from(rows)
+    .where(eq(rows.id, prior.row.recordId));
+  if (!kept) return;
+  await tx
+    .update(rows)
+    .set({ ...kept, templateId: prior.row.templateId, updatedAt: now })
+    .where(eq(rows.id, prior.row.id));
+  await tx.delete(rows).where(eq(rows.id, prior.row.recordId));
+}
+
 function groupEntriesForForm(entries: UpgradePlanEntry[]): {
   adopted: UpgradePlanEntry[];
   cleanUpdates: UpgradePlanEntry[];
@@ -552,7 +917,7 @@ function groupEntriesForForm(entries: UpgradePlanEntry[]): {
   };
 }
 
-export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOutput> = {
+export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOutput> = {
   metadata: {
     id: '02-upgrade-apply',
     workflowType: 'onboarding_upgrade',
@@ -567,8 +932,18 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     return shouldRunUpgrade(ctx);
   },
 
-  async detect(ctx): Promise<UpgradePlanOutput> {
-    return resolvePlanFromStep({ db: ctx.db, taskId: ctx.taskId });
+  async detect(ctx): Promise<UpgradeApplyDetect> {
+    const plan = await resolvePlanFromStep({ db: ctx.db, taskId: ctx.taskId });
+    const choices = await loadChoices(ctx.db, ctx.taskId);
+    const appliedEarlier: Record<string, AppliedChoice> = {};
+    for (const entry of plan.entries) {
+      const choice = choiceFor(choices, entry)?.choice;
+      if (choice && offers(entry, choice)) appliedEarlier[entry.entryId] = choice;
+    }
+    const rtkRestoreApplied = (await loadTaskRecords(ctx.db, ctx.taskId)).some(
+      (r) => r.templateKind === RTK_BLOCK_RESTORE_RECORD && r.diskPath === RTK_BLOCK_HOME,
+    );
+    return { ...plan, appliedEarlier, rtkRestoreApplied };
   },
 
   form(_ctx, detected): FormSchema | null {
@@ -583,6 +958,9 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       unread,
     } = groupEntriesForForm(detected.entries);
     const fields: FormSchema['fields'] = [];
+    const earlier = detected.appliedEarlier ?? {};
+    const appliedAs = (entries: UpgradePlanEntry[], choice: AppliedChoice) =>
+      entries.filter((e) => earlier[e.entryId] === choice).map((e) => e.entryId);
 
     const toOptions = (
       entries: UpgradePlanEntry[],
@@ -649,7 +1027,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         label: 'Reinstate deleted files',
         description: `${userDeleted.length} artifact(s) you had installed are missing from disk.`,
         options: toOptions(userDeleted),
-        defaults: [],
+        defaults: appliedAs(userDeleted, 'apply'),
       });
     }
     for (const c of conflicts) {
@@ -674,23 +1052,19 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
           { value: 'keep_ours', label: 'Keep my edits (do not update)' },
           { value: 'skip', label: 'Skip (re-prompt on next upgrade)' },
         ],
-        default: 'skip',
+        default:
+          earlier[c.entryId] === 'apply'
+            ? 'apply_theirs'
+            : earlier[c.entryId] === 'keep'
+              ? 'keep_ours'
+              : 'skip',
       });
     }
     const strippable = obsolete.flatMap((e) => {
       const stripped = rtkHookStripPreview(e);
       return stripped === null ? [] : [{ entry: e, stripped }];
     });
-    // 02 deletes a file only while it holds the bytes its row records, so deletion is offered for
-    // those and for a path already gone, as the banner counts them. 01 stores a rules region already
-    // cut out of AGENTS.md.
-    const removes = (e: UpgradePlanEntry) =>
-      deletableClaim(
-        e.currentContent === null ? { kind: 'absent' } : { kind: 'text', text: e.currentContent },
-        { templateId: e.templateId, writtenHash: e.baselineWrittenHash ?? '' },
-        { regionExtracted: true },
-      );
-    const removable = obsolete.filter((e) => !strippable.some((s) => s.entry === e) && removes(e));
+    const removable = obsolete.filter((e) => offers(e, 'delete'));
     if (removable.length > 0) {
       fields.push({
         type: 'multi-select',
@@ -698,12 +1072,10 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         label: 'Delete obsolete files',
         description: `${removable.length} artifact(s) Haive no longer manages. Select to remove from disk.`,
         options: toOptions(removable),
-        defaults: [],
+        defaults: appliedAs(removable, 'delete'),
       });
     }
-    const keepable = obsolete.filter(
-      (e) => !e.templateId.startsWith('custom.') && e.liveArtifactId !== null,
-    );
+    const keepable = obsolete.filter((e) => offers(e, 'untrack'));
     if (keepable.length > 0) {
       fields.push({
         type: 'multi-select',
@@ -716,7 +1088,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         options: toOptions(keepable, (e) =>
           removes(e) ? null : `Not offered for deletion: ${NOT_WHAT_HAIVE_WROTE}.`,
         ),
-        defaults: [],
+        defaults: appliedAs(keepable, 'untrack'),
       });
     }
     if (strippable.length > 0) {
@@ -739,7 +1111,10 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             editable: false,
           },
         })),
-        defaults: [],
+        defaults: appliedAs(
+          strippable.map((s) => s.entry),
+          'strip',
+        ),
       });
     }
     const missingImports = detected.missingRulesImports ?? [];
@@ -784,11 +1159,26 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         id: RESTORE_RTK_BLOCK_FIELD,
         label: `Put the RTK block back into \`${RTK_BLOCK_HOME}\``,
         description: 'RTK is on again, and an earlier upgrade took the block out.',
-        default: false,
+        default: detected.rtkRestoreApplied === true,
       });
     }
 
     if (fields.length === 0) return null;
+    const offered = [...userDeleted, ...conflicts, ...obsolete, ...cleanUpdates, ...newArtifacts];
+    if (
+      offered.some((e) => earlier[e.entryId] !== undefined) ||
+      (detected.rtkRestoreApplied === true && fields.some((f) => f.id === RESTORE_RTK_BLOCK_FIELD))
+    ) {
+      fields.unshift({
+        type: 'note',
+        id: 'appliedEarlierNote',
+        label: 'Applied by an earlier attempt',
+        body:
+          'An earlier attempt of this step applied some of these, so they start selected. ' +
+          'Unselecting one puts back what was there before the upgrade.',
+        variant: 'info',
+      });
+    }
     if (adopted.length > 0) {
       fields.push({
         type: 'note',
@@ -979,6 +1369,9 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     const deletedPaths: string[] = [];
     /** Updates the person unticked: 03 leaves out what an earlier attempt wrote there. */
     const untickedPaths: string[] = [];
+    const leaveOut = (diskPath: string) => {
+      if (!untickedPaths.includes(diskPath)) untickedPaths.push(diskPath);
+    };
     // Kept in events too: a Retry finds these files current and reports writing none of them.
     const notePaths = async (written: string[], removed: string[] = []): Promise<void> => {
       for (const rel of written) {
@@ -990,6 +1383,13 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         deletedPaths.push(rel);
         await recordAppliedPath(ctx, rel, null);
       }
+    };
+    // An earlier attempt's change, listed again without a write. Never over a put-back: the file may
+    // then hold edits the person has not committed, and only a write puts it in the commit again.
+    const heldBackPaths: string[] = [];
+    const noteStanding = async (rel: string): Promise<void> => {
+      if (!(await loadRestoredPaths(ctx.db, ctx.taskId)).has(rel)) await notePaths([rel]);
+      else if (!heldBackPaths.includes(rel)) heldBackPaths.push(rel);
     };
     const created: {
       diskPath: string;
@@ -1004,8 +1404,6 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     // Rows whose file is left alone, which a rollback puts back.
     const untrackedRowIds: string[] = [];
     const rowsToInsert: (typeof schema.onboardingArtifacts.$inferInsert)[] = [];
-    // Superseded baselines of what a hook strip replaced.
-    const baselineRows: (typeof schema.onboardingArtifacts.$inferInsert)[] = [];
     // Live rows whose conflict was answered "Keep my edits", moved to the version declined.
     const keptInPlace: {
       id: string;
@@ -1020,50 +1418,105 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     // is settled, so a later failure of the apply cannot leave it for another retry to restore.
     // Every one of this task's records for the path goes, not only the newest: an older one would be
     // the newest the next retry finds.
+    const preimagesOf = (entry: { templateId: string; diskPath: string }) =>
+      and(
+        eq(schema.onboardingArtifacts.taskId, ctx.taskId),
+        eq(schema.onboardingArtifacts.sourceStepId, '02-upgrade-apply'),
+        eq(schema.onboardingArtifacts.source, 'backfill'),
+        isNotNull(schema.onboardingArtifacts.supersededAt),
+        eq(schema.onboardingArtifacts.templateId, entry.templateId),
+        eq(schema.onboardingArtifacts.diskPath, entry.diskPath),
+      );
     const spendPreimages = (entry: { templateId: string; diskPath: string }) =>
-      ctx.db
-        .delete(schema.onboardingArtifacts)
-        .where(
-          and(
-            eq(schema.onboardingArtifacts.taskId, ctx.taskId),
-            eq(schema.onboardingArtifacts.sourceStepId, '02-upgrade-apply'),
-            eq(schema.onboardingArtifacts.source, 'backfill'),
-            isNotNull(schema.onboardingArtifacts.supersededAt),
-            eq(schema.onboardingArtifacts.templateId, entry.templateId),
-            eq(schema.onboardingArtifacts.diskPath, entry.diskPath),
-          ),
+      ctx.db.delete(schema.onboardingArtifacts).where(preimagesOf(entry));
+    // Kept, and not read as pre-images again, where they may still hold the only copy.
+    const shelvePreimages = (
+      entry: { templateId: string; diskPath: string },
+      db: Database | DbTx = ctx.db,
+    ) =>
+      db.update(schema.onboardingArtifacts).set({ source: 'rollback' }).where(preimagesOf(entry));
+    const selections: ApplySelections = {
+      selectedUpdates,
+      selectedNew,
+      selectedReinstate,
+      selectedObsoleteRemovals,
+      selectedRtkHookStrips,
+      selectedObsoleteUntracks,
+      conflictChoices,
+    };
+
+    // What an earlier attempt applied and this one leaves unselected goes back first, so the
+    // records read below are what still stands.
+    const choices = await loadChoices(ctx.db, ctx.taskId);
+    const renders = await loadRenders(ctx.db, ctx.taskId);
+    const rtkRecords = await standingRtkRecords(ctx);
+    // What an attempt that failed part-way wrote after a record is followed before it is read.
+    await followRtkRecords(ctx, rtkRecords);
+    if (
+      (plan.rtkBlockRestorable ?? []).includes(RTK_BLOCK_HOME) &&
+      values[RESTORE_RTK_BLOCK_FIELD] !== true
+    ) {
+      const restored = (await loadTaskRecords(ctx.db, ctx.taskId))
+        .filter((r) => r.templateKind === RTK_BLOCK_RESTORE_RECORD && r.diskPath === RTK_BLOCK_HOME)
+        .at(-1);
+      if (restored) {
+        await recordRestoredPath(ctx, RTK_BLOCK_HOME);
+        const out = await takeOutRestoredRtkBlock(
+          ctx.repoPath,
+          RTK_BLOCK_HOME,
+          restored.writtenContent ?? '',
+          restored.lastObservedDiskHash ?? '',
         );
+        if (out.outcome === 'kept' || out.outcome === 'absent') {
+          const why = out.outcome === 'kept' ? out.reason : 'it was removed';
+          warnings.push(`did not take the RTK block out of ${RTK_BLOCK_HOME}: ${why}`);
+        }
+        const records = { templateId: RTK_BLOCK_RESTORE_RECORD, diskPath: RTK_BLOCK_HOME };
+        await (out.outcome === 'kept' ? shelvePreimages(records) : spendPreimages(records));
+      }
+    }
+    for (const entry of [...plan.entries].reverse()) {
+      const prior = choiceFor(choices, entry);
+      if (!prior?.choice || !offers(entry, prior.choice)) continue;
+      const action = classifyApplyAction(entry, plan.entries, selections);
+      // The keep branch puts an overwrite back itself.
+      if (action === prior.choice || (prior.choice === 'apply' && action === 'keep')) continue;
+      const written = renders.get(choiceKey(entry)) ?? new Set<string>();
+      const record = preimageOf(
+        await loadTaskRecords(ctx.db, ctx.taskId),
+        choiceKey(entry),
+        prior.choice === 'apply' ? written : new Set(),
+      );
+      // An untrack or a Keep taken back changes no file.
+      if (prior.choice !== 'untrack' && prior.choice !== 'keep') {
+        await recordRestoredPath(ctx, safeDiskRel(entry.diskPath) ?? entry.diskPath);
+      }
+      await undoOnDisk(ctx, entry, prior, record, written, warnings);
+      if (prior.choice === 'delete' || prior.choice === 'untrack') {
+        await forgetRemoval(ctx, `${PROJECT_STATE_DIR}/${claimFileName(entry.diskPath)}`);
+      }
+      // One commit: a choice left standing over rows already put back would be re-submitted
+      // against a Keep record that is gone.
+      await ctx.db.transaction(async (tx) => {
+        await undoRows(tx, ctx, plan.repositoryId, entry, prior);
+        // Set aside rather than deleted, since one may hold the only copy of something. An untrack
+        // or a Keep taken back consumed none.
+        if (prior.choice !== 'untrack' && prior.choice !== 'keep') {
+          await shelvePreimages(entry, tx);
+        }
+        const { templateId, diskPath, bucket } = entry;
+        await recordChoice(ctx, { templateId, diskPath, bucket, choice: null }, tx);
+      });
+      choices.delete(choiceKey(entry));
+      leaveOut(entry.diskPath);
+    }
+
     // An attempt that failed part-way leaves its records, and a path it rewrote no longer shows
     // what stood there, so a retry takes the newest record of each path from them.
-    const earlierRecords = new Map<
-      string,
-      {
-        id: string;
-        writtenContent: string | null;
-        lastObservedDiskHash: string | null;
-        supersededAt: Date | null;
-      }
-    >();
-    for (const r of await ctx.db
-      .select({
-        id: schema.onboardingArtifacts.id,
-        diskPath: schema.onboardingArtifacts.diskPath,
-        templateId: schema.onboardingArtifacts.templateId,
-        writtenContent: schema.onboardingArtifacts.writtenContent,
-        lastObservedDiskHash: schema.onboardingArtifacts.lastObservedDiskHash,
-        supersededAt: schema.onboardingArtifacts.supersededAt,
-      })
-      .from(schema.onboardingArtifacts)
-      .where(
-        and(
-          eq(schema.onboardingArtifacts.taskId, ctx.taskId),
-          eq(schema.onboardingArtifacts.sourceStepId, '02-upgrade-apply'),
-          eq(schema.onboardingArtifacts.source, 'backfill'),
-          isNotNull(schema.onboardingArtifacts.supersededAt),
-        ),
-      )
-      .orderBy(asc(schema.onboardingArtifacts.generatedAt))) {
-      earlierRecords.set(`${r.templateId}\n${r.diskPath}`, r);
+    const earlierRecords = new Map<string, TaskRecord>();
+    const taskRecords = await loadTaskRecords(ctx.db, ctx.taskId);
+    for (const r of taskRecords) {
+      earlierRecords.set(choiceKey(r), r);
     }
     // The rows the plan saw live: a path still holding what its row records is recorded as that row.
     const planLiveIds = plan.entries.flatMap((e) =>
@@ -1118,16 +1571,6 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       for (const row of found) liveBundleItemIds.add(row.id);
     }
 
-    const selections: ApplySelections = {
-      selectedUpdates,
-      selectedNew,
-      selectedReinstate,
-      selectedObsoleteRemovals,
-      selectedRtkHookStrips,
-      selectedObsoleteUntracks,
-      conflictChoices,
-    };
-
     for (const entry of plan.entries) {
       const action = classifyApplyAction(entry, plan.entries, selections);
       // These are offered ticked, so unticked was a choice.
@@ -1136,8 +1579,26 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         entry.unread === undefined &&
         (entry.bucket === 'clean_update' || entry.bucket === 'new_artifact')
       ) {
-        untickedPaths.push(entry.diskPath);
+        leaveOut(entry.diskPath);
       }
+      const prior = choiceFor(choices, entry);
+      /** Written ahead of the change it names, so a failed attempt leaves it. */
+      const chose = (
+        choice: AppliedChoice | null,
+        more: Pick<ChoiceRecord, 'regionAt' | 'row' | 'wrote'> = {},
+      ) =>
+        recordChoice(ctx, {
+          templateId: entry.templateId,
+          diskPath: entry.diskPath,
+          bucket: entry.bucket,
+          choice,
+          ...more,
+        });
+      /** Ahead of a write, with the hash of what it will write. */
+      const choseApply = (newContent: string) =>
+        chose('apply', { wrote: sha256Hex(renderAsWritten(entry.templateKind, newContent)) });
+      /** For a branch that ends having done nothing: an earlier attempt's same pick still stands. */
+      const unchose = () => (prior?.choice === action ? recordChoice(ctx, prior) : chose(null));
       const artifactRow = (record: ArtifactRecord, source: 'upgrade' | 'backfill') => ({
         userId: ctx.userId,
         repositoryId: plan.repositoryId,
@@ -1153,10 +1614,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         haiveVersion,
         bundleItemId: resolveBundleItemId(entry.templateId, liveBundleItemIds),
       });
-      // What a path holds that its row does not record (no row, or bytes edited since) is kept as
-      // a superseded baseline before it is replaced, so a rollback of this upgrade restores it.
-      const baseline = (prior: ArtifactRecord) => baselineRows.push(artifactRow(prior, 'backfill'));
-      const key = `${entry.templateId}\n${entry.diskPath}`;
+      const key = choiceKey(entry);
       /** Records what stands at the path, in its own statement ahead of the write so a failed attempt
        *  leaves it; a retry finding the render an earlier attempt wrote takes that attempt's record. */
       const recordBeforeWrite = async (standing: Standing, render: string) => {
@@ -1293,91 +1751,68 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         // the next upgrade offers only a newer one. An untracked path gets a row claiming nothing.
         skippedCount += 1;
         const rel = safeDiskRel(entry.diskPath);
+        // The current render too: an attempt that recorded no choice wrote that one.
+        const ours = new Set(renders.get(choiceKey(entry)));
+        if (entry.newContent) {
+          ours.add(sha256Hex(renderAsWritten(entry.templateKind, entry.newContent)));
+        }
+        const earlier = preimageOf(taskRecords, key, ours);
         let kept: { content: string; hash: string } | null = null;
         try {
           kept = rel === null ? null : await pathContent(ctx.repoPath, rel, entry.templateKind);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           // The person's edits live only in this task's pre-image: failing keeps them for a Retry.
-          if (earlierRecords.get(key)?.lastObservedDiskHash) {
+          if (earlier?.lastObservedDiskHash) {
             throw new Error(
               `could not read ${entry.diskPath} to put back the edits kept there (${msg}); retry once it can be read`,
             );
           }
           warnings.push(`did not record keeping ${entry.diskPath}: ${msg}`);
+          await unchose();
           continue;
         }
         if (kept === null) {
           // The failed attempt's write is gone from the path, so nothing may restore over it later.
-          const gone = earlierRecords.get(key);
-          if (gone?.lastObservedDiskHash) await spendPreimages(entry);
+          if (earlier?.lastObservedDiskHash) await spendPreimages(entry);
+          await unchose();
           continue;
         }
-        if (!entry.currentTemplateContentHash || !entry.newContentHash) continue;
+        if (!entry.currentTemplateContentHash || !entry.newContentHash) {
+          await unchose();
+          continue;
+        }
         // A failed attempt answered Overwrite here and recorded what stood before writing: the
         // bytes this Keep means are those, so they go back while the path still holds that write.
-        const earlier = earlierRecords.get(key);
-        if (
-          rel !== null &&
-          earlier?.lastObservedDiskHash &&
-          earlier.writtenContent !== null &&
-          entry.newContent
-        ) {
+        if (rel !== null && earlier?.lastObservedDiskHash && earlier.writtenContent !== null) {
           const restore = earlier.writtenContent;
-          const rules = entry.templateKind === CLI_RULES_TEMPLATE_KIND;
-          // For a region, the bytes upsertRegion actually left between the markers.
-          const render = rules
-            ? (extractRegion(
-                upsertRegion('', entry.newContent, CLI_RULES_START, CLI_RULES_END),
-                CLI_RULES_START,
-                CLI_RULES_END,
-              ) ?? entry.newContent)
-            : entry.newContent;
-          let restored = false;
-          // What the held file showed when the callback declined: the bytes the Keep records.
-          let seen: { content: string; hash: string } | null | undefined;
+          await recordRestoredPath(ctx, rel);
+          let put: Awaited<ReturnType<typeof putBackOverwritten>>;
           try {
-            // Checked and written on one held file, so a save landing meanwhile is kept.
-            await rewriteFileIfNoFollow(
-              ctx.repoPath,
-              rel,
-              (data) => {
-                const text = data.toString('utf8');
-                if (!Buffer.from(text, 'utf8').equals(data)) return null;
-                const standing = rules ? extractRegion(text, CLI_RULES_START, CLI_RULES_END) : text;
-                // The exact bytes written, not a normalized match: a save differing only in line
-                // endings or trailing space is the person's, and stays.
-                if (standing === null || standing !== render) {
-                  seen =
-                    standing === null
-                      ? null
-                      : { content: standing, hash: sha256Hex(normalizeContent(standing)) };
-                  return null;
-                }
-                restored = true;
-                return Buffer.from(
-                  rules ? upsertRegion(text, restore, CLI_RULES_START, CLI_RULES_END) : restore,
-                  'utf8',
-                );
-              },
-              { maxBytes: RULES_FILE_READ_CAP },
-            );
+            put = await putBackOverwritten(ctx.repoPath, rel, {
+              rules: entry.templateKind === CLI_RULES_TEMPLATE_KIND,
+              renders: ours,
+              restore,
+            });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             // The render was moved off the path and something else took it: that write is gone too.
             if (err instanceof ParkedFileError) {
               await spendPreimages(entry);
               warnings.push(`did not put back the edits kept at ${entry.diskPath}: ${msg}`);
+              await unchose();
               continue;
             }
             throw new Error(
               `could not put back the edits kept at ${entry.diskPath} (${msg}); retry to try again`,
             );
           }
+          const { restored, seen } = put;
           // Either way the failed attempt's write no longer stands, so its pre-image is spent.
           await spendPreimages(entry);
           if (!restored && !seen) {
             warnings.push(`did not record keeping ${entry.diskPath}: it changed while it was read`);
+            await unchose();
             continue;
           }
           // The person's own bytes, not an upgrade's write, so not staged with the upgrade.
@@ -1387,6 +1822,28 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             kept = seen;
           }
         }
+        let movedRow = prior?.choice === 'keep' ? prior.row : undefined;
+        if (!movedRow && entry.liveArtifactId) {
+          // The row's values as they stand, for a Retry that takes this Keep back.
+          const [live] = await ctx.db
+            .select()
+            .from(schema.onboardingArtifacts)
+            .where(eq(schema.onboardingArtifacts.id, entry.liveArtifactId));
+          if (live) {
+            const { id, generatedAt: _generatedAt, ...values } = live;
+            const recordId = await insertRecord({
+              ...values,
+              taskId: ctx.taskId,
+              templateId: KEPT_ROW_RECORD,
+              templateKind: KEPT_ROW_RECORD,
+              sourceStepId: '02-upgrade-apply',
+              // Not 'backfill', whose rows of this task are read as pre-images.
+              source: 'rollback',
+            });
+            movedRow = { id, templateId: live.templateId, recordId };
+          }
+        }
+        await chose('keep', movedRow ? { row: movedRow } : {});
         if (entry.liveArtifactId) {
           keptInPlace.push({
             id: entry.liveArtifactId,
@@ -1418,6 +1875,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       }
 
       if (action === 'untrack' && entry.liveArtifactId) {
+        await chose('untrack');
         rowsToSupersede.push(entry.liveArtifactId);
         untrackedRowIds.push(entry.liveArtifactId);
         skippedCount += 1;
@@ -1459,19 +1917,36 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             ? entry.currentContent
             : null;
         let recorded: string | null = null;
+        let taken = false;
         try {
           recorded = earlier ?? (planned === null ? null : await recordRemoval(planned));
+          let regionAt = prior?.choice === 'delete' ? prior.regionAt : undefined;
+          if (entry.templateKind === CLI_RULES_TEMPLATE_KIND) {
+            const text = await textAt(ctx.repoPath, rel);
+            if (text !== null && extractRegion(text, CLI_RULES_START, CLI_RULES_END) !== null) {
+              regionAt = {
+                at: text.indexOf(CLI_RULES_START),
+                left: sha256Hex(upsertRegion(text, '', CLI_RULES_START, CLI_RULES_END)),
+              };
+            }
+          }
+          await chose('delete', regionAt ? { regionAt } : {});
           const removal = await removeIfHaives(ctx.repoPath, rel, entry, entry.baselineWrittenHash);
           if (removal.outcome === 'kept') {
-            if (recorded !== null) await dropRecord(recorded);
+            // An earlier attempt's record is the only copy of what its removal took, and that
+            // removal is still one a Retry starts from.
+            if (recorded !== null && recorded !== earlier) await dropRecord(recorded);
+            await unchose();
             warnings.push(removal.refusal);
             skippedCount += 1;
             continue;
           }
+          taken = true;
           if (entry.templateKind !== CLI_RULES_TEMPLATE_KIND) await notePaths([], [rel]);
           // The file stays without its region, so the commit stages the file, also when the region
           // is gone because an earlier attempt of this step took it (`earlier` is its record).
-          else if (removal.outcome === 'removed' || earlier !== null) await notePaths([rel]);
+          else if (removal.outcome === 'removed') await notePaths([rel]);
+          else if (earlier !== null) await noteStanding(rel);
           if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
           if (removal.outcome === 'removed') {
             const id = recorded ?? (await recordRemoval(removal.content));
@@ -1493,10 +1968,15 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
           }
           deletedCount += 1;
         } catch (err) {
-          if (recorded !== null && recorded !== earlier) {
-            await dropRecord(recorded).catch((dropErr: unknown) =>
-              ctx.logger.warn({ err: dropErr, diskPath: entry.diskPath }, 'removal record left'),
-            );
+          // A removal that did not happen is not one a Retry starts from. One that did keeps its
+          // record, the only copy of what it took.
+          if (!taken) {
+            if (recorded !== null && recorded !== earlier) {
+              await dropRecord(recorded).catch((dropErr: unknown) =>
+                ctx.logger.warn({ err: dropErr, diskPath: entry.diskPath }, 'removal record left'),
+              );
+            }
+            await unchose();
           }
           const msg = safeErrorMessage(err);
           warnings.push(`failed to delete ${entry.diskPath}: ${msg}`);
@@ -1516,6 +1996,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         // Taken from the bytes it replaces, so a save since the plan keeps its edits too.
         const edit: { read?: boolean; before?: string; after?: string; notUtf8?: boolean } = {};
         let stripped;
+        await chose('strip');
         try {
           stripped = await rewriteFileIfNoFollow(
             ctx.repoPath,
@@ -1532,7 +2013,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
               if (after === null) {
                 // An earlier attempt that edited the file and then failed left what the plan's bytes
                 // strip to, and the plan still holds what stood there before it.
-                const planned = entry.currentContent;
+                const planned = earlierRecords.get(key)?.writtenContent ?? entry.currentContent;
                 if (planned !== null && withoutRtkHookEntry(entry.templateId, planned) === before) {
                   edit.before = planned;
                   edit.after = before;
@@ -1548,6 +2029,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           warnings.push(`failed to remove the RTK hook from ${entry.diskPath}: ${msg}`);
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -1555,6 +2037,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
           warnings.push(
             `did not remove the RTK hook from ${entry.diskPath}: it could not be read (a link, not a regular file, or larger than ${RULES_FILE_READ_CAP} bytes)`,
           );
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -1562,6 +2045,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
           warnings.push(
             `did not remove the RTK hook from ${entry.diskPath}: it is not valid UTF-8, so writing it back would change more than the hook`,
           );
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -1569,6 +2053,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
           warnings.push(
             `did not remove the RTK hook from ${entry.diskPath}: it no longer holds one`,
           );
+          await unchose();
           skippedCount += 1;
           continue;
         }
@@ -1580,10 +2065,12 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         };
         const record = (content: string) =>
           backfillRecord(recorded, { content, hash: sha256Hex(normalizeContent(content)) });
-        baseline(record(edit.before));
+        // At once: a failed attempt must leave what stood there.
+        preimageIds.push(await insertRecord(artifactRow(record(edit.before), 'backfill')));
         rowsToInsert.push(artifactRow(record(edit.after), 'upgrade'));
         if (entry.liveArtifactId) rowsToSupersede.push(entry.liveArtifactId);
-        await notePaths([rel]);
+        if (stripped === 'rewritten') await notePaths([rel]);
+        else await noteStanding(rel);
         appliedCount += 1;
         continue;
       }
@@ -1624,6 +2111,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             : { content: priorRegion, hash: sha256Hex(normalizeContent(priorRegion)) },
           entry.newContent,
         );
+        await choseApply(entry.newContent);
         await writeFileNoFollow(
           ctx.repoPath,
           rel,
@@ -1644,6 +2132,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             : { content: existing, hash: sha256Hex(normalizeContent(existing)) },
           entry.newContent,
         );
+        await choseApply(entry.newContent);
         await writeFileNoFollow(ctx.repoPath, rel, entry.newContent, { createParents: true });
       }
       await notePaths([rel]);
@@ -1680,6 +2169,8 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       }
     }
 
+    await followRtkRecords(ctx, rtkRecords);
+
     // A record whose write did not land would read as Haive's last action on the block.
     const dropRecords = async (ids: string[]) => {
       if (ids.length === 0) return;
@@ -1691,7 +2182,10 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     // A retry finds the block an earlier attempt took out gone, or put in standing, and takes that
     // attempt's record while the file still holds what it left: anything else there is not its doing.
     const earlierRecord = async (templateId: string, file: string) => {
-      const earlier = earlierRecords.get(`${templateId}\n${file}`);
+      // Read fresh: followRtkRecords moved what the records describe.
+      const earlier = (await loadTaskRecords(ctx.db, ctx.taskId))
+        .filter((r) => r.templateId === templateId && r.diskPath === file)
+        .at(-1);
       if (!earlier) return undefined;
       const now = await readUpgradeFile(ctx.repoPath, file);
       const left = now.kind === 'text' ? sha256Hex(normalizeContent(now.text)) : null;
@@ -1732,16 +2226,17 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         if (strip.result === 'refused') {
           warnings.push(`could not check ${strip.file} for an RTK block: ${strip.error}`);
         }
+        const unwritten = recorded.get(strip.file);
+        if (strip.result !== 'stripped' && unwritten !== undefined) await dropRecords([unwritten]);
         const recordId =
           strip.result === 'stripped'
             ? recorded.get(strip.file)
             : strip.result === 'none'
               ? await earlierRecord(RTK_BLOCK_RECORD, strip.file)
               : undefined;
-        const unwritten = recorded.get(strip.file);
-        if (strip.result !== 'stripped' && unwritten !== undefined) await dropRecords([unwritten]);
         if (recordId === undefined) continue;
-        await notePaths([strip.file]);
+        if (strip.result === 'stripped') await notePaths([strip.file]);
+        else await noteStanding(strip.file);
         rtkBlockStrips.push({ file: strip.file, recordId });
       }
     }
@@ -1792,7 +2287,8 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             ? await earlierRecord(RTK_BLOCK_RESTORE_RECORD, RTK_BLOCK_HOME)
             : undefined;
       if (recordId !== undefined) {
-        await notePaths([RTK_BLOCK_HOME]);
+        if (put.result === 'appended') await notePaths([RTK_BLOCK_HOME]);
+        else await noteStanding(RTK_BLOCK_HOME);
         rtkBlockRestores.push({ file: RTK_BLOCK_HOME, recordId });
       }
     }
@@ -1818,12 +2314,10 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
     // An earlier attempt's own rows hold what it wrote, never what stood before.
     const retiredBefore = () =>
       retired.filter((r) => r.taskId !== ctx.taskId || r.sourceStepId !== '02-upgrade-apply');
-    const baselineIds: string[] = [];
     let adoptedCount = 0;
     if (
       rowsToSupersede.length > 0 ||
       insertPaths.length > 0 ||
-      baselineRows.length > 0 ||
       keptInPlace.length > 0 ||
       removalRecords.length > 0 ||
       adoptions.length > 0
@@ -1884,6 +2378,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
               .returning(retiredShape)),
           );
         }
+        if (retiredBefore().length > 0) await recordRetired(tx, ctx, retiredBefore());
         // A marker takes the instant the row beside it is retired, which a retry reads as that row.
         const markers = created.flatMap((c) =>
           retiredBefore().some((r) => r.diskPath === c.diskPath) ? [c.markerId] : [],
@@ -1926,16 +2421,6 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
             .update(schema.onboardingArtifacts)
             .set({ ...k.update, supersededAt: null, updatedAt: now })
             .where(eq(schema.onboardingArtifacts.id, k.id));
-        }
-        if (baselineRows.length > 0) {
-          // Insert as already-superseded so the live upgrade row is the only
-          // non-superseded row at this diskPath (the partial unique index holds)
-          // while rollback can still find this as the prior baseline to restore.
-          const inserted = await tx
-            .insert(schema.onboardingArtifacts)
-            .values(baselineRows.map((r) => ({ ...r, supersededAt: now, updatedAt: now })))
-            .returning({ id: schema.onboardingArtifacts.id });
-          baselineIds.push(...inserted.map((r) => r.id));
         }
         if (rowsToInsert.length > 0) {
           await tx.insert(schema.onboardingArtifacts).values(rowsToInsert);
@@ -2079,6 +2564,21 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       }
     }
 
+    // An attempt that removed or untracked a file and then died after its record write left the
+    // claim's removal unlisted, and this record write found it already gone.
+    for (const entry of plan.entries) {
+      const action = classifyApplyAction(entry, plan.entries, selections);
+      if (action !== 'delete' && action !== 'untrack') continue;
+      if (choiceFor(choices, entry)?.choice !== action) continue;
+      const claim = `${PROJECT_STATE_DIR}/${claimFileName(entry.diskPath)}`;
+      if (deletedPaths.includes(claim)) continue;
+      // Strict: only a path proven missing is listed, never one that could not be read.
+      const found = await lstatNoFollow(ctx.repoPath, claim, { strict: true }).catch(
+        () => undefined,
+      );
+      if (found === null) await notePaths([], [claim]);
+    }
+
     ctx.logger.info(
       {
         appliedCount,
@@ -2103,6 +2603,7 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
       writtenPaths,
       deletedPaths,
       ...(untickedPaths.length > 0 ? { untickedPaths } : {}),
+      ...(heldBackPaths.length > 0 ? { heldBackPaths } : {}),
       createdPaths: created.map((c) => ({
         diskPath: c.diskPath,
         fileCreated: c.fileCreated,
@@ -2113,7 +2614,6 @@ export const upgradeApplyStep: StepDefinition<UpgradePlanOutput, UpgradeApplyOut
         ...created.flatMap((c) =>
           c.provenRetired && retiredAt(c.diskPath) === null ? [c.provenRetired] : [],
         ),
-        ...baselineIds,
         ...preimageIds,
         ...removalRecords,
       ],

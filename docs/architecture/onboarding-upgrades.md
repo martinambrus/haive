@@ -151,10 +151,12 @@ its rows, so 02 also records each path it writes or removes in `task_events` as 
 stages a recorded write only while the disk still holds those bytes, so a later edit, whitespace
 included, stays the person's, and a recorded removal only while the path is proven absent. An update
 offered ticked (`clean_update`, `new_artifact`) that the latest run left unticked is listed as
-`untickedPaths`, and 03 stages no earlier record of it. A
+`untickedPaths`, and 03 stages no earlier record of it. A path whose upgrade change a Retry took back
+is left out on every route (see "A Retry of 02" below). A
 rules region 02 takes out counts as written, since the file stays: 02 lists it also on a retry that
 finds the region gone and holds the earlier attempt's removal record, because
-`agentsRulesVerdict` sees only a region still on disk. It
+`agentsRulesVerdict` sees only a region still on disk (not once a Retry has taken something back in
+that file, below). It
 also stages each stub 02 left holding the import whose HEAD copy lacks the line
 (`headLacksImport`), and a `CLAUDE.md -> AGENTS.md` link 02 left alone. It stages AGENTS.md itself when
 its cli-rules region on disk is missing from HEAD or differs from HEAD's (`agentsRulesVerdict`):
@@ -1622,7 +1624,8 @@ Haive's newest record for AGENTS.md is a strip (`RTK_BLOCK_RECORD`), not a put-b
 with none is left alone, since a person may have deleted the block on purpose. Only AGENTS.md is
 ever offered, because 07 writes the block nowhere else, so a strip record for CLAUDE.md or
 GEMINI.md offers nothing. 02's checkbox (`restoreRtkBlock`) defaults to unticked, since the block
-is text in a file the person owns and may have judged it unwanted. A ticked box records what the
+is text in a file the person owns and may have judged it unwanted (on a Retry it starts ticked when
+an earlier attempt of the task put the block in). A ticked box records what the
 file held and what the append leaves (`RTK_BLOCK_RESTORE_RECORD`, superseded like a strip record)
 before it writes, then appends the block the way 07 does, through `rewriteFileIfNoFollow` and only
 while no marker stands (`appendRtkBlock`). A retry takes the earlier attempt's record while the file
@@ -1656,3 +1659,34 @@ of that upgrade puts the row back. Removal wins when one file is picked for both
 `unclaimBackfilledEdits` (`data-migrations.ts`) brings the rows written before into that shape: only
 such a row has `user_modified` with `written_hash` equal to `last_observed_disk_hash`, and it and its
 rollback copies get the two hashes swapped.
+
+**A Retry of 02 starts from what the earlier attempt applied** (`_retry-choices.ts`). 02 records each
+choice it applies as a hidden task event (`upgrade.apply_choice`, the latest per template and path)
+before the side effect, and the rows its final transaction retired (`upgrade.apply_retired`). The
+events hold no file bytes, which stay in the superseded records; an apply's event holds the hash of
+the bytes it wrote. The form selects those removals, hook strips, reinstates, untracks and the RTK
+block box, and answers each conflict as before; clean updates and new files stay ticked as always. A
+choice counts only for an entry the current plan puts in the same bucket and whose form offers it, so
+a strip a re-plan no longer offers stays applied.
+
+An entry whose choice changes is put back before anything else is applied: the file to what stood
+before the upgrade (never a render an earlier attempt recorded as standing), only while it holds what
+the upgrade wrote (a save made since stays, with a warning); the rows (the attempt's row retired, the
+one it replaced live again); and its pre-image records set aside, no longer read as pre-images but
+never deleted, since one may hold the only copy of something. The rows, those records and the cleared
+choice commit in one transaction, so a failure leaves the choice standing with its rows and Keep record,
+to be taken back again. A removal that fails after it took the file keeps its record and its choice.
+A pick that ends having done nothing leaves an earlier attempt's same pick standing.
+
+A file whose upgrade change is taken back, by this, by the Keep above or by unticking the RTK block
+box, is recorded as taken back first (`recordRestoredPath`, also when the put-back is then refused),
+and 03 stages it on no route, the AGENTS.md rules check included, until an attempt writes it again:
+it may hold edits the person has not committed. Listing an earlier attempt's change once more without
+a write (a region, block or hook found as that attempt left it) is not writing it (`noteStanding`),
+and 03 names such a file in its warnings (`heldBackPaths`).
+A later deletion of it by the person is theirs. A
+change an earlier 03 run already committed stays in HEAD. An attempt made before these events existed
+recorded no choice, and its Retry starts from the defaults. RTK block records follow the attempt's
+own writes to the file. A removal or untrack applied again from an earlier attempt also lists its
+project state claim file when it is gone, so an attempt killed after its record write no longer leaves
+HEAD holding the claim.

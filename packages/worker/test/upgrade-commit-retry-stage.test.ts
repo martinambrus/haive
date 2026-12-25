@@ -256,24 +256,31 @@ describe('03 after a retried upgrade', () => {
     expect(await head(CLEAN)).toBe(OLD);
   });
 
-  it('leaves out an update the retried apply has unticked, not a removal it did not re-tick', async () => {
+  it('leaves out what the retried apply has unticked, and puts it back', async () => {
     const { plan, apply, commit, headFiles, head } = await setup();
     await apply(plan);
     await commit(await apply(plan, {}));
     const files = await headFiles();
     expect(files).not.toContain(CREATED);
-    expect(files).not.toContain(REMOVED);
+    expect(files).toContain(REMOVED);
     expect(await head(CLEAN)).toBe(OLD);
+    expect(await readFile(join(repo, REMOVED), 'utf8')).toBe(OLD);
+    expect(await readFile(join(repo, CLEAN), 'utf8')).toBe(OLD);
+    await expect(readFile(join(repo, CREATED), 'utf8')).rejects.toThrow('ENOENT');
   });
 
-  it('leaves out a rules update the retried apply has unticked', async () => {
+  it('puts a rules update back when the retried apply has unticked it, and commits no part of it', async () => {
     const { plan, apply, commit, head } = await setup(true);
     await apply(plan);
     expect(await readFile(join(repo, RULES), 'utf8')).toContain('NEW RULES');
 
     const out = await commit(await apply(plan, {}));
 
+    // The project state record is still committed.
     expect(out.commitPerformed, out.warnings.join('\n')).toBe(true);
+    const committed = (await gitIn(repo, 'show', '--name-only', '--format=', 'HEAD')).split('\n');
+    expect(committed).not.toContain(RULES);
+    expect(await readFile(join(repo, RULES), 'utf8')).toBe(`${OLD_REGION}\n`);
     expect(await head(RULES)).toBe(`${OLD_REGION}\n`);
   });
 

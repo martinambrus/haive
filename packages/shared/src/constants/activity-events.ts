@@ -19,6 +19,12 @@ export const UPGRADE_APPLY_PATHS_EVENT = 'upgrade.apply_paths';
 /** The bytes 07 left at a path, which 12 checks before committing it. */
 export const COMMIT_BYTES_EVENT = 'onboarding.commit_bytes';
 
+/** What the upgrade apply did to one entry (null once undone), which a Retry starts from. */
+export const UPGRADE_APPLY_CHOICE_EVENT = 'upgrade.apply_choice';
+
+/** The rows an upgrade apply attempt retired, which undoing one of its choices makes live again. */
+export const UPGRADE_APPLY_RETIRED_EVENT = 'upgrade.apply_retired';
+
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
@@ -48,4 +54,6 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   UPGRADE_APPLY_PATHS_EVENT,
   SKILL_WRITES_EVENT,
   COMMIT_BYTES_EVENT,
+  UPGRADE_APPLY_CHOICE_EVENT,
+  UPGRADE_APPLY_RETIRED_EVENT,
 ];
