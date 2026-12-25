@@ -1796,9 +1796,9 @@ export function collectWrittenCliContent(
   // The live rows put a directory IN SCOPE — an upgrade writes through them, and they are all a
   // repo whose step payloads predate these fields has — but they never claim an entry on their
   // own. `recordOnboardingArtifacts` inserts one row per manifest RENDERING without consulting
-  // `wroteFiles`, so a pre-existing user file that apply SKIPPED has a row too, carrying the
-  // hash of what Haive would have written rather than what is there. That is why the entry-level
-  // claim for a row is the hash check in `resetOnboardingArtifacts`, not this.
+  // `wroteFiles`, so a pre-existing user file that apply SKIPPED has a row too, whose
+  // `writtenHash` names bytes Haive wrote, or a render that file never held. That is why the
+  // entry-level claim for a row is the hash check in `resetOnboardingArtifacts`, not this.
   for (const row of artifacts) {
     for (const spec of catalog) {
       if (row.diskPath.startsWith(`${spec.dir}/`)) dirs.add(spec.dir);
@@ -2380,9 +2380,9 @@ export async function resetOnboardingArtifacts(
     // `edited` is a claim about AUTHORSHIP and is only ever made where authorship is PROVEN.
     // A step hash is proof on its own — it exists only for a path that step wrote. A row is not:
     // `recordOnboardingArtifacts` inserts one per manifest RENDERING, so a file apply SKIPPED
-    // carries a row too, holding what Haive WOULD have written. A row that no longer matches is
-    // therefore two different stories — "Haive wrote it and you changed it" and "this was always
-    // yours" — and only the step record separates them.
+    // carries a row too, whose `writtenHash` can be a render that file never held. A row that no
+    // longer matches is therefore two different stories — "Haive wrote it and you changed it" and
+    // "this was always yours" — and only the step record separates them.
     if (stepHash !== null) return 'edited';
     if (claimedByStep && writtenHashes.has(rel)) return 'edited';
 
@@ -2401,9 +2401,9 @@ export async function resetOnboardingArtifacts(
   /** Whether a live artifact row covers this entry AND the bytes on disk are still the ones it
    *  recorded. A row on its own is not evidence: `recordOnboardingArtifacts` inserts one per
    *  manifest RENDERING without consulting `wroteFiles`, so a pre-existing user file that apply
-   *  SKIPPED carries a row holding the hash of what Haive would have written. The same test the
-   *  settings files use, for the same reason. A row deeper than the entry (a bundle skill's
-   *  `<dir>/<id>/SKILL.md`) verifies the directory that contains it. */
+   *  SKIPPED carries a row too, whose `writtenHash` can be a render that file never held. The
+   *  same test the settings files use, for the same reason. A row deeper than the entry (a bundle
+   *  skill's `<dir>/<id>/SKILL.md`) verifies the directory that contains it. */
   const artifactMatchesDisk = async (entry: string): Promise<boolean> => {
     for (const [diskPath, hash] of writtenHashes) {
       if (diskPath !== entry && !diskPath.startsWith(`${entry}/`)) continue;

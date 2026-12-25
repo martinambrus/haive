@@ -252,6 +252,16 @@ describe('a Retry of 07 before the onboarding commit', () => {
       expect(files).not.toContain('.claude/agents/qa-dev.md');
     });
 
+    it('lists the kept first-run files that hold an older render', async () => {
+      const rel = '.claude/agents/billing-dev.md';
+      await agentsOf(['billing-dev']);
+      retry();
+      const output = await agentsOf(['billing-dev'], 'a newer description');
+      expect(output.alreadyCurrent).toContain(rel);
+      // The README lists the agents' descriptions, so it renders differently too.
+      expect(output.olderWrites).toEqual([rel, '.claude/agents/README.md']);
+    });
+
     it('leaves a first-run file the person changed only in whitespace to them', async () => {
       const rel = '.claude/agents/billing-dev.md';
       await agentsOf(['billing-dev']);

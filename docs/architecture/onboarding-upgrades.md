@@ -175,7 +175,8 @@ CLAUDE.md or settings file the repository deliberately keeps out of history. 12 
 file only through its live artifact row, never by name, so one Haive did not record stays out. The
 check runs after any `git init`, since before it there is no repository to ask. A person's own file
 07 left untouched (`leftAsIs` on 07's output: one already standing where a template would go, or a
-rules file that is not UTF-8) is never staged by 12's own `git add`, though its row is recorded;
+rules file that is not UTF-8) is never staged by 12's own `git add`, though its row is recorded
+as what is on disk (below);
 an output from before that field stages as before. A repository 12 had to `git init` is the
 exception: its first commit takes the whole working tree on purpose, the person's files included,
 since a worktree checks out tracked files only.
@@ -316,6 +317,16 @@ on disk. Anything else keeps the render's hash, so the upgrade plan offers the r
 conflict, whose default is skip. No region on disk means no row, and a live one is retired, since
 it would read as the person's deletion. `01-upgrade-plan`'s backfill applies the same rule to the
 region: it used to store the whole file, which a rollback could paste into the region.
+
+**A file 07 left alone is recorded as what is on disk.** For a manifest path in 07's `leftAsIs`, or
+in `olderWrites` (a skipped file holding what an earlier run of the task wrote, not this render),
+whose bytes differ from the render, the row holds those bytes and takes the rest, first match wins,
+from: the live row whose `writtenHash` or `lastObservedDiskHash` names them (a "Keep my edits"
+stays quiet); the newest `onboarding` or `upgrade` row of this repository whose `writtenHash` is
+theirs; where the bytes are exactly what an earlier run of the task recorded writing, the bytes
+themselves as a clean Haive file (a later edit is not claimed); the live row; else
+`backfillRecord`, which the upgrade reports as a conflict. `writtenHash` names the bytes only where
+Haive wrote them, so a reset keeps the person's file.
 
 **Every backfill row claims only a render, whatever its kind.** The backfill used to record the
 disk's hash, so an edited file became its own baseline and the next template change pre-selected

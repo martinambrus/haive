@@ -124,7 +124,7 @@ rule would quarantine every upgraded repository's own files.
 **`edited` is a claim about AUTHORSHIP and is only made where authorship is PROVEN.** A step
 hash proves it alone, because one exists only for a path that step WROTE — `writeIfAllowed`
 skips a pre-existing file and records nothing for it, and that absence is load-bearing rather
-than an omission. A row does NOT prove it: `recordOnboardingArtifacts` inserts one per manifest RENDERING (bar one that names git data), so a file apply skipped carries a row too, holding what Haive WOULD have written. A
+than an omission. A row does NOT prove it: `recordOnboardingArtifacts` inserts one per manifest RENDERING (bar one that names git data), so a file apply skipped carries a row too, whose `writtenHash` can be a render that file never held. A
 row that no longer matches is therefore two different stories — "Haive wrote it and you changed
 it" and "this was always yours" — and only the step record separates them. Getting this wrong
 tells a person their own untouched file was "edited since Haive wrote it"; the skipped-file case
@@ -193,8 +193,9 @@ bargain `11d-skill-sync`'s exclusion already strikes.
 
 **A live artifact row puts a directory in scope but never claims a file on its own.**
 `recordOnboardingArtifacts` inserts one row per manifest RENDERING (bar one that names git data) without consulting
-`wroteFiles`, so the file apply SKIPPED has a row too, carrying the hash of what Haive WOULD
-have written rather than what is on disk — claiming by row would hand the user's own definition
+`wroteFiles`, so the file apply SKIPPED has a row too, which describes the bytes on disk but
+whose `writtenHash` claims them only where Haive wrote them (see
+[Onboarding template versioning](onboarding-upgrades.md)); claiming by row would hand the user's own definition
 straight to the deletion the quarantine exists to prevent. The entry-level claim for a row is
 therefore a hash check against the bytes on disk (`artifactMatchesDisk`), the same test the
 settings files use and for the same reason. Rows still put the directory in scope, which is what

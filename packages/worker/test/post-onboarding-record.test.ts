@@ -20,6 +20,11 @@ import { namesGitData } from '@haive/shared/project-state';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { postOnboardingStep } from '../src/step-engine/steps/onboarding/12-post-onboarding.js';
 import { REFERENCE_CONTEXT } from '../src/step-engine/template-manifest.js';
+import { buildUpgradePlan } from '../src/step-engine/steps/onboarding-upgrade/01-upgrade-plan.js';
+import {
+  recordGeneratedWrite,
+  textHashes,
+} from '../src/step-engine/steps/onboarding/_stage-record.js';
 import { recordWritten } from './support/upgrade-apply-record.js';
 
 const USER = '00000000-0000-4000-8000-0000000000a1';
@@ -135,6 +140,7 @@ async function setup(
     } as never);
   return {
     root,
+    ctx,
     fake,
     apply,
     applyCommit,
@@ -943,4 +949,156 @@ describe('12 while another operation holds the checkout', () => {
       expect(new Set(paths).size).toBe(paths.length);
     },
   );
+});
+
+describe('12 records a file 07 left alone as what is on disk', () => {
+  const PATH = '.claude/agents/code-reviewer.md';
+  const OTHER_REPO = '00000000-0000-4000-8000-0000000000b2';
+  const hashOf = (text: string) => sha256Hex(normalizeContent(text));
+  const OLD = 'an older render\n';
+  const DISK = 'what stands on disk\n';
+
+  type Row = Record<string, unknown>;
+  /** Prior rows of the path, built from the row 12 records for it on a fresh repository. */
+  type Seed = (today: Row) => Row[];
+  const prior = (today: Row, over: Row): Row => {
+    const { id: _id, ...rest } = today;
+    return {
+      ...rest,
+      source: 'onboarding',
+      supersededAt: new Date('2026-01-02'),
+      generatedAt: new Date('2026-01-01'),
+      ...over,
+    };
+  };
+  const olderRender = (text: string) => ({
+    writtenHash: hashOf(text),
+    templateContentHash: hashOf(`template of ${text}`),
+    writtenContent: text,
+    lastObservedDiskHash: null,
+  });
+
+  it.each<{
+    name: string;
+    disk: string | null;
+    listed: 'leftAsIs' | 'olderWrites' | null;
+    seed?: Seed;
+    /** What an earlier run of 07 in this task recorded writing at the path. */
+    writes?: string;
+    bucket: string;
+    /** Whether the row claims the bytes on disk as Haive's. */
+    claims: boolean;
+    keeps?: 'render';
+  }>([
+    {
+      name: 'an older render nothing records',
+      disk: OLD,
+      listed: 'leftAsIs',
+      bucket: 'conflict',
+      claims: false,
+    },
+    {
+      name: "the person's own file, though another repository records those bytes",
+      disk: DISK,
+      listed: 'leftAsIs',
+      seed: (t) => [prior(t, { ...olderRender(DISK), repositoryId: OTHER_REPO })],
+      bucket: 'conflict',
+      claims: false,
+    },
+    {
+      name: 'an older render an earlier onboarding recorded',
+      disk: OLD,
+      listed: 'leftAsIs',
+      seed: (t) => [prior(t, olderRender(OLD))],
+      bucket: 'clean_update',
+      claims: true,
+    },
+    {
+      name: 'a kept edit, though history holds those bytes too',
+      disk: DISK,
+      listed: 'leftAsIs',
+      seed: (t) => [
+        prior(t, olderRender(DISK)),
+        prior(t, {
+          source: 'backfill',
+          supersededAt: null,
+          writtenHash: hashOf(OLD),
+          lastObservedDiskHash: hashOf(DISK),
+          userModified: true,
+        }),
+      ],
+      bucket: 'unchanged',
+      claims: false,
+    },
+    {
+      name: 'an edit of a file the live row records',
+      disk: DISK,
+      listed: 'leftAsIs',
+      seed: (t) => [prior(t, { supersededAt: null, writtenHash: hashOf(OLD) })],
+      bucket: 'unchanged',
+      claims: false,
+    },
+    {
+      name: 'an earlier write of this task',
+      disk: OLD,
+      listed: 'olderWrites',
+      writes: OLD,
+      bucket: 'clean_update',
+      claims: true,
+    },
+    {
+      name: 'an earlier write the person changed by a space after 07',
+      disk: `${OLD.trimEnd()} \n`,
+      listed: 'olderWrites',
+      writes: OLD,
+      bucket: 'conflict',
+      claims: false,
+    },
+    {
+      name: 'a file 07 did not leave alone',
+      disk: DISK,
+      listed: null,
+      bucket: 'unchanged',
+      claims: false,
+      keeps: 'render',
+    },
+    {
+      name: 'a file holding the current render, though an older row names those bytes',
+      disk: null,
+      listed: 'leftAsIs',
+      seed: (t) => [prior(t, { templateContentHash: hashOf('an older template') })],
+      bucket: 'unchanged',
+      claims: true,
+      keeps: 'render',
+    },
+  ])('$name', async ({ disk, listed, seed, writes, bucket, claims, keeps }) => {
+    const probe = await setup('none');
+    await recordWritten(probe.apply());
+    const today = probe.liveRows().find((r) => r.diskPath === PATH)!;
+    const render = today.writtenContent as string;
+    const onDisk = disk ?? render;
+
+    const s = await setup('none', DETECT, {
+      output: {
+        wroteFiles: [],
+        skippedFiles: listed ? [PATH] : [],
+        ...(listed ? { [listed]: [PATH] } : {}),
+      },
+    });
+    await mkdir(join(s.root, '.claude/agents'), { recursive: true });
+    await writeFile(join(s.root, PATH), onDisk);
+    for (const row of seed?.(today) ?? []) s.fake.insert(schema.onboardingArtifacts, row);
+    if (writes) await recordGeneratedWrite(s.ctx, PATH, textHashes(writes));
+
+    await recordWritten(s.apply());
+
+    const [row, ...more] = s
+      .liveRows()
+      .filter((r) => r.diskPath === PATH && r.repositoryId === REPO);
+    expect(more).toEqual([]);
+    const plan = await buildUpgradePlan(s.ctx);
+    expect(plan.entries.find((e) => e.diskPath === PATH)?.bucket).toBe(bucket);
+    expect(row!.writtenContent).toBe(keeps === 'render' ? render : onDisk);
+    expect(row!.writtenHash === hashOf(onDisk)).toBe(claims);
+  });
 });
