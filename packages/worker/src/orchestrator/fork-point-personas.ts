@@ -152,7 +152,7 @@ export async function listForkPointEntries(
   return found;
 }
 
-const isRegularFile = (entry: ForkPointEntry): boolean =>
+export const isRegularFile = (entry: ForkPointEntry): boolean =>
   entry.type === 'blob' && REGULAR_FILE_MODES.has(entry.mode);
 
 /** The regular files `rels` name in the tree of `commit`, by exact path: object id and size. A path
@@ -245,7 +245,7 @@ export async function readForkPointPersonas(args: {
 }
 
 /** The paths leading to `rel` and `rel` itself, each a key `listForkPointEntries` can answer. */
-const pathsTo = (rel: string): string[] => {
+export const pathsTo = (rel: string): string[] => {
   const parts = rel.split('/');
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
 };
