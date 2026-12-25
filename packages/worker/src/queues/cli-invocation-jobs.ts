@@ -71,6 +71,9 @@ export async function whileInvocationHeld<T>(
  *  nothing. */
 export const invocationHeld = (invocationId: string): boolean => heldInvocations.has(invocationId);
 
+/** Every invocation a handler of this process is on. */
+export const heldInvocationIds = (): string[] => [...heldInvocations.keys()];
+
 /** The three inputs `fairPriority` (@haive/shared/fair-priority) turns into a BullMQ priority,
  *  read in one round trip:
  *   - `task` = this task's in-flight CLI invocations, i.e. its rank in the round-robin (the

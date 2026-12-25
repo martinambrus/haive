@@ -179,8 +179,8 @@ async function foldPark(
     .where(and(target, hasSomethingToClear, isNull(schema.taskSteps.claimWaitId)));
 }
 
-/** Boot reconcile only. A worker that died mid-park leaves a waiting_cli step in one of two
- *  broken states, and BOTH bill the whole downtime as WORK:
+/** For boot reconcile and the sweep that ends a lost started run. A worker that died mid-park
+ *  leaves a waiting_cli step in one of two broken states, and BOTH bill the whole downtime as WORK:
  *    (a) no marker — it died while an invocation was running, so the invariant above was never
  *        re-established; computeStepContribution sees ended=null + waitStart=null and counts
  *        start->now as work (observed: 150h of "work" for a 6-day outage with 0.16h of real

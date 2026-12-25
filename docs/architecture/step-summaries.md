@@ -107,7 +107,7 @@ while it prepares, an image build included, and it has no sandbox yet. Like the 
 sweep's hold, this relies on the single worker per install.
 The task budget admission check recomputes usage before recovery, and a latched hold
 retains the row without consuming an attempt until Resume (terminal exemptions match
-pickup). Step-linked recovery is unchanged.
+pickup). Step-linked runs have their own recovery ([Worker restarts](worker-restarts.md)).
 
 Each claim locks the invocation and records a `cli.step_summary_redriven` event with
 its invocation id and attempt number before enqueueing, with no Redis await under

@@ -34,7 +34,11 @@ import {
 import { BundleOrphanSweeper, type BundleOrphanSweepOptions } from '../repo/bundle-orphan-sweep.js';
 import { resyncAfterTaskEnd } from '../project-state/set-aside.js';
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
-import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/sandbox-kill.js';
+import {
+  killCliSandboxesForTask,
+  listCliSandboxesForTask,
+  listSandboxesForInvocation,
+} from '../sandbox/sandbox-kill.js';
 import { MID_MERGE_PHASES, recordLeftOpenMerges } from '../step-engine/left-open-merge.js';
 import { releaseTaskMergeClaims } from '../step-engine/merge-dir-claim.js';
 import { discardPlanMerge } from '../step-engine/steps/plan/01-plan-merge.js';
@@ -52,14 +56,18 @@ import {
   REDRIVE_RETRY_DELAYS_MS,
   stepAdvanceHeld,
 } from './task-queue.js';
+import { resumeStepIfLinked } from './cli-exec/resolvers.js';
+import { invocationHeld } from './cli-invocation-jobs.js';
+import { foldOrphanedCliParkOnBoot } from './cli-park-timing.js';
+import { publishCliExit } from './cli-stream-publisher.js';
 
 /**
  * Catches what reconcileOrphanedSteps cannot: a step its own re-drive enqueue failed to queue,
  * or any hand-off lost between boots, left `pending`/missing/answered, finished with nothing after it, or
  * failed with the task still running; a park whose poll chain was lost; a step left `running` that
  * no job drives; a step parked on its CLI whose runs all ended with the continuation lost; a task
- * queued to start whose START was lost; and a step parked on a run whose cli-exec job was; and a
- * cancelled task whose teardown never finished.
+ * queued to start whose START was lost; and a step parked on a run whose cli-exec job was, or on a
+ * started run whose job and sandbox are gone; and a cancelled task whose teardown never finished.
  */
 
 const log = logger.child({ module: 'stalled-redrive' });
@@ -545,6 +553,111 @@ export async function redriveStalledTasks(
     }
   }
   return redriven;
+}
+
+/** What the sweep says about a step's run it ends because nothing is left that could end it. */
+export const LOST_STEP_RUN_MESSAGE =
+  'CLI run lost after it started: no queue job or sandbox is left for it. ' +
+  'Retry the step; the worker log may say why it stopped.';
+
+export interface LostStepRun {
+  invocationId: string;
+  taskId: string;
+  taskStepId: string;
+  userId: string;
+}
+
+export interface LostStepRunDeps {
+  /** Every invocation a cli-exec job still owes a run, or null when the queue could not be read. */
+  queuedInvocationIds: () => Promise<Set<string> | null>;
+  /** The sandboxes still running for one invocation, or null when docker could not say. */
+  invocationSandboxes: (invocationId: string) => Promise<string[] | null>;
+  /** Close the run's terminal stream, as the handler does for a run that fails. */
+  publishExit: (invocationId: string) => Promise<void>;
+  /** Queue the step's continuation, as the handler does when a run ends. */
+  resumeStep: (run: LostStepRun) => Promise<void>;
+}
+
+export const defaultLostStepRunDeps: LostStepRunDeps = {
+  queuedInvocationIds: () => readQueuedInvocationIds(),
+  invocationSandboxes: (invocationId) => listSandboxesForInvocation(invocationId),
+  publishExit: (invocationId) => publishCliExit(invocationId, -1),
+  resumeStep: (run) => resumeStepIfLinked(run, false, LOST_STEP_RUN_MESSAGE),
+};
+
+/** A run that started before `cutoff` and has neither ended nor been superseded. */
+function startedRun(cutoff: Date) {
+  return and(
+    lt(schema.cliInvocations.startedAt, cutoff),
+    isNull(schema.cliInvocations.endedAt),
+    isNull(schema.cliInvocations.supersededAt),
+  );
+}
+
+/** Ends, as failed, a run of a running task's current `waiting_cli` step that was started and then
+ *  lost: no cli-exec job names it, no handler of this worker holds it and no sandbox carries its id,
+ *  so nothing will end it and the step would wait until a restart or a Retry. The handler leaves a
+ *  run like that when it throws before the run begins, or when its job dies without recording it.
+ *  Periodic only: at boot every started run belongs to the dead process, and `recoverParkedStep`
+ *  ends it. */
+export async function endLostStepRuns(
+  db: Database,
+  deps: LostStepRunDeps = defaultLostStepRunDeps,
+  opts: { staleMs: number },
+): Promise<number> {
+  const cutoff = new Date(Date.now() - opts.staleMs);
+  const runs = await db
+    .select({
+      invocationId: schema.cliInvocations.id,
+      taskId: schema.tasks.id,
+      taskStepId: schema.taskSteps.id,
+      userId: schema.tasks.userId,
+    })
+    .from(schema.cliInvocations)
+    .innerJoin(schema.taskSteps, eq(schema.taskSteps.id, schema.cliInvocations.taskStepId))
+    .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskSteps.taskId))
+    .where(
+      and(
+        startedRun(cutoff),
+        eq(schema.tasks.status, 'running'),
+        isNull(schema.tasks.deadAt),
+        eq(schema.taskSteps.status, 'waiting_cli'),
+        eq(schema.taskSteps.stepId, schema.tasks.currentStepId),
+        eq(schema.taskSteps.round, schema.tasks.currentRound),
+      ),
+    );
+  if (runs.length === 0) return 0;
+  const queued = await deps.queuedInvocationIds();
+  if (queued === null) return 0;
+
+  let ended = 0;
+  for (const run of runs) {
+    if (queued.has(run.invocationId) || invocationHeld(run.invocationId)) continue;
+    try {
+      const sandboxes = await deps.invocationSandboxes(run.invocationId);
+      // Held is asked again: a handler can have picked the run up while docker answered.
+      if (sandboxes === null || sandboxes.length > 0 || invocationHeld(run.invocationId)) continue;
+      const [closed] = await db
+        .update(schema.cliInvocations)
+        .set({ endedAt: new Date(), exitCode: -1, errorMessage: LOST_STEP_RUN_MESSAGE })
+        .where(and(eq(schema.cliInvocations.id, run.invocationId), startedRun(cutoff)))
+        .returning({ id: schema.cliInvocations.id });
+      if (!closed) continue;
+      ended++;
+      log.warn(
+        { invocationId: run.invocationId, taskId: run.taskId, taskStepId: run.taskStepId },
+        'ended a started cli run that lost its job and sandbox',
+      );
+      await deps.publishExit(run.invocationId);
+      // Idle since the start, as at boot: under-reporting work beats inventing it. Before the advance.
+      await foldOrphanedCliParkOnBoot(db, run.taskStepId);
+      // Should this fail too, the row's runs have all ended and `redriveStalledTasks` takes it.
+      await deps.resumeStep(run);
+    } catch (err) {
+      log.warn({ err, invocationId: run.invocationId }, 'ending a lost cli run failed');
+    }
+  }
+  return ended;
 }
 
 export interface CancelRedriveDeps {
@@ -1104,6 +1217,9 @@ export class StalledTaskSweeper {
     const { db, staleMs } = this;
     let redriven = await this.runPass('redriveStepSummaries', () =>
       redriveStepSummaries(db, undefined, { staleMs }),
+    );
+    redriven += await this.runPass('endLostStepRuns', () =>
+      endLostStepRuns(db, defaultLostStepRunDeps, { staleMs }),
     );
     redriven += await this.runPass('redriveStalledTasks', () =>
       redriveStalledTasks(db, defaultDeps, { staleMs }),
