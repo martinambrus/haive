@@ -1,17 +1,37 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDatabase, lockRepositoryTasksKey, schema, type Database } from '@haive/database';
+import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { commitProjectStatePush, runProjectStatePush } from '../src/project-state/push.js';
 import { sweepDirtyProjectStates } from '../src/project-state/refresh.js';
 import { resyncHaiveProjections } from '../src/project-state/set-aside.js';
 import { watchCheckout } from '../src/project-state/watch.js';
 import { writeProjectStateRecord } from '../src/project-state/write.js';
+
+// Reports a turn that has to wait behind another, so a race is ordered without waiting on a clock.
+const turns = vi.hoisted(() => ({ onWait: () => {} }));
+vi.mock('../src/project-state/turn.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/project-state/turn.js')>();
+  return {
+    withProjectStateTurn: <T>(repositoryId: string, run: () => Promise<T>) => {
+      let started = false;
+      const turn = actual.withProjectStateTurn(repositoryId, () => {
+        started = true;
+        return run();
+      });
+      // A free turn starts before the next macrotask: one still unstarted then is waiting.
+      setImmediate(() => {
+        if (!started) turns.onWait();
+      });
+      return turn;
+    },
+  };
+});
 
 const url = process.env.PROJECT_STATE_PUSH_RACE_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/project_state_push_race_test')) {
@@ -26,9 +46,6 @@ const identity = {
 };
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, env: { ...process.env, ...identity }, encoding: 'utf8' }).trim();
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** How long a racing call gets to reach the writer: long enough that a slow machine still races. */
-const RACE_MS = 1500;
 /** 'ok', or why it was refused: a rejection nobody awaits yet would fail the run on its own. */
 const settle = (work: Promise<unknown>) =>
   work.then(
@@ -49,9 +66,15 @@ describe.skipIf(!url)('two pushes of one repository', () => {
   let db: Database;
   const users: string[] = [];
   const dirs: string[] = [];
+  let template: string;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     db = createDatabase(url!);
+    template = await mkdtemp(join(tmpdir(), 'push-race-template-'));
+    git(template, 'init', '-q', '-b', 'main');
+    await writeFile(join(template, 'code.txt'), 'x\n');
+    git(template, 'add', '-A');
+    git(template, 'commit', '-qm', 'initial');
   });
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -59,10 +82,11 @@ describe.skipIf(!url)('two pushes of one repository', () => {
     for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
   });
   afterAll(async () => {
+    await rm(template, { recursive: true, force: true });
     await db.$client.end({ timeout: 5 });
   });
 
-  /** A repository with a committed record, a column the next write stores differently (an earlier
+  /** A repository with a written record, a column the next write stores differently (an earlier
    *  release kept no agent targets) holding a change its record does not yet hold, and two running
    *  tasks, each with its own feature worktree. */
   async function fixture() {
@@ -76,7 +100,7 @@ describe.skipIf(!url)('two pushes of one repository', () => {
     });
     const root = await mkdtemp(join(tmpdir(), 'push-race-'));
     dirs.push(root);
-    git(root, 'init', '-q', '-b', 'main');
+    await cp(template, root, { recursive: true });
     const [repo] = await db
       .insert(schema.repositories)
       .values({ userId, name: 'push-race', source: 'blank', status: 'ready', storagePath: root })
@@ -87,9 +111,6 @@ describe.skipIf(!url)('two pushes of one repository', () => {
       context: context as never,
       rtkChoiceRecorded: false,
     });
-    await writeFile(join(root, 'code.txt'), 'x\n');
-    git(root, 'add', '-A');
-    git(root, 'commit', '-qm', 'initial');
     const row = async () =>
       (await db.select().from(schema.repositories).where(eq(schema.repositories.id, repo!.id)))[0]!;
     const set = (values: Partial<typeof schema.repositories.$inferInsert>) =>
@@ -152,37 +173,6 @@ describe.skipIf(!url)('two pushes of one repository', () => {
   const committed = (task: Fixture['a']) =>
     git(task.worktree, 'show', 'HEAD:.haive-data/state/project/render.json');
 
-  /** Holds the task-creation key, which each of a writer's transactions takes first. */
-  async function holdWriters(repositoryId: string) {
-    let release!: () => void;
-    let locked!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-    const isLocked = new Promise<void>((resolve) => (locked = resolve));
-    const held = db.transaction(async (tx) => {
-      await lockRepositoryTasksKey(tx, repositoryId);
-      locked();
-      await released;
-    });
-    await isLocked;
-    return async () => {
-      release();
-      await held;
-    };
-  }
-
-  /** Waits until `count` sessions queue for an advisory lock, or gives up after `ms`. */
-  async function queued(count: number, ms: number) {
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
-      const [found] = await db.execute<{ n: number }>(
-        sql`select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted
-          and database = (select oid from pg_database where datname = current_database())`,
-      );
-      if (found!.n >= count) return;
-      await sleep(20);
-    }
-  }
-
   /** A database whose `from`-th transaction, and each after it, first waits for `gate`: a writer's
    *  first transaction commits its journal, its second writes the files. `reached` settles when the
    *  gated transaction is asked for. */
@@ -202,16 +192,20 @@ describe.skipIf(!url)('two pushes of one repository', () => {
     return { db: database, reached };
   }
 
+  /** Settles when a turn asked for from here on has to wait: that caller then stays held back
+   *  until the one ahead of it moves on. */
+  const turnWait = () => new Promise<void>((resolve) => (turns.onWait = resolve));
+
   it('lets the second of two concurrent prepares succeed after the first', async () => {
     const s = await fixture();
-    const release = await holdWriters(s.id);
-    const first = settle(prepare(db, s, s.a));
-    await queued(1, 5000);
-    const second = settle(prepare(db, s, s.b));
-    await queued(2, RACE_MS);
-    await release();
+    let second: Promise<string> | undefined;
+    const first = gated(2, async () => {
+      const held = turnWait();
+      second = settle(prepare(db, s, s.b));
+      await Promise.race([second, held]);
+    });
 
-    expect(await first).toBe('ok');
+    expect(await settle(prepare(first.db, s, s.a))).toBe('ok');
     expect(await second).toBe('ok');
     expect(await rendered(s)).toContain('push-race-renamed');
     const column = (await s.row()).renderContext as { agentTargets: unknown[] };
@@ -226,13 +220,16 @@ describe.skipIf(!url)('two pushes of one repository', () => {
 
   it('does not refuse the second for the column the first rewrote after it read it', async () => {
     const s = await fixture();
-    const release = await holdWriters(s.id);
-    const first = settle(prepare(db, s, s.a));
-    await queued(1, 5000);
-    const late = gated(1, () => first);
-    const second = settle(prepare(late.db, s, s.b));
-    await Promise.race([late.reached, sleep(RACE_MS)]);
-    await release();
+    let first: Promise<string> | undefined;
+    let second: Promise<string> | undefined;
+    // The second reads the column before the first rewrites it, and writes after.
+    const late = gated(1, () => first!);
+    const one = gated(2, async () => {
+      const held = turnWait();
+      second = settle(prepare(late.db, s, s.b));
+      await Promise.race([late.reached, held]);
+    });
+    first = settle(prepare(one.db, s, s.a));
 
     expect(await first).toBe('ok');
     expect(await second).toBe('ok');
@@ -246,8 +243,9 @@ describe.skipIf(!url)('two pushes of one repository', () => {
     const other = gated(2, () => first!);
     // The first push's commit is its third transaction: the second push starts before it runs.
     const one = gated(3, async () => {
+      const held = turnWait();
       second = settle(push(other.db, s, s.b));
-      await Promise.race([other.reached, sleep(RACE_MS)]);
+      await Promise.race([other.reached, held]);
     });
     first = settle(push(one.db, s, s.a));
 
@@ -266,9 +264,9 @@ describe.skipIf(!url)('two pushes of one repository', () => {
     vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
     let other: Promise<unknown> | undefined;
     const one = gated(2, async () => {
+      const held = turnWait();
       other = bystander(s);
-      // Long enough for it to recover the journal when it takes no turn; with one it waits.
-      await Promise.race([other, sleep(RACE_MS)]);
+      await Promise.race([other, held]);
     });
 
     expect(await settle(prepare(one.db, s, s.a))).toBe('ok');
