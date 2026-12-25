@@ -1,3 +1,4 @@
+import { stampVerificationStep } from './_verification-stamps.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { CHECK_RESULT_ROLES, VALIDATION_OUTPUT_CONTRACT } from '@haive/shared/step-outputs';
 import {
@@ -67,6 +68,7 @@ import {
   parseRuleConflicts,
   parseRuleRef,
   raiseRuleViolations,
+  hasTaskWorktree,
   taskChangeFingerprint,
   type ChangedFilesCoverage,
   type RuleConflict,
@@ -190,6 +192,8 @@ interface ValidateApply {
   changedFilesCoverage?: ChangedFilesCoverage;
   /** The change as the latest validator pass left it; the gate reads a change that differs as PARTIAL. */
   changeFingerprint?: string;
+  /** The latest validator pass tried to read that fingerprint and could not; the gate reads PARTIAL. */
+  changeFingerprintUnread?: true;
   /** The change as the latest fixer pass left it, collected when that pass ended: the list the next
    *  validator pass is given. Only a fixer pass sets it; detect's list is the first pass's. */
   implementationFiles?: ImplementationFileSet;
@@ -1106,6 +1110,9 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
         ...(prior?.changeFingerprint === undefined
           ? {}
           : { changeFingerprint: prior.changeFingerprint }),
+        ...(prior?.changeFingerprintUnread === true
+          ? { changeFingerprintUnread: true as const }
+          : {}),
         implementationFiles,
         converged: prior?.converged ?? true,
         churnFiles: prior?.churnFiles ?? [],
@@ -1195,6 +1202,8 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       });
       // Only a pass the gate can find by its invocation id is worth a read of the whole change.
       const fingerprint = args.llmInvocationId ? await taskChangeFingerprint(ctx) : null;
+      // A worktree with no fingerprint is a failed or refused read; root mode has nothing to read.
+      const unread = args.llmInvocationId && fingerprint === null && (await hasTaskWorktree(ctx));
       return {
         validationSnapshot,
         verdict,
@@ -1215,6 +1224,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
               },
             }),
         ...(fingerprint === null ? {} : { changeFingerprint: fingerprint }),
+        ...(unread ? { changeFingerprintUnread: true as const } : {}),
         converged: churnFiles.length === 0,
         churnFiles,
         fixesApplied: fixesSoFar,
@@ -1245,3 +1255,5 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
     };
   },
 };
+
+stampVerificationStep(phase4ValidateStep, 'validation');

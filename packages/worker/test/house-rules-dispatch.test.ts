@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
+import { TaskCancelledError } from '@haive/shared/step';
 
 const h = vi.hoisted(() => ({
   tree: null as string | null | Error,
@@ -45,7 +47,9 @@ vi.mock('../src/step-engine/steps/onboarding/_helpers.js', async (importOriginal
 import {
   CHANGE_READ_GIT_TIMEOUT_MS,
   readTrackedFiles,
+  FINGERPRINT_LIMITS,
   FINGERPRINT_READ_BYTES,
+  type FingerprintLimits,
   HOUSE_RULES_UNAVAILABLE_EVENT,
   changeFingerprint,
   plannedFiles,
@@ -70,10 +74,12 @@ async function put(root: string, rel: string, text = `${rel}\n`): Promise<void> 
   await writeFile(path.join(root, rel), text);
 }
 
-/** main holds the base; `feature` committed one change on top of it; the working tree holds another. */
-async function repo(): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'haive-house-rules-'));
-  dirs.push(dir);
+/** main holds the base; `feature` committed one change on top of it. Built once (testing.md:
+ *  fixtures are built once) and copied per test by `repo()`. */
+let seed = '';
+beforeAll(async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'haive-house-rules-seed-'));
+  seed = dir;
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 'test@test.local');
   git(dir, 'config', 'user.name', 'Test');
@@ -89,6 +95,16 @@ async function repo(): Promise<string> {
   git(dir, 'rm', '-q', 'docs/old.md');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'task change');
+});
+afterAll(async () => {
+  if (seed) await rm(seed, { recursive: true, force: true });
+});
+
+/** A private copy of the seed repository, on `feature`. */
+async function repo(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'haive-house-rules-'));
+  dirs.push(dir);
+  await cp(seed, dir, { recursive: true });
   return dir;
 }
 
@@ -292,7 +308,7 @@ describe('changeFingerprint', () => {
     expect(await changeFingerprint(wt, 'main')).not.toBe(before);
   });
 
-  it('takes a bounded prefix of a large file and its size, so one file cannot exhaust the worker', async () => {
+  it('reads a large file whole, so a same-size edit at its end moves the digest', async () => {
     const dir = await repo();
     const big = Buffer.alloc(FINGERPRINT_READ_BYTES + 4096, 97);
     await writeFile(path.join(dir, 'big.bin'), big);
@@ -300,13 +316,70 @@ describe('changeFingerprint', () => {
     const tail = Buffer.from(big);
     tail[tail.length - 1] = 98;
     await writeFile(path.join(dir, 'big.bin'), tail);
-    expect(await of(dir)).toBe(before);
+    expect(await of(dir)).not.toBe(before);
     const head = Buffer.from(big);
     head[0] = 98;
     await writeFile(path.join(dir, 'big.bin'), head);
     expect(await of(dir)).not.toBe(before);
     await writeFile(path.join(dir, 'big.bin'), Buffer.concat([big, Buffer.from('x')]));
     expect(await of(dir)).not.toBe(before);
+  });
+
+  const limits = (over: Partial<FingerprintLimits> = {}): FingerprintLimits => ({
+    ...FINGERPRINT_LIMITS,
+    ...over,
+  });
+
+  it('keeps the stored digest format: path and size, then the bytes, per sorted file', async () => {
+    const dir = await repo();
+    await put(dir, 'src/keep.php', 'edited\n');
+    await rm(path.join(dir, 'b.txt'));
+    const hash = createHash('sha256');
+    for (const file of (await readChangedFiles(dir, 'main'))!.sort()) {
+      const bytes = await readFile(path.join(dir, file)).catch(() => null);
+      hash.update(JSON.stringify([file, bytes === null ? null : bytes.length]));
+      if (bytes !== null) hash.update(bytes);
+    }
+    expect(await of(dir)).toBe(hash.digest('hex'));
+  });
+
+  it('is the same digest whatever the chunk size', async () => {
+    const dir = await repo();
+    await put(dir, 'src/keep.php', 'a longer edit than three bytes\n');
+    expect(
+      await changeFingerprint(dir, 'main', undefined, { limits: limits({ chunkBytes: 3 }) }),
+    ).toBe(await of(dir));
+  });
+
+  it('is null past the file count, not at it', async () => {
+    const dir = await repo();
+    await put(dir, 'src/keep.php', 'edited\n');
+    const count = (await readChangedFiles(dir, 'main'))!.length;
+    const at = (maxFiles: number) =>
+      changeFingerprint(dir, 'main', undefined, { limits: limits({ maxFiles }) });
+    expect(await at(count)).toMatch(DIGEST);
+    expect(await at(count - 1)).toBeNull();
+  });
+
+  it('is null past the total bytes, not at them', async () => {
+    const dir = await repo();
+    await put(dir, 'src/keep.php', 'edited\n');
+    let total = 0;
+    for (const file of (await readChangedFiles(dir, 'main'))!) {
+      total += (await readFile(path.join(dir, file)).catch(() => Buffer.alloc(0))).length;
+    }
+    const at = (maxBytes: number) =>
+      changeFingerprint(dir, 'main', undefined, { limits: limits({ maxBytes }) });
+    expect(await at(total)).toMatch(DIGEST);
+    expect(await at(total - 1)).toBeNull();
+  });
+
+  it('pins the production limits', () => {
+    expect(FINGERPRINT_LIMITS).toEqual({
+      maxFiles: 20_000,
+      maxBytes: 512 * 1024 * 1024,
+      chunkBytes: 1024 * 1024,
+    });
   });
 });
 
@@ -372,6 +445,16 @@ describe('a git that hangs', () => {
     expect(await within(() => readChangedFiles(dir, 'main', BOUND_MS))).toBeNull();
     expect(await within(() => changeFingerprint(dir, 'main', BOUND_MS))).toBeNull();
   }, 10_000);
+
+  it('rejects with TaskCancelledError on abort, well before the git timeout', async () => {
+    const dir = await repo();
+    await fakeGit(SLEEP);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 100);
+    await expect(
+      changeFingerprint(dir, 'main', undefined, { signal: stop.signal }),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+  }, 5_000);
 
   it('reads the change as before when git answers inside the bound', async () => {
     const dir = await repo();

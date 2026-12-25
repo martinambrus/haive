@@ -1459,6 +1459,7 @@ describe('phase4ValidateStep.apply: the change the validator checked', () => {
     expect(out.changeFingerprint).toMatch(DIGEST);
     expect(out.changeFingerprint).toBe(await changeFingerprint(dir, 'main'));
     expect(out.validationSnapshot).toEqual({ 'a.php': expect.any(String) });
+    expect('changeFingerprintUnread' in out).toBe(false);
   });
 
   it('leaves the local loop when its own fixer changes DDEV inputs', async () => {
@@ -1583,6 +1584,7 @@ describe('phase4ValidateStep.apply: the change the validator checked', () => {
     const out = await runApply(worldOf(dir).ctx, reply(), opts);
     expect(out.source).toBe('validator');
     expect('changeFingerprint' in out).toBe(false);
+    expect('changeFingerprintUnread' in out).toBe(false);
   });
 
   it('stores none for a reply it could not read', async () => {
@@ -1593,18 +1595,34 @@ describe('phase4ValidateStep.apply: the change the validator checked', () => {
   });
 
   it.each([
-    ['a task with no worktree', undefined],
+    ['a task with no worktree', undefined, false],
     [
       'a worktree that is not a checkout',
       { worktreePath: '/nonexistent/hr6-worktree', baseBranch: 'main' },
+      true,
     ],
-  ])('stores none, and does not fail the pass, for %s', async (_name, setup) => {
+  ])('stores none, and does not fail the pass, for %s', async (_name, setup, unread) => {
     const out = await runApply(ruleWorld({ [VALIDATOR_1]: stampOf(RULE_A) }, setup).ctx, reply(), {
       invocationId: VALIDATOR_1,
     });
     expect(out.source).toBe('validator');
     expect(out.validatorInvocationId).toBe(VALIDATOR_1);
     expect('changeFingerprint' in out).toBe(false);
+    expect(out.changeFingerprintUnread === true).toBe(unread);
+  });
+
+  it('has a fixer pass keep that the validator pass could not read the change', async () => {
+    const setup = { worktreePath: '/nonexistent/hr6-worktree', baseBranch: 'main' };
+    const w = ruleWorld({ [VALIDATOR_1]: stampOf(RULE_A) }, setup);
+    const text = reply();
+    const first = await runApply(w.ctx, text, { invocationId: VALIDATOR_1 });
+    const fixed = await runApply(w.ctx, FIXER_REPLY, {
+      iteration: 1,
+      previous: [passRecord(0, text, first)],
+      invocationId: FIXER_1,
+    });
+    expect(fixed.source).toBe('fixer');
+    expect(fixed.changeFingerprintUnread).toBe(true);
   });
 });
 

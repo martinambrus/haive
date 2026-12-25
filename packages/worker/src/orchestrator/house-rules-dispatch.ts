@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService, logger, parseHouseRulesSimilarityMode } from '@haive/shared';
-import { readFileNoFollow } from '@haive/shared/fs-safe';
+import { openFileNoFollow } from '@haive/shared/fs-safe';
 import type { GlobalKbErrorClass } from '@haive/shared/global-kb';
+import { TaskCancelledError } from '@haive/shared/step';
 import { gitRun } from '../repo/git-exec.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
@@ -40,6 +41,7 @@ export async function readChangedFiles(
     resolvedBase?: string | null;
     /** Limits the status read only (not the fork-point diff), as `git add -A -- <pathspec>` would. */
     pathspec?: readonly string[];
+    signal?: AbortSignal;
   } = {},
 ): Promise<string[] | null> {
   const status = await gitRun(
@@ -54,7 +56,7 @@ export async function readChangedFiles(
       ...(options.pathspec ? ['--', ...options.pathspec] : []),
     ],
     undefined,
-    { timeout: gitTimeoutMs },
+    { timeout: gitTimeoutMs, signal: options.signal },
   );
   if (status.code !== 0) return null;
   // A named base that no longer resolves would leave a DAG task's commits out, so it reads as unread.
@@ -64,6 +66,7 @@ export async function readChangedFiles(
     forkPointOnly: baseBranch !== null,
     ignoreSubmodules: options.ignoreSubmodules,
     resolvedBase: options.resolvedBase,
+    signal: options.signal,
   });
   if (committed === null) return null;
   const dirty = parsePorcelainZ(status.stdout).flatMap((entry) =>
@@ -73,26 +76,111 @@ export async function readChangedFiles(
 }
 
 // The worktree is written by sandboxed agents, so one file must never be able to exhaust the worker.
+// The prefix the validation snapshot and gate 3 (past its budget) read of each file.
 export const FINGERPRINT_READ_BYTES = 8 * 1024 * 1024;
 
+export interface FingerprintLimits {
+  maxFiles: number;
+  maxBytes: number;
+  chunkBytes: number;
+}
+export const FINGERPRINT_LIMITS: FingerprintLimits = {
+  maxFiles: 20_000,
+  maxBytes: 512 * 1024 * 1024,
+  chunkBytes: 1024 * 1024,
+};
+
+/** Feeds the first `want(size)` bytes of a regular file to `onChunk` in bounded chunks. Null exactly
+ *  where `readFileNoFollow` returns null on opening; a failed read throws. */
+export async function streamFileNoFollow(
+  anchor: string,
+  rel: string,
+  want: (size: number) => number,
+  onChunk: (chunk: Buffer) => void,
+  options: { chunkBytes?: number; beforeChunk?: () => void } = {},
+): Promise<{ size: number } | null> {
+  const fh = await openFileNoFollow(anchor, rel, 'read');
+  if (fh === null) return null;
+  try {
+    const stat = await fh.stat().catch(() => null);
+    if (stat === null) return null;
+    const total = Math.min(stat.size, want(stat.size));
+    const buf = Buffer.allocUnsafe(
+      Math.min(total, options.chunkBytes ?? FINGERPRINT_LIMITS.chunkBytes),
+    );
+    let done = 0;
+    while (done < total) {
+      options.beforeChunk?.();
+      const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, total - done), done);
+      if (bytesRead === 0) break;
+      onChunk(buf.subarray(0, bytesRead));
+      done += bytesRead;
+    }
+    return { size: stat.size };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
 /** sha256 over the paths `readChangedFiles` lists and the bytes of each regular file there; a link
- *  or a deleted path counts as not there. Null when the change cannot be read. */
+ *  or a deleted path counts as not there. Null when the change cannot be read or is past `limits`;
+ *  an aborted `signal` throws. */
 export async function changeFingerprint(
   tree: string,
   baseBranch: string | null,
   gitTimeoutMs = CHANGE_READ_GIT_TIMEOUT_MS,
+  options: { signal?: AbortSignal; limits?: FingerprintLimits } = {},
 ): Promise<string | null> {
-  const files = await readChangedFiles(tree, baseBranch, gitTimeoutMs);
+  const { signal, limits = FINGERPRINT_LIMITS } = options;
+  const stopIfAborted = () => {
+    if (signal?.aborted) throw new TaskCancelledError();
+  };
+  let files: string[] | null;
+  try {
+    files = await readChangedFiles(tree, baseBranch, gitTimeoutMs, { signal });
+  } catch (err) {
+    stopIfAborted();
+    throw err;
+  }
+  stopIfAborted();
   if (files === null) return null;
+  if (files.length > limits.maxFiles) {
+    log.warn({ files: files.length, ...limits }, 'change is too large to fingerprint');
+    return null;
+  }
   const { anchor, prefix } = workspaceAnchor(tree);
   const hash = createHash('sha256');
+  let total = 0;
   for (const file of [...files].sort()) {
-    const read = await readFileNoFollow(anchor, `${prefix}${file}`, {
-      maxBytes: FINGERPRINT_READ_BYTES,
-    });
-    hash.update(JSON.stringify([file, read === null ? null : read.size]));
-    if (read !== null) hash.update(read.data);
+    stopIfAborted();
+    let over = false;
+    let read: { size: number } | null;
+    try {
+      read = await streamFileNoFollow(
+        anchor,
+        `${prefix}${file}`,
+        (size) => {
+          total += size;
+          over = total > limits.maxBytes;
+          if (over) return 0;
+          hash.update(JSON.stringify([file, size]));
+          return size;
+        },
+        (chunk) => hash.update(chunk),
+        { chunkBytes: limits.chunkBytes, beforeChunk: stopIfAborted },
+      );
+    } catch (err) {
+      if (err instanceof TaskCancelledError) throw err;
+      log.warn({ files: files.length }, 'a changed file could not be read to fingerprint it');
+      return null;
+    }
+    if (over) {
+      log.warn({ files: files.length, total, ...limits }, 'change is too large to fingerprint');
+      return null;
+    }
+    if (read === null) hash.update(JSON.stringify([file, null]));
   }
+  stopIfAborted();
   return hash.digest('hex');
 }
 

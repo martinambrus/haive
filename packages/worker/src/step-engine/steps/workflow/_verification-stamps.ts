@@ -1,13 +1,14 @@
 import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import { taskWriteTarget, type StatusSummaryItem } from '@haive/shared';
+import { TaskCancelledError } from '@haive/shared/step';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { stepRegistry } from '../../registry.js';
 import { taskChangeFingerprint } from './_gate-house-rules.js';
 
 export const VERIFICATION_TREE_EVENT = 'verification.tree';
 export const VERIFICATION_STAMP_WRITE_TIMEOUT_MS = 5_000;
-type Kind = 'verify' | 'tests' | 'review' | 'audit' | 'qa' | 'browser';
+type Kind = 'verify' | 'tests' | 'review' | 'audit' | 'qa' | 'browser' | 'validation';
 interface TreeRead {
   changeFingerprint: string | null;
   readAt: string;
@@ -20,9 +21,12 @@ interface Stamp extends TreeRead {
   rerunGeneration: number;
   iteration: number;
   decision?: 'approve' | 'reject';
+  /** What the gate-3 submit that wrote a `submit` stamp did. */
+  apply?: Gate3Apply;
   /** Tree before this check's work; changeFingerprint above is its completion tree. */
   preWork?: TreeRead;
 }
+export type Gate3Apply = 'commit' | 'refused' | 'skip' | 'picks' | 'approval_required';
 export interface VerificationFreshness {
   stepId: string;
   state: 'fresh' | 'stale' | 'unknown' | 'changed_during_check';
@@ -32,24 +36,25 @@ export interface VerificationFreshness {
   /** Later writers are timeline context, not proof that one caused the difference. */
   laterWriters: string[];
 }
-const CHECKS = [
-  '08-phase-5-verify',
-  '08b-test-management',
-  '08c-code-review',
-  '08c2-code-audit',
-  '08d-adversarial-qa',
-  '08a-browser-verify',
-];
 const GATE2 = '09-gate-2-verify-approval';
 const GATE3 = '10-gate-3-commit';
 const warn = (ctx: StepContext, err: unknown) =>
   ctx?.logger?.warn?.({ err }, 'verification tree observation unavailable (non-fatal)');
 
-async function readTree(ctx: StepContext): Promise<TreeRead> {
+/** A cancel is never an unread tree. */
+function rethrowCancel(err: unknown): void {
+  if (err instanceof TaskCancelledError) throw err;
+}
+
+async function readTree(
+  ctx: StepContext,
+  currentFingerprint: () => Promise<string | null> = () => taskChangeFingerprint(ctx),
+): Promise<TreeRead> {
   const readAt = new Date().toISOString();
   try {
-    return { changeFingerprint: await taskChangeFingerprint(ctx), readAt };
+    return { changeFingerprint: await currentFingerprint(), readAt };
   } catch (err) {
+    rethrowCancel(err);
     warn(ctx, err);
     return { changeFingerprint: null, readAt };
   }
@@ -146,7 +151,6 @@ function parse(value: unknown): Stamp | null {
   if (!value || typeof value !== 'object') return null;
   const p = value as Stamp;
   return p.version === 1 &&
-    (CHECKS.includes(p.stepId) || p.stepId === GATE2 || p.stepId === GATE3) &&
     ['read', 'completed', 'decision', 'submit'].includes(p.phase) &&
     Number.isInteger(p.round) &&
     Number.isInteger(p.rerunGeneration) &&
@@ -220,6 +224,7 @@ async function beginRead(
       : undefined;
     read = priorAgent ? unknownRead() : await readTree(ctx);
   } catch (err) {
+    rethrowCancel(err);
     warn(ctx, err);
     read = unknownRead();
   }
@@ -242,10 +247,12 @@ function ran(kind: Kind, output: unknown): boolean {
       return o.ran === true;
     case 'browser':
       return o.ran === true && o.skipped !== true && o.source === 'tester';
+    case 'validation':
+      return o.source === 'validator';
   }
 }
 
-/** Bind the six built-in check steps at their existing execution seams. Readers capture just
+/** Bind the built-in check steps at their existing execution seams. Readers capture just
  * before dispatch, deterministic checks just before apply. A tester/fixer loop stamps only
  * tester results; its next tester captures the tree after the fixer. No routing hook changes. */
 export function stampVerificationStep<D, O>(
@@ -256,7 +263,7 @@ export function stampVerificationStep<D, O>(
   const stepId = definition.metadata.id;
   return Object.assign(target, {
     ...definition,
-    ...(definition.llm && (kind === 'audit' || kind === 'browser')
+    ...(definition.llm && (kind === 'audit' || kind === 'browser' || kind === 'validation')
       ? {
           llm: {
             ...definition.llm,
@@ -265,7 +272,8 @@ export function stampVerificationStep<D, O>(
               if (prepared === false) return false;
               let iteration = args.iteration ?? 0;
               // The runner's prepare call omits iteration; the row is its durable loop cursor.
-              if (kind === 'browser' && args.iteration === undefined) {
+              const loops = kind === 'browser' || kind === 'validation';
+              if (loops && args.iteration === undefined) {
                 try {
                   const row = await args.ctx.db.query.taskSteps.findFirst({
                     where: eq(schema.taskSteps.id, args.ctx.taskStepId),
@@ -277,7 +285,7 @@ export function stampVerificationStep<D, O>(
                   return;
                 }
               }
-              if (kind === 'browser' && iteration % 2 !== 0) return;
+              if (loops && iteration % 2 !== 0) return;
               await beginRead(args.ctx, stepId, iteration);
             },
           },
@@ -305,9 +313,11 @@ export function stampVerificationStep<D, O>(
       )
         return output;
       const preWork = read ?? (await priorRead(ctx, stepId, iteration)) ?? unknownRead();
-      // 08c already measured completion for its House rules output, independently of stamps.
+      // 08c and 07b already measured completion for their House rules output, independently of stamps.
+      const measured = output as { peerInvocationId?: unknown; validatorInvocationId?: unknown };
       const completion =
-        kind === 'review' && (output as { peerInvocationId?: unknown }).peerInvocationId
+        (kind === 'review' && measured.peerInvocationId) ||
+        (kind === 'validation' && measured.validatorInvocationId)
           ? {
               changeFingerprint:
                 (output as { changeFingerprint?: string }).changeFingerprint ?? null,
@@ -334,8 +344,14 @@ export async function recordGate2Tree(
 }
 
 /** Submission observation only; never used to reopen, block or change a gate row. */
-export async function recordGate3Tree(ctx: StepContext): Promise<void> {
-  await record(ctx, stamp(ctx, GATE3, 0, 'submit', await readTree(ctx)));
+export async function recordGate3Tree(
+  ctx: StepContext,
+  apply: Gate3Apply,
+  currentFingerprint?: () => Promise<string | null>,
+): Promise<void> {
+  const read = await readTree(ctx, currentFingerprint);
+  ctx.throwIfCancelled(); // a Stop during the read must not go on to stage
+  await record(ctx, { ...stamp(ctx, GATE3, 0, 'submit', read), apply });
 }
 
 /** Latest result per check in this round and its current Retry generation. Step output is
@@ -395,6 +411,7 @@ export async function loadVerificationFreshness(
     try {
       now = await currentFingerprint();
     } catch (err) {
+      rethrowCancel(err);
       // A tree that cannot be read answers null; a throw is a failed read, which a decision
       // must not take as "nothing stands".
       if (allRounds) throw err;
@@ -408,12 +425,14 @@ export async function loadVerificationFreshness(
       state:
         p.changeFingerprint === null || now === null
           ? 'unknown'
-          : now === p.changeFingerprint
-            ? p.preWork?.changeFingerprint != null &&
-              p.preWork.changeFingerprint !== p.changeFingerprint
-              ? 'changed_during_check'
-              : 'fresh'
-            : 'stale',
+          : now !== p.changeFingerprint
+            ? 'stale'
+            : p.phase === 'completed' && p.preWork?.changeFingerprint == null
+              ? 'unknown'
+              : p.preWork?.changeFingerprint != null &&
+                  p.preWork.changeFingerprint !== p.changeFingerprint
+                ? 'changed_during_check'
+                : 'fresh',
       laterWriters: rows
         .filter(
           (r) =>
@@ -427,6 +446,7 @@ export async function loadVerificationFreshness(
         .map((r) => r.stepId),
     }));
   } catch (err) {
+    rethrowCancel(err);
     if (allRounds) throw err;
     warn(ctx, err);
     return [];
@@ -452,7 +472,7 @@ export function verificationFreshnessRows(
               : 'STALE SINCE CHECK',
       detail:
         r.state === 'unknown'
-          ? 'The tree could not be compared; freshness is unknown.'
+          ? 'The tree could not be compared, or no read of it before the check exists; freshness is unknown.'
           : r.state === 'changed_during_check'
             ? 'The tree changed during the check and still matches its completion tree. No writer is attributed. Informational only; the gate decision is unchanged.'
             : [

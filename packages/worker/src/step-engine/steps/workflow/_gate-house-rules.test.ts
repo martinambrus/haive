@@ -952,6 +952,32 @@ describe('loadGateHouseRules: the change after the last check', () => {
     expect(moved.asked.count).toBe(0);
   });
 
+  it.each([
+    ['07b', false],
+    ['08c', true],
+  ])(
+    'marks the row partial when %s tried to fingerprint the change and could not',
+    async (_name, byReview) => {
+      const unread = { changeFingerprint: undefined, changeFingerprintUnread: true };
+      const w = checkedByValidator(byReview ? {} : { output: unread });
+      if (byReview) {
+        w.step08c(reviewOutput(unread));
+        w.invocation(PEER, stamp({ entries: [entryC] }));
+      }
+      const moved = change(MOVED);
+      const loaded = await loadGateHouseRules(w.db, TASK, {
+        withCodeReview: byReview,
+        currentFingerprint: moved.currentFingerprint,
+      });
+      expect(loaded!.fingerprintUnverified).toBe(true);
+      expect(moved.asked.count).toBe(0);
+      expect(houseRulesRow(loaded)).toMatchObject({ statusLabel: 'PARTIAL' });
+      expect(houseRulesRow(loaded)!.detail).toContain(
+        "the check's change fingerprint could not be verified",
+      );
+    },
+  );
+
   it('reads a change it could not fingerprint now as unread, never as one that did not move', async () => {
     const w = checkedByValidator();
     const loaded = await loadGateHouseRules(w.db, TASK, {

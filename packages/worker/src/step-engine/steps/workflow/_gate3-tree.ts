@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readFileNoFollow } from '@haive/shared/fs-safe';
 import {
   CHANGE_READ_GIT_TIMEOUT_MS,
+  FINGERPRINT_LIMITS,
   FINGERPRINT_READ_BYTES,
   readChangedFiles,
+  streamFileNoFollow,
 } from '../../../orchestrator/house-rules-dispatch.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { stagePathspec } from '../../../repo/git-stage.js';
@@ -29,6 +30,7 @@ export const GATE3_TREE_LIMITS = {
   filesMaxPaths: FILES_MAX_PATHS,
   filesMaxKeyBytes: FILES_MAX_KEY_BYTES,
   noticeMaxPaths: NOTICE_MAX_PATHS,
+  maxHashBytes: FINGERPRINT_LIMITS.maxBytes,
 };
 export type Gate3TreeLimits = typeof GATE3_TREE_LIMITS;
 /** Gate 3's own artifact: listed by status when untracked, and by the fork-point diff once staged. */
@@ -86,6 +88,7 @@ async function readStagedRemovals(workspace: string): Promise<Set<string> | null
 async function readDigests(
   workspace: string,
   base: string | null,
+  maxHashBytes: number,
   throwIfCancelled?: () => void,
 ): Promise<Map<string, string> | null> {
   const changed = await readChangedFiles(workspace, base, CHANGE_READ_GIT_TIMEOUT_MS, {
@@ -96,17 +99,35 @@ async function readDigests(
   if (removed === null) return null;
   const { anchor, prefix } = workspaceAnchor(workspace);
   const out = new Map<string, string>();
+  // Whole files while the budget lasts, in sorted order, then a prefix: size never yields "unknown".
+  let budget = maxHashBytes;
   for (const file of changed.filter((f) => f !== OWN_ARTIFACT).sort()) {
     throwIfCancelled?.();
-    const read = await readFileNoFollow(anchor, `${prefix}${file}`, {
-      maxBytes: FINGERPRINT_READ_BYTES,
-    });
-    const hash = createHash('sha256').update(
-      // A removal counts only while the file is on disk: with the file gone, the add stages the same
-      // deletion whether or not the index already holds it.
-      JSON.stringify([file, read === null ? null : read.size, read !== null && removed.has(file)]),
-    );
-    if (read !== null) hash.update(read.data);
+    // A removal counts only while the file is on disk: with the file gone, the add stages the same
+    // deletion whether or not the index already holds it.
+    const header = (size: number | null) =>
+      JSON.stringify([file, size, size !== null && removed.has(file)]);
+    let hash = createHash('sha256');
+    let read: { size: number } | null;
+    try {
+      read = await streamFileNoFollow(
+        anchor,
+        `${prefix}${file}`,
+        (size) => {
+          hash.update(header(size));
+          if (size > budget) return FINGERPRINT_READ_BYTES;
+          budget -= size;
+          return size;
+        },
+        (chunk) => hash.update(chunk),
+        { beforeChunk: throwIfCancelled },
+      );
+    } catch {
+      // Unreadable reads as absent. A cancel thrown between chunks still propagates.
+      throwIfCancelled?.();
+      read = null;
+    }
+    if (read === null) hash = createHash('sha256').update(header(null));
     out.set(file, hash.digest('hex'));
   }
   return out;
@@ -121,7 +142,7 @@ export async function readGate3Tree(
   throwIfCancelled?: () => void,
   limits: Gate3TreeLimits = GATE3_TREE_LIMITS,
 ): Promise<Gate3Tree> {
-  const digests = await readDigests(workspace, base, throwIfCancelled);
+  const digests = await readDigests(workspace, base, limits.maxHashBytes, throwIfCancelled);
   if (digests === null) return { base, fingerprint: null };
   const keyBytes = [...digests.keys()].reduce((n, k) => n + Buffer.byteLength(k), 0);
   const listed = digests.size <= limits.filesMaxPaths && keyBytes <= limits.filesMaxKeyBytes;
@@ -165,7 +186,7 @@ export async function assertGate3TreeUnchanged(
   throwIfCancelled?: () => void,
   limits: Gate3TreeLimits = GATE3_TREE_LIMITS,
 ): Promise<void> {
-  const now = await readDigests(workspace, stored.base, throwIfCancelled);
+  const now = await readDigests(workspace, stored.base, limits.maxHashBytes, throwIfCancelled);
   if (now !== null && fingerprintOf(now) === stored.fingerprint) return;
   throw new ReopenStepFormError(notice(stored, now, limits.noticeMaxPaths), {
     notice: true,

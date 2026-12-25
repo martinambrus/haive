@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
@@ -9,7 +9,12 @@ import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { stepRegistry } from '../../registry.js';
 import { schema } from '@haive/database';
-import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { TaskCancelledError } from '@haive/shared/step';
+import {
+  ReopenStepFormError,
+  type StepContext,
+  type StepDefinition,
+} from '../../step-definition.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import {
@@ -20,6 +25,8 @@ import {
   VERIFICATION_TREE_EVENT,
   VERIFICATION_STAMP_WRITE_TIMEOUT_MS,
 } from './_verification-stamps.js';
+import { readGate3Tree } from './_gate3-tree.js';
+import * as insightPages from './_insight-page.js';
 
 const m = vi.hoisted(() => ({ fingerprint: vi.fn(), command: vi.fn() }));
 vi.mock('./_gate-house-rules.js', async (original) => ({
@@ -53,6 +60,7 @@ import { codeReviewStep } from './08c-code-review.js';
 import { codeAuditStep } from './08c2-code-audit.js';
 import { adversarialQaStep } from './08d-adversarial-qa.js';
 import { browserVerifyStep } from './08a-browser-verify.js';
+import { phase4ValidateStep } from './07b-phase-4-validate.js';
 import { validateFormValues } from '@haive/shared';
 const realSteps = [
   phase5VerifyStep,
@@ -61,6 +69,7 @@ const realSteps = [
   codeAuditStep,
   adversarialQaStep,
   browserVerifyStep,
+  phase4ValidateStep,
 ] as StepDefinition[];
 const files = { files: ['a.ts'], total: 1, truncated: false };
 const realArgs = [
@@ -105,6 +114,17 @@ const realArgs = [
     agentMiningResults: [{ agentId: 'adversary', status: 'done', output: { findings: [] } }],
   },
   { detected: { available: true, mode: 'mcp' }, llmOutput: null },
+  {
+    detected: {
+      worktreePath: '/unused',
+      sandboxWorktreePath: '/unused',
+      implementationFiles: files,
+      dependencyPolicy: { drupal: false, drupalRoots: [], ownedPaths: [] },
+      browserTesting: false,
+    },
+    llmOutput: { verdict: 'VALID', summary: 'fine', issues: [], dimensions: [] },
+    llmInvocationId: '00000000-0000-4000-8000-000000000020',
+  },
 ];
 const taskId = '00000000-0000-4000-8000-000000000001';
 const rowId = '00000000-0000-4000-8000-000000000002';
@@ -116,6 +136,7 @@ const cases = [
   ['08c2-code-audit', 'audit', { audited: true }],
   ['08d-adversarial-qa', 'qa', { ran: true }],
   ['08a-browser-verify', 'browser', { ran: true, skipped: false, source: 'tester' }],
+  ['07b-phase-4-validate', 'validation', { source: 'validator' }],
 ] as const;
 
 function fixture(stepId = '08c-code-review') {
@@ -124,6 +145,9 @@ function fixture(stepId = '08c-code-review') {
     taskSteps: schema.taskSteps,
     taskEvents: schema.taskEvents,
     taskStepAgentMinings: schema.taskStepAgentMinings,
+    taskDagIssues: schema.taskDagIssues,
+    users: schema.users,
+    repositories: schema.repositories,
   });
   fake.insert(schema.tasks, {
     id: taskId,
@@ -236,6 +260,10 @@ function gate3Form(freshness?: unknown) {
     } as never,
   )!;
 }
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
 beforeEach(() => {
   m.fingerprint.mockReset().mockResolvedValue('tree-A');
   m.command.mockReset().mockResolvedValue({ ran: true, exitCode: 0, output: 'passed' });
@@ -255,14 +283,14 @@ describe('verification tree stamps (observe only)', () => {
           formValues: {},
           llmOutput: null,
         });
-      } else if (kind === 'audit' || kind === 'browser') {
+      } else if (kind === 'audit' || kind === 'browser' || kind === 'validation') {
         await realSteps[i]!.llm!.prepare!({
           ctx: f.ctx,
           detected: { ...realArgs[i]!.detected, spec: 'Spec' },
           formValues: {},
         } as never);
       }
-      if (kind === 'audit' || kind === 'browser' || kind === 'qa') {
+      if (kind === 'audit' || kind === 'browser' || kind === 'qa' || kind === 'validation') {
         expect(
           f
             .rows(schema.taskEvents)
@@ -310,6 +338,36 @@ describe('verification tree stamps (observe only)', () => {
     await browserVerifyStep.llm!.prepare!({
       ctx: f.ctx,
       detected: { ...realArgs[5]!.detected, spec: 'Spec' },
+      formValues: {},
+    } as never);
+    expect(f.rows(schema.taskEvents)).toEqual([]);
+    expect(m.fingerprint).not.toHaveBeenCalled();
+  });
+
+  it('07b: the fixer pass, an unparseable reply and an odd prepare attest nothing', async () => {
+    const f = fixture('07b-phase-4-validate');
+    const completed = () =>
+      f
+        .rows(schema.taskEvents)
+        .filter((e) => (e.payload as { phase: string }).phase === 'completed');
+    for (const patch of [{ iteration: 1 }, { llmOutput: 'not a verdict' }]) {
+      await phase4ValidateStep.apply(f.ctx, {
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+        ...realArgs[6],
+        ...patch,
+      } as never);
+      expect(completed()).toEqual([]);
+    }
+    await f.db
+      .update(schema.taskSteps)
+      .set({ iterationCount: 1 })
+      .where(eq(schema.taskSteps.id, rowId));
+    m.fingerprint.mockClear();
+    await phase4ValidateStep.llm!.prepare!({
+      ctx: f.ctx,
+      detected: { ...realArgs[6]!.detected },
       formValues: {},
     } as never);
     expect(f.rows(schema.taskEvents)).toEqual([]);
@@ -451,6 +509,7 @@ describe('verification tree stamps (observe only)', () => {
         payload: expect.objectContaining({
           stepId: '10-gate-3-commit',
           phase: 'submit',
+          apply: 'skip',
           changeFingerprint: 'tree-at-submit',
         }),
       }),
@@ -470,6 +529,118 @@ describe('verification tree stamps (observe only)', () => {
     } as never;
     expect(await gate3CommitStep.apply(f.ctx, args)).toEqual(expected);
     expect(f.ctx.logger.warn).toHaveBeenCalled();
+  });
+
+  describe('gate 3 submit stamp', () => {
+    const submits = (f: ReturnType<typeof fixture>) =>
+      f
+        .rows(schema.taskEvents)
+        .map((e) => e.payload as { phase?: string; apply?: string; changeFingerprint?: unknown })
+        .filter((p) => p.phase === 'submit');
+    const runGit = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' });
+    // One committed seed repository, copied per test (testing.md: fixtures are built once).
+    let seed = '';
+    beforeAll(async () => {
+      seed = await mkdtemp(path.join(tmpdir(), 'haive-submit-seed-'));
+      runGit(seed, 'init', '-q', '-b', 'main');
+      runGit(seed, 'config', 'user.email', 'test@test.local');
+      runGit(seed, 'config', 'user.name', 'Test');
+      await writeFile(path.join(seed, 'a.ts'), 'base');
+      runGit(seed, 'add', '-A');
+      runGit(seed, 'commit', '-q', '-m', 'base');
+    });
+    afterAll(async () => {
+      if (seed) await rm(seed, { recursive: true, force: true });
+    });
+    /** A gate-3 row with a stored check stamp, and a repository holding one uncommitted edit. */
+    async function submitting() {
+      const f = fixture('08c-code-review');
+      await complete(f, synthetic('08c-code-review', 'review', { reviewed: true }));
+      await f.db
+        .update(schema.tasks)
+        .set({ currentStepId: '10-gate-3-commit' })
+        .where(eq(schema.tasks.id, taskId));
+      const gate = '00000000-0000-4000-8000-000000000004';
+      await f.db.insert(schema.taskSteps).values({
+        id: gate,
+        taskId,
+        stepId: '10-gate-3-commit',
+        title: 'Commit',
+        round: 0,
+        rerunGeneration: 0,
+        status: 'running',
+      });
+      f.ctx.taskStepId = gate;
+      const dir = await mkdtemp(path.join(tmpdir(), 'haive-submit-stamp-'));
+      dirs.push(dir);
+      await cp(seed, dir, { recursive: true });
+      const git = (...args: string[]) => runGit(dir, ...args);
+      await writeFile(path.join(dir, 'a.ts'), 'implementation');
+      const submit = (formValues: Record<string, unknown>, tree?: unknown) =>
+        gate3CommitStep.apply(f.ctx, {
+          detected: { hasGit: true, workspacePath: dir, tree },
+          formValues,
+          iteration: 0,
+          previousIterations: [],
+        } as never);
+      m.fingerprint.mockClear();
+      return { f, dir, git, submit };
+    }
+    const commit = { commit: true, commitMessage: 'feat: x' };
+
+    it('writes nothing and reads nothing on a page flip', async () => {
+      const { f, submit } = await submitting();
+      const flip = vi
+        .spyOn(insightPages, 'changeInsightPage')
+        .mockRejectedValueOnce(new Error('page flipped'));
+      await expect(submit({ commit: false })).rejects.toThrow('page flipped');
+      flip.mockRestore();
+      expect(submits(f)).toEqual([]);
+      expect(m.fingerprint).not.toHaveBeenCalled();
+    });
+
+    it('reads the tree once for a commit, marked commit', async () => {
+      const { f, submit } = await submitting();
+      expect((await submit(commit)).committed).toBe(true);
+      expect(submits(f)).toEqual([expect.objectContaining({ apply: 'commit' })]);
+      expect(m.fingerprint).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks a submit the tree re-check refuses', async () => {
+      const { f, dir, submit } = await submitting();
+      const tree = await readGate3Tree(dir, null);
+      await writeFile(path.join(dir, 'a.ts'), 'edited while parked');
+      await expect(submit(commit, tree)).rejects.toBeInstanceOf(ReopenStepFormError);
+      expect(submits(f)).toEqual([expect.objectContaining({ apply: 'refused' })]);
+    });
+
+    it.each([
+      ['commits', commit, true],
+      ['skips', { commit: false }, false],
+    ])('a failing tree read still %s and stores null', async (_name, values, committed) => {
+      const { f, submit } = await submitting();
+      m.fingerprint.mockRejectedValue(new Error('read failed'));
+      expect((await submit(values)).committed).toBe(committed);
+      expect(submits(f)).toEqual([expect.objectContaining({ changeFingerprint: null })]);
+    });
+
+    it('stops before staging when cancelled during the read', async () => {
+      const { f, git, submit } = await submitting();
+      let cancelled = false;
+      f.ctx.throwIfCancelled = () => {
+        if (cancelled) throw new TaskCancelledError();
+      };
+      m.fingerprint.mockImplementation(async () => {
+        cancelled = true;
+        return 'tree-A';
+      });
+      const head = git('rev-parse', 'HEAD');
+      await expect(submit(commit)).rejects.toBeInstanceOf(TaskCancelledError);
+      expect(submits(f)).toEqual([]);
+      expect(git('diff', '--cached', '--name-only')).toBe('');
+      expect(git('rev-parse', 'HEAD')).toBe(head);
+    });
   });
 
   it('C3: an unchanged tree adds no gate copy; an empty history does not read the tree', async () => {
@@ -506,6 +677,35 @@ describe('verification tree stamps (observe only)', () => {
     await expect(loadVerificationFreshness(f.ctx, read, { allRounds: true })).rejects.toThrow(
       'db down',
     );
+  });
+
+  it('C4c: a cancel during any tree read propagates, never a warning or an unknown', async () => {
+    const cancelled = new TaskCancelledError();
+    const f = fixture();
+    await complete(f, synthetic('08c-code-review', 'review', { reviewed: true }));
+    const read = async (): Promise<string | null> => {
+      throw cancelled;
+    };
+    await expect(loadVerificationFreshness(f.ctx, read)).rejects.toBe(cancelled);
+    m.fingerprint.mockRejectedValue(cancelled);
+    await expect(recordGate2Tree(f.ctx, 'approve')).rejects.toBe(cancelled);
+    const g = fixture('08c2-code-audit');
+    await expect(
+      synthetic('08c2-code-audit', 'audit', { audited: true }).llm!.prepare!({
+        ctx: g.ctx,
+        detected: {},
+        formValues: {},
+      }),
+    ).rejects.toBe(cancelled);
+    expect(g.rows(schema.taskEvents)).toEqual([]);
+  });
+
+  it('reads back the stamp of a check outside any list of ids', async () => {
+    const f = fixture('99-synthetic-check');
+    await complete(f, synthetic('99-synthetic-check', 'review', { reviewed: true }));
+    expect(await loadVerificationFreshness(f.ctx, async () => 'tree-B')).toEqual([
+      expect.objectContaining({ stepId: '99-synthetic-check', state: 'stale' }),
+    ]);
   });
 
   it('C5: Retry clears output but a new generation stamp clears staleness', async () => {
@@ -603,7 +803,7 @@ describe('verification tree stamps (observe only)', () => {
     },
   );
 
-  it('an invocation with no pre-work stamp still measures completion', async () => {
+  it('an invocation with no pre-work stamp measures completion and reads unknown', async () => {
     const f = fixture();
     await synthetic('08c-code-review', 'review', { reviewed: true }).apply(f.ctx, {
       detected: {},
@@ -615,8 +815,22 @@ describe('verification tree stamps (observe only)', () => {
       .update(schema.taskSteps)
       .set({ status: 'done' })
       .where(eq(schema.taskSteps.id, rowId));
-    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe('fresh');
+    const rows = await loadVerificationFreshness(f.ctx, async () => 'tree-A');
+    expect(rows[0]?.state).toBe('unknown');
+    expect(verificationFreshnessRows(rows)[0]?.detail).toBe(
+      'The tree could not be compared, or no read of it before the check exists; freshness is unknown.',
+    );
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-B'))[0]?.state).toBe('stale');
     expect(m.fingerprint).toHaveBeenCalledTimes(1);
+  });
+
+  it('a verify check whose pre-work read failed reads unknown, not fresh', async () => {
+    const f = fixture('08-phase-5-verify');
+    m.fingerprint.mockRejectedValueOnce(new Error('read failed'));
+    await complete(f, synthetic('08-phase-5-verify', 'verify', { test: clean }), 'verify');
+    expect((await loadVerificationFreshness(f.ctx, async () => 'tree-A'))[0]?.state).toBe(
+      'unknown',
+    );
   });
 
   it('D5: pins the production statement bound and accepts a small injected bound', async () => {

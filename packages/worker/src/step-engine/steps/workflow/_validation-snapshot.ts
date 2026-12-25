@@ -76,7 +76,7 @@ async function readValidationSnapshotOnce(
           strict: true,
         });
         if (read === null || (options.requireComplete && read.truncated)) return null;
-        // Same bound as changeFingerprint: size plus prefix permits large deliverables.
+        // Size plus prefix (unlike changeFingerprint's whole read) permits large deliverables.
         hash.update(JSON.stringify(read.size));
         hash.update(read.data);
       } else if (entry?.kind === 'symlink') {

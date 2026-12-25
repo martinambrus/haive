@@ -269,9 +269,12 @@ changed paths (added, removed or modified, JSON-quoted code spans), and re-offer
 committed or pushed on the refused submit, and the next submit compares with the refreshed `tree`.
 A file that keeps changing therefore blocks the commit until it stops; the notice names it.
 
-What counts is what `git add -A` would stage: the paths and bytes (first 8 MiB, plus the size) of
+What counts is what `git add -A` would stage: the paths, sizes and bytes of
 `git status` read with the `stageAllArgs` pathspec (`stagePathspec`), unioned with the files
-changed since the fork point (`readChangedFiles`, the same union as the stamps). Ignored files,
+changed since the fork point (`readChangedFiles`, the same union as the stamps). Files are read whole
+while they fit a 512 MiB budget per read, taken in path order. A file larger than what is left of it is
+read by its first 8 MiB, so size never makes the re-check unreadable; which files that covers follows
+the order, so past the budget the notice can name a file that did not change. Ignored files,
 `.haive/` (through `.git/info/exclude`) and the `.*.haive-park-*`, `.*.haive-tmp-*` and
 `.*.haive-alias-*` artifacts never count; gate 3's own `.haive/gate3-diff.json` is left out by name
 (untracked it is listed by status, staged it is listed by the fork-point diff). `.haive-data/**`
@@ -296,10 +299,13 @@ loses the flag and can reopen at most once. Fail closed: known at form
 time and unreadable at submit refuses with a notice and commits nothing; if the refreshed
 detect cannot read either, it stores `fingerprint: null` and the next submit proceeds.
 
-Limits: the fingerprint's own (content past 8 MiB, mode-only edits, a symlink target, what a
-nested repository holds: T816), the window between the re-check and `git add`, and one more full
-change read per gate-3 detect and per submit. `recordGate3Tree` still writes its observation stamp
-at the start of every apply, a refused submit included.
+Limits: what neither fingerprint reads (mode-only edits, a symlink target, what a nested repository
+holds), past the budget what follows a file's first 8 MiB, the window between the re-check and
+`git add`, and one more full change read per gate-3 detect and per submit. A submit writes one observation stamp
+(`recordGate3Tree`) whose `apply` says what it did: `commit` (it went on to stage, whether or not a
+commit landed), `refused` (this re-check), `skip`, `picks` or `approval_required`. A page flip,
+and a submit that fails any other check, write none. The stamp and the trailer share one read of the
+change.
 
 ## Sensitive-path attention at the gates
 
@@ -399,10 +405,11 @@ Checks: `tests`, `lint`, `typecheck` and `smoke` (08), `test_management` (08b), 
   advisory review verdict or an unrefuted upstream finding reads failed.
 - `accepted_risk`: failed, and this round's gate 2 approved.
 - `stale`: a passed or failed result whose `verification.tree` completion fingerprint differs from the
-  tree being committed or cannot be compared (a task with no worktree has none). With no such event,
-  the row is from an earlier round or the tree changed since the gate 2 decision. Validation writes no
-  tree event and relies on the validation recheck rounds, so a change by a step that triggers none (08b
-  writing tests) is not detected. "Changed during the check" with an unchanged completion tree counts
+  tree being committed, cannot be compared (a task with no worktree has none, nor does a change
+  past the fingerprint's limits) or has no pre-work read beside it. With no such event,
+  the row is from an earlier round or the tree changed since the gate 2 decision. Validation is stamped
+  at its validator passes, so a change after the last one reads stale, the fixes of a fixer pass that
+  ended the loop included. "Changed during the check" with an unchanged completion tree counts
   as fresh.
 
 A repository can opt in to a commit trailer (Tooling page, "Commit verification";
@@ -433,7 +440,7 @@ stored value reads `off` with a warning, so a config read that fails does not bl
 
 - Stale check: a check of this round whose completion tree differs from the current tree. Only
   `stale` stands: `unknown` and "changed during the check" do not, so a task with no worktree never
-  stands.
+  stands, and neither does a change past the fingerprint's limits.
 - Check tamper: the task's history holds a flag. The history is cumulative, so a reverted edit still
   stands; a scan that could not run does not.
 

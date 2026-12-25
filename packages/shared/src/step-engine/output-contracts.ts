@@ -346,6 +346,7 @@ const codeReviewOutputSchema = z
       .optional(),
     peerInvocationId: z.string().nullable().optional(),
     changeFingerprint: z.string().optional(),
+    changeFingerprintUnread: z.boolean().optional(),
   })
   .passthrough();
 const codeAuditOutputSchema = z
@@ -522,6 +523,7 @@ const validationOutputSchema = z
     validatorPasses: z.number(),
     validatorInvocationId: z.string().nullable().optional(),
     changeFingerprint: z.string().optional(),
+    changeFingerprintUnread: z.boolean().optional(),
     changedFilesCoverage: resultCoverageSchema.optional(),
     ruleConflicts: z
       .array(

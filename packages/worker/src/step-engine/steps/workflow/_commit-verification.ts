@@ -221,7 +221,10 @@ function rethrowStop(err: unknown): void {
 }
 
 /** Best-effort: null when the checks could not be read. */
-export async function loadVerificationStamp(ctx: StepContext): Promise<VerificationStamp | null> {
+export async function loadVerificationStamp(
+  ctx: StepContext,
+  currentFingerprint: () => Promise<string | null> = () => taskChangeFingerprint(ctx),
+): Promise<VerificationStamp | null> {
   try {
     const round = ctx.round ?? 0;
     const verify = roleSource(await readRole(ctx, CHECK_RESULT_ROLES.verify, round));
@@ -253,7 +256,7 @@ export async function loadVerificationStamp(ctx: StepContext): Promise<Verificat
     );
     const qa = roleSource(await readRole(ctx, CHECK_RESULT_ROLES.adversarialQa, round));
     const gate2 = rowSource(await loadPreviousStepOutput(ctx.db, ctx.taskId, GATE2, round));
-    const freshness = await loadVerificationFreshness(ctx, () => taskChangeFingerprint(ctx), {
+    const freshness = await loadVerificationFreshness(ctx, currentFingerprint, {
       withGate2: true,
       allRounds: true,
     });

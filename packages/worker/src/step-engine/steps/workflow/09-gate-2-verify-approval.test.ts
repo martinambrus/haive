@@ -2379,7 +2379,12 @@ describe('gate-2 verification results read from 08', () => {
       currentFingerprint: () => Promise<string | null>;
     };
     expect(await options.currentFingerprint()).toBe(digest);
-    expect(m.changeFingerprint).toHaveBeenCalledWith('/repos/u/r/.haive/worktrees/t', 'main');
+    expect(m.changeFingerprint).toHaveBeenCalledWith(
+      '/repos/u/r/.haive/worktrees/t',
+      'main',
+      undefined,
+      { signal: (ctx as { signal?: AbortSignal }).signal },
+    );
   });
 
   it('has no fingerprint of the change to offer when 01-worktree-setup made no worktree', async () => {
