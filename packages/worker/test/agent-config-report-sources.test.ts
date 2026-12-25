@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -346,5 +347,31 @@ describe('tracked agent config inventory', () => {
     } as never);
     expect(report.entries.filter((e) => e.kind === 'mcp')).toHaveLength(3);
     expect(report.notes.some((n) => n.reason === 'hold-unavailable')).toBe(true);
+  });
+
+  it('T905 replaces an env value in the path of a scan failure', async () => {
+    const value = randomBytes(8).toString('hex');
+    const envRoot = await mkdtemp(join(tmpdir(), 'haive-agent-env-path-'));
+    try {
+      await mkdir(join(envRoot, '.claude'), { recursive: true });
+      await mkdir(join(envRoot, value, '.gemini'), { recursive: true });
+      await writeFile(
+        join(envRoot, '.claude/settings.json'),
+        JSON.stringify({ env: { PROJECT: value } }),
+      );
+      await writeFile(join(envRoot, value, '.gemini/settings.json'), ' '.repeat(500) + '{}');
+      execFileSync('git', ['init', '-q', envRoot]);
+      execFileSync('git', ['-C', envRoot, 'add', '--force', '.']);
+      const report = await scanAgentConfigReport(envRoot, undefined, {
+        limits: { fileBytes: 200 },
+      });
+      expect(report.notes).toContainEqual({
+        source: '[env value]/.gemini/settings.json',
+        reason: 'oversized',
+      });
+      expect(JSON.stringify(report)).not.toContain(value);
+    } finally {
+      await rm(envRoot, { recursive: true, force: true });
+    }
   });
 });

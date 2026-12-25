@@ -908,4 +908,31 @@ describe('agent config report', () => {
     });
     expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
   });
+
+  it('T905 replaces env values in rules paths and note paths', () => {
+    const value = randomBytes(8).toString('hex');
+    const inputs = [
+      input('.claude/settings.json', { env: { PROJECT: value } }),
+      { path: `docs/${value}/CLAUDE.md`, bytes: null },
+      { path: `${value}/.claude/settings.json`, bytes: Buffer.from('{') },
+      { path: `${value}/.gemini/settings.json`, bytes: null },
+    ];
+    const report = extractAgentConfigReport(inputs);
+    expect(entries(report, 'rules').map((e) => e.source)).toEqual(['docs/[env value]/CLAUDE.md']);
+    expect(report.notes).toEqual([
+      { source: '[env value]/.claude/settings.json', reason: 'malformed' },
+      { source: '[env value]/.gemini/settings.json', reason: 'unreadable' },
+    ]);
+    for (const sink of [report, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(value);
+    // A config source path loses another CLI's values too.
+    const other = extractAgentConfigReport([
+      inputs[0]!,
+      input(`${value}/.gemini/settings.json`, { tools: { allowed: ['echo'] } }),
+    ]);
+    expect(entries(other, 'permissions')[0]!.source).toBe('[env value]/.gemini/settings.json');
+    const spent = extractAgentConfigReport(inputs, undefined, { maxEnvReplacementWork: 0 });
+    expect(entries(spent, 'rules').map((e) => e.source)).toEqual(['[withheld]']);
+    expect(JSON.stringify(spent)).not.toContain(value);
+  });
 });

@@ -338,6 +338,7 @@ export function extractAgentConfigReport(
   inputs: ToolingInput[],
   mirror?: unknown,
   overrides: Partial<Limits> = {},
+  unread: AgentConfigReport['notes'] = [],
 ): AgentConfigReport {
   const limits = limitsWith(overrides);
   const report = emptyReport();
@@ -349,6 +350,8 @@ export function extractAgentConfigReport(
   if (held === null) note(report, 'hold-unavailable');
   let totalBytes = 0;
   const fallbackSafe = sanitizer(report, limits, []);
+  // Noted after the entries, once every env value is known and previews had the budget first.
+  const skipped: AgentConfigReport['notes'] = [];
   // Parse every source before emitting any: a preview must see the env values of its whole CLI.
   const sources: Array<{
     input: ToolingInput;
@@ -378,14 +381,14 @@ export function extractAgentConfigReport(
       continue;
     }
     if (input.bytes === null) {
-      note(report, 'unreadable', fallbackSafe(input.path));
+      skipped.push({ source: input.path, reason: 'unreadable' });
       continue;
     }
     if (
       input.bytes.length > limits.fileBytes ||
       input.bytes.length > limits.totalBytes - totalBytes
     ) {
-      note(report, 'oversized', fallbackSafe(input.path));
+      skipped.push({ source: input.path, reason: 'oversized' });
       continue;
     }
     totalBytes += input.bytes.length;
@@ -393,23 +396,22 @@ export function extractAgentConfigReport(
     try {
       raw = boundedJson(input.bytes, limits);
     } catch (error) {
-      note(
-        report,
-        error instanceof ToolingCaptureError && error.reason === 'bounds' ? 'depth' : 'malformed',
-        fallbackSafe(input.path),
-      );
+      const tooDeep = error instanceof ToolingCaptureError && error.reason === 'bounds';
+      skipped.push({ source: input.path, reason: tooDeep ? 'depth' : 'malformed' });
       continue;
     }
     for (const value of envValues(raw)) cliValues[cliOf(input.path)].add(value);
     sources.push({ input, kind, raw });
   }
+  // A path belongs to no CLI, so it loses the env values of all of them.
+  const allValues = new Set(Object.values(cliValues).flatMap((set) => [...set]));
+  const pathSafe = sanitizer(report, limits, [...allValues], false, envBudget);
   for (const { input, kind, raw } of sources) {
     if (!raw) {
       if (report.entries.length >= limits.maxEntries) {
         report.omittedEntries++;
         report.partial = true;
-      } else
-        report.entries.push({ kind: kind as Kind, source: fallbackSafe(input.path), detail: '' });
+      } else report.entries.push({ kind: kind as Kind, source: pathSafe(input.path), detail: '' });
       continue;
     }
     const values = [...cliValues[cliOf(input.path)]];
@@ -426,7 +428,7 @@ export function extractAgentConfigReport(
       .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
       .filter((form) => form !== WITHHELD && form.length >= 8);
     const replaceUrl = envReplacer([...new Set([...values, ...urlForms])], envBudget);
-    const source = sanitize(input.path);
+    const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
     const safe = (value: string) => (full() ? '' : sanitize(value));
@@ -578,6 +580,8 @@ export function extractAgentConfigReport(
         }
     }
   }
+  for (const { source, reason } of [...skipped, ...unread])
+    note(report, reason, source && pathSafe(source));
   return report;
 }
 
@@ -710,9 +714,7 @@ export async function scanAgentConfigReport(
   const room = Math.max(0, limits.maxFiles - inputs.length - failures.length);
   omittedFiles += Math.max(0, listed.length - room);
   inputs.push(...listed.slice(0, room));
-  const report = extractAgentConfigReport(inputs, mirror, limits);
-  const safe = sanitizer(report, limits, []);
-  for (const failure of failures) note(report, failure.reason, safe(failure.source));
+  const report = extractAgentConfigReport(inputs, mirror, limits, failures);
   report.files += failures.filter((f) => f.source !== '').length;
   report.omittedFiles += omittedFiles;
   if (omittedFiles) report.partial = true;
@@ -815,7 +817,7 @@ const NOTE_TEXT: Record<Reason, string> = {
   'inventory-unavailable': 'Tracked-file inventory was unavailable; coverage is partial.',
   'inventory-limited': 'Tracked-file inventory was limited; further omitted file count is unknown.',
   'env-replacement-budget':
-    'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values are withheld.',
+    'Environment-value replacement work limit reached; unfinished previews from sources of a CLI with captured env values, and unfinished paths, are withheld.',
 };
 export function agentConfigReportForm(detected: AgentConfigReport): FormSchema | null {
   const report = sanitizeAgentConfigReport(detected);
