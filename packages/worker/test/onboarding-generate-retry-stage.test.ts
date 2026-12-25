@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -228,5 +228,59 @@ describe('a Retry of 07 before the onboarding commit', () => {
     const files = await headFiles();
     expect(files).toContain('.claude/agents/old-helper.md');
     expect(files).not.toContain('.claude/agents-legacy/old-helper.md');
+  });
+
+  describe('when the retry renders differently (T920)', () => {
+    const agentsOf = (ids: string[], description?: string) =>
+      generate({
+        acceptedAgentIds: ids,
+        customAgentSpecs: ids.map((id) => ({
+          ...stubCustomAgent(id),
+          ...(description ? { description } : {}),
+        })),
+        unmanagedAgentFiles: [],
+      });
+
+    it('commits the first-run files it kept, but not one the person edited', async () => {
+      await agentsOf(['billing-dev', 'qa-dev']);
+      await put(repo, '.claude/agents/qa-dev.md', 'my own words\n');
+      retry();
+      await agentsOf(['billing-dev', 'qa-dev'], 'a newer description');
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain('.claude/agents/billing-dev.md');
+      expect(files).not.toContain('.claude/agents/qa-dev.md');
+    });
+
+    it('leaves a first-run file the person changed only in whitespace to them', async () => {
+      const rel = '.claude/agents/billing-dev.md';
+      await agentsOf(['billing-dev']);
+      await put(repo, rel, `${await readFile(join(repo, rel), 'utf8')}  \n`);
+      retry();
+      await agentsOf(['billing-dev'], 'a newer description');
+      await commit();
+      expect(await headFiles()).not.toContain(rel);
+    });
+
+    const stubbed = () => generate({ cliTargets: ['claude-code'], unmanagedAgentFiles: [] });
+
+    it('commits the rules stub the first run appended to the person file', async () => {
+      await put(repo, 'CLAUDE.md', '# Mine\n');
+      await stubbed();
+      retry();
+      await stubbed();
+      await commit();
+      expect(await git('show', 'HEAD:CLAUDE.md')).toContain('@AGENTS.md');
+    });
+
+    it('leaves an appended rules file the person edited since to them', async () => {
+      await put(repo, 'CLAUDE.md', '# Mine\n');
+      await stubbed();
+      await put(repo, 'CLAUDE.md', '# Mine, more\n@AGENTS.md\n');
+      retry();
+      await stubbed();
+      await commit();
+      expect(await headFiles()).not.toContain('CLAUDE.md');
+    });
   });
 });

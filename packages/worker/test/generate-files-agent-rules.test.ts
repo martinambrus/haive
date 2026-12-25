@@ -149,7 +149,11 @@ describe('generateFilesStep.apply — the rules region', () => {
   });
 
   it('reads the default rules for a task with no repository', async () => {
-    const fake = createFakeDb({ tasks: schema.tasks, repositories: schema.repositories });
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      repositories: schema.repositories,
+      taskEvents: schema.taskEvents,
+    });
     fake.insert(schema.tasks, {
       id: RULES_TASK,
       userId: RULES_USER,

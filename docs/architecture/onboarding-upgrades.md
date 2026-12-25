@@ -205,9 +205,11 @@ finished or failed part-way, also when the later run does not write it again, si
 and in `INDEX.md`. 12's existence and absence checks give a later run's move or removal the last word,
 and a replayed quarantine move keeps the move rules above. 09_3 records every page its agent changed
 before it verifies them, so an edit it refuses is committed too, also when a retried run finds it there
-and changes nothing; an agent run that fails before 09_3's apply records nothing. 07 also lists as `alreadyCurrent` the files
-it skipped because they already hold what it renders, and 12 stages them: that is how a custom agent
-an earlier run wrote, which has no artifact row, reaches the commit. Skills an earlier run of 09_5 or 09_5b
+and changes nothing; an agent run that fails before 09_3's apply records nothing. 07 also lists as
+`alreadyCurrent` the files it skipped because they hold what it renders, or exactly the bytes an
+earlier run of the task recorded writing (`onboarding.generated_writes`), and 12 stages them: that is
+how a custom agent an earlier run wrote, which has no artifact row, reaches the commit, also when the
+later run renders it differently. Skills an earlier run of 09_5 or 09_5b
 wrote are not recorded this way. A file an agent writes without reporting it stays uncommitted. The commit is built in a private index, not
 with `git commit --only` (which re-reads the named paths from the worktree) and not from the real
 index (another writer, the plan-mirror save or a Terminal `git add`, can stage a newer blob there
