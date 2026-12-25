@@ -1783,7 +1783,7 @@ Paths under `packages/worker/src/step-engine/`; PRE-EXISTING unless marked:
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
-status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684) · priority: P4
+status: open 2026-12-25 [parked: diminishing returns] 2026-12-25 (the 332,501-chunk case needs a 2 MB own file of ~6-byte declarations; a real generated file in own code gives thousands, slow but bounded by MAX_OWN_FILE_BYTES; the better fix, coalescing tiny adjacent sections in own files instead of a cap that drops code, re-chunks every repository's own code and changes its retrieval; owner rule 2026-11-14; resume on a user report of a slow onboarding embed or a measured generated file) · kind: design · found: T919 driver (TASKS_02, PR 1684) · priority: P4
 
 `worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:114 caps chunks for third-party files only, by design: a 2 MB own file of tiny declarations gives 332,501 chunks to embed. Decide whether own code and the KB get a cap, and how a capped file is reported.
 
@@ -2265,7 +2265,7 @@ status: DONE 2026-12-25 (items 1 and 2 as #1611 `082da79b8`, item 3 as #1612 `4e
 
 ### T809 · design · `humanOnlyFormFields` cannot name dynamic form keys
 
-status: open · kind: design · found: T803 codex-1 (2026-12-13) · priority: P4
+status: open [parked: diminishing returns] 2026-12-25 (not reachable today, as the item says: every `tasks.pre_answers` writer runs before the module mints the uuid; owner rule 2026-11-14; resume when a pre-answer writer can run after a per-item form is minted, or a second form needs per-item human-only keys) · kind: design · found: T803 codex-1 (2026-12-13) · priority: P4
 
 `humanOnlyFormFields` (`shared/src/step/index.ts` ~:761) is a list of exact keys; `withoutHumanOnlyFields` (`worker/src/step-engine/step-runner.ts` ~:272) and `overlayLeafDefault` (~:6822) filter and overlay by exact key. A form with one field per item (T803's `choice-<proposal uuid>` radios) cannot declare those keys human-only, so a task pre-answer naming one would render as the radio's default. Not reachable today: every `tasks.pre_answers` writer (task creation, task-type definitions, `06-run-config`, the derived-path copy) runs before the module mints the uuid, and prior-task reuse is opt-in and carries other ids. PRE-EXISTING. Fix direction: a prefix form (`'choice-*'`) honoured by every reader of the list (`withoutHumanOnlyFields`, the reuse path, the overlay), or a per-field `humanOnly` flag on `FormSchema` fields.
 
