@@ -330,8 +330,8 @@ export interface DispatchRequest {
  * - the kill switch is on;
  * - it is a `kind: 'prompt'` dispatch — the sub-agent kinds rebuild each sub-step's spec worker-side
  *   from `{cwd, extraEnv, effortLevel}` and no step builds one, so they behave exactly as today;
- * - it declares no `file_write` — a tmpfs mask is writable, so an invocation that edits the project's
- *   tree would lose an edit to `.claude/agents/x.md` when the container exits;
+ * - it declares no `file_write` — the mask is a read-only tmpfs, so an invocation that edits the
+ *   project's tree could not edit `.claude/agents/x.md`;
  * - it declares no `subagents` — a dispatch that may spawn native sub-agents keeps the catalog it
  *   spawns from;
  * - neither the prompt (with Haive's own marker blocks stripped) nor any persona body it carries nor

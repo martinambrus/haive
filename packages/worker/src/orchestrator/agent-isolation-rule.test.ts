@@ -52,7 +52,7 @@ describe('agentIsolationApplies', () => {
   });
 
   it('is off when the invocation writes files', () => {
-    // A tmpfs mask is writable, so an edit to a masked agent file would vanish with the container.
+    // The mask is a read-only tmpfs, so an edit to a masked agent file would fail.
     const req = isolatedRequest();
     (req.input as { capabilities: string[] }).capabilities = ['tool_use', 'file_write'];
     expect(agentIsolationApplies(req)).toBe(false);
