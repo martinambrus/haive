@@ -145,6 +145,32 @@ interface EnvReplacementBudget {
   remaining: number;
   exhausted: () => void;
 }
+/** Text to add after a position in a URL-cut preview: what a withheld URL swallowed. */
+type Glued = Array<[number, string]>;
+/** Writes `[env value]` over each match and adds each glued text after its position. A position inside
+ * a match, or at its end, goes with the match. So env values are replaced as if nothing were glued. */
+function mark(text: string, matches: Array<[number, number]>, glued: Glued = []): string {
+  let out = '';
+  let cursor = 0;
+  let next = 0;
+  // text[cursor, to), with the glued texts that fall in it.
+  const copy = (to: number) => {
+    for (; next < glued.length && glued[next]![0] <= to; next++) {
+      const [at, add] = glued[next]!;
+      if (at <= cursor) continue;
+      out += text.slice(cursor, at) + add;
+      cursor = at;
+    }
+    out += text.slice(cursor, to);
+  };
+  for (const [start, end] of matches) {
+    copy(start);
+    out += '[env value]';
+    cursor = end;
+  }
+  copy(text.length);
+  return out;
+}
 function envReplacer(values: string[], budget?: EnvReplacementBudget) {
   function exhausted() {
     if (!budget || budget.remaining > 0) return false;
@@ -185,16 +211,9 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
     }
     return merged;
   }
-  function replace(value: string) {
+  function replace(value: string, glued?: Glued) {
     const matches = intervals(value);
-    if (matches === null) return WITHHELD;
-    let cursor = 0;
-    let out = '';
-    for (const [start, end] of matches) {
-      out += value.slice(cursor, start) + '[env value]';
-      cursor = end;
-    }
-    return out + value.slice(cursor);
+    return matches === null ? WITHHELD : mark(value, matches, glued);
   }
   return {
     replace,
@@ -210,23 +229,19 @@ function envReplacer(values: string[], budget?: EnvReplacementBudget) {
       return false;
     },
     // Preserve field boundaries even when a multiline value crosses command + args.
-    parts(parts: string[]): string[] {
-      if (!values.length) return parts;
+    parts(parts: string[], glued: Glued[] = []): string[] {
       const matches = intervals(parts.join('\n'));
       if (matches === null) return parts.map(() => WITHHELD);
       let offset = 0;
-      return parts.map((part) => {
-        let cursor = 0;
-        let out = '';
+      return parts.map((part, i) => {
+        const inside: Array<[number, number]> = [];
         for (const [matchStart, matchEnd] of matches) {
           const start = Math.max(0, matchStart - offset);
           const end = Math.min(part.length, matchEnd - offset);
-          if (start >= end) continue;
-          out += part.slice(cursor, start) + '[env value]';
-          cursor = end;
+          if (start < end) inside.push([start, end]);
         }
         offset += part.length + 1;
-        return out + part.slice(cursor);
+        return mark(part, inside, glued[i]);
       });
     },
   };
@@ -274,7 +289,11 @@ function endpointPreview(value: string): string {
 }
 /** The `url` field: the origin with env values replaced. The origin drops a default port and userinfo
  * and IDNA-encodes the host, so an env value written there is matched in the written text too. */
-function urlPreview(value: string, env: ReturnType<typeof envReplacer>): string {
+function urlPreview(
+  value: string,
+  env: ReturnType<typeof envReplacer>,
+  written: ReturnType<typeof envReplacer>,
+): string {
   const origin = endpointPreview(value);
   if (origin === WITHHELD) return WITHHELD;
   // As written, less what the parser strips. A URL host is case-insensitive.
@@ -285,15 +304,18 @@ function urlPreview(value: string, env: ReturnType<typeof envReplacer>): string 
   const [, start = '', userinfo = '', host = ''] = /^([^:]*:[/\\]*)([^/\\?#]*@)?([^/\\?#]*)/.exec(
     text,
   )!;
-  const shown = env.replace(origin);
+  const hidden = `${origin.split('//')[0]}//[env value]`;
+  let shown = env.replace(origin);
   const from = start.length + userinfo.length;
-  if (!env.covers(text, from, from + host.length)) return shown;
-  const written = env.replace(start + host);
-  // The origin kept the value, so show the written text with it marked.
-  if (shown === origin && written !== start + host) return written;
-  // Both mark it, the same way but for a default port.
-  if (shown !== origin && written.replace(/:(?:80|443)$/, '') === shown) return shown;
-  return `${origin.split('//')[0]}//[env value]`;
+  if (shown !== WITHHELD && written.covers(text, from, from + host.length)) {
+    const marked = written.replace(start + host);
+    // The origin kept the value, so show the written text with it marked.
+    if (shown === origin && marked !== start + host) shown = marked;
+    // Else both must mark it, the same way but for a default port.
+    else if (shown === origin || marked.replace(/:(?:80|443)$/, '') !== shown) shown = hidden;
+  }
+  // A replay keeps a marked url only in this form, and reads any other one as `[withheld]`.
+  return shown.includes('[env value]') && !MARKED_URL.test(shown) ? hidden : shown;
 }
 // A URL inside an argument keeps only its scheme and authority: path, query and userinfo can carry a
 // token. A scheme-less `host/path` stays, since Go modules and container images are named that way.
@@ -327,9 +349,9 @@ const SHELL_SYNTAX = /[|;<>\x60]|&&|\$\(/;
 const OPERATOR = /(\|[|&]?|&&|;|\$\()/;
 const COMMAND =
   /^(?:(?:ba|da|z|k|c|a|tc|fi)?sh|pwsh|powershell|cmd|iex|python[23]?|perl|ruby|php|node|deno|bun|lua|awk|sed|tee|xargs|sudo|env|exec|eval|source|nc|ncat|socat|curl|wget|cat|id|base64|openssl|tar|unzip|gunzip|chmod|rm)[)'"]*$/i;
-/** A withheld URL swallows shell syntax glued to it. Nothing tells a command there from the tail
- * of a password, so only a trailing chain into a known command shows, and other syntax is marked. */
-function withheldUrl(url: string): string {
+/** A withheld URL swallows shell syntax glued to it. Nothing tells a command there from the tail of a
+ * password, so only a trailing chain into a known command shows, and other syntax is marked. */
+function swallowed(url: string): string {
   const parts = url.split(OPERATOR);
   let end = parts.length;
   while (end > 2 && COMMAND.test(parts[end - 1]!)) end -= 2;
@@ -337,24 +359,39 @@ function withheldUrl(url: string): string {
   let tail = parts.slice(end).join('');
   // Keep quotes that close around the URL, or `'url'|sh` reads as a quoted pipe.
   if (tail) tail = /(?<![)'"])[)'"]*$/.exec(rest)![0] + tail;
-  return `${WITHHELD}${SHELL_SYNTAX.test(rest) ? ` ${WITHHELD}` : ''}${tail}`;
+  return `${SHELL_SYNTAX.test(rest) ? ` ${WITHHELD}` : ''}${tail}`;
 }
-function originsOnly(value: string): string {
-  return value.replace(URL_LIKE, (url) => {
-    if (BARE_ORIGIN.test(url)) return url;
-    if (/^mailto:/i.test(url)) return WITHHELD;
-    const scheme = SCHEME.exec(url)?.[0];
-    if (scheme && endpointPreview(url) === WITHHELD) return withheldUrl(url);
-    const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
-    const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
-    // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
-    const at = authority.lastIndexOf('@') + 1;
-    const origin = url.slice(0, start) + authority.slice(at);
-    // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
-    // The space keeps a replay on the origin.
-    const removed = authority.slice(0, at) + url.slice(start + authority.length);
-    return SHELL_SYNTAX.test(removed) ? `${origin} ${WITHHELD}` : origin;
+/** Cuts each URL. What a withheld one swallowed goes to `glued`, to be added after env replacement. */
+function originsOnly(value: string, glued?: Glued): string {
+  let shift = 0;
+  return value.replace(URL_LIKE, (url, offset: number) => {
+    const [cut, gluedText] = cutUrl(url);
+    if (gluedText) glued?.push([offset + shift + cut.length, gluedText]);
+    shift += cut.length - url.length;
+    return cut;
   });
+}
+/** One URL as shown, and what of it shows only after env replacement. */
+function cutUrl(url: string): [string, string] {
+  if (BARE_ORIGIN.test(url)) return [url, ''];
+  // The mailto pattern stops at shell syntax, so it swallows none.
+  if (/^mailto:/i.test(url)) return [WITHHELD, ''];
+  const scheme = SCHEME.exec(url)?.[0];
+  if (scheme && endpointPreview(url) === WITHHELD) return [WITHHELD, swallowed(url)];
+  const start = (scheme ?? RELATIVE.exec(url)?.[0] ?? '').length;
+  const authority = url.slice(start).split(/[/\\?#]/, 1)[0]!;
+  // Cut the written text, not `URL.origin`: that lowercases the host and env replacement would miss it.
+  const at = authority.lastIndexOf('@') + 1;
+  const origin = url.slice(0, start) + authority.slice(at);
+  // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
+  // The space keeps a replay on the origin.
+  const removed = authority.slice(0, at) + url.slice(start + authority.length);
+  return [SHELL_SYNTAX.test(removed) ? `${origin} ${WITHHELD}` : origin, ''];
+}
+/** `originsOnly` with what the withheld URLs swallowed, where no env value is replaced. */
+function shownUrls(value: string): string {
+  const glued: Glued = [];
+  return mark(originsOnly(value, glued), [], glued);
 }
 function pendingDefinitions(mirror: unknown, limits: Limits): Record<string, unknown> | null {
   if (mirror === MCP_HOLD_UNAVAILABLE || (mirror != null && !object(mirror))) return null;
@@ -397,6 +434,12 @@ export function extractAgentConfigReport(
   const envBudget: EnvReplacementBudget = {
     remaining: limits.maxEnvReplacementWork,
     exhausted: () => note(report, 'env-replacement-budget'),
+  };
+  // The url field also reads the text its origin drops. That has its own budget, so a long url cannot
+  // starve the previews that follow.
+  const urlBudget: EnvReplacementBudget = {
+    remaining: limits.maxEnvReplacementWork,
+    exhausted: envBudget.exhausted,
   };
   const held = pendingDefinitions(mirror, limits);
   if (held === null) note(report, 'hold-unavailable');
@@ -468,15 +511,8 @@ export function extractAgentConfigReport(
     // MCP command/args are URL-cut before env replacement, so an env URL repeated there arrives
     // cut. Match that form too, or its host shows.
     const cuts = values
-      .map(originsOnly)
-      // A value that is one withheld URL cuts to markers only, which would claim every such URL.
-      .filter(
-        (cut, i) =>
-          cut !== values[i] &&
-          cut !== WITHHELD &&
-          cut !== withheldUrl(values[i]!) &&
-          cut.length >= 8,
-      );
+      .map((value) => originsOnly(value))
+      .filter((cut, i) => cut !== values[i] && cut !== WITHHELD && cut.length >= 8);
     // The url field shows an origin with a lowercased host, so match env values in those forms too.
     const urlForms = values
       .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
@@ -499,6 +535,7 @@ export function extractAgentConfigReport(
     const replaceEnv = envReplacer(forms.values, envBudget);
     const replaceExecution = envReplacer(forms.execution, envBudget);
     const replaceUrl = envReplacer(forms.url, envBudget);
+    const replaceWritten = envReplacer(forms.url, urlBudget);
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
@@ -627,10 +664,15 @@ export function extractAgentConfigReport(
               detail.args = WITHHELD;
             } else {
               // Display only: the checks above keep reading the raw strings.
-              const [command, argumentsPreview] = replaceExecution.parts([
-                originsOnly(String(detail.command ?? '')),
-                args.map(originsOnly).join('\n'),
-              ]);
+              // No URL pattern crosses a newline, so the joined args cut as each one would.
+              const glued: Glued[] = [[], []];
+              const [command, argumentsPreview] = replaceExecution.parts(
+                [
+                  originsOnly(String(detail.command ?? ''), glued[0]),
+                  originsOnly(args.join('\n'), glued[1]),
+                ],
+                glued,
+              );
               if (detail.command !== undefined) detail.command = command!;
               detail.args = argumentsPreview!;
               executionReplaced = true;
@@ -642,9 +684,13 @@ export function extractAgentConfigReport(
               const cut = executionReplaced && (field === 'command' || field === 'args');
               let shown = detail[field];
               if (field === 'url')
-                shown = full() ? '' : urlPreview(String(definition.url), replaceUrl);
-              else if (field !== 'args' && !cut)
-                shown = full() ? '' : replaceExecution.replace(originsOnly(shown));
+                shown = full()
+                  ? ''
+                  : urlPreview(String(definition.url), replaceUrl, replaceWritten);
+              else if (field !== 'args' && !cut) {
+                const glued: Glued = [];
+                shown = full() ? '' : replaceExecution.replace(originsOnly(shown, glued), glued);
+              }
               detail[field] = (cut ? fallbackSafe : safe)(shown);
             }
           add('mcp', detail);
@@ -858,7 +904,7 @@ export function sanitizeAgentConfigReport(
             )
               shown = shown
                 .split(/(\\u(?:000[9a-d]|202[89]))/)
-                .map((part, i) => (i % 2 ? part : originsOnly(part)))
+                .map((part, i) => (i % 2 ? part : shownUrls(part)))
                 .join('');
             fields[key] = safe(shown);
           } else if (typeof value === 'number' && Number.isSafeInteger(value)) fields[key] = value;
