@@ -38,7 +38,12 @@ describe('antigravity stream-json collector', () => {
     expect(c.isJsonl()).toBe(true);
     expect(c.getResult()).toBe('OK\n');
     expect(c.getNoResultReason()).toBeNull();
-    expect(c.getTokenUsage()).toEqual({ inputTokens: 13823, outputTokens: 91, totalTokens: 13914 });
+    expect(c.getTokenUsage()).toEqual({
+      inputTokens: 13823,
+      outputTokens: 91,
+      totalTokens: 13914,
+      peakPromptTokens: 13823,
+    });
   });
 
   it('streams text_delta as prose in order', () => {
@@ -190,7 +195,14 @@ const request = (index: number, input: number, output: number, cacheRead: number
   });
 
 const TWO_REQUESTS = `${request(1, 100, 10, 40)}\n${request(3, 200, 20, 150)}\n`;
-const SUMMED = { inputTokens: 300, outputTokens: 30, totalTokens: 330, cacheReadTokens: 190 };
+/* Each request's prompt is its input plus its cache reads: 140, then 350. */
+const SUMMED = {
+  inputTokens: 300,
+  outputTokens: 30,
+  totalTokens: 330,
+  cacheReadTokens: 190,
+  peakPromptTokens: 350,
+};
 
 const toolStep = (
   index: number,
@@ -251,7 +263,13 @@ describe('antigravity per-request usage', () => {
     c.onChunk(
       '{"event":"result","result":{"status":"SUCCESS","response":"OK","usage":{"input_tokens":310,"output_tokens":31,"total_tokens":341}}}\n',
     );
-    expect(c.getTokenUsage()).toEqual({ inputTokens: 310, outputTokens: 31, totalTokens: 341 });
+    // The result is the run's total; the peak stays the largest single request's prompt.
+    expect(c.getTokenUsage()).toEqual({
+      inputTokens: 310,
+      outputTokens: 31,
+      totalTokens: 341,
+      peakPromptTokens: 350,
+    });
   });
 
   it('sums in the one-shot extraction too', () => {

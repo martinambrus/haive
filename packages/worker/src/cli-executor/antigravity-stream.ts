@@ -40,7 +40,8 @@ export interface AntigravityStreamCollector {
 
 /** `input + output = total` in every observed run, and `thinking_tokens` is a
  *  SUBSET of output (61 output of which 60 thinking), so adding it would double
- *  count the reasoning. */
+ *  count the reasoning. `input_tokens` excludes the cache reads (07 of the rs_test_gl run:
+ *  input 60515, cache read 425198), so one request's prompt is the two together. */
 function usageFrom(raw: unknown): CliTokenUsage | null {
   if (!raw || typeof raw !== 'object') return null;
   const u = raw as Record<string, unknown>;
@@ -67,6 +68,9 @@ export function createAntigravityStreamCollector(
   let malformedLineCount = 0;
   let response: string | null = null;
   let usage: CliTokenUsage | null = null;
+  // The largest single request's prompt, from the per-request step usages: the result's total
+  // replaces the running sum but cannot say how large any one request was.
+  let peakPrompt = 0;
   let errorText: string | null = null;
 
   function processLine(line: string): void {
@@ -89,14 +93,23 @@ export function createAntigravityStreamCollector(
         onText?.(step.text_delta);
       }
       // A step's usage is one request's; the result's total supersedes the running sum.
-      if (step && !response) usage = sumTokenUsage(usage, usageFrom(step.usage));
+      if (step && !response) {
+        const request = usageFrom(step.usage);
+        if (request) {
+          const prompt = request.inputTokens + (request.cacheReadTokens ?? 0);
+          peakPrompt = Math.max(peakPrompt, prompt);
+          const summed = sumTokenUsage(usage, request);
+          usage = summed && peakPrompt > 0 ? { ...summed, peakPromptTokens: peakPrompt } : summed;
+        }
+      }
       return;
     }
 
     if (event.event === 'result') {
       const r = event.result as Record<string, unknown> | undefined;
       if (!r) return;
-      usage = usageFrom(r.usage) ?? usage;
+      const total = usageFrom(r.usage);
+      if (total) usage = peakPrompt > 0 ? { ...total, peakPromptTokens: peakPrompt } : total;
       // ERROR with an empty response is how agy reports a refusal it exits 0
       // for — the case its --log-file capture exists to catch. Here it is a
       // field, so it needs no log parsing.
