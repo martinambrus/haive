@@ -1791,7 +1791,7 @@ The fork-point readers moved to `STORED_OBJECTS_GIT_ENV` (T811, T904); the proje
 
 ### T919 · FNF[rag-mask-quadratic] · RAG chunking masks repository text in quadratic time
 
-status: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T02:30Z · last: 2026-12-25T02:30Z · (reproducing, then a linear scan) · was: open 2026-12-25 · kind: fix · found: T901 driver (TASKS_02), measured on fixtures · priority: P3
 
 `worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:350 and ~:550: `maskNonCode` is quadratic on repository text (measured 18 s for 200 KB of `\'`, 24 s for 180 KB of `=<T,>(` in TSX). RAG indexing accepts files up to 512 KB (2 MB for own code), so one repository file can hold the worker's event loop for minutes (by extrapolation). Repository text is untrusted. PRE-EXISTING. Fix: a linear scanner (T901's check-tamper skipper in `steps/workflow/_check-tamper.ts` is linear and bounded), with a size-scaled timing test (testing.md: injectable limits). Read `docs/architecture/rag-embedding-failures.md` and `identifier-search.md` first.
 
