@@ -12,7 +12,7 @@ import {
   normalizeContent,
   sha256Hex,
 } from '@haive/shared';
-import { readFileNoFollow } from '@haive/shared/fs-safe';
+import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
 import type { StepContext } from '../../step-definition.js';
 
@@ -33,38 +33,51 @@ async function insertRecord(
   }
 }
 
+/** Oldest first, so the latest record of a path wins. */
+async function loadRows(
+  db: Database,
+  taskIds: string | string[],
+  eventTypes: string[],
+  after?: Date,
+): Promise<{ eventType: string; payload: unknown }[]> {
+  const rows = await db
+    .select({
+      eventType: schema.taskEvents.eventType,
+      payload: schema.taskEvents.payload,
+      createdAt: schema.taskEvents.createdAt,
+    })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        inArray(schema.taskEvents.taskId, [taskIds].flat()),
+        inArray(schema.taskEvents.eventType, eventTypes),
+        after ? gt(schema.taskEvents.createdAt, after) : undefined,
+      ),
+    );
+  return [...rows].sort((a, b) => Number(a.createdAt) - Number(b.createdAt));
+}
+
 async function loadRecords<T>(
   db: Database,
   taskIds: string | string[],
   eventType: string,
   after?: Date,
 ): Promise<T[]> {
-  const rows = await db
-    .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
-    .from(schema.taskEvents)
-    .where(
-      and(
-        inArray(schema.taskEvents.taskId, [taskIds].flat()),
-        eq(schema.taskEvents.eventType, eventType),
-        after ? gt(schema.taskEvents.createdAt, after) : undefined,
-      ),
-    );
-  // Oldest first, so the latest record of a path wins.
-  return [...rows]
-    .sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
-    .flatMap((r) => (r.payload ? [r.payload as T] : []));
+  const rows = await loadRows(db, taskIds, [eventType], after);
+  return rows.flatMap((r) => (r.payload ? [r.payload as T] : []));
 }
 
+/** `into` names the pages the removed ones' content may have gone to. */
 export async function recordKbWrites(
   ctx: StepContext,
-  paths: { add?: string[]; remove?: string[] },
+  paths: { add?: string[]; remove?: string[]; into?: string | string[] },
 ): Promise<void> {
-  const { add = [], remove = [] } = paths;
+  const { add = [], remove = [], into } = paths;
   if (add.length === 0 && remove.length === 0) return;
   await insertRecord(
     ctx,
     KB_WRITES_EVENT,
-    { add, remove },
+    { add, remove, ...(into === undefined ? {} : { into }) },
     'kb write could not be recorded for the commit',
   );
 }
@@ -72,15 +85,18 @@ export async function recordKbWrites(
 export async function loadKbWrites(
   db: Database,
   taskId: string,
-): Promise<{ add: string[]; remove: string[] }> {
-  const payloads = await loadRecords<{ add?: string[]; remove?: string[] }>(
-    db,
-    taskId,
-    KB_WRITES_EVENT,
-  );
+): Promise<{ add: string[]; remove: string[]; moved: { from: string; to: string }[] }> {
+  const payloads = await loadRecords<{
+    add?: string[];
+    remove?: string[];
+    into?: string | string[];
+  }>(db, taskId, KB_WRITES_EVENT);
   return {
     add: payloads.flatMap((p) => p.add ?? []),
     remove: payloads.flatMap((p) => p.remove ?? []),
+    moved: payloads.flatMap(({ remove = [], into = [] }) =>
+      remove.flatMap((from) => [into].flat().map((to) => ({ from, to }))),
+    ),
   };
 }
 
@@ -217,11 +233,31 @@ export async function loadGeneratedWrites(
   return new Map(payloads.map(({ path, raw, normalized }) => [path, { raw, normalized }]));
 }
 
-/** The exact bytes 07 left at a path: `raw` hashes the text, `bytes` is its length in UTF-8. It
- *  says what the onboarding commit may take, and claims nothing as Haive's. */
+/** The exact bytes a step left at a path: `raw` hashes the text, `bytes` is its length in UTF-8.
+ *  It says what the onboarding commit may take, and claims nothing as Haive's. */
 export interface CommitBytes {
   raw: string;
   bytes: number;
+}
+
+/** The writing steps other than 07, whose records carry no writer. */
+export type CommitWriter = '01_5' | '08' | '09_3' | '09_5' | '09_5b';
+
+/** What a skill file was written as, from its `onboarding.skill_writes` record: hashed normalised,
+ *  by which the reset claims it too. */
+export interface NormalizedHash {
+  normalized: string;
+}
+
+/** What a step left at a path. */
+export type LeftContent = CommitBytes | NormalizedHash;
+
+export type RecordedContent = LeftContent & { writer?: CommitWriter };
+
+export function holdsContent(text: string, left: LeftContent): boolean {
+  return 'normalized' in left
+    ? sha256Hex(normalizeContent(text)) === left.normalized
+    : sha256Hex(text) === left.raw;
 }
 
 export function commitBytesOf(text: string): CommitBytes {
@@ -248,36 +284,109 @@ export async function readCommitBytes(repoPath: string, rel: string): Promise<Co
 export async function heldCommitBytes(
   repoPath: string,
   rel: string,
-  expected: CommitBytes,
+  expected: LeftContent,
 ): Promise<Buffer | null> {
-  const data = await readTextBytesUnder(repoPath, rel, expected.bytes + 1);
-  return data !== null && sha256Hex(data.toString('utf8')) === expected.raw ? data : null;
+  const cap = 'normalized' in expected ? RULES_FILE_READ_CAP : expected.bytes + 1;
+  const data = await readTextBytesUnder(repoPath, rel, cap);
+  return data !== null && holdsContent(data.toString('utf8'), expected) ? data : null;
 }
 
 export async function recordCommitBytes(
   ctx: StepContext,
   path: string,
   value: CommitBytes,
+  writer?: CommitWriter,
 ): Promise<void> {
   await insertRecord(
     ctx,
     COMMIT_BYTES_EVENT,
-    { path, ...value },
+    { path, ...value, ...(writer === undefined ? {} : { writer }) },
     'file bytes could not be recorded for the commit',
   );
 }
 
-/** The latest bytes 07 recorded for each path. */
+/** Write a file and note its bytes, so 12 commits it only while it holds them. */
+export async function writeNoted(
+  ctx: StepContext,
+  rel: string,
+  content: string,
+  writer: CommitWriter,
+  mode: 'replace-atomic' | 'create-exclusive' = 'replace-atomic',
+): Promise<void> {
+  await writeFileNoFollow(ctx.repoPath, rel, content, { mode, createParents: true });
+  await recordCommitBytes(ctx, rel, commitBytesOf(content), writer);
+}
+
+/** Record a file a step moved or had written for it, as it stands. */
+export async function recordLeftBytes(
+  ctx: StepContext,
+  rel: string,
+  writer: CommitWriter,
+): Promise<void> {
+  const left = await readCommitBytes(ctx.repoPath, rel);
+  if (left !== null) await recordCommitBytes(ctx, rel, left, writer);
+}
+
+/** The files a skill write record names, with the hashes it carries: one without them predates them
+ *  and says nothing. */
+function skillContent({
+  dirs,
+  id,
+  skillHash,
+  subSkillHashes,
+  repaired,
+}: SkillWrite): [string, RecordedContent][] {
+  const writer: CommitWriter = repaired ? '09_5b' : '09_5';
+  if (!skillHash) return [];
+  return dirs.flatMap((dir) => {
+    const files: [string, string][] = [
+      [`${dir}/${id}/SKILL.md`, skillHash],
+      ...Object.entries(subSkillHashes ?? {}).map(([slug, hash]): [string, string] => [
+        `${dir}/${id}/sub-skills/${slug}.md`,
+        hash,
+      ]),
+    ];
+    return files.map(([path, normalized]): [string, RecordedContent] => [
+      path,
+      { normalized, writer },
+    ]);
+  });
+}
+
+/** The latest content recorded for each path: the bytes a step noted, or what a skill step's write
+ *  record says it wrote. */
+async function latestContent(
+  db: Database,
+  taskIds: string | string[],
+): Promise<Map<string, RecordedContent>> {
+  const rows = await loadRows(db, taskIds, [COMMIT_BYTES_EVENT, SKILL_WRITES_EVENT]);
+  return new Map(
+    rows.flatMap(({ eventType, payload }): [string, RecordedContent][] => {
+      if (!payload) return [];
+      if (eventType === SKILL_WRITES_EVENT) return skillContent(payload as SkillWrite);
+      const { path, raw, bytes, writer } = payload as { path: string } & CommitBytes & {
+          writer?: CommitWriter;
+        };
+      return [[path, { raw, bytes, ...(writer === undefined ? {} : { writer }) }]];
+    }),
+  );
+}
+
+/** What this task recorded leaving at each path. */
 export async function loadCommitBytes(
   db: Database,
   taskId: string,
-): Promise<Map<string, CommitBytes>> {
-  const payloads = await loadRecords<{ path: string } & CommitBytes>(
-    db,
-    taskId,
-    COMMIT_BYTES_EVENT,
-  );
-  return new Map(payloads.map(({ path, raw, bytes }) => [path, { raw, bytes }]));
+): Promise<Map<string, RecordedContent>> {
+  return latestContent(db, taskId);
+}
+
+/** What the earlier onboarding tasks of the repository recorded leaving at each path. */
+export async function loadEarlierCommitBytes(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, RecordedContent>> {
+  const earlier = await earlierOnboardingTasks(db, taskId);
+  return earlier.length === 0 ? new Map() : latestContent(db, earlier);
 }
 
 export async function recordKbReviewBaseline(

@@ -21,7 +21,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, recordSkillWrite } from './_stage-record.js';
+import { loadSkillWrites, recordSkillWrite, writeNoted } from './_stage-record.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { extractFencedJsonObjects, parseJsonLoose } from '../_fenced-json.js';
 import { yamlScalar } from '../_yaml-scalar.js';
@@ -1501,9 +1501,7 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           if (entry?.kind === 'file') rows.push({ id, title: id, description });
         }
         const readme = skillsReadmeMarkdown(rows, targetDir);
-        await writeFileNoFollow(ctx.repoPath, [...parts, 'README.md'].join('/'), readme, {
-          createParents: true,
-        });
+        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5');
         skillReadmeHashes[targetDir] = sha256Hex(normalizeContent(readme));
       }
     }

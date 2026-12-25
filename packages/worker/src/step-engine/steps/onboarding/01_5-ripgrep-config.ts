@@ -1,9 +1,10 @@
 import path from 'node:path';
-import { openFileNoFollow, relUnder, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { openFileNoFollow, relUnder } from '@haive/shared/fs-safe';
 import type { DetectResult, FrameworkName } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput } from './_helpers.js';
 import { RG_BUILTIN_TYPES, KNOWN_LANGUAGE_EXTENSIONS } from './_extension-registry.js';
+import { writeNoted } from './_stage-record.js';
 import { NO_RECURSE_DIRS } from '@haive/shared/scope-tree';
 
 /** Extensions that might contain PHP code even though they're not *.php */
@@ -260,9 +261,7 @@ export const ripgrepConfigStep: StepDefinition<
       return { configWritten: false, path: null, extensions: detected.extensions };
     }
     const target = path.join(ctx.repoPath, '.ripgreprc');
-    await writeFileNoFollow(ctx.repoPath, '.ripgreprc', detected.lines.join('\n'), {
-      createParents: true,
-    });
+    await writeNoted(ctx, '.ripgreprc', detected.lines.join('\n'), '01_5');
     ctx.logger.info(
       {
         target,

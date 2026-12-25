@@ -1,0 +1,656 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { COMMIT_BYTES_EVENT, KB_WRITES_EVENT, logger } from '@haive/shared';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+
+vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/step-engine/steps/_global-kb-promote.js')>()),
+  clearTaskPromotedDrafts: async () => 0,
+  promoteToGlobalKbDraft: async () => null,
+}));
+
+import type { AgentRenderTarget } from '../src/step-engine/steps/onboarding/_agent-templates.js';
+import { commitBytesOf } from '../src/step-engine/steps/onboarding/_stage-record.js';
+import { ripgrepConfigStep } from '../src/step-engine/steps/onboarding/01_5-ripgrep-config.js';
+import {
+  findUnmanagedAgentFiles,
+  generateFilesStep,
+  type GenerateFilesDetect,
+  type ProjectInfo,
+} from '../src/step-engine/steps/onboarding/07-generate-files.js';
+import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
+import { knowledgeQaReviewStep } from '../src/step-engine/steps/onboarding/09_3-qa-review.js';
+import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
+import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
+import { postOnboardingStep } from '../src/step-engine/steps/onboarding/12-post-onboarding.js';
+
+const run = promisify(execFile);
+const KB = '.haive-data/knowledge_base';
+const CLAUDE: AgentRenderTarget = { dir: '.claude/agents', format: 'markdown', supportsLsp: true };
+const SKILL_DIRS = ['.claude/skills', '.gemini/skills'];
+
+/** 12 commits a file a step wrote only while it holds what that step left (T933). */
+describe('12 commits what each writing step left (T933)', () => {
+  /** The seeded repository, built once; each test works on its own copy. */
+  let seed: string;
+  let repo: string;
+  let fake: ReturnType<typeof newDb>;
+  const taskId = randomUUID();
+  const userId = randomUUID();
+  const rows = {
+    ripgrep: randomUUID(),
+    generate: randomUUID(),
+    knowledge: randomUUID(),
+    review: randomUUID(),
+    skills: randomUUID(),
+    repair: randomUUID(),
+  };
+
+  function newDb() {
+    return createFakeDb({
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+      tasks: schema.tasks,
+      cliInvocations: schema.cliInvocations,
+      onboardingArtifacts: schema.onboardingArtifacts,
+      repositories: schema.repositories,
+      cliProviders: schema.cliProviders,
+      users: schema.users,
+    });
+  }
+
+  const gitIn = async (dir: string, ...args: string[]) =>
+    (await run('git', ['-C', dir, ...args])).stdout;
+  const git = (...args: string[]) => gitIn(repo, ...args);
+  const put = async (root: string, rel: string, contents: string) => {
+    await mkdir(dirname(join(root, rel)), { recursive: true });
+    await writeFile(join(root, rel), contents);
+  };
+  const add = async (rel: string, line = 'mine, not for the commit') =>
+    writeFile(join(repo, rel), `${await readFile(join(repo, rel), 'utf8')}\n${line}\n`);
+
+  const ctx = (taskStepId: string): StepContext =>
+    ({
+      taskId,
+      taskStepId,
+      userId,
+      repoPath: repo,
+      workspacePath: repo,
+      cliProviderId: null,
+      db: fake.db,
+      logger: logger.child({ test: 'onboarding-commit-bytes' }),
+      emitProgress: async () => {},
+      sandboxWorkdir: '/haive/workdir',
+      round: 0,
+      signal: new AbortController().signal,
+      throwIfCancelled: () => {},
+    }) as unknown as StepContext;
+
+  const save = (rowId: string, output: unknown) => fake.patch(schema.taskSteps, rowId, { output });
+
+  const ripgrep = async () => {
+    const output = await ripgrepConfigStep.apply(ctx(rows.ripgrep), {
+      detected: {
+        framework: 'general',
+        extensions: [],
+        needsConfig: true,
+        lines: ['--smart-case'],
+      },
+      formValues: {},
+    } as never);
+    save(rows.ripgrep, output);
+  };
+
+  const info = (description: string | null): ProjectInfo => ({
+    name: 'demo',
+    framework: null,
+    primaryLanguage: null,
+    description,
+    localUrl: null,
+    databaseType: null,
+    databaseVersion: null,
+    webserver: null,
+    docroot: null,
+    runtimeVersions: {},
+    testFrameworks: [],
+    testPaths: [],
+    buildTool: null,
+    commands: [],
+    containerType: null,
+  });
+
+  const generate = async (
+    description: string | null = null,
+    overwrite = false,
+    cliTargets?: GenerateFilesDetect['cliTargets'],
+  ) => {
+    const detected: GenerateFilesDetect = {
+      framework: null,
+      language: null,
+      projectName: 'demo',
+      projectInfo: info(description),
+      acceptedAgentIds: [],
+      customAgentSpecs: [],
+      lspLanguages: [],
+      mcpSettingsJson: '',
+      cliProviders: [],
+      agentTargets: [CLAUDE],
+      plannedAgents: [],
+      existingFiles: [],
+      unmanagedAgentFiles: await findUnmanagedAgentFiles(repo, [CLAUDE], [], new Set()),
+      rtkEnabled: false,
+      enabledCliProviders: [],
+      ...(cliTargets ? { cliTargets } : {}),
+    };
+    const output = await generateFilesStep.apply(ctx(rows.generate), {
+      iteration: 0,
+      previousIterations: [],
+      detected,
+      formValues: { quarantineUnmanagedAgents: true, overwrite },
+    });
+    save(rows.generate, output);
+    return output;
+  };
+
+  const page = (id: string) => ({
+    id,
+    title: id,
+    sections: [{ heading: 'Overview', body: `About ${id}.` }],
+  });
+
+  const acquire = async (llmOutput: Record<string, unknown>, selected: string[] = []) => {
+    const output = await knowledgeAcquisitionStep.apply(ctx(rows.knowledge), {
+      iteration: 0,
+      previousIterations: [],
+      detected: {
+        framework: null,
+        frameworkMajor: null,
+        language: null,
+        projectName: 'fixture',
+        phpMajor: null,
+        nodeMajor: null,
+        database: null,
+        dbMajor: null,
+        packages: [],
+        customCode: { include: [], exclude: [] },
+      },
+      formValues: { selectedTopics: selected, rerouteGlobal: [] },
+      llmOutput,
+    } as never);
+    save(rows.knowledge, output);
+    return output;
+  };
+
+  const answer = async (relPath: string) => {
+    const output = await knowledgeQaReviewStep.apply(ctx(rows.review), {
+      detected: {
+        reviewable: [],
+        unanswered: [],
+        passthrough: [{ relPath, section: 'Answer', content: 'Because.' }],
+      },
+      formValues: {},
+      llmOutput: { kbWrites: [] },
+    } as never);
+    save(rows.review, output);
+  };
+
+  /** A 09_3 agent run's dispatch, recorded the way the runner records it. */
+  const dispatch = async (invocation: { startedAt: Date; endedAt: Date; exitCode: number }) => {
+    const invocationId = randomUUID();
+    const detected = {
+      reviewable: [],
+      unanswered: [{ key: '0', question: 'Why?', reason: 'not found' }],
+      passthrough: [],
+    };
+    await knowledgeQaReviewStep.llm!.prepareWorkspace!({
+      ctx: ctx(rows.review),
+      detected,
+      formValues: {},
+      invocationId,
+    });
+    fake.insert(schema.cliInvocations, {
+      id: invocationId,
+      taskId,
+      supersededAt: null,
+      durationMs: 1000,
+      ...invocation,
+    });
+    return { invocationId, detected };
+  };
+
+  const tick = () => new Promise((r) => setTimeout(r, 30));
+
+  /** A successful 09_3 run that answers the one question by editing pages, then its apply. */
+  const answeredBy = async (
+    edit: () => Promise<void>,
+    relPath: string,
+    over: { startedAt?: Date } = {},
+  ) => {
+    const { detected, invocationId } = await dispatch({ ...liveWindow(), ...over, exitCode: 0 });
+    await edit();
+    // The run is over before anything else touches the pages.
+    fake.patch(schema.cliInvocations, invocationId, { endedAt: new Date() });
+    await tick();
+    const output = await knowledgeQaReviewStep.apply(ctx(rows.review), {
+      detected,
+      formValues: { unanswered__0: 'Because.' },
+      llmOutput: { kbWrites: [{ relPath, section: 'Why', question: 'Why?' }] },
+    } as never);
+    save(rows.review, output);
+  };
+
+  /** A window around now, for a run whose edits happen while the test runs. */
+  const liveWindow = () => ({
+    startedAt: new Date(Date.now() - 1000),
+    endedAt: new Date(Date.now() + 60_000),
+    exitCode: 1,
+  });
+
+  const skill = (id: string, slugs: string[] = ['alpha']) => ({
+    id,
+    title: `${id} title`,
+    description: `${id} description`,
+    overview: 'What this domain covers.',
+    subSkills: slugs.map((slug) => ({
+      slug,
+      name: `${id}-${slug}`,
+      title: slug,
+      description: 'd',
+      summary: 's',
+      body: '## Purpose\n\nx',
+    })),
+  });
+
+  const generateSkills = async (skills: ReturnType<typeof skill>[]) => {
+    const output = await skillGenerationStep.apply(ctx(rows.skills), {
+      detected: {
+        framework: 'general',
+        language: 'php',
+        kbFiles: [],
+        requiredDomains: [],
+        skillTargetDirs: SKILL_DIRS,
+        bundleSkills: [],
+      },
+      formValues: { maxSkills: 10 },
+      iteration: 0,
+      previousIterations: [],
+      isFinalLlmAttempt: true,
+      llmOutput: { skills },
+    } as never);
+    save(rows.skills, output);
+  };
+
+  const repairSkill = async (id: string, slugs: string[]) => {
+    const detected = {
+      failingSkills: [
+        {
+          skillId: id,
+          issues: ['broken'],
+          skillMdExcerpt: null,
+          maxSub: 8,
+          bodyLen: '100-250',
+          shrunk: false,
+        },
+      ],
+      skillTargetDirs: SKILL_DIRS,
+      framework: null,
+      language: null,
+      kbFiles: [],
+    };
+    const output = await skillRepairStep.apply(ctx(rows.repair), {
+      detected,
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      agentMiningResults: [
+        {
+          agentId: id,
+          agentTitle: id,
+          status: 'done',
+          output: { skills: [skill(id, slugs)] },
+          rawOutput: null,
+          errorMessage: null,
+        },
+      ],
+    } as never);
+    fake.patch(schema.taskSteps, rows.repair, { detect: detected, output });
+  };
+
+  const commit = () =>
+    postOnboardingStep.apply(ctx(randomUUID()), {
+      detected: { hasGit: true },
+      formValues: { commit: true, commitMessage: 'onboard' },
+    } as never);
+
+  const headFiles = async (): Promise<string[]> =>
+    (await git('ls-tree', '-r', '--name-only', 'HEAD')).split('\n').filter(Boolean);
+  const headText = (rel: string) => git('show', `HEAD:${rel}`);
+
+  const leftOutWarnings = (warnings: string[]) =>
+    warnings.filter((w) => w.startsWith('Left out of the commit'));
+
+  beforeAll(async () => {
+    seed = await mkdtemp(join(tmpdir(), 'haive-t933-seed-'));
+    await gitIn(seed, 'init', '-q');
+    await gitIn(seed, 'config', 'user.email', 't@example.com');
+    await gitIn(seed, 'config', 'user.name', 'T');
+    await gitIn(seed, 'config', 'gc.auto', '0');
+    await put(seed, 'README.md', 'hi\n');
+    await put(seed, `${KB}/legacy-notes.md`, '# Legacy notes\n\nKept.\n');
+    await put(seed, `${KB}/tech/stack.md`, '# Stack\n\nPHP.\n');
+    await put(seed, `${KB}/other.md`, '# Other\n');
+    await put(seed, '.claude/knowledge_base/old-guide.md', '# Old guide\n');
+    await put(seed, '.claude/agents/old-helper.md', 'old helper\n');
+    await gitIn(seed, 'add', '-A');
+    await gitIn(seed, 'commit', '-qm', 'seed');
+  });
+
+  afterAll(async () => {
+    await rm(seed, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    repo = await mkdtemp(join(tmpdir(), 'haive-t933-'));
+    await cp(seed, repo, { recursive: true });
+    fake = newDb();
+    fake.insert(schema.tasks, { id: taskId, userId, repositoryId: null });
+    for (const [id, stepId] of [
+      [rows.ripgrep, '01_5-ripgrep-config'],
+      [rows.generate, '07-generate-files'],
+      [rows.knowledge, '08-knowledge-acquisition'],
+      [rows.review, '09_3-qa-review'],
+      [rows.skills, '09_5-skill-generation'],
+      [rows.repair, '09_5b-skill-repair'],
+    ] as const) {
+      fake.insert(schema.taskSteps, {
+        id,
+        taskId,
+        stepId,
+        round: 0,
+        status: 'running',
+        output: null,
+      });
+    }
+  });
+
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  describe('a file changed after the step that wrote it', () => {
+    it('leaves out a KB page and the index edited after 08, and commits the rest', async () => {
+      await acquire({ entries: [page('deploy-notes'), page('testing-notes')] }, [
+        'deploy-notes',
+        'testing-notes',
+      ]);
+      await add(`${KB}/deploy-notes.md`);
+      await add(`${KB}/INDEX.md`);
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/testing-notes.md`);
+      expect(files).not.toContain(`${KB}/deploy-notes.md`);
+      expect(files).not.toContain(`${KB}/INDEX.md`);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/deploy-notes.md`);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/INDEX.md`);
+    });
+
+    it('keeps the old page of a move until its new file can be committed', async () => {
+      await acquire({ placements: [{ path: 'legacy-notes.md', canonical: 'ARCHITECTURE' }] });
+      await add(`${KB}/ARCHITECTURE.md`);
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/ARCHITECTURE.md`);
+      expect(files).toContain(`${KB}/legacy-notes.md`);
+      expect(out.warnings.join('\n')).toContain(`${KB}/legacy-notes.md`);
+    });
+
+    it('commits an untouched move, both sides', async () => {
+      await acquire({ placements: [{ path: 'legacy-notes.md', canonical: 'ARCHITECTURE' }] });
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/ARCHITECTURE.md`);
+      expect(files).not.toContain(`${KB}/legacy-notes.md`);
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    it('leaves out a page edited after 09_3 wrote it', async () => {
+      await answer('first-answer.md');
+      await answer('second-answer.md');
+      await add(`${KB}/first-answer.md`);
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/second-answer.md`);
+      expect(files).not.toContain(`${KB}/first-answer.md`);
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/first-answer.md`);
+    });
+
+    it('commits an 08 page a failed 09_3 run changed, as the run left it', async () => {
+      await acquire({ entries: [page('deploy-notes')] }, ['deploy-notes']);
+      await dispatch(liveWindow());
+      await add(`${KB}/deploy-notes.md`, 'the run corrected this');
+      await add(`${KB}/INDEX.md`, 'the run listed this');
+      await dispatch({ ...liveWindow(), startedAt: new Date(Date.now() + 1000) });
+      const out = await commit();
+      expect(await headText(`${KB}/deploy-notes.md`)).toContain('the run corrected this');
+      expect(await headText(`${KB}/INDEX.md`)).toContain('the run listed this');
+      expect(leftOutWarnings(out.warnings)).toEqual([]);
+    });
+
+    const legacy = `${KB}/legacy-notes.md`;
+    it.each([
+      {
+        case: 'renamed and edited',
+        to: `${KB}/notes.md`,
+        move: async () => {
+          await rename(join(repo, legacy), join(repo, KB, 'notes.md'));
+          await add(`${KB}/notes.md`, 'answered');
+        },
+      },
+      {
+        case: 'merged into another page',
+        to: `${KB}/other.md`,
+        move: async () => {
+          await add(`${KB}/other.md`, await readFile(join(repo, legacy), 'utf8'));
+          await rm(join(repo, legacy));
+        },
+      },
+    ])('keeps a page a 09_3 run $case until its new page can be committed', async (c) => {
+      await answeredBy(c.move, c.to.slice(KB.length + 1));
+      await add(c.to);
+      const out = await commit();
+      expect(await headText(legacy)).toContain('Kept.');
+      expect(out.warnings.some((w) => w.startsWith('Not removed') && w.includes(legacy))).toBe(
+        true,
+      );
+    });
+
+    it('keeps a page a failed run merged away while a later run moved its new page on', async () => {
+      const failed = await dispatch(liveWindow());
+      await add(`${KB}/other.md`, await readFile(join(repo, legacy), 'utf8'));
+      await rm(join(repo, legacy));
+      fake.patch(schema.cliInvocations, failed.invocationId, { endedAt: new Date() });
+      await tick();
+      await answeredBy(
+        () => rename(join(repo, KB, 'other.md'), join(repo, KB, 'notes.md')),
+        'notes.md',
+        { startedAt: new Date(Date.now() - 10) },
+      );
+      await add(`${KB}/notes.md`);
+      await commit();
+      expect(await headText(legacy)).toContain('Kept.');
+    });
+
+    it('keeps the old page of a move saved while it is being committed', async () => {
+      await acquire({ placements: [{ path: 'legacy-notes.md', canonical: 'ARCHITECTURE' }] });
+      let saved = false;
+      fake.hooks.beforeRead = async (table) => {
+        if (table !== schema.users || saved) return;
+        saved = true;
+        await add(`${KB}/ARCHITECTURE.md`);
+      };
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/ARCHITECTURE.md`);
+      expect(files).toContain(legacy);
+      expect(out.warnings.some((w) => w.startsWith('Not removed') && w.includes(legacy))).toBe(
+        true,
+      );
+    });
+
+    it('moves a legacy file whatever the person did to the page it did not go into', async () => {
+      await put(repo, `${KB}/old-guide.md`, '# Ours\n');
+      await git('add', '-A');
+      await git('commit', '-qm', 'a page at the canonical slot');
+      await knowledgeAcquisitionStep.detect!(ctx(rows.knowledge));
+      await acquire({
+        updates: [
+          {
+            path: 'old-guide.md',
+            title: 'Ours',
+            sections: [{ heading: 'Overview', body: 'Updated.' }],
+            sourceFiles: [],
+          },
+        ],
+      });
+      await add(`${KB}/old-guide.md`);
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/legacy/old-guide.md`);
+      expect(files).not.toContain('.claude/knowledge_base/old-guide.md');
+    });
+
+    it('checks a page of an earlier onboarding against what that onboarding left', async () => {
+      const repositoryId = randomUUID();
+      const earlier = randomUUID();
+      const rel = `${KB}/other.md`;
+      fake.patch(schema.tasks, taskId, { repositoryId, createdAt: new Date(2026, 0, 2) });
+      fake.insert(schema.tasks, {
+        id: earlier,
+        userId,
+        repositoryId,
+        type: 'onboarding',
+        createdAt: new Date(2026, 0, 1),
+      });
+      for (const [eventType, payload] of [
+        [KB_WRITES_EVENT, { add: [rel], remove: [] }],
+        [COMMIT_BYTES_EVENT, { path: rel, ...commitBytesOf('# Other\n'), writer: '08' }],
+      ] as const) {
+        fake.insert(schema.taskEvents, {
+          taskId: earlier,
+          eventType,
+          payload,
+          createdAt: new Date(2026, 0, 1),
+        });
+      }
+      await add(rel);
+      await acquire({});
+      const out = await commit();
+      expect(await headText(rel)).toBe('# Other\n');
+      expect(leftOutWarnings(out.warnings).join()).toContain(rel);
+    });
+
+    it('leaves out an .ripgreprc edited after 01_5 wrote it', async () => {
+      await ripgrep();
+      await add('.ripgreprc', '--type-add=mine:*.mine');
+      const out = await commit();
+      expect(await headFiles()).not.toContain('.ripgreprc');
+      expect(leftOutWarnings(out.warnings).join()).toContain('.ripgreprc');
+    });
+
+    it('commits an untouched .ripgreprc', async () => {
+      await ripgrep();
+      await commit();
+      expect(await headText('.ripgreprc')).toBe('--smart-case');
+    });
+
+    it('leaves a quarantined file edited after 07 where it was in HEAD', async () => {
+      await generate();
+      await add('.claude/agents-legacy/old-helper.md');
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain('.claude/agents-legacy/old-helper.md');
+      expect(files).toContain('.claude/agents/old-helper.md');
+      expect(leftOutWarnings(out.warnings).join()).toContain('.claude/agents-legacy/old-helper.md');
+    });
+
+    it('commits an untouched quarantine move, both sides', async () => {
+      await generate();
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain('.claude/agents-legacy/old-helper.md');
+      expect(files).not.toContain('.claude/agents/old-helper.md');
+    });
+
+    it('leaves out a legacy knowledge file edited after the move, and keeps its source', async () => {
+      await knowledgeAcquisitionStep.detect!(ctx(rows.knowledge));
+      await acquire({});
+      await add(`${KB}/old-guide.md`);
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).not.toContain(`${KB}/old-guide.md`);
+      expect(files).toContain('.claude/knowledge_base/old-guide.md');
+      expect(leftOutWarnings(out.warnings).join()).toContain(`${KB}/old-guide.md`);
+    });
+
+    it('commits an untouched legacy knowledge move, both sides', async () => {
+      await knowledgeAcquisitionStep.detect!(ctx(rows.knowledge));
+      await acquire({});
+      await commit();
+      const files = await headFiles();
+      expect(files).toContain(`${KB}/old-guide.md`);
+      expect(files).not.toContain('.claude/knowledge_base/old-guide.md');
+    });
+
+    it('leaves out a skill edited after 09_5 wrote it', async () => {
+      await generateSkills([skill('a')]);
+      await add('.claude/skills/a/SKILL.md');
+      const out = await commit();
+      const files = await headFiles();
+      expect(files).toContain('.gemini/skills/a/SKILL.md');
+      expect(files).toContain('.claude/skills/a/sub-skills/alpha.md');
+      expect(files).toContain('.claude/skills/README.md');
+      expect(files).not.toContain('.claude/skills/a/SKILL.md');
+      expect(leftOutWarnings(out.warnings).join()).toContain('.claude/skills/a/SKILL.md');
+    });
+
+    it('checks a skill file against its latest record, not an earlier note of it', async () => {
+      const rel = '.claude/skills/broken/SKILL.md';
+      fake.insert(schema.taskEvents, {
+        taskId,
+        eventType: COMMIT_BYTES_EVENT,
+        payload: { path: rel, ...commitBytesOf('# Before\n') },
+        createdAt: new Date(2026, 0, 1),
+      });
+      await repairSkill('broken', ['new']);
+      await commit();
+      expect(await headText(rel)).toContain('broken');
+    });
+
+    it.each(['SKILL.md', 'sub-skills/new.md'])(
+      'keeps what a repair removed while its %s cannot be committed',
+      async (edited) => {
+        for (const dir of SKILL_DIRS) {
+          await put(repo, `${dir}/broken/SKILL.md`, '# Before\n');
+          await put(repo, `${dir}/broken/sub-skills/old.md`, '# Old\n');
+        }
+        await git('add', '-A');
+        await git('commit', '-qm', 'broken skill');
+        await repairSkill('broken', ['new']);
+        await add(`.claude/skills/broken/${edited}`);
+        await commit();
+        const files = await headFiles();
+        expect(files).toContain('.claude/skills/broken/sub-skills/old.md');
+        // The other target is untouched, so it takes the whole repair.
+        expect(files).toContain('.gemini/skills/broken/sub-skills/new.md');
+        expect(files).not.toContain('.gemini/skills/broken/sub-skills/old.md');
+      },
+    );
+  });
+});

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
-import { logger, normalizeContent, sha256Hex } from '@haive/shared';
+import { SKILL_WRITES_EVENT, logger, normalizeContent, sha256Hex } from '@haive/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
@@ -235,7 +235,10 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
     const hashed = async (rel: string) =>
       sha256Hex(normalizeContent(await readFile(join(repo, rel), 'utf8')));
     const expectLatestRecord = async (slug: string) => {
-      const record = fake.rows(schema.taskEvents).at(-1)!.payload as Record<string, unknown>;
+      const record = fake
+        .rows(schema.taskEvents)
+        .filter((r) => r.eventType === SKILL_WRITES_EVENT)
+        .at(-1)!.payload as Record<string, unknown>;
       expect(record.skillHash).toBe(await hashed(`${DIRS[1]}/a/SKILL.md`));
       expect(record.subSkillHashes).toEqual({
         [slug]: await hashed(`${DIRS[1]}/a/sub-skills/${slug}.md`),

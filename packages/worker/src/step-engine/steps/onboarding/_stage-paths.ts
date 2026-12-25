@@ -24,12 +24,16 @@ import {
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
 import {
   loadAgentMoves,
+  loadEarlierCommitBytes,
   loadEarlierKbAdds,
   loadEarlierKbReviewBaselines,
   loadKbReviewBaselines,
   loadKbWrites,
   loadSkillWrites,
+  readCommitBytes,
+  type CommitBytes,
   type KbReviewBaseline,
+  type LeftContent,
 } from './_stage-record.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
@@ -42,6 +46,44 @@ export interface StagePlan {
   add: string[];
   /** Paths to take out of the index if they are gone from disk. */
   remove: string[];
+}
+
+/** What the writing steps' own traces add to their records, for the commit. */
+export interface StageEvidence {
+  /** Bytes a 09_3 run's time window proves it left, which decide over any record. */
+  proven: Map<string, CommitBytes>;
+  /** What an earlier onboarding recorded leaving at the pages added for it. */
+  earlier: Map<string, LeftContent>;
+  /** Paths whose content went to other paths: the removal of one waits for those. */
+  movedTo: Map<string, string[]>;
+}
+
+export function newStageEvidence(): StageEvidence {
+  return { proven: new Map(), earlier: new Map(), movedTo: new Map() };
+}
+
+function addMove(movedTo: Map<string, string[]>, from: string, to: string): void {
+  if (from !== to) movedTo.set(from, [...(movedTo.get(from) ?? []), to]);
+}
+
+/** The removals whose content went, directly or through later moves, to one of `unready`. */
+export function waitingRemovals(
+  removals: readonly string[],
+  movedTo: ReadonlyMap<string, readonly string[]>,
+  unready: ReadonlySet<string>,
+): string[] {
+  return removals.filter((from) => {
+    const seen = new Set([from]);
+    const queue = [...(movedTo.get(from) ?? [])];
+    while (queue.length > 0) {
+      const to = queue.pop()!;
+      if (seen.has(to)) continue;
+      if (unready.has(to)) return true;
+      seen.add(to);
+      queue.push(...(movedTo.get(to) ?? []));
+    }
+    return false;
+  });
 }
 
 type Json = Record<string, unknown> | null | undefined;
@@ -77,7 +119,7 @@ function strings(raw: unknown): string[] {
   return list(raw).filter((s): s is string => typeof s === 'string');
 }
 
-async function inHead(repoPath: string, rel: string): Promise<boolean> {
+export async function inHead(repoPath: string, rel: string): Promise<boolean> {
   const res = await gitRun(repoPath, ['cat-file', '-e', `HEAD:${rel}`]);
   if (gitGaveNoAnswer(res)) {
     throw new Error(`could not tell whether ${rel} is in HEAD: git gave no answer`);
@@ -89,7 +131,11 @@ async function inHead(repoPath: string, rel: string): Promise<boolean> {
  *  found the move already done changes nothing. A legacy file tracked in HEAD and gone from disk
  *  was moved: its deletion is staged, and so is the file at the slot 08 gave it. An untracked one
  *  is the person's own, so its destination is left to them, as with 07's quarantine. */
-async function collectLegacyMoves(repoPath: string, plan: StagePlan): Promise<void> {
+async function collectLegacyMoves(
+  repoPath: string,
+  plan: StagePlan,
+  movedTo: Map<string, string[]>,
+): Promise<void> {
   for (const { from, to } of LEGACY_KNOWLEDGE_MIGRATIONS) {
     const tree = await gitRun(repoPath, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', from]);
     if (gitGaveNoAnswer(tree)) {
@@ -102,7 +148,10 @@ async function collectLegacyMoves(repoPath: string, plan: StagePlan): Promise<vo
       if ((await lstatNoFollow(repoPath, src, { rethrow: RESOURCE_LIMITS })) !== null) continue;
       plan.remove.push(src);
       const rel = src.slice(from.length + 1);
+      // 08 records which slot it gave a file; without a record it may be either.
+      const recorded = movedTo.has(src);
       for (const dest of [`${to}/${LEGACY_IMPORT_SUBDIR}/${rel}`, `${to}/${rel}`]) {
+        if (!recorded) addMove(movedTo, src, dest);
         if ((await lstatNoFollow(repoPath, dest, { rethrow: RESOURCE_LIMITS }))?.kind === 'file')
           plan.add.push(dest);
       }
@@ -187,13 +236,15 @@ async function collectEarlierPages(
   taskId: string,
   add: Set<string>,
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<void> {
   const index = await readTextNoFollow(repoPath, `${KB_DIR}/INDEX.md`);
   if (index === null) return;
   const lines = index.split('\n');
   const baselines = await loadEarlierKbReviewBaselines(db, taskId);
   // Only what those runs wrote: a page one removed stays as HEAD has it.
-  const reviewed = (await readReviewPages(repoPath, db, baselines, add, warnings)).add;
+  const reviewed = (await readReviewPages(repoPath, db, baselines, add, warnings, evidence)).add;
+  const pages: string[] = [];
   for (const rel of [...rels(await loadEarlierKbAdds(db, taskId)), ...rels(reviewed)]) {
     if (!rel.startsWith(`${KB_DIR}/`)) continue;
     const page = rel.slice(KB_DIR.length + 1);
@@ -201,7 +252,15 @@ async function collectEarlierPages(
     if (!safe.ok || safe.normalized !== page || page === 'INDEX.md') continue;
     if (!lines.some((line) => line.startsWith(kbIndexLine(page, '')))) continue;
     const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
-    if (entry?.kind === 'file') add.add(rel);
+    if (entry?.kind !== 'file') continue;
+    add.add(rel);
+    pages.push(rel);
+  }
+  if (pages.length === 0) return;
+  const recorded = await loadEarlierCommitBytes(db, taskId);
+  for (const rel of pages) {
+    const left = recorded.get(rel);
+    if (left) evidence.earlier.set(rel, left);
   }
 }
 
@@ -225,23 +284,28 @@ export interface ReviewRun {
  *  the write time, so it is read from the change time of the new name: the same bytes under a name
  *  the baseline lacked, for a page of Haive's (in `add`, or tracked in HEAD) that is gone. `runs`
  *  are oldest first, `add` holds every other write, since the conditions above read it, and only
- *  what these runs add and remove is returned. */
+ *  what these runs add and remove is returned. `found` is filled with every page a window proves a
+ *  run left, and where pages moved. */
 export function decideReviewPages({
   runs,
   current,
   times,
   add,
   tracked,
+  found,
 }: {
   runs: readonly ReviewRun[];
   current: Record<string, string>;
   times: Record<string, { mtimeMs: number; ctimeMs: number }>;
   add: ReadonlySet<string>;
   tracked: ReadonlySet<string>;
+  found?: { written: Set<string>; movedTo: Map<string, string[]> };
 }): { add: string[]; remove: string[] } {
   const added = new Set(add);
   const remove = new Set<string>();
   const renamed = new Set<string>();
+  const written = found?.written ?? new Set<string>();
+  const movedTo = found?.movedTo ?? new Map<string, string[]>();
   const stampedIn = (
     window: { from: number; to: number },
     rel: string,
@@ -253,7 +317,9 @@ export function decideReviewPages({
   for (const { baseline, window } of runs) {
     if (!window) continue;
     for (const [rel, hash] of Object.entries(current)) {
-      if (baseline[rel] !== hash && stampedIn(window, rel, 'mtimeMs')) added.add(rel);
+      if (baseline[rel] === hash || !stampedIn(window, rel, 'mtimeMs')) continue;
+      added.add(rel);
+      written.add(rel);
     }
     const gone = Object.keys(baseline)
       .filter((rel) => !(rel in current))
@@ -266,8 +332,10 @@ export function decideReviewPages({
       if (at < 0) continue;
       const old = gone.splice(at, 1)[0]!;
       added.add(rel);
+      written.add(rel);
       remove.add(old);
       renamed.add(rel);
+      addMove(movedTo, old, rel);
     }
   }
   for (const [i, { baseline, window, exitCode, errorMessage }] of runs.entries()) {
@@ -281,30 +349,67 @@ export function decideReviewPages({
     // dispatch keeps no write time from the run either, so the removal waits for it to be
     // committed.
     let unexplained = false;
+    const since: string[] = [];
     for (const [rel, hash] of Object.entries(next)) {
-      if (baseline[rel] === hash || !(rel in current) || renamed.has(rel)) continue;
-      if (current[rel] === hash ? stampedIn(window, rel, 'mtimeMs') : added.has(rel)) continue;
-      unexplained = true;
-      break;
+      if (baseline[rel] === hash) continue;
+      // One gone or renamed since may hold it too: the removal waits for where that one went.
+      if (
+        rel in current &&
+        !renamed.has(rel) &&
+        !(current[rel] === hash ? stampedIn(window, rel, 'mtimeMs') : added.has(rel))
+      ) {
+        unexplained = true;
+        break;
+      }
+      since.push(rel);
     }
     if (unexplained) continue;
     for (const [rel, hash] of Object.entries(baseline)) {
-      if (!(rel in next) && !moved.has(hash)) remove.add(rel);
+      if (rel in next || moved.has(hash)) continue;
+      remove.add(rel);
+      for (const to of since) addMove(movedTo, rel, to);
     }
   }
   return { add: [...added].filter((rel) => !add.has(rel)), remove: [...remove] };
 }
 
+/** The write and change times of the pages. */
+async function kbTimes(
+  repoPath: string,
+  pages: readonly string[],
+): Promise<Record<string, { mtimeMs: number; ctimeMs: number }>> {
+  const times: Record<string, { mtimeMs: number; ctimeMs: number }> = {};
+  for (const rel of pages) {
+    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+    if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
+  }
+  return times;
+}
+
+/** The bytes at `rel`, or null when it was written again after `mtimeMs` was read. */
+async function bytesAsStamped(
+  repoPath: string,
+  rel: string,
+  mtimeMs: number,
+): Promise<CommitBytes | null> {
+  const left = await readCommitBytes(repoPath, rel);
+  const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+  return entry?.stats.mtimeMs === mtimeMs ? left : null;
+}
+
 /** Reads what `decideReviewPages` needs and gives its answer for the runs of `baselines`: nothing,
- *  with a warning, when the runs or the knowledge base cannot be read. */
+ *  with a warning, when the runs or the knowledge base cannot be read. What a run's window proves
+ *  it left, and where pages moved, go into `evidence`. */
 async function readReviewPages(
   repoPath: string,
   db: Database,
   baselines: KbReviewBaseline[],
   add: ReadonlySet<string>,
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<{ add: string[]; remove: string[] }> {
-  if (baselines.length === 0) return { add: [], remove: [] };
+  let decided = { add: [] as string[], remove: [] as string[] };
+  if (baselines.length === 0) return decided;
   try {
     const invocations = await db
       .select({
@@ -323,11 +428,7 @@ async function readReviewPages(
         ),
       );
     const current = await snapshotKnowledgeBase(repoPath);
-    const times: Record<string, { mtimeMs: number; ctimeMs: number }> = {};
-    for (const rel of Object.keys(current)) {
-      const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
-      if (entry) times[rel] = { mtimeMs: entry.stats.mtimeMs, ctimeMs: entry.stats.ctimeMs };
-    }
+    const times = await kbTimes(repoPath, Object.keys(current));
     const tree = await gitRun(repoPath, [
       'ls-tree',
       '-r',
@@ -340,30 +441,45 @@ async function readReviewPages(
     if (gitGaveNoAnswer(tree)) {
       throw new Error(`could not list ${KB_DIR} in HEAD: git gave no answer`);
     }
-    return decideReviewPages({
-      runs: baselines.map(({ invocationId, baseline }) => {
-        const run = invocations.find((r) => r.id === invocationId);
-        const from = run?.startedAt;
-        const to = run?.endedAt;
-        return {
-          baseline,
-          window:
-            run && from && to && run.durationMs !== null
-              ? { from: from.getTime(), to: to.getTime() }
-              : null,
-          exitCode: run?.exitCode ?? null,
-          errorMessage: run?.errorMessage ?? null,
-        };
-      }),
+    const runs = baselines.map(({ invocationId, baseline }) => {
+      const run = invocations.find((r) => r.id === invocationId);
+      const from = run?.startedAt;
+      const to = run?.endedAt;
+      return {
+        baseline,
+        window:
+          run && from && to && run.durationMs !== null
+            ? { from: from.getTime(), to: to.getTime() }
+            : null,
+        exitCode: run?.exitCode ?? null,
+        errorMessage: run?.errorMessage ?? null,
+      };
+    });
+    const found = { written: new Set<string>(), movedTo: evidence.movedTo };
+    decided = decideReviewPages({
+      runs,
       current,
       times,
       add,
       tracked: new Set(tree.code === 0 ? tree.stdout.split('\0') : []),
+      found,
     });
+    const stamped = new Map(
+      [...found.written].flatMap((rel) => (times[rel] ? [[rel, times[rel].mtimeMs]] : [])),
+    );
+    // The index is in no baseline: a write in a run's window is read from its time alone.
+    const index = `${KB_DIR}/INDEX.md`;
+    const at = (await lstatNoFollow(repoPath, index, { rethrow: RESOURCE_LIMITS }))?.stats.mtimeMs;
+    if (at !== undefined && runs.some((r) => r.window && at >= r.window.from && at <= r.window.to))
+      stamped.set(index, at);
+    for (const [rel, mtimeMs] of stamped) {
+      const left = await bytesAsStamped(repoPath, rel, mtimeMs);
+      if (left) evidence.proven.set(rel, left);
+    }
   } catch (err) {
     warnings.push(`knowledge base review edits were not checked: ${safeErrorMessage(err)}`);
-    return { add: [], remove: [] };
   }
+  return decided;
 }
 
 /** Merges what this task's own 09_3 runs changed into `add` and `remove`. Called after every other
@@ -375,9 +491,10 @@ async function collectReviewPages(
   add: Set<string>,
   remove: Set<string>,
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<void> {
   const baselines = await loadKbReviewBaselines(db, taskId);
-  const decided = await readReviewPages(repoPath, db, baselines, add, warnings);
+  const decided = await readReviewPages(repoPath, db, baselines, add, warnings, evidence);
   for (const rel of decided.add) add.add(rel);
   for (const rel of decided.remove) remove.add(rel);
 }
@@ -390,6 +507,7 @@ export async function collectOnboardingStagePaths(
   db: Database,
   taskId: string,
   warnings: string[] = [],
+  evidence: StageEvidence = newStageEvidence(),
 ): Promise<StagePlan> {
   const add = new Set<string>();
   const remove = new Set<string>();
@@ -414,6 +532,7 @@ export async function collectOnboardingStagePaths(
     if (!(await inHead(repoPath, from))) continue;
     add.add(to);
     remove.add(from);
+    addMove(evidence.movedTo, from, to);
     movedReadmes.add(readme);
   }
   for (const rel of [...rels(field(generated, 'wroteFiles')), ...rels(agentMoves.wrote)]) {
@@ -445,7 +564,12 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
-  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings);
+  for (const move of recorded.moved) {
+    const from = repoRel(move.from);
+    const to = repoRel(move.to);
+    if (from !== null && to !== null) addMove(evidence.movedTo, from, to);
+  }
+  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add, warnings, evidence);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {
@@ -453,7 +577,7 @@ export async function collectOnboardingStagePaths(
     const safe = typeof rel === 'string' ? sanitizeKbRelPath(rel) : null;
     if (safe?.ok) add.add(`${KB_DIR}/${safe.normalized}`);
   }
-  await collectReviewPages(repoPath, db, taskId, add, remove, warnings);
+  await collectReviewPages(repoPath, db, taskId, add, remove, warnings, evidence);
 
   const skills = await stepOutput('09_5-skill-generation');
   const repair = await loadPreviousStepOutput(db, taskId, '09_5b-skill-repair');
@@ -483,8 +607,15 @@ export async function collectOnboardingStagePaths(
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.
   const clean = (paths: Set<string>): string[] => [...paths].filter((p) => repoRel(p) === p);
   const plan = { add: clean(add), remove: clean(remove) };
-  if (knowledge) await collectLegacyMoves(repoPath, plan);
+  if (knowledge) await collectLegacyMoves(repoPath, plan, evidence.movedTo);
   await collectRepairRemovals(repoPath, repairRoots, plan);
+  // What a repair dropped from a skill went into what it wrote there.
+  for (const root of repairRoots) {
+    const under = (paths: readonly string[]) => paths.filter((p) => p.startsWith(`${root}/`));
+    for (const from of under(plan.remove)) {
+      for (const to of under(plan.add)) addMove(evidence.movedTo, from, to);
+    }
+  }
   return plan;
 }
 

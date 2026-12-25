@@ -19,7 +19,7 @@ import {
   withoutUnsafeSkillIds,
   skillTargetRefusalNote,
 } from './_helpers.js';
-import { loadSkillWrites, recordSkillWrite } from './_stage-record.js';
+import { loadSkillWrites, recordSkillWrite, writeNoted } from './_stage-record.js';
 import { literal, writtenSkillPaths } from './_stage-paths.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
@@ -623,9 +623,7 @@ export const skillRepairStep: StepDefinition<SkillRepairDetect, SkillRepairApply
         // Per dir on BOTH counts: the render interpolates the directory, and `summaries` is
         // re-read from that directory's own tree.
         const readme = skillsReadmeMarkdown(summaries, dir);
-        await writeFileNoFollow(ctx.repoPath, [...parts, 'README.md'].join('/'), readme, {
-          createParents: true,
-        });
+        await writeNoted(ctx, [...parts, 'README.md'].join('/'), readme, '09_5b');
         repairedReadmeHashes[dir] = sha256Hex(normalizeContent(readme));
       }
     }

@@ -7,7 +7,6 @@ import {
   readTextNoFollow,
   relUnder,
   removeNoFollow,
-  writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { jsonrepair } from 'jsonrepair';
@@ -16,7 +15,7 @@ import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
-import { recordKbWrites } from './_stage-record.js';
+import { recordKbWrites, recordLeftBytes, writeNoted } from './_stage-record.js';
 import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-definition.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';
@@ -1779,7 +1778,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // reuse prompt below exactly as it was when `KB_DIR` was `.claude/knowledge_base`.
     // Without this the scan returns nothing, the prompt offers no existing files, and a real
     // project's accumulated knowledge is silently regenerated from scratch.
-    const migrated = await migrateLegacyKnowledge(ctx.repoPath, ctx.logger);
+    const migrated = await migrateLegacyKnowledge(ctx.repoPath, ctx.logger, async (from, to) => {
+      await recordKbWrites(ctx, { remove: [from], into: to });
+      await recordLeftBytes(ctx, to, '08');
+    });
     if (migrated.moved.length + migrated.pendingMerge.length > 0) {
       await ctx.emitProgress(
         `Migrated ${migrated.moved.length + migrated.pendingMerge.length} knowledge file(s) from .claude/ into ${KB_DIR}` +
@@ -2148,8 +2150,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       handledSrc.add(src.relPath);
       try {
         const destPath = path.join(kbDir, dest);
-        await writeFileNoFollow(
-          ctx.repoPath,
+        await writeNoted(
+          ctx,
           `${KB_DIR}/${dest}`,
           entryToMarkdown({
             id: u.path,
@@ -2157,7 +2159,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             sections: u.sections,
             sourceFiles: u.sourceFiles,
           }),
-          { createParents: true },
+          '08',
         );
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
         written.push({ id: src.relPath, filePath: destPath, source: 'updated' });
@@ -2165,7 +2167,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         if (dest !== src.relPath && recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
-          await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
+          await recordKbWrites(ctx, {
+            remove: [`${KB_DIR}/${src.relPath}`],
+            into: `${KB_DIR}/${dest}`,
+          });
         }
         // The legacy copies this page absorbed. Removed only AFTER the merged page is on
         // disk, so a failed write leaves the original where it is rather than deleting the
@@ -2188,7 +2193,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           }
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${safe.normalized}`);
           mergedRemoved.push(safe.normalized);
-          await recordKbWrites(ctx, { remove: [`${KB_DIR}/${safe.normalized}`] });
+          await recordKbWrites(ctx, {
+            remove: [`${KB_DIR}/${safe.normalized}`],
+            into: `${KB_DIR}/${dest}`,
+          });
         }
       } catch (err) {
         ctx.logger.warn({ err, path: u.path, dest }, 'kb update write failed');
@@ -2308,15 +2316,16 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const destPath = path.join(kbDir, dest);
         // Written first, deleted second — the ordering the comment above this loop exists for: a
         // failed write must leave the one surviving copy of that knowledge where it is.
-        await writeFileNoFollow(ctx.repoPath, `${KB_DIR}/${dest}`, content, {
-          createParents: true,
-        });
+        await writeNoted(ctx, `${KB_DIR}/${dest}`, content, '08');
         written.push({ id: src.relPath, filePath: destPath, source: 'existing' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
-          await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
+          await recordKbWrites(ctx, {
+            remove: [`${KB_DIR}/${src.relPath}`],
+            into: `${KB_DIR}/${dest}`,
+          });
         }
       } catch (err) {
         ctx.logger.warn({ err, path: p.path, dest }, 'kb placement move failed');
@@ -2426,14 +2435,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // and EEXIST covers a DANGLING link, which the `pathExists` probe read as absent and then
         // wrote through.
         try {
-          await writeFileNoFollow(
-            ctx.repoPath,
+          await writeNoted(
+            ctx,
             `${KB_DIR}/${r.relPath}`,
             entryToMarkdown(r.entry),
-            {
-              mode: 'create-exclusive',
-              createParents: true,
-            },
+            '08',
+            'create-exclusive',
           );
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
@@ -2468,10 +2475,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         if (!id) continue;
         const filePath = path.join(kbDir, `${id}.md`);
         try {
-          await writeFileNoFollow(ctx.repoPath, `${KB_DIR}/${id}.md`, stubMarkdown(title), {
-            mode: 'create-exclusive',
-            createParents: true,
-          });
+          await writeNoted(
+            ctx,
+            `${KB_DIR}/${id}.md`,
+            stubMarkdown(title),
+            '08',
+            'create-exclusive',
+          );
         } catch {
           continue; // already there, or refused — either way this stub is not written
         }
@@ -2489,11 +2499,11 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         bucket: bucketFromRelPath(f.relPath),
         key: f.relPath,
       }));
-      await writeFileNoFollow(
-        ctx.repoPath,
+      await writeNoted(
+        ctx,
         `${KB_DIR}/INDEX.md`,
         kbIndexMarkdown(routedForIndex, detected.projectName),
-        { createParents: true },
+        '08',
       );
     }
 

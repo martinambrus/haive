@@ -1079,6 +1079,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
           }
           quarantinedAgentFiles.push({ from, to });
           await recordAgentMoves(ctx, { moved: [{ from, to }] });
+          await note(to, await readCommitBytes(ctx.repoPath, to));
         }
         if (quarantinedAgentFiles.some((q) => q.to.startsWith(`${destDir}/`))) {
           const readmeRel = `${destDir}/README.md`;

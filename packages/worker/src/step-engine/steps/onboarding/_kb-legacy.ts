@@ -57,6 +57,7 @@ export async function migrateLegacyKnowledge(
     info: (obj: unknown, msg?: string) => void;
     warn: (obj: unknown, msg?: string) => void;
   },
+  onMoved?: (from: string, to: string) => Promise<void>,
 ): Promise<LegacyKnowledgeMigration> {
   const result: LegacyKnowledgeMigration = { moved: [], pendingMerge: [], skipped: [] };
   for (const { from, to } of LEGACY_KNOWLEDGE_MIGRATIONS) {
@@ -108,7 +109,9 @@ export async function migrateLegacyKnowledge(
         logger?.warn({ err, src: srcRel }, 'kb: could not migrate a legacy knowledge file');
         result.skipped.push(path.posix.join(from, relPosix));
         left++;
+        continue;
       }
+      await onMoved?.(srcRel, targetRel);
     }
     // ONLY when nothing was left behind. A blanket remove here would delete the very files
     // this function declined to move — tracked knowledge, destroyed by the step that was

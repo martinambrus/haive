@@ -63,10 +63,14 @@ import { loadPreviousStepOutput, filterCatalogSkillDirs, isAgentTargetDir } from
 import {
   collectOnboardingStagePaths,
   commitRecorded,
+  inHead,
   literal,
+  newStageEvidence,
   stageNamed,
   stagedChanges,
+  waitingRemovals,
   writtenSkillPaths,
+  type StageEvidence,
 } from './_stage-paths.js';
 import { backfillRecord, readDiskContent } from '../onboarding-upgrade/01-upgrade-plan.js';
 import {
@@ -74,7 +78,7 @@ import {
   heldCommitBytes,
   loadCommitBytes,
   loadGeneratedWrites,
-  type CommitBytes,
+  type LeftContent,
 } from './_stage-record.js';
 import {
   forgetResetRemovals,
@@ -139,20 +143,21 @@ interface StagePlanSources {
   rows: ReadonlyMap<string, string>;
 }
 
-/** Whether a path may be committed, for a task whose 07 recorded the bytes it left: the bytes a
- *  content check passed on, 'stage' for one committed whatever it holds, 'changed' when the file no
- *  longer holds what onboarding wrote there, 'skip' for a by-name path 07 never considered. */
+/** Whether a path may be committed: the bytes a content check passed on, 'stage' for one committed
+ *  whatever it holds, 'changed' when the file no longer holds what onboarding left there, 'skip'
+ *  for a by-name path 07 never considered. `left` is what a writing step left there; `byName` says
+ *  07 recorded its bytes, so a path nothing names is checked against its artifact row. */
 async function commitVerdict(
   repoPath: string,
   rel: string,
   own: ReadonlySet<string>,
-  commitBytes: ReadonlyMap<string, CommitBytes>,
+  left: LeftContent | undefined,
+  byName: boolean,
   { named, rows }: StagePlanSources,
 ): Promise<Buffer | 'stage' | 'changed' | 'skip'> {
   if (own.has(rel)) return 'stage';
-  const left = commitBytes.get(rel);
   if (left) return (await heldCommitBytes(repoPath, rel, left)) ?? 'changed';
-  if (named.has(rel)) return 'stage';
+  if (!byName || named.has(rel)) return 'stage';
   const writtenHash = rows.get(rel);
   if (writtenHash === undefined) return 'skip';
   // One read, so the bytes returned are the ones this check passed on.
@@ -243,12 +248,37 @@ async function uncommittedOf(repoPath: string, paths: readonly string[]): Promis
   }
 }
 
+function firstTen(paths: readonly string[]): string {
+  const more = paths.length > 10 ? ` (+${paths.length - 10} more)` : '';
+  return `${paths.slice(0, 10).join(', ')}${more}`;
+}
+
 function changedFilesWarning(changed: readonly string[]): string {
-  const more = changed.length > 10 ? ` (+${changed.length - 10} more)` : '';
   return (
     'Left out of the commit, since they do not hold what onboarding wrote there: ' +
-    `${changed.slice(0, 10).join(', ')}${more}. If the change is yours, commit it yourself.`
+    `${firstTen(changed)}. If the change is yours, commit it yourself.`
   );
+}
+
+function heldRemovalsWarning(held: readonly string[]): string {
+  return (
+    'Not removed from the repository, since the files holding their content were left out: ' +
+    `${firstTen(held)}. Commit their removal together with those files.`
+  );
+}
+
+/** The removals to keep for later: what they held went to one of `unready`, and HEAD has them. */
+async function removalsToHold(
+  repoPath: string,
+  removals: readonly string[],
+  evidence: StageEvidence,
+  unready: readonly string[],
+): Promise<string[]> {
+  const held: string[] = [];
+  for (const rel of waitingRemovals(removals, evidence.movedTo, new Set(unready))) {
+    if (await inHead(repoPath, rel)) held.push(rel);
+  }
+  return held;
 }
 
 /** The paths this commit may touch: what the task's own step outputs and artifact rows record,
@@ -260,9 +290,16 @@ async function resolveStagePlan(
   ownFiles: readonly string[],
   ownRemoved: readonly string[],
   warnings: string[],
+  evidence: StageEvidence,
 ): Promise<{ add: string[]; remove: string[]; reset: ResetRemovalPlan } & StagePlanSources> {
   const rows = new Map<string, string>();
-  const recorded = await collectOnboardingStagePaths(ctx.repoPath, ctx.db, ctx.taskId, warnings);
+  const recorded = await collectOnboardingStagePaths(
+    ctx.repoPath,
+    ctx.db,
+    ctx.taskId,
+    warnings,
+    evidence,
+  );
   const add = new Set<string>([
     ...FIXED_STAGE_PATHS,
     ...EXTRA_RULES_STAGE_PATHS,
@@ -1339,12 +1376,14 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     // A person's own file 07 left untouched is theirs to commit, however a template names it.
     const generated = await loadPreviousStepOutput(ctx.db, ctx.taskId, '07-generate-files');
     const leftAsIs = new Set((generated?.output as GenerateFilesApply | null)?.leftAsIs ?? []);
+    const evidence = newStageEvidence();
     const plan = await resolveStagePlan(
       ctx,
       taskRow[0]?.repositoryId ?? null,
       ownFiles,
       ownRemoved,
       warnings,
+      evidence,
     );
     const { reset } = plan;
     const forgetResetRecord = async (): Promise<void> => {
@@ -1353,8 +1392,10 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
         await forgetResetRemovals(ctx.db, repositoryId, reset, warnings, ctx.logger);
       }
     };
-    // A file changed since 07 left it is the person's. A 07 run that recorded no bytes is not checked.
+    // A file changed since a step left it is the person's. A 07 run that recorded no bytes is from
+    // before the records, so what no step recorded is staged by name, as it was.
     const commitBytes = await loadCommitBytes(ctx.db, ctx.taskId);
+    const byName = [...commitBytes.values()].some((r) => r.writer === undefined);
     const own = new Set(ownFiles);
     const changed: string[] = [];
     const checked = new Map<string, Buffer>();
@@ -1362,26 +1403,28 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
     for (const rel of plan.add) {
       if (leftAsIs.has(rel)) continue;
       if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null) continue;
-      const verdict =
-        commitBytes.size > 0
-          ? await commitVerdict(ctx.repoPath, rel, own, commitBytes, plan)
-          : 'stage';
+      const left = evidence.proven.get(rel) ?? commitBytes.get(rel) ?? evidence.earlier.get(rel);
+      const verdict = await commitVerdict(ctx.repoPath, rel, own, left, byName, plan);
       if (verdict === 'changed') changed.push(rel);
       if (verdict === 'changed' || verdict === 'skip') continue;
       existingPaths.push(rel);
       if (verdict !== 'stage') checked.set(rel, verdict);
     }
     // A removal has nothing on disk to name, and only while the path is still absent.
-    const removedPaths: string[] = [];
+    const gone: string[] = [];
     for (const rel of plan.remove) {
       if (leftAsIs.has(rel)) continue;
       if ((await lstatNoFollow(ctx.repoPath, rel, { rethrow: RESOURCE_LIMITS })) === null)
-        removedPaths.push(rel);
+        gone.push(rel);
     }
+    // Nor while what it held is in a file left out, so the commit drops nothing.
+    const unready = await uncommittedOf(ctx.repoPath, changed);
+    const held = await removalsToHold(ctx.repoPath, gone, evidence, unready);
+    const removedPaths = gone.filter((rel) => !held.includes(rel));
 
     if (existingPaths.length === 0 && removedPaths.length === 0) {
-      const uncommitted = await uncommittedOf(ctx.repoPath, changed);
-      if (uncommitted.length > 0) warnings.push(changedFilesWarning(uncommitted));
+      if (unready.length > 0) warnings.push(changedFilesWarning(unready));
+      if (held.length > 0) warnings.push(heldRemovalsWarning(held));
       warnings.push('no generated files found to stage');
       ctx.logger.warn('post-onboarding: no existing paths to stage');
       return result();
@@ -1442,7 +1485,9 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
           putBack: async (index) => {
             const saved = await savedSinceCheck(ctx.repoPath, keep, checked, index);
             changed.push(...saved);
-            return saved;
+            const waiting = await removalsToHold(ctx.repoPath, removedPaths, evidence, saved);
+            held.push(...waiting);
+            return [...saved, ...waiting];
           },
         });
       }
@@ -1450,6 +1495,7 @@ export const postOnboardingStep: StepDefinition<PostOnboardingDetect, PostOnboar
       // A new repository's first commit takes the whole tree, so there nothing is left out.
       const uncommitted = didInit ? [] : await uncommittedOf(ctx.repoPath, changed);
       if (uncommitted.length > 0) warnings.push(changedFilesWarning(uncommitted));
+      if (held.length > 0) warnings.push(heldRemovalsWarning(held));
 
       if (staged.length === 0) {
         warnings.push('no changes to commit (files already committed or identical)');
