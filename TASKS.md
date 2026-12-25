@@ -1713,7 +1713,7 @@ Paths under `packages/worker/src/step-engine/steps/`; all PRE-EXISTING against m
 
 ### T928 · FNF[slow-anchored-regex] · More anchored regexes on agent or repository text are quadratic
 
-status: open 2026-12-25 (items 1-6 [parked: diminishing returns] 2026-12-25 (not on a hot path; owner rule 2026-11-14; resume on a user report, a measured stall or a related change)) · kind: fix bundle (low) · found: T924 driver (TASKS_02, PR 1687) · priority: P4
+status: open 2026-12-25 (item 7 KEEP, below; items 1-6 [parked: diminishing returns] 2026-12-25 (not on a hot path; owner rule 2026-11-14; resume on a user report, a measured stall or a related change)) · kind: fix bundle (low) · found: T924 driver (TASKS_02, PR 1687) · priority: P4
 
 All PRE-EXISTING, paths under `packages/worker/src/`. The hot-path ones were fixed in PR 1687 (`trimTrailingNewlines`).
 
@@ -1723,7 +1723,7 @@ All PRE-EXISTING, paths under `packages/worker/src/`. The hot-path ones were fix
 4. `bundle-parser/index.ts` ~:120: 685 ms at 40,000; `bundle-parser/decoders/_frontmatter.ts` ~:62, same shape, not measured.
 5. `step-engine/steps/workflow/05-phase-0b5-spec-quality.ts` ~:257: 1.8 s at 40,000; `step-engine/steps/onboarding/08-knowledge-acquisition.ts` ~:1409, same shape, not measured.
 6. `sandbox/ddev-version-constraint.ts` ~:19: 1.9 s at 40,000.
-7. `benchmark/retrieval-restore.ts` ~:82 inserts chunks without PR 1687's path-plus-section length skip (benchmark restore only). Open.
+7. `benchmark/retrieval-restore.ts` ~:82 inserts chunks without PR 1687's path-plus-section length skip (benchmark restore only). KEEP (decided 2026-12-25, TASKS_02 with TASKS_01's condition that the 11 packs restore identically): a restore re-inserts only chunks a capture already indexed, so each fits the index, and a compressible one can exceed PR 1687's byte limit (counted before Postgres compresses), so the skip could drop a packed row.
 
 ### T929 · FNF[consent-preview-2] · Contrived env values the consent preview still shows part of
 
