@@ -94,6 +94,7 @@ import {
   taskRunnerBusy,
   whileRunnerBusy,
   withRunnersFenced,
+  type RemovalGuard,
 } from './runner-activity.js';
 import { hasLiveCliInvocation } from '../orchestrator/pause.js';
 import { listOwnedTaskRunnerIds, ownsTaskRunner } from './runtime-runner-ownership.js';
@@ -2288,6 +2289,7 @@ export async function ensureDdevStarted(
     onPhase?: (line: string) => void;
     signal?: AbortSignal;
     onReady?: (handle: DdevRunnerHandle) => Promise<void>;
+    removalGuard?: RemovalGuard;
   } = {},
 ): Promise<DdevRunnerHandle> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
@@ -2589,6 +2591,7 @@ async function reconcileDdevAccess(
     onProgress?: (line: string) => void;
     onPhase?: (line: string) => void;
     signal?: AbortSignal;
+    removalGuard?: RemovalGuard;
   },
   scope: DdevBootScope,
 ): Promise<DdevRunnerHandle> {
@@ -2653,7 +2656,14 @@ async function reconcileDdevAccess(
       ? `Recreating DDEV with updated runner mounts${accessChanged ? ' and the selected browser access' : ''}…`
       : 'Recreating DDEV with the selected browser access…',
   );
-  await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
+  const remove = async () => {
+    await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
+  };
+  if (opts.removalGuard) {
+    if (!(await opts.removalGuard(remove))) return handle;
+  } else {
+    await remove();
+  }
   // The replacement takes this name with no desktop yet; the surcharge goes with the old one.
   await markBrowserDesktopDown(handle.container);
   scope.throwIfAborted();
@@ -2806,6 +2816,16 @@ export async function restoreLatestSnapshot(
     { taskId, attempts: failures },
     'no DDEV DB snapshot could be restored — first boot, no imported DB, or every restore failed',
   );
+}
+
+/** Restores the newest durability snapshot into a database that came back with no tables, as a warm
+ *  start does: a replacement cut off between `ddev start` and its restore leaves one behind. */
+export async function restoreEmptyDdevDatabase(
+  handle: DdevRunnerHandle,
+  taskId: string,
+): Promise<void> {
+  if ((await countDdevTablesUnknownEngine(handle)) === 0)
+    await restoreLatestSnapshot(handle, taskId);
 }
 
 /** Whether a warm start that came back EMPTY may carry on after attempting recovery.

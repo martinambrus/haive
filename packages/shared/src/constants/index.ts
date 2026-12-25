@@ -293,6 +293,8 @@ export const RUNTIME_ACCESS_JOB_NAMES = {
 /** Payload of a `QUEUE_NAMES.RUNTIME_ACCESS` job; a sweep names no task. */
 export interface RuntimeAccessPayload {
   taskId?: string;
+  /** Written just before a runner is removed, so a redelivered job finishes the replacement. */
+  replacing?: boolean;
 }
 
 /** Payload for runtime ensure, Mailpit navigation and explicit DDEV rebuild jobs.

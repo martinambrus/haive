@@ -279,6 +279,19 @@ describe('a running app runner against the browser-access setting', () => {
     expect(h.down).not.toHaveBeenCalled();
   });
 
+  it('keeps a publishing runner that a removal guard refuses', async () => {
+    running(PUBLISHED);
+    const removalGuard = vi.fn(async () => false);
+
+    await expect(
+      ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, { removalGuard }),
+    ).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+
+    expect(removalGuard).toHaveBeenCalledTimes(1);
+    expect(h.state.calls).toEqual([]);
+    expect(h.down).not.toHaveBeenCalled();
+  });
+
   it('keeps it and fails the ensure when its published ports cannot be read', async () => {
     running(PUBLISHED);
     h.state.unreadableBindings = true;

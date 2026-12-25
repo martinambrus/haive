@@ -47,7 +47,7 @@ import {
   markBrowserDesktopUp,
 } from './runtime-admission.js';
 import { shellQuote } from './shell-quote.js';
-import { whileRunnerBusy } from './runner-activity.js';
+import { whileRunnerBusy, type RemovalGuard } from './runner-activity.js';
 import { listOwnedTaskRunnerIds } from './runtime-runner-ownership.js';
 
 // Per-task app-runner: a plain (non-DinD) container built from the repo's
@@ -315,7 +315,7 @@ export async function ensureAppRunnerStarted(
   repoSubpath: string,
   imageTag: string,
   appPort?: number,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; removalGuard?: RemovalGuard } = {},
 ): Promise<AppRunnerHandle> {
   const { signal } = opts;
   if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
@@ -349,7 +349,14 @@ export async function ensureAppRunnerStarted(
     // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
     if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
     return withSubpathInteractiveCheckout(repoSubpath, () =>
-      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, signal),
+      ensureAppRunnerStartedInner(
+        taskId,
+        repoSubpath,
+        imageTag,
+        appPort,
+        signal,
+        opts.removalGuard,
+      ),
     );
   }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
@@ -378,6 +385,7 @@ async function ensureAppRunnerStartedInner(
   imageTag: string,
   appPort?: number,
   signal?: AbortSignal,
+  removalGuard?: RemovalGuard,
 ): Promise<AppRunnerHandle> {
   const name = appRunnerName(taskId);
   if (await isRunning(name)) {
@@ -410,9 +418,17 @@ async function ensureAppRunnerStartedInner(
     );
   }
   if (await containerExists(name)) {
-    await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
-    if (await containerExists(name)) throw new Error('Old app runner remains');
+    const remove = async () => {
+      await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
+      await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
+      if (await containerExists(name)) throw new Error('Old app runner remains');
+    };
+    if (removalGuard) {
+      if (!(await removalGuard(remove)))
+        return { container: name, projectDir: `/repos/${repoSubpath}` };
+    } else {
+      await remove();
+    }
     // Its successor has the same name and no desktop yet; the surcharge goes with the old one.
     await markBrowserDesktopDown(name);
   }

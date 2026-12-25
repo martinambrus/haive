@@ -37,6 +37,7 @@ import { checkDdevBuildInputs, ddevGuardFailure } from '../../../sandbox/ddev-bu
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { checkDdevConfigYaml } from '../../../sandbox/ddev-config-yaml-guard.js';
+import type { RemovalGuard } from '../../../sandbox/runner-activity.js';
 import { TaskCancelledError } from '../../step-definition.js';
 
 // The single "is the app actually serving, and at what URL" primitive. Browser
@@ -345,6 +346,7 @@ export async function withDdevProgress<T>(
 export async function ensureDdevWithProgress(
   ctx: Pick<AppRuntimeCtx, 'taskId' | 'emitProgress' | 'db' | 'signal' | 'throwIfCancelled'>,
   repoSubpath: string,
+  opts: { removalGuard?: RemovalGuard } = {},
 ): Promise<DdevRunnerHandle> {
   // Pre-flight, and FIRST of them: the files DDEV parses at start have to be YAML at all.
   // A syntax error there fails `ddev start` before a container exists, and every check
@@ -395,6 +397,7 @@ export async function ensureDdevWithProgress(
         onProgress: onLine,
         onPhase,
         signal: ctx.signal,
+        removalGuard: opts.removalGuard,
         onReady: async (ready) => {
           ctx.throwIfCancelled?.();
           await maybeWireDdevXdebug(ctx, ready, repoSubpath);

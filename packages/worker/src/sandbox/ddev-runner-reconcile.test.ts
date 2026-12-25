@@ -143,6 +143,19 @@ it('keeps the saving and recreating phases in the status while DDEV output arriv
   expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
 });
 
+it('saves the database but keeps the runner a removal guard refuses', async () => {
+  const removalGuard = vi.fn(async () => false);
+
+  await expect(ensureDdevStarted(task, subpath, { removalGuard })).resolves.toMatchObject({
+    projectDir: `/repos/${subpath}`,
+  });
+
+  expect(h.spawn).toHaveBeenCalledTimes(1);
+  expect(removalGuard).toHaveBeenCalledTimes(1);
+  expect(h.exec.mock.calls.map(([, args]) => (args as string[])[0])).not.toContain('rm');
+  expect(h.down).not.toHaveBeenCalled();
+});
+
 // Cleanup prunes an ended task's snapshots, so none may be written for it, and the runner that
 // holds its database is left in place.
 it.each(['completed', 'cancelled'])(

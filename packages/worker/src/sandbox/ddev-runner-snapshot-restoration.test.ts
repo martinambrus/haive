@@ -1,14 +1,20 @@
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { run, listing, stat } = vi.hoisted(() => ({
+const { run, listing, stat, spawned } = vi.hoisted(() => ({
   run: vi.fn(),
   listing: vi.fn(),
   stat: vi.fn(),
+  spawned: vi.fn(),
 }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const { promisify } = await import('node:util');
-  return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: run }) };
+  return {
+    ...actual,
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: run }),
+    spawn: spawned,
+  };
 });
 vi.mock('@haive/shared/fs-safe', async () => ({
   ...(await vi.importActual<typeof import('@haive/shared/fs-safe')>('@haive/shared/fs-safe')),
@@ -16,7 +22,7 @@ vi.mock('@haive/shared/fs-safe', async () => ({
   lstatNoFollow: stat,
 }));
 
-import { restoreLatestSnapshot } from './ddev-runner.js';
+import { restoreEmptyDdevDatabase, restoreLatestSnapshot } from './ddev-runner.js';
 
 const handle = { container: 'runner', projectDir: '/repos/user/project' };
 const config = (yaml: string) => '# Complete processed project configuration:\n' + yaml;
@@ -69,5 +75,38 @@ describe('database restoration after no-DB access replacement and later cold rec
       ]),
       expect.anything(),
     );
+  });
+});
+
+// A replacement cut off between `ddev start` and its restore leaves a serving project with no tables.
+describe('a database that came back empty from an interrupted replacement', () => {
+  it.each([
+    [0, true],
+    [3, false],
+  ])('with %i tables, restores the newest snapshot: %s', async (tables, restores) => {
+    spawned.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: () => {},
+      });
+      setImmediate(() => {
+        child.stdout.emit('data', Buffer.from(`${tables}\n`));
+        child.emit('close', 0);
+      });
+      return child;
+    });
+    run.mockImplementation(async (_bin: string, args: string[]) => ({
+      stdout: args.at(-1)?.includes('configyaml') ? config('omit_containers: []\n') : '',
+      stderr: '',
+    }));
+
+    await restoreEmptyDdevDatabase(handle, 'task');
+
+    expect(
+      run.mock.calls.some(([, args]) =>
+        (args as string[]).at(-1)?.includes('ddev snapshot restore'),
+      ),
+    ).toBe(restores);
   });
 });

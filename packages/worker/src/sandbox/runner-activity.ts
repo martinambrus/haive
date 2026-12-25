@@ -36,6 +36,10 @@ export function taskRunnerBusy(taskId: string): boolean {
   return runnerNames(taskId).some((name) => inFlight.has(name));
 }
 
+/** Runs `remove` only if the task's runners may still be taken, and says whether it did. Passed to
+ *  an ensure only by a caller that does not use them itself. */
+export type RemovalGuard = (remove: () => Promise<void>) => Promise<boolean>;
+
 /** Holds new execs on the task's runners while `decide` runs. `decide` calls `idle()` last, right
  *  before it removes a runner: an exec that arrived meanwhile has registered and makes it false. */
 export async function withRunnersFenced<T>(

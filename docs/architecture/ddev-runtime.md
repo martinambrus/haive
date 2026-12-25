@@ -90,16 +90,20 @@ An app runner takes one operation at a time (`withAppRunnerTurn`), so no replace
 an install and its launch. Neither the wait for a turn nor the install takes the Stop signal, so
 01a and the relaunch read it when the turn starts and again before the launch.
 
-**Switching browser access off also replaces running runners.** A runner no step is using would
+**Switching browser access off also replaces running runners.** A runner nothing is using would
 otherwise publish its ports until its next ensure. A save that switches access off queues a check on
 the `haive-runtime-access` queue, and the runtime reaper makes the same check each pass, so a runner
 that was busy, or a save whose job was lost, is taken later. The worker queues one job per task
 (`access-<task>`) for each running runner that publishes browser ports (`queues/runtime-access-queue.ts`).
-The job leaves a runner while a step is `running` or `waiting_cli`, a CLI run is live or an exec is
-attached. Otherwise it recreates the app runner from its own image and workspace and boots the
-recorded app again, or runs the DDEV ensure, which saves the database first; a failed replacement is
-not queued again for ten minutes. The DDEV database port belongs to the database access switch and
-stays. Switching access on queues nothing: the next ensure publishes again.
+The job leaves a runner while a step is `running` or `waiting_cli` (only `running` for a held task,
+none for a dead one), a CLI run is live or an exec is attached. Otherwise it recreates the app runner
+from its own image and workspace and boots the recorded app again, or runs the DDEV ensure, which
+saves the database first. Right before the removal it looks again, behind the runner fence, and also
+counts a CLI run started meanwhile: a runner something took up is kept. A failed or kept runner is
+not queued again for ten minutes. The job is marked before the removal, so a redelivered one (worker
+restart) boots the app again and restores a DDEV database that came back empty. The DDEV database
+port belongs to the database access switch and stays. Switching access on queues nothing: the next
+ensure publishes again.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see
