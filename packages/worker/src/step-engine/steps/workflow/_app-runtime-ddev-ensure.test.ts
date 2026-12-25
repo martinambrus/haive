@@ -150,6 +150,29 @@ describe('ensureDdevWithProgress', () => {
     );
   });
 
+  // Haive's own phase lines travel on a sink of their own, so DDEV's output cannot overwrite them.
+  it('writes a phase line at once and keeps it ahead of the DDEV output', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      const emitProgress = vi.fn(async () => {});
+      ensureDdevStarted.mockImplementationOnce(async (_task, _subpath, opts) => {
+        opts.onPhase?.('Saving the database…');
+        opts.onProgress?.('Creating database snapshot...');
+        await vi.advanceTimersByTimeAsync(2500);
+        return HANDLE;
+      });
+
+      await ensureDdevWithProgress(Object.assign({}, ctx, { emitProgress }), SUBPATH);
+
+      expect(emitProgress.mock.calls).toEqual([
+        [expect.stringMatching(/^Saving the database… \d+s$/)],
+        [expect.stringMatching(/^Saving the database… \d+s — Creating database snapshot\.\.\.$/)],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // The message is what the page shows and what `fixLoopOnError` classifies; the advice
   // Haive wrote into it travels apart, so the step runner can hand it over as guidance.
   it.each([

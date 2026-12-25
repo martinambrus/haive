@@ -2278,6 +2278,8 @@ export async function ensureDdevStarted(
   repoSubpath: string,
   opts: {
     onProgress?: (line: string) => void;
+    /** Haive's own phase lines, kept apart from DDEV's output; `onProgress` when absent. */
+    onPhase?: (line: string) => void;
     signal?: AbortSignal;
     onReady?: (handle: DdevRunnerHandle) => Promise<void>;
   } = {},
@@ -2295,7 +2297,7 @@ export async function ensureDdevStarted(
         withDdevBootCancellation(
           signal,
           async (id) => {
-            opts.onProgress?.('Removing the incomplete DDEV startup…');
+            (opts.onPhase ?? opts.onProgress)?.('Removing the incomplete DDEV startup…');
             await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
           },
           async (scope) => {
@@ -2548,9 +2550,14 @@ async function reconcileDdevAccess(
   taskId: string,
   repoSubpath: string,
   handle: DdevRunnerHandle,
-  opts: { onProgress?: (line: string) => void; signal?: AbortSignal },
+  opts: {
+    onProgress?: (line: string) => void;
+    onPhase?: (line: string) => void;
+    signal?: AbortSignal;
+  },
   scope: DdevBootScope,
 ): Promise<DdevRunnerHandle> {
+  const onPhase = opts.onPhase ?? opts.onProgress;
   const directAccess = await resolveTaskDirectAccess(taskId);
   const ports = await readDdevPublishedPorts(handle.container, { strict: true });
   scope.throwIfAborted();
@@ -2569,7 +2576,7 @@ async function reconcileDdevAccess(
   scope.throwIfAborted();
   let accessSnapshot: { next: string; previous: string | null } | null = null;
   if (config.exitCode !== 0 || ddevConfigOmitsDatabase(config.output) !== true) {
-    opts.onProgress?.(
+    onPhase?.(
       outdated
         ? `Saving the database before recreating the runner with updated mounts${accessChanged ? ' and the selected browser access' : ''}…`
         : 'Saving the database before changing browser access…',
@@ -2601,7 +2608,7 @@ async function reconcileDdevAccess(
     timeout: 8000,
   });
   scope.throwIfAborted();
-  opts.onProgress?.(
+  onPhase?.(
     outdated
       ? `Recreating DDEV with updated runner mounts${accessChanged ? ' and the selected browser access' : ''}…`
       : 'Recreating DDEV with the selected browser access…',

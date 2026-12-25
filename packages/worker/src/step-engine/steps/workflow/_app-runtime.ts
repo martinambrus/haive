@@ -257,23 +257,31 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
 export async function withDdevProgress<T>(
   ctx: Pick<AppRuntimeCtx, 'emitProgress'>,
   label: string,
-  run: (onLine: (line: string) => void) => Promise<T>,
+  run: (onLine: (line: string) => void, onPhase: (line: string) => void) => Promise<T>,
   opts: { initialLine?: string } = {},
 ): Promise<T> {
   const startedAt = Date.now();
   let lastLine = opts.initialLine ?? '';
-  const heartbeat = ctx.emitProgress
-    ? setInterval(() => {
-        const secs = Math.round((Date.now() - startedAt) / 1000);
-        const tail = lastLine ? ` — ${lastLine}` : '';
-        void ctx.emitProgress?.(`${label} ${secs}s${tail}`.slice(0, 200));
-      }, 2500)
-    : null;
+  let headline = label;
+  const write = () => {
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    const tail = lastLine ? ` — ${lastLine}` : '';
+    void ctx.emitProgress?.(`${headline} ${secs}s${tail}`.slice(0, 200));
+  };
+  const heartbeat = ctx.emitProgress ? setInterval(write, 2500) : null;
   try {
-    return await run((line) => {
-      const clean = stripAnsi(line).trim();
-      if (clean) lastLine = clean.slice(0, 140);
-    });
+    return await run(
+      (line) => {
+        const clean = stripAnsi(line).trim();
+        if (clean) lastLine = clean.slice(0, 140);
+      },
+      // A phase line becomes the headline, so later output cannot overwrite it.
+      (line) => {
+        headline = stripAnsi(line).trim();
+        lastLine = '';
+        write();
+      },
+    );
   } finally {
     if (heartbeat) clearInterval(heartbeat);
   }
@@ -333,9 +341,10 @@ export async function ensureDdevWithProgress(
   const handle = await withDdevProgress(
     ctx,
     'Ensuring the DDEV environment is up…',
-    (onLine) =>
+    (onLine, onPhase) =>
       ensureDdevStarted(ctx.taskId, repoSubpath, {
         onProgress: onLine,
+        onPhase,
         signal: ctx.signal,
         onReady: async (ready) => {
           ctx.throwIfCancelled?.();
