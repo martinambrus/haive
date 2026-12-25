@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
 import type { StepContext, StepApplyArgs } from '../../step-definition.js';
 
@@ -98,14 +98,25 @@ describe('11b shouldRun', () => {
   const KB = '.haive-data/knowledge_base';
   // What a Retry of the learning step reports when it wrote nothing new.
   const noChange = { written: [], deleted: [], investigationWritten: null, kbSync: null };
+  let seed: string;
+
+  // One committed page, built once; every test copies it.
+  beforeAll(async () => {
+    seed = await initRepo();
+    await mkdir(path.join(seed, KB), { recursive: true });
+    await writeFile(path.join(seed, KB, 'API_REFERENCE.md'), '# API\n', 'utf8');
+    await git(seed, ['add', '-A']);
+    await git(seed, ['commit', '-m', 'seed']);
+  });
+
+  afterAll(async () => {
+    await rm(seed, { recursive: true, force: true });
+  });
 
   /** A repository with one committed page, and a task whose worktree it is, unless told otherwise. */
   async function setup(opts: { worktree?: boolean } = {}) {
-    const dir = await initRepo();
-    await mkdir(path.join(dir, KB), { recursive: true });
-    await writeFile(path.join(dir, KB, 'API_REFERENCE.md'), '# API\n', 'utf8');
-    await git(dir, ['add', '-A']);
-    await git(dir, ['commit', '-m', 'seed']);
+    const dir = await mkdtemp(path.join(tmpdir(), 'kb-commit-'));
+    await cp(seed, dir, { recursive: true });
     const fake = createFakeDb({ taskSteps: schema.taskSteps });
     const taskId = randomUUID();
     const worktree = opts.worktree === false ? {} : { worktreePath: dir };

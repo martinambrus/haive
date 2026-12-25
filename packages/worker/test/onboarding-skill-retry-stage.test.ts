@@ -1,13 +1,13 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
 import { skillRepairStep } from '../src/step-engine/steps/onboarding/09_5b-skill-repair.js';
@@ -19,6 +19,7 @@ const DIRS = ['.claude/skills', '.gemini/skills'];
 /** A Retry nulls the step output, so the second run of 09_5 or 09_5b names only its own skills.
  *  12 must still commit, and the README still list, what the first run wrote (T911). */
 describe('a Retry of the skill steps before the onboarding commit', () => {
+  let seed: string;
   let repo: string;
   let fake: ReturnType<typeof newDb>;
   const taskId = randomUUID();
@@ -147,15 +148,25 @@ describe('a Retry of the skill steps before the onboarding commit', () => {
       ...slugs.map((s) => `${dir}/${id}/sub-skills/${s}.md`),
     ]);
 
+  beforeAll(async () => {
+    seed = await mkdtemp(join(tmpdir(), 'haive-t911-seed-'));
+    const gitIn = (...args: string[]) => run('git', ['-C', seed, ...args]);
+    await gitIn('init', '-q');
+    await gitIn('config', 'user.email', 't@example.com');
+    await gitIn('config', 'user.name', 'T');
+    await gitIn('config', 'gc.auto', '0');
+    await writeFile(join(seed, 'README.md'), 'hi\n');
+    await gitIn('add', '-A');
+    await gitIn('commit', '-qm', 'seed');
+  });
+
+  afterAll(async () => {
+    await rm(seed, { recursive: true, force: true });
+  });
+
   beforeEach(async () => {
     repo = await mkdtemp(join(tmpdir(), 'haive-t911-'));
-    await git('init', '-q');
-    await git('config', 'user.email', 't@example.com');
-    await git('config', 'user.name', 'T');
-    await git('config', 'gc.auto', '0');
-    await writeFile(join(repo, 'README.md'), 'hi\n');
-    await git('add', '-A');
-    await git('commit', '-qm', 'seed');
+    await cp(seed, repo, { recursive: true });
     fake = newDb();
     fake.insert(schema.tasks, { id: taskId, userId: randomUUID(), repositoryId: null });
     for (const [id, stepId] of [
