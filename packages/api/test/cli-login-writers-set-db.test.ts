@@ -857,6 +857,24 @@ describe.skipIf(!url)(
         expect(await outside(['A', 'B', 'C', 'D', 'E', 'F'])).toEqual(before);
       });
 
+      it('a created row that sends the token elsewhere is seeded only once a holder does', async () => {
+        await differ('B');
+        const gateway = { ANTHROPIC_BASE_URL: 'https://gateway.test' };
+        const first = createBody(null, { envVars: gateway });
+        expect((await call('POST', '', first)).status).toBe(201);
+        expect(await plain((await findNew(first.label)).id, TOKEN)).toBeUndefined();
+        expect(await joinEvents()).toEqual([]);
+
+        await db
+          .update(schema.cliProviders)
+          .set({ envVars: gateway })
+          .where(eq(schema.cliProviders.id, rows.B.id));
+        const second = createBody(null, { envVars: gateway });
+        expect((await call('POST', '', second)).status).toBe(201);
+        const id = (await findNew(second.label)).id;
+        expect((await plain(id, TOKEN)) === (await plain(rows.B.id, TOKEN))).toBe(true);
+      });
+
       it('a created row with a typed token is not seeded from the set', async () => {
         await differ('B');
         const token = rnd();

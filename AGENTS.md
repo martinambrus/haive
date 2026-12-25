@@ -240,8 +240,9 @@ listed here, and keep this file under 32 KiB: Codex CLI reads no more of it than
 
 - [CLI adapter system](docs/architecture/cli-adapters.md): capabilities, claude-binary wrappers,
   `model_identity`, `tool_usage`, `haive_build`, `resolveDispatch`, auto-compact windows, opt-in
-  transport policy. `base-adapter.ts`, `tool-usage.ts`, `build-stamp.ts`, `auto-compact.ts`,
-  `transport-policy.ts`, `transport-policy-verify.ts`.
+  transport policy, where a provider sends its key. `base-adapter.ts`, `tool-usage.ts`,
+  `build-stamp.ts`, `auto-compact.ts`, `transport-policy.ts`, `transport-policy-verify.ts`,
+  `providerKeyDestinations`.
 - [Steering](docs/architecture/steering.md): mid-run steers per CLI, the codex app-server and its
   fallback, the steer echo. `codex-app-server.ts`, `steer-echo.ts`.
 - [Skills per CLI](docs/architecture/skills-per-cli.md): what each CLI needs to list repo skills,

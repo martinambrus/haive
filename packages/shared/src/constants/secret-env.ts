@@ -2,6 +2,16 @@
  *  provider env vars (guards against pasting a key in the wrong box). */
 export const SECRET_LIKE_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL/i;
 
+/** Env names whose value chooses where a CLI sends its key, matched by name because CLI builds add
+ *  endpoint variables of their own. One is never stored as a secret: the worker merges secrets over
+ *  env vars, so it would redirect the key unseen. */
+const ENDPOINT_ENV_NAME =
+  /^(?:(?:ANTHROPIC|CLAUDE_CODE|Z_AI|OPENAI|CODEX|GOOGLE|GEMINI|CODE_ASSIST|XAI|GROK|AMP)(?:_[A-Z0-9]+)*_(?:URL|ENDPOINT|RESOURCE)(?:_OVERRIDE)?|AWS_ENDPOINT_URL(?:_[A-Z0-9]+)*)$/;
+
+export function isEndpointEnvName(name: string): boolean {
+  return ENDPOINT_ENV_NAME.test(name);
+}
+
 /** cli_provider_secret name holding the JSON-serialized ClaudeOauthTokens minted by the usage
  *  PKCE flow (distinct from CLAUDE_CODE_OAUTH_TOKEN, the setup-token used to RUN claude). Shared
  *  by the api writer (on connect/refresh) and the worker poller (read). Lives here, free of Node
@@ -17,7 +27,7 @@ export function splitSecretLikeEnv(env: Record<string, string>): {
   const envVars: Record<string, string> = {};
   const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
-    if (SECRET_LIKE_ENV_NAME.test(k)) secrets[k] = v;
+    if (SECRET_LIKE_ENV_NAME.test(k) && !isEndpointEnvName(k)) secrets[k] = v;
     else envVars[k] = v;
   }
   return { envVars, secrets };

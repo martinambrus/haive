@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  CLAUDE_USAGE_OAUTH_SECRET,
   DEFAULT_AGENT_RULES,
   IN_STACK_OLLAMA_URL,
   IN_STACK_OLLAMA_HOSTS,
   splitSecretLikeEnv,
   type RefreshCliVersionsJobResult,
 } from '@haive/shared/constants';
+import { providerKeyDestinations, sendsSecretElsewhere } from '@haive/shared/schemas';
 import {
   api,
   CLI_DEFAULT_EGRESS_DOMAINS,
@@ -207,6 +209,26 @@ function withStoredNames(
   );
   if (added.length === 0) return kept;
   return `${kept.trimEnd()}\n${secretNameLines(added)}`.trimStart();
+}
+
+/** The secrets a save carries by name: the secret-like env lines, then the secrets box, which wins.
+ *  On a save that moves where the provider connects, an empty placeholder line does not hide a value
+ *  typed in the env field: that is the key typed again. */
+function formSecrets(
+  envVarsText: string,
+  secretsText: string,
+  moves: boolean,
+): Record<string, string> {
+  const merged = splitSecretLikeEnv(parseEnvVars(envVarsText)).secrets;
+  for (const [name, value] of Object.entries(parseEnvVars(secretsText))) {
+    if (value.length > 0 || !moves || !Object.hasOwn(merged, name)) merged[name] = value;
+  }
+  return merged;
+}
+
+/** Where the env field sends the provider's stored key. */
+function destinationsOf(name: CliProviderName, envVarsText: string): string[] {
+  return providerKeyDestinations(name, splitSecretLikeEnv(parseEnvVars(envVarsText)).envVars);
 }
 
 function parseCliArgs(text: string): string[] {
@@ -465,6 +487,23 @@ export function CliProviderForm({
   const [savedState, setSavedState] = useState<FormState>(() => state);
 
   const formDirty = !statesEqual(state, savedState);
+
+  // Whether saving `next` would connect somewhere new, and the stored secrets it would keep. The api
+  // refuses a save that does both, since a stored secret is sent only where it was stored for.
+  const movesDestination = (next: FormState) =>
+    mode === 'edit' &&
+    !!provider &&
+    sendsSecretElsewhere(
+      destinationsOf(provider.name, savedState.envVarsText),
+      destinationsOf(provider.name, next.envVarsText),
+    );
+  const keptSecrets = (next: FormState) => {
+    const listed = formSecrets(next.envVarsText, next.secretsText, true);
+    return existingSecrets.filter(
+      (s) => s.secretName !== CLAUDE_USAGE_OAUTH_SECRET && listed[s.secretName] === '',
+    );
+  };
+  const movesStoredKey = movesDestination(state) && keptSecrets(state).length > 0;
 
   // Upgrade hint: the saved pin is a known, older entry in the version list.
   // versions[] is newest-first; the upgrade target is versions[0] (the newest
@@ -778,14 +817,8 @@ export function CliProviderForm({
       egressDomains: parseLinesList(snapshot.egressDomainsText),
     };
 
-    const { provider: updated } = await api.patch<{ provider: CliProvider }>(
-      `/cli-providers/${provider.id}`,
-      payload,
-    );
-    // The settings are committed even if a later secret write or image build fails.
-    onProviderSaved?.(updated);
-
-    const parsedSecrets = { ...movedSecrets, ...parseEnvVars(snapshot.secretsText) };
+    const moves = movesDestination(snapshot);
+    const parsedSecrets = formSecrets(snapshot.envVarsText, snapshot.secretsText, moves);
     const submittedNames = new Set(Object.keys(parsedSecrets));
 
     // A login the snapshot does not know of, read since or not, stored a newer token than anything in
@@ -795,22 +828,41 @@ export function CliProviderForm({
     const keeps = (name: string) => submittedNames.has(name) || held(name);
     const written: Record<string, string> = {};
 
-    for (const s of existingSecrets) {
-      if (!keeps(s.secretName)) {
+    const typed = Object.entries(parsedSecrets).filter(([, value]) => value.length > 0);
+    const providerId = provider.id;
+    const deleteRemoved = async () => {
+      for (const s of existingSecrets) {
+        if (keeps(s.secretName)) continue;
         await api.delete(
-          `/cli-providers/${provider.id}/secrets/${encodeURIComponent(s.secretName)}`,
+          `/cli-providers/${providerId}/secrets/${encodeURIComponent(s.secretName)}`,
         );
         setExistingSecrets((current) =>
           current.filter((secret) => secret.secretName !== s.secretName),
         );
       }
-    }
+    };
+    // A save that moves where the provider connects clears the removed lines first and sends the
+    // typed values with the settings. The usage grant is written on its own, as always.
+    const clearFirst = moves && keptSecrets(snapshot).length === 0;
+    if (clearFirst) await deleteRemoved();
+    const sent = moves
+      ? typed.filter(([name]) => name !== CLAUDE_USAGE_OAUTH_SECRET && !held(name))
+      : [];
 
-    for (const [secretName, value] of Object.entries(parsedSecrets)) {
-      if (value.length > 0 && !held(secretName)) {
-        await api.post(`/cli-providers/${provider.id}/secrets`, { secretName, value });
-        written[secretName] = value;
-      }
+    const { provider: updated } = await api.patch<{ provider: CliProvider }>(
+      `/cli-providers/${provider.id}`,
+      sent.length > 0 ? { ...payload, secrets: Object.fromEntries(sent) } : payload,
+    );
+    // The settings are committed even if a later secret write or image build fails.
+    onProviderSaved?.(updated);
+    Object.assign(written, Object.fromEntries(sent));
+
+    if (!clearFirst) await deleteRemoved();
+
+    for (const [secretName, value] of typed) {
+      if (sent.some(([name]) => name === secretName) || held(secretName)) continue;
+      await api.post(`/cli-providers/${provider.id}/secrets`, { secretName, value });
+      written[secretName] = value;
     }
 
     // Every write above is committed: a failed read-back is not a failed save.
@@ -1617,6 +1669,12 @@ export function CliProviderForm({
           onChange={(e) => update('secretsText', e.target.value)}
           placeholder={metadata.apiKeyEnvName ? `${metadata.apiKeyEnvName}=sk-...` : 'KEY=VALUE'}
         />
+        {movesStoredKey && (
+          <InlineMarkdown
+            className="text-xs text-amber-300"
+            body="This change sends the stored key to a new address: enter it again or clear it (remove its line)."
+          />
+        )}
         <p className="mt-1 text-xs text-neutral-500">
           One KEY=VALUE per line. Envelope-encrypted (AES-256-GCM) at rest and injected as
           environment variables into the sandbox at run time.

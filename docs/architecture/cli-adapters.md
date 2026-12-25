@@ -101,6 +101,25 @@ without usage (amp) keeps its per-message sum, since amp's assistant usage is re
 NULL for no usage and an unpriced row (`unpricedBuckets: ['output']`) for unknown output, and throughput excludes
 unmeasured runs.
 
+## Where a provider sends its key
+
+A provider's stored secrets go only where they were stored for. `providerKeyDestinations`
+(`shared/src/schemas/secret-destination.ts`) lists a row's destinations: the origin of every endpoint
+variable it sets (`isEndpointEnvName`), plus the vendor while the variables that pick the endpoint are
+unset. A blank value is the binary's own default, which for the claude family is api.anthropic.com.
+A `PATCH` that adds a destination while a stored secret, other than the usage grant, is not typed
+again in `envVars` or `secrets` is refused 400 `cli_provider_secret_origin`, and the form clears
+removed lines first and sends typed values in `secrets`. An endpoint variable is never stored as a
+secret (400 `cli_provider_endpoint_secret`): secrets are merged over env vars, so it would move the
+key unseen, and `splitSecretLikeEnv` leaves one in `envVars` even when its name looks secret. A row
+that joins a Claude login set by create, clone or settings save takes the set's token only if it
+sends nowhere a member holding it does not already send it (`seedJoinerFromSet`). The zai usage poll
+asks the host the run uses (`Z_AI_API_URL` first).
+
+Not covered: a token typed or signed in on one member of a shared login set still reaches every
+member, a subscription login kept in an auth volume follows the row's base URL with no key to type
+again, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
+
 ## Auto-compact window per provider
 
 `cli_providers.auto_compact_window` (migration 0258, nullable integer, 100,000 to 10,000,000 or NULL) is the window at which a provider's CLI compacts a session. NULL passes nothing, so the CLI keeps its own default; Haive sets no default. Each adapter declares its lever as `autoCompactWindow` (`{ kind: 'env', name }`, `{ kind: 'config-arg', key }`, `{ kind: 'env-percent', name }` or `null`; constants in `@haive/shared` `cli-providers/auto-compact.ts`), and the provider form shows the matching unit only for an adapter that declares one, as `effortScale` decides the effort picker. A stored window outside that range (a hand edit) is not emitted, so the CLI keeps its default and the run records none; raw `envVars` and `cliArgs` entries still pass verbatim.

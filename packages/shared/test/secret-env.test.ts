@@ -29,6 +29,11 @@ describe('splitSecretLikeEnv', () => {
     expect(splitSecretLikeEnv(config)).toEqual({ envVars: config, secrets: {} });
   });
 
+  it('keeps an endpoint variable in envVars even when its name looks secret', () => {
+    const config = { CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'u' };
+    expect(splitSecretLikeEnv(config)).toEqual({ envVars: config, secrets: {} });
+  });
+
   it('moves CLAUDE_CODE_MAX_OUTPUT_TOKENS, a known false positive the form shares', () => {
     expect(splitSecretLikeEnv({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000' })).toEqual({
       envVars: {},

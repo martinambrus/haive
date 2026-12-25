@@ -41,6 +41,9 @@ import {
   secretsService,
   setCliProviderSecretRequestSchema,
   splitSecretLikeEnv,
+  isEndpointEnvName,
+  providerKeyDestinations,
+  sendsSecretElsewhere,
   updateCliProviderRequestSchema,
   upsertProviderSecret,
   type CliPackageVersionsEntry,
@@ -116,6 +119,47 @@ async function loadOwnedProvider(db: Database, userId: string, providerId: strin
   });
   if (!provider) throw new HttpError(404, 'CLI provider not found');
   return provider;
+}
+
+/** The worker merges secrets over env vars, so an endpoint stored as a secret would send the key
+ *  where no destination check looks. */
+function assertNoEndpointSecrets(names: string[]): void {
+  const endpoints = names.filter(isEndpointEnvName);
+  if (endpoints.length > 0) {
+    throw new HttpError(
+      400,
+      `${endpoints.join(', ')} chooses where the CLI connects: set it as an environment variable, not as a secret`,
+      'cli_provider_endpoint_secret',
+    );
+  }
+}
+
+/** Refuses a save that moves where a provider connects while a stored key is not typed again. The
+ *  usage grant does not count: no run receives it. */
+async function assertStoredKeysTyped(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  providerId: string,
+  typed: Record<string, string>,
+): Promise<void> {
+  const stored = await tx.query.cliProviderSecrets.findMany({
+    where: eq(schema.cliProviderSecrets.providerId, providerId),
+  });
+  const kept = stored
+    .filter(
+      (secret) =>
+        secret.secretName !== CLAUDE_USAGE_OAUTH_SECRET &&
+        !Object.hasOwn(typed, secret.secretName) &&
+        !isEmptyEnvelope(secret.encryptedValue),
+    )
+    .map((secret) => secret.secretName)
+    .sort();
+  if (kept.length > 0) {
+    throw new HttpError(
+      400,
+      `This change sends the stored key to a new address: enter it again or clear it (${kept.join(', ')})`,
+      'cli_provider_secret_origin',
+    );
+  }
 }
 
 const CLI_PROVIDER_LABEL_MAX_LENGTH = 255;
@@ -731,6 +775,7 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
           const seeded = await seedJoinerFromSet(tx, {
             userId,
             joinerId: rows[0]!.id,
+            joinerEnv: split?.envVars,
             members,
             assertHeld,
           });
@@ -821,6 +866,9 @@ cliProviderRoutes.patch('/:id', async (c) => {
   }
   const split = body.envVars !== undefined ? splitSecretLikeEnv(body.envVars) : null;
   if (split) updates.envVars = split.envVars;
+  // Keys typed with this save, in the env field or beside it.
+  const typed: Record<string, string> = { ...split?.secrets, ...body.secrets };
+  assertNoEndpointSecrets(Object.keys(typed));
   if (body.cliArgs !== undefined) updates.cliArgs = normalizeCliArgsArray(body.cliArgs);
   if (body.authMode !== undefined) updates.authMode = body.authMode;
   if (body.networkPolicy !== undefined) updates.networkPolicy = body.networkPolicy;
@@ -883,7 +931,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
       ([field, value]) =>
         !['updatedAt', 'model', 'modelfile', 'enabled'].includes(field) &&
         !isDeepStrictEqual(value, existing[field as keyof typeof existing]),
-    ) || Object.keys(split?.secrets ?? {}).length > 0;
+    ) || Object.keys(typed).length > 0;
   const retryModel =
     candidate.enabled &&
     (body.model !== undefined || body.modelfile !== undefined) &&
@@ -917,19 +965,19 @@ cliProviderRoutes.patch('/:id', async (c) => {
     }
   }
 
-  const secretEvent: AuditEvent | undefined = Object.keys(split?.secrets ?? {}).length
+  const secretEvent: AuditEvent | undefined = Object.keys(typed).length
     ? {
         actorUserId: userId,
         action: 'cli_provider.secret.set',
         targetType: 'cli_provider',
         targetId: id,
         metadata: {
-          source: 'environment',
-          ...secretAuditMetadata(Object.keys(split?.secrets ?? {})),
+          source: body.secrets ? 'manual' : 'environment',
+          ...secretAuditMetadata(Object.keys(typed)),
         },
       }
     : undefined;
-  const authSecretNames = Object.keys(split?.secrets ?? {}).filter(isSignOutSecret);
+  const authSecretNames = Object.keys(typed).filter(isSignOutSecret);
   // The edit form sends both fields on every save: lock only for a real change, so an unrelated
   // edit never waits on a login. A stale read of either field is refused below either way.
   const authSettingsRequested = body.authMode !== undefined || body.isolateAuth !== undefined;
@@ -941,8 +989,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
     authMode: body.authMode ?? existing.authMode,
     isolateAuth: body.isolateAuth ?? existing.isolateAuth,
   };
-  const spreadsToken =
-    existing.name === 'claude-code' && !!split?.secrets.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  const spreadsToken = existing.name === 'claude-code' && !!typed.CLAUDE_CODE_OAUTH_TOKEN?.trim();
   // A row that moves into a shared subscription set without a typed token takes the set's login.
   const joinsSet =
     existing.name === 'claude-code' &&
@@ -997,6 +1044,14 @@ cliProviderRoutes.patch('/:id', async (c) => {
           'cli_auth_busy',
         );
       }
+      // A stored key is sent only where it was stored for: moving that needs it typed again,
+      // or cleared first.
+      if (split) {
+        const before = providerKeyDestinations(current.name, current.envVars);
+        if (sendsSecretElsewhere(before, providerKeyDestinations(current.name, split.envVars))) {
+          await assertStoredKeysTyped(tx, id, typed);
+        }
+      }
       const fields: string[] = PROVIDER_SECURITY_FIELDS.filter(
         (field) =>
           updates[field] !== undefined &&
@@ -1027,7 +1082,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
         .set({ ...updates, ...(authSecretNames.length ? { authGeneration: randomUUID() } : {}) })
         .where(eq(schema.cliProviders.id, id))
         .returning();
-      for (const [name, value] of Object.entries(split?.secrets ?? {})) {
+      for (const [name, value] of Object.entries(typed)) {
         const masterKek = await secretsService.getMasterKek();
         await assertHeld();
         await upsertProviderSecret(tx, {
@@ -1048,7 +1103,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
           viaId: id,
           members,
           source: 'environment',
-          value: split!.secrets.CLAUDE_CODE_OAUTH_TOKEN!,
+          value: typed.CLAUDE_CODE_OAUTH_TOKEN!,
           masterKek: await secretsService.getMasterKek(),
           assertHeld,
         });
@@ -1056,6 +1111,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
         const seeded = await seedJoinerFromSet(tx, {
           userId,
           joinerId: id,
+          joinerEnv: split ? split.envVars : current.envVars,
           members,
           assertHeld,
         });
@@ -1479,6 +1535,7 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
           const seeded = await seedJoinerFromSet(tx, {
             userId,
             joinerId: row.id,
+            joinerEnv: split.envVars,
             members,
             assertHeld,
           });
@@ -1549,6 +1606,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
   const body = setCliProviderSecretRequestSchema.parse(await c.req.json());
   const db = getDb();
   const provider = await loadOwnedProvider(db, userId, providerId);
+  assertNoEndpointSecrets([body.secretName]);
   const usageGrant = isUsageGrantSecret(provider.name, body.secretName);
   if (usageGrant && provider.authMode !== 'subscription') {
     throw new HttpError(
