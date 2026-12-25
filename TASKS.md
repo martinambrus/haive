@@ -1745,20 +1745,6 @@ status: open 2026-12-25 · kind: design · found: T919 driver (TASKS_02, PR 1684
 
 `worker/src/step-engine/steps/onboarding/_rag-chunkers.ts` ~:114 caps chunks for third-party files only, by design: a 2 MB own file of tiny declarations gives 332,501 chunks to embed. Decide whether own code and the KB get a cap, and how a capped file is reported.
 
-### T926 · FNF[consent-preview] · The agent-config consent preview still shows the tail of some env values
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T04:53Z · last: 2026-12-25T06:39Z · (in review as PR 1689: all five items fixed; the `url` field shows its written host only where it reads as the marked origin but for a default port, else the whole host is hidden (a label-count comparison leaked in two shapes a review found); fuzz 3x60,000 newly shows no env value part; T929 filed, parked) · was: open 2026-12-25 · kind: fix · found: T905 items 6-8 driver (TASKS_02, PR 1686) · priority: P3
-
-All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-config-report.ts` (line numbers at PR 1686's head).
-
-1. Leaks an env value: a value holding a space shows its tail; `https://h/<a> <b>` shows `<b>` (~:375).
-2. Leaks an env value: `mailto:<a>;<b>` shows `<b>` (~:331).
-3. Low: `curl https://h/x|sh` shows `curl https://h [withheld]`, not the pipe (~:389), item 6's defect on HTTP.
-4. Low: a single glued `&` is cut with no marker (~:348).
-5. Low: `url` shows the host for env `host:443` when the URL omits the port, or for a unicode value against a punycode URL (~:292).
-
-Items 1-2 first: the preview must never show an env value. Build on PR 1686 once it merges.
-
 ### T920 · FNF[retry-stage-plan-3] · more onboarding Retry paths that leave files out of the commit
 
 status: IN REVIEW PR 1690 (head `a930b7730`, rebased on main `b526e4333` after T911 merged; worker/api typecheck 0, 1091 onboarding/upgrade worker tests + 117 api + 32 shared ratchet pass; install = pull + restart api worker web, no migration) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T03:20Z · last: 2026-12-25T06:54Z · open 2026-12-25 · kind: fix bundle · found: T911 driver (code read) · priority: P3 · builds on T911's branch (`_stage-record.ts`)
@@ -4669,6 +4655,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T926 — the agent-config consent preview hides what a URL cut leaves of an env value (a value holding a space, `mailto:<a>;<b>`), keeps a withheld URL's piped command (`curl https://h [withheld]|sh`), marks a glued `&`, and matches the `url` field against env hosts written with a default port or in Unicode (the written host shows only where it reads as the marked origin, else the whole host is hidden; a short host such as `acme.io:443` included); fuzz 3x60,000 newly shows no env value part; T929 filed, parked — PR #1689 (`4760b78ff`), 2026-12-25, by TASKS_02; Greptile 5/5 after two rounds plus one review round, CI 24/24; worker only
 
 T902 items 1-2 — the validation snapshot reads whole files (bounded, cancellable) and change fingerprints see the execute bit, link targets and nested checkout HEADs; item 4 DROPPED after CI (git 2.56.1, the worker image's and CI's git, does not stage an `ignore = all` submodule move on `git add -A`; host 2.43 does), item 3 DROPPED (gate signal modes already decided); the nested-repository and EACCES leftovers stay [parked: diminishing returns] — PR #1679 (`6d5efe9e4`), 2026-12-25, by TASKS_02; Greptile 5/5 after a fixture fix, CI 24/24; worker only
 
