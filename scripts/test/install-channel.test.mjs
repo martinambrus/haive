@@ -75,6 +75,7 @@ printf "%s\\n" "$*" >> "$CASE_ROOT/network-calls"
 prev=; out=
 for arg do [ "$prev" != -o ] || out=$arg; prev=$arg; done
 case "$*" in *release.json*) cp "$CASE_ROOT/manifest.json" "$out"; exit 0 ;; esac
+case "$*" in */install/static/*) cp "$CASE_ROOT/static/\${out##*/}" "$out" || exit 22; exit 0 ;; esac
 case "$out" in
   *docker-compose.run.yml) if [ "$FAIL_AT" = old-bundle ]; then printf 'services: {}\\n'; else printf 'services:\\n  mailpit:\\n    environment:\\n      MP_UI_AUTH: x\\n'; fi > "$out" ;;
   *docker-compose*) printf 'services: {}\\n' > "$out" ;;
@@ -174,6 +175,7 @@ function fixture(
     installDir,
     start = false,
     gpu = false,
+    statics,
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'channel-installer-'));
@@ -181,6 +183,11 @@ function fixture(
   mkdirSync(bin);
   const dir = installDir ?? join(root, 'install');
   const calls = join(root, 'calls');
+  if (statics) {
+    mkdirSync(join(root, 'static'));
+    for (const [name, bytes] of Object.entries(statics))
+      writeFileSync(join(root, 'static', name), bytes);
+  }
   writeFileSync(
     join(root, 'manifest.json'),
     typeof data === 'string' ? data : JSON.stringify(data),
@@ -207,7 +214,7 @@ case "$*" in
       exit 1 ;;
     esac ;;
 esac
-exec /bin/chown "$@"
+exec ${existsSync('/bin/chown') ? '/bin/chown' : '/usr/sbin/chown'} "$@"
 `,
     { mode: 0o755 },
   );
@@ -224,7 +231,7 @@ case "$*" in
         fi ;;
     esac ;;
 esac
-exec /bin/stat "$@"
+exec ${existsSync('/bin/stat') ? '/bin/stat' : '/usr/bin/stat'} "$@"
 `,
     { mode: 0o755 },
   );
@@ -302,7 +309,7 @@ printf '%s' '${fixtureEntropy}' | cut -c "1-$(($3 * 2))"
     const wrapper = join(root, 'invoke.ps1');
     writeFileSync(
       wrapper,
-      `${file === script ? '' : `function docker { if ($args[0] -eq 'run') { [IO.File]::WriteAllText((Join-Path $env:CASE_ROOT 'helper-argv.json'), (ConvertTo-Json -InputObject @($args) -Compress -Depth 10)) }; & (Join-Path $env:CASE_ROOT 'bin/docker') @args }\n`}$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\nfunction Move-Item { param($LiteralPath,$Destination,[switch]$Force); if($env:FAIL_AT -eq 'credential-move' -and $LiteralPath -like '*/.docker/config.json'){ throw 'credential move failure' }; Microsoft.PowerShell.Management\\Move-Item @PSBoundParameters; if($env:FAIL_AT -eq 'credential-stop' -and $LiteralPath -like '*/.docker/config.json'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; if($env:FAIL_AT -eq 'unprotect-move'){ & chmod 755 (Split-Path $Destination); & chmod 644 $Destination } }\nfunction New-Item { param($ItemType,$Path,[switch]$Force); if($Path -like '*/snapshots' -and $env:FAIL_AT -in @('mkdir','pipeline-stop')) { if($env:FAIL_AT -eq 'pipeline-stop'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; throw 'post-verification mkdir failure' }; Microsoft.PowerShell.Management\\New-Item @PSBoundParameters }\nfunction Get-CimInstance { [pscustomobject]@{TotalPhysicalMemory=16GB} }\nfunction Get-Date { '2000-01-01T00:00:00Z' }\nfunction Invoke-RestMethod { param($Uri); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); [pscustomobject]@{tag_name='v9.9.9'} }\nfunction Invoke-WebRequest { param($Uri,$OutFile,[switch]$UseBasicParsing,$Method,$TimeoutSec); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); if($OutFile -and $Uri -like '*/release.json'){ Copy-Item (Join-Path $env:CASE_ROOT 'manifest.json') $OutFile; return }; if($OutFile){ if($env:FAIL_AT -eq 'bundle'){ throw 'bundle failure' }; if($OutFile -like '*docker-compose.run.yml' -and $env:FAIL_AT -ne 'old-bundle'){ [IO.File]::WriteAllText($OutFile, "services:\`n  mailpit:\`n    environment:\`n      MP_UI_AUTH: x\`n") } else { [IO.File]::WriteAllText($OutFile, "services: {}\`n") } } }\n& '${file.replaceAll("'", "''")}' ${args.map((x) => (/^--?(version|dir|install-id|installId|no-start|noStart|channel|channel-registry|registry-user|channelRegistry|registryUser|check|force|yes|ForceDrain)$/i.test(x) ? x : `'${x.replaceAll("'", "''")}'`)).join(' ')}\nexit $LASTEXITCODE\n`,
+      `${file === script ? '' : `function docker { if ($args[0] -eq 'run') { [IO.File]::WriteAllText((Join-Path $env:CASE_ROOT 'helper-argv.json'), (ConvertTo-Json -InputObject @($args) -Compress -Depth 10)) }; & (Join-Path $env:CASE_ROOT 'bin/docker') @args }\n`}$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\nfunction Move-Item { param($LiteralPath,$Destination,[switch]$Force); if($env:FAIL_AT -eq 'credential-move' -and $LiteralPath -like '*/.docker/config.json'){ throw 'credential move failure' }; Microsoft.PowerShell.Management\\Move-Item @PSBoundParameters; if($env:FAIL_AT -eq 'credential-stop' -and $LiteralPath -like '*/.docker/config.json'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; if($env:FAIL_AT -eq 'unprotect-move'){ & chmod 755 (Split-Path $Destination); & chmod 644 $Destination } }\nfunction New-Item { param($ItemType,$Path,[switch]$Force); if($Path -like '*/snapshots' -and $env:FAIL_AT -in @('mkdir','pipeline-stop')) { if($env:FAIL_AT -eq 'pipeline-stop'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; throw 'post-verification mkdir failure' }; Microsoft.PowerShell.Management\\New-Item @PSBoundParameters }\nfunction Get-CimInstance { [pscustomobject]@{TotalPhysicalMemory=16GB} }\nfunction Get-Date { '2000-01-01T00:00:00Z' }\nfunction Invoke-RestMethod { param($Uri); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); [pscustomobject]@{tag_name='v9.9.9'} }\nfunction Invoke-WebRequest { param($Uri,$OutFile,[switch]$UseBasicParsing,$Method,$TimeoutSec); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); if($OutFile -and $Uri -like '*/release.json'){ Copy-Item (Join-Path $env:CASE_ROOT 'manifest.json') $OutFile; return }; if($OutFile -and $Uri -like '*/install/static/*'){ Copy-Item (Join-Path $env:CASE_ROOT ('static/' + $Uri.Split('/')[-1])) $OutFile -ErrorAction Stop; return }; if($OutFile){ if($env:FAIL_AT -eq 'bundle'){ throw 'bundle failure' }; if($OutFile -like '*docker-compose.run.yml' -and $env:FAIL_AT -ne 'old-bundle'){ [IO.File]::WriteAllText($OutFile, "services:\`n  mailpit:\`n    environment:\`n      MP_UI_AUTH: x\`n") } else { [IO.File]::WriteAllText($OutFile, "services: {}\`n") } } }\n& '${file.replaceAll("'", "''")}' ${args.map((x) => (/^--?(version|dir|install-id|installId|no-start|noStart|channel|channel-registry|registry-user|channelRegistry|registryUser|check|force|yes|ForceDrain)$/i.test(x) ? x : `'${x.replaceAll("'", "''")}'`)).join(' ')}\nexit $LASTEXITCODE\n`,
     );
     if (hostPwsh)
       return spawnSync('pwsh', ['-NoProfile', '-File', wrapper], {
@@ -330,6 +337,7 @@ printf '%s' '${fixtureEntropy}' | cut -c "1-$(($3 * 2))"
           'DOCKER_CONFIG',
           'DOCKER_HOST',
           'DOCKER_CONTEXT',
+          'HAIVE_REPO',
         ].includes(key),
       )
       .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
@@ -409,6 +417,259 @@ for (const lang of ['sh', 'ps1']) {
         : false,
   };
   const check = (name, fn) => test(`${lang}: ${name}`, options, fn);
+  const pair = lang === 'sh' ? ['haive', 'uninstall.sh'] : ['haive.ps1', 'uninstall.ps1'];
+  const otherPair = lang === 'sh' ? ['haive.ps1', 'uninstall.ps1'] : ['haive', 'uninstall.sh'];
+  const sha = (bytes) => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  const staticBytes = Object.fromEntries(
+    [...pair, ...otherPair].map((name) => [
+      name,
+      readFileSync(join(repo, 'install', 'static', name)),
+    ]),
+  );
+  const composeFiles = {
+    'docker-compose.yml': 'services: {}\n',
+    'docker-compose.run.yml': 'services:\n  mailpit:\n    environment:\n      MP_UI_AUTH: x\n',
+    'docker-compose.gpu.yml': 'services: {}\n',
+    'docker-compose.vulkan.yml': 'services: {}\n',
+  };
+  const composeHashes = Object.fromEntries(
+    Object.entries(composeFiles).map(([name, bytes]) => [name, sha(bytes)]),
+  );
+  const scriptHashes = Object.fromEntries(
+    Object.entries(staticBytes).map(([name, bytes]) => [name, sha(bytes)]),
+  );
+  const release = (publicInstall, files = scriptHashes) => ({
+    ...manifest,
+    channel: publicInstall ? 'public' : 'customer',
+    bundle: {
+      files: composeHashes,
+      env: [],
+      known: [],
+      ...(files === null ? {} : { scripts: { files, known: [] } }),
+    },
+  });
+  const network = (f) =>
+    existsSync(join(f.root, 'network-calls'))
+      ? readFileSync(join(f.root, 'network-calls'), 'utf8')
+      : '';
+  // The PowerShell stub appends URIs without a newline between them.
+  const requests = (f) => network(f).split(/\s+|(?=https?:\/\/)/);
+  const snapshot = (dir) =>
+    Object.fromEntries(
+      readdirSync(dir).map((name) => [name, readFileSync(join(dir, name), 'utf8')]),
+    );
+  const noStage = (f) =>
+    assert.ok(!readdirSync(f.dir).some((name) => name.startsWith('.haive-install.')));
+  const installed = (options, extra = []) => {
+    const f = fixture(lang, options);
+    const r = f.install(extra.map((x) => f.flag(x)));
+    return { f, r, out: r.stdout + r.stderr };
+  };
+
+  for (const publicInstall of [true, false]) {
+    const label = `public=${publicInstall}`;
+    for (const repoName of ['martinambrus/haive', 'acme/fork'])
+      check(`static scripts: placed and verified (${label}, repo=${repoName})`, () => {
+        const f = fixture(lang, {
+          publicInstall,
+          data: release(publicInstall),
+          statics: staticBytes,
+        });
+        try {
+          if (repoName !== 'martinambrus/haive') f.env.HAIVE_REPO = repoName;
+          const r = f.install();
+          assert.equal(r.status, 0, r.stdout + r.stderr);
+          for (const name of pair) {
+            assert.deepEqual(readFileSync(join(f.dir, name)), staticBytes[name], name);
+            assert.equal(statSync(join(f.dir, name)).mode & 0o777, lang === 'sh' ? 0o700 : 0o644);
+            assert.ok(
+              network(f).includes(
+                `https://raw.githubusercontent.com/${repoName}/v9.9.9/install/static/${name}`,
+              ),
+              name,
+            );
+          }
+          for (const name of otherPair)
+            assert.ok(!requests(f).some((url) => url.endsWith(`/install/static/${name}`)), name);
+          const record = JSON.parse(readFileSync(join(f.dir, '.haive-bundle.json'), 'utf8'));
+          assert.deepEqual(Object.keys(record.scripts), pair);
+          assert.deepEqual(
+            record.scripts,
+            Object.fromEntries(pair.map((n) => [n, scriptHashes[n]])),
+          );
+          assert.deepEqual(Object.keys(record.files), [
+            'docker-compose.yml',
+            'docker-compose.run.yml',
+          ]);
+          const env = readFileSync(join(f.dir, '.env'), 'utf8');
+          assert.deepEqual(env.match(/^HAIVE_REPO=.*$/gm), [`HAIVE_REPO=${repoName}`]);
+          noStage(f);
+
+          const helper = join(f.dir, pair[0]);
+          const version = f.invoke(helper, ['version']);
+          assert.equal(version.status, 0, version.stdout + version.stderr);
+          const port = env.match(/^HAIVE_API_PORT=(\d+)$/m)[1];
+          assert.ok(network(f).includes(`http://localhost:${port}/version`));
+          const upgrade = f.invoke(
+            helper,
+            lang === 'sh' ? ['upgrade', '--version', '10.0.0'] : ['upgrade', '-Version', '10.0.0'],
+          );
+          assert.equal(upgrade.status, 0, upgrade.stdout + upgrade.stderr);
+          const argv = f.calls().trim().split('\n').at(-1).split('\t');
+          assert.ok(argv.includes('unit-network'));
+          assert.ok(argv.includes('COMPOSE_PROJECT_NAME=unit'));
+          assert.ok(argv.includes('HAIVE_INSTALL_ID=unit'));
+          assert.ok(
+            publicInstall
+              ? argv.includes(
+                  `https://github.com/${repoName}/releases/download/v10.0.0/release.json`,
+                )
+              : argv.includes(`${registry}/haive-customer-release:10.0.0`),
+            argv.join(' '),
+          );
+          const gone = f.invoke(join(f.dir, pair[1]), [f.flag('yes')]);
+          assert.equal(gone.status, 0, gone.stdout + gone.stderr);
+          assert.ok(f.calls().includes('\tvolume\tinspect\tunit_postgres_data\n'));
+          assert.ok(!existsSync(join(f.dir, '.docker')));
+        } finally {
+          f.clean();
+        }
+      });
+
+    for (const name of pair)
+      for (const failure of ['tampered', 'missing'])
+        for (const force of [false, true])
+          check(`static scripts: ${failure} ${name} stops (${label}, force=${force})`, () => {
+            const statics = { ...staticBytes };
+            if (failure === 'missing') delete statics[name];
+            else statics[name] = Buffer.concat([statics[name], Buffer.from('# changed\n')]);
+            const f = fixture(lang, { publicInstall, data: release(publicInstall), statics });
+            try {
+              if (force) {
+                mkdirSync(f.dir);
+                for (const file of ['operator-file', ...pair, 'docker-compose.gpu.yml'])
+                  writeFileSync(join(f.dir, file), `keep ${file}`);
+              }
+              const before = force ? snapshot(f.dir) : null;
+              const r = f.install(force ? [f.flag('force')] : []);
+              const out = r.stdout + r.stderr;
+              assert.notEqual(r.status, 0, out);
+              assert.ok(out.includes(name), out);
+              if (force) assert.deepEqual(snapshot(f.dir), before);
+              else assert.ok(!existsSync(f.dir));
+            } finally {
+              f.clean();
+            }
+          });
+
+    check(`static scripts: an incomplete or malformed declaration is refused (${label})`, () => {
+      const without = (name) =>
+        Object.fromEntries(Object.entries(scriptHashes).filter(([key]) => key !== name));
+      const variants = [
+        ...pair.map((name) => release(publicInstall, without(name))),
+        ...pair.map((name) => release(publicInstall, { ...scriptHashes, [name]: 'sha256:xyz' })),
+        { ...release(publicInstall), bundle: { ...release(publicInstall).bundle, scripts: {} } },
+      ];
+      for (const data of variants) {
+        const { f, r, out } = installed({ publicInstall, data, statics: staticBytes });
+        try {
+          assert.notEqual(r.status, 0, out);
+          assert.ok(!existsSync(f.dir), out);
+          assert.ok(!network(f).includes('/install/static/'));
+        } finally {
+          f.clean();
+        }
+      }
+    });
+
+    check(`static scripts: an unknown script name is ignored (${label})`, () => {
+      const data = release(publicInstall, { ...scriptHashes, 'doctor.sh': 'nonsense' });
+      const { f, r, out } = installed({ publicInstall, data, statics: staticBytes });
+      try {
+        assert.equal(r.status, 0, out);
+        assert.ok(!existsSync(join(f.dir, 'doctor.sh')));
+        assert.ok(!network(f).includes('doctor.sh'));
+        const record = JSON.parse(readFileSync(join(f.dir, '.haive-bundle.json'), 'utf8'));
+        assert.deepEqual(Object.keys(record.scripts), pair);
+      } finally {
+        f.clean();
+      }
+    });
+
+    check(`static scripts: a repository that is not owner/name is refused (${label})`, () => {
+      for (const value of ['acme', 'acme/..', './fork', 'a/b/c', 'acme/fo rk']) {
+        const f = fixture(lang, {
+          publicInstall,
+          data: release(publicInstall),
+          statics: staticBytes,
+        });
+        try {
+          f.env.HAIVE_REPO = value;
+          const r = f.install();
+          assert.notEqual(r.status, 0, value + r.stdout + r.stderr);
+          assert.match(r.stdout + r.stderr, /owner\/name/, value);
+          assert.ok(!existsSync(f.dir), value);
+        } finally {
+          f.clean();
+        }
+      }
+    });
+
+    for (const scripts of [true, false])
+      check(`static scripts: an unselected overlay (${label}, scripts=${scripts})`, () => {
+        const f = fixture(lang, {
+          publicInstall,
+          data: release(publicInstall, scripts ? scriptHashes : null),
+          statics: staticBytes,
+        });
+        try {
+          mkdirSync(f.dir);
+          const overlays = ['docker-compose.gpu.yml', 'docker-compose.vulkan.yml'];
+          for (const name of overlays) writeFileSync(join(f.dir, name), 'services: {}\n');
+          const r = f.install([f.flag('force')]);
+          assert.equal(r.status, 0, r.stdout + r.stderr);
+          for (const name of overlays) assert.equal(existsSync(join(f.dir, name)), !scripts, name);
+        } finally {
+          f.clean();
+        }
+      });
+
+    check(`static scripts: a release without them stays as before (${label})`, () => {
+      const data = release(publicInstall, null);
+      const { f, r, out } = installed({ publicInstall, data, statics: staticBytes });
+      try {
+        assert.equal(r.status, 0, out);
+        assert.ok(!network(f).includes('/install/static/'));
+        assert.doesNotMatch(readFileSync(join(f.dir, '.env'), 'utf8'), /HAIVE_REPO/);
+        const record = JSON.parse(readFileSync(join(f.dir, '.haive-bundle.json'), 'utf8'));
+        assert.deepEqual(Object.keys(record), ['version', 'files']);
+        for (const name of pair)
+          assert.notDeepEqual(readFileSync(join(f.dir, name)), staticBytes[name]);
+      } finally {
+        f.clean();
+      }
+    });
+  }
+
+  if (lang === 'sh')
+    check('static scripts: the selected GPU overlay stays, the other goes', () => {
+      const f = fixture(lang, {
+        publicInstall: true,
+        data: release(true),
+        statics: staticBytes,
+        gpu: true,
+      });
+      try {
+        mkdirSync(f.dir);
+        writeFileSync(join(f.dir, 'docker-compose.vulkan.yml'), 'services: {}\n');
+        const r = f.install([f.flag('force')]);
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.ok(existsSync(join(f.dir, 'docker-compose.gpu.yml')));
+        assert.ok(!existsSync(join(f.dir, 'docker-compose.vulkan.yml')));
+      } finally {
+        f.clean();
+      }
+    });
   for (const publicInstall of [true, false]) {
     const files = {
       'docker-compose.yml': 'services: {}\n',

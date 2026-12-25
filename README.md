@@ -42,8 +42,7 @@ already running ddev, gets free ones instead of a bind error.
 
 The Mailpit URL in the install summary requires username `haive` and the generated
 `MAILPIT_UI_PASSWORD` from the install's `.env`. The summary names that file without printing the
-password. This applies to fresh installs: the installer refuses existing installs, and upgrades
-currently keep their original compose bundle.
+password. An upgrade that adds this login says so in its summary, with the same file.
 
 `./haive` is how you run the install afterwards, and it is worth knowing before you need it:
 
@@ -89,6 +88,10 @@ once the new containers report it — anything that fails before that point roll
   history of past upgrades; or
 - `./haive upgrade --version 0.2.0` from the install directory, which is the one that still works
   when the stack is down.
+
+An upgrade also replaces `./haive` and `./uninstall.sh` (`.ps1` on Windows) with the release's
+versions when you have not edited them. An edited one is left as it is and named in the summary;
+`--replace-modified-bundle` replaces it on the next upgrade.
 
 The installer never upgrades: re-running it against an existing install is refused.
 
