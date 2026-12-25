@@ -1795,9 +1795,19 @@ REGRESSION of T933 (#1716). MEASURED 2026-12-25: `test/onboarding-commit-bytes.t
 
 ### T953 · bug · Run app ready link loses its port after a browser-access change
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:00Z · last: 2026-12-25T21:00Z · (base main) · kind: fix · found: TASKS_01's T940 live check (PR 1722) on rs_claude, task e3071211 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:00Z · last: 2026-12-25T21:16Z · (IN REVIEW as PR #1733: cause PRE-EXISTING, the ready step wrote the runner's `primary_url` into its stored form text, which a recreation on other ports leaves stale; the text now names no address and the own-browser panel shows the live links; follow-ups T954; owner question queued: with direct access off, should Run app fall back to the VNC view as workflow gates do (`99-run-app-ready.ts` ~:168); [parked: diminishing returns] 2026-12-25: 08a's stored forms print the App URL (`08a-browser-setup.ts` ~:45, `08a-browser-verify.ts` ~:689) (owner rule 2026-11-14; resume on a user report)) · kind: fix · found: TASKS_01's T940 live check (PR 1722) on rs_claude, task e3071211 · priority: P3
 
 Untraced; maybe PRE-EXISTING, maybe from the runner replacement (PR 1697/1722). After an access-off Retry of `99-run-app-ready`, the step's app link showed `https://rs-claude.ddev.site` with no port, and it still had none after access was turned back on and the page reloaded (stale step output?). Find where the ready step builds the link after a DDEV recreation and make it reflect the current access mode and port. Control: an access toggle off and on again leaves the link with the right host and port.
+
+### T954 · FNF[runner-access-followups] · Runtime runners and links that miss a browser-access change
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T21:16Z · last: 2026-12-25T21:16Z · (base main) · kind: fix bundle · found: T953 driver (TASKS_02, PR 1733) · priority: P3
+
+All PRE-EXISTING.
+
+1. `packages/worker/src/sandbox/app-runner.ts` ~:340: a running app runner (not DDEV) is reused without checking the browser-access setting. With access turned off it keeps its port published; with access turned on it has no port, and the panel ends on "taking longer than expected". Fix: recreate on a mismatch, as the DDEV runner does.
+2. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:857: gate 2 navigates to 08a's recorded `appUrl`, not the live `primary_url`, so after an access change the recorded port is wrong. Fix: read the live URL.
+3. `packages/web/src/components/terminal/BrowserDirectPanel.tsx` ~:107: the panel loads its links once per mount, so an access change without a Retry or reload keeps the old links. Fix: refresh them when the runtime changes. Low.
 
 ### T951 · security · Host git hardening for nested repositories
 
