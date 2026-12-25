@@ -1355,48 +1355,36 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
+  // An env value can end in a command. The HTTP chain is new text, so what a value holds is replaced.
   it.each([
-    ['https://h.example.com/', 'https://h.example.com [withheld]'],
-    ['ftp://h.example.com/', '[withheld]'],
-  ])('T926 shows no glued command that is part of an env value, after %s', (head, shown) => {
-    const value = `a${hexToken()};sh`;
-    const { report, detail } = mcpDetail({
-      command: 'node',
-      args: [head + value],
-      env: { A: value },
-    });
-    expect(detail.args).toBe(shown);
+    ['the whole chain', (t: string) => `${t};sh`, (v: string) => v, '[env value]'],
+    ['only the command', () => 'powershell', (v: string) => `x|${v}`, '|[env value]'],
+    ['the first link', (t: string) => `${t}|sh`, (v: string) => `${v}|curl`, '[env value]|curl'],
+    ['the last link', () => ';python3;sh', (v: string) => `a|curl${v}`, '|curl[env value]'],
+  ])('T926 replaces an env value in a glued HTTP chain: %s', (_name, make, write, chain) => {
+    const value = make(`a${hexToken()}`);
+    const url = `https://h.example.com/${write(value)}`;
+    const { report, detail } = mcpDetail({ command: 'node', args: [url], env: { A: value } });
+    expect(detail.args).toBe(`https://h.example.com [withheld]${chain}`);
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 
-  // Only the links of a chain that an env value touches go with it.
+  // The repository writes the env block, so a value must not take a command off the preview.
   it.each([
-    [
-      'before the other command',
-      (t: string) => `${t}|sh`,
-      (v: string) => `${v}|curl`,
-      '[withheld]|curl',
-    ],
-    // A random token is no command, so only a value made of commands can sit behind one.
-    [
-      'after the other command',
-      () => ';python3;sh',
-      (v: string) => `a|curl${v}`,
-      '[withheld]|curl',
-    ],
-    [
-      'ending in a bracket',
-      (t: string) => `x$(${t})`,
-      (v: string) => `${v}|sh`,
-      '[withheld] [withheld]|sh',
-    ],
-  ])('T926 keeps a glued command beside an env value %s', (_name, make, write, shown) => {
-    const value = make(`a${hexToken()}`);
-    const url = `ftp://h.example.com/${write(value)}`;
-    const { report, detail } = mcpDetail({ command: 'node', args: [url], env: { A: value } });
-    expect(detail.args).toBe(shown);
-    expect(sanitizeAgentConfigReport(report)).toEqual(report);
-  });
+    ['the whole chain', (t: string) => `${t}|sh`, (v: string) => v, '[withheld]|sh'],
+    ['a command', () => 'powershell', (v: string) => `x|${v}`, '[withheld]|powershell'],
+    ['an operator', (t: string) => `${t}|`, (v: string) => `${v}sh`, '[withheld]|sh'],
+    ['a chain and a blank', () => 'repo|sh ', (v: string) => `${v}-s`, '[withheld]|sh -s'],
+  ])(
+    'T926 shows the command of a withheld URL where an env value holds %s',
+    (_name, make, write, shown) => {
+      const value = make(`a${hexToken()}`);
+      const url = `ssh://h.example.com/${write(value)}`;
+      const { report, detail } = mcpDetail({ command: 'node', args: [url], env: { A: value } });
+      expect(detail.args).toBe(shown);
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    },
+  );
 
   it.each([
     [
@@ -1458,6 +1446,38 @@ describe('agent config report', () => {
     const { report, detail } = mcpDetail({ url, env: { HOOK: make(token) } });
     expect(detail.url).toBe(`${new URL(url).protocol}//[env value]`);
     expect(JSON.stringify(report)).not.toContain(token);
+    expect(sanitizeAgentConfigReport(report)).toEqual(report);
+  });
+
+  it.each([
+    [
+      'a default port',
+      (t: string) => [`s${t}.internal.example:443`, 'internal.example'],
+      (t: string) => `https://s${t}.internal.example/x`,
+    ],
+    [
+      'a non-ASCII host',
+      (t: string) => [`s${t}.bücher.example`, '.example'],
+      (t: string) => new URL(`https://s${t}.bücher.example/x`).href,
+    ],
+  ])(
+    'T926 keeps the MCP url host of an env value with %s beside a value in its origin',
+    (_name, make, write) => {
+      const token = hexToken();
+      const env = Object.fromEntries(make(token).map((value, i) => [`K${i}`, value]));
+      const { report, detail } = mcpDetail({ url: write(token), env });
+      expect(detail.url).toBe('https://[env value]');
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+    },
+  );
+
+  it('T926 replays a marked host that ends in a colon', () => {
+    const [user, host] = [`u${hexToken()}`, `h${hexToken()}`];
+    const { report, detail } = mcpDetail({
+      command: `;https://${user}@${host}x:`,
+      env: { A: `${user}@${host}` },
+    });
+    expect(detail.command).toBe(';https://[env value]x:');
     expect(sanitizeAgentConfigReport(report)).toEqual(report);
   });
 

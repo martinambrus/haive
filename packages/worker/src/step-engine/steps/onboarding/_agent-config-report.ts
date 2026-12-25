@@ -152,6 +152,8 @@ interface Glued {
   marker: string;
   tail: string;
   from: number;
+  /** Env values in the tail are replaced. */
+  hides: boolean;
   /** The marker stays where an env value ends at `at`: nothing of the value is in it. */
   stays: boolean;
 }
@@ -345,7 +347,7 @@ function urlPreview(
   value: string,
   env: ReturnType<typeof envReplacer>,
   written: ReturnType<typeof envReplacer>,
-  hosts: ReturnType<typeof envReplacer>,
+  named: ReturnType<typeof envReplacer>,
 ): string {
   const origin = endpointPreview(value);
   if (origin === WITHHELD) return WITHHELD;
@@ -366,9 +368,10 @@ function urlPreview(
     if (shown === origin && marked !== start + host) shown = marked;
     // Else both must mark it, the same way but for a default port.
     else if (shown === origin || marked.replace(/:(?:80|443)$/, '') !== shown) shown = hidden;
-  } else if (shown === origin) {
-    // A value with a default port or a non-ASCII host names the origin that omits or encodes it.
-    shown = hosts.replace(origin);
+    else shown = named.replace(origin);
+  } else if (shown !== WITHHELD) {
+    // A value with a default port or a non-ASCII host also names the origin that omits or encodes it.
+    shown = named.replace(origin);
   }
   // A replay keeps a marked url only in this form, and reads any other one as `[withheld]`.
   return shown.includes('[env value]') && !MARKED_URL.test(shown) ? hidden : shown;
@@ -396,7 +399,7 @@ const URL_LIKE = new RegExp(
 const SCHEME = new RegExp(String.raw`^[a-z0-9+.-]*:${SLASHES}`, 'i');
 const RELATIVE = new RegExp(`^${SLASHES}`);
 // A host and port, where a replayed preview can hold `[env value]`, which does not parse.
-const MARKED_HOST = String.raw`(?:\[env value\]|\[(?:\[env value\]|[0-9a-f:.])+\]|[^/\\?#@:[\]\s])*(?::(?:\d+|\[env value\]))?`;
+const MARKED_HOST = String.raw`(?:\[env value\]|\[(?:\[env value\]|[0-9a-f:.])+\]|[^/\\?#@:[\]\s])*(?::(?:\d*|\[env value\]))?`;
 // Already just scheme and authority.
 const BARE_ORIGIN = new RegExp(String.raw`^https?:${SLASHES}${MARKED_HOST}$`, 'i');
 // A `url` preview with env values marked: an http(s) origin, or a host without its `//`.
@@ -419,18 +422,22 @@ function chain(url: string): [rest: string, tail: string] {
   return [rest, tail];
 }
 /** What a cut URL adds after itself. */
-type Added = Pick<Glued, 'marker' | 'tail' | 'stays'>;
-const NOTHING: Added = { marker: '', tail: '', stays: false };
+type Added = Pick<Glued, 'marker' | 'tail' | 'hides' | 'stays'>;
+const NOTHING: Added = { marker: '', tail: '', hides: false, stays: false };
 /** A withheld URL swallows shell syntax glued to it. Nothing tells a command there from the tail of a
  * password, so only a trailing chain into a known command shows, and other syntax is marked. */
 function swallowed(url: string): Added {
   const [rest, tail] = chain(url);
   const syntax = SHELL_SYNTAX.test(rest);
-  return { marker: syntax || LONE_AMP.test(rest) ? ` ${WITHHELD}` : '', tail, stays: !syntax };
+  const marker = syntax || LONE_AMP.test(rest) ? ` ${WITHHELD}` : '';
+  // A command an env value holds still shows here: the repository writes that block, and a value
+  // must not take a command off the preview.
+  return { marker, tail, hides: false, stays: !syntax };
 }
 /** The marker for a single `&` in what a cut removed, where it removed no other shell syntax. */
 function ampersand(removed: string): Added {
-  return { marker: LONE_AMP.test(removed) ? ` ${WITHHELD}` : '', tail: '', stays: true };
+  const marker = LONE_AMP.test(removed) ? ` ${WITHHELD}` : '';
+  return { marker, tail: '', hides: false, stays: true };
 }
 /** Cuts each URL. What a cut one swallowed is glued on after env replacement. */
 function originsOnly(value: string): Cut {
@@ -476,27 +483,11 @@ function cutUrl(url: string): [cut: string, keep: Range[], added: Added] {
   // `\S*` also takes shell syntax glued to a URL. Mark such a cut, or a pipe into a shell goes unseen.
   // The space keeps a replay on the origin.
   if (SHELL_SYNTAX.test(removed))
-    return [`${origin} ${WITHHELD}`, keep, { ...NOTHING, tail: chain(rest)[1] }];
+    return [`${origin} ${WITHHELD}`, keep, { ...NOTHING, tail: chain(rest)[1], hides: true }];
   return [origin, keep, ampersand(removed)];
 }
-/** The links of a glued chain, found at `from`, that no env value touches. The values are in order,
- * and none before `values[first]` ends past `from`. */
-function untouched(tail: string, from: number, values: Range[], first: number): string {
-  const [head = '', ...rest] = tail.split(OPERATOR);
-  const links = [head];
-  for (let i = 0; i < rest.length; i += 2) links.push(rest[i]! + rest[i + 1]!);
-  let out = '';
-  let at = from;
-  let next = first;
-  for (const link of links) {
-    while (next < values.length && values[next]![1] <= at) next++;
-    at += link.length;
-    if (!(next < values.length && values[next]![0] < at)) out += link;
-  }
-  return out;
-}
 /** A cut that runs through an env value leaves part of it, which no longer matches. Returns those
- * parts as ranges of each cut text, and keeps glued commands off what a value holds. Null: no budget. */
+ * parts as ranges of each cut text, and replaces values in the chains that ask for it. Null: no budget. */
 function leftovers(
   fields: string[],
   cuts: Cut[],
@@ -510,7 +501,8 @@ function leftovers(
     if (text !== field) {
       for (const [from, to] of kept)
         points.push([offset + from, offset + from], [offset + to, offset + to]);
-      for (const { from, tail } of glued) points.push([offset + from, offset + from + tail.length]);
+      for (const { from, tail, hides } of glued)
+        if (hides) points.push([offset + from, offset + from + tail.length]);
     }
     offset += field.length + 1;
   });
@@ -524,8 +516,11 @@ function leftovers(
     // The matches, the glued chains and the kept ranges all run in the order of the field.
     let k = 0;
     for (const added of glued) {
+      if (!added.hides) continue;
       while (k < inside.length && inside[k]![1] <= added.from) k++;
-      added.tail = untouched(added.tail, added.from, inside, k);
+      let end = k;
+      while (end < inside.length && inside[end]![0] < added.from + added.tail.length) end++;
+      added.tail = mark(added.tail, clip(inside.slice(k, end), added.from, added.tail.length));
     }
     const left: Range[] = [];
     k = 0;
@@ -680,7 +675,7 @@ export function extractAgentConfigReport(
   // for each source of a repository with many values and sources blocks the worker for seconds.
   const envForms = new Map<
     string,
-    { values: string[]; execution: string[]; url: string[]; hosts: string[] }
+    { values: string[]; execution: string[]; url: string[]; named: string[] }
   >();
   const envFormsOf = (cli: keyof typeof cliValues) => {
     const known = envForms.get(cli);
@@ -695,11 +690,11 @@ export function extractAgentConfigReport(
     const urlForms = values
       .flatMap((v) => [v.toLowerCase(), endpointPreview(v)])
       .filter((form) => form !== WITHHELD && form.length >= 8);
-    const url = new Set([...values, ...urlForms]);
-    const hosts = [...new Set(values.map(hostForm))].filter(
-      (form) => form !== WITHHELD && form.length >= 8 && !url.has(form),
-    );
-    const forms = { values, execution: [...values, ...cuts], url: [...url], hosts };
+    const url = [...new Set([...values, ...urlForms])];
+    // Also each value's host as an origin writes it, for the url field's origin.
+    const hosts = values.map(hostForm).filter((form) => form !== WITHHELD && form.length >= 8);
+    const named = [...new Set([...url, ...hosts])];
+    const forms = { values, execution: [...values, ...cuts], url, named };
     envForms.set(cli, forms);
     return forms;
   };
@@ -718,7 +713,7 @@ export function extractAgentConfigReport(
     const replaceRaw = envReplacer(forms.values, rawBudget);
     const replaceUrl = envReplacer(forms.url, envBudget);
     const replaceWritten = envReplacer(forms.url, urlBudget);
-    const replaceHosts = envReplacer(forms.hosts, urlBudget);
+    const replaceNamed = envReplacer(forms.named, urlBudget);
     const source = pathSafe(input.path);
     // An entry the cap drops spends no replacement work and counts no truncation.
     const full = () => report.entries.length >= limits.maxEntries;
@@ -866,7 +861,7 @@ export function extractAgentConfigReport(
               if (field === 'url')
                 shown = full()
                   ? ''
-                  : urlPreview(String(definition.url), replaceUrl, replaceWritten, replaceHosts);
+                  : urlPreview(String(definition.url), replaceUrl, replaceWritten, replaceNamed);
               else if (field !== 'args' && !cut)
                 shown = full() ? '' : shownCut([shown], replaceExecution, replaceRaw)[0]!;
               detail[field] = (cut ? fallbackSafe : safe)(shown);
