@@ -1,0 +1,208 @@
+import { PassThrough } from 'node:stream';
+import * as path from 'node:path';
+import type Docker from 'dockerode';
+import type { Database } from '@haive/database';
+import type { CliProviderName } from '@haive/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
+import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import { GIT_MCP_IMAGE_LABEL, GIT_MCP_SERVER_VERSION } from '../src/sandbox/git-mcp-pin.js';
+import { buildDefaultMcpServers } from '../src/sandbox/mcp-config.js';
+
+const logs = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => logs },
+}));
+vi.mock('../src/queues/cli-exec-queue.js', () => ({
+  resolveSandboxImageTag: vi.fn(async () => 'tib-sandbox:test'),
+}));
+
+import { ensureShellContainer } from '../src/terminal/terminal-container.js';
+
+const USER = 'aaaaaaaa-1111-4111-8111-111111111111';
+const PROVIDER = 'bbbbbbbb-2222-4222-8222-222222222222';
+const SCOPE = 'cccccccc-3333-4333-8333-333333333333';
+const CLAUDE_JSON = '/home/node/.claude.json';
+/** What the terminal manager hands a shell: the sandbox workdir's filesystem and git servers. */
+const SERVERS = buildDefaultMcpServers({ repoPath: '/haive/workdir', includeGit: true });
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+/** Runs one of the `node -e` scripts the terminal sends into a container, on an in-memory fs. */
+function runNodeScript(script: string, files: Map<string, string>): void {
+  const fs = {
+    readFileSync: (p: string) => {
+      const value = files.get(p);
+      if (value === undefined) throw new Error(`ENOENT: ${p}`);
+      return value;
+    },
+    writeFileSync: (p: string, data: string) => void files.set(p, data),
+    mkdirSync: () => undefined,
+  };
+  new Function('require', script)((name: string) => (name === 'fs' ? fs : path));
+}
+
+function harness(providerName: CliProviderName, failing: (cmd: string) => boolean = () => false) {
+  vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
+  vi.spyOn(defaultDockerRunner, 'inspect').mockResolvedValue({
+    exists: true,
+    imageId: 'sha256:x',
+    labels: { [GIT_MCP_IMAGE_LABEL]: GIT_MCP_SERVER_VERSION },
+  });
+  const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
+  const execs: { cmd: string[]; stdin: string }[] = [];
+  const container = {
+    start: async () => undefined,
+    remove: async () => undefined,
+    inspect: async () => {
+      throw Object.assign(new Error('absent'), { statusCode: 404 });
+    },
+    exec: async ({ Cmd }: { Cmd: string[] }) => {
+      const call = { cmd: Cmd, stdin: '' };
+      execs.push(call);
+      const code = failing(Cmd.join(' ')) ? 1 : 0;
+      return {
+        start: async (opts: { stdin?: boolean }) => {
+          const stream = new PassThrough();
+          if (opts.stdin) stream.on('data', (chunk) => (call.stdin += String(chunk)));
+          else {
+            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') runNodeScript(Cmd[2]!, files);
+            setImmediate(() => stream.end());
+          }
+          return stream;
+        },
+        inspect: async () => ({ ExitCode: code }),
+      };
+    },
+  };
+  const docker = {
+    getContainer: () => container,
+    createContainer: async () => container,
+    getNetwork: () => ({ connect: async () => undefined }),
+  } as unknown as Docker;
+  const db = {
+    query: {
+      cliProviders: {
+        findFirst: async () => ({
+          id: PROVIDER,
+          userId: USER,
+          name: providerName,
+          enabled: true,
+          authMode: 'subscription',
+          isolateAuth: false,
+        }),
+      },
+    },
+  } as unknown as Database;
+  const open = (scope: 'task' | 'repo') =>
+    ensureShellContainer({
+      db,
+      docker,
+      userId: USER,
+      scope,
+      scopeId: SCOPE,
+      providerId: PROVIDER,
+      repoMount: null,
+      mcpServers: SERVERS,
+    });
+  return { open, files, execs };
+}
+
+const claudeFamily = ['claude-code', 'zai', 'ollama', 'muse', 'openrouter'] as const;
+
+describe('MCP servers in a claude-family terminal', () => {
+  it.each(claudeFamily.flatMap((name) => [['task', name] as const, ['repo', name] as const]))(
+    '%s terminal of %s offers them from the user-scope config the CLI reads',
+    async (scope, name) => {
+      const { open, files, execs } = harness(name);
+      await open(scope);
+
+      const config = JSON.parse(files.get(CLAUDE_JSON)!) as {
+        hasCompletedOnboarding: boolean;
+        mcpServers?: Record<string, Record<string, unknown>>;
+      };
+      expect(config.hasCompletedOnboarding).toBe(true);
+      expect(config.mcpServers).toEqual(
+        Object.fromEntries(SERVERS.map((s) => [s.name, { command: s.command, args: s.args }])),
+      );
+      expect(execs.filter((e) => e.cmd.join(' ').includes('/haive/mcp.json'))).toEqual([]);
+      // Outside every login mount, so the entries leave with the container.
+      const mounts = resolveCliAuthMounts({
+        userId: USER,
+        providerId: PROVIDER,
+        providerName: name,
+        authMode: 'subscription',
+        isolateAuth: false,
+      });
+      expect(mounts.filter((m) => CLAUDE_JSON.startsWith(`${m.target}/`))).toEqual([]);
+      expect(logs.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('logs a config it could not write', async () => {
+    const { open } = harness('claude-code', (cmd) => cmd.includes('mcpServers'));
+    await open('task');
+
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ targetPath: CLAUDE_JSON, code: 1 }),
+      'mcp json merge exited non-zero',
+    );
+  });
+});
+
+describe('MCP servers in the other terminals', () => {
+  const ANTIGRAVITY = '/home/node/.gemini/config/mcp_config.json';
+
+  it('writes antigravity its own config file', async () => {
+    const { open, execs } = harness('antigravity');
+    await open('task');
+
+    const write = execs.find((e) => e.cmd.join(' ').includes(`cat > '${ANTIGRAVITY}'`));
+    expect(Object.keys((JSON.parse(write!.stdin) as { mcpServers: object }).mcpServers)).toEqual(
+      SERVERS.map((s) => s.name),
+    );
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs an antigravity config it could not write', async () => {
+    const { open } = harness('antigravity', (cmd) => cmd.includes(`cat > '${ANTIGRAVITY}'`));
+    await open('task');
+
+    expect(logs.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
+      'failed to write mcp config into shell container',
+    );
+  });
+
+  it('gives amp, which takes no MCP config, no write at all', async () => {
+    const { open, execs } = harness('amp');
+    await open('task');
+
+    expect(execs.filter((e) => /mcp/i.test(e.cmd.join(' ')))).toEqual([]);
+    expect(logs.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['codex', 'grok'] as const)('%s still registers each server itself', async (name) => {
+    const { open, execs } = harness(name);
+    await open('task');
+
+    const added = execs.filter((e) => e.cmd[1] === 'mcp' && e.cmd[2] === 'add');
+    expect(added.map((e) => e.cmd[0])).toEqual(SERVERS.map(() => name));
+  });
+
+  it('gemini still merges into its settings file', async () => {
+    const { open, files } = harness('gemini');
+    await open('task');
+
+    const settings = JSON.parse(files.get('/home/node/.gemini/settings.json')!) as {
+      mcpServers: object;
+    };
+    expect(Object.keys(settings.mcpServers)).toEqual(SERVERS.map((s) => s.name));
+    expect(JSON.parse(files.get(CLAUDE_JSON)!)).not.toHaveProperty('mcpServers');
+  });
+});

@@ -37,7 +37,8 @@ export interface McpServerSpec {
  * How a CLI's MCP configuration is allowed to reach the sandbox.
  *
  * - `bind`: the file is Haive-owned and lives OUTSIDE any auth-volume mount, so it can be
- *   bind-mounted (cli-exec) or written wholesale (terminal).
+ *   bind-mounted (cli-exec) or written wholesale (terminal). The claude family's terminals merge the
+ *   servers into its user config instead: nothing passes `--mcp-config` there.
  * - `cli-merge`: the file is the CLI's OWN config, it sits INSIDE the auth-volume mount, and it
  *   holds state Haive does not own — grok keeps `[[marketplace.sources]]` and `[plugins]` there,
  *   codex keeps user settings. Merge it with the CLI's own `mcp add` / `mcp remove`.

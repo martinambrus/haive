@@ -67,6 +67,8 @@ describe('terminal git MCP at the mounted repository root', () => {
         const servers = vi.mocked(ensureShellContainer).mock.calls[0]![0].mcpServers!;
         expect(servers.some((server) => server.name === 'git')).toBe(kind === 'directory');
         expect(servers.some((server) => server.name === 'filesystem')).toBe(true);
+        // A server's env is where its token would ride, and the shell's user reads the config.
+        expect(servers.filter((server) => server.env !== undefined)).toEqual([]);
         expect(lstatNoFollow).toHaveBeenCalledWith(
           `${WORKER_REPO_STORAGE_ROOT}/owner/repo`,
           '.git',
