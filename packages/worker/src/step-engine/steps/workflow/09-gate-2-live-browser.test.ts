@@ -200,6 +200,63 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
+  // 08a's record holds the port its runner published then; the browser access may have moved it since.
+  const recorded = (appUrl: string) =>
+    m.loadPreviousStepOutput.mockImplementation(async (_db: unknown, _task: unknown, id: string) =>
+      id === '08a-browser-verify' ? { output: { appUrl } } : null,
+    );
+
+  it.each([
+    [
+      'the live port, keeping the page 08a recorded',
+      'https://app.ddev.site:30111/admin/reports?x=1#top',
+      'https://app.ddev.site:40222',
+      'https://app.ddev.site:40222/admin/reports?x=1#top',
+    ],
+    [
+      'no port once the runner serves on the default one',
+      'https://app.ddev.site:30111',
+      'https://app.ddev.site',
+      'https://app.ddev.site',
+    ],
+    [
+      'the live URL in place of the localhost placeholder',
+      'http://localhost',
+      'https://app.ddev.site:40222',
+      'https://app.ddev.site:40222',
+    ],
+    [
+      'the live host, whatever the recorded path holds',
+      'https://app.ddev.site:30111//elsewhere.example/x',
+      'https://app.ddev.site',
+      'https://app.ddev.site//elsewhere.example/x',
+    ],
+    [
+      'a host the user typed, as typed',
+      'https://admin.app.ddev.site:30111/x',
+      'https://app.ddev.site:40222',
+      'https://admin.app.ddev.site:30111/x',
+    ],
+    [
+      'the recorded URL when the live one cannot be read',
+      'https://app.ddev.site:30111/x',
+      null,
+      'https://app.ddev.site:30111/x',
+    ],
+  ])('navigates to %s', async (_what, then, live, expected) => {
+    recorded(then);
+    m.ddevPrimaryUrl.mockResolvedValue(live);
+
+    const detected = await detect();
+
+    expect(detected.liveBrowser).toMatchObject({ available: true, appUrl: expected });
+    expect(m.runnerExec).toHaveBeenCalledWith(
+      HANDLE,
+      `node /opt/browser-probe-connect.js ${shellQuote(expected)}`,
+      expect.anything(),
+    );
+  });
+
   it('still turns any other ensure failure into liveBrowser.reason, and the gate renders', async () => {
     const boom = new Error('DDEV cannot start: boom');
     m.ensureDdevWithProgress.mockRejectedValueOnce(boom);

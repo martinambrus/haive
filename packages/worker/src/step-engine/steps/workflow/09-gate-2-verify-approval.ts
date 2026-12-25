@@ -524,6 +524,23 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
+/** The page 08a recorded, at the address DDEV serves it on now: the port moves with the browser
+ *  access setting, so the recorded one can be stale. A host the user typed themselves stays. */
+function liveAppUrl(live: string | null, recorded: string | null | undefined): string | null {
+  if (!live) return recorded || null;
+  if (!recorded) return live;
+  try {
+    const then = new URL(recorded);
+    const now = new URL(live);
+    if (then.hostname !== now.hostname && then.hostname !== 'localhost') return recorded;
+    const page = `${then.pathname}${then.search}${then.hash}`;
+    // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
+    return page === '/' ? live : new URL(`${now.origin}${page}`).href;
+  } catch {
+    return live;
+  }
+}
+
 function smokeExcerpt(excerpt: string): string {
   const cut = headWithNote(excerpt, 1200, 'response excerpt');
   return cut ? `${cut.head}\n${cut.note}` : excerpt;
@@ -847,16 +864,18 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // MCP surface can put it back (browser-restore-window.js). Restore BEFORE the
           // navigate below so the human's first paint is already the right size.
           await restoreRunnerBrowserWindow(ctx.taskId);
-          // Runtime navigation stays tied to the physical browser/session producer.
+          // The page comes from the browser session that produced it, the address from the
+          // runner as it serves now.
           const browserRuntime = await loadPreviousStepOutput(
             ctx.db,
             ctx.taskId,
             '08a-browser-verify',
           );
           const appUrl =
-            (browserRuntime?.output as Phase5aOutput | null)?.appUrl ||
-            (await ddevPrimaryUrl(handle)) ||
-            'http://localhost';
+            liveAppUrl(
+              await ddevPrimaryUrl(handle),
+              (browserRuntime?.output as Phase5aOutput | null)?.appUrl,
+            ) ?? 'http://localhost';
           // http, not https: this URL is opened in the runner's own Chromium, which keeps a
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
