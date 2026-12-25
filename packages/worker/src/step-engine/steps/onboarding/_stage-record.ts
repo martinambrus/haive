@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, lt } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   AGENT_MOVES_EVENT,
@@ -30,11 +30,20 @@ async function insertRecord(
   }
 }
 
-async function loadRecords<T>(db: Database, taskId: string, eventType: string): Promise<T[]> {
+async function loadRecords<T>(
+  db: Database,
+  taskIds: string | string[],
+  eventType: string,
+): Promise<T[]> {
   const rows = await db
     .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
     .from(schema.taskEvents)
-    .where(and(eq(schema.taskEvents.taskId, taskId), eq(schema.taskEvents.eventType, eventType)));
+    .where(
+      and(
+        inArray(schema.taskEvents.taskId, [taskIds].flat()),
+        eq(schema.taskEvents.eventType, eventType),
+      ),
+    );
   // Oldest first, so the latest record of a path wins.
   return [...rows]
     .sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
@@ -68,6 +77,32 @@ export async function loadKbWrites(
     add: payloads.flatMap((p) => p.add ?? []),
     remove: payloads.flatMap((p) => p.remove ?? []),
   };
+}
+
+/** The pages the earlier onboarding tasks of this task's repository recorded writing. */
+export async function loadEarlierKbAdds(db: Database, taskId: string): Promise<string[]> {
+  const [task] = await db
+    .select({ repositoryId: schema.tasks.repositoryId, createdAt: schema.tasks.createdAt })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId));
+  if (!task?.repositoryId) return [];
+  const earlier = await db
+    .select({ id: schema.tasks.id })
+    .from(schema.tasks)
+    .where(
+      and(
+        eq(schema.tasks.repositoryId, task.repositoryId),
+        eq(schema.tasks.type, 'onboarding'),
+        lt(schema.tasks.createdAt, task.createdAt),
+      ),
+    );
+  if (earlier.length === 0) return [];
+  const payloads = await loadRecords<{ add?: string[] }>(
+    db,
+    earlier.map((t) => t.id),
+    KB_WRITES_EVENT,
+  );
+  return payloads.flatMap((p) => p.add ?? []);
 }
 
 export async function recordAgentMoves(

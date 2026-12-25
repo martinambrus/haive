@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { RESOURCE_LIMITS, lstatNoFollow, relUnder, toSafeRel } from '@haive/shared/fs-safe';
+import {
+  RESOURCE_LIMITS,
+  lstatNoFollow,
+  readTextNoFollow,
+  relUnder,
+  toSafeRel,
+} from '@haive/shared/fs-safe';
 import { KB_DIR, LEGACY_KNOWLEDGE_MIGRATIONS } from '@haive/shared/knowledge-paths';
 import { namesGitData } from '@haive/shared/project-state';
 import { LEGACY_IMPORT_SUBDIR } from './_kb-legacy.js';
@@ -16,9 +22,14 @@ import {
   gitOperationWord,
 } from '../../../repo/git-operation.js';
 import { loadPreviousStepOutput, isSkillPathId, filterCatalogSkillDirs } from './_helpers.js';
-import { loadAgentMoves, loadKbReviewBaselines, loadKbWrites } from './_stage-record.js';
+import {
+  loadAgentMoves,
+  loadEarlierKbAdds,
+  loadKbReviewBaselines,
+  loadKbWrites,
+} from './_stage-record.js';
 import { snapshotKnowledgeBase } from './_kb-agent-files.js';
-import { sanitizeKbRelPath } from './_kb-write.js';
+import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 
 const DEFAULT_SKILLS_DIR = '.claude/skills';
 const GLOBAL_KB_FILE_PATH_PREFIX = 'global-kb:';
@@ -129,6 +140,28 @@ async function collectRepairRemovals(
   }
 }
 
+/** The pages an earlier onboarding of the repository recorded writing that this run's KB index
+ *  links: without them the committed index would dangle. */
+async function collectEarlierPages(
+  repoPath: string,
+  db: Database,
+  taskId: string,
+  add: Set<string>,
+): Promise<void> {
+  const index = await readTextNoFollow(repoPath, `${KB_DIR}/INDEX.md`);
+  if (index === null) return;
+  const lines = index.split('\n');
+  for (const rel of rels(await loadEarlierKbAdds(db, taskId))) {
+    if (!rel.startsWith(`${KB_DIR}/`)) continue;
+    const page = rel.slice(KB_DIR.length + 1);
+    const safe = sanitizeKbRelPath(page);
+    if (!safe.ok || safe.normalized !== page || page === 'INDEX.md') continue;
+    if (!lines.some((line) => line.startsWith(kbIndexLine(page, '')))) continue;
+    const entry = await lstatNoFollow(repoPath, rel, { rethrow: RESOURCE_LIMITS });
+    if (entry?.kind === 'file') add.add(rel);
+  }
+}
+
 /** The KB pages a 09_3 agent run changed, for a run that failed or was cancelled before apply
  *  could record them: a page that differs from the run's baseline and was last written while the
  *  run was live. Only a run whose end the worker measured (`durationMs`) counts: a restart stamps
@@ -216,8 +249,9 @@ async function collectReviewPages(
   }
 }
 
-/** The paths this task's own onboarding steps recorded writing or removing. A directory is never
- *  named: a person's untracked or ignored file beside Haive's is not in any record. */
+/** The paths this task's own onboarding steps recorded writing or removing, plus the pages of an
+ *  earlier onboarding that the KB index links. A directory is never named: a person's untracked or
+ *  ignored file beside Haive's is not in any record. */
 export async function collectOnboardingStagePaths(
   repoPath: string,
   db: Database,
@@ -278,6 +312,7 @@ export async function collectOnboardingStagePaths(
   const recorded = await loadKbWrites(db, taskId);
   for (const rel of rels(recorded.add)) add.add(rel);
   for (const rel of rels(recorded.remove)) remove.add(rel);
+  if (knowledge) await collectEarlierPages(repoPath, db, taskId, add);
 
   const review = await stepOutput('09_3-qa-review');
   for (const w of list(field(review, 'kbWritten'))) {

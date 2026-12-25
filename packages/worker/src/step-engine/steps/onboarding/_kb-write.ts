@@ -55,6 +55,10 @@ export interface UnsafeRelPath {
 }
 export type RelPathCheck = SafeRelPath | UnsafeRelPath;
 
+export function kbIndexLine(relPath: string, title: string): string {
+  return `- ${relPath} - ${title}`;
+}
+
 /** Reject paths that escape the KB dir or contain unsafe segments. */
 export function sanitizeKbRelPath(rel: string): RelPathCheck {
   if (typeof rel !== 'string' || rel.length === 0) {
