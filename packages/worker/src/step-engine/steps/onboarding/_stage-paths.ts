@@ -708,6 +708,7 @@ export async function collectOnboardingStagePaths(
   let skillHashes: ReturnType<typeof loadHaiveSkillHashes> | undefined;
   let readmeHashes: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
   const knownReadmes = () => (readmeHashes ??= loadHaiveReadmeHashes(db, taskId));
+  const leftOut: string[] = [];
   for (const rel of [...add]) {
     const dir = path.posix.dirname(rel);
     const isIndex =
@@ -720,7 +721,15 @@ export async function collectOnboardingStagePaths(
           rel,
           await (skillHashes ??= loadHaiveSkillHashes(db, taskId)),
         ));
-    if (theirs) add.delete(rel);
+    if (theirs && add.delete(rel)) leftOut.push(rel);
+  }
+  if (leftOut.length > 0) {
+    const more = leftOut.length > 10 ? ` (+${leftOut.length - 10} more)` : '';
+    warnings.push(
+      `Left out of the commit, since Haive did not write what they hold: ${leftOut
+        .slice(0, 10)
+        .join(', ')}${more}. If the change is yours, commit it yourself.`,
+    );
   }
 
   // Ids and slugs above are interpolated into paths, so the finished ones are checked once more.

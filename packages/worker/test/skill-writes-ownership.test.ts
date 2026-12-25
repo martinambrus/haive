@@ -401,14 +401,14 @@ describe('the skills README a person wrote stays (T942)', () => {
 });
 
 describe('the onboarding commit plan leaves a person’s bytes out (T942)', () => {
-  const planAfter = async (out: unknown) => {
+  const planAfter = async (out: unknown, warnings: string[] = []) => {
     fake.insert(schema.taskSteps, {
       taskId,
       stepId: '09_5-skill-generation',
       round: 0,
       output: out,
     });
-    return (await collectOnboardingStagePaths(repo, fake.db as never, taskId)).add;
+    return (await collectOnboardingStagePaths(repo, fake.db as never, taskId, warnings)).add;
   };
 
   it('drops a skill file edited after it was written, keeps unedited and unrecorded ones', async () => {
@@ -426,11 +426,13 @@ describe('the onboarding commit plan leaves a person’s bytes out (T942)', () =
       round: 1,
       output: { wroteFiles: ['.claude/skills/unrecorded/SKILL.md'] },
     });
-    const add = await planAfter(out);
+    const warnings: string[] = [];
+    const add = await planAfter(out, warnings);
     expect(add).not.toContain('.claude/skills/one/sub-skills/alpha.md');
     expect(add).toContain('.claude/skills/one/SKILL.md');
     expect(add).toContain('.gemini/skills/one/sub-skills/alpha.md');
     expect(add).toContain('.claude/skills/unrecorded/SKILL.md');
+    expect(warnings).toEqual([expect.stringContaining('.claude/skills/one/sub-skills/alpha.md')]);
   });
 
   it('leaves a README Haive never wrote out when the latest round wrote nothing', async () => {

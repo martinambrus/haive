@@ -341,9 +341,10 @@ beside the skill, which no skill listing includes.
 A skills `README.md` follows the same rule by the hashes recorded for it
 (`onboarding.skill_index_writes` and the README hashes of step outputs), and one holding exactly what
 the skills on disk render to is Haive's too, which is what two merged 11d branches leave. Any other
-is kept and listed in the step's `keptReadmeDirs`. The onboarding commit leaves out a README Haive
-did not write and a recorded skill file that now holds something else, the reset drops its claim on a
-kept README, and 11d commits only what it wrote or removed. A skill written before its hashes were
+is kept and listed in the step's `keptReadmeDirs`. The onboarding commit leaves out, and names, a
+README Haive did not write and a recorded skill file that now holds something else, the reset drops
+its claim on a kept README, and 11d commits only what it wrote or removed, an approved removal an
+earlier attempt left uncommitted included. A skill written before its hashes were
 recorded, or by another install, has no proof and is kept; so is such a README unless it matches the
 skills on disk.
 
