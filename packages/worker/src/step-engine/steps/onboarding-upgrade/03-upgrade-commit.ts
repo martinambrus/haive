@@ -10,7 +10,7 @@ import { RTK_BLOCK_FILES, RULES_FILE_READ_CAP } from '@haive/shared/rules-files'
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import { diskHashes, loadAppliedPaths } from '../onboarding/_stage-record.js';
+import { diskHashes, loadAppliedPaths, loadRestoredPaths } from '../onboarding/_stage-record.js';
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
@@ -65,25 +65,25 @@ export function appliedDeletedPaths(applyOutput: unknown): string[] {
 }
 
 /** What 02 recorded across every attempt, a written path only while it still holds that write,
- *  except the updates the person has since unticked: `untickedHeld` names those whose earlier
- *  write is still on disk, so no other route stages it either. */
+ *  except the updates the person has since unticked. `leftOut` names those whose earlier write is
+ *  still on disk, and every path put back, whatever it holds, so no other route stages them. */
 async function recordedApplied(
   ctx: StepContext,
   unticked: ReadonlySet<string>,
-): Promise<{ written: string[]; removed: string[]; untickedHeld: Set<string> }> {
+): Promise<{ written: string[]; removed: string[]; leftOut: Set<string> }> {
   const written: string[] = [];
   const removed: string[] = [];
-  const untickedHeld = new Set<string>();
+  const leftOut = await loadRestoredPaths(ctx.db, ctx.taskId);
   for (const [path, hash] of await loadAppliedPaths(ctx.db, ctx.taskId)) {
     const rel = safeDiskRel(path);
     if (rel === null) continue;
     const held = hash !== null && (await diskHashes(ctx.repoPath, rel))?.raw === hash;
     if (unticked.has(rel)) {
-      if (held) untickedHeld.add(rel);
+      if (held) leftOut.add(rel);
     } else if (hash === null) removed.push(rel);
     else if (held) written.push(rel);
   }
-  return { written, removed, untickedHeld };
+  return { written, removed, leftOut };
 }
 
 /** The rules files 02 left delivering AGENTS.md: a stub holding the import, whether or not it
@@ -259,7 +259,7 @@ export const upgradeCommitStep: StepDefinition<UpgradeCommitDetect, UpgradeCommi
         ...stubPaths,
         ...(agentsRules.verdict === 'stage' ? [CLI_RULES_DISK_PATH] : []),
       ]),
-    ].filter((rel) => writtenNow.includes(rel) || !recorded.untickedHeld.has(rel));
+    ].filter((rel) => writtenNow.includes(rel) || !recorded.leftOut.has(rel));
     const existingPaths = await presentPaths(ctx.repoPath, stagePaths);
     existingPaths.push(...linkPaths);
     const removedPaths = await provenGone(

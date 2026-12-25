@@ -151,7 +151,8 @@ its rows, so 02 also records each path it writes or removes in `task_events` as 
 stages a recorded write only while the disk still holds those bytes, so a later edit, whitespace
 included, stays the person's, and a recorded removal only while the path is proven absent. An update
 offered ticked (`clean_update`, `new_artifact`) that the latest run left unticked is listed as
-`untickedPaths`, and 03 stages no earlier record of it. A
+`untickedPaths`, and 03 stages no earlier record of it. A path whose upgrade change a Retry took back
+is left out on every route (see "A Retry of 02" below). A
 rules region 02 takes out counts as written, since the file stays: 02 lists it also on a retry that
 finds the region gone and holds the earlier attempt's removal record, because
 `agentsRulesVerdict` sees only a region still on disk. It
@@ -1654,8 +1655,8 @@ rollback copies get the two hashes swapped.
 **A Retry of 02 starts from what the earlier attempt applied** (`_retry-choices.ts`). 02 records each
 choice it applies as a hidden task event (`upgrade.apply_choice`, the latest per template and path)
 before the side effect, and the rows its final transaction retired (`upgrade.apply_retired`). The
-events hold no file bytes, which stay in the superseded records; an apply's event holds the hashes of
-the renders it wrote. The form selects those removals, hook strips, reinstates, untracks and the RTK
+events hold no file bytes, which stay in the superseded records; an apply's event holds the hash of
+the bytes it wrote. The form selects those removals, hook strips, reinstates, untracks and the RTK
 block box, and answers each conflict as before; clean updates and new files stay ticked as always. A
 choice counts only for an entry the current plan puts in the same bucket and whose form offers it, so
 a strip a re-plan no longer offers stays applied.
@@ -1664,10 +1665,13 @@ An entry whose choice changes is put back before anything else is applied: the f
 before the upgrade (never a render an earlier attempt recorded as standing), only while it holds what
 the upgrade wrote (a save made since stays, with a warning); the rows (the attempt's row retired, the
 one it replaced live again); and its pre-image records set aside, no longer read as pre-images but
-never deleted, since one may hold the only copy of something. A restored path is not
-reported as written or removed, since its bytes may hold the person's uncommitted edits, so 03 does
-not stage it; a removal put back is forgotten, so a later deletion by the person is theirs. A change
-an earlier 03 run already committed stays in HEAD. An attempt made before these events existed
+never deleted, since one may hold the only copy of something.
+
+A file whose upgrade change is taken back, by this, by the Keep above or by unticking the RTK block
+box, is recorded as taken back first (`recordRestoredPath`, also when the put-back is then refused),
+and 03 stages it on no route, the AGENTS.md rules check included, until an attempt writes it again:
+it may hold edits the person has not committed. A later deletion of it by the person is theirs. A
+change an earlier 03 run already committed stays in HEAD. An attempt made before these events existed
 recorded no choice, and its Retry starts from the defaults. RTK block records follow the attempt's
 own writes to the file. A removal or untrack applied again from an earlier attempt also lists its
 project state claim file when it is gone, so an attempt killed after its record write no longer leaves

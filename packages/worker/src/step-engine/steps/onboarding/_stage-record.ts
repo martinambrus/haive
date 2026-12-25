@@ -302,15 +302,44 @@ export async function recordAppliedPath(
   );
 }
 
-/** The latest upgrade record for each path. */
-export async function loadAppliedPaths(
+/** Record that the upgrade's change at a path is being taken back, so 03 leaves the path out until an
+ *  attempt writes it again: it may then hold edits the person has not committed. No catch, unlike
+ *  the other records: unrecorded, 03 could commit them. */
+export async function recordRestoredPath(ctx: StepContext, path: string): Promise<void> {
+  await ctx.db.insert(schema.taskEvents).values({
+    taskId: ctx.taskId,
+    taskStepId: ctx.taskStepId,
+    eventType: UPGRADE_APPLY_PATHS_EVENT,
+    payload: { path, restored: true },
+  });
+}
+
+type AppliedPath = { path: string; hash: string | null; restored?: undefined };
+type RestoredPath = { path: string; restored: true };
+
+async function latestAppliedPaths(
   db: Database,
   taskId: string,
-): Promise<Map<string, string | null>> {
-  const payloads = await loadRecords<{ path: string; hash: string | null }>(
+): Promise<(AppliedPath | RestoredPath)[]> {
+  const payloads = await loadRecords<AppliedPath | RestoredPath>(
     db,
     taskId,
     UPGRADE_APPLY_PATHS_EVENT,
   );
-  return new Map(payloads.map((p) => [p.path, p.hash]));
+  return [...new Map(payloads.map((p) => [p.path, p])).values()];
+}
+
+/** The latest upgrade record for each path, those taken back left out. */
+export async function loadAppliedPaths(
+  db: Database,
+  taskId: string,
+): Promise<Map<string, string | null>> {
+  const latest = await latestAppliedPaths(db, taskId);
+  return new Map(latest.flatMap((p) => (p.restored ? [] : [[p.path, p.hash]])));
+}
+
+/** The paths whose latest upgrade record is a change taken back. */
+export async function loadRestoredPaths(db: Database, taskId: string): Promise<Set<string>> {
+  const latest = await latestAppliedPaths(db, taskId);
+  return new Set(latest.filter((p) => p.restored).map((p) => p.path));
 }

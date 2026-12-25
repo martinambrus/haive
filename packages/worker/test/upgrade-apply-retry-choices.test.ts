@@ -1185,6 +1185,134 @@ describe('a Retry of upgrade step 02', () => {
     expect.soft(form.defaults.selectedObsoleteRemovals).toContain(e(GONE));
   });
 
+  const MY_REGION = `${CLI_RULES_START}\nMY RULES\n${CLI_RULES_END}`;
+  const COMMITTED_RULES = `# Notes\n\n${OLD_REGION}\n`;
+  const MY_RULES = `# Notes\n\n${MY_REGION}\n`;
+
+  /** A rules conflict whose edit is not committed, answered Overwrite. */
+  const overwrittenRules = async () => {
+    const s = await setup('rtkRules');
+    await writeFile(join(s.root, RULES), MY_RULES);
+    s.replan((entry) =>
+      entry.diskPath === RULES
+        ? {
+            ...entry,
+            bucket: 'conflict' as const,
+            currentContent: MY_REGION,
+            currentHash: hashOf(MY_REGION),
+          }
+        : entry,
+    );
+    const first = await s.openForm();
+    await s.attempt(
+      first.detected,
+      { ...first.defaults, [first.conflictIds.get(RULES)!]: 'apply_theirs' },
+      'none',
+    );
+    expect(await s.read(RULES)).toContain('NEW RULES');
+    return s;
+  };
+
+  it.each(['skip', 'keep_ours'])(
+    '27. leaves uncommitted rules out of the commit once a Retry answers %s',
+    async (answer) => {
+      const s = await overwrittenRules();
+      const form = await s.openForm();
+      await s.submit(form.detected, { ...form.defaults, [form.conflictIds.get(RULES)!]: answer });
+      await s.commit();
+
+      expect(await s.read(RULES)).toBe(MY_RULES);
+      expect(await s.head(RULES)).toBe(COMMITTED_RULES);
+    },
+  );
+
+  it('28. leaves a rules region put back by unticking its removal out of the commit', async () => {
+    const s = await setup();
+    const noRegion = '# Notes\n\n## Mine\n';
+    await writeFile(join(s.root, RULES), noRegion);
+    await s.git('commit', '-qm', 'the region was never committed', '--', RULES);
+    await writeFile(join(s.root, RULES), AGENTS_TEXT);
+    const first = await s.openForm();
+    await s.attempt(
+      first.detected,
+      { ...first.defaults, selectedObsoleteRemovals: [e(RULES)] },
+      'none',
+    );
+
+    const form = await s.openForm();
+    await s.submit(form.detected, without(form.defaults, form.conflictIds, RULES));
+    await s.commit();
+
+    expect(await s.read(RULES)).toBe(AGENTS_TEXT);
+    expect(await s.head(RULES)).toBe(noRegion);
+  });
+
+  it('29. leaves AGENTS.md out of the commit once the RTK block box is unticked', async () => {
+    const s = await setup('rtkRestore');
+    const mine = `${NOTES_NO_BLOCK}\n${MY_REGION}\n`;
+    await writeFile(join(s.root, RULES), mine);
+    const first = await s.openForm();
+    await s.submit(first.detected, { selectedUpdates: [], restoreRtkBlock: true });
+
+    const form = await s.openForm();
+    await s.submit(form.detected, { ...form.defaults, restoreRtkBlock: false });
+    await s.commit();
+
+    expect(await s.read(RULES)).toBe(mine);
+    expect(await s.head(RULES)).toBe(NOTES_NO_BLOCK);
+  });
+
+  it('30. leaves AGENTS.md out of the commit when a withdrawn update cannot be put back', async () => {
+    const s = await overwrittenRules();
+    const edited = (await s.read(RULES))!.replace('NEW RULES', 'NEW RULES, EDITED');
+    await writeFile(join(s.root, RULES), edited);
+
+    const form = await s.openForm();
+    const out = await s.submit(form.detected, {
+      ...form.defaults,
+      [form.conflictIds.get(RULES)!]: 'skip',
+    });
+    await s.commit();
+
+    expect(out.warnings.join('\n')).toContain('did not put back AGENTS.md');
+    expect(await s.head(RULES)).toBe(COMMITTED_RULES);
+  });
+
+  it('31. keeps a put-back path out of the commit after the attempt that put it back failed', async () => {
+    const s = await overwrittenRules();
+    const second = await s.openForm();
+    await s.attempt(
+      second.detected,
+      { ...second.defaults, [second.conflictIds.get(RULES)!]: 'skip' },
+      'after-tx',
+    );
+
+    const form = await s.openForm();
+    await s.submit(form.detected, form.defaults);
+    await s.commit();
+
+    expect(await s.read(RULES)).toBe(MY_RULES);
+    expect(await s.head(RULES)).toBe(COMMITTED_RULES);
+  });
+
+  it('32. commits a path put back earlier once an attempt writes it again', async () => {
+    const s = await overwrittenRules();
+    const second = await s.openForm();
+    await s.submit(second.detected, {
+      ...second.defaults,
+      [second.conflictIds.get(RULES)!]: 'skip',
+    });
+
+    const form = await s.openForm();
+    await s.submit(form.detected, {
+      ...form.defaults,
+      [form.conflictIds.get(RULES)!]: 'apply_theirs',
+    });
+    await s.commit();
+
+    expect(await s.head(RULES)).toContain('NEW RULES');
+  });
+
   describe('controls', () => {
     it('opens a first attempt with the opt-ins empty and the conflict skipped', async () => {
       const s = await setup();

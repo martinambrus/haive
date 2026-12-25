@@ -61,7 +61,12 @@ import {
   retireLegacyMirrors,
   toolingOutsideRecord,
 } from '../../_retire-install-manifest.js';
-import { diskHashes, loadAppliedPaths, recordAppliedPath } from '../onboarding/_stage-record.js';
+import {
+  diskHashes,
+  loadAppliedPaths,
+  recordAppliedPath,
+  recordRestoredPath,
+} from '../onboarding/_stage-record.js';
 import { loadLiveArtifacts, unionExpandedFor } from '../../_upgrade-render.js';
 import {
   failIfCheckoutUnavailable,
@@ -1448,6 +1453,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         .filter((r) => r.templateKind === RTK_BLOCK_RESTORE_RECORD && r.diskPath === RTK_BLOCK_HOME)
         .at(-1);
       if (restored) {
+        await recordRestoredPath(ctx, RTK_BLOCK_HOME);
         const out = await takeOutRestoredRtkBlock(
           ctx.repoPath,
           RTK_BLOCK_HOME,
@@ -1474,10 +1480,11 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         choiceKey(entry),
         prior.choice === 'apply' ? written : new Set(),
       );
-      await undoOnDisk(ctx, entry, prior, record, written, warnings);
-      if (prior.choice === 'delete') {
-        await forgetRemoval(ctx, safeDiskRel(entry.diskPath) ?? entry.diskPath);
+      // An untrack or a Keep taken back changes no file.
+      if (prior.choice !== 'untrack' && prior.choice !== 'keep') {
+        await recordRestoredPath(ctx, safeDiskRel(entry.diskPath) ?? entry.diskPath);
       }
+      await undoOnDisk(ctx, entry, prior, record, written, warnings);
       if (prior.choice === 'delete' || prior.choice === 'untrack') {
         await forgetRemoval(ctx, `${PROJECT_STATE_DIR}/${claimFileName(entry.diskPath)}`);
       }
@@ -1772,6 +1779,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
         // bytes this Keep means are those, so they go back while the path still holds that write.
         if (rel !== null && earlier?.lastObservedDiskHash && earlier.writtenContent !== null) {
           const restore = earlier.writtenContent;
+          await recordRestoredPath(ctx, rel);
           let put: Awaited<ReturnType<typeof putBackOverwritten>>;
           try {
             put = await putBackOverwritten(ctx.repoPath, rel, {
