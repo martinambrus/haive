@@ -1,5 +1,9 @@
 import type { FormSchema } from '@haive/shared';
-import { parseStepId, PROMPT_STEP_DRAFTABLE_KEYS } from '@haive/shared/modularity';
+import {
+  parseStepId,
+  PROMPT_STEP_DRAFTABLE_KEYS,
+  rewriteStepTokens,
+} from '@haive/shared/modularity';
 import type { FormValues } from '@/components/form-validation';
 import type { PromptSteps } from './prompt-step-editing';
 
@@ -11,15 +15,12 @@ export interface PendingReplacements {
   added: string[];
   /** The preset answers each removed step held, by its slug. */
   presets: Presets;
-  /** Kept slugs that took another step's template, with what each side held at that load. */
-  moved?: Record<string, Move>;
-}
-
-interface Move {
-  /** The slug's own template before it took another's; its return ends the question. */
-  was: string;
-  answers?: Record<string, unknown>;
-  sources: { from: string; step: Step; answers?: Record<string, unknown> }[];
+  /** The text each step read before the loads: its settings belong to that text. */
+  texts?: Record<string, string>;
+  /** The preset answers each step holds, by its slug. */
+  held?: Presets;
+  /** The steps whose text each kept slug was seen to take. */
+  moved?: Record<string, string[]>;
 }
 
 export interface ReplacementQuestion {
@@ -84,6 +85,21 @@ const fingerprint = (step: Step, answers: Record<string, unknown> | undefined): 
     hasAnswers(answers) ? answers : null,
   ]);
 
+/** A step's text without the type slug in its step quotes, which a renamed type rewrites. */
+const textOf = (step: Step): string =>
+  rewriteStepTokens(step.template.trim(), (id) => {
+    const parsed = parseStepId(id);
+    return parsed?.kind === 'custom' ? `custom._.${parsed.stepSlug}` : null;
+  });
+
+/** What the step named `slug` holds: a dropped one, what it held when it went. */
+function heldBy(pending: PendingReplacements, steps: PromptSteps, slug: string) {
+  const gone = own(pending.removed, slug);
+  return gone
+    ? { step: gone, answers: own(pending.presets, slug) }
+    : { step: own(steps, slug), answers: own(pending.held ?? {}, slug) };
+}
+
 /** `taken` holds the answers a step took over from another, `saved` those of the stored type. */
 export function pendingReplacements(
   before: PromptSteps,
@@ -105,43 +121,36 @@ export function pendingReplacements(
   const added = [...new Set([...(earlier?.added ?? []), ...fresh])].filter((slug) =>
     Object.hasOwn(after, slug),
   );
-  const moved = new Map(Object.entries(earlier?.moved ?? {}));
-  for (const slug of moved.keys()) {
-    if (!Object.hasOwn(after, slug)) moved.delete(slug);
+  const texts = new Map(Object.entries(earlier?.texts ?? {}));
+  for (const [slug, step] of Object.entries(before)) {
+    if (!texts.has(slug)) texts.set(slug, textOf(step));
   }
-  const answersOf = (slug: string) => own(taken, slug) ?? own(saved, slug);
-  const had = new Set([...Object.keys(before), ...removed.keys()]);
+  const held = [...Object.keys(before), ...Object.keys(after)].flatMap(
+    (slug): [string, Record<string, unknown>][] => {
+      const answers = own(taken, slug) ?? own(saved, slug);
+      return answers === undefined ? [] : [[slug, answers]];
+    },
+  );
+  const moved = new Map(Object.entries(earlier?.moved ?? {}));
   for (const [slug, step] of Object.entries(after)) {
     const previous = own(before, slug);
-    const template = step.template.trim();
-    if (!previous || previous.template.trim() === template) continue;
-    if (moved.get(slug)?.was === template) {
-      moved.delete(slug);
-      continue;
-    }
-    if (template === '' || added.includes(slug)) continue;
-    const sources = [...had].flatMap((from): Move['sources'] => {
-      if (from === slug) return [];
-      const live = own(before, from);
-      const gone = removed.get(from);
-      const matches = (s: Step | undefined) => s?.template.trim() === template;
-      if (!matches(live) && !matches(gone)) return [];
-      if (matches(live) && Object.hasOwn(after, from)) {
-        return [{ from, step: live!, answers: answersOf(from) }];
-      }
-      return gone ? [{ from, step: gone, answers: presets.get(from) }] : [];
+    const text = textOf(step);
+    if (!previous || textOf(previous) === text || text === '') continue;
+    const sources = [...new Set([...texts.keys(), ...removed.keys()])].filter((from) => {
+      if (from === slug || !(Object.hasOwn(after, from) || removed.has(from))) return false;
+      const known = [own(before, from), removed.get(from)].flatMap((s) => (s ? [textOf(s)] : []));
+      return texts.get(from) === text || known.includes(text);
     });
     // A later edit that matches no step keeps what was seen: the move still happened.
-    if (sources.length > 0) {
-      const was = moved.get(slug)?.was ?? previous.template.trim();
-      moved.set(slug, { was, answers: answersOf(slug), sources });
-    }
+    if (sources.length > 0) moved.set(slug, sources);
   }
   if (removed.size === 0 && moved.size === 0) return null;
   return {
     removed: Object.fromEntries(removed),
     added: removed.size > 0 ? added : [],
     presets: Object.fromEntries(presets),
+    texts: Object.fromEntries(texts),
+    held: Object.fromEntries(held),
     ...(moved.size > 0 ? { moved: Object.fromEntries(moved) } : {}),
   };
 }
@@ -157,21 +166,23 @@ export function replacementQuestion(
     const settings = settingNames(step, own(pending.presets, slug));
     return settings.length > 0 ? [{ slug, settings }] : [];
   });
-  const moved = Object.entries(pending.moved ?? {}).flatMap(([slug, { answers, sources }]) => {
+  const moved = Object.entries(pending.moved ?? {}).flatMap(([slug, from]) => {
     const step = own(steps, slug);
-    if (!step) return [];
+    // With its own text back, its settings are where they belong.
+    if (!step || textOf(step) === own(pending.texts ?? {}, slug)) return [];
+    const answers = own(pending.held ?? {}, slug);
     const mine = fingerprint(step, answers);
-    const differing = sources
-      .filter((source) => fingerprint(source.step, source.answers) !== mine)
-      .map((source) => ({
-        slug: source.from,
-        settings: settingNames(source.step, source.answers),
-      }));
-    return differing.length > 0
-      ? [{ slug, own: settingNames(step, answers), sources: differing }]
-      : [];
+    const sources = from.flatMap((source) => {
+      const theirs = heldBy(pending, steps, source);
+      return theirs.step && fingerprint(theirs.step, theirs.answers) !== mine
+        ? [{ slug: source, settings: settingNames(theirs.step, theirs.answers) }]
+        : [];
+    });
+    return sources.length > 0 ? [{ slug, own: settingNames(step, answers), sources }] : [];
   });
-  const offered = candidates.length > 0 ? added : [];
+  // A slug asked about its text is not asked again as a new step.
+  const offered =
+    candidates.length > 0 ? added.filter((slug) => !moved.some((m) => m.slug === slug)) : [];
   if (offered.length === 0 && moved.length === 0) return null;
   return { added: offered, candidates, ...(moved.length > 0 ? { moved } : {}) };
 }
@@ -260,19 +271,21 @@ export function applyReplacements(
   pending: PendingReplacements,
   replacements: ReadonlyMap<string, string>,
 ): { promptSteps: PromptSteps; taken: Presets } {
-  const movedFrom = (slug: string, from: string) =>
-    own(pending.moved ?? {}, slug)?.sources.find((source) => source.from === from);
+  const movedOnto = (slug: string, from: string) =>
+    own(pending.moved ?? {}, slug)?.includes(from) ?? false;
   const steps = Object.entries(promptSteps).map(([slug, step]): [string, Step] => {
     const old = replacements.get(slug);
     if (old === undefined) return [slug, step];
-    const move = movedFrom(slug, old);
-    if (move) return [slug, swapSettings(step, move.step)];
+    if (movedOnto(slug, old)) {
+      // Read from the steps as they were, so that two swapped slugs swap.
+      const theirs = heldBy(pending, promptSteps, old).step;
+      return [slug, theirs ? swapSettings(step, theirs) : step];
+    }
     const source = own(pending.removed, old);
     return [slug, source ? carrySettings(step, source) : step];
   });
   const answered = [...replacements].flatMap(([slug, old]): [string, Record<string, unknown>][] => {
-    const move = movedFrom(slug, old);
-    if (move) return [[slug, move.answers ?? {}]];
+    if (movedOnto(slug, old)) return [[slug, heldBy(pending, promptSteps, old).answers ?? {}]];
     const answers = own(pending.presets, old);
     return answers === undefined ? [] : [[slug, answers]];
   });
@@ -297,6 +310,11 @@ export function answeredReplacements(
     presets: Object.fromEntries(
       Object.entries(pending.presets).filter(([slug]) => !used.has(slug)),
     ),
+    // What an answered step holds now is its own, so the next load reads it afresh.
+    texts: Object.fromEntries(
+      Object.entries(pending.texts ?? {}).filter(([slug]) => !asked.includes(slug)),
+    ),
+    held: pending.held,
     ...(moved.length > 0 ? { moved: Object.fromEntries(moved) } : {}),
   };
 }

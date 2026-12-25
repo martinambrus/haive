@@ -196,12 +196,15 @@ describe('a step moved onto a kept slug', () => {
   const onto = steps(step('b', { template: ' A\n', agentPool: '*' }));
   const saved = { a: { n: 1 }, b: { n: 2 } };
   const movedOnto = () => pendingReplacements(steps(a, b), onto, {}, saved)!;
+  const fieldsOf = (pending: ReturnType<typeof movedOnto> | null, listed: PromptSteps) =>
+    replacementQuestion(pending!, listed)?.moved?.map((m) => [
+      m.slug,
+      m.sources.map((source) => source.slug),
+    ]);
 
-  it('is noticed with what both held at that load', () => {
+  it('is noticed', () => {
     const pending = movedOnto();
-    expect(pending.moved).toEqual({
-      b: { was: 'B', answers: { n: 2 }, sources: [{ from: 'a', step: a, answers: { n: 1 } }] },
-    });
+    expect(pending.moved).toEqual({ b: ['a'] });
     expect(pending.added).toEqual([]);
   });
 
@@ -218,23 +221,119 @@ describe('a step moved onto a kept slug', () => {
     ).toBeNull();
   });
 
-  it('is kept through later text, and dropped with the step or when its own text is back', () => {
-    const first = movedOnto();
-    expect(pendingReplacements(onto, onto, {}, {}, first)?.moved).toEqual(first.moved);
-    expect(pendingReplacements(onto, {}, {}, {}, first)?.moved).toBeUndefined();
-    const rewritten = steps(step('b', { template: 'A, and count them' }));
-    expect(pendingReplacements(onto, rewritten, {}, {}, first)?.moved).toEqual(first.moved);
-    const back = steps(step('b', { template: 'B' }));
-    expect(pendingReplacements(onto, back, {}, {}, first)?.moved).toBeUndefined();
+  it('is asked through later text, until the step is gone or its own text is back', () => {
+    const later = steps(step('b', { template: 'A, and count them', agentPool: '*' }));
+    const next = pendingReplacements(onto, later, {}, {}, movedOnto())!;
+    expect(fieldsOf(next, later)).toEqual([['b', ['a']]]);
+    expect(replacementQuestion(next, {})).toBeNull();
+    const back = steps(step('b', { template: 'B', agentPool: '*' }));
+    expect(replacementQuestion(movedOnto(), back)).toBeNull();
   });
 
-  it('leaves a new slug to the replaced-step question when its text changes later', () => {
+  it('asks a slug that was removed by hand and drafted again only once', () => {
+    const pending = pendingReplacements({}, onto, {}, saved, movedOnto())!;
+    const question = replacementQuestion(pending, onto)!;
+    expect(question.added).toEqual([]);
+    expect(question.moved?.map((m) => m.slug)).toEqual(['b']);
+  });
+
+  it('notices a swap that two loads make', () => {
+    const half = steps(step('a', { template: 'new', description: 'of a' }), onto.b!);
+    const first = pendingReplacements(steps(a, b), half, {}, saved)!;
+    const whole = steps(step('a', { template: 'B', description: 'of a' }), onto.b!);
+    const next = pendingReplacements(half, whole, {}, saved, first);
+    expect(fieldsOf(next, whole)).toEqual([
+      ['b', ['a']],
+      ['a', ['b']],
+    ]);
+  });
+
+  it('notices it on a slug an earlier load brought in', () => {
+    const x = step('x', { template: 'X' });
+    const first = steps(a, step('c', { template: 'new' }));
+    const pending = pendingReplacements(steps(a, x), first, {}, {})!;
+    const then = steps(step('a', { template: 'other', description: 'of a' }), {
+      ...step('c', { template: 'A' }),
+    });
+    const next = pendingReplacements(first, then, {}, {}, pending);
+    expect(fieldsOf(next, then)).toEqual([['c', ['a']]]);
+    expect(replacementQuestion(next!, then)!.added).toEqual([]);
+  });
+
+  it('matches a step quote across a changed type slug', () => {
+    const quoting = (type: string) => `Read {{step:custom.${type}.z}}`;
+    const before = steps(step('a', { template: quoting('old'), description: 'of a' }), b);
+    const after = steps(step('b', { template: quoting('new'), agentPool: '*' }));
+    expect(pendingReplacements(before, after, {}, {})?.moved).toEqual({ b: ['a'] });
+  });
+
+  it('offers and hands over what a listed source holds when the choice is made', () => {
+    const swapped = steps(
+      step('a', { template: 'B', description: 'of a' }),
+      step('b', { template: 'A', agentPool: '*' }),
+    );
+    const pending = pendingReplacements(steps(a, b), swapped, {}, {})!;
+    const edited = steps(
+      step('a', { template: 'B', description: 'of a', judgesChange: true }),
+      swapped.b!,
+    );
+    const offered = replacementQuestion(pending, edited)!.moved!;
+    expect(offered.find((m) => m.slug === 'b')!.sources[0]!.settings).toEqual([
+      'description',
+      'Judges the change',
+    ]);
+    const next = applyReplacements(
+      { promptSteps: edited, taken: {} },
+      pending,
+      new Map([
+        ['b', 'a'],
+        ['a', 'b'],
+      ]),
+    );
+    expect(next.promptSteps.b?.judgesChange).toBe(true);
+    expect(next.promptSteps.a?.agentPool).toBe('*');
+    expect(next.promptSteps.a).not.toHaveProperty('judgesChange');
+  });
+
+  it('offers what a dropped step held even when its slug comes back bare', () => {
+    const back = steps(step('a', { template: 'C' }), onto.b!);
+    const next = pendingReplacements(onto, back, {}, saved, movedOnto())!;
+    expect(replacementQuestion(next, back)!.moved![0]!.sources[0]!.settings).toEqual([
+      'description',
+      'preset answers',
+    ]);
+  });
+
+  it('notices a text a step got on an earlier load', () => {
     const x = step('x', { template: 'X', description: 'of x' });
-    const added = steps(step('c', { template: 'new' }));
-    const first = pendingReplacements(steps(x), added, {}, {})!;
-    const next = pendingReplacements(added, steps(step('c', { template: 'X' })), {}, {}, first)!;
-    expect(next.moved).toBeUndefined();
-    expect(next.added).toEqual(['c']);
+    const edited = steps(step('a', { template: 'A2', description: 'of a' }), b);
+    const pending = pendingReplacements(steps(a, b, x), edited, {}, {})!;
+    const copied = steps(edited.a!, step('b', { template: 'A2', agentPool: '*' }));
+    expect(pendingReplacements(edited, copied, {}, {}, pending)?.moved).toEqual({ b: ['a'] });
+  });
+
+  it('reads an answered step afresh on the next load', () => {
+    const x = step('x', { template: 'X', description: 'of x' });
+    const swapped = steps(
+      step('a', { template: 'B', description: 'of a' }),
+      step('b', { template: 'A', agentPool: '*' }),
+    );
+    const pending = pendingReplacements(steps(a, b, x), swapped, {}, {})!;
+    const choice = new Map([
+      ['b', 'a'],
+      ['a', 'b'],
+    ]);
+    const done = applyReplacements({ promptSteps: swapped, taken: {} }, pending, choice);
+    const left = answeredReplacements(pending, ['b', 'a'], choice)!;
+    const undone = steps(
+      { ...done.promptSteps.a!, template: 'A' },
+      { ...done.promptSteps.b!, template: 'B' },
+    );
+    const next = pendingReplacements(done.promptSteps, undone, done.taken, {}, left)!;
+    expect(fieldsOf(next, undone)).toEqual([
+      ['a', ['b']],
+      ['b', ['a']],
+    ]);
   });
 
   it('remembers no new slug while nothing is removed', () => {
@@ -248,8 +347,7 @@ describe('a step moved onto a kept slug', () => {
   });
 
   it('asks only about sources that differ, and names the settings', () => {
-    const pending = movedOnto();
-    const question = replacementQuestion(pending, onto)!;
+    const question = replacementQuestion(movedOnto(), onto)!;
     expect(question).toEqual({
       added: [],
       candidates: [{ slug: 'a', settings: ['description', 'preset answers'] }],
@@ -276,11 +374,13 @@ describe('a step moved onto a kept slug', () => {
       ],
     });
     const same = {
-      b: { was: 'B', answers: { n: 1 }, sources: [{ from: 'a', step: b, answers: { n: 1 } }] },
+      removed: steps(a),
+      added: [],
+      presets: {},
+      moved: { b: ['a'] },
     };
-    expect(
-      replacementQuestion({ removed: {}, added: [], presets: {}, moved: same }, onto),
-    ).toBeNull();
+    const alike = steps(step('b', { template: 'A', description: 'of a' }));
+    expect(replacementQuestion(same, alike)).toBeNull();
   });
 
   it('labels a bare side "none", several sources, and both kinds of question', () => {
