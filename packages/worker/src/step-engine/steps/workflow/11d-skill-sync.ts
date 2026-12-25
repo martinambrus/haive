@@ -587,6 +587,7 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
     // Rebuild the README index from the current on-disk set so it reflects adds/removes.
     const indexRemovedDirs: string[] = [];
     const keptReadmeDirs: string[] = [];
+    const wroteReadmeDirs: string[] = [];
     const knownReadmes = () => loadHaiveReadmeHashes(ctx.db, ctx.taskId);
     if (generated.length > 0 || removed.length > 0) {
       for (const dir of targetDirs) {
@@ -608,10 +609,11 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         await writeFileNoFollow(wa.anchor, readmeRel, readme, {
           createParents: true,
         });
+        wroteReadmeDirs.push(dir);
       }
     }
 
-    // Self-commit the skill dirs onto the feature branch (the learning form already gated
+    // Self-commit what this apply wrote or removed onto the feature branch (the learning form already gated
     // this, so no separate confirmation). Mirrors 11b-kb-commit; a separate commit from the
     // KB one keeps 11b's KB-scoped gating untouched.
     let committed = false;
@@ -629,8 +631,27 @@ export const skillSyncStep: StepDefinition<SkillSyncDetect, SkillSyncApply> = {
         // whatever it points at, or fail, depending on where that lands.
         // A refused probe is not absence and must never fall back to path-based Git.
         const entry = await lstatNoFollow(wa.anchor, `${wa.prefix}${dir}`, { strict: true });
-        if (!entry) absent.push(dir);
-        else if (entry.kind === 'directory') present.push(dir);
+        if (entry && entry.kind !== 'directory') continue;
+        // Never the directory itself: a person's uncommitted skill or README is not this commit's.
+        const wrote = generated.map((id) => `${dir}/${id}`);
+        if (wroteReadmeDirs.includes(dir)) wrote.push(`${dir}/README.md`);
+        for (const rel of wrote) {
+          // `commit --only` refuses a path git knows nothing of, as an ignored one is.
+          const status = await gitRun(worktree, [
+            'status',
+            '--porcelain',
+            '-z',
+            '-uall',
+            '--',
+            rel,
+          ]);
+          if (status.code !== 0) {
+            throw new Error(`git status read failed: ${status.stderr || status.stdout}`);
+          }
+          if (status.stdout.length > 0) present.push(rel);
+        }
+        absent.push(...removed.map((id) => `${dir}/${id}`));
+        if (indexRemovedDirs.includes(dir)) absent.push(`${dir}/README.md`);
       }
       const scope = await gitStageScopedPaths(worktree, present, absent);
       if (scope.length > 0) {

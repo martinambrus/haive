@@ -105,13 +105,14 @@ describe.each(sites)('%s commit decisions', (site) => {
           },
         });
       case 'skill sync':
-        // Repeating an approved removal leaves the surviving skill and its index unchanged.
+        // Repeating an approved removal leaves the surviving skill and its index unchanged. A
+        // skill still on disk has no record here, so only one already deleted is removed.
         return skillSyncStep.apply(ctx, {
           ...common,
           detected: {
             worktreePath: repo,
             targets: [],
-            removals: ['already-removed'],
+            removals: ['already-removed', 'old', 'gone', 'kept'],
             skillTargetDirs,
             framework: 'general',
             language: 'typescript',
@@ -153,6 +154,11 @@ describe.each(sites)('%s commit decisions', (site) => {
       '---\nname: kept\ndescription: kept skill\n---\n\n# Kept\n\nA surviving skill.\n',
       { createParents: true },
     );
+    if (site === 'skill sync') {
+      await writeFileNoFollow(repo, '.claude/skills/old/SKILL.md', 'retired skill\n', {
+        createParents: true,
+      });
+    }
     await command(repo, ['add', '-A']);
     await command(repo, ['commit', '-qm', 'base']);
     if (site === 'skill sync') await apply(); // Materialise and commit the stable README index.
@@ -170,11 +176,21 @@ describe.each(sites)('%s commit decisions', (site) => {
     await rm(repo, { recursive: true, force: true });
   });
 
+  /** The uncommitted change the site itself made: 11d commits only what it wrote or removed. */
+  const ownFile = () =>
+    site === 'knowledge trees'
+      ? `${KB_DIR}/entry.md`
+      : site === 'skill sync'
+        ? '.claude/skills/old/SKILL.md'
+        : 'README.md';
+  const ownChange = () =>
+    site === 'skill sync'
+      ? rm(path.join(repo, '.claude/skills/old'), { recursive: true })
+      : writeFileNoFollow(repo, ownFile(), 'changed\n');
+
   if (site === 'knowledge trees' || site === 'skill sync') {
     it('scoped control: leaves an outside staged file out of the commit and staged afterwards', async () => {
-      const ownFile =
-        site === 'knowledge trees' ? `${KB_DIR}/entry.md` : '.claude/skills/kept/SKILL.md';
-      await writeFileNoFollow(repo, ownFile, 'changed\n');
+      await ownChange();
       await writeFileNoFollow(repo, 'README.md', 'personal staged work\n');
       await command(repo, ['add', '--', 'README.md']);
       await writeFileNoFollow(repo, 'README.md', 'personal unstaged work\n');
@@ -186,7 +202,11 @@ describe.each(sites)('%s commit decisions', (site) => {
       expect(await command(repo, ['diff', '--cached', '--name-only'])).toBe('README.md');
       expect(await command(repo, ['show', ':README.md'])).toBe('personal staged work');
       expect(await command(repo, ['diff', '--name-only'])).toBe('README.md');
-      expect(await command(repo, ['show', `HEAD:${ownFile}`])).toBe('changed');
+      if (site === 'skill sync') {
+        expect(await command(repo, ['ls-tree', '--name-only', 'HEAD', '--', ownFile()])).toBe('');
+      } else {
+        expect(await command(repo, ['show', `HEAD:${ownFile()}`])).toBe('changed');
+      }
     });
 
     it.each([
@@ -198,7 +218,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       'commits a deleted owned root with staged=$staged and survivingEdit=$survivingEdit',
       async ({ staged, survivingEdit }) => {
         const removedRoot = site === 'knowledge trees' ? LEARNINGS_DIR : '.gemini/skills';
-        const removedFile = `${removedRoot}/old/SKILL.md`;
+        const removedFile = `${removedRoot}/gone/SKILL.md`;
         const survivingFile =
           site === 'knowledge trees' ? `${KB_DIR}/entry.md` : '.claude/skills/kept/SKILL.md';
         await writeFileNoFollow(repo, removedFile, 'old owned content\n', { createParents: true });
@@ -220,8 +240,12 @@ describe.each(sites)('%s commit decisions', (site) => {
         expect(await command(repo, ['show', 'HEAD:README.md'])).toBe('base');
         expect(await command(repo, ['show', ':README.md'])).toBe('personal staged work');
         expect(await command(repo, ['diff', '--cached', '--name-only'])).toBe('README.md');
-        expect(await command(repo, ['diff', '--name-only'])).toBe('README.md');
-        if (survivingEdit)
+        // A skill edit 11d did not make stays uncommitted.
+        const theirEdit = site === 'skill sync' && survivingEdit;
+        expect(await command(repo, ['diff', '--name-only'])).toBe(
+          theirEdit ? `${survivingFile}\nREADME.md` : 'README.md',
+        );
+        if (survivingEdit && !theirEdit)
           expect(await command(repo, ['show', `HEAD:${survivingFile}`])).toBe('changed');
         const head = await command(repo, ['rev-parse', 'HEAD']);
         expect(await apply()).toMatchObject({ committed: false, commitSha: null });
@@ -280,9 +304,7 @@ describe.each(sites)('%s commit decisions', (site) => {
     });
 
     it.each([128])('rejects a failed merge read even with scoped changes: %i', async (code) => {
-      const ownFile =
-        site === 'knowledge trees' ? `${KB_DIR}/entry.md` : '.claude/skills/kept/SKILL.md';
-      await writeFileNoFollow(repo, ownFile, 'changed\n');
+      await ownChange();
       control.result.mockImplementation((_cwd: string, args: string[]) =>
         args[0] === 'rev-parse' && args.includes('MERGE_HEAD')
           ? { code, stdout: '', stderr: 'opaque diagnostic' }
@@ -301,7 +323,9 @@ describe.each(sites)('%s commit decisions', (site) => {
       const head = await command(repo, ['rev-parse', 'HEAD']);
       await command(repo, ['merge', '--no-commit', '--no-ff', 'side']);
 
-      await expect(apply()).rejects.toThrow(/open merge/);
+      // 11d has nothing of its own here, so it neither commits nor has a commit to refuse.
+      if (site === 'skill sync') expect(await apply()).toMatchObject({ committed: false });
+      else await expect(apply()).rejects.toThrow(/open merge/);
 
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
       expect(await command(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(side);
@@ -410,7 +434,8 @@ describe.each(sites)('%s commit decisions', (site) => {
             ),
         ).toBe(false);
       }
-      if (site === 'skill sync') expect(out).toMatchObject({ removed: ['already-removed'] });
+      if (site === 'skill sync')
+        expect(out).toMatchObject({ removed: ['already-removed', 'gone'] });
       expect(writes).toEqual([]);
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
     },
@@ -456,6 +481,7 @@ describe.each(sites)('%s commit decisions', (site) => {
     'rejects a failed merge read with code %i',
     async (code) => {
       if (site === 'run-app') await writeFileNoFollow(repo, 'README.md', 'session edits\n');
+      if (site === 'skill sync') await ownChange();
       const head = await command(repo, ['rev-parse', 'HEAD']);
       control.result.mockImplementation(
         (_cwd: string, args: string[]): GitRunResult | undefined => {
@@ -477,13 +503,7 @@ describe.each(sites)('%s commit decisions', (site) => {
 
   it.each(['branch', 'tag'])('a %s named MERGE_HEAD does not stand for a merge', async (kind) => {
     await command(repo, [kind, 'MERGE_HEAD']);
-    const file =
-      site === 'knowledge trees'
-        ? `${KB_DIR}/entry.md`
-        : site === 'skill sync'
-          ? '.claude/skills/kept/SKILL.md'
-          : 'README.md';
-    if (site !== 'gate 3') await writeFileNoFollow(repo, file, 'changed\n');
+    if (site !== 'gate 3') await ownChange();
     const head = await command(repo, ['rev-parse', 'HEAD']);
 
     const out = await apply();
@@ -503,13 +523,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       const stopped = await realGitRun(repo, ['rebase', '-x', 'false', 'HEAD~1'], identity);
       expect(stopped.code).not.toBe(0);
       const head = await command(repo, ['rev-parse', 'HEAD']);
-      const file =
-        site === 'knowledge trees'
-          ? `${KB_DIR}/entry.md`
-          : site === 'skill sync'
-            ? '.claude/skills/kept/SKILL.md'
-            : 'README.md';
-      await writeFileNoFollow(repo, file, 'changed\n');
+      await ownChange();
 
       await expect(apply()).rejects.toThrow(/open rebase/);
 
@@ -520,13 +534,7 @@ describe.each(sites)('%s commit decisions', (site) => {
   }
 
   it('rejects a real commit failure even when its output mentions nothing to commit', async () => {
-    const file =
-      site === 'knowledge trees'
-        ? `${KB_DIR}/entry.md`
-        : site === 'skill sync'
-          ? '.claude/skills/kept/SKILL.md'
-          : 'README.md';
-    await writeFileNoFollow(repo, file, 'changed\n');
+    await ownChange();
     control.result.mockImplementation((_cwd: string, args: string[]) =>
       args[0] === (site === 'run-app' ? 'commit-tree' : 'commit')
         ? { code: 128, stdout: '', stderr: 'fatal: nothing to commit is not the failure here' }

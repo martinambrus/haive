@@ -367,6 +367,89 @@ describe('skillSyncStep.apply', () => {
   });
 });
 
+describe('skillSyncStep.apply commit scope (T942)', () => {
+  let repo: string;
+  beforeEach(async () => {
+    repo = await mkdtemp(path.join(os.tmpdir(), 'skill-sync-scope-'));
+  });
+  afterEach(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  const git = async (cwd: string, ...args: string[]) =>
+    (
+      await execFileP('git', [
+        '-C',
+        cwd,
+        '-c',
+        'user.name=T',
+        '-c',
+        'user.email=t@haive.local',
+        ...args,
+      ])
+    ).stdout;
+
+  it('commits only what it wrote or removed, never a person’s skill or README edit', async () => {
+    const main = path.join(repo, 'main');
+    await mkdir(main);
+    await git(main, 'init', '-q');
+    const md = (id: string) => `---\nname: ${id}\ndescription: ${id}\n---\n\n# ${id}\n`;
+    await writeSkillDir(main, '.claude/skills', 'mine', md('mine'));
+    await writeSkillDir(main, '.claude/skills', 'gone', md('gone'));
+    await writeFile(path.join(main, '.claude/skills/README.md'), '# Ours\n');
+    await git(main, 'add', '-A');
+    await git(main, 'commit', '-qm', 'base');
+    const worktree = path.join(main, '.haive/worktrees/wt');
+    await git(main, 'worktree', 'add', '-q', worktree);
+    await writeFile(path.join(worktree, '.claude/skills/mine/SKILL.md'), '# edited by me\n');
+    await writeFile(path.join(worktree, '.claude/skills/mine/NOTES.md'), 'untracked\n');
+    await writeFile(path.join(worktree, '.claude/skills/README.md'), '# Ours, edited\n');
+    const fake = newDb();
+    fake.insert(schema.taskEvents, {
+      taskId: TASK_ID,
+      eventType: SKILL_WRITES_EVENT,
+      payload: {
+        dirs: ['.claude/skills'],
+        id: 'gone',
+        slugs: [],
+        skillHash: sha256Hex(normalizeContent(md('gone'))),
+      },
+    });
+
+    const out = (await skillSyncStep.apply(
+      ctxFor({ db: fake.db as unknown as StepContext['db'] }),
+      {
+        detected: detectStub({
+          worktreePath: worktree,
+          targets: [newTarget('boat-sync', 'Boat Catalogue Sync')],
+          removals: ['gone'],
+          skillTargetDirs: ['.claude/skills'],
+        }),
+        formValues: {},
+        agentMiningResults: [miningResult('boat-sync', skillJson('boat-sync'))],
+        iteration: 0,
+        previousIterations: [],
+      } as unknown as Parameters<typeof skillSyncStep.apply>[1],
+    )) as { committed: boolean };
+
+    expect(out.committed).toBe(true);
+    const names = await git(worktree, 'show', '--no-renames', '--name-status', '--format=', 'HEAD');
+    expect(names.trim().split('\n').sort()).toEqual([
+      'A\t.claude/skills/boat-sync/SKILL.md',
+      'A\t.claude/skills/boat-sync/sub-skills/alpha.md',
+      'A\t.claude/skills/boat-sync/sub-skills/beta.md',
+      'A\t.claude/skills/boat-sync/sub-skills/gamma.md',
+      'D\t.claude/skills/gone/SKILL.md',
+    ]);
+    const status = await git(worktree, 'status', '--porcelain', '-uall');
+    expect(status.trimEnd().split('\n').sort()).toEqual([
+      ' M .claude/skills/README.md',
+      ' M .claude/skills/mine/SKILL.md',
+      '?? .claude/skills/mine/NOTES.md',
+    ]);
+  });
+});
+
 describe('skillSyncStep.shouldRun', () => {
   const dbForLearning = (output: unknown): StepContext['db'] =>
     ({
