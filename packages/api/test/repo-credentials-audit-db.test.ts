@@ -24,7 +24,7 @@ vi.mock('@haive/shared', async (importOriginal) => ({
   },
 }));
 
-import { generateEncryptionKey, secretsService } from '@haive/shared';
+import { encryptDek, generateDek, generateEncryptionKey, secretsService } from '@haive/shared';
 import { ACCESS_COOKIE } from '../src/auth/cookies.js';
 import { signAccessToken } from '../src/auth/jwt.js';
 import { createApiApp } from '../src/index.js';
@@ -53,6 +53,7 @@ describe.skipIf(!url)(
     let app: ReturnType<typeof createApiApp>;
     let userId: string;
     let cookie: string;
+    let kek: string;
 
     const send = (method: string, path: string, body?: unknown) =>
       app.request(path, {
@@ -86,7 +87,8 @@ describe.skipIf(!url)(
           host: 'git.example.com',
           usernameEncrypted: 'x',
           secretEncrypted: 'x',
-          encryptedDek: 'x',
+          // A real wrapped DEK: an edit that types a new secret encrypts it with this.
+          encryptedDek: encryptDek(generateDek(), kek),
         })
         .returning({ id: schema.repoCredentials.id });
       return row!.id;
@@ -112,7 +114,8 @@ describe.skipIf(!url)(
 
     beforeEach(async () => {
       vi.spyOn(secretsService, 'getJwtSecret').mockResolvedValue('cd'.repeat(32));
-      vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(generateEncryptionKey());
+      kek = generateEncryptionKey();
+      vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(kek);
       const [user] = await db
         .insert(schema.users)
         .values({
@@ -169,6 +172,7 @@ describe.skipIf(!url)(
       const res = await send('PUT', `/repo-credentials/${id}`, {
         label: 'changed',
         host: 'git2.example.com',
+        secret: 'secret-for-git2',
       });
       expect(res.status).toBe(500);
       expect(await credentialRow(id)).toEqual(before);
@@ -181,6 +185,7 @@ describe.skipIf(!url)(
       const res = await send('PUT', `/repo-credentials/${id}`, {
         label: 'changed',
         host: 'git2.example.com',
+        secret: 'secret-for-git2',
       });
       expect(res.status).toBe(200);
       expect(await credentialRow(id)).toMatchObject({ label: 'changed', host: 'git2.example.com' });

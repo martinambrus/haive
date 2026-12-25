@@ -10,8 +10,9 @@ import {
   emailSchema,
   forgeProviderSchema,
   secretsService,
+  sendsSecretElsewhere,
 } from '@haive/shared';
-import { apiBaseFits, credentialForgeProvider } from '@haive/shared/forge';
+import { apiBaseFits, credentialDestinations, credentialForgeProvider } from '@haive/shared/forge';
 import { getIntegrationProvider } from '@haive/shared/integrations';
 import { getDb } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -341,6 +342,20 @@ repoCredentialsRoutes.put('/:id', async (c) => {
           'credential-backs-connection',
         );
       }
+    }
+
+    // The stored secret was entered for where it goes now: a move needs it typed again.
+    const after = credentialDestinations({
+      host: body.host,
+      provider: body.provider ?? existing.provider,
+      apiBaseUrl: body.apiBaseUrl ?? existing.apiBaseUrl,
+    });
+    if (newSecret === null && sendsSecretElsewhere(credentialDestinations(existing), after)) {
+      throw new HttpError(
+        400,
+        'This edit would send the stored secret to another host, so enter the secret again',
+        'credential-secret-origin',
+      );
     }
 
     if (masterKek !== null) {

@@ -671,7 +671,9 @@ bases of credentials already stored, `api-auth.md`). A set
 API base must be `https:`, carry no user or password, contain no `?` or `#` (endpoint paths are
 appended to the stored text), and sit on the credential's host (port included) or on the host of the
 forge's default API base (api.github.com, api.bitbucket.org). An edit reads, checks and writes under
-the row's lock, judging the value that will be stored against the new host. An edit also refuses a
+the row's lock, judging the value that will be stored against the new host. An edit that would send
+the stored secret somewhere it did not go (the host, or the API base in use, by scheme, host and
+port; `credentialDestinations`) must type the secret again, else 400 `credential-secret-origin`. An edit also refuses a
 host or forge change while a connection backs the credential (409 `credential-backs-connection`; see
 A forge account is a Git credential). A plain-http self-hosted forge therefore cannot be given an
 http API base, and its default base is https, so its pull-request calls cannot reach it. The rule

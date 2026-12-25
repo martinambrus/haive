@@ -343,6 +343,7 @@ describe.skipIf(!url)('editing a Git credential a connection points at, on Postg
         label: 'before',
         host: 'ghe.example.com',
         provider: 'github',
+        secret: 'ghe-secret',
       });
       expect(moved.status).toBe(200);
       expect(await credentialRow(plain.id)).toMatchObject({
@@ -584,6 +585,7 @@ describe.skipIf(!url)('editing a Git credential a connection points at, on Postg
         label: 'before',
         host: 'git.example.com',
         provider: 'gitea',
+        secret: 'gitea-secret',
       });
       expect(moved.status).toBe(200);
 
@@ -629,5 +631,54 @@ describe.skipIf(!url)('editing a Git credential a connection points at, on Postg
       },
       LOCK_TEST_TIMEOUT,
     );
+  });
+
+  describe('an edit that moves the secret to another origin', () => {
+    const secretOf = (row: CredentialRow) =>
+      decrypt(row.secretEncrypted, decryptDek(row.encryptedDek, kek));
+
+    it('is refused without the secret typed again, and changes nothing', async () => {
+      const credential = await makeCredential({ host: 'git.example.com', provider: 'gitea' });
+      for (const move of [
+        { host: 'elsewhere.example.com' },
+        // The same host, but the API calls move to api.bitbucket.org.
+        { host: 'git.example.com', provider: 'bitbucket_cloud' },
+      ]) {
+        const res = await edit(credential.id, { label: 'renamed', secret: '', ...move });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: 'credential-secret-origin' });
+      }
+      expect(await credentialRow(credential.id)).toEqual(credential);
+      expect(await auditRows('credential.update')).toEqual([]);
+    });
+
+    it('is saved with the secret typed again, which replaces the stored one', async () => {
+      const credential = await makeCredential({ host: 'git.example.com', provider: 'gitea' });
+
+      const res = await edit(credential.id, {
+        label: 'before',
+        host: 'elsewhere.example.com',
+        secret: 'their-secret',
+      });
+
+      expect(res.status).toBe(200);
+      const row = await credentialRow(credential.id);
+      expect(row.host).toBe('elsewhere.example.com');
+      expect(secretOf(row)).toBe('their-secret');
+    });
+
+    it('keeps the secret for an edit that sends it to the same places', async () => {
+      const credential = await makeCredential({ host: 'git.example.com', provider: 'gitea' });
+
+      const res = await edit(credential.id, {
+        label: 'renamed',
+        host: 'GIT.example.com',
+        provider: 'gitlab',
+        apiBaseUrl: 'https://git.example.com:443/api/v4',
+      });
+
+      expect(res.status).toBe(200);
+      expect(secretOf(await credentialRow(credential.id))).toBe('old-secret');
+    });
   });
 });
