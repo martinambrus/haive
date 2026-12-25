@@ -20,6 +20,24 @@ import { rolePin, PRODUCER, AUDIT } from '../../../../test/step-role-fixtures.js
 import type { DerivedRunPlanV2 } from '@haive/shared/modularity';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
+vi.mock('@haive/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared')>()),
+  // No ConfigService here, so the real read warns on every call and reads as off.
+  readGateSignalMode: async () => 'off',
+}));
+
+/** A `select` with no rows: the gate reads its recorded events with it, and none are recorded.
+ * createFakeDb would refuse the non-uuid task ids these mocks use. */
+const noEvents = () => () => {
+  const rows: unknown[] = [];
+  const query = Object.assign(Promise.resolve(rows), {
+    where: () => query,
+    orderBy: () => query,
+    limit: () => query,
+  });
+  return { from: () => query };
+};
+
 type StepSelector = string | { role: string };
 const selectorId = (step: StepSelector) => (typeof step === 'string' ? step : step.role);
 
@@ -958,7 +976,10 @@ describe('gate-2 similar sites', () => {
     };
     m.loadFixTestRecords.mockResolvedValueOnce(detected.fixTestRecords as never);
     await gate2VerifyApprovalStep.prepareForm!(
-      { taskId: 'task', db: {} } as never,
+      {
+        taskId: 'task',
+        db: { transaction: async (fn: (tx: unknown) => unknown) => fn({}) },
+      } as never,
       detected as never,
     );
     expect(JSON.stringify(detected)).not.toContain('-old');
@@ -1334,7 +1355,7 @@ describe('gate-2 validation row: how much of the change the validator was given'
     taskId: 'task-1',
     repoPath: '/repos/u/r',
     round: 0,
-    db: { query: { tasks: { findFirst: vi.fn(async () => null) } } },
+    db: { query: { tasks: { findFirst: vi.fn(async () => null) } }, select: noEvents() },
     logger: { info: vi.fn(), warn: vi.fn() },
   } as never;
   const passedRun = { ran: true, passed: true, command: 'pnpm run check', output: '' };
@@ -1677,7 +1698,7 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
     taskId: 'task-1',
     repoPath: '/repos/u/r',
     round: 0,
-    db: { query: { tasks: { findFirst: vi.fn(async () => null) } } },
+    db: { query: { tasks: { findFirst: vi.fn(async () => null) } }, select: noEvents() },
     logger: { info: vi.fn(), warn: vi.fn() },
   } as never;
   const passedRun = { ran: true, passed: true, command: 'pnpm run check', output: '' };
@@ -1925,7 +1946,7 @@ describe('gate-2 verification results read from 08', () => {
     taskId: 'task-1',
     repoPath: '/repos/u/r',
     round: 0,
-    db: { query: { tasks: { findFirst: vi.fn(async () => null) } } },
+    db: { query: { tasks: { findFirst: vi.fn(async () => null) } }, select: noEvents() },
     logger: { info: vi.fn(), warn: vi.fn() },
   } as never;
   const skipped = { ran: false, passed: false, command: null, output: 'skipped' };
@@ -2028,7 +2049,10 @@ describe('gate-2 verification results read from 08', () => {
       workspacePath: '/task',
       repoPath: '/task',
       round: 0,
-      db: { query: { tasks: { findFirst: async () => ({ repositoryId: null }) } } },
+      db: {
+        query: { tasks: { findFirst: async () => ({ repositoryId: null }) } },
+        select: noEvents(),
+      },
       logger: { info: vi.fn(), warn: vi.fn() },
     } as never;
     const detected = await gate2VerifyApprovalStep.detect!(context);
@@ -2080,6 +2104,7 @@ describe('gate-2 verification results read from 08', () => {
         tasks: schema.tasks,
         taskSteps: schema.taskSteps,
         reviewFindings: schema.reviewFindings,
+        taskEvents: schema.taskEvents,
       });
       fake.insert(schema.tasks, { id: taskId, ...pin });
       if (state !== 'no row')
@@ -2591,7 +2616,7 @@ describe('gate-2 shows a long validator report from both ends', () => {
     taskId: 'task-1',
     repoPath: '/repos/u/r',
     round: 0,
-    db: { query: { tasks: { findFirst: vi.fn(async () => null) } } },
+    db: { query: { tasks: { findFirst: vi.fn(async () => null) } }, select: noEvents() },
     logger: { info: vi.fn(), warn: vi.fn() },
   } as never;
 
@@ -2814,7 +2839,7 @@ describe('gate-2 says when it cuts a check output or the smoke excerpt', () => {
     taskId: 'task-1',
     repoPath: '/repos/u/r',
     round: 0,
-    db: { query: { tasks: { findFirst: vi.fn(async () => null) } } },
+    db: { query: { tasks: { findFirst: vi.fn(async () => null) } }, select: noEvents() },
     logger: { info: vi.fn(), warn: vi.fn() },
   } as never;
   const green = { ran: true, passed: true, command: 'pnpm run check', output: '' };
@@ -3065,7 +3090,7 @@ describe('check-result role compatibility bytes', () => {
         round: 1,
         repoPath: '/repos/u/r',
         logger: { info: vi.fn(), warn: vi.fn() },
-        db: { query: { tasks: { findFirst: async () => ({ type }) } } },
+        db: { query: { tasks: { findFirst: async () => ({ type }) } }, select: noEvents() },
       } as never;
       const detected = await gate2VerifyApprovalStep.detect!(ctx);
       if (name === 'test management not run') {
@@ -3110,6 +3135,7 @@ describe('check-result role compatibility bytes', () => {
               findFirst: async () => ({ stepId: '09-gate-2-verify-approval', round: 1 }),
             },
           },
+          select: noEvents(),
         },
       } as never;
       const pinned = await gate2VerifyApprovalStep.detect!(pinnedCtx);
@@ -3235,7 +3261,7 @@ describe('browser and QA role compatibility bytes', () => {
         round: 1,
         repoPath: '/repos/u/r',
         logger: { info: vi.fn(), warn: vi.fn() },
-        db: { query: { tasks: { findFirst: async () => ({ type }) } } },
+        db: { query: { tasks: { findFirst: async () => ({ type }) } }, select: noEvents() },
       } as never;
       const render = async (c: typeof ctx) => {
         const detected = await gate2VerifyApprovalStep.detect!(c);
@@ -3278,6 +3304,7 @@ describe('browser and QA role compatibility bytes', () => {
               findFirst: async () => ({ stepId: '09-gate-2-verify-approval', round: 1 }),
             },
           },
+          select: noEvents(),
         },
       } as never;
       // Gate 1.5 uses its own consumer node, with exactly the same bound QA.
