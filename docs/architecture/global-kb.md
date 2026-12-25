@@ -501,9 +501,10 @@ entries, omitted, coverage) comes from 08c, the later check, and its violations 
 both checks'; without one it is 07b's row. Gate 3 reads 07b alone.
 
 **The row says when the change moved after the last check.** Each check stores `changeFingerprint`,
-a sha256 over the change set and each changed file's bytes (read whole through fs-safe, 1 MiB at a
-time): the 07b validator (a fixer pass carries it) and 08c's peer, taken when 08c completes. A change
-of more than 20,000 files or 512 MiB has no fingerprint (`FINGERPRINT_LIMITS`), and a task cancel
+a sha256 over the change set (submodule HEAD moves included, `--ignore-submodules=none`) and what
+each changed path is: a file's bytes (read whole through fs-safe, 1 MiB at a time) and owner execute
+bit, a link's target (never followed), a nested checkout's HEAD. The 07b validator (a fixer pass
+carries it) and 08c's peer, taken when 08c completes, store it. A change of more than 20,000 files or 512 MiB has no fingerprint (`FINGERPRINT_LIMITS`), and a task cancel
 stops the read. A check whose worktree gives none stores `changeFingerprintUnread`, and its row is
 PARTIAL: "the check's change fingerprint could not be verified". A task with no worktree has nothing
 to read and stores neither. Gate 2, and gate 3 when no gate 2

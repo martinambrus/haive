@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import { lstatNoFollow, readFileNoFollow, readLinkNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readLinkNoFollow } from '@haive/shared/fs-safe';
 import { TaskCancelledError } from '@haive/shared/step';
 import {
+  FINGERPRINT_LIMITS,
   FINGERPRINT_READ_BYTES,
   readChangedFiles,
+  streamFileNoFollow,
 } from '../../../orchestrator/house-rules-dispatch.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -34,9 +36,17 @@ export function validationSnapshotDigest(snapshot: ValidationSnapshot | null): {
 type SnapshotContext = Pick<StepContext, 'db' | 'taskId'> &
   Partial<Pick<StepContext, 'throwIfCancelled'>>;
 
+interface SnapshotOptions {
+  requireComplete?: boolean;
+  /** Prefix read of a file that no longer fits the byte budget. */
+  maxFileBytes?: number;
+  /** Bytes one read hashes from whole files. */
+  maxHashBytes?: number;
+}
+
 export async function readValidationSnapshot(
   ctx: SnapshotContext,
-  options: { requireComplete?: boolean; maxFileBytes?: number } = {},
+  options: SnapshotOptions = {},
 ): Promise<ValidationSnapshot | null> {
   // Retry the complete bounded read once: a transient Git/FS failure proves no equality.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -49,7 +59,7 @@ export async function readValidationSnapshot(
 
 async function readValidationSnapshotOnce(
   ctx: SnapshotContext,
-  options: { requireComplete?: boolean; maxFileBytes?: number },
+  options: SnapshotOptions,
 ): Promise<ValidationSnapshot | null> {
   try {
     const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
@@ -59,26 +69,39 @@ async function readValidationSnapshotOnce(
       made.worktreePath,
       made.baseBranch ?? null,
       undefined,
-      options.requireComplete ? { ignoreSubmodules: 'none' } : undefined,
+      // A submodule's HEAD move that status is told to ignore is still staged by `git add -A`.
+      { ignoreSubmodules: 'none' },
     );
     if (files === null) return null;
     const { anchor, prefix } = workspaceAnchor(made.worktreePath);
     const snapshot: ValidationSnapshot = Object.create(null);
-    for (const file of files) {
+    // Sorted, so the same tree spends the budget on the same files.
+    let budget = options.maxHashBytes ?? FINGERPRINT_LIMITS.maxBytes;
+    for (const file of [...files].sort()) {
       ctx.throwIfCancelled?.();
       const rel = `${prefix}${file.replace(/\/$/, '')}`;
       const entry = await lstatNoFollow(anchor, rel, { strict: true });
       const hash = createHash('sha256');
       hash.update(JSON.stringify([entry?.kind ?? 'absent', (entry?.stats.mode ?? 0) & 0o111]));
       if (entry?.kind === 'file') {
-        const read = await readFileNoFollow(anchor, rel, {
-          maxBytes: options.maxFileBytes ?? FINGERPRINT_READ_BYTES,
-          strict: true,
-        });
-        if (read === null || (options.requireComplete && read.truncated)) return null;
-        // Size plus prefix (unlike changeFingerprint's whole read) permits large deliverables.
-        hash.update(JSON.stringify(read.size));
-        hash.update(read.data);
+        let fed = 0;
+        const read = await streamFileNoFollow(
+          anchor,
+          rel,
+          (size) => {
+            hash.update(JSON.stringify(size));
+            // A prefix past the budget, so a large change never reads as unknown.
+            if (size > budget) return options.maxFileBytes ?? FINGERPRINT_READ_BYTES;
+            budget -= size;
+            return size;
+          },
+          (chunk) => {
+            fed += chunk.length;
+            hash.update(chunk);
+          },
+          { beforeChunk: () => ctx.throwIfCancelled?.() },
+        );
+        if (read === null || (options.requireComplete && fed < read.size)) return null;
       } else if (entry?.kind === 'symlink') {
         const target = await readLinkNoFollow(anchor, rel, { strict: true });
         if (target === null) return null;
