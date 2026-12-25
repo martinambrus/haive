@@ -666,6 +666,16 @@ describe('12 commits what each writing step left (T933)', () => {
         expect(files).not.toContain('.gemini/skills/broken/sub-skills/old.md');
       },
     );
+
+    it('keeps the sub-skills an earlier run wrote when a retried write stops short', async () => {
+      await generateSkills([skill('a')]);
+      save(rows.skills, null);
+      // The Retry writes .claude's SKILL.md, then cannot write its sub-skill.
+      await mkdir(join(repo, '.claude/skills/a/sub-skills/beta.md'));
+      await expect(generateSkills([skill('a', ['beta'])])).rejects.toThrow();
+      await commit();
+      expect(await headFiles()).toContain('.claude/skills/a/sub-skills/alpha.md');
+    });
   });
 
   describe('a retried 07 that rewrites AGENTS.md', () => {

@@ -269,6 +269,7 @@ the records, and what no step recorded is staged by name, as before.
 09_5 and 09_5b record each skill they write, per destination and also when a later write fails
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
 repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
+A write cut short adds to what earlier records list instead of replacing it.
 09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names, so
 one gone from every destination is reported missing, unless it was written before a Regenerate, which
 replaced the library. 09_5b rebuilds the README from the skills on disk that the commit will hold: what

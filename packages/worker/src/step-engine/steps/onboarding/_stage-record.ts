@@ -139,6 +139,8 @@ export interface SkillWrite {
   subSkillHashes?: Record<string, string>;
   /** Set by 09_5b, which clears the skill directory before writing it. */
   repaired?: boolean;
+  /** The write stopped short: what earlier records list and it did not reach still counts. */
+  partial?: boolean;
 }
 
 export async function recordSkillWrite(ctx: StepContext, write: SkillWrite): Promise<void> {
@@ -191,6 +193,7 @@ export async function writeSkillMirror(
         skillHash: hash(skill.skillMd),
         subSkillHashes: Object.fromEntries(landed.map((sub) => [sub.slug, hash(sub.content)])),
         ...(skill.repaired ? { repaired: true } : {}),
+        ...(landed.length < skill.subs.length ? { partial: true } : {}),
       });
     }
   }

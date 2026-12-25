@@ -638,8 +638,11 @@ export async function collectOnboardingStagePaths(
     if (!isSkillPathId(id)) continue;
     for (const dir of filterCatalogSkillDirs(strings(record.dirs))) {
       add.add(`${dir}/README.md`);
-      latest.set(`${dir}/${id}`, strings(record.slugs));
-      if (record.repaired) repairRoots.add(`${dir}/${id}`);
+      const root = `${dir}/${id}`;
+      // A write cut short retires nothing: what it did not reach is still as listed before.
+      const kept = record.partial ? (latest.get(root) ?? []) : [];
+      latest.set(root, [...new Set([...kept, ...strings(record.slugs)])]);
+      if (record.repaired) repairRoots.add(root);
     }
   }
   for (const [root, slugs] of latest) {
