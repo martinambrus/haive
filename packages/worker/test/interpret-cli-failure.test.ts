@@ -34,14 +34,21 @@ describe('interpretCliFailure', () => {
     }
   });
 
-  it('detects 401 in raw stdout and suggests claude /login', () => {
+  it('detects 401 in raw stdout and points claude-code at the Haive providers page', () => {
     const result = outcome({
       rawOutput:
         'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}',
     });
     const msg = interpretCliFailure(result, 'claude-code');
     expect(msg).toMatch(/CLI authentication failed/);
-    expect(msg).toMatch(/claude \/login/);
+    expect(msg).toMatch(/Haive providers page/);
+    expect(msg).not.toMatch(/\/login/);
+  });
+
+  it.each(['zai', 'muse', null])('never sends %s to a terminal to sign in', (provider) => {
+    const msg = interpretCliFailure(outcome({ rawOutput: 'Unauthorized 401' }), provider);
+    expect(msg).toMatch(/CLI authentication failed/);
+    expect(msg).not.toMatch(/in your terminal/);
   });
 
   it('detects "Invalid authentication credentials"', () => {
@@ -149,7 +156,7 @@ describe('interpretCliFailure', () => {
     // Was bare 'Unauthorized'. AUTH_RE no longer matches that on its own — see below.
     const result = outcome({ rawOutput: 'Unauthorized 401' });
     const msg = interpretCliFailure(result, null);
-    expect(msg).toMatch(/re-authenticate/);
+    expect(msg).toMatch(/check this provider's credentials on the Haive providers page/);
   });
 
   it('deliberately does NOT classify a bare auth adjective with no status code', () => {
@@ -167,7 +174,7 @@ describe('interpretCliFailure', () => {
     // over the serialised form instead of asserting on a shape this test does not own.
     expect(
       JSON.stringify(interpretCliFailure(outcome({ rawOutput: 'Unauthorized' }), null)),
-    ).not.toMatch(/re-authenticate/);
+    ).not.toMatch(/CLI authentication failed/);
   });
 
   it('headlines a rate-limit / quota failure as a fatal provider error', () => {

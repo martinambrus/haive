@@ -124,8 +124,8 @@ const AUTH_HOME_PRIVATE_COPY = 'private-copy';
 /** Gemini runs hooks, MCP servers, extensions and `.env` from its home, the claude binary loads
  *  settings hooks, agents and plugins from its own, and agy keeps plugins and an executable shim
  *  there, so their agent containers get a copy of the volume (see
- *  DockerVolumeMount.privateCopy). */
-function usesPrivateAuthCopy(providerName: CliProviderName): boolean {
+ *  DockerVolumeMount.privateCopy). Task terminals of these CLIs get the same private copy. */
+export function usesPrivateAuthCopy(providerName: CliProviderName): boolean {
   return (
     providerName === 'gemini' ||
     providerName === 'antigravity' ||

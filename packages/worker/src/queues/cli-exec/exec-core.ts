@@ -122,10 +122,8 @@ import {
 } from './failure-class.js';
 
 const PROVIDER_LOGIN_HINTS: Record<string, string> = {
-  'claude-code': 'claude /login',
   codex: 'codex login',
   amp: 'amp login',
-  zai: 'zai login',
 };
 
 // Providers authenticated by an API-key secret rather than an interactive CLI
@@ -137,8 +135,9 @@ const PROVIDER_API_KEY_HINTS: Record<string, string> = {
 };
 
 // Providers whose login happens inside Haive (interactive OAuth on the providers
-// page), not via a terminal command. On auth failure, point users there.
-const PROVIDER_HAIVE_LOGIN: ReadonlySet<string> = new Set(['antigravity']);
+// page), not via a terminal command. A `claude /login` typed in a task terminal would not
+// persist. On auth failure, point users there.
+const PROVIDER_HAIVE_LOGIN: ReadonlySet<string> = new Set(['antigravity', 'claude-code']);
 
 // Auth hints the three maps above cannot express, keyed by provider name.
 //
@@ -287,7 +286,7 @@ function buildProviderFatalMessage(
             ? `log in to ${providerName} from the Haive providers page (Test connection then Log in) and then retry this step`
             : loginCmd
               ? `run \`${loginCmd}\` in your terminal and then retry this step`
-              : 're-authenticate your CLI in your terminal and then retry this step';
+              : "check this provider's credentials on the Haive providers page and then retry this step";
     return `${PROVIDER_FATAL_HEADLINES.auth} — ${hint}.${detail}`;
   }
   const hint =

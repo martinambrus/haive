@@ -16,10 +16,20 @@ import {
 } from '../sandbox/mcp-config.js';
 import { internalApiUrl } from '../sandbox/mcp-surface.js';
 import { resolveCliAuthMounts } from '../sandbox/cli-auth-volume.js';
-import { defaultDockerRunner, type DockerVolumeMount } from '../sandbox/docker-runner.js';
+import {
+  defaultDockerRunner,
+  tmpfsExecOptions,
+  type DockerVolumeMount,
+} from '../sandbox/docker-runner.js';
 import { imageCarriesGitMcp } from '../sandbox/git-mcp-pin.js';
 import { resolveSandboxImageTag } from '../queues/cli-exec-queue.js';
-import { SANDBOX_USER, SANDBOX_USER_HOME, SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
+import {
+  SANDBOX_USER,
+  SANDBOX_USER_HOME,
+  SANDBOX_WORKDIR,
+  expandPrivateCopies,
+} from '../sandbox/sandbox-runner.js';
+import { usesPrivateAuthCopy } from '../sandbox/task-auth-volume.js';
 import {
   CONTAINER_FAMILY,
   INSTALL_LABEL,
@@ -291,9 +301,16 @@ export async function ensureShellContainer(
     { writable: true },
   );
 
-  const binds: string[] = [
-    ...authMounts.map((m) => `${m.source}:${m.target}${m.readOnly ? ':ro' : ''}`),
-  ];
+  const privateCopy = scope === 'task' && usesPrivateAuthCopy(provider.name);
+  const auth = expandPrivateCopies(
+    privateCopy ? authMounts.map((m) => ({ ...m, privateCopy: true as const })) : authMounts,
+  );
+  const binds: string[] = [];
+  const tmpfs: Record<string, string> = {};
+  for (const m of auth.mounts) {
+    if (m.tmpfsExec) tmpfs[m.target] = tmpfsExecOptions(m.tmpfsExec);
+    else binds.push(`${m.source}:${m.target}${m.readOnly ? ':ro' : ''}`);
+  }
   // Subpath volume mounts use the modern Mounts API (Binds doesn't support
   // VolumeOptions.Subpath). Plain bind/named-volume mounts go via Binds for
   // parity with login-container.ts.
@@ -348,6 +365,7 @@ export async function ensureShellContainer(
     Binds: binds,
   };
   if (mounts.length > 0) hostConfig.Mounts = mounts;
+  if (Object.keys(tmpfs).length > 0) hostConfig.Tmpfs = tmpfs;
   // Declare a UTF-8 locale. The sandbox image defaults to POSIX/C, under which
   // interactive TUIs (Claude Code, etc.) detect "no Unicode" and fall back to
   // ASCII glyphs that render as `_` for box-drawing/spinner/bullet characters.
@@ -430,6 +448,19 @@ export async function ensureShellContainer(
   await shellContainer.start().catch((err) => {
     if (!isAlreadyRunningError(err)) throw err;
   });
+
+  if (auth.seed) {
+    try {
+      // Root: an old login volume can hold root-owned files. The auth chown below hands the copy on.
+      const code = await execDrain(docker, containerName, ['sh', '-c', auth.seed], '0:0');
+      if (code !== 0) throw new Error(`copy exited ${code}`);
+    } catch (err) {
+      await removeShellContainer(docker, containerName).catch((removeErr) => {
+        log.warn({ err: removeErr, containerName }, 'half-filled shell container not removed');
+      });
+      throw new Error('The CLI login could not be copied into the terminal.', { cause: err });
+    }
+  }
 
   // Chown the workdir mount to the sandbox user. The named haive_repos
   // volume can have root-owned files (clone/ingest steps run as root) which
@@ -685,17 +716,19 @@ async function seedClaudeInteractiveState(
  * Put Haive's MCP servers in front of the CLI running in the terminal container.
  *
  * Unlike the cli-exec sandbox this NEVER bind-mounts — it writes through `docker exec` — but the
- * volume it writes into is the user's PERMANENT per-provider auth volume, mounted writable
- * (see resolveCliAuthMounts above). So a wholesale `cat >` is only safe for a file Haive owns
- * outright. For grok and codex that same file also holds marketplace sources, installed plugins
- * and user settings; for gemini it holds `selectedAuthType`. Truncating any of those breaks the
- * user's real CLI config, permanently, every time a Terminal tab is opened.
+ * home it writes into depends on the shell. In a task shell of a private-copy CLI it is the private
+ * copy, discarded with the container. In repo shells and codex/grok/amp task shells it is the user's
+ * PERMANENT per-provider auth volume, mounted writable (see resolveCliAuthMounts above). So a
+ * wholesale `cat >` is only safe for a file Haive owns outright. For grok and codex that same file
+ * also holds marketplace sources, installed plugins and user settings; for gemini it holds
+ * `selectedAuthType`. Truncating any of those breaks the user's real CLI config, permanently, every
+ * time a Terminal tab is opened.
  *
  * `McpConfigFile.delivery` decides which of the two paths applies, so a new provider inherits the
  * rule instead of re-deriving it.
  *
  * Deliberately does NOT reconcile like the per-task merge does: removing servers here would fight
- * the user's own config. Haive's entries therefore persist in the user volume after the task ends
+ * the user's own config. Where the home is the user volume, Haive's entries therefore persist there
  * (pointing at task tokens that are already dead) until the next terminal refreshes them. That is
  * the accepted cost of not touching anything we did not write.
  */
@@ -946,11 +979,17 @@ async function writeFileInto(
 }
 
 /** Run a command in the container, drain its output, return the exit code. */
-async function execDrain(docker: Docker, containerName: string, cmd: string[]): Promise<number> {
+async function execDrain(
+  docker: Docker,
+  containerName: string,
+  cmd: string[],
+  user?: string,
+): Promise<number> {
   const exec = await docker.getContainer(containerName).exec({
     Cmd: cmd,
     AttachStdout: true,
     AttachStderr: true,
+    ...(user ? { User: user } : {}),
   });
   const stream = await exec.start({ hijack: true, stdin: false });
   await new Promise<void>((resolve, reject) => {

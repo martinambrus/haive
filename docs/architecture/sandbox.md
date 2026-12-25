@@ -32,6 +32,17 @@ does step 01b, whose plugin installs must reach later runs: its container mounts
 while it runs third-party plugin code against the repo, so that path can still leave state for the
 task's lifetime. Codex, grok and amp still mount the task volume writable.
 
+A task terminal (T913) takes the same private copy for those CLIs, of the permanent login volume
+itself: `ensureShellContainer` mounts it read-only, fills the tmpfs as root right after the container
+starts (a login volume can hold root-owned files) and removes the container if the copy fails. A
+script run there can still read the copy, but nothing typed or written there reaches the stored
+login: a `/login`, a session transcript, a setting or a plugin goes with the container, which is
+removed 120 s after the last disconnect, at task end and at a worker restart (so a shell started
+before this change does not survive the deploy). The terminal container has no memory cap, so the
+copy costs host memory, as big as the CLI home, while the container lives. Codex, grok and amp task
+terminals still mount the permanent login volume writable, as their agents still mount the task
+volume writable, and so does every repository terminal, for every CLI.
+
 A gemini task volume without the `haive.auth-home=private-copy` label was writable by agents and is
 rebuilt from the login volume, unless a running container still holds it, or it holds a login the
 rebuild could not put back: an `oauth_creds.json` or `gemini-credentials.json` the login volume does
