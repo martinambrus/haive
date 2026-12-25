@@ -1,3 +1,9 @@
+// Fixture subpaths name no tree on disk; the mounts have their own tests.
+vi.mock('./runner-mounts.js', async (original) => ({
+  ...(await original<typeof import('./runner-mounts.js')>()),
+  buildRunnerRepoMounts: async () => [],
+  sweepRunnerMaskFiles: async () => {},
+}));
 vi.mock('./checkout-identity.js', () => ({
   CHECKOUT_IDENTITY_LABEL: 'haive.checkout.identity',
   checkoutIdentity: async () => '1:2',

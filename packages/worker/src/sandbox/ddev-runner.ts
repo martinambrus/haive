@@ -72,6 +72,13 @@ import { schema } from '@haive/database';
 import { getDb } from '../db.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
 import { runnerSubpathVerdict } from './app-runner.js';
+import {
+  RUNNER_MOUNTS_LABEL,
+  RUNNER_MOUNTS_VERSION,
+  buildRunnerRepoMounts,
+  readRunnerMountsVersion,
+  removeRunnerMaskFiles,
+} from './runner-mounts.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { accessSnapshotProgram, parseAccessSnapshotResult } from './ddev-access-snapshot.js';
@@ -469,6 +476,8 @@ export async function startDdevRunner(params: {
         `${RUNNER_SUBPATH_LABEL}=${params.repoSubpath}`,
         '--label',
         `${CHECKOUT_IDENTITY_LABEL}=${identity}`,
+        '--label',
+        `${RUNNER_MOUNTS_LABEL}=${RUNNER_MOUNTS_VERSION}`,
         ...limitArgs,
         ...weightArgs,
         ...publish,
@@ -477,13 +486,10 @@ export async function startDdevRunner(params: {
         // ONE subpath, at the path it already had. The whole volume gave this runner every
         // user's repository, and DDEV's nested containers bind the approot from what it sees.
         // `/repos/<subpath>` is unchanged, so the approot label, the per-runner project list and
-        // every `cd <projectDir>` still name the same path.
+        // every `cd <projectDir>` still name the same path. The git data below it is mounted the
+        // way an agent sandbox gets it.
         ...buildMountArgs([
-          {
-            source: REPO_VOLUME,
-            target: `/repos/${params.repoSubpath}`,
-            subpath: params.repoSubpath,
-          },
+          ...repoMounts,
           // The database dump is the one path a runner needs OUTSIDE its repository:
           // `_uploads/<owner>/<file>`, which `ddev import-db` reads by the same
           // `/repos/...` path 01c translates it to. Read-only, and the FILE alone.
@@ -496,6 +502,7 @@ export async function startDdevRunner(params: {
 
   params.bootScope?.throwIfAborted();
   await exec('docker', ['rm', '-f', '-v', name], { timeout: 90_000 }).catch(() => {});
+  const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
   let chosenPorts: DdevPublishedPorts | null = null;
   let chosenMailpitPorts: DdevPublishedPorts | null = null;
   let started = false;
@@ -2535,8 +2542,8 @@ function ddevLifecycleBusyError(): Error {
   );
 }
 
-/** Port publishing is immutable. A retried viewing choice must replace a runner whose
- * ports describe the old choice, but only after saving its LIVE database successfully. */
+/** Ports and mounts are immutable. A retried viewing choice, or a runner created with the
+ * previous mounts, must be replaced, but only after saving its LIVE database successfully. */
 async function reconcileDdevAccess(
   taskId: string,
   repoSubpath: string,
@@ -2547,7 +2554,14 @@ async function reconcileDdevAccess(
   const directAccess = await resolveTaskDirectAccess(taskId);
   const ports = await readDdevPublishedPorts(handle.container, { strict: true });
   scope.throwIfAborted();
-  if (directAccess === (ports !== null)) return handle;
+  const mounts = await readRunnerMountsVersion(handle.container);
+  if (mounts === null) {
+    throw new RunnerProbeError(handle.container, new Error('runner mounts label unreadable'));
+  }
+  scope.throwIfAborted();
+  const accessChanged = directAccess !== (ports !== null);
+  const outdated = mounts !== RUNNER_MOUNTS_VERSION;
+  if (!accessChanged && !outdated) return handle;
   // Ask DDEV for its merged configuration, including config.*.yaml overrides. Absence
   // of a reachable DB is not proof that none is configured: only explicit omission
   // can waive the snapshot, including SQLite projects configured with omit_containers.
@@ -2555,7 +2569,11 @@ async function reconcileDdevAccess(
   scope.throwIfAborted();
   let accessSnapshot: { next: string; previous: string | null } | null = null;
   if (config.exitCode !== 0 || ddevConfigOmitsDatabase(config.output) !== true) {
-    opts.onProgress?.('Saving the database before changing browser access…');
+    opts.onProgress?.(
+      outdated
+        ? `Saving the database before recreating the runner with updated mounts${accessChanged ? ' and the selected browser access' : ''}…`
+        : 'Saving the database before changing browser access…',
+    );
     // The complete transaction outlives the worker/client and selects its slot only
     // after taking the runner lock, so a re-drive cannot erase an orphan's result.
     const program = Buffer.from(accessSnapshotProgram(taskId)).toString('base64');
@@ -2572,9 +2590,10 @@ async function reconcileDdevAccess(
     );
     scope.throwIfAborted();
     if (snapshot.exitCode !== 0) {
-      throw new Error(
-        `Cannot change DDEV browser access: database snapshot failed. ${snapshot.output.slice(-1500)}`,
-      );
+      const refusal = outdated
+        ? 'Cannot recreate the DDEV runner with updated mounts: database snapshot failed. The runner and its database were kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since.'
+        : 'Cannot change DDEV browser access: database snapshot failed.';
+      throw new Error(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
     accessSnapshot = parseAccessSnapshotResult(taskId, snapshot.output);
   }
@@ -2582,7 +2601,11 @@ async function reconcileDdevAccess(
     timeout: 8000,
   });
   scope.throwIfAborted();
-  opts.onProgress?.('Recreating DDEV with the selected browser access…');
+  opts.onProgress?.(
+    outdated
+      ? `Recreating DDEV with updated runner mounts${accessChanged ? ' and the selected browser access' : ''}…`
+      : 'Recreating DDEV with the selected browser access…',
+  );
   await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
@@ -3313,7 +3336,9 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
   } catch {
     return 0;
   }
-  if (ids.length === 0) return 0;
-  await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+  if (ids.length > 0) {
+    await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+  }
+  await removeRunnerMaskFiles(ddevRunnerName(taskId));
   return ids.length;
 }

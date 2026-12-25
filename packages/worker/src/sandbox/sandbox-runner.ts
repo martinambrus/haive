@@ -4,7 +4,7 @@ import type {
 } from '../cli-executor/execution-control.js';
 import { createPlanChatSnapshot, type PlanChatSnapshot } from '../plan/chat-snapshot.js';
 import { PLAN_CHAT_SNAPSHOT_PATH } from '../plan/chat-snapshot-contract.js';
-import { wrapperWorkerRoot } from './wrapper-paths.js';
+import { wrapperVolumeName, wrapperWorkerRoot } from './wrapper-paths.js';
 import {
   assertOwnedEgressRun,
   assertOwnedSandboxResources,
@@ -16,13 +16,7 @@ import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { randomUUID } from 'node:crypto';
 import { chmod, chown, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import {
-  IN_STACK_OLLAMA_HOSTS,
-  SHARED_VOLUME,
-  logger,
-  type CliNetworkPolicy,
-  volumeName,
-} from '@haive/shared';
+import { IN_STACK_OLLAMA_HOSTS, logger, type CliNetworkPolicy } from '@haive/shared';
 import {
   defaultDockerRunner,
   type DockerRunner,
@@ -43,8 +37,7 @@ export { SANDBOX_GID, SANDBOX_UID, SANDBOX_USER_HOME } from './sandbox-identity.
 const log = logger.child({ module: 'sandbox-runner' });
 
 const DEFAULT_SANDBOX_IMAGE = process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
-const DEFAULT_WRAPPER_VOLUME =
-  process.env.SANDBOX_WRAPPER_HOST_VOLUME ?? volumeName(SHARED_VOLUME.wrappers);
+const DEFAULT_WRAPPER_VOLUME = wrapperVolumeName();
 const DEFAULT_WRAPPER_SANDBOX_PATH = '/haive/wrappers';
 export const SANDBOX_WORKDIR = '/haive/workdir';
 export const SANDBOX_USER = 'node';

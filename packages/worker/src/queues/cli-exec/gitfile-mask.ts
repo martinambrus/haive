@@ -25,8 +25,8 @@ import { splitRepoSubpath } from '../../repo/worktree-paths.js';
  * fails (read-only mount), the file cannot be unlinked to replace it (mount is
  * busy), and git reports `fatal: invalid gitfile format` — it does not fall back to
  * discovering the parent repo. The host's real gitfile is never touched; the mount
- * exists only in the container. The app runtime (app-runner/ddev) mounts the same tree
- * WITHOUT this mask, so the running app's own tooling keeps working there.
+ * exists only in the container. The runtime runners (app-runner, DDEV) get the same boundary
+ * for the tree they mount (`sandbox/runner-mounts.ts`).
  *
  * The worktree is mounted ALONE at SANDBOX_WORKDIR, so its `.git` gitfile sits at
  * SANDBOX_WORKDIR/.git — mask that whenever a worktree is mounted. No mask when no
@@ -34,9 +34,12 @@ import { splitRepoSubpath } from '../../repo/worktree-paths.js';
  * Driven off an explicit hasWorktree flag: keying on `workdir === SANDBOX_WORKDIR`
  * would silently disable the mask now that the worktree IS the workdir root.
  */
-export function worktreeGitfileMask(hasWorktree: boolean): SandboxExtraFile[] {
+export function worktreeGitfileMask(
+  hasWorktree: boolean,
+  target: string = SANDBOX_WORKDIR,
+): SandboxExtraFile[] {
   if (!hasWorktree) return [];
-  return [{ containerPath: posix.join(SANDBOX_WORKDIR, '.git'), content: '' }];
+  return [{ containerPath: posix.join(target, '.git'), content: '' }];
 }
 
 export interface GitDataBoundary {
@@ -90,13 +93,17 @@ export async function repoGitDataBoundary(
   repoMount: DockerVolumeMount | null,
   opts: { hasWorktree: boolean; hasRepo: boolean },
 ): Promise<GitDataBoundary> {
-  if (opts.hasWorktree) return { mounts: [], masks: worktreeGitfileMask(true) };
+  if (opts.hasWorktree) {
+    return { mounts: [], masks: worktreeGitfileMask(true, repoMount?.target) };
+  }
   // A read-only local-path repository is bound `:ro` whole, and a repo-less task's scratch
   // workspace has no git; `hasRepo` is what tells the second from a repository root.
   if (!opts.hasRepo || !repoMount?.subpath) return NOTHING;
   const { entry } = await lookupInRepoMount(repoMount.subpath, '.git');
   if (entry === null) return NOTHING;
-  if (entry.kind !== 'directory') return { mounts: [], masks: worktreeGitfileMask(true) };
+  if (entry.kind !== 'directory') {
+    return { mounts: [], masks: worktreeGitfileMask(true, repoMount.target) };
+  }
   return {
     mounts: [
       {

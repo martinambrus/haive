@@ -17,6 +17,11 @@ vi.mock('node:child_process', async (original) => {
   const { promisify } = await import('node:util');
   return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }) };
 });
+// Fixture subpaths name no tree on disk; the mounts have their own tests.
+vi.mock('./runner-mounts.js', async (original) => ({
+  ...(await original<typeof import('./runner-mounts.js')>()),
+  buildRunnerRepoMounts: async () => [],
+}));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
   lstatNoFollow: vi.fn(async () => null),
@@ -38,6 +43,7 @@ vi.mock('./runner-activity.js', async (original) => ({
   runnerExecLive: h.execLive,
 }));
 import { INSTALL_LABEL, RUNNER_SUBPATH_LABEL, installId } from '@haive/shared';
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { rebuildDdevRunner, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { whileRunnerBusy } from './runner-activity.js';
@@ -62,7 +68,11 @@ beforeEach(() => {
     if (args[0] === 'ps') return { stdout: presence, stderr: '' };
     if (args[0] === 'inspect' && (args.includes('--format') || args.includes('-f')))
       return {
-        stdout: args.at(-2)?.includes(RUNNER_SUBPATH_LABEL) ? workspace : '<no value>,<no value>',
+        stdout: args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)
+          ? workspace
+          : args.at(-2)?.includes(RUNNER_MOUNTS_LABEL)
+            ? RUNNER_MOUNTS_VERSION
+            : '<no value>,<no value>',
         stderr: '',
       };
     if (args[0] === 'exec')

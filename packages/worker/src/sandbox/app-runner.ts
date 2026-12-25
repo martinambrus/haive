@@ -13,12 +13,10 @@ import { eq } from 'drizzle-orm';
 import {
   APP_RUNNER_LABEL,
   RUNNER_SUBPATH_LABEL,
-  SHARED_VOLUME,
   appRunnerName,
   logger,
   installLabel,
   type TaskAccessEndpoint,
-  volumeName,
 } from '@haive/shared';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
@@ -29,6 +27,13 @@ import {
 } from './runner-browser-cdp.js';
 import { resolveTaskDirectAccess } from './_browser-access.js';
 import { buildMountArgs } from './docker-runner.js';
+import {
+  RUNNER_MOUNTS_LABEL,
+  RUNNER_MOUNTS_VERSION,
+  buildRunnerRepoMounts,
+  readRunnerMountsVersion,
+  removeRunnerMaskFiles,
+} from './runner-mounts.js';
 import {
   RUNTIME_WEIGHT_LABEL,
   buildResourceLimitArgs,
@@ -55,8 +60,6 @@ import { listOwnedTaskRunnerIds } from './runtime-runner-ownership.js';
 
 const exec = promisify(execFile);
 const log = logger.child({ module: 'app-runner' });
-
-const REPO_VOLUME = volumeName(SHARED_VOLUME.repos);
 
 export interface AppRunnerHandle {
   /** The app-runner container name. */
@@ -178,6 +181,7 @@ export async function startAppRunner(params: {
   const weightArgs = runnerCaps
     ? ['--label', `${RUNTIME_WEIGHT_LABEL}=${await resolveRuntimeWeightMb(params.taskId, 'app')}`]
     : [];
+  const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
 
   await exec(
     'docker',
@@ -202,19 +206,16 @@ export async function startAppRunner(params: {
       `${RUNNER_SUBPATH_LABEL}=${params.repoSubpath}`,
       '--label',
       `${CHECKOUT_IDENTITY_LABEL}=${identity}`,
+      '--label',
+      `${RUNNER_MOUNTS_LABEL}=${RUNNER_MOUNTS_VERSION}`,
       ...limitArgs,
       ...weightArgs,
       // ONE subpath, at the path it already had. Mounting the whole volume gave every task's
       // runner every user's repository, and the project's own commands run in here (installs,
       // dev servers). The destination is unchanged — `/repos/<subpath>` — so `projectDir`, the
       // IDE debug `remoteRoot` and every command built from them still name the same path.
-      ...buildMountArgs([
-        {
-          source: REPO_VOLUME,
-          target: `/repos/${params.repoSubpath}`,
-          subpath: params.repoSubpath,
-        },
-      ]),
+      // The git data below it is mounted the way an agent sandbox gets it.
+      ...buildMountArgs(repoMounts),
       ...publishArgs,
       ...debugEnvArgs,
       params.imageTag,
@@ -333,10 +334,17 @@ async function ensureAppRunnerStartedInner(
         'app runner subpath could not be read; keeping it',
       );
     }
-    if (verdict !== 'other') return { container: name, projectDir: `/repos/${repoSubpath}` };
+    // Like the subpath label, a mounts label docker could not be asked for keeps the runner.
+    const mounts = verdict === 'other' ? null : await readRunnerMountsVersion(name);
+    const outdated = mounts !== null && mounts !== RUNNER_MOUNTS_VERSION;
+    if (verdict !== 'other' && !outdated) {
+      return { container: name, projectDir: `/repos/${repoSubpath}` };
+    }
     log.info(
       { taskId, container: name, repoSubpath },
-      'app runner mounts another subpath; recreating',
+      outdated
+        ? 'app runner has the previous mounts; recreating'
+        : 'app runner mounts another subpath; recreating',
     );
   }
   if (await containerExists(name)) {
@@ -570,7 +578,9 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
   } catch {
     return 0;
   }
-  if (ids.length === 0) return 0;
-  await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+  if (ids.length > 0) {
+    await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
+  }
+  await removeRunnerMaskFiles(appRunnerName(taskId));
   return ids.length;
 }

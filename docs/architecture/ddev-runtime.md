@@ -46,6 +46,15 @@ anchored filesystem primitives as other DDEV inputs. Snapshot listings iterate t
 directory with a 1,024-entry cap and stat candidates sequentially. Exceeding the cap fails
 recovery instead of choosing from a partial listing or allocating work for every entry.
 
+**A runner created with other repository mounts is replaced like a changed browser choice.** Each
+DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see
+[Secret and git-data masking](sandbox-masking.md)). Every ensure compares the label: a mismatch
+saves the database through the same access-snapshot slots, replaces the runner and restores it (a
+project without a DB container skips the snapshot). A project that is down is first started in the
+old runner, so that its database can be saved. A failed snapshot keeps the old runner and points to
+**Rebuild DDEV**, an unreadable label is a retryable probe error, and `ddev_restart` on such a
+runner goes through the ensure instead of restarting in place.
+
 **A worker reload cannot rely on its in-memory boot map to serialize DDEV.** On task
 `70b9dc50`, repeated source reloads re-drove `01c` while the old `docker exec`'s
 `ddev start` still ran inside the surviving runner. Two compose operations then collided

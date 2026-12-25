@@ -87,12 +87,19 @@ vi.mock('./runtime-admission.js', async () => ({
   ...(await vi.importActual<typeof import('./runtime-admission.js')>('./runtime-admission.js')),
   acquireRuntimeSlot: async () => () => {},
 }));
+// Fixture subpaths name no tree on disk; the mounts have their own tests.
+vi.mock('./runner-mounts.js', async (original) => ({
+  ...(await original<typeof import('./runner-mounts.js')>()),
+  buildRunnerRepoMounts: async () => [],
+}));
 
 import { ensureAppRunnerStarted } from './app-runner.js';
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
 const TASK = '00000000-0000-4000-8000-0000000000c1';
 const SUBPATH = '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-0000000000b1';
 const NAME = appRunnerName(TASK);
+const CURRENT = { [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION };
 const ensure = () => ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag');
 
 beforeEach(() => {
@@ -109,7 +116,7 @@ beforeEach(() => {
 
 describe('ensureAppRunnerStarted with a runner already running', () => {
   it('reuses the runner that mounts this workspace', async () => {
-    h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: SUBPATH });
+    h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
 
     await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
 
@@ -117,7 +124,7 @@ describe('ensureAppRunnerStarted with a runner already running', () => {
   });
 
   it('keeps a runner whose workspace label cannot be read: what cannot be read is not another workspace', async () => {
-    h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: SUBPATH });
+    h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
     h.state.unreadableLabel = RUNNER_SUBPATH_LABEL;
 
     await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
@@ -129,7 +136,7 @@ describe('ensureAppRunnerStarted with a runner already running', () => {
     ['another workspace', 'another-user/another-repository'],
     ['an empty label, a runner from before it existed', ''],
   ])('removes a runner holding %s, then cold boots', async (_holding, label) => {
-    h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: label });
+    h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: label });
 
     await expect(ensure()).rejects.toThrow('cold boot reached');
 
@@ -156,7 +163,7 @@ describe('app runner inspect failures', () => {
     ],
     ['existence failure after a stopped read', new Error('inspect unavailable'), true],
   ])('preserves the runner on %s and allows Retry', async (_label, error, existenceOnly) => {
-    h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: SUBPATH });
+    h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
     h.state.probeFailure = error;
     h.state.failExistenceOnly = existenceOnly;
 
@@ -179,7 +186,7 @@ describe('app runner inspect failures', () => {
 });
 
 it('drops anonymous volumes when repairing an idle app runner mount', async () => {
-  h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: SUBPATH });
+  h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
   h.state.staleIdentity = true;
   await expect(ensure()).rejects.toThrow('cold boot reached');
   expect(h.state.argv).toContainEqual(['rm', '-v', NAME]);
@@ -187,14 +194,14 @@ it('drops anonymous volumes when repairing an idle app runner mount', async () =
 
 it('recovers a Retry-resolved workspace during a running task step', async () => {
   h.state.held = true;
-  h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: 'user/previous-workspace' });
+  h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: 'user/previous-workspace' });
   await expect(ensure()).rejects.toThrow('cold boot reached');
   expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
 });
 
 it('keeps a running app when its checkout identity label is unreadable', async () => {
   h.state.held = true;
-  h.state.containers.set(NAME, { [RUNNER_SUBPATH_LABEL]: SUBPATH });
+  h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
   h.state.unreadableLabel = 'haive.checkout.identity';
   await expect(ensure()).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
   expect(h.state.calls).toEqual([]);
