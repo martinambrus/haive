@@ -965,6 +965,62 @@ describe('agent config report', () => {
     expect(JSON.parse(entries(spent, 'mcp')[0]!.detail).url).toBe('[withheld]');
   });
 
+  it.each([
+    ['the whole host', (t: string) => `${t}.example.com`, 'https://VALUE/x', 'https://[env value]'],
+    [
+      'a host label',
+      (t: string) => t,
+      'https://VALUE.example.com:8443',
+      'https://[env value].example.com:8443',
+    ],
+    [
+      'a URL prefix',
+      (t: string) => `https://${t}`,
+      'VALUE.example.com/x',
+      '[env value].example.com',
+    ],
+    [
+      'the end of a host',
+      (t: string) => `.${t}.com:8443`,
+      'https://host.sub VALUE',
+      'https://host.sub[env value]',
+    ],
+    [
+      'a backslash URL',
+      (t: string) => `${t}.example.com:443`,
+      'https:\\\\VALUE',
+      'https:\\\\[env value]',
+    ],
+  ])(
+    'T905 shows an env value in %s of the url the same way in the form',
+    (_name, make, url, shown) => {
+      const value = make(hexToken());
+      const { report, detail } = mcpDetail({
+        url: url.replace(' VALUE', 'VALUE').replace('VALUE', value),
+        env: { HOOK: value },
+      });
+      expect(detail.url).toBe(shown);
+      // The form and the apply output rebuild the report through this.
+      expect(sanitizeAgentConfigReport(report)).toEqual(report);
+      const section = agentConfigReportForm(report)!.infoSections!.find((s) =>
+        s.title.startsWith('MCP'),
+      )!;
+      expect(section.body).toContain(JSON.stringify(shown));
+    },
+  );
+
+  it('T905 still cuts a stored url that holds the env marker beside a path or userinfo', () => {
+    const token = hexToken();
+    const { report } = mcpDetail({ command: 'node' });
+    for (const [url, shown] of [
+      [`https://host.example/${token}?k=[env value]`, 'https://host.example'],
+      [`https://${token}@[env value]`, '[withheld]'],
+    ]) {
+      report.entries[0]!.detail = JSON.stringify({ name: 'demo', url });
+      expect(JSON.parse(sanitizeAgentConfigReport(report).entries[0]!.detail).url).toBe(shown);
+    }
+  });
+
   it('T905 cuts URLs in MCP cwd, type and transport', () => {
     const token = randomBytes(16).toString('hex');
     const url = `https://host.example/${token}`;

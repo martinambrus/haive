@@ -261,6 +261,8 @@ function endpointPreview(value: string): string {
     return WITHHELD;
   }
 }
+// A url preview with env values marked does not parse again. No path, query or userinfo fits it.
+const MARKED_URL = /^(?:[a-z0-9+.-]*:[/\\]*)?(?:\[env value\]|[^/\\?#@\s])*$/;
 /** The `url` field: the origin with env values replaced. The origin drops a default port and userinfo
  * and IDNA-encodes the host, so an env value written there is matched in the written text too. */
 function urlPreview(value: string, replace: (text: string) => string): string {
@@ -817,7 +819,8 @@ export function sanitizeAgentConfigReport(
               fields[key] = value;
             else note(out, 'unsupported-shape');
           } else if (typeof value === 'string') {
-            let shown = key === 'url' ? endpointPreview(value) : value;
+            const marked = value.includes('[env value]') && MARKED_URL.test(value);
+            let shown = key === 'url' && !marked ? endpointPreview(value) : value;
             // Stored args are joined by escaped whitespace, which would otherwise read as URL text.
             if (
               entry.kind === 'mcp' &&
