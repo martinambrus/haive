@@ -369,4 +369,19 @@ describe('a Retry of 08 before the onboarding commit', () => {
     expect(await git('show', `HEAD:${personPage}`)).toBe('# Legacy notes\n');
   });
 
+  it('commits the removal of a page the 09_3 agent deleted', async () => {
+    const context = ctx({ taskStepId: reviewRow() });
+    const detected = { ...newAnswer };
+    await knowledgeQaReviewStep.llm!.prepareWorkspace!({ ctx: context, detected, formValues: {} });
+    await rm(join(repo, KB, 'legacy-notes.md'));
+    await writeFile(join(repo, KB, 'why.md'), '# Why\n');
+    await knowledgeQaReviewStep.apply(context, {
+      detected,
+      formValues: { unanswered__0: 'Because.' },
+      llmOutput: { kbWrites: [{ relPath: 'why.md', section: 'Why', question: 'Why?' }] },
+    } as never);
+    expect((await commit()).commitPerformed).toBe(true);
+    expect(await headFiles()).toContain(`${KB}/why.md`);
+    expect(await headFiles()).not.toContain(`${KB}/legacy-notes.md`);
+  });
 });

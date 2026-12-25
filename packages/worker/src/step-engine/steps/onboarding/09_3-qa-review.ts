@@ -372,8 +372,9 @@ async function verifiedAgentWrites(
   const before = detected.kbBefore!;
   const after = await snapshotKnowledgeBase(ctx.repoPath);
   const changed = Object.keys(after).filter((rel) => after[rel] !== before[rel]);
+  const removed = Object.keys(before).filter((rel) => !(rel in after));
   // Before any check can fail: a Retry's baseline already holds these edits.
-  await recordKbWrites(ctx, { add: changed });
+  await recordKbWrites(ctx, { add: changed, remove: removed });
   const summary = parseQaReviewOutput(raw);
   const normalize = (rel: string): string => {
     const check = sanitizeKbRelPath(rel);
