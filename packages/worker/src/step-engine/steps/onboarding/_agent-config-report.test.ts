@@ -809,6 +809,12 @@ describe('agent config report', () => {
     ['userinfo before a path', (t) => `${t}@host.example.com/x`, 'host.example.com'],
     ['query without scheme', (t) => `hooks.example.com/x?sig=${t}`, 'hooks.example.com'],
     ['query with a pipe', (t) => `api.example.com/v1?sig=${t}|sh`, 'api.example.com [withheld]'],
+    ['ftp before a pipe', (t) => `ftp://host.example/${t}|sh`, '[withheld]|sh'],
+    ['file before a redirect', (t) => `file:///${t}>out`, '[withheld]>out'],
+    ['ssh before a chain', (t) => `ssh://git@host.example/${t}&&sh`, '[withheld]&&sh'],
+    ['JSON-escaped ftp', (t) => `ftp:\\/\\/host.example\\/${t};sh`, '[withheld];sh'],
+    ['ftp before a substitution', (t) => `ftp://host.example/${t}$(id)`, '[withheld]$(id)'],
+    ['glued ftp', (t) => `ftp://a.example|ftp://b.example/${t}`, '[withheld]|[withheld]'],
   ];
 
   it.each(urlForms)('T905 cuts a %s URL in MCP args', (_name, arg, shown) => {
@@ -834,6 +840,17 @@ describe('agent config report', () => {
     expect(sanitizeAgentConfigReport(shown)).toEqual(shown);
   });
 
+  it('T905 withholds non-HTTP userinfo that holds shell syntax', () => {
+    const token = hexToken();
+    const url = `ssh://user:pa;${token}@host.example/repo`;
+    const report = extractAgentConfigReport([
+      input('.mcp.json', { mcpServers: { demo: { cwd: url } } }),
+    ]);
+    expect(JSON.parse(entries(report, 'mcp')[0]!.detail).cwd).toBe('[withheld]');
+    for (const sink of [report.entries, agentConfigReportForm(report)])
+      expect(JSON.stringify(sink)).not.toContain(token);
+  });
+
   it.each([
     'github.com/mark3labs/mcp-filesystem-server@latest',
     'ghcr.io/github/github-mcp-server:0.2.1',
@@ -846,7 +863,7 @@ describe('agent config report', () => {
     expect(shownArgs(mcpArgs([arg]))).toBe(arg);
   });
 
-  it.each([';a:', '(a.io/', 'a.', '//a.', '\\/'])(
+  it.each([';a:', '(a.io/', 'a.', '//a.', '\\/', ';ftp://', 'ftp://a;', ';a@'])(
     'T905 returns on a long adversarial argument of repeated %s',
     (part) => {
       const token = hexToken();

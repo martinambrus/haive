@@ -266,13 +266,18 @@ function endpointPreview(value: string): string {
 const SLASHES = String.raw`(?:\\*\/){2}`; // `//`, also JSON-escaped `\/\/`
 const HOST = String.raw`(?:(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}|(?:\d{1,3}\.){3}\d{1,3}|localhost|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?`;
 const REST = String.raw`(?:\[env value\]|\S)*`;
+// The same, stopping where shell syntax starts.
+const UNTIL_SHELL = String.raw`(?:\[env value\]|(?!&&|\$\()[^\s|;<>\x60])*`;
 // Where a URL written without a scheme can start.
 const WORD_START = String.raw`(?<![^\s"'\x60=(){}\[\],;|&<>])`;
 const URL_LIKE = new RegExp(
   [
+    // A non-HTTP URL is withheld, so it ends at shell syntax and a glued pipe stays visible.
+    // Userinfo is taken first: a password can hold `;`.
+    String.raw`(?<![a-z0-9+.-])(?!https?:)[a-z0-9+.-]*:${SLASHES}(?:(?:\[env value\]|[^\s/\\?#])*@)?${UNTIL_SHELL}`,
     String.raw`(?<![a-z0-9+.-])[a-z0-9+.-]*:${SLASHES}${REST}`,
     // stops at shell syntax, so a pipe glued to the address stays visible
-    String.raw`(?<![a-z0-9+.-])mailto:(?:\[env value\]|(?!&&|\$\()[^\s|;<>\x60])*`,
+    String.raw`(?<![a-z0-9+.-])mailto:${UNTIL_SHELL}`,
     String.raw`${WORD_START}${SLASHES}(?:[^\s/\\@"'=]{1,256}@)?${HOST}(?![\w.-])${REST}`,
     // userinfo without a scheme: with a password, or before a path (an email or `pkg@1.2.3` is neither)
     String.raw`${WORD_START}[^\s/\\@:"'=(){}\[\],;|&<>\x60]{1,256}(?::[^\s/\\@"']{0,256}@${HOST}(?![\w.-])|@${HOST}(?=[/?#]))${REST}`,

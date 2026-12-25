@@ -326,7 +326,7 @@ Shorter env values are not treated as secrets; entries stay visible around repla
 MCP command, args, cwd, type and transport cut each URL to its scheme and host: `scheme://…` (also
 JSON-escaped `https:\/\/…`), protocol-relative `//host/…`, and without a scheme
 `user:password@host`, `user@host/…` and `host/path?name=value`. A `mailto:` or other non-HTTP URL
-is withheld; after a `mailto:` address, shell syntax stays shown. A scheme-less `host/path` with neither userinfo nor query stays shown, because Go
+is withheld up to the first shell syntax glued to it, which stays shown. A scheme-less `host/path` with neither userinfo nor query stays shown, because Go
 modules and container images are named that way, so a token in such a path shows. When the cut
 removes shell syntax (`| ; < > &&`, a backtick or `$(`) with a URL, the host is followed by
 `[withheld]`. These fields also match each env value in its URL-cut form (at least eight
