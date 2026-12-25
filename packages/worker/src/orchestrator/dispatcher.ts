@@ -89,6 +89,7 @@ import {
 import { resolveGlobalKbContext } from './global-kb-context.js';
 import {
   JudgeInstructionsError,
+  judgedBlockDigest,
   planJudgeInstructions,
   withJudgedInstructions,
   type JudgeInstructionPlan,
@@ -1218,7 +1219,12 @@ function buildCliSidePlan(
     if (houseRules) spec.houseRules = houseRules;
     if (assignedAgentIds.length > 0) spec.assignedAgentIds = assignedAgentIds;
     if (isolated) spec.maskAgentDefinitions = true;
-    if (req.judgeInstructions) spec.judgeInstructions = { commit: req.judgeInstructions.commit };
+    if (req.judgeInstructions) {
+      spec.judgeInstructions = {
+        commit: req.judgeInstructions.commit,
+        blockDigest: judgedBlockDigest(req.judgeInstructions),
+      };
+    }
     // Recorded from the bodies actually pasted: exec rechecks whatever paths are recorded. A built-in
     // body is pasted only when isolated, and only the ids the rewrite could paste are listed, so a
     // marker that fell back to its inline protocol contributes nothing to recheck. A template body

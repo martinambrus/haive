@@ -40,6 +40,7 @@ import {
   secretMaskDeniesPath,
   type SecretMaskPolicy,
 } from '../queues/cli-exec/secret-mask-policy.js';
+import { AGENT_FILE_MAX_BYTES, agentMdMirrorFile } from '../queues/cli-exec/agent-md.js';
 import type { DockerVolumeMount } from '../sandbox/docker-runner.js';
 import { SANDBOX_WORKDIR, type SandboxExtraFile } from '../sandbox/sandbox-runner.js';
 import { resolveImport, resolvePersonaMaskPolicy } from './agent-isolation.js';
@@ -73,18 +74,30 @@ const TOOL_DIRS: ReadonlySet<string> = new Set([
 /** Not walked inside a submodule or a nested repository. */
 const SKIPPED_NAMES: ReadonlySet<string> = new Set(['.git', 'node_modules']);
 
-const MAX_LINK_HOPS = 8;
-const MAX_DIR_DEPTH = 32;
-const MAX_DIR_FILES = 5000;
-const MAX_WALKED = 100_000;
-/** Of one file that a mount or the prompt takes, and of one only read to compare. */
-const MAX_FILE_BYTES = 1024 * 1024;
-const MAX_COMPARE_BYTES = 16 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
-const MAX_MOUNTS = 256;
-const MAX_PASTE_BYTES = 64 * 1024;
-const MAX_IMPORTS = 200;
-const LS_FILES_MAX_BYTES = 128 * 1024 * 1024;
+/** The bounds a plan is held to; a test passes smaller ones. */
+export const JUDGE_LIMITS = {
+  /** Links followed to reach one file. */
+  linkHops: 8,
+  /** Depth and number of files of one covered directory. */
+  dirDepth: 32,
+  dirFiles: 5000,
+  /** Entries walked inside submodules and nested repositories. */
+  walked: 100_000,
+  /** Bytes of one file that a mount or the prompt takes, and of one only read to compare. */
+  fileBytes: 1024 * 1024,
+  compareBytes: 16 * 1024 * 1024,
+  /** Bytes of everything mounted or quoted. */
+  totalBytes: 8 * 1024 * 1024,
+  mounts: 256,
+  pasteBytes: 64 * 1024,
+  /** Files one instruction file imports, directly and through what it imports. */
+  imports: 200,
+  /** Output of one git listing. */
+  listBytes: 128 * 1024 * 1024,
+  /** Of one agent definition carried to a CLI that reads them from its home. */
+  agentFileBytes: AGENT_FILE_MAX_BYTES,
+};
+export type JudgeLimits = typeof JUDGE_LIMITS;
 /** A `,` or `"` in a mount destination is read as more mount options. */
 const UNSAFE_MOUNT_PATH = /[\u0000-\u001f\u007f\u2028\u2029,"]/;
 /** `@` references wherever the claude family or gemini would find one, and somewhat more: a missed
@@ -139,11 +152,15 @@ export interface JudgeInstructionPlan {
   changed: JudgeChange[];
   /** A starting file names an agent directory, so isolation must not hide one. */
   namesAgentPath: boolean;
+  /** What each changed agent directory held at the start, for a CLI that reads none from the
+   *  worktree. */
+  startAgents: { rel: string; files: { name: string; content: string }[] }[];
 }
 
 type Kind = 'file' | 'dir' | 'link' | 'other';
 
 interface Tree {
+  readonly linkHops: number;
   kind(rel: string): Promise<Kind | null>;
   readLink(rel: string): Promise<string>;
   /** Names of the entries of a directory reached through no link. */
@@ -194,7 +211,7 @@ async function follow(tree: Tree, rel: string): Promise<Followed> {
     }
     const target = await tree.readLink(path);
     links.push(`${path} -> ${target}`);
-    if (links.length > MAX_LINK_HOPS) return end(null, true);
+    if (links.length > tree.linkHops) return end(null, true);
     if (!target.startsWith('/')) {
       pending = [...target.split('/'), ...pending];
       continue;
@@ -222,6 +239,7 @@ function startTree(
   workerTree: string,
   entries: ReadonlyMap<string, ForkPointEntry>,
   current: Tree,
+  limits: JudgeLimits,
 ): Tree {
   const children = new Map<string, Set<string>>([['', new Set()]]);
   for (const path of entries.keys()) {
@@ -235,7 +253,7 @@ function startTree(
   }
   const blob = async (rel: string): Promise<Buffer> => {
     const entry = entries.get(rel)!;
-    if (entry.size > MAX_COMPARE_BYTES) {
+    if (entry.size > limits.compareBytes) {
       throw new JudgeInstructionsError(`${JSON.stringify(rel)} is too large there`);
     }
     // An unchanged file is read off the worktree, which spares a git process for each one.
@@ -253,6 +271,7 @@ function startTree(
     return found;
   };
   return {
+    linkHops: limits.linkHops,
     async kind(rel) {
       const entry = entries.get(rel);
       if (!entry) return children.has(rel) ? 'dir' : null;
@@ -266,7 +285,7 @@ function startTree(
 }
 
 /** The worktree as it is now, read without following anything the change planted. */
-function currentTree(workerTree: string): CurrentTree {
+function currentTree(workerTree: string, limits: JudgeLimits): CurrentTree {
   const { anchor, prefix } = workspaceAnchor(workerTree);
   const root = prefix.replace(/\/$/, '');
   const at = (rel: string): string => [root, rel].filter(Boolean).join('/');
@@ -275,6 +294,7 @@ function currentTree(workerTree: string): CurrentTree {
   const entries = async (rel: string): Promise<Dirent[]> =>
     (await readdirNoFollow(anchor, at(rel), { strict: true })) ?? [];
   return {
+    linkHops: limits.linkHops,
     async kind(rel) {
       let kind = kinds.get(rel);
       if (kind === undefined) {
@@ -305,12 +325,12 @@ function currentTree(workerTree: string): CurrentTree {
       if (data !== undefined) return data;
       const read = await readFileNoFollow(anchor, at(rel), {
         strict: true,
-        maxBytes: MAX_COMPARE_BYTES + 1,
+        maxBytes: limits.compareBytes + 1,
       });
       if (read === null) {
         throw new JudgeInstructionsError(`${JSON.stringify(rel)} changed while being read`);
       }
-      if (read.truncated || read.size > MAX_COMPARE_BYTES) {
+      if (read.truncated || read.size > limits.compareBytes) {
         throw new JudgeInstructionsError(`${JSON.stringify(rel)} is too large in the change`);
       }
       data = read.data;
@@ -327,13 +347,14 @@ async function worktreePaths(
   workerTree: string,
   current: CurrentTree,
   entries: ReadonlyMap<string, ForkPointEntry>,
+  limits: JudgeLimits,
 ): Promise<{ paths: string[]; submodules: string[] }> {
   const list = async (...args: string[]): Promise<string[]> => {
     const listed = await gitRun(
       workerTree,
       ['--no-optional-locks', 'ls-files', '-z', ...args],
       undefined,
-      { maxBuffer: LS_FILES_MAX_BYTES },
+      { maxBuffer: limits.listBytes },
     );
     if (listed.code !== 0) throw new JudgeInstructionsError('the worktree could not be listed');
     return listed.stdout.split('\0').filter(Boolean);
@@ -366,7 +387,7 @@ async function worktreePaths(
       const dir = pending.pop()!;
       for (const entry of await current.entries(dir)) {
         if (SKIPPED_NAMES.has(entry.name)) continue;
-        if (++walked > MAX_WALKED) {
+        if (++walked > limits.walked) {
           throw new JudgeInstructionsError('the submodules hold too many files to check');
         }
         (entry.isDirectory() ? pending : paths).push(join(dir, entry.name));
@@ -427,13 +448,17 @@ const sameText = (a: Buffer | null, b: Buffer | null): boolean => {
 };
 
 /** The files under a covered directory as the CLI sees them, by path below it. */
-async function dirFiles(tree: Tree, dir: string): Promise<Map<string, Followed>> {
+async function dirFiles(
+  tree: Tree,
+  dir: string,
+  limits: JudgeLimits,
+): Promise<Map<string, Followed>> {
   const files = new Map<string, Followed>();
   const visit = async (logical: string, above: ReadonlySet<string>): Promise<void> => {
     const followed = await follow(tree, logical);
     // A directory that is among its own ancestors is a link cycle.
     if (followed.found?.kind !== 'dir' || above.has(followed.found.rel)) return;
-    if (above.size > MAX_DIR_DEPTH) {
+    if (above.size > limits.dirDepth) {
       throw new JudgeInstructionsError(`${JSON.stringify(dir)} nests too deeply`);
     }
     const inside = new Set([...above, followed.found.rel]);
@@ -443,7 +468,7 @@ async function dirFiles(tree: Tree, dir: string): Promise<Map<string, Followed>>
       const entry = await follow(tree, child);
       if (entry.found?.kind === 'dir') await visit(child, inside);
       else if (entry.found || entry.outside) files.set(child.slice(dir.length + 1), entry);
-      if (files.size > MAX_DIR_FILES) {
+      if (files.size > limits.dirFiles) {
         throw new JudgeInstructionsError(`${JSON.stringify(dir)} holds too many files`);
       }
     }
@@ -458,12 +483,14 @@ export async function planJudgeInstructions(args: {
   commit: string;
   policy: SecretMaskPolicy;
   loadTracked: () => Promise<Set<string> | null>;
+  limits?: Partial<JudgeLimits>;
 }): Promise<JudgeInstructionPlan> {
   const { workerTree, commit } = args;
-  const entries = await listForkPointTree(workerTree, commit);
+  const limits = { ...JUDGE_LIMITS, ...args.limits };
+  const entries = await listForkPointTree(workerTree, commit, limits.listBytes);
   if (entries === null) throw new JudgeInstructionsError('that commit could not be read');
-  const current = currentTree(workerTree);
-  const start = startTree(workerTree, entries, current);
+  const current = currentTree(workerTree, limits);
+  const start = startTree(workerTree, entries, current, limits);
 
   let tracked: Promise<Set<string> | null> | undefined;
   const masked = async (rel: string): Promise<boolean> => {
@@ -480,11 +507,12 @@ export async function planJudgeInstructions(args: {
     pasted: [],
     changed: [],
     namesAgentPath: false,
+    startAgents: [],
   };
   let total = 0;
   const spend = (content: string): void => {
     total += Buffer.byteLength(content);
-    if (total > MAX_TOTAL_BYTES) {
+    if (total > limits.totalBytes) {
       throw new JudgeInstructionsError('the instruction files that differ are too large to mount');
     }
   };
@@ -498,7 +526,7 @@ export async function planJudgeInstructions(args: {
   /** The starting bytes as a mount or the prompt takes them, empty where the mask denies them. */
   const startText = async (rel: string, bytes: Buffer | null): Promise<string> => {
     if (bytes === null) return '';
-    if (bytes.length > MAX_FILE_BYTES) {
+    if (bytes.length > limits.fileBytes) {
       throw new JudgeInstructionsError(`${JSON.stringify(rel)} is too large there`);
     }
     if (await masked(rel)) {
@@ -520,7 +548,7 @@ export async function planJudgeInstructions(args: {
     let path = copied.get(rel);
     if (path === undefined) {
       mountable(rel);
-      if (bytes.length > MAX_FILE_BYTES) {
+      if (bytes.length > limits.fileBytes) {
         throw new JudgeInstructionsError(`${JSON.stringify(rel)} is too large in the change`);
       }
       const content = bytes.toString('utf8');
@@ -557,7 +585,7 @@ export async function planJudgeInstructions(args: {
             if (then.found?.kind !== 'file' && now.found?.kind !== 'file' && !now.outside) continue;
             found.push(target);
             queue.push(target);
-            if (found.length > MAX_IMPORTS) {
+            if (found.length > limits.imports) {
               throw new JudgeInstructionsError(`${JSON.stringify(root)} imports too many files`);
             }
           }
@@ -607,7 +635,22 @@ export async function planJudgeInstructions(args: {
     return parts.join('\n');
   };
 
-  const { paths, submodules } = await worktreePaths(workerTree, current, entries);
+  /** The markdown files directly in a directory at the start, links left out. */
+  const ownDefinitions = async (dir: string): Promise<{ name: string; content: string }[]> => {
+    const found: { name: string; content: string }[] = [];
+    for (const name of await start.children(dir)) {
+      const rel = join(dir, name);
+      const entry = entries.get(rel);
+      if (entry?.type !== 'blob' || entry.mode === '120000' || !name.endsWith('.md')) continue;
+      if (entry.size > limits.agentFileBytes || (await masked(rel))) continue;
+      const content = (await start.read(rel)).toString('utf8');
+      spend(content);
+      found.push({ name, content });
+    }
+    return found;
+  };
+
+  const { paths, submodules } = await worktreePaths(workerTree, current, entries, limits);
   /** Nothing in a submodule can be compared, so its files are hidden and never blamed. */
   const submoduleHas = (rel: string): boolean => submodules.some((dir) => under(rel, dir));
   const inSubmodule = (rel: string): { submodule?: true } =>
@@ -642,8 +685,10 @@ export async function planJudgeInstructions(args: {
     if (after.found && after.links && after.links !== before.links && !submoduleHas(rel)) {
       throw new JudgeInstructionsError(`the change made ${JSON.stringify(rel)} a link`);
     }
-    const startFiles = before.found?.kind === 'dir' ? await dirFiles(start, rel) : new Map();
-    const currentFiles = after.found?.kind === 'dir' ? await dirFiles(current, rel) : new Map();
+    const startFiles =
+      before.found?.kind === 'dir' ? await dirFiles(start, rel, limits) : new Map();
+    const currentFiles =
+      after.found?.kind === 'dir' ? await dirFiles(current, rel, limits) : new Map();
     if (after.found?.kind === 'file') {
       if (startFiles.size === 0) continue;
       throw new JudgeInstructionsError(`the change made ${JSON.stringify(rel)} a file`);
@@ -672,6 +717,7 @@ export async function planJudgeInstructions(args: {
       changes.push({ sub, before: old, after: now, at: is?.found?.rel });
     }
     if (changes.length === 0) continue;
+    if (agent) plan.startAgents.push({ rel, files: await ownDefinitions(rel) });
 
     for (const change of changes) {
       const how = change.before === null ? 'added' : change.after === null ? 'removed' : 'edited';
@@ -781,15 +827,26 @@ export async function planJudgeInstructions(args: {
     plan.overlays.length +
     plan.copies.length +
     plan.directories.reduce((n, dir) => n + 1 + dir.files.length, 0);
-  if (mountCount > MAX_MOUNTS) {
+  if (mountCount > limits.mounts) {
     throw new JudgeInstructionsError('there are too many instruction files to mount');
   }
   const pasted = plan.pasted.reduce((n, file) => n + Buffer.byteLength(file.content), 0);
-  if (pasted > MAX_PASTE_BYTES) {
+  if (pasted > limits.pasteBytes) {
     throw new JudgeInstructionsError('the removed instruction files are too large to quote');
   }
   return plan;
 }
+
+/** What of a plan its prompt block says. Dispatch writes it into the prompt, so exec has to agree. */
+export const judgedBlockDigest = (plan: JudgeInstructionPlan): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        plan.changed.map((change) => JSON.stringify(change)).sort(),
+        plan.pasted.map((file) => JSON.stringify([file.rel, file.content])).sort(),
+      ]),
+    )
+    .digest('hex');
 
 /** The mounts of a plan. An isolated run already mounts an empty directory over each agent
  *  directory, and nothing can be mounted inside it. One reached through a link is at another path,
@@ -881,13 +938,14 @@ export function withJudgedInstructions(
   ].join('\n');
 }
 
-/** The exec side of a spec that judges the change: the mounts from the tree this invocation mounts,
- *  and the repository mirrors minus any that would hand a CLI the change's agent definitions. */
+/** The exec side of a spec that judges the change: the mounts from the tree this invocation mounts.
+ *  A CLI that reads agent definitions from its home gets the starting ones for a changed directory,
+ *  and no mirror of the worktree's. Refuses a run whose prompt says otherwise than the plan does. */
 export async function resolveJudgeInstructionMounts<
   T extends {
-    judgeInstructions?: { commit: string };
+    judgeInstructions?: { commit: string; blockDigest: string };
     maskAgentDefinitions?: boolean;
-    repoMirrors?: { repoDir: string; layout?: 'agentMdDirs' }[];
+    repoMirrors?: { repoDir: string; containerDir: string; layout?: 'agentMdDirs' }[];
   },
 >(
   db: Database,
@@ -926,16 +984,29 @@ export async function resolveJudgeInstructionMounts<
     commit: spec.judgeInstructions.commit,
     ...mask,
   });
-  const staleMirror = (mirror: { repoDir: string; layout?: 'agentMdDirs' }): boolean =>
-    mirror.layout === 'agentMdDirs' &&
-    plan.changed.some((change) => change.rel.startsWith(`${mirror.repoDir}/`));
+  if (judgedBlockDigest(plan) !== spec.judgeInstructions.blockDigest) {
+    throw new JudgeInstructionsError(
+      'what the change differs in changed after its prompt was written, so run it again',
+    );
+  }
+  const isolated = spec.maskAgentDefinitions === true;
+  const stale = (spec.repoMirrors ?? []).filter(
+    (mirror) =>
+      mirror.layout === 'agentMdDirs' &&
+      plan.changed.some((change) => change.rel.startsWith(`${mirror.repoDir}/`)),
+  );
+  const { files, mounts } = judgeInstructionMounts(plan, { isolated, workdir: repoMount?.target });
+  // An isolated run gets no agent mirror at all.
+  const starting = (isolated ? [] : stale).flatMap((mirror) =>
+    (plan.startAgents.find((dir) => dir.rel === mirror.repoDir)?.files ?? []).flatMap(
+      (file) => agentMdMirrorFile(file.name, file.content, mirror.containerDir) ?? [],
+    ),
+  );
   return {
     spec: spec.repoMirrors
-      ? { ...spec, repoMirrors: spec.repoMirrors.filter((mirror) => !staleMirror(mirror)) }
+      ? { ...spec, repoMirrors: spec.repoMirrors.filter((mirror) => !stale.includes(mirror)) }
       : spec,
-    ...judgeInstructionMounts(plan, {
-      isolated: spec.maskAgentDefinitions === true,
-      workdir: repoMount?.target,
-    }),
+    files: [...files, ...starting],
+    mounts,
   };
 }

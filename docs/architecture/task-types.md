@@ -1454,7 +1454,9 @@ read-only tmpfs holding the starting files over a changed directory. An ordinary
 mounted over, since the judge reads the change's code: an instruction file that imports one which
 differs is mounted with its `@` references made plain text and each import's starting text after it,
 and what the starting commit does not hold is not loaded. The one exception is a file an instruction
-file was already a link to at the start, which is that instruction file.
+file was already a link to at the start, which is that instruction file. Antigravity reads agent
+definitions from its home, so for a changed agent directory its mirror is built from the starting
+files.
 The change's versions of instruction files are mounted under `/haive/change-under-review/`, as
 `<path>.change`, and a `<haive_judged_instructions>` block lists what differs, so the judge can still
 review them. A removed file has no path to mount over, so its starting text goes into that block
@@ -1465,8 +1467,9 @@ and directories git ignores (of an ignored `.claude` and the like, only the file
 in it, and its rules). The step fails when there is no fork point, when the change points a covered
 directory or an instruction file at something a mount cannot replace (a new link to an ordinary file,
 a link out of the repository), and past the size and count limits. Dispatch plans it for the block and
-exec plans it again from `spec.judgeInstructions` for the mounts; the step's recap is dispatched the
-same way. Unmarked steps and the built-in reviewer seats keep the worktree's files. Skills, commands
+exec plans it again from `spec.judgeInstructions` for the mounts, and refuses a run whose block no
+longer says what differs, since the prompt is already written for its CLI. The step's recap is
+dispatched the same way. Unmarked steps and the built-in reviewer seats keep the worktree's files. Skills, commands
 and Claude and Gemini settings files are not covered.
 
 **Tokens:** `{{task.title}}`, `{{task.description}}`, `{{field:<id>}}`, `{{agent:<id>}}`,

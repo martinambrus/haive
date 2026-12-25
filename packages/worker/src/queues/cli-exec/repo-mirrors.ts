@@ -3,13 +3,10 @@ import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { splitRepoSubpath } from '../../repo/worktree-paths.js';
 import type { DockerVolumeMount } from '../../sandbox/docker-runner.js';
 import type { SandboxExtraFile } from '../../sandbox/sandbox-runner.js';
-import { readFrontmatterFields, yamlScalar } from '../../step-engine/steps/_yaml-scalar.js';
+import { AGENT_FILE_MAX_BYTES, agentMdMirrorFile } from './agent-md.js';
 import { WORKER_REPO_STORAGE_ROOT } from './resolvers.js';
 
-/** Far above any agent definition Haive writes (~4-7 KB); a file past it is skipped, not cut. */
-const AGENT_FILE_MAX_BYTES = 256 * 1024;
-/** A file stem that is safe as one path segment of the container target. */
-const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+export { agentMdForAgy } from './agent-md.js';
 
 export interface RepoMirrorResolution {
   mounts: DockerVolumeMount[];
@@ -65,29 +62,12 @@ async function agentMdFiles(
   const files: SandboxExtraFile[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-    const id = entry.name.slice(0, -'.md'.length);
-    if (id.toLowerCase() === 'readme' || !AGENT_ID.test(id)) continue;
     const read = await readFileNoFollow(anchor, `${dirRel}/${entry.name}`, {
       maxBytes: AGENT_FILE_MAX_BYTES,
     });
     if (!read || read.truncated) continue;
-    const content = agentMdForAgy(id, read.data.toString('utf8'));
-    if (content) files.push({ containerPath: `${containerDir}/${id}/agent.md`, content });
+    const file = agentMdMirrorFile(entry.name, read.data.toString('utf8'), containerDir);
+    if (file) files.push(file);
   }
   return files;
-}
-
-/**
- * An agent definition in the only shape agy loads: frontmatter reduced to `name` (the file stem,
- * which is also the directory it sits in) and `description`, body unchanged. MEASURED on agy
- * 1.2.2: the same file carrying Haive's claude keys (`model: opus`, `allowed-tools`, …) was not
- * loaded. A file without a description is skipped.
- */
-export function agentMdForAgy(id: string, text: string): string | null {
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-  if (!frontmatter) return null;
-  const description = readFrontmatterFields(frontmatter[1]!).description?.trim();
-  if (!description) return null;
-  const body = text.slice(frontmatter[0].length);
-  return `---\nname: ${yamlScalar(id)}\ndescription: ${yamlScalar(description)}\n---\n${body}`;
 }

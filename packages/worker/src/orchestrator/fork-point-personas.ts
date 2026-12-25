@@ -159,12 +159,13 @@ export async function listForkPointEntries(
 export async function listForkPointTree(
   workerTree: string,
   commit: string,
+  maxBytes: number = LS_TREE_MAX_BYTES,
 ): Promise<Map<string, ForkPointEntry> | null> {
   const result = await gitRun(
     workerTree,
     ['--no-optional-locks', 'ls-tree', '-r', '-z', '-l', commit],
     STORED_OBJECTS_GIT_ENV,
-    { maxBuffer: LS_TREE_MAX_BYTES },
+    { maxBuffer: maxBytes },
   );
   if (result.code !== 0) return null;
   const found = new Map<string, ForkPointEntry>();

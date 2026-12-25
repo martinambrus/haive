@@ -500,7 +500,10 @@ describe('a step that judges the change loads the starting instruction files', (
     const commit = await git(fx.repoRoot, 'rev-parse', 'HEAD');
     const plan = await dispatch('claude-code', 'Judge it.');
     expect(plan.mode).toBe('cli');
-    expect(specOf(plan)?.judgeInstructions).toEqual({ commit });
+    expect(specOf(plan)?.judgeInstructions).toEqual({
+      commit,
+      blockDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
     expect(plan.effectivePrompt).toContain('<haive_judged_instructions>');
     expect(plan.effectivePrompt).toContain('"CLAUDE.md": edited by the change');
   });
