@@ -1711,7 +1711,7 @@ All PRE-EXISTING, in `packages/worker/src/step-engine/steps/onboarding/_agent-co
 
 ### T934 · FNF[upgrade-retry-leftovers] · Onboarding upgrade Retry and rollback leftovers
 
-status: open 2026-12-25 (items 2-6 [parked: diminishing returns] 2026-12-25 (code read only, each needs a re-plan or a retried delete on top of a person's edit; owner rule 2026-11-14; resume on a user report or a related change)) · kind: fix bundle · found: T900 driver and its third review (TASKS_02, PR 1702) · priority: P4 · item 1 needs an owner decision
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T19:22Z · (item 1 only, base main: DECIDED 2026-12-25 (owner, evening Q&A, option a): keep the saved pre-upgrade copy whenever the put-back did not happen, clear it only after a successful restore or a finished upgrade, and say so on the form) · was: open 2026-12-25 (items 2-6 [parked: diminishing returns] 2026-12-25 (code read only, each needs a re-plan or a retried delete on top of a person's edit; owner rule 2026-11-14; resume on a user report or a related change)) · kind: fix bundle · found: T900 driver and its third review (TASKS_02, PR 1702) · priority: P4
 
 Paths under `packages/worker/src/`, step files in `step-engine/steps/onboarding-upgrade/`; PRE-EXISTING unless marked:
 
@@ -1772,6 +1772,24 @@ All PRE-EXISTING; reuse T937's shared origin rule and T941's provider checks:
 4. Stored volume logins follow a new base URL (`packages/worker/src/queues/cli-exec/handlers.ts` ~:162).
 5. Low: `packages/worker/docker/ddev-runner/browser-check.js` ~:22 ignores certificate errors (it carries no credentials).
 6. Check against the design first: the web terminal exposes provider secrets (`packages/worker/src/terminal/terminal-session-manager.ts` ~:331); if documented as intended (a person drives it), close this item with a pointer.
+
+### T945 · design · Judging prompt steps load the change's own CLAUDE.md, AGENTS.md and agent files
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T19:22Z · (base main) · was: DECIDED 2026-12-25 (owner, evening Q&A; TASKS_01 decisions 107-116, confirmed to TASKS_02 19:21Z): ticked "Judges the change" prompt steps read CLAUDE.md, AGENTS.md and agent files from the task's starting commit, as their personas do (decision 103); built-in reviewers unchanged until measured) · kind: security · found: T917 driver (TASKS_02, PR 1695) · priority: P3
+
+PRE-EXISTING for built-in seats. `packages/worker/src/orchestrator/dispatcher.ts` ~:346 (`agentIsolationApplies`): a ticked step still mounts the worktree, so the CLI's own CLAUDE.md/AGENTS.md and agent files (when not isolated) come from the change under review, which can steer its own judge.
+
+### T946 · security · IDE and task terminal mounts match the agent sandbox
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T19:22Z · (base main) · was: DECIDED 2026-12-25 (owner, evening Q&A, 19:21Z, directly to TASKS_02): the in-browser IDE and the task Terminal get the same mounts as the agent sandbox, as PR 1697 gave the runners) · kind: security · found: T903 driver (TASKS_02, PR 1697) · priority: P2
+
+PRE-EXISTING. `packages/worker/src/sandbox/ide-runner.ts` ~:505 and `packages/worker/src/terminal/terminal-session-manager.ts` ~:457 use only part of the agent sandbox's mount rules. Details are kept off the public board.
+
+### T947 · security · Repository terminals mount the permanent CLI login volumes writable
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T19:22Z · last: 2026-12-25T19:22Z · (base main) · was: DECIDED 2026-12-25 (owner, evening Q&A; TASKS_01 decisions 107-116): repository terminals get the same per-run private CLI login copy as task terminals (T913, PR 1693)) · kind: security · found: T913 driver (TASKS_01, PR 1693) · priority: P3
+
+PRE-EXISTING. PR 1693 gave task terminals of claude-binary CLIs, antigravity and gemini the login volume read-only plus a private tmpfs copy; repository terminals were left unchanged, so a script run there can still read and change the stored logins themselves. Same shape as PR 1693 (`packages/worker/src/terminal/terminal-container.ts`).
 
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
