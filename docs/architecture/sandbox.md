@@ -86,11 +86,12 @@ a subscription row whose addresses differ from the label first removes the volum
 one, and is refused while something still mounts it. A task copy carries the label too. It is recreated
 for a row it does not cover, never reused while Docker holds it (`cli_auth_busy`), and never synced back
 into a volume whose label reaches further than its own. Before it is recreated its login is synced back
-to the volume it came from, so a token the CLI rotated is not lost (`cli_auth_busy` while that volume is
-locked); a Grok copy is kept as the scope's recovery copy instead. Every row of one CLI shares a task's
-copy, and a run mounts it only after preparation, so a run handed a copy holds it: a row connecting
-elsewhere waits (`cli_auth_busy`) until that run ends. To undo, revert and restart the worker; older
-code ignores the label.
+to the volume it came from, so a token the CLI rotated is not lost: `cli_auth_busy` while that volume is
+locked, and on any other failure a bounded number of retries (`cli_auth_probe_unknown`) before the run
+fails with the copy kept. A Grok copy is kept as the scope's recovery copy instead. Every row of one CLI
+shares a task's copy, and a run mounts it only after preparation, so a run handed a copy holds it: a row
+connecting elsewhere waits (`cli_auth_busy`) until that run ends. To undo, revert and restart the
+worker; older code ignores the label.
 
 Every newly prepared task auth volume has a Docker-owned `haive.auth-source` label recording
 version 1, its source user-volume name, auth mode and isolation; a copy with no source records

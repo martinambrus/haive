@@ -1281,12 +1281,15 @@ async function returnCopiesToSource(
   providerName: CliProviderName,
   runner: DockerRunner,
 ): Promise<void> {
-  const outcome = { retry: false };
+  const outcome = { retry: false, busy: false };
   for (const provider of await taskAuthProviders(db, taskId)) {
     if (provider.name !== providerName) continue;
     await syncProviderAuthBack(taskId, provider, db, runner, undefined, outcome, true);
   }
-  if (outcome.retry) throw new CliAuthRetryableError('cli_auth_busy');
+  // Only a held lock clears by itself; the other code is given up after its allowance of retries.
+  if (outcome.retry) {
+    throw new CliAuthRetryableError(outcome.busy ? 'cli_auth_busy' : 'cli_auth_probe_unknown');
+  }
 }
 
 /** True when at least one of the provider's per-path user auth volumes exists.
@@ -2162,7 +2165,7 @@ export async function syncProviderAuthBack(
   db: Database,
   runner: DockerRunner = defaultDockerRunner,
   lockWaitMs = 30_000,
-  outcome?: { retry: boolean },
+  outcome?: { retry: boolean; busy?: boolean },
   allowUnlabeled = false,
 ): Promise<boolean> {
   const source = CLI_CREDENTIAL_FILES[provider.name];
@@ -2182,7 +2185,7 @@ export async function syncProviderAuthBack(
   try {
     release = await waitForCliAuthLock(db, cliAuthScope(provider), lockWaitMs);
     if (!release) {
-      if (outcome) outcome.retry = true;
+      if (outcome) outcome.retry = outcome.busy = true;
       if (lockWaitMs > 0) {
         log.warn(
           { taskId, providerId: provider.id, provider: provider.name, taskVol, lockWaitMs },

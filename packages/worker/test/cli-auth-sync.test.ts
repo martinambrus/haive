@@ -180,7 +180,7 @@ describe('a task copy replaced for a row that connects elsewhere', () => {
   };
 
   /** A copy holding the vendor row's login, about to be replaced for the gateway row. */
-  function copyOf(taskId: string) {
+  function copyOf(taskId: string, copyExit = 0) {
     const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
     const events: string[] = [];
     const runner = {
@@ -200,17 +200,13 @@ describe('a task copy replaced for a row that connects elsewhere', () => {
       removeStoppedContainersUsingVolume: async () => {},
       run: async (opts: DockerRunOpts) => {
         const [from, to] = opts.mounts ?? [];
-        if (
-          from?.source === taskVol &&
-          from.target === '/src' &&
-          to?.source === defaultUserVolume
-        ) {
-          events.push('sync back');
-        }
+        const copying =
+          from?.source === taskVol && from.target === '/src' && to?.source === defaultUserVolume;
+        if (copying) events.push('sync back');
         const script = opts.cmd[2] as string;
         const token = randomBytes(32).toString('hex');
         return {
-          exitCode: 0,
+          exitCode: copying ? copyExit : 0,
           stdout: script.startsWith('stat')
             ? from?.source === taskVol
               ? '200'
@@ -239,6 +235,15 @@ describe('a task copy replaced for a row that connects elsewhere', () => {
     await vi.advanceTimersByTimeAsync(31_000);
     await refused;
     expect(events).toEqual([]);
+  });
+
+  // Only a held lock clears by itself. The other code is given up after its allowance of waves.
+  it('counts a sync-back that fails against the bounded allowance, and keeps the copy', async () => {
+    const { runner, events } = copyOf('task-failing', 1);
+    await expect(
+      ensureTaskAuthVolumes(gatewayRow, 'task-failing', runner, syncDb()),
+    ).rejects.toThrow(/cli_auth_probe_unknown/);
+    expect(events).toEqual(['sync back']);
   });
 });
 
