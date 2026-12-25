@@ -1789,7 +1789,7 @@ PRE-EXISTING. MEASURED 2026-12-25 on rs_test_gl: step 12 `create_pr` submitted o
 
 ### T958 · feature · Committed snapshots a module can use: agent isolation for snapshot dispatch, then a host service that issues a snapshot of HEAD
 
-status: open · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size M/L, xhigh review · owner decision 2026-12-25 night (T957: build the prerequisites)
+status: in progress 2026-12-25T22:10Z by TASKS_01@DESKTOP-IUBG9OP (PR 1 analysis running; measured: a read-only tmpfs over an existing directory inside a read-only bind works on Docker 29) · filed: 2026-12-25T21:57Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP · kind: feature (core prerequisite of T957) · P2 · size M/L, xhigh review · owner decision 2026-12-25 night (T957: build the prerequisites)
 
 Found by the T957 re-check (`.claude/tmp/codex-run/NIGHT-1225/t957/analysis/A.md`): `issueCommittedSnapshot` (`worker/src/repo/committed-snapshot.ts` ~:429) has only test callers, and a module cannot import worker code, so no step can mount a snapshot today. Snapshot dispatch also runs without agent isolation (`orchestrator/dispatcher.ts` ~:525 `agentIsolation: snapshotWorkspace ? false : agentIsolation`). PR 1: agent isolation for snapshot dispatch (owner decision 2026-11-15, T684: ships with the first issuer, never after it; tmpfs masks inside a read-only mount are unmeasured). PR 2: a task-bound `ctx.host` service that issues a snapshot of the task repository's checked-out HEAD and returns the ref, the tracked list, omissions and the read root (`shared/src/step/index.ts`, `step-engine/step-host-services.ts`, `modules.md`), with T683 items 1, 2 and 6 decided inside it. Refusals stay fail-closed and say which limit was hit.
 
@@ -1819,7 +1819,7 @@ The current units cover 00-triage, 01-plan-build and implementation; a reviewer 
 
 ### T957 · feature · Deep Project Analysis module: plan re-check, then prerequisites and the read-only scan and report
 
-status: in progress 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP (step 1 done 2026-12-25T21:57Z: three analysts, notes `.claude/tmp/codex-run/NIGHT-1225/t957/analysis/{A,B,C}.md`; core prerequisites filed as T958-T961; plan corrections being folded into the plan) · kind: feature · P2 · owner decision 2026-12-25 night: re-check the plan against today's code, then build the prerequisites and the read-only scan-and-report slice; remediation later
+status: in progress 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP (step 1 done 2026-12-25T21:57Z: three analysts, notes `.claude/tmp/codex-run/NIGHT-1225/t957/analysis/{A,B,C}.md`; core prerequisites filed as T958-T961; plan corrections folded, #1735 merged 2026-12-25T22:10Z; next: T958-T961, then the read-only slice) · kind: feature · P2 · owner decision 2026-12-25 night: re-check the plan against today's code, then build the prerequisites and the read-only scan-and-report slice; remediation later
 
 Plan `docs/plans/kind-riding-dream.md` (last reviewed 2026-11-12 against `3426c8c34`; source in its own private repository, decided 2026-11-14). 1. Re-check every prerequisite and core change the plan names against today's code; fold the corrections into the plan (no amendment sections). 2. File the prerequisite PRs (core seams in Haive) and the module's read-only slice as build tasks, smallest reviewable units. 3. Remediation (coder fan-out, landing branch) is a later phase.
 
