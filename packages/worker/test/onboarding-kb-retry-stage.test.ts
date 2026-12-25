@@ -243,6 +243,53 @@ describe('a Retry of 08 before the onboarding commit', () => {
     expect(files).not.toContain(`${KB}/personal-notes.md`);
   });
 
+  it('commits a 09_3 edit whose verification failed', async () => {
+    const reviewRowId = randomUUID();
+    fake.insert(schema.taskSteps, {
+      id: reviewRowId,
+      taskId,
+      stepId: '09_3-qa-review',
+      round: 0,
+      status: 'running',
+      output: null,
+    });
+    const context = ctx({ taskStepId: reviewRowId });
+    const relPath = `${KB}/legacy-notes.md`;
+    const review = async (edit: boolean, llmOutput: Record<string, unknown>) => {
+      const detected = {
+        reviewable: [
+          { key: '0', question: 'Where?', answer: 'Old.', source: 'kb', citedFile: relPath },
+        ],
+        unanswered: [{ key: '0', question: 'Why?', reason: 'not found' }],
+        passthrough: [],
+      };
+      await knowledgeQaReviewStep.llm!.prepareWorkspace!({
+        ctx: context,
+        detected,
+        formValues: {},
+      });
+      if (edit) await writeFile(join(repo, relPath), '# Legacy notes\n\nCorrected.\n');
+      await knowledgeQaReviewStep.apply(context, {
+        detected,
+        formValues: { review__0: 'Here.', unanswered__0: 'Because.' },
+        llmOutput,
+      } as never);
+    };
+    // The agent applies the correction and drops the new answer.
+    await expect(review(true, { kbWrites: [] })).rejects.toThrow();
+    await review(false, {
+      kbWrites: [],
+      kbUnchanged: ['Where?', 'Why?'].map((question) => ({
+        question,
+        relPath,
+        reason: 'already correct',
+      })),
+    });
+    expect((await commit()).commitPerformed).toBe(true);
+    expect(await git('show', `HEAD:${relPath}`)).toContain('Corrected.');
+    expect(await headFiles()).not.toContain(`${KB}/personal-notes.md`);
+  });
+
   it('keeps the later run intent for a page it moved away', async () => {
     await acquire({ entries: [page('deploy-notes')] }, ['deploy-notes']);
     retry();
