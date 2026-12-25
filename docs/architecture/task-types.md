@@ -1399,7 +1399,7 @@ existing CSP without a policy change.
 An admin type may carry prompt steps (`prompt_steps`, keyed by the step slug; never on built-in or
 module rows). Each is `{slug, title (≤512), description?, template (≤16 KiB), paramFormSchema?,
 capabilities (tool_use, file_write, vision), tools (≤8), integrations? (≤8), timeoutMs (60 s–30 min),
-agentPool '*', consumesRoles?, providesRoles?, outputMode?: 'structured'}`. No field can turn agent rules, the MCP surface or tools off: a prompt step gets agent
+agentPool '*', judgesChange?, consumesRoles?, providesRoles?, outputMode?: 'structured'}`. No field can turn agent rules, the MCP surface or tools off: a prompt step gets agent
 rules whenever the install's agent-rules switch is on, and always gets the containment lines.
 
 **Pinned raw, parsed per tool and per requirement.** `custom_steps` holds the entries as stored; readers
@@ -1414,6 +1414,21 @@ the output of the latest done row of every quoted step at a round no later than 
 retried older round could otherwise quote its future). Raw-mode apply stores the reply read back
 from `cli_invocations` by invocation id, so a later quote sees the exact reply. Structured mode stores
 only the validated role payload; physical step quotes and history render its contract/data as JSON.
+
+**A step that judges the change** (`judgesChange`, the composer's "Judges the change" box) reads its
+`{{agent:<id>}}` personas from the commit the task started from (`loadTaskForkBase` with
+`resolveForkPoint`), not from the tree it mounts, so the change under review cannot edit the persona
+of the step that judges it. Directories, formats, the mask policy and the 64 KiB budget are those of
+an unmarked step (`pickTemplatePersonas` serves both readers), and a link or a submodule anywhere in
+the path refuses the file, as the worktree reader does. There is no fallback: a persona that is
+missing, refused, empty, unparsable, masked or over budget there fails the step, and so do a task
+with no recorded starting commit (root mode) and a base branch that no longer resolves. The pasted
+body says where it was read from. Retry does not move the recorded commit, so a persona added later
+needs a new task. Composition requires a worktree earlier in the list
+(`derivePromptStepComposable`), so a marked step without one is refused at Save and at admission.
+A draft cannot set the flag. A worker that predates it ignores it and reads the worktree: deploy
+the worker before the API that stores it, and keep capable workers while a marked type or task
+exists.
 
 **Tokens:** `{{task.title}}`, `{{task.description}}`, `{{field:<id>}}`, `{{agent:<id>}}`,
 `{{step:<stepId>}}`, `{{role:<input>}}`, `{{integration:<id>.account}}`. The renderer makes one pass and never rescans a

@@ -314,7 +314,7 @@ export interface PromptCliCapabilities extends RetrievalAxes {
   agentBodies?: Record<string, string>;
   /** Persona bodies read at dispatch for a prompt step's template markers, keyed by id. Pasted
    *  whatever the provider, the LSP gate and the isolation decision say. */
-  templatePersonas?: Record<string, { body: string }>;
+  templatePersonas?: Record<string, { body: string; fromForkPoint?: true }>;
   /** Persona bodies read at dispatch from the commit the task branched from, keyed by marker id.
    *  Consulted only for declared judging seats, whatever the
    *  isolation decision; `agentBodies` and the pointer are never used for such a prompt. */
@@ -413,7 +413,11 @@ export function adaptPromptForCliCapabilities(
       if (templateId !== undefined) {
         const template = capabilities.templatePersonas?.[templateId];
         return template
-          ? pastedPersona(templateId, template.body)
+          ? pastedPersona(
+              templateId,
+              template.body,
+              template.fromForkPoint ? FORK_POINT_FRAMING : undefined,
+            )
           : canonicalTemplateMarker(templateId);
       }
       if (

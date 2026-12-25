@@ -8,6 +8,8 @@
  * reads the working tree, and nothing falls back to it: a fork point that cannot be established, a
  * persona that is absent there, a link, an oversize file or a masked path all mean "no persona",
  * and the prompt keeps its embedded protocol.
+ * A prompt step that judges the change has no embedded protocol to fall back on:
+ * `readForkPointTemplatePersonas` reads the same way and FAILS on each of those instead.
  */
 import { logger } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
@@ -21,7 +23,17 @@ import {
   type SecretMaskPolicy,
 } from '../queues/cli-exec/secret-mask-policy.js';
 import { parseAgentFile } from '../step-engine/steps/workflow/_agent-loader.js';
-import { MAX_PERSONA_BODY_BYTES, type PersonaBodiesResult } from './agent-isolation.js';
+import {
+  MAX_PERSONA_BODY_BYTES,
+  personaFromText,
+  pickTemplatePersonas,
+  templatePersonaCandidates,
+  templatePersonaFailure,
+  type PersonaBodiesResult,
+  type PersonaFileOutcome,
+  type PersonaFormat,
+  type TemplatePersonasResult,
+} from './agent-isolation.js';
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PERSONA_ID = new RegExp(`^${PERSONA_ID_PATTERN_SOURCE}$`);
@@ -96,6 +108,53 @@ export async function resolveForkPoint(
   return movedBack ? recorded : merged;
 }
 
+export interface ForkPointEntry {
+  mode: string;
+  type: 'blob' | 'tree' | 'commit';
+  oid: string;
+  /** Bytes of a blob, 0 for a tree or a submodule. */
+  size: number;
+}
+
+/** Every entry `paths` name in the tree of `commit`, by exact path, whatever its kind. One call per
+ *  depth: a path that is a prefix of another makes `ls-tree` list the directory's content instead of
+ *  its entry. Null means a tree read failed. */
+export async function listForkPointEntries(
+  workerTree: string,
+  commit: string,
+  paths: readonly string[],
+): Promise<Map<string, ForkPointEntry> | null> {
+  const byDepth = new Map<number, string[]>();
+  for (const path of new Set(paths)) {
+    const depth = path.split('/').length;
+    byDepth.set(depth, [...(byDepth.get(depth) ?? []), path]);
+  }
+  const found = new Map<string, ForkPointEntry>();
+  for (const group of byDepth.values()) {
+    const wanted = new Set(group);
+    const result = await gitRun(
+      workerTree,
+      ['--no-optional-locks', 'ls-tree', '-z', '-l', commit, '--', ...group],
+      STORED_OBJECTS_GIT_ENV,
+    );
+    if (result.code !== 0) return null;
+    for (const record of result.stdout.split('\0')) {
+      const match = LS_TREE_RECORD.exec(record);
+      if (!match || !wanted.has(match[5]!)) continue;
+      found.set(match[5]!, {
+        mode: match[1]!,
+        type: match[2] as ForkPointEntry['type'],
+        oid: match[3]!,
+        size: match[4] === '-' ? 0 : Number(match[4]),
+      });
+    }
+  }
+  return found;
+}
+
+const isRegularFile = (entry: ForkPointEntry): boolean =>
+  entry.type === 'blob' && REGULAR_FILE_MODES.has(entry.mode);
+
 /** The regular files `rels` name in the tree of `commit`, by exact path: object id and size. A path
  *  reached through a linked directory is not in the tree, and a link or submodule entry is dropped.
  *  Null means the tree read failed; an empty map means no regular files matched. */
@@ -104,22 +163,13 @@ export async function listForkPointFiles(
   commit: string,
   rels: readonly string[],
 ): Promise<Map<string, { oid: string; size: number }> | null> {
-  const found = new Map<string, { oid: string; size: number }>();
-  if (rels.length === 0) return found;
-  const wanted = new Set(rels);
-  const result = await gitRun(
-    workerTree,
-    ['--no-optional-locks', 'ls-tree', '-z', '-l', commit, '--', ...rels],
-    STORED_OBJECTS_GIT_ENV,
+  const entries = await listForkPointEntries(workerTree, commit, rels);
+  if (entries === null) return null;
+  return new Map(
+    [...entries]
+      .filter(([, entry]) => isRegularFile(entry))
+      .map(([rel, { oid, size }]) => [rel, { oid, size }]),
   );
-  if (result.code !== 0) return null;
-  for (const record of result.stdout.split('\0')) {
-    const match = LS_TREE_RECORD.exec(record);
-    if (!match || match[2] !== 'blob' || !REGULAR_FILE_MODES.has(match[1]!)) continue;
-    if (!wanted.has(match[5]!)) continue;
-    found.set(match[5]!, { oid: match[3]!, size: Number(match[4]) });
-  }
-  return found;
 }
 
 export interface ForkPointPersonasResult {
@@ -191,5 +241,104 @@ export async function readForkPointPersonas(args: {
     remaining -= entry.size;
     result.used += entry.size;
   }
+  return result;
+}
+
+/** The paths leading to `rel` and `rel` itself, each a key `listForkPointEntries` can answer. */
+const pathsTo = (rel: string): string[] => {
+  const parts = rel.split('/');
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+};
+
+/** What one candidate path holds at the fork point, by the rules the worktree reader applies: a
+ *  component that is not a directory (a link, a submodule, a file) refuses the path, as does
+ *  anything but a regular file at the end of it. */
+function atForkPoint(
+  entries: ReadonlyMap<string, ForkPointEntry>,
+  rel: string,
+): 'absent' | 'refused' | ForkPointEntry {
+  for (const ancestor of pathsTo(rel).slice(0, -1)) {
+    const entry = entries.get(ancestor);
+    if (!entry) return 'absent';
+    if (entry.type !== 'tree') return 'refused';
+  }
+  const entry = entries.get(rel);
+  if (!entry) return 'absent';
+  return isRegularFile(entry) ? entry : 'refused';
+}
+
+/**
+ * The template personas of a prompt step that judges the change, as `commit` holds them: the same
+ * directories, formats, mask policy and budget as `readTemplatePersonas`, and the same failures.
+ * Nothing is read from the working tree.
+ */
+export async function readForkPointTemplatePersonas(args: {
+  workerTree: string;
+  commit: string;
+  providerAgentsDir: string | null;
+  ids: readonly string[];
+  policy: SecretMaskPolicy;
+  loadTracked: () => Promise<Set<string> | null>;
+  budget?: number;
+}): Promise<TemplatePersonasResult> {
+  const startingCommit = `the commit this task started from (${args.commit.slice(0, 7)})`;
+  const candidates = args.ids.flatMap((id) =>
+    templatePersonaCandidates(args.providerAgentsDir, id),
+  );
+  const entries = await listForkPointEntries(
+    args.workerTree,
+    args.commit,
+    candidates.flatMap((c) => pathsTo(c.rel)),
+  );
+  if (entries === null) {
+    return {
+      ok: false,
+      failure: templatePersonaFailure(
+        args.ids[0]!,
+        `the files of ${startingCommit} could not be read`,
+      ),
+    };
+  }
+  let tracked: Promise<Set<string> | null> | undefined;
+
+  const read = async (candidate: {
+    rel: string;
+    format: PersonaFormat;
+    remaining: number;
+  }): Promise<PersonaFileOutcome> => {
+    const found = atForkPoint(entries, candidate.rel);
+    if (found === 'absent') return { kind: 'absent' };
+    if (secretMaskDeniesPath(args.policy, candidate.rel)) {
+      tracked ??= args.loadTracked();
+      if (secretMaskDeniesPath({ ...args.policy, tracked: await tracked }, candidate.rel)) {
+        return { kind: 'masked' };
+      }
+    }
+    if (found === 'refused') return { kind: 'refused' };
+    if (found.size > candidate.remaining) return { kind: 'oversized', size: found.size };
+    try {
+      const blob = (
+        await readGitBlobs(args.workerTree, [found], found.size, { env: STORED_OBJECTS_GIT_ENV })
+      ).get(found.oid);
+      if (!blob) return { kind: 'unreadable' };
+      return personaFromText(blob.toString('utf8'), candidate.format, found.size);
+    } catch (err) {
+      logger.warn({ err, rel: candidate.rel }, 'could not read a persona from the fork point');
+      return { kind: 'unreadable' };
+    }
+  };
+
+  const result = await pickTemplatePersonas({
+    providerAgentsDir: args.providerAgentsDir,
+    ids: args.ids,
+    budget: args.budget,
+    read,
+    source: {
+      where: `at ${startingCommit}`,
+      missing: 'Commit it on the base branch and start a new task',
+    },
+  });
+  if (!result.ok) return result;
+  for (const persona of Object.values(result.personas)) persona.fromForkPoint = true;
   return result;
 }

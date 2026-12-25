@@ -237,6 +237,9 @@ export interface LlmInvocationSpec {
    *  already handled: the prompt path scan leaves any invocation whose prompt names an agent
    *  directory unisolated, with nothing to declare. */
   agentPool?: '*';
+  /** A prompt step the task type marked as judging the change: the dispatcher reads its template
+   *  personas from the commit the task started from and fails the step when one cannot be used. */
+  judgesChange?: true;
   /** Leave this step's invocations without the provider's agent rules block. For a prompt that
    *  carries its whole task and whose reply is parsed as it is, where standing rules about how to
    *  code and report are cost and noise: `01-env-detect` and the model health canary. */

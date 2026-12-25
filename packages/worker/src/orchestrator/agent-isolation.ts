@@ -161,10 +161,32 @@ export interface PersonaBodiesResult {
   used: number;
 }
 
-type PersonaFileOutcome =
+export type PersonaFileOutcome =
   | { kind: 'ok'; body: string; size: number }
-  | { kind: 'absent' | 'refused' | 'masked' | 'unparseable' | 'empty' }
+  | { kind: 'absent' | 'refused' | 'masked' | 'unparseable' | 'empty' | 'unreadable' }
   | { kind: 'oversized'; size: number };
+
+export type PersonaFormat = 'markdown' | 'toml';
+
+/** The persona a definition file holds: the body after the frontmatter, or a Codex TOML file's
+ *  `developer_instructions`. */
+export function personaFromText(
+  text: string,
+  format: PersonaFormat,
+  size: number,
+): PersonaFileOutcome {
+  let body: string;
+  if (format === 'toml') {
+    const instructions = parseFlatToml(text).developer_instructions;
+    if (instructions === undefined) return { kind: 'unparseable' };
+    body = instructions.trim();
+  } else {
+    const parsed = parseAgentFile(text);
+    if (!parsed) return { kind: 'unparseable' };
+    body = parsed.body.trim();
+  }
+  return body ? { kind: 'ok', body, size } : { kind: 'empty' };
+}
 
 /** One persona file under the rules both readers share: the mask policy first (so the git call is
  *  paid for only when it can change the answer), then a no-follow read capped at the remaining
@@ -193,7 +215,7 @@ async function readPersonaFile(args: {
   tracked: () => Promise<Set<string> | null>;
   remaining: number;
   strict: boolean;
-  format?: 'markdown' | 'toml';
+  format?: PersonaFormat;
 }): Promise<PersonaFileOutcome> {
   // With no tracked set the predicate treats everything as untracked and masks more, so a "not
   // denied" verdict here is final and needs no git at all — the overwhelmingly common case, since no
@@ -223,19 +245,7 @@ async function readPersonaFile(args: {
     return { kind: 'oversized', size: read.size };
   }
 
-  const text = read.data.toString('utf8');
-  let body: string;
-  if (args.format === 'toml') {
-    const instructions = parseFlatToml(text).developer_instructions;
-    if (instructions === undefined) return { kind: 'unparseable' };
-    body = instructions.trim();
-  } else {
-    const parsed = parseAgentFile(text);
-    if (!parsed) return { kind: 'unparseable' };
-    body = parsed.body.trim();
-  }
-  if (!body) return { kind: 'empty' };
-  return { kind: 'ok', body, size: read.size };
+  return personaFromText(read.data.toString('utf8'), args.format ?? 'markdown', read.size);
 }
 
 function memoTracked(
@@ -317,13 +327,110 @@ const TOML_AGENT_DIRS: readonly string[] = [
   ),
 ];
 
+export type TemplatePersonas = Record<string, { body: string; rel: string; fromForkPoint?: true }>;
+
 export type TemplatePersonasResult =
-  | { ok: true; personas: Record<string, { body: string; rel: string }>; used: number }
-  | { ok: false; failure: string };
+  { ok: true; personas: TemplatePersonas; used: number } | { ok: false; failure: string };
 
 /** The step's failure text for a template persona that cannot be pasted: names the id and why. */
 export function templatePersonaFailure(id: string, reason: string): string {
   return `Prompt step persona "${id}" cannot be used: ${reason}.`;
+}
+
+/** Where one template persona id may be held, in the order it is looked for: the selected
+ *  provider's markdown directory, every markdown directory in catalog order, then Codex TOML. */
+export function templatePersonaCandidates(
+  providerAgentsDir: string | null,
+  id: string,
+): { rel: string; format: PersonaFormat }[] {
+  const dirs = [
+    ...new Set([...(providerAgentsDir ? [providerAgentsDir] : []), ...MARKDOWN_AGENT_DIRS]),
+  ];
+  return [
+    ...dirs.map((dir) => ({ rel: `${dir}/${id}.md`, format: 'markdown' as const })),
+    ...TOML_AGENT_DIRS.map((dir) => ({ rel: `${dir}/${id}.toml`, format: 'toml' as const })),
+  ];
+}
+
+/**
+ * The choice behind `readTemplatePersonas`, over any tree: the first candidate that holds an id
+ * decides, a file that cannot be pasted fails with the id and the reason, one byte budget is shared
+ * across the ids, and an id no candidate holds fails.
+ */
+export async function pickTemplatePersonas(args: {
+  providerAgentsDir: string | null;
+  ids: readonly string[];
+  budget?: number;
+  read: (candidate: {
+    rel: string;
+    format: PersonaFormat;
+    remaining: number;
+  }) => Promise<PersonaFileOutcome>;
+  /** Says which tree was read, after a path or the directories searched, when it is not the one
+   *  mounted, and what to do about a persona that tree does not hold. */
+  source?: { where: string; missing: string };
+}): Promise<TemplatePersonasResult> {
+  const where = args.source ? ` ${args.source.where}` : '';
+  const start = args.budget ?? MAX_PERSONA_BODY_BYTES;
+  let remaining = start;
+  const personas: TemplatePersonas = {};
+
+  for (const id of args.ids) {
+    let resolved = false;
+    const candidates = templatePersonaCandidates(args.providerAgentsDir, id);
+    for (const { rel, format } of candidates) {
+      const outcome = await args.read({ rel, format, remaining });
+      if (outcome.kind === 'absent') continue;
+      const fail = (reason: string): TemplatePersonasResult => ({
+        ok: false,
+        failure: templatePersonaFailure(id, reason),
+      });
+      const path = `${rel}${where}`;
+      switch (outcome.kind) {
+        case 'refused':
+          return fail(
+            `${path} is a link, lies outside the repository tree, or is not a regular file`,
+          );
+        case 'unreadable':
+          return fail(`${path} could not be read`);
+        case 'masked':
+          return fail(`${path} is hidden by the secret-mask policy`);
+        case 'oversized':
+          return fail(
+            `${path} is ${outcome.size} bytes and does not fit the ${remaining} bytes left of the ` +
+              `${MAX_PERSONA_BODY_BYTES}-byte persona budget`,
+          );
+        case 'unparseable':
+          return fail(
+            format === 'toml'
+              ? `${path} has no developer_instructions that can be read`
+              : `${path} has no frontmatter that can be parsed`,
+          );
+        case 'empty':
+          return fail(`${path} has an empty body`);
+        case 'ok':
+          personas[id] = { body: outcome.body, rel };
+          remaining -= outcome.size;
+          resolved = true;
+      }
+      break;
+    }
+    if (!resolved) {
+      const dirs = candidates
+        .filter((c) => c.format === 'markdown')
+        .map((c) => posix.dirname(c.rel));
+      const searched = `no ${id}.md found in ${dirs.join(', ')}, and no ${id}.toml in ${TOML_AGENT_DIRS.join(', ')}`;
+      return {
+        ok: false,
+        failure: templatePersonaFailure(
+          id,
+          args.source ? `${searched}${where}. ${args.source.missing}` : searched,
+        ),
+      };
+    }
+  }
+
+  return { ok: true, personas, used: start - remaining };
 }
 
 /**
@@ -348,24 +455,12 @@ export async function readTemplatePersonas(args: {
 }): Promise<TemplatePersonasResult> {
   const anchor = workspaceAnchor(args.workerTree);
   const tracked = memoTracked(args.loadTracked);
-  const dirs = [
-    ...new Set([
-      ...(args.providerAgentsDir ? [args.providerAgentsDir] : []),
-      ...MARKDOWN_AGENT_DIRS,
-    ]),
-  ];
-  const candidates = (id: string): { rel: string; format: 'markdown' | 'toml' }[] => [
-    ...dirs.map((dir) => ({ rel: `${dir}/${id}.md`, format: 'markdown' as const })),
-    ...TOML_AGENT_DIRS.map((dir) => ({ rel: `${dir}/${id}.toml`, format: 'toml' as const })),
-  ];
-  const start = args.budget ?? MAX_PERSONA_BODY_BYTES;
-  let remaining = start;
-  const personas: Record<string, { body: string; rel: string }> = {};
-
-  for (const id of args.ids) {
-    let resolved = false;
-    for (const { rel, format } of candidates(id)) {
-      const outcome = await readPersonaFile({
+  return pickTemplatePersonas({
+    providerAgentsDir: args.providerAgentsDir,
+    ids: args.ids,
+    budget: args.budget,
+    read: ({ rel, format, remaining }) =>
+      readPersonaFile({
         anchor,
         rel,
         policy: args.policy,
@@ -373,51 +468,8 @@ export async function readTemplatePersonas(args: {
         remaining,
         strict: true,
         format,
-      });
-      if (outcome.kind === 'absent') continue;
-      const fail = (reason: string): TemplatePersonasResult => ({
-        ok: false,
-        failure: templatePersonaFailure(id, reason),
-      });
-      switch (outcome.kind) {
-        case 'refused':
-          return fail(
-            `${rel} is a link, lies outside the repository tree, or is not a regular file`,
-          );
-        case 'masked':
-          return fail(`${rel} is hidden by the secret-mask policy`);
-        case 'oversized':
-          return fail(
-            `${rel} is ${outcome.size} bytes and does not fit the ${remaining} bytes left of the ` +
-              `${MAX_PERSONA_BODY_BYTES}-byte persona budget`,
-          );
-        case 'unparseable':
-          return fail(
-            format === 'toml'
-              ? `${rel} has no developer_instructions that can be read`
-              : `${rel} has no frontmatter that can be parsed`,
-          );
-        case 'empty':
-          return fail(`${rel} has an empty body`);
-        case 'ok':
-          personas[id] = { body: outcome.body, rel };
-          remaining -= outcome.size;
-          resolved = true;
-      }
-      break;
-    }
-    if (!resolved) {
-      return {
-        ok: false,
-        failure: templatePersonaFailure(
-          id,
-          `no ${id}.md found in ${dirs.join(', ')}, and no ${id}.toml in ${TOML_AGENT_DIRS.join(', ')}`,
-        ),
-      };
-    }
-  }
-
-  return { ok: true, personas, used: start - remaining };
+      }),
+  });
 }
 
 /** The invocation's effective secret-mask policy, for the reader above. Mirrors
