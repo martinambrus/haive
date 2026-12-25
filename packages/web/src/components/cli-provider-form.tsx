@@ -210,6 +210,8 @@ export function CliProviderForm({
   const [submitting, setSubmitting] = useState(false);
   // A ref takes the gate before either action awaits or React renders disabled controls.
   const persistenceInFlight = useRef(false);
+  // A created row that could not be removed again: another submit would make a second one.
+  const [createBlocked, setCreateBlocked] = useState(false);
   const [disableImpact, setDisableImpact] = useState<ProviderDisableImpact | null>(null);
   const disableAnswer = useRef<((confirmed: boolean) => void) | null>(null);
   useEffect(
@@ -738,7 +740,7 @@ export function CliProviderForm({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (persistenceInFlight.current) return;
+    if (persistenceInFlight.current || createBlocked) return;
     persistenceInFlight.current = true;
     clearError();
     setSubmitting(true);
@@ -783,10 +785,23 @@ export function CliProviderForm({
         );
 
         const parsedSecrets = { ...movedSecrets, ...parseEnvVars(state.secretsText) };
-        for (const [secretName, value] of Object.entries(parsedSecrets)) {
-          if (value.length > 0) {
-            await api.post(`/cli-providers/${created.id}/secrets`, { secretName, value });
+        try {
+          for (const [secretName, value] of Object.entries(parsedSecrets)) {
+            if (value.length > 0) {
+              await api.post(`/cli-providers/${created.id}/secrets`, { secretName, value });
+            }
           }
+        } catch (err) {
+          // Without its secrets the row is unusable, and a second submit would add another one.
+          try {
+            await api.delete(`/cli-providers/${created.id}`);
+          } catch {
+            setCreateBlocked(true);
+            throw new Error(
+              `The provider "${state.label}" was created without its secrets and could not be removed. Delete it from the CLI providers list, then create it again.`,
+            );
+          }
+          throw err;
         }
       } else if (provider) {
         if (!(await persistEdit())) return;
@@ -1642,7 +1657,7 @@ export function CliProviderForm({
       </div>
 
       <div className="flex gap-2">
-        <Button type="submit" disabled={submitting || buildRequesting}>
+        <Button type="submit" disabled={submitting || buildRequesting || createBlocked}>
           {submitting ? 'Saving...' : mode === 'create' ? 'Create' : 'Save'}
         </Button>
         <Button type="button" variant="ghost" onClick={() => router.back()}>
