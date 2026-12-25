@@ -90,7 +90,10 @@ function navigateDesktopToApp(runtime: ServingRuntime, taskId: string): Promise<
 
 /** Resolve the same repository context for classification and ordinary serving recovery.
  *  Merely reading this context never starts a runtime. */
-async function runtimeContext(taskId: string): Promise<AppRuntimeCtx | null> {
+async function runtimeContext(
+  taskId: string,
+  emitProgress?: AppRuntimeCtx['emitProgress'],
+): Promise<AppRuntimeCtx | null> {
   const db = getDb();
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
@@ -104,12 +107,15 @@ async function runtimeContext(taskId: string): Promise<AppRuntimeCtx | null> {
   });
   const repoPath = repo?.storagePath ?? repo?.localPath ?? null;
   if (!repoPath) return null;
-  const ctx: AppRuntimeCtx = { db, taskId, repoPath, logger: log };
+  const ctx: AppRuntimeCtx = { db, taskId, repoPath, logger: log, emitProgress };
   return ctx;
 }
 
-async function resolveServingRuntime(taskId: string): Promise<ServingRuntime | null> {
-  const ctx = await runtimeContext(taskId);
+async function resolveServingRuntime(
+  taskId: string,
+  emitProgress?: AppRuntimeCtx['emitProgress'],
+): Promise<ServingRuntime | null> {
+  const ctx = await runtimeContext(taskId, emitProgress);
   return ctx ? ensureAppServing(ctx) : null;
 }
 
@@ -122,9 +128,12 @@ async function resolveServingRuntime(taskId: string): Promise<ServingRuntime | n
  *  gated on task status: a dead task cold-booting a runner nobody watches is prevented by
  *  the runtime reaper, whose grace is anchored to the task's failure time — a long-failed
  *  task's runner is reclaimed on the next sweep, so it cannot squat a slot. */
-export async function ensureRuntimeForTask(taskId: string): Promise<RuntimeEnsureResult> {
+export async function ensureRuntimeForTask(
+  taskId: string,
+  emitProgress?: AppRuntimeCtx['emitProgress'],
+): Promise<RuntimeEnsureResult> {
   const db = getDb();
-  const runtime = await resolveServingRuntime(taskId);
+  const runtime = await resolveServingRuntime(taskId, emitProgress);
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   // Bring up the headed-browser desktop the VNC bridge attaches to (mirrors 08a),
   // and collect the direct-browser-access URLs from the live runner so the user can
@@ -279,7 +288,14 @@ export function startRuntimeEnsureWorker(): Worker<RuntimeEnsurePayload, Runtime
         if (job.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE) {
           throw new Error(`Unknown runtime-ensure job: ${job.name}`);
         }
-        const result = await ensureRuntimeForTask(job.data.taskId);
+        const result = await ensureRuntimeForTask(job.data.taskId, async (message) => {
+          // Callers discard the promise, so a refused write must not surface as a rejection.
+          try {
+            await job.updateProgress(message);
+          } catch (err) {
+            log.debug({ taskId: job.data.taskId, err }, 'runtime-ensure progress not written');
+          }
+        });
         await check();
         return result;
       }).catch((error: unknown) => {

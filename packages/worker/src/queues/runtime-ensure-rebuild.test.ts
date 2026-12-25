@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   classify: vi.fn(),
   rebuild: vi.fn(),
@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
-  logger: { child: () => ({ error: h.error, info: h.info, warn: vi.fn() }) },
+  logger: { child: () => ({ error: h.error, info: h.info, warn: vi.fn(), debug: vi.fn() }) },
 }));
 vi.mock('bullmq', () => ({
   Queue: class {
@@ -267,4 +267,30 @@ it.each(pinnedJobs)('%s dispatches when the repository is ready', async (name) =
   const run = h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
   await run({ name, data: payload });
   expect(name === 'rebuild-ddev' ? h.rebuild : h.ensure).toHaveBeenCalled();
+});
+
+describe('the ensure job reports runtime progress on the job', () => {
+  async function runEnsure(updateProgress: (message: string) => Promise<void>) {
+    h.ensure.mockImplementation(async (ctx: { emitProgress?: (m: string) => Promise<void> }) => {
+      void ctx.emitProgress?.('Booting the app 3s');
+      return null;
+    });
+    startRuntimeEnsureWorker();
+    const run = h.worker.mock.calls[0]![0] as (job: unknown) => Promise<unknown>;
+    return run({ name: 'ensure-runtime', data: payload, updateProgress });
+  }
+
+  it('writes the progress line to the job', async () => {
+    const updateProgress = vi.fn(async () => {});
+    await expect(runEnsure(updateProgress)).resolves.toMatchObject({ ok: false });
+    expect(updateProgress).toHaveBeenCalledWith('Booting the app 3s');
+  });
+
+  it('keeps the job alive when the progress write is refused', async () => {
+    const updateProgress = vi.fn(async () => {
+      throw new Error('redis gone');
+    });
+    await expect(runEnsure(updateProgress)).resolves.toMatchObject({ ok: false });
+    expect(updateProgress).toHaveBeenCalled();
+  });
 });

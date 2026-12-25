@@ -165,6 +165,7 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../sandbox/task-auth-volume.js';
 import { killTaskDdevRunners } from '../sandbox/ddev-runner.js';
+import { pruneTaskAccessSnapshots } from '../sandbox/ddev-access-prune.js';
 import { killCliSandboxesForTask, listCliSandboxesForTask } from '../sandbox/sandbox-kill.js';
 import { supersedeTaskRuns } from '../sandbox/cli-sandbox-fence.js';
 import { killTaskAppRunners } from '../sandbox/app-runner.js';
@@ -1455,13 +1456,28 @@ async function cleanupTaskContainers(
   // tear down only on a definitive end (completed / cancelled, incl. abort which
   // cancels). `-v` drops the runner's anon /var/lib/docker volume too.
   if (reason !== 'failed') {
+    let runnersRemoved = false;
     try {
       const killed = await killTaskDdevRunners(taskId);
+      runnersRemoved = true;
       if (killed > 0) {
         await appendEvent(db, taskId, null, 'ddev_runners.destroyed', { reason, count: killed });
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-ddev-runners failed');
+    }
+    // Only once the runners are confirmed gone: one left behind may still be writing a snapshot.
+    if (runnersRemoved) {
+      try {
+        const count = await pruneTaskAccessSnapshots(db, taskId);
+        if (count > 0) {
+          await appendEvent(db, taskId, null, 'ddev_access_snapshots.pruned', { reason, count });
+        }
+      } catch (err) {
+        logger.warn({ err, taskId, reason }, 'prune-ddev-access-snapshots failed');
+      }
+    } else {
+      logger.warn({ taskId, reason }, 'ddev runner removal not confirmed, access snapshots kept');
     }
     // Per-task app-runners (non-DDEV runtime). Same keep-alive-on-'failed'
     // semantics as the DDEV runner so recovery can reuse the running app.

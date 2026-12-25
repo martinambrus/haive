@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   calls: [] as string[][],
   task: undefined as Record<string, unknown> | undefined,
   repository: undefined as Record<string, unknown> | undefined,
+  dockerFails: null as string | null,
   findTask: vi.fn(),
   volumeRemove: vi.fn(),
   info: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   const { promisify } = await import('node:util');
   const run = async (_command: string, args: string[]) => {
     h.calls.push(args);
+    if (args[0] === h.dockerFails) throw new Error(`docker ${args[0]} refused`);
     const out = (stdout = '') => ({ stdout, stderr: '' });
     if (args[0] === 'ps') {
       const filters = args.filter((_, i) => args[i - 1] === '--filter');
@@ -165,6 +167,7 @@ beforeEach(() => {
   vi.stubEnv('HAIVE_INSTALL_ID', 'rio');
   h.containers.clear();
   h.calls.length = 0;
+  h.dockerFails = null;
   h.info.mockClear();
   h.task = undefined;
   h.repository = undefined;
@@ -272,6 +275,15 @@ describe('label-selected task-end cleanup', () => {
     },
   );
 });
+
+it.each(['ps', 'rm'])(
+  'task-end DDEV cleanup rejects when docker %s fails, so no removal is assumed',
+  async (command) => {
+    h.containers.set('rio-own', container(installId(), true, 'haive.ddev'));
+    h.dockerFails = command;
+    await expect(killTaskDdevRunners(TASK)).rejects.toThrow(`docker ${command} refused`);
+  },
+);
 
 it('stamps every runtime creator with the current install label', async () => {
   await startDdevRunner({ taskId: TASK, repoSubpath: 'owner/repo' });

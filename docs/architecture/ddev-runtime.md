@@ -19,6 +19,11 @@ inspection/build and stale-image pruning before a container exists. A completed 
 no longer owned by that startup, so an
 ordinary Stop keeps its imported database as before.
 
+**The status line of a start.** Haive's own phase lines (saving, recreating) lead the line
+and DDEV's output follows them. The Browser tab's ensure job publishes that line as BullMQ job
+progress, read by `GET /tasks/:id/runtime-progress`, since no step owns it. A caller that joins a
+boot another one started receives no lines.
+
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.
 Every DDEV ensure compares that choice (including the global switch) with the published-port
@@ -28,7 +33,12 @@ slot before creation, retain the latest backup until the replacement runner has 
 the new snapshot successfully, then prune
 the superseded backup. Legacy timestamped access snapshots are pruned too. Repeated mode
 changes retain one backup, with at most two during replacement, rather than multiplying
-the database on the shared repository volume. Port inspection failures fail reconciliation; they never
+the database on the shared repository volume. A completed or cancelled task deletes its access
+snapshots, a provisional one included, once docker confirms its runners are removed
+(`pruneTaskAccessSnapshots`); a failed listing or removal keeps them. A failed task keeps them for
+recovery, and import and migration snapshots stay, so an app reopened on an ended task restores one
+of those, or starts empty. An ensure for an ended task writes no snapshot, and leaves as it is a
+runner it would have replaced. Port inspection failures fail reconciliation; they never
 mean that direct ports were absent. Projects whose effective merged DDEV configuration
 explicitly omits the DB container (including SQLite projects) can recreate without a DB
 snapshot and skip restoration. Later cold recovery checks the effective configuration too,
