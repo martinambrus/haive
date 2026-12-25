@@ -1103,7 +1103,8 @@ CLI (claude-code, zai, ollama, muse, openrouter) gets them merged into `~/.claud
 user-scope config. The agent sandbox's route does not work in a terminal: nothing passes
 `--mcp-config` to a CLI a person types, and `/haive` is root-owned in the image, so the earlier write
 to `/haive/mcp.json` failed without a word. The file is in the container's own home, outside every
-login mount. Codex and grok register the servers with their own `mcp add`, gemini merges them into
+login mount. Claude also backs it up under `~/.claude/backups`, so where a shell mounts a login
+volume there, the backup carries the entries into it. Codex and grok register the servers with their own `mcp add`, gemini merges them into
 its settings file, antigravity gets its own `mcp_config.json`, and amp takes none. A write that fails
 is logged and the shell still opens. The list carries no token: the servers that hold one (RAG, DDEV)
 and the custom-tool and integration servers are wired into agent runs only.

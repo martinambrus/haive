@@ -130,8 +130,6 @@ describe('MCP servers in a claude-family terminal', () => {
       expect(config.mcpServers).toEqual(
         Object.fromEntries(SERVERS.map((s) => [s.name, { command: s.command, args: s.args }])),
       );
-      // Neither server takes a credential, so the file in the shell carries none.
-      expect(Object.values(config.mcpServers!).filter((entry) => 'env' in entry)).toEqual([]);
       expect(execs.filter((e) => e.cmd.join(' ').includes('/haive/mcp.json'))).toEqual([]);
       // Outside every login mount, so the entries leave with the container.
       const mounts = resolveCliAuthMounts({
