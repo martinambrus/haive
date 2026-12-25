@@ -76,7 +76,7 @@ export async function readChangedFiles(
 }
 
 // The worktree is written by sandboxed agents, so one file must never be able to exhaust the worker.
-// The prefix the validation snapshot and gate 3 (past its budget) read of each file.
+// The prefix the validation snapshot and gate 3 read of a file past their byte budget.
 export const FINGERPRINT_READ_BYTES = 8 * 1024 * 1024;
 
 export interface FingerprintLimits {

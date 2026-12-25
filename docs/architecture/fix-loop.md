@@ -753,12 +753,18 @@ its next bounded cohort. Both publish checkpoint ownership in the required conti
 downstream row in the target round is invalidated, even when Retry changes a previous direct-verify route into a validation route whose target
 has no row yet. Runtime recheck bounds and return-address handling remain unchanged.
 
-The snapshot read honours Cancel: it calls the step's `throwIfCancelled` before each attempt and
-each file and rethrows `TaskCancelledError` rather than reading it as an unknown snapshot. The
+The snapshot reads each changed file whole within one 512 MiB budget per read, in path order, and a
+file past the budget by its first 8 MiB, so a large change never reads as unknown (a same-size edit
+past that prefix, in such a file only, re-runs nothing). Its change list uses
+`--ignore-submodules=none`, so a submodule HEAD move that the repository tells status to ignore
+counts.
+
+The snapshot read honours Cancel: it calls the step's `throwIfCancelled` before each attempt, each
+file and each chunk of a file, and rethrows `TaskCancelledError` rather than reading it as an unknown snapshot. The
 queue-level recheck owns a task-status/epoch poll for the duration of its snapshot read (2 seconds,
-like the step runner): Cancel, Stop and an overtaking Retry abort at the next per-file/attempt
+like the step runner): Cancel, Stop and an overtaking Retry abort at the next attempt, file or chunk
 check. The poll is released on success or failure and also covers insight handoffs. Git's initial
-changed-file read and a single in-flight file read remain bounded but uninterruptible.
+changed-file read and a single in-flight chunk read remain bounded but uninterruptible.
 
 Insight rounds write no `fix_loop.started` and do not consume `maxFixRounds`. A blocking
 check inside an insight round still enters the ordinary implementation fix loop and spends

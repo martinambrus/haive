@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,18 +17,18 @@ import * as changeReads from '../src/orchestrator/house-rules-dispatch.js';
 
 // Pass-through: behaviour is unchanged unless a test installs a hook.
 const fsHooks = vi.hoisted(() => ({
-  readFileCalls: 0,
-  onReadFile: null as null | (() => void),
+  openCalls: 0,
+  onOpen: null as null | (() => void),
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => {
   const original = await importOriginal<typeof import('@haive/shared/fs-safe')>();
   return {
     ...original,
-    readFileNoFollow: ((...args: Parameters<typeof original.readFileNoFollow>) => {
-      fsHooks.readFileCalls++;
-      fsHooks.onReadFile?.();
-      return original.readFileNoFollow(...args);
-    }) as typeof original.readFileNoFollow,
+    openFileNoFollow: ((...args: Parameters<typeof original.openFileNoFollow>) => {
+      fsHooks.openCalls++;
+      fsHooks.onOpen?.();
+      return original.openFileNoFollow(...args);
+    }) as typeof original.openFileNoFollow,
   };
 });
 
@@ -35,8 +36,8 @@ const dirs: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  fsHooks.readFileCalls = 0;
-  fsHooks.onReadFile = null;
+  fsHooks.openCalls = 0;
+  fsHooks.onOpen = null;
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
@@ -79,10 +80,51 @@ describe('the final changes affected since validation', () => {
   it('requires complete bytes to prove unchanged, retaining bounded-prefix validation otherwise', async () => {
     const w = await checkout();
     await writeFile(path.join(w.dir, 'app.ts'), 'abcd');
-    expect(await w.read({ requireComplete: true, maxFileBytes: 4 })).not.toBeNull();
+    expect(
+      await w.read({ requireComplete: true, maxFileBytes: 4, maxHashBytes: 0 }),
+    ).not.toBeNull();
     await writeFile(path.join(w.dir, 'app.ts'), 'abcdX');
-    expect(await w.read({ requireComplete: true, maxFileBytes: 4 })).toBeNull();
-    expect(await w.read({ maxFileBytes: 4 })).not.toBeNull();
+    expect(await w.read({ requireComplete: true, maxFileBytes: 4, maxHashBytes: 0 })).toBeNull();
+    expect(await w.read({ maxFileBytes: 4, maxHashBytes: 0 })).not.toBeNull();
+  });
+  it('sees a same-size edit past the prefix limit in a file within the budget', async () => {
+    const w = await checkout();
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcdX');
+    const before = await w.read({ maxFileBytes: 4 });
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcdY');
+    expect(affectedValidationFiles(before, (await w.read({ maxFileBytes: 4 }))!)).toEqual([
+      'app.ts',
+    ]);
+  });
+  it('reads by prefix past the byte budget, and then cannot prove equality', async () => {
+    const w = await checkout();
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcdX');
+    const options = { maxFileBytes: 4, maxHashBytes: 0 };
+    const before = await w.read(options);
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcdY');
+    expect(affectedValidationFiles(before, (await w.read(options))!)).toEqual([]);
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcZY');
+    expect(affectedValidationFiles(before, (await w.read(options))!)).toEqual(['app.ts']);
+    expect(await w.read({ ...options, requireComplete: true })).toBeNull();
+  });
+  it('spends one byte budget over the files in sorted order', async () => {
+    const w = await checkout();
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcdX');
+    await writeFile(path.join(w.dir, 'b.ts'), 'abcdX');
+    const options = { maxFileBytes: 4, maxHashBytes: 5 };
+    const before = await w.read(options);
+    await writeFile(path.join(w.dir, 'app.ts'), 'abcdY');
+    await writeFile(path.join(w.dir, 'b.ts'), 'abcdY');
+    expect(affectedValidationFiles(before, (await w.read(options))!)).toEqual(['app.ts']);
+  });
+  it('keeps the stored stamp format of a small file', async () => {
+    const w = await checkout();
+    const stamp = createHash('sha256')
+      .update(JSON.stringify(['file', 0]))
+      .update(JSON.stringify('implementation'.length))
+      .update('implementation')
+      .digest('hex');
+    expect(await w.read()).toEqual({ 'app.ts': stamp });
   });
   it('cannot prove equality from a nested checkout HEAD alone', async () => {
     const w = await checkout();
@@ -117,6 +159,7 @@ describe('the final changes affected since validation', () => {
     w.git('config', 'submodule.nested.ignore', 'all');
     await writeFile(path.join(w.dir, 'app.ts'), 'pending reviewed changes');
     expect(await w.read({ requireComplete: true })).not.toBeNull();
+    const ordinary = await w.read();
     await writeFile(path.join(w.dir, 'nested', 'app.ts'), 'nested changed');
     w.git('-C', 'nested', 'add', '.');
     w.git(
@@ -131,6 +174,7 @@ describe('the final changes affected since validation', () => {
       'changed',
     );
     expect(w.git('status', '--porcelain').toString()).not.toContain('nested');
+    expect(affectedValidationFiles(ordinary, (await w.read())!)).toContain('nested');
     expect(await w.read({ requireComplete: true })).toBeNull();
     w.git('add', '-A');
     expect(w.git('diff', '--cached', '--raw', '--ignore-submodules=none').toString()).toContain(
@@ -179,7 +223,7 @@ describe('the final changes affected since validation', () => {
     expect(affectedValidationFiles(before, (await w.read())!)).toEqual(['app.ts', 'link']);
   });
 
-  it('fingerprints a 9 MiB changed file using its size and bounded prefix', async () => {
+  it('fingerprints a changed file over 8 MiB', async () => {
     const w = await checkout();
     const file = path.join(w.dir, 'large.bin');
     await writeFile(file, Buffer.alloc(9 * 1024 * 1024, 1));
@@ -257,8 +301,8 @@ describe('cancellation', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 1000);
-    fsHooks.onReadFile = () => {
-      if (fsHooks.readFileCalls === 1) vi.advanceTimersByTime(1000);
+    fsHooks.onOpen = () => {
+      if (fsHooks.openCalls === 1) vi.advanceTimersByTime(1000);
     };
     const settled = await w
       .read(undefined, {
@@ -272,7 +316,34 @@ describe('cancellation', () => {
       );
     expect(settled).toHaveProperty('error');
     expect((settled as { error: unknown }).error).toBeInstanceOf(TaskCancelledError);
-    expect(fsHooks.readFileCalls).toBe(1);
+    expect(fsHooks.openCalls).toBe(1);
+  });
+
+  it('stops between the chunks of one file', async () => {
+    const w = await listedChanges({ 'app.ts': 'implementation' });
+    let chunks = 0;
+    const stream = changeReads.streamFileNoFollow;
+    vi.spyOn(changeReads, 'streamFileNoFollow').mockImplementation(
+      (anchor, rel, want, onChunk, options) =>
+        stream(
+          anchor,
+          rel,
+          want,
+          (chunk) => {
+            chunks++;
+            onChunk(chunk);
+          },
+          { ...options, chunkBytes: 2 },
+        ),
+    );
+    await expect(
+      w.read(undefined, {
+        throwIfCancelled: () => {
+          if (chunks > 0) throw new TaskCancelledError();
+        },
+      }),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(chunks).toBe(1);
   });
 
   it('checks again before the retry attempt', async () => {
@@ -293,7 +364,7 @@ describe('cancellation', () => {
     const w = await listedChanges({ 'app.ts': 'implementation', 'b.ts': 'b' });
     w.changed.mockResolvedValueOnce(null);
     let cancelled = false;
-    fsHooks.onReadFile = () => {
+    fsHooks.onOpen = () => {
       cancelled = true;
     };
     await expect(
