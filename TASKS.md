@@ -1868,7 +1868,7 @@ If step 08 is retried before the onboarding commit, step 12 stages only the late
 
 ### T911 · FNF[retry-stage-plan-2] · Other onboarding Retries whose first run's files stay out of HEAD
 
-status: open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T02:20Z · last: 2026-12-25T02:20Z · (handed over by TASKS_02; stacked on PR 1668 `fix/t910-retry-stage-plan`; item 1 first) · open 2026-12-25 · kind: fix · found: T910 driver (TASKS_02, PR 1668), code read, none reproduced · priority: P3
 
 All PRE-EXISTING, paths under `worker/src/step-engine/steps/`. Same family as T892 and T910: a Retry nulls a step's `output`, so 12 stages only the last run's record. Reproduce each on a fixture first.
 
