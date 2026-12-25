@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +26,7 @@ const h = vi.hoisted(() => ({
   setup: undefined as unknown,
   gitCalls: [] as string[][],
   lsFilesFails: false,
+  nestedHeadFails: false,
 }));
 
 vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
@@ -25,6 +36,9 @@ vi.mock('../src/repo/git-exec.js', async (importOriginal) => {
     gitRun: async (...args: Parameters<typeof original.gitRun>) => {
       h.gitCalls.push(args[1]);
       if (h.lsFilesFails && args[1].includes('ls-files')) {
+        return { stdout: '', stderr: 'fatal: made to fail', code: 128 };
+      }
+      if (h.nestedHeadFails && args[1].includes('--git-dir=.git')) {
         return { stdout: '', stderr: 'fatal: made to fail', code: 128 };
       }
       return original.gitRun(...args);
@@ -323,6 +337,87 @@ describe('changeFingerprint', () => {
     expect(await of(dir)).not.toBe(before);
     await writeFile(path.join(dir, 'big.bin'), Buffer.concat([big, Buffer.from('x')]));
     expect(await of(dir)).not.toBe(before);
+  });
+
+  it('moves on the owner execute bit, which git stages, and not on the group bit', async () => {
+    const dir = await repo();
+    await put(dir, 'src/keep.php', 'edited\n');
+    const file = path.join(dir, 'src/keep.php');
+    await chmod(file, 0o644);
+    const before = await of(dir);
+    await chmod(file, 0o654);
+    expect(await of(dir)).toBe(before);
+    await chmod(file, 0o744);
+    expect(await of(dir)).not.toBe(before);
+  });
+
+  it('moves when a link is retargeted', async () => {
+    const dir = await repo();
+    await symlink('/outside/one', path.join(dir, 'link'));
+    const before = await of(dir);
+    await rm(path.join(dir, 'link'));
+    await symlink('/outside/two', path.join(dir, 'link'));
+    expect(await of(dir)).not.toBe(before);
+  });
+
+  it('tells a deleted file from one replaced by a link', async () => {
+    const dir = await repo();
+    await rm(path.join(dir, 'a.txt'));
+    const deleted = await of(dir);
+    await symlink('b.txt', path.join(dir, 'a.txt'));
+    expect(await of(dir)).not.toBe(deleted);
+  });
+
+  /** A repository inside `dir` with one commit; `commit` adds another. */
+  async function nestedRepo(dir: string) {
+    const nested = path.join(dir, 'nested');
+    git(dir, 'init', '-q', 'nested');
+    const commit = async (text: string) => {
+      await put(nested, 'app.ts', text);
+      git(nested, 'add', '-A');
+      git(nested, '-c', 'user.name=T', '-c', 'user.email=t@local', 'commit', '-qm', text);
+    };
+    await commit('base');
+    return { nested, commit };
+  }
+
+  it('moves on a new commit in a nested checkout, not on uncommitted edits there', async () => {
+    const dir = await repo();
+    const { nested, commit } = await nestedRepo(dir);
+    const before = await of(dir);
+    await put(nested, 'app.ts', 'uncommitted');
+    expect(await of(dir)).toBe(before);
+    await commit('next');
+    expect(await of(dir)).not.toBe(before);
+  });
+
+  it('sees a submodule HEAD move that ignore=all hides from status', async () => {
+    const dir = await repo();
+    const { commit } = await nestedRepo(dir);
+    await put(dir, '.gitmodules', '[submodule "nested"]\n path = nested\n url = ./nested\n');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'existing submodule');
+    git(dir, 'branch', '-f', 'main', 'HEAD');
+    git(dir, 'config', 'submodule.nested.ignore', 'all');
+    const before = await of(dir);
+    await commit('next');
+    expect(git(dir, 'status', '--porcelain')).not.toContain('nested');
+    expect(await of(dir)).not.toBe(before);
+  });
+
+  it('keeps a stable digest for a nested checkout whose HEAD cannot be read', async () => {
+    const dir = await repo();
+    await nestedRepo(dir);
+    const readable = await of(dir);
+    h.nestedHeadFails = true;
+    try {
+      const unread = await of(dir);
+      expect(unread).toMatch(DIGEST);
+      expect(await of(dir)).toBe(unread);
+      expect(unread).not.toBe(readable);
+    } finally {
+      h.nestedHeadFails = false;
+    }
   });
 
   const limits = (over: Partial<FingerprintLimits> = {}): FingerprintLimits => ({

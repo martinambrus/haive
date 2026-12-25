@@ -269,10 +269,14 @@ changed paths (added, removed or modified, JSON-quoted code spans), and re-offer
 committed or pushed on the refused submit, and the next submit compares with the refreshed `tree`.
 A file that keeps changing therefore blocks the commit until it stops; the notice names it.
 
-What counts is what `git add -A` would stage: the paths, sizes and bytes of
-`git status` read with the `stageAllArgs` pathspec (`stagePathspec`), unioned with the files
-changed since the fork point (`readChangedFiles`, the same union as the stamps). Files are read whole
-while they fit a 512 MiB budget per read, taken in path order. A file larger than what is left of it is
+What counts is what `git add -A` would stage: the paths of `git status` read with the `stageAllArgs`
+pathspec (`stagePathspec`), unioned with the files changed since the fork point (`readChangedFiles`,
+the same union as the stamps), both with `--ignore-submodules=none`, since the add stages a submodule
+HEAD move that `submodule.<name>.ignore` hides from status. Each path counts by what it is: a regular
+file by its size, bytes and owner execute bit (the only mode git records), a link by its target
+(never followed), a nested checkout by its HEAD, which is all the add records of it. A nested
+checkout whose HEAD cannot be read is marked unread rather than making the change unknown. Files are
+read whole while they fit a 512 MiB budget per read, taken in path order. A file larger than what is left of it is
 read by its first 8 MiB, so size never makes the re-check unreadable; which files that covers follows
 the order, so past the budget the notice can name a file that did not change. Ignored files,
 `.haive/` (through `.git/info/exclude`) and the `.*.haive-park-*`, `.*.haive-tmp-*` and
@@ -299,9 +303,9 @@ loses the flag and can reopen at most once. Fail closed: known at form
 time and unreadable at submit refuses with a notice and commits nothing; if the refreshed
 detect cannot read either, it stores `fingerprint: null` and the next submit proceeds.
 
-Limits: what neither fingerprint reads (mode-only edits, a symlink target, what a nested repository
-holds), past the budget what follows a file's first 8 MiB, the window between the re-check and
-`git add`, and one more full change read per gate-3 detect and per submit. A submit writes one observation stamp
+Limits: what neither fingerprint reads (uncommitted edits inside a nested repository, which the outer
+commit does not record), past the budget what follows a file's first 8 MiB, the window between the
+re-check and `git add`, and one more full change read per gate-3 detect and per submit. A submit writes one observation stamp
 (`recordGate3Tree`) whose `apply` says what it did: `commit` (it went on to stage, whether or not a
 commit landed), `refused` (this re-check), `skip`, `picks` or `approval_required`. A page flip,
 and a submit that fails any other check, write none. The stamp and the trailer share one read of the

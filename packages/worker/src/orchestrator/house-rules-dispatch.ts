@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService, logger, parseHouseRulesSimilarityMode } from '@haive/shared';
-import { openFileNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, openFileNoFollow, readLinkNoFollow } from '@haive/shared/fs-safe';
 import type { GlobalKbErrorClass } from '@haive/shared/global-kb';
 import { TaskCancelledError } from '@haive/shared/step';
 import { gitRun } from '../repo/git-exec.js';
+import { nestedRepositoryHead } from '../repo/nested-repository.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { workspaceAnchor } from '../repo/worktree-paths.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -90,12 +91,12 @@ export const FINGERPRINT_LIMITS: FingerprintLimits = {
   chunkBytes: 1024 * 1024,
 };
 
-/** Feeds the first `want(size)` bytes of a regular file to `onChunk` in bounded chunks. Null exactly
+/** Feeds the first `want(size, mode)` bytes of a regular file to `onChunk` in bounded chunks. Null exactly
  *  where `readFileNoFollow` returns null on opening; a failed read throws. */
 export async function streamFileNoFollow(
   anchor: string,
   rel: string,
-  want: (size: number) => number,
+  want: (size: number, mode: number) => number,
   onChunk: (chunk: Buffer) => void,
   options: { chunkBytes?: number; beforeChunk?: () => void } = {},
 ): Promise<{ size: number } | null> {
@@ -104,7 +105,7 @@ export async function streamFileNoFollow(
   try {
     const stat = await fh.stat().catch(() => null);
     if (stat === null) return null;
-    const total = Math.min(stat.size, want(stat.size));
+    const total = Math.min(stat.size, want(stat.size, stat.mode));
     const buf = Buffer.allocUnsafe(
       Math.min(total, options.chunkBytes ?? FINGERPRINT_LIMITS.chunkBytes),
     );
@@ -122,8 +123,34 @@ export async function streamFileNoFollow(
   }
 }
 
-/** sha256 over the paths `readChangedFiles` lists and the bytes of each regular file there; a link
- *  or a deleted path counts as not there. Null when the change cannot be read or is past `limits`;
+/** What a listed path is when it is not a regular file: a link's target (never followed), or a
+ *  directory's nested checkout HEAD ('unborn' without a commit, 'plain' without `.git`, 'unread'
+ *  when git fails, so that one checkout does not make the whole change unreadable). Null otherwise. */
+export async function readNonFileEntry(
+  tree: string,
+  file: string,
+  git: { timeout?: number; signal?: AbortSignal } = {},
+): Promise<['link' | 'dir', string] | null> {
+  const { anchor, prefix } = workspaceAnchor(tree);
+  const name = file.replace(/\/$/, '');
+  const entry = await lstatNoFollow(anchor, `${prefix}${name}`);
+  if (entry?.kind === 'symlink') {
+    const target = await readLinkNoFollow(anchor, `${prefix}${name}`);
+    return target === null ? null : ['link', target];
+  }
+  if (entry?.kind !== 'directory') return null;
+  try {
+    const nested = await nestedRepositoryHead(tree, name, (cwd, args) =>
+      gitRun(cwd, args, undefined, git),
+    );
+    return ['dir', nested === null ? 'plain' : (nested.commit ?? 'unborn')];
+  } catch {
+    return ['dir', 'unread'];
+  }
+}
+
+/** sha256 over the paths `readChangedFiles` lists with, for each, the bytes and owner execute bit of
+ *  a regular file, or what `readNonFileEntry` reads; a deleted path counts as not there. Null when the change cannot be read or is past `limits`;
  *  an aborted `signal` throws. */
 export async function changeFingerprint(
   tree: string,
@@ -137,7 +164,10 @@ export async function changeFingerprint(
   };
   let files: string[] | null;
   try {
-    files = await readChangedFiles(tree, baseBranch, gitTimeoutMs, { signal });
+    files = await readChangedFiles(tree, baseBranch, gitTimeoutMs, {
+      signal,
+      ignoreSubmodules: 'none',
+    });
   } catch (err) {
     stopIfAborted();
     throw err;
@@ -154,21 +184,25 @@ export async function changeFingerprint(
   for (const file of [...files].sort()) {
     stopIfAborted();
     let over = false;
-    let read: { size: number } | null;
     try {
-      read = await streamFileNoFollow(
+      const read = await streamFileNoFollow(
         anchor,
         `${prefix}${file}`,
-        (size) => {
+        (size, mode) => {
           total += size;
           over = total > limits.maxBytes;
           if (over) return 0;
-          hash.update(JSON.stringify([file, size]));
+          // git stages only the owner's execute bit.
+          hash.update(JSON.stringify(mode & 0o100 ? [file, size, 'x'] : [file, size]));
           return size;
         },
         (chunk) => hash.update(chunk),
         { chunkBytes: limits.chunkBytes, beforeChunk: stopIfAborted },
       );
+      if (read === null) {
+        const entry = await readNonFileEntry(tree, file, { timeout: gitTimeoutMs, signal });
+        hash.update(JSON.stringify(entry === null ? [file, null] : [file, null, entry]));
+      }
     } catch (err) {
       if (err instanceof TaskCancelledError) throw err;
       log.warn({ files: files.length }, 'a changed file could not be read to fingerprint it');
@@ -178,7 +212,6 @@ export async function changeFingerprint(
       log.warn({ files: files.length, total, ...limits }, 'change is too large to fingerprint');
       return null;
     }
-    if (read === null) hash.update(JSON.stringify([file, null]));
   }
   stopIfAborted();
   return hash.digest('hex');

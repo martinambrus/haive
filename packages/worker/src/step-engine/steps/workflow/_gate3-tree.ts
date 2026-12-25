@@ -4,6 +4,7 @@ import {
   FINGERPRINT_LIMITS,
   FINGERPRINT_READ_BYTES,
   readChangedFiles,
+  readNonFileEntry,
   streamFileNoFollow,
 } from '../../../orchestrator/house-rules-dispatch.js';
 import { gitRun } from '../../../repo/git-exec.js';
@@ -17,7 +18,8 @@ import { COMMIT_DIFF_ARTIFACT_NAME } from './_commit-diff.js';
  * The tree gate 3 parked a form for, so a submit can tell an edit made while it was parked.
  * A change is what `git add -A` would stage: git's dirty/untracked list and the branch's work against
  * its fork point (the read the house-rules stamps use), limited by the add's own pathspec so recovery
- * artifacts do not count, plus the bytes of each such file. Gate 3's own diff artifact is left out by
+ * artifacts do not count, plus the bytes and owner execute bit of each such file, a link's target and
+ * a nested checkout's HEAD. Gate 3's own diff artifact is left out by
  * name: detect writes it after this read, and a repository without the `.haive/` exclude entry would
  * otherwise reopen on its own file.
  */
@@ -93,6 +95,7 @@ async function readDigests(
 ): Promise<Map<string, string> | null> {
   const changed = await readChangedFiles(workspace, base, CHANGE_READ_GIT_TIMEOUT_MS, {
     pathspec: stagePathspec(),
+    ignoreSubmodules: 'none',
   });
   if (changed === null) return null;
   const removed = await readStagedRemovals(workspace);
@@ -103,18 +106,19 @@ async function readDigests(
   let budget = maxHashBytes;
   for (const file of changed.filter((f) => f !== OWN_ARTIFACT).sort()) {
     throwIfCancelled?.();
-    // A removal counts only while the file is on disk: with the file gone, the add stages the same
+    // A removal counts only while the path is on disk: once it is gone, the add stages the same
     // deletion whether or not the index already holds it.
-    const header = (size: number | null) =>
-      JSON.stringify([file, size, size !== null && removed.has(file)]);
+    const indexDrops = () => removed.has(file.replace(/\/$/, ''));
     let hash = createHash('sha256');
     let read: { size: number } | null;
     try {
       read = await streamFileNoFollow(
         anchor,
         `${prefix}${file}`,
-        (size) => {
-          hash.update(header(size));
+        (size, mode) => {
+          // git stages only the owner's execute bit.
+          const exec = mode & 0o100 ? ['x'] : [];
+          hash.update(JSON.stringify([file, size, indexDrops(), ...exec]));
           if (size > budget) return FINGERPRINT_READ_BYTES;
           budget -= size;
           return size;
@@ -122,12 +126,18 @@ async function readDigests(
         (chunk) => hash.update(chunk),
         { beforeChunk: throwIfCancelled },
       );
+      if (read === null) {
+        const entry = await readNonFileEntry(workspace, file, {
+          timeout: CHANGE_READ_GIT_TIMEOUT_MS,
+        });
+        const header = entry === null ? [file, null, false] : [file, null, indexDrops(), entry];
+        hash.update(JSON.stringify(header));
+      }
     } catch {
       // Unreadable reads as absent. A cancel thrown between chunks still propagates.
       throwIfCancelled?.();
-      read = null;
+      hash = createHash('sha256').update(JSON.stringify([file, null, false]));
     }
-    if (read === null) hash = createHash('sha256').update(header(null));
     out.set(file, hash.digest('hex'));
   }
   return out;

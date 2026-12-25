@@ -2,7 +2,7 @@ vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () =
 vi.mock('./_fix-test-store.js', () => ({ loadFixTestRecords: vi.fn(async () => []) }));
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -223,6 +223,77 @@ describe('C1 an edit after the form parked reopens it', () => {
     const err = await rejection(submit(repo, detected));
     expect(err.message).not.toContain(hostile);
     expect(err.message).not.toContain('\nz.txt');
+  });
+});
+
+describe('C1b an edit that changes no file bytes reopens it', () => {
+  const relink = async (repo: string, rel: string, target: string) => {
+    await rm(path.join(repo, rel), { force: true });
+    await mkdir(path.dirname(path.join(repo, rel)), { recursive: true });
+    await symlink(target, path.join(repo, rel));
+  };
+  /** Registered, since gate 3 refuses an unregistered nested repository before the re-check. */
+  const addSubmodule = async (repo: string) => {
+    await git(repo, ['init', '-q', 'nested']);
+    await commitNested(repo);
+    await put(repo, '.gitmodules', '[submodule "nested"]\n path = nested\n url = ./nested\n');
+  };
+  const commitNested = async (repo: string) => {
+    const nested = path.join(repo, 'nested');
+    await put(nested, 'n.txt');
+    await git(nested, ['add', '-A']);
+    await git(nested, ['commit', '-q', '-m', 'nested']);
+  };
+
+  it.each([
+    [
+      'the execute bit is set',
+      async () => {},
+      (r: string) => chmod(path.join(r, 'a.txt'), 0o755),
+      'a.txt',
+    ],
+    [
+      'a link is retargeted',
+      (r: string) => relink(r, 'link', '/outside/one'),
+      (r: string) => relink(r, 'link', '/outside/two'),
+      'link',
+    ],
+    ['a nested checkout gets a commit', addSubmodule, commitNested, 'nested'],
+    [
+      'a submodule that status ignores gets a commit',
+      async (r: string) => {
+        await addSubmodule(r);
+        await git(r, ['add', '-A']);
+        await git(r, ['commit', '-q', '-m', 'existing submodule']);
+        await git(r, ['branch', '-f', 'main', 'HEAD']);
+        await git(r, ['config', 'submodule.nested.ignore', 'all']);
+        await put(r, 'a.txt');
+      },
+      commitNested,
+      'nested',
+    ],
+  ])('when %s', async (_name, before, after, named) => {
+    const { repo, detected } = await parked(before);
+    const at = await head(repo);
+    await after(repo);
+    const err = await rejection(submit(repo, detected));
+    expect(err.message).toContain(named);
+    expect(await head(repo)).toBe(at);
+    expect(await staged(repo)).toBe('');
+  });
+
+  it('when a tracked, ignored link leaves the index with its target unchanged', async () => {
+    const { repo, detected } = await parked(async (r) => {
+      await relink(r, 'cache/l', '/outside/one');
+      await git(r, ['add', '-f', 'cache/l']);
+      await git(r, ['commit', '-q', '-m', 'track ignored link']);
+      await relink(r, 'cache/l', '/outside/two');
+    });
+    const at = await head(repo);
+    await git(repo, ['rm', '-q', '--cached', 'cache/l']);
+    const err = await rejection(submit(repo, detected));
+    expect(err.message).toContain('cache/l');
+    expect(await head(repo)).toBe(at);
   });
 });
 
