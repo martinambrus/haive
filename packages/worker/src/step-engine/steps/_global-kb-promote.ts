@@ -580,7 +580,13 @@ export async function promoteToGlobalKbDraft(
   promotion: GlobalKbPromotion,
   log: PromoteLogger,
   opts: GlobalKbCallOptions = {},
-): Promise<{ id: string; deduped: boolean; supersedesEntryId?: string | null } | null> {
+): Promise<{
+  id: string;
+  deduped: boolean;
+  /** The identical entry is this task's own promoted draft (kept through a Retry, or this run's). */
+  ownDraft?: boolean;
+  supersedesEntryId?: string | null;
+} | null> {
   try {
     const task = await db.query.tasks.findFirst({
       where: eq(schema.tasks.id, promotion.taskId),
@@ -623,6 +629,8 @@ export async function promoteToGlobalKbDraft(
                 title: globalKbEntries.title,
                 body: globalKbEntries.body,
                 description: globalKbEntries.description,
+                source: globalKbEntries.source,
+                sourceTaskId: globalKbEntries.sourceTaskId,
               })
               .from(globalKbEntries)
               .where(
@@ -651,7 +659,16 @@ export async function promoteToGlobalKbDraft(
                 { topicKey: promotion.topicKey, existingId: same.target.id },
                 'global KB promotion skipped (identical content already present)',
               );
-              return { id: same.target.id, deduped: true, supersedesEntryId: null };
+              const ownDraft =
+                same.target.status === 'draft' &&
+                same.target.source === 'promoted' &&
+                same.target.sourceTaskId === promotion.taskId;
+              return {
+                id: same.target.id,
+                deduped: true,
+                ...(ownDraft ? { ownDraft } : {}),
+                supersedesEntryId: null,
+              };
             }
             // Supersede an existing entry ONLY when its body is identical or embeddings confirm
             // it is the SAME article — the coarse topicKey (category:tech) groups unrelated
@@ -728,7 +745,9 @@ export { globalKbTopicKey };
  *  promoting step (a Retry) REPLACES rather than DUPLICATES them. Call once
  *  before re-promoting. Only `status='draft' source='promoted'` rows for this
  *  task are removed — entries the user already activated (curated KB) are left
- *  untouched, and drafts hold no vectors so deleting the row is enough. No-ops
+ *  untouched, and drafts hold no vectors so deleting the row is enough. Only drafts
+ *  nobody edited since they were written are removed (`updated_at = created_at`): a
+ *  person's edit bumps `updated_at`, the merge step's writes do not. No-ops
  *  when the global KB is disabled (so a normal run never opens the store).
  *  Ordinary outages are logged and return 0; timeouts and owner cancellation propagate. Returns the number of drafts removed. */
 export async function clearTaskPromotedDrafts(
@@ -750,6 +769,7 @@ export async function clearTaskPromotedDrafts(
               eq(globalKbEntries.sourceTaskId, taskId),
               eq(globalKbEntries.status, 'draft'),
               eq(globalKbEntries.source, 'promoted'),
+              eq(globalKbEntries.updatedAt, globalKbEntries.createdAt),
             ),
           )
           .returning({ id: globalKbEntries.id });

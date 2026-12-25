@@ -249,6 +249,14 @@ it('leaves no entry for a re-route that kept the local copy', async () => {
   expect(await readJournal()).toBeNull();
 });
 
+it("moves a file whose body the task's own kept draft already holds", async () => {
+  await seed();
+  h.promote.mockResolvedValue({ id: randomUUID(), deduped: true, ownDraft: true });
+  const out = await run();
+  expect(await present(kbFile()), 'left local although its own draft holds it').toBe(false);
+  expect(out.removedPaths).toEqual([removed]);
+});
+
 it('leaves no journal behind when nothing was re-routed', async () => {
   await run([]);
   expect(await readJournal()).toBeNull();

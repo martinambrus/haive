@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createGlobalKbDb } from '@haive/shared/global-kb';
+import {
+  createGlobalKbDb,
+  ensureGlobalKbSchema,
+  globalKbEntries,
+  type GlobalKbDb,
+} from '@haive/shared/global-kb';
 
 const url = process.env.GKB_CONSUMED_PROMOTIONS_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/gkb_consumed_promotions_test'))
@@ -13,10 +19,19 @@ const h = vi.hoisted(() => ({ gdb: undefined as unknown }));
 vi.mock('@haive/shared/global-kb', async (original) => ({
   ...(await original<object>()),
   resolveGlobalKbSettings: async () => ({ enabled: true }),
-  withGlobalKb: async (_db: unknown, fn: (ctx: { db: unknown }) => Promise<unknown>) =>
-    fn({ db: h.gdb }),
+  withGlobalKb: async (_db: unknown, fn: (ctx: unknown) => Promise<unknown>) =>
+    fn({
+      conn: {},
+      db: h.gdb,
+      settings: { namespace: 'default', ollamaUrl: null, embedModel: null },
+    }),
 }));
-import { findConsumedTaskPromotions } from '../src/step-engine/steps/_global-kb-promote.js';
+import {
+  clearTaskPromotedDrafts,
+  findConsumedTaskPromotions,
+  promoteToGlobalKbDraft,
+} from '../src/step-engine/steps/_global-kb-promote.js';
+import { globalKbMergeStep } from '../src/step-engine/steps/onboarding/09_6_4-global-kb-merge.js';
 
 const TASK = randomUUID();
 const OTHER_TASK = randomUUID();
@@ -26,8 +41,10 @@ describe.skipIf(!url)('consumed promotions: the successor chain, on Postgres', (
   let kb: ReturnType<typeof postgres>;
 
   beforeAll(async () => {
-    kb = postgres(url!, { max: 1 });
+    kb = postgres(url!, { max: 1, onnotice: () => {} });
     h.gdb = createGlobalKbDb(kb);
+    // An earlier run leaves the full table of the describe below behind.
+    await kb`drop table if exists global_kb_entries cascade`;
     // The probe reads only these columns. The production store is a separate database, so there
     // is no foreign key from `supersedes_entry_id`: a successor can outlive its predecessor.
     await kb`create table if not exists global_kb_entries (
@@ -160,5 +177,105 @@ describe.skipIf(!url)('consumed promotions: the successor chain, on Postgres', (
     const reachable = await chain(20);
     const beyond = await chain(21);
     expect(await consumed(reachable, beyond)).toEqual([reachable]);
+  });
+});
+
+describe.skipIf(!url)('promoted drafts across a Retry: the real table, on Postgres', () => {
+  let kb: ReturnType<typeof postgres>;
+  let gdb: GlobalKbDb;
+  const mainDb = {
+    query: { tasks: { findFirst: async () => ({ repositoryId: null }) } },
+  } as never;
+  const userId = randomUUID();
+
+  beforeAll(async () => {
+    kb = postgres(url!, { max: 1, onnotice: () => {} });
+    // The describe above uses a minimal table of the same name.
+    await kb`drop table if exists global_kb_entries, ai_rag_embeddings cascade`;
+    await ensureGlobalKbSchema({ pg: kb, embeddingDimensions: 4 });
+    gdb = createGlobalKbDb(kb);
+    h.gdb = gdb;
+  });
+
+  afterAll(async () => {
+    await kb?.end({ timeout: 5 });
+  });
+
+  beforeEach(async () => {
+    await kb`truncate global_kb_entries cascade`;
+    log.warn.mockReset();
+  });
+
+  const promotion = (name: string, taskId = TASK) => ({
+    userId,
+    taskId,
+    title: name,
+    body: `# ${name}\n\nUse the public API.\n`,
+    category: 'best_practice' as const,
+    facets: {},
+    topicKey: `best_practice:${name}`,
+  });
+  const promote = async (name: string, taskId = TASK) => {
+    const out = await promoteToGlobalKbDraft(mainDb, promotion(name, taskId), log);
+    expect(out).toMatchObject({ deduped: false });
+    return out!.id;
+  };
+  const patch = (id: string, values: Partial<typeof globalKbEntries.$inferInsert>) =>
+    gdb
+      .update(globalKbEntries)
+      .set({ ...values, updatedAt: new Date() })
+      .where(eq(globalKbEntries.id, id));
+
+  it('writes a new promotion with updated_at equal to created_at', async () => {
+    const id = await promote('fresh');
+    const [row] = await kb`select updated_at = created_at as same
+      from global_kb_entries where id = ${id}`;
+    expect(row!.same).toBe(true);
+  });
+
+  it('purges only the drafts of the task that nobody edited', async () => {
+    const untouched = await promote('untouched');
+    const edited = await promote('edited');
+    await patch(edited, { body: 'edited by a person' });
+    const active = await promote('activated');
+    await kb`update global_kb_entries set status = 'active' where id = ${active}`;
+    const otherTask = await promote('other-task', OTHER_TASK);
+    const written = await promote('person-written');
+    await kb`update global_kb_entries set source = 'user' where id = ${written}`;
+
+    const removed = await clearTaskPromotedDrafts({} as never, TASK, log);
+
+    const left = (await kb`select id from global_kb_entries`).map((r) => r.id as string);
+    expect(left.sort()).toEqual([edited, active, otherTask, written].sort());
+    expect(left).not.toContain(untouched);
+    expect(removed).toBe(1);
+  });
+
+  it('has the merge step pair an untouched draft and leave an edited one', async () => {
+    const existing = await promote('existing');
+    await kb`update global_kb_entries set status = 'active' where id = ${existing}`;
+    const untouched = await promote('untouched-draft');
+    const edited = await promote('edited-draft');
+    await kb`update global_kb_entries set supersedes_entry_id = ${existing}
+      where id in (${untouched}, ${edited})`;
+    await patch(edited, { title: 'Renamed by a person' });
+
+    const { pairs } = await globalKbMergeStep.detect!({
+      db: {},
+      taskId: TASK,
+      signal: new AbortController().signal,
+      logger: log,
+    } as never);
+
+    expect(pairs.map((p) => p.draftId)).toEqual([untouched]);
+  });
+
+  it("says a duplicate is the task's own draft after a description-only edit", async () => {
+    const id = await promote('described');
+    await patch(id, { description: 'Typed by a person.' });
+
+    const again = await promoteToGlobalKbDraft(mainDb, promotion('described'), log);
+
+    expect(again).toMatchObject({ id, deduped: true, ownDraft: true });
   });
 });

@@ -297,6 +297,51 @@ describe('promoteToGlobalKbDraft and the description', () => {
     });
   });
 
+  describe("an identical body held by the task's own promoted draft", () => {
+    const TOPIC = 'quick_reference:vitest';
+    const ENTRY = '00000000-0000-4000-8000-0000000000a2';
+    const OTHER = '00000000-0000-4000-8000-0000000000d2';
+
+    async function promoteOver(over: Record<string, unknown>) {
+      const { db } = setupLinkable([
+        {
+          id: ENTRY,
+          namespace: 'default',
+          topicKey: TOPIC,
+          status: 'draft',
+          source: 'promoted',
+          sourceTaskId: TASK,
+          title: promotion.title,
+          body: promotion.body,
+          description: null,
+          ...over,
+        },
+      ]);
+      return promoteToGlobalKbDraft(db, { ...promotion, topicKey: TOPIC }, log);
+    }
+
+    it('says so', async () => {
+      expect(await promoteOver({})).toEqual({
+        id: ENTRY,
+        deduped: true,
+        ownDraft: true,
+        supersedesEntryId: null,
+      });
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ["another task's draft", { sourceTaskId: OTHER }],
+      ["this task's active entry", { status: 'active' }],
+      ["a person's draft", { source: 'user' }],
+    ])('does not say so for %s', async (_, over) => {
+      expect(await promoteOver(over)).toEqual({
+        id: ENTRY,
+        deduped: true,
+        supersedesEntryId: null,
+      });
+    });
+  });
+
   it('stores null when there is none, or when it is blank', async () => {
     for (const description of [undefined, null, '', ' \n ']) {
       const { db, stored } = setup();
