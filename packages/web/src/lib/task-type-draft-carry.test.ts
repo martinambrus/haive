@@ -4,6 +4,7 @@ import {
   answeredReplacements,
   applyReplacements,
   carriedPresets,
+  carryBindings,
   carrySettings,
   pendingReplacements,
   presetsBySlug,
@@ -435,5 +436,102 @@ describe('a step moved onto a kept slug', () => {
 
   it('stores no answers for a slug that took an empty set', () => {
     expect(carriedPresets({ 'custom.tt.b': { n: 2 } }, { b: {} }, ['custom.tt.b'])).toEqual({});
+  });
+});
+
+describe('input bindings of a step that another takes over from', () => {
+  const id = (slug: string) => `custom.tt.${slug}`;
+  const bind = (consumer: string, producer: string, input = 'review') => ({
+    executionPath: null,
+    consumerStepId: consumer,
+    input,
+    producerStepId: producer,
+  });
+  const renamed = { removed: steps(step('old')), added: ['new'], presets: {} };
+  const carry = (
+    bindings: ReturnType<typeof bind>[],
+    promptSteps: PromptSteps,
+    pending: Parameters<typeof carryBindings>[1],
+    replacements: [string, string][],
+  ) => carryBindings({ bindings, promptSteps, typeSlug: 'tt' }, pending, new Map(replacements));
+
+  it('moves them to the new step, as consumer and as producer', () => {
+    const bindings = [bind(id('old'), 'core'), bind(id('other'), id('old'), 'spec')];
+    expect(carry(bindings, steps(step('new')), renamed, [['new', 'old']])).toEqual([
+      bind(id('new'), 'core'),
+      bind(id('other'), id('new'), 'spec'),
+    ]);
+  });
+
+  it('keeps what the new step already holds for an input', () => {
+    const bindings = [bind(id('old'), 'core'), bind(id('new'), 'mine')];
+    expect(carry(bindings, steps(step('new')), renamed, [['new', 'old']])).toEqual([
+      bind(id('new'), 'mine'),
+    ]);
+  });
+
+  it('changes nothing when nothing was replaced', () => {
+    const bindings = [bind(id('old'), 'core')];
+    expect(carry(bindings, steps(step('new')), renamed, [])).toEqual(bindings);
+  });
+
+  const moved = { removed: {}, added: [], presets: {}, moved: { a: ['b'], b: ['a'] } };
+
+  it('swaps them when two steps swap content', () => {
+    const bindings = [bind(id('a'), 'one'), bind(id('b'), 'two'), bind(id('c'), id('a'), 'x')];
+    const after = carry(bindings, steps(step('a'), step('b')), moved, [
+      ['b', 'a'],
+      ['a', 'b'],
+    ]);
+    expect(after).toHaveLength(3);
+    expect(after).toEqual(
+      expect.arrayContaining([
+        bind(id('b'), 'one'),
+        bind(id('a'), 'two'),
+        bind(id('c'), id('b'), 'x'),
+      ]),
+    );
+  });
+
+  it('replaces the own ones of a slug that takes those of a step that is gone', () => {
+    const gone = { removed: steps(step('a')), added: [], presets: {}, moved: { b: ['a'] } };
+    const bindings = [bind(id('a'), 'one'), bind(id('b'), 'two', 'spec')];
+    expect(carry(bindings, steps(step('b')), gone, [['b', 'a']])).toEqual([bind(id('b'), 'one')]);
+  });
+
+  it('copies them from a step that stays and keeps its own', () => {
+    const bindings = [bind(id('a'), 'one'), bind(id('b'), 'two', 'spec')];
+    expect(carry(bindings, steps(step('a'), step('b')), moved, [['b', 'a']])).toEqual([
+      bind(id('a'), 'one'),
+      bind(id('b'), 'one'),
+    ]);
+  });
+
+  const bound = (bindings: ReturnType<typeof bind>[]) => ({ bindings, typeSlug: 'tt' });
+
+  it('offers a removed step that holds nothing else', () => {
+    const question = replacementQuestion(
+      renamed,
+      steps(step('new')),
+      bound([bind(id('old'), 'c')]),
+    );
+    expect(question?.candidates).toEqual([{ slug: 'old', settings: ['input bindings'] }]);
+  });
+
+  it('asks about a moved step when only the bindings differ, and not when they are equal', () => {
+    const pending = {
+      removed: {},
+      added: [],
+      presets: {},
+      texts: { a: 'one', b: 'two' },
+      moved: { b: ['a'] },
+    };
+    const after = steps(step('a', { template: 'two' }), step('b', { template: 'one' }));
+    const differ = replacementQuestion(pending, after, bound([bind(id('a'), 'core')]));
+    expect(differ?.moved).toEqual([
+      { slug: 'b', own: [], sources: [{ slug: 'a', settings: ['input bindings'] }] },
+    ]);
+    const same = bound([bind(id('a'), 'core'), bind(id('b'), 'core')]);
+    expect(replacementQuestion(pending, after, same)).toBeNull();
   });
 });

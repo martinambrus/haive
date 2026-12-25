@@ -189,18 +189,24 @@ export function renamePromptStepIds(stepIds: string[], fromSlug: string, toSlug:
 }
 
 /** Input bindings name steps by id, on the consumer and the producer side. */
+export function renameBoundSteps(
+  bindings: DataRoleBindingsDraft,
+  rename: (stepId: string) => string,
+): DataRoleBindingsDraft {
+  return bindings.map((b) => ({
+    ...b,
+    consumerStepId: rename(b.consumerStepId),
+    producerStepId: rename(b.producerStepId),
+  }));
+}
+
 export function renamePromptStepBindings(
   bindings: DataRoleBindingsDraft,
   fromSlug: string,
   toSlug: string,
 ): DataRoleBindingsDraft {
   if (fromSlug === toSlug) return bindings;
-  const rename = (id: string) => renamePromptStepIds([id], fromSlug, toSlug)[0]!;
-  return bindings.map((b) => ({
-    ...b,
-    consumerStepId: rename(b.consumerStepId),
-    producerStepId: rename(b.producerStepId),
-  }));
+  return renameBoundSteps(bindings, (id) => renamePromptStepIds([id], fromSlug, toSlug)[0]!);
 }
 
 export function renamePromptStepTokens(

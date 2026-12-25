@@ -1682,7 +1682,11 @@ tasks are listed in the task list like any other task (a product decision).
   saved `preAnswerDefaults` unless it took over another's, which the save then sends under the new id,
   since the api prunes the presets of removed ids. Only a removed step that holds something, or for a
   moved slug a source whose settings differ, is offered; "None" or no answer carries nothing, and both
-  are remembered across loads until the row is saved or reloaded.
+  are remembered across loads until the row is saved or reloaded. Input bindings count as a setting.
+  On confirm they move with the step ids, as consumer and as producer; a source that stays and takes
+  from no step keeps its own too, a slug taking a moved step's settings gives up its own, and where two
+  would fill one input what the step already held stays. A step list edit keeps the bindings of an
+  offered step a draft dropped until the question is answered.
 - **The task page** shows only the message box: the step's `draft` field is `hidden`, which the form
   renderer never draws and validation never requires, while its submitted value is still accepted.
 

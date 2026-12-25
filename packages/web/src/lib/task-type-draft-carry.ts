@@ -2,10 +2,12 @@ import type { FormSchema } from '@haive/shared';
 import {
   parseStepId,
   PROMPT_STEP_DRAFTABLE_KEYS,
+  promptStepId,
   rewriteStepTokens,
 } from '@haive/shared/modularity';
+import type { DataRoleBindingsDraft } from '@haive/shared/step-ports';
 import type { FormValues } from '@/components/form-validation';
-import type { PromptSteps } from './prompt-step-editing';
+import { renameBoundSteps, type PromptSteps } from './prompt-step-editing';
 
 /** A draft names a prompt step by its slug alone and cannot carry most of its settings, so these
  *  are the steps loaded drafts dropped and the slugs they brought in, until the editor is told
@@ -29,8 +31,15 @@ export interface ReplacementQuestion {
   moved?: { slug: string; own: string[]; sources: { slug: string; settings: string[] }[] }[];
 }
 
+/** The editor's input bindings, and the type slug their step ids carry. */
+export interface Bound {
+  bindings: DataRoleBindingsDraft;
+  typeSlug: string;
+}
+
 type Step = PromptSteps[string];
 type Presets = Record<string, Record<string, unknown>>;
+const UNBOUND: Bound = { bindings: [], typeSlug: '' };
 
 const DRAFTABLE: ReadonlySet<string> = new Set(PROMPT_STEP_DRAFTABLE_KEYS);
 const SETTING_NAMES: Record<string, string> = {
@@ -74,16 +83,41 @@ const own = <T>(record: Record<string, T>, key: string): T | undefined =>
 const hasAnswers = (answers: Record<string, unknown> | undefined): boolean =>
   Object.keys(answers ?? {}).length > 0;
 
-const settingNames = (step: Step, answers: Record<string, unknown> | undefined): string[] => [
+/** The bindings that name the step `slug`, on either side. */
+const boundTo = ({ bindings, typeSlug }: Bound, slug: string): DataRoleBindingsDraft => {
+  const id = promptStepId(typeSlug, slug);
+  return bindings.filter((b) => b.consumerStepId === id || b.producerStepId === id);
+};
+
+const settingNames = (
+  step: Step,
+  answers: Record<string, unknown> | undefined,
+  bindings: DataRoleBindingsDraft,
+): string[] => [
   ...settingsOf(step).map(([key]) => SETTING_NAMES[key] ?? key),
   ...(hasAnswers(answers) ? ['preset answers'] : []),
+  ...(bindings.length > 0 ? ['input bindings'] : []),
 ];
 
-const fingerprint = (step: Step, answers: Record<string, unknown> | undefined): string =>
-  JSON.stringify([
+/** What a slug holds, with its own name taken out of its bindings so that two can compare. */
+const fingerprint = (
+  step: Step,
+  answers: Record<string, unknown> | undefined,
+  bound: Bound,
+  slug: string,
+): string => {
+  const self = promptStepId(bound.typeSlug, slug);
+  const side = (id: string) => (id === self ? '_' : id);
+  return JSON.stringify([
     settingsOf(step).sort(([a], [b]) => a.localeCompare(b)),
     hasAnswers(answers) ? answers : null,
+    boundTo(bound, slug)
+      .map((b) =>
+        JSON.stringify([b.executionPath, b.input, side(b.consumerStepId), side(b.producerStepId)]),
+      )
+      .sort(),
   ]);
+};
 
 /** A step's text without the type slug in its step quotes, which a renamed type rewrites. */
 const textOf = (step: Step): string =>
@@ -158,12 +192,13 @@ export function pendingReplacements(
 export function replacementQuestion(
   pending: PendingReplacements,
   steps: PromptSteps,
+  bound: Bound = UNBOUND,
 ): ReplacementQuestion | null {
   const added = pending.added.filter((slug) => Object.hasOwn(steps, slug));
   const candidates = Object.entries(pending.removed).flatMap(([slug, step]) => {
     // A step that is back and has been answered for is not offered again.
     if (Object.hasOwn(steps, slug) && !added.includes(slug)) return [];
-    const settings = settingNames(step, own(pending.presets, slug));
+    const settings = settingNames(step, own(pending.presets, slug), boundTo(bound, slug));
     return settings.length > 0 ? [{ slug, settings }] : [];
   });
   const moved = Object.entries(pending.moved ?? {}).flatMap(([slug, from]) => {
@@ -171,14 +206,21 @@ export function replacementQuestion(
     // With its own text back, its settings are where they belong.
     if (!step || textOf(step) === own(pending.texts ?? {}, slug)) return [];
     const answers = own(pending.held ?? {}, slug);
-    const mine = fingerprint(step, answers);
+    const mine = fingerprint(step, answers, bound, slug);
     const sources = from.flatMap((source) => {
       const theirs = heldBy(pending, steps, source);
-      return theirs.step && fingerprint(theirs.step, theirs.answers) !== mine
-        ? [{ slug: source, settings: settingNames(theirs.step, theirs.answers) }]
+      return theirs.step && fingerprint(theirs.step, theirs.answers, bound, source) !== mine
+        ? [
+            {
+              slug: source,
+              settings: settingNames(theirs.step, theirs.answers, boundTo(bound, source)),
+            },
+          ]
         : [];
     });
-    return sources.length > 0 ? [{ slug, own: settingNames(step, answers), sources }] : [];
+    return sources.length > 0
+      ? [{ slug, own: settingNames(step, answers, boundTo(bound, slug)), sources }]
+      : [];
   });
   // A slug asked about its text is not asked again as a new step.
   const offered =
@@ -264,6 +306,16 @@ function swapSettings(target: Step, source: Step): Step {
   } as Step;
 }
 
+/** The steps a question offers to take over from. */
+export const offeredSources = (question: ReplacementQuestion | null): string[] =>
+  [...(question?.candidates ?? []), ...(question?.moved ?? []).flatMap((m) => m.sources)].map(
+    (source) => source.slug,
+  );
+
+/** Whether `slug` is asked about `from` because it took that step's text. */
+const movedOnto = (pending: PendingReplacements, slug: string, from: string): boolean =>
+  own(pending.moved ?? {}, slug)?.includes(from) ?? false;
+
 /** `replacements` maps each new slug to the removed one it takes over from, and each moved slug to
  *  the step whose content it holds. */
 export function applyReplacements(
@@ -271,12 +323,10 @@ export function applyReplacements(
   pending: PendingReplacements,
   replacements: ReadonlyMap<string, string>,
 ): { promptSteps: PromptSteps; taken: Presets } {
-  const movedOnto = (slug: string, from: string) =>
-    own(pending.moved ?? {}, slug)?.includes(from) ?? false;
   const steps = Object.entries(promptSteps).map(([slug, step]): [string, Step] => {
     const old = replacements.get(slug);
     if (old === undefined) return [slug, step];
-    if (movedOnto(slug, old)) {
+    if (movedOnto(pending, slug, old)) {
       // Read from the steps as they were, so that two swapped slugs swap.
       const theirs = heldBy(pending, promptSteps, old).step;
       return [slug, theirs ? swapSettings(step, theirs) : step];
@@ -285,7 +335,9 @@ export function applyReplacements(
     return [slug, source ? carrySettings(step, source) : step];
   });
   const answered = [...replacements].flatMap(([slug, old]): [string, Record<string, unknown>][] => {
-    if (movedOnto(slug, old)) return [[slug, heldBy(pending, promptSteps, old).answers ?? {}]];
+    if (movedOnto(pending, slug, old)) {
+      return [[slug, heldBy(pending, promptSteps, old).answers ?? {}]];
+    }
     const answers = own(pending.presets, old);
     return answers === undefined ? [] : [[slug, answers]];
   });
@@ -293,6 +345,41 @@ export function applyReplacements(
     promptSteps: Object.fromEntries(steps),
     taken: Object.fromEntries([...Object.entries(taken), ...answered]),
   };
+}
+
+/** The bindings once `replacements` are taken. A source that stays and takes from no step keeps
+ *  its own as well, a slug that takes those of a moved step gives up its own, and where two would
+ *  fill one input what the step already held stays. */
+export function carryBindings(
+  { bindings, promptSteps, typeSlug }: Bound & { promptSteps: PromptSteps },
+  pending: PendingReplacements,
+  replacements: ReadonlyMap<string, string>,
+): DataRoleBindingsDraft {
+  const id = (slug: string) => promptStepId(typeSlug, slug);
+  const renames = new Map([...replacements].map(([slug, old]) => [id(old), id(slug)]));
+  const stays = new Set(
+    [...replacements.values()]
+      .filter((old) => Object.hasOwn(promptSteps, old) && !replacements.has(old))
+      .map(id),
+  );
+  const givingUp = new Set(
+    [...replacements]
+      .filter(([slug, old]) => movedOnto(pending, slug, old))
+      .map(([slug]) => id(slug)),
+  );
+  const leaves = (step: string) => renames.has(step) && !stays.has(step);
+  const kept = bindings.filter(
+    (b) =>
+      !leaves(b.consumerStepId) && !leaves(b.producerStepId) && !givingUp.has(b.consumerStepId),
+  );
+  const carried = renameBoundSteps(
+    bindings.filter((b) => renames.has(b.consumerStepId) || renames.has(b.producerStepId)),
+    (step) => renames.get(step) ?? step,
+  );
+  const inputOf = (b: DataRoleBindingsDraft[number]) =>
+    JSON.stringify([b.executionPath, b.consumerStepId, b.input]);
+  const filled = new Set(kept.map(inputOf));
+  return [...kept, ...carried.filter((b) => !filled.has(inputOf(b)))];
 }
 
 export function answeredReplacements(

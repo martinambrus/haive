@@ -1166,8 +1166,57 @@ describe('TaskTypeEditor renaming the slug of a new type with a bound prompt inp
       expect(api.createTaskType).toHaveBeenCalledTimes(1);
       expect(api.createTaskType.mock.calls[0]![0].dataRoleBindings).toEqual([renamed]);
     };
-    return { view, check, saves };
+    const asked = () => {
+      view.draw();
+      hooks.next = 0;
+      const tree = TaskTypeEditor({ slug: null });
+      return flatten(tree).find((e) => 'onConfirm' in e.props) as unknown as
+        | ReactElement<{
+            question: { candidates: { slug: string; settings: string[] }[] };
+            onConfirm: (replacements: Map<string, string>) => void;
+          }>
+        | undefined;
+    };
+    const { tools: _tools, ...fields } = check;
+    // The draft renames the bound step and names nothing of its binding.
+    const renamedStep = {
+      slug: 'tt-x',
+      displayName: 'Mine',
+      description: '',
+      requiresRepository: true,
+      stepIds: [WORKTREE, REVIEW, 'custom.tt-x.verify'],
+      promptSteps: { verify: { ...fields, slug: 'verify' } },
+    };
+    const underVerify = { ...renamed, consumerStepId: 'custom.tt-x.verify' };
+    return { view, check, saves, bound, asked, renamedStep, underVerify };
   };
+
+  it('moves the binding to the step confirmed to replace the bound one', async () => {
+    const { view, bound, asked, renamedStep, underVerify } = await open();
+    view.load(renamedStep);
+    expect(view.form().props.submitDisabled).toBe(true);
+    const card = asked();
+    expect(card?.props.question.candidates).toEqual([
+      { slug: 'check', settings: ['input bindings'] },
+    ]);
+    card!.props.onConfirm(new Map([['verify', 'check']]));
+    view.draw();
+    expect(bound()).toEqual([underVerify]);
+    expect(view.form().props.submitDisabled).toBe(false);
+    api.createTaskType.mockResolvedValue({ taskType: ROW });
+    await view.save({ ...FLAT, slug: 'tt-x' });
+    expect(api.createTaskType.mock.calls[0]![0].dataRoleBindings).toEqual([underVerify]);
+  });
+
+  it('keeps the binding through a step edit made before the question is answered', async () => {
+    const { view, bound, asked, renamedStep, underVerify } = await open();
+    view.load(renamedStep);
+    view.composer().props.onStepIdsChange([WORKTREE, REVIEW, VALIDATE, 'custom.tt-x.verify']);
+    view.draw();
+    asked()!.props.onConfirm(new Map([['verify', 'check']]));
+    view.draw();
+    expect(bound()).toEqual([underVerify]);
+  });
 
   it('moves the binding when the slug is edited', async () => {
     const { view, saves } = await open();
@@ -1309,6 +1358,25 @@ describe('TaskTypeEditor loading a draft that moves a step onto another slug', (
       [LISTED]: { depth: 2 },
       [KEPT]: { depth: 1 },
     });
+  });
+
+  it('drops the bindings of a step removed by hand while the question offers it', async () => {
+    const binding = {
+      executionPath: null,
+      consumerStepId: LISTED,
+      input: 'review',
+      // A producer that stays listed, so that only the consumer's removal decides.
+      producerStepId: KEPT,
+    };
+    const { view, asked } = await open({ ...TWO, dataRoleBindings: [binding] });
+    view.load(draftOf({ list: B, kept: A }));
+    expect(asked()?.props.question.moved).toBeDefined();
+    const bindings = () =>
+      (view.composer().props as unknown as { dataRoleBindings: unknown[] }).dataRoleBindings;
+    expect(bindings()).toEqual([binding]);
+    view.composer().props.onStepIdsChange([KEPT]);
+    view.draw();
+    expect(bindings()).toEqual([]);
   });
 
   it('asks nothing when a kept step is rewritten with text no step had', async () => {

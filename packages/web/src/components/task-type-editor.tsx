@@ -73,6 +73,8 @@ import {
   answeredReplacements,
   applyReplacements,
   carriedPresets,
+  carryBindings,
+  offeredSources,
   pendingReplacements,
   presetsBySlug,
   replacementQuestion,
@@ -270,7 +272,9 @@ export function TaskTypeEditor({
   const promptEditable = editableFields.includes('promptSteps');
   const typeSlug = creating ? String(values.slug ?? '').trim() : (row?.slug ?? '');
   const question =
-    replaceable && promptEditable ? replacementQuestion(replaceable, promptSteps) : null;
+    replaceable && promptEditable
+      ? replacementQuestion(replaceable, promptSteps, { bindings: dataRoleBindings, typeSlug })
+      : null;
   const withPrompts = useMemo(
     () =>
       entries ? withPromptStepEntries(entries, typeSlug, requiresRepository, promptSteps) : null,
@@ -512,6 +516,13 @@ export function TaskTypeEditor({
     touch();
     setPromptSteps(next.promptSteps);
     setTakenPresets(next.taken);
+    setDataRoleBindings(
+      carryBindings(
+        { bindings: dataRoleBindings, promptSteps, typeSlug },
+        replaceable,
+        replacements,
+      ),
+    );
     const asked = [...question.added, ...(question.moved ?? []).map((m) => m.slug)];
     setReplaceable(answeredReplacements(replaceable, asked, replacements));
   }
@@ -769,10 +780,15 @@ export function TaskTypeEditor({
         onStepIdsChange={(next) => {
           touch();
           setStepIds(next);
+          // A step a draft dropped keeps its bindings while the replacement question offers it.
+          const offered = new Set(
+            offeredSources(question)
+              .map((source) => promptStepId(typeSlug, source))
+              .filter((id) => !stepIds.includes(id)),
+          );
+          const listed = (id: string) => next.includes(id) || offered.has(id);
           setDataRoleBindings((previous) =>
-            previous.filter(
-              (b) => next.includes(b.consumerStepId) && next.includes(b.producerStepId),
-            ),
+            previous.filter((b) => listed(b.consumerStepId) && listed(b.producerStepId)),
           );
         }}
         onLoopLimitsChange={(next) => {
