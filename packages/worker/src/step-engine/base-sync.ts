@@ -152,7 +152,7 @@ export async function fetchOrigin(
 }
 
 type BaseMoveTarget =
-  | { kind: 'ref'; currentBranch: string }
+  | { kind: 'ref' }
   | { kind: 'checkout'; repositoryId: string | null }
   | { kind: 'landing'; repositoryId: string; tip: string; verify: () => Promise<boolean> };
 
@@ -182,12 +182,12 @@ export async function fastForwardBase(
   // 00a chose its target while detecting. Refuse a switch before touching
   // projections, then check again inside the move section on every attempt.
   const branchRefusal = async () => {
-    if (target.kind === 'landing') return null; // Has its own pinned verify().
-    const expected = target.kind === 'ref' ? target.currentBranch : base;
+    // A landing has its own verify(). Git itself refuses a fetch into a checked-out ref.
+    if (target.kind !== 'checkout') return null;
     const branch = await gitRun(ctx.repoPath, ['symbolic-ref', '-q', 'HEAD']);
-    if (branch.code === 0 && branch.stdout.trim() === `refs/heads/${expected}`) return null;
+    if (branch.code === 0 && branch.stdout.trim() === `refs/heads/${base}`) return null;
     return branch.code === 0 || branch.code === 1
-      ? `The checkout branch changed since detection. Switch back to ${expected} and retry this step.`
+      ? `The checkout branch changed since detection. Switch back to ${base} and retry this step.`
       : 'The checkout branch could not be verified. Check the checkout and retry this step.';
   };
   const changed = await branchRefusal();

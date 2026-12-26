@@ -379,7 +379,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       base,
       base === d.currentBranch
         ? { kind: 'checkout', repositoryId: await taskRepositoryId(ctx) }
-        : { kind: 'ref', currentBranch: d.currentBranch ?? d.baseBranch },
+        : { kind: 'ref' },
     );
     return {
       synced: result.kind === 'ff',

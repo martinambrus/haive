@@ -2055,3 +2055,22 @@ it.each(['form wait', 'locked recheck'])(
     else expect(projections.putBack).toHaveBeenCalledOnce();
   },
 );
+
+it('fast-forwards a non-current base by ref after a switch during the form wait', async () => {
+  const { bare, seed } = await seedOrigin();
+  const local = await cloneLocal(bare);
+  await git(local, ['branch', 'release']);
+  const before = await git(local, ['rev-parse', 'main']);
+  await advanceOrigin(seed, 'incoming');
+  await git(seed, ['push', 'origin', 'HEAD:refs/heads/release']);
+  const ctx = mkCtx(local, 'repo-1');
+  const detected = await syncBaseStep.detect!(ctx);
+  await git(local, ['switch', '-c', 'dev']);
+  const result = await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'release' }));
+  expect.soft(result).toMatchObject({ synced: true, strategy: 'ff', base: 'release' });
+  expect(await git(local, ['rev-parse', 'release'])).toBe(await git(seed, ['rev-parse', 'HEAD']));
+  expect(await git(local, ['branch', '--show-current'])).toBe('dev\n');
+  expect(await git(local, ['rev-parse', 'dev'])).toBe(before);
+  expect(await git(local, ['rev-parse', 'main'])).toBe(before);
+  expect(projections.setAside).not.toHaveBeenCalled();
+});
