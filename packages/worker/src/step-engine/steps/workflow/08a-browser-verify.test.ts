@@ -1354,6 +1354,35 @@ describe('08a automatic repair for a measured environment failure', () => {
     }
   });
 
+  it.each(['README.md', 'bootstrap.php'])(
+    'expires a mixed exclusion until re-testing a fixer edit to %s',
+    async (file) => {
+      const d = detect();
+      await prepare(d);
+      const mixed = {
+        ...failed,
+        failures: [blocked, { kind: 'assertion', description: 'button missing' }],
+      };
+      const tester = await apply(d, mixed);
+      expect(tester.environmentFailure?.failureIndices).toEqual([0]);
+      m.collectImplementationFiles.mockResolvedValueOnce(scan(file));
+      const previous = [{ applyOutput: tester }];
+      const fixer = await apply(d, { fixes_made: ['edited ' + file] }, previous);
+      expect.soft(fixer.environmentFailure).toBeUndefined();
+      expect.soft(repair(fixer)?.diagnosis).toContain(blocked.description);
+      expect(repair(fixer)?.diagnosis).toContain('button missing');
+      // A replay of an older fixer row can still have the stale field.
+      expect
+        .soft(repair({ ...fixer, environmentFailure: tester.environmentFailure })?.diagnosis)
+        .toContain(blocked.description);
+      await prepare(d);
+      const retest = await apply(d, mixed, [...previous, { applyOutput: fixer }]);
+      expect(retest.environmentFailure?.failureIndices).toEqual(
+        file === 'README.md' ? [0] : undefined,
+      );
+    },
+  );
+
   it('uses the last rescan, never the older README evidence after a missing or failed scan', async () => {
     const d = detect();
     for (const [implementationFiles, shouldRepair] of [

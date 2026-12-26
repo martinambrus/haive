@@ -374,9 +374,11 @@ async function noTrackedProseReferences(
 }
 
 function repairReport(out: BrowserVerifyApply | null) {
-  const measured = out?.environmentFailure;
+  // Older fixer rows could carry a verdict from before the edit.
+  const measured = out?.source === 'tester' ? out.environmentFailure : undefined;
   const settled = new Set(measured?.failureIndices);
   return {
+    measured,
     failures: out?.failures.filter((_, index) => !settled.has(index)) ?? [],
     context: measured
       ? [
@@ -637,8 +639,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
   fixLoop: {
     evaluate: (out) => {
       if (out.skipped || !out.ran || out.passed) return null;
-      if (fullyExplained(out.environmentFailure, out.failures.length)) return null;
-      const { failures, context } = repairReport(out);
+      const { measured, failures, context } = repairReport(out);
+      if (fullyExplained(measured, out.failures.length)) return null;
       const parts = [...context];
       if (failures.length) {
         parts.push(
@@ -1231,7 +1233,6 @@ async function applyMcp(
     return {
       ...base,
       failures: prior?.failures ?? [],
-      ...(prior?.environmentFailure ? { environmentFailure: prior.environmentFailure } : {}),
       visualVerdict: prior?.visualVerdict ?? null,
       checklistMarkdown: null,
       fixesApplied: [...accumulatedFixes(args.previousIterations), ...fix.fixesMade],

@@ -141,7 +141,8 @@ measurement. An error page or log alone cannot establish cause. The worker recor
 source, status and matching failure indices in `environmentFailure`. Only a match covering every
 failure stops both repair loops. Gate 2 shows FAIL with the reason and defaults to Reject.
 A mixed report keeps every failure at the gate. The fixer prompt and diagnosis give the measured
-status as context and list only unresolved failures for repair.
+status as context and list only unresolved failures for repair. A fixer pass keeps all failures
+without exclusions until a re-test establishes a new verdict.
 
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a
