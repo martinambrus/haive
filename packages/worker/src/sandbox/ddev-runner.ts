@@ -6,6 +6,7 @@ import {
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import {
+  probeRunner,
   requireRunnerPresence,
   RunnerProbeError,
   findTaskRunner,
@@ -3865,7 +3866,8 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
     });
   }
   const name = ddevRunnerName(taskId);
-  if (!(await findTaskRunner(name, taskId))) await removeRunnerMaskFiles(name);
+  // A successor may already own the name. Leave uncertain masks for the sweep.
+  if ((await probeRunner(name)).state === 'absent') await removeRunnerMaskFiles(name);
   if (failure) throw failure;
   return ids.length;
 }

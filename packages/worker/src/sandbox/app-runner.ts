@@ -5,7 +5,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { findTaskRunner, taskRunnerId, RunnerProbeError } from './runner-probe.js';
+import { findTaskRunner, probeRunner, taskRunnerId, RunnerProbeError } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -717,6 +717,7 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
   const name = appRunnerName(taskId);
-  if (!(await findTaskRunner(name, taskId))) await removeRunnerMaskFiles(name);
+  // A successor may already own the name. Leave uncertain masks for the sweep.
+  if ((await probeRunner(name)).state === 'absent') await removeRunnerMaskFiles(name);
   return ids.length;
 }

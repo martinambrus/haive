@@ -8,6 +8,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
   ...(await original<typeof import('./runner-mounts.js')>()),
   buildRunnerRepoMounts: async () => [],
   sweepRunnerMaskFiles: async () => {},
+  removeRunnerMaskFiles: h.removeMasks,
 }));
 vi.mock('./checkout-identity.js', () => ({
   CHECKOUT_IDENTITY_LABEL: 'haive.checkout.identity',
@@ -44,6 +45,7 @@ const h = vi.hoisted(() => ({
   dockerFails: null as string | null,
   findTask: vi.fn(),
   restore: vi.fn(),
+  removeMasks: vi.fn(),
   volumeRemove: vi.fn(),
   info: vi.fn(),
 }));
@@ -62,6 +64,8 @@ vi.mock('node:child_process', async (importOriginal) => {
     const out = (stdout = '') => ({ stdout, stderr: '' });
     if (args[0] === 'ps') {
       const filters = args.filter((_, i) => args[i - 1] === '--filter');
+      if (h.dockerFails === 'name' && filters.some((f) => f.startsWith('name=')))
+        throw new Error('name listing failed');
       const rows = [...h.containers].filter(([name, c]) =>
         filters.every((f) => {
           if (f.startsWith('name=^/')) return name === f.slice('name=^/'.length, -1);
@@ -217,6 +221,7 @@ beforeEach(() => {
   h.restore.mockReset();
   h.dockerFails = null;
   h.info.mockClear();
+  h.removeMasks.mockClear();
   h.task = undefined;
   h.repository = undefined;
   h.findTask.mockReset().mockImplementation(async () => h.task);
@@ -304,6 +309,30 @@ it('reports an unowned container once across repeated sweep and preemption passe
 });
 
 describe('label-selected task-end cleanup', () => {
+  describe.each([
+    ['haive.ddev', ddevRunnerName, killTaskDdevRunners],
+    [APP_RUNNER_LABEL, appRunnerName, killTaskAppRunners],
+  ] as const)('%s mask cleanup', (kind, runnerName, kill) => {
+    it.each(['collision', 'listing fault', 'absent'])(
+      'preserves the removal result on %s',
+      async (mode) => {
+        const name = runnerName(TASK);
+        h.containers.set('rio-own', container(installId(), true, kind));
+        if (mode === 'collision') {
+          const foreign = container(installId(), true, kind);
+          foreign.labels['haive.task.id'] = '00000000-ffff-4fff-8fff-ffffffffffff';
+          h.containers.set(name, foreign);
+        }
+        if (mode === 'listing fault') h.dockerFails = 'name';
+
+        await expect(kill(TASK)).resolves.toBe(1);
+        expect([...h.containers.keys()]).toEqual(mode === 'collision' ? [name] : []);
+        if (mode === 'absent') expect(h.removeMasks).toHaveBeenCalledExactlyOnceWith(name);
+        else expect(h.removeMasks).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it.each([
     ['haive.ddev', killTaskDdevRunners],
     [APP_RUNNER_LABEL, killTaskAppRunners],
