@@ -10,7 +10,9 @@ const h = vi.hoisted(() => {
     logFailed: false,
     installed: false,
     up: false,
-    failInstall: false,
+    failInstall: false as boolean | 'cut',
+    installOut: '',
+    stayDown: false,
     ran: [] as string[],
   };
   const docker = async (_file: string, args: string[]) => {
@@ -30,11 +32,18 @@ const h = vi.hoisted(() => {
       state.ran.push('boot');
       if (state.launchError)
         throw Object.assign(new Error('exit 1'), { code: 1, stderr: state.launchError });
-      state.up = true;
+      state.up = !state.stayDown;
       return out('');
     }
     if (command.endsWith('&& npm ci')) {
       state.ran.push('install');
+      if (state.failInstall === 'cut')
+        throw Object.assign(new Error('timed out'), {
+          code: null,
+          killed: true,
+          signal: 'SIGTERM',
+          stdout: state.installOut,
+        });
       if (state.failInstall) throw Object.assign(new Error('exit 1'), { code: 1 });
       return out('added 1 package');
     }
@@ -109,6 +118,8 @@ beforeEach(() => {
     installed: false,
     up: false,
     failInstall: false,
+    installOut: '',
+    stayDown: false,
   });
   h.state.ran.length = 0;
   h.boot.mockResolvedValue({
@@ -238,6 +249,17 @@ describe('the dependencies of a replaced app runner', () => {
       { taskId: 'task-1', installCommand: 'npm ci', exitCode: 1 },
       'dependency install failed',
     );
+  });
+
+  it('never quotes install output a timeout cut, which can split a credential', async () => {
+    const secret = randomBytes(24).toString('hex');
+    h.state.failInstall = 'cut';
+    h.state.installOut = 'npm ERR! fetch failed with password="' + secret;
+    h.state.stayDown = true;
+    const err = await settle(ensureAppServing(ctx).catch((e: unknown) => e));
+    expect(err).toBeInstanceOf(AppDidNotAnswerError);
+    expect((err as Error).message.includes(secret.slice(0, 16))).toBe(false);
+    expect((err as Error).message).toContain('stopped before it finished');
   });
 
   it('marks the static line as a heartbeat so a joining job cannot hide the install', async () => {

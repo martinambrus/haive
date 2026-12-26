@@ -519,7 +519,7 @@ export async function appRunnerExec(
   /** See runnerExec: `env` becomes `docker exec -e`, for values that must stay out of
    *  the command string. */
   opts: { timeoutMs?: number; env?: Record<string, string> } = {},
-): Promise<{ exitCode: number; output: string }> {
+): Promise<{ exitCode: number; output: string; complete?: boolean }> {
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, async () => {
     const id = await taskRunnerId(handle);
@@ -529,10 +529,23 @@ export async function appRunnerExec(
         ['exec', ...envArgs, id, 'bash', '-lc', command],
         { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
       );
-      return { exitCode: 0, output: `${stdout}${stderr}` };
+      return { exitCode: 0, output: `${stdout}${stderr}`, complete: true };
     } catch (err) {
-      const e = err as { stdout?: string; stderr?: string; code?: number };
-      return { exitCode: e.code ?? 1, output: `${e.stdout ?? ''}${e.stderr ?? ''}` };
+      const e = err as {
+        stdout?: string;
+        stderr?: string;
+        code?: number | string | null;
+        killed?: boolean;
+        signal?: string | null;
+      };
+      // A timeout or the buffer limit kills the command mid-output. The cut can fall inside a
+      // quoted credential, which the redactor then cannot see the end of: say so to the caller.
+      const cut = !!e.killed || !!e.signal || e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      return {
+        exitCode: typeof e.code === 'number' ? e.code : 1,
+        output: `${e.stdout ?? ''}${e.stderr ?? ''}`,
+        complete: !cut,
+      };
     }
   }).catch(runnerWaitFailure);
 }
@@ -546,7 +559,7 @@ const APP_INSTALLED_MARKER = '/var/tmp/haive-app-installed';
 export async function installInRunner(
   handle: AppRunnerHandle,
   installCommand: string,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<{ exitCode: number; output: string; complete?: boolean }> {
   const res = await appRunnerExec(handle, `cd ${handle.projectDir} && ${installCommand}`, {
     timeoutMs: 10 * 60 * 1000,
   });
@@ -626,7 +639,8 @@ export async function launchAppInRunner(
   );
   const healthy = await waitForPortInRunner(handle, port, opts.timeoutMs ?? 60_000, opts);
   // If the shell itself failed, the log can be absent or from a previous launch.
-  if (!healthy && launch.exitCode !== 0 && launch.output.trim()) {
+  // Output cut by a timeout is not used: the cut can split a credential.
+  if (!healthy && launch.exitCode !== 0 && launch.complete !== false && launch.output.trim()) {
     return { healthy, logTail: appLogTail(launch.output) };
   }
   const log = await appRunnerExec(handle, 'cat /tmp/haive-app.log 2>/dev/null', {

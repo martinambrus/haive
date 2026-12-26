@@ -334,6 +334,9 @@ function throwIfStopped(ctx: Pick<AppRuntimeCtx, 'signal' | 'throwIfCancelled'>)
   if (ctx.signal?.aborted) throw new TaskCancelledError();
 }
 
+const INSTALL_OUTPUT_CUT =
+  'The dependency install was stopped before it finished (it timed out or printed too much).';
+
 async function relaunch(
   ctx: RelaunchCtx,
   handle: AppRunnerHandle,
@@ -348,9 +351,10 @@ async function relaunch(
   let installFailure = '';
   if (installCommand && !(await isInstalledInRunner(handle))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');
-    const { exitCode, output } = await installInRunner(handle, installCommand);
+    const { exitCode, output, complete } = await installInRunner(handle, installCommand);
     if (exitCode !== 0) {
-      installFailure = output;
+      // Output cut by a timeout or the buffer limit can split a credential: name the cut instead.
+      installFailure = complete === false ? INSTALL_OUTPUT_CUT : output;
       ctx.logger.warn(
         { taskId: ctx.taskId, installCommand: redactCredentialText(installCommand), exitCode },
         'dependency install failed',
