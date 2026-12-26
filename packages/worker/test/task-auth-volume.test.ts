@@ -525,7 +525,13 @@ describe('ensureTaskAuthVolumes', () => {
     const runner = makeRunner();
     await Promise.all(
       Array.from({ length: 12 }, () =>
-        ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-concurrent-volume', runner),
+        ensureTaskAuthVolumes(
+          ctx('abc', 'codex'),
+          'task-concurrent-volume',
+          runner,
+          undefined,
+          crypto.randomUUID(),
+        ),
       ),
     );
     expect(runner.createCalls).toHaveLength(1);
@@ -1968,4 +1974,18 @@ describe('a task copy and the addresses its login was made for', () => {
     await refused;
     expect(copyMounts(runner)).toEqual([]);
   });
+});
+
+it('R2.3 coalesces identical Codex MCP preparations with distinct invocation ids', async () => {
+  const taskId = crypto.randomUUID();
+  const runner = makeRunner({ preExistingVolumes: [cliAuthTaskVolumeName(taskId, 'codex', 0)] });
+  const merge = () =>
+    mergeCliMcpIntoTaskVolume(taskId, 'codex', 'image', [], runner, undefined, {
+      taskId,
+      invocationId: crypto.randomUUID(),
+      withLock: async (run) => run(),
+    });
+  await Promise.all([merge(), merge(), merge()]);
+  await merge();
+  expect(runner.runCalls).toHaveLength(1);
 });

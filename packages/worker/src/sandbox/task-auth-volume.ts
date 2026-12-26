@@ -358,7 +358,11 @@ const mcpFileWriteRuns = new Map<string, Promise<boolean>>();
 const authPreparationLocks = new Map<string, Promise<unknown>>();
 
 /** Run `fn` after every preparation already queued for `scope`, whatever their outcomes. */
-function withScopeLock<T>(scope: string, fn: () => Promise<T>): Promise<T> {
+function withScopeLock<T>(scope: string, fn: () => Promise<T>, deferIfBusy = false): Promise<T> {
+  // Identical siblings have already joined the same promise. Only a
+  // different writer to this copy needs to yield the invocation slot.
+  if (deferIfBusy && authPreparationLocks.has(scope))
+    return Promise.reject(new CodexLoginBusyError());
   const prev = authPreparationLocks.get(scope) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(fn);
   const tail = run.catch(() => {});
@@ -418,19 +422,24 @@ async function applyAuthPreparationOnce<T = boolean>(
   work: () => Promise<T>,
   success: T = true as T,
   isApplied: (result: T) => boolean = (result) => result === true,
+  deferIfBusy = false,
 ): Promise<T> {
   if (appliedAuthPreparations.get(scope) === key) return success;
   return coalesceAuthPreparation(runs, `${scope}|${key}`, () =>
-    withScopeLock(scope, async () => {
-      // Re-checked INSIDE the lock: an identical preparation may have been applied while
-      // this one waited, which is the whole point of queueing behind it.
-      if (appliedAuthPreparations.get(scope) === key) return success;
-      appliedAuthPreparations.delete(scope);
-      const applied = await work();
-      if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
-      else appliedAuthPreparations.delete(scope);
-      return applied;
-    }),
+    withScopeLock(
+      scope,
+      async () => {
+        // Re-checked INSIDE the lock: an identical preparation may have been applied while
+        // this one waited, which is the whole point of queueing behind it.
+        if (appliedAuthPreparations.get(scope) === key) return success;
+        appliedAuthPreparations.delete(scope);
+        const applied = await work();
+        if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
+        else appliedAuthPreparations.delete(scope);
+        return applied;
+      },
+      deferIfBusy,
+    ),
   );
 }
 
@@ -513,8 +522,6 @@ export function ensureTaskAuthVolumes(
   const grok = ctx.providerName === 'grok';
   const scope = cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId });
   const taskKey = `${taskId}:${ctx.providerName}`;
-  if (invocationId && ctx.providerName === 'codex' && authPreparationLocks.has(`${taskKey}:ensure`))
-    throw new CodexLoginBusyError();
   // Rows that connect elsewhere are checked apart: they may not use each other's copy.
   const key = `${taskKey}:${scope}:${ctx.destinations?.join(' ') ?? ''}`;
   let group = authAdmissionGroups.get(key);
@@ -525,98 +532,103 @@ export function ensureTaskAuthVolumes(
   const cohort = group;
   if (invocationId) cohort.ids.add(invocationId);
   return coalesceAuthPreparation(ensureVolumeRuns, key, () =>
-    withScopeLock(`${taskKey}:ensure`, async () => {
-      try {
-        // Heal a missing helper image before any readiness/credential read, outside
-        // the auth lock: building the image can take minutes.
-        await ensureSandboxCoreImage(HELPER_IMAGE, runner);
-        if (!grok) {
-          await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db, invocationId);
-          holdCopy(cohort.ids, taskKey, ctx.destinations);
-          return;
-        }
-        if (!db) throw new Error('Grok auth preparation requires the authentication lock database');
-        // No task/step/run row or transaction may be held while waiting for this lock.
-        const release = await lockSourceLogin(db, scope);
+    withScopeLock(
+      `${taskKey}:ensure`,
+      async () => {
         try {
-          const current = await db.query.cliProviders.findFirst({
-            where: eq(schema.cliProviders.id, ctx.providerId),
-          });
-          if (!current || current.userId !== ctx.userId || cliAuthScope(current) !== scope)
-            throw new GrokCopyRecoveryError(ctx);
-          const userVol = userVolumeForCtx(ctx, 0);
-          if (ctx.authMode === 'subscription') {
-            const raw = await readVolumeFile(userVol, 'auth.json', runner, {
-              throwOnFailure: true,
+          // Heal a missing helper image before any readiness/credential read, outside
+          // the auth lock: building the image can take minutes.
+          await ensureSandboxCoreImage(HELPER_IMAGE, runner);
+          if (!grok) {
+            await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db, invocationId);
+            holdCopy(cohort.ids, taskKey, ctx.destinations);
+            return;
+          }
+          if (!db)
+            throw new Error('Grok auth preparation requires the authentication lock database');
+          // No task/step/run row or transaction may be held while waiting for this lock.
+          const release = await lockSourceLogin(db, scope);
+          try {
+            const current = await db.query.cliProviders.findFirst({
+              where: eq(schema.cliProviders.id, ctx.providerId),
             });
-            const credential = raw ? parseGrokAuthFile(raw) : null;
-            if (!raw) throw new GrokCopyRecoveryError(ctx);
-            if (!credential) {
-              await admitUnreadableGrokCredential(
-                ctx,
-                taskId,
-                userVol,
-                cliAuthTaskVolumeName(taskId, ctx.providerName, 0),
-                runner,
-              );
-            } else {
-              const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
+            if (!current || current.userId !== ctx.userId || cliAuthScope(current) !== scope)
+              throw new GrokCopyRecoveryError(ctx);
+            const userVol = userVolumeForCtx(ctx, 0);
+            if (ctx.authMode === 'subscription') {
+              const raw = await readVolumeFile(userVol, 'auth.json', runner, {
                 throwOnFailure: true,
               });
-              if (
-                fence &&
-                fence !== 'none' &&
-                (!/^[a-f0-9]{64}$/.test(fence) ||
-                  fence === grokRefreshFingerprint(credential.refreshToken))
-              )
-                throw new GrokCopyRecoveryError(ctx);
+              const credential = raw ? parseGrokAuthFile(raw) : null;
+              if (!raw) throw new GrokCopyRecoveryError(ctx);
+              if (!credential) {
+                await admitUnreadableGrokCredential(
+                  ctx,
+                  taskId,
+                  userVol,
+                  cliAuthTaskVolumeName(taskId, ctx.providerName, 0),
+                  runner,
+                );
+              } else {
+                const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
+                  throwOnFailure: true,
+                });
+                if (
+                  fence &&
+                  fence !== 'none' &&
+                  (!/^[a-f0-9]{64}$/.test(fence) ||
+                    fence === grokRefreshFingerprint(credential.refreshToken))
+                )
+                  throw new GrokCopyRecoveryError(ctx);
+              }
             }
-          }
-          await release.assertHeld();
-          await ensureTaskAuthVolumesUnlocked(
-            {
-              ...ctx,
-              ...(ctx.authMode === 'subscription' ? await latestGrokVolumeLogin(db, ctx) : {}),
-            },
-            taskId,
-            runner,
-            true,
-            db,
-          );
-          await release.assertHeld();
-          holdCopy(cohort.ids, taskKey, ctx.destinations);
-        } catch (error) {
-          if (error instanceof CliLoginRequiredError) {
-            try {
-              await release.assertHeld();
-              await db
-                .update(schema.cliProviders)
-                .set({
-                  authStatus: 'unknown',
-                  authMessage: error.message,
-                  authLastCheckedAt: new Date(),
-                })
-                .where(eq(schema.cliProviders.id, ctx.providerId));
-            } catch {
-              throw new CliAuthRetryableError('cli_auth_probe_unknown');
+            await release.assertHeld();
+            await ensureTaskAuthVolumesUnlocked(
+              {
+                ...ctx,
+                ...(ctx.authMode === 'subscription' ? await latestGrokVolumeLogin(db, ctx) : {}),
+              },
+              taskId,
+              runner,
+              true,
+              db,
+            );
+            await release.assertHeld();
+            holdCopy(cohort.ids, taskKey, ctx.destinations);
+          } catch (error) {
+            if (error instanceof CliLoginRequiredError) {
+              try {
+                await release.assertHeld();
+                await db
+                  .update(schema.cliProviders)
+                  .set({
+                    authStatus: 'unknown',
+                    authMessage: error.message,
+                    authLastCheckedAt: new Date(),
+                  })
+                  .where(eq(schema.cliProviders.id, ctx.providerId));
+              } catch {
+                throw new CliAuthRetryableError('cli_auth_probe_unknown');
+              }
             }
-          }
-          if (error instanceof CliLoginRequiredError || error instanceof CliAuthRetryableError)
-            throw error;
-          log.warn(
-            { err: serializeError(error), taskId },
-            'Grok admission could not verify auth; retrying',
-          );
-          throw new CliAuthRetryableError('cli_auth_probe_unknown');
-        } finally {
-          await release().catch(() => {
+            if (error instanceof CliLoginRequiredError || error instanceof CliAuthRetryableError)
+              throw error;
+            log.warn(
+              { err: serializeError(error), taskId },
+              'Grok admission could not verify auth; retrying',
+            );
             throw new CliAuthRetryableError('cli_auth_probe_unknown');
-          });
+          } finally {
+            await release().catch(() => {
+              throw new CliAuthRetryableError('cli_auth_probe_unknown');
+            });
+          }
+        } finally {
+          cohort.active = false;
         }
-      } finally {
-        cohort.active = false;
-      }
-    }),
+      },
+      !!invocationId && ctx.providerName === 'codex',
+    ),
   ).finally(() => {
     if (authAdmissionGroups.get(key) === cohort && !ensureVolumeRuns.has(key))
       authAdmissionGroups.delete(key);
@@ -1822,7 +1834,6 @@ export async function mergeCliMcpIntoTaskVolume(
   // surface still runs its own reconciliation.
   const surfaceKey = contentKey(JSON.stringify({ image, servers }));
   const scope = cliMcpScope(taskId, providerName);
-  if (login && authPreparationLocks.has(scope)) throw new CodexLoginBusyError();
   const success: CliMcpMergeResult = { applied: true, failedNames: [] };
   const result = await applyAuthPreparationOnce(
     cliMcpMergeRuns,
@@ -1831,6 +1842,7 @@ export async function mergeCliMcpIntoTaskVolume(
     () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner, login),
     success,
     (result) => result.applied,
+    !!login,
   );
   if (diagnostics) diagnostics.failedNames = result.failedNames;
   return result.applied;
