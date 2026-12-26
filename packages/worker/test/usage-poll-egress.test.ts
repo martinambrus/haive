@@ -17,6 +17,7 @@ vi.mock('../src/usage-window/token-source.js', () => ({
 }));
 
 import { runUsagePollTick } from '../src/queues/usage-poll-queue.js';
+import { fetchZaiUsage } from '../src/usage-window/fetchers/zai.js';
 
 const privateUrl = 'http://10.23.45.67:8123';
 const usageBody = JSON.stringify({ data: [{ type: 'TOKENS_LIMIT', percentage: 12 }] });
@@ -32,7 +33,10 @@ function setup(baseUrl: string | null = privateUrl) {
     cliVersion: null,
     authMode: 'api_key',
     isolateAuth: false,
-    envVars: baseUrl === null ? null : { ANTHROPIC_BASE_URL: baseUrl },
+    envVars: (baseUrl === null ? null : { ANTHROPIC_BASE_URL: baseUrl }) as Record<
+      string,
+      string
+    > | null,
   };
   const findOwner = vi
     .fn<() => Promise<{ role: string } | undefined>>()
@@ -115,6 +119,72 @@ describe('Z.AI usage poll owner egress', () => {
     expect(globalFetch).not.toHaveBeenCalled();
     expect(http.request).not.toHaveBeenCalled();
     expect(t.rows).toMatchObject([{ status: 'error' }]);
+  });
+
+  it('asks the host Z_AI_API_URL names, where the run sends the key', async () => {
+    const t = setup('https://unused.example');
+    t.provider.envVars = {
+      ...t.provider.envVars!,
+      Z_AI_API_URL: 'https://gateway.example/api/anthropic',
+    };
+    t.findOwner.mockResolvedValue({ role: 'admin' });
+    await t.tick();
+    expect(globalFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://gateway.example/api/monitor/usage/quota/limit',
+      expect.anything(),
+    );
+  });
+
+  it.each(['', 'not a url'])(
+    'passes over a Z_AI_API_URL of %j and asks the custom host',
+    async (value) => {
+      const t = setup(null);
+      t.provider.envVars = {
+        Z_AI_API_URL: value,
+        ANTHROPIC_BASE_URL: 'https://gateway.example/api/anthropic',
+      };
+      t.findOwner.mockResolvedValue({ role: 'admin' });
+      await t.tick();
+      expect(globalFetch).toHaveBeenCalledExactlyOnceWith(
+        'https://gateway.example/api/monitor/usage/quota/limit',
+        expect.anything(),
+      );
+    },
+  );
+
+  // A blank endpoint is unset, as for a run (`zaiBaseUrl`): the key goes to z.ai, so its usage is asked there.
+  it.each<Record<string, string>>([{ Z_AI_API_URL: '' }, { ANTHROPIC_BASE_URL: '  ' }])(
+    "asks z.ai's own host for a blank endpoint, where a run sends the key (%j)",
+    async (envVars) => {
+      const t = setup(null);
+      t.provider.envVars = envVars;
+      t.findOwner.mockResolvedValue({ role: 'admin' });
+      await t.tick();
+      expect(globalFetch).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^https:\/\/api\.z\.ai\//),
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each<Record<string, string>>([
+    { Z_AI_API_URL: 'api.z.ai' },
+    { ANTHROPIC_BASE_URL: 'not a url' },
+  ])('asks no host when no endpoint value names one (%j)', async (envVars) => {
+    const t = setup(null);
+    t.provider.envVars = envVars;
+    t.findOwner.mockResolvedValue({ role: 'admin' });
+    await t.tick();
+    expect(globalFetch).not.toHaveBeenCalled();
+    expect(t.rows).toEqual([]);
+  });
+
+  it.each(['', 'not a url'])('never swaps the vendor in for a base URL of %j', async (baseUrl) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(
+      fetchZaiUsage('fixture-token', { providerName: 'zai', baseUrl, fetchImpl }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('uses plain fetch without a role read when no URL was hand-set', async () => {

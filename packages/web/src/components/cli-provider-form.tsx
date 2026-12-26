@@ -3,12 +3,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  CLAUDE_USAGE_OAUTH_SECRET,
   DEFAULT_AGENT_RULES,
   IN_STACK_OLLAMA_URL,
   IN_STACK_OLLAMA_HOSTS,
+  isEndpointEnvName,
   splitSecretLikeEnv,
   type RefreshCliVersionsJobResult,
 } from '@haive/shared/constants';
+import { providerKeyDestinations, sendsSecretElsewhere } from '@haive/shared/schemas';
 import {
   api,
   CLI_DEFAULT_EGRESS_DOMAINS,
@@ -207,6 +210,28 @@ function withStoredNames(
   );
   if (added.length === 0) return kept;
   return `${kept.trimEnd()}\n${secretNameLines(added)}`.trimStart();
+}
+
+/** The secrets a save carries by name: the secret-like env lines, then the secrets box, which wins.
+ *  On a save that moves where the provider connects, an empty placeholder line does not hide a key
+ *  typed in the env field: that is the key typed again. Not the login token, which a login may have
+ *  stored since it was typed there. */
+function formSecrets(
+  envVarsText: string,
+  secretsText: string,
+  moves: boolean,
+): Record<string, string> {
+  const merged = splitSecretLikeEnv(parseEnvVars(envVarsText)).secrets;
+  for (const [name, value] of Object.entries(parseEnvVars(secretsText))) {
+    const boxWins = value.length > 0 || !moves || name === LOGIN_TOKEN_SECRET;
+    if (boxWins || !Object.hasOwn(merged, name)) merged[name] = value;
+  }
+  return merged;
+}
+
+/** Where the env field sends the provider's stored key. */
+function destinationsOf(name: CliProviderName, envVarsText: string): string[] {
+  return providerKeyDestinations(name, splitSecretLikeEnv(parseEnvVars(envVarsText)).envVars);
 }
 
 function parseCliArgs(text: string): string[] {
@@ -465,6 +490,34 @@ export function CliProviderForm({
   const [savedState, setSavedState] = useState<FormState>(() => state);
 
   const formDirty = !statesEqual(state, savedState);
+
+  // Whether saving `next` would connect somewhere new, and the stored secrets it would keep. The api
+  // refuses a save that does both, since a stored secret is sent only where it was stored for.
+  const movesDestination = (next: FormState) =>
+    mode === 'edit' &&
+    !!provider &&
+    sendsSecretElsewhere(
+      destinationsOf(provider.name, savedState.envVarsText),
+      destinationsOf(provider.name, next.envVarsText),
+    );
+  const keptSecrets = (next: FormState) => {
+    const listed = formSecrets(next.envVarsText, next.secretsText, true);
+    return existingSecrets.filter(
+      (s) =>
+        s.secretName !== CLAUDE_USAGE_OAUTH_SECRET &&
+        !isEndpointEnvName(s.secretName) &&
+        listed[s.secretName] === '',
+    );
+  };
+  const movesKey = movesDestination(state);
+  const movesStoredKey = movesKey && keptSecrets(state).length > 0;
+  // A token typed here is written to every Claude provider that shares this one's login.
+  const movesSharedToken =
+    movesKey &&
+    provider?.name === 'claude-code' &&
+    !state.isolateAuth &&
+    (existingSecrets.some((s) => s.secretName === LOGIN_TOKEN_SECRET) ||
+      !!formSecrets(state.envVarsText, state.secretsText, true)[LOGIN_TOKEN_SECRET]);
 
   // Upgrade hint: the saved pin is a known, older entry in the version list.
   // versions[] is newest-first; the upgrade target is versions[0] (the newest
@@ -778,14 +831,8 @@ export function CliProviderForm({
       egressDomains: parseLinesList(snapshot.egressDomainsText),
     };
 
-    const { provider: updated } = await api.patch<{ provider: CliProvider }>(
-      `/cli-providers/${provider.id}`,
-      payload,
-    );
-    // The settings are committed even if a later secret write or image build fails.
-    onProviderSaved?.(updated);
-
-    const parsedSecrets = { ...movedSecrets, ...parseEnvVars(snapshot.secretsText) };
+    const moves = movesDestination(snapshot);
+    const parsedSecrets = formSecrets(snapshot.envVarsText, snapshot.secretsText, moves);
     const submittedNames = new Set(Object.keys(parsedSecrets));
 
     // A login the snapshot does not know of, read since or not, stored a newer token than anything in
@@ -795,22 +842,44 @@ export function CliProviderForm({
     const keeps = (name: string) => submittedNames.has(name) || held(name);
     const written: Record<string, string> = {};
 
-    for (const s of existingSecrets) {
-      if (!keeps(s.secretName)) {
-        await api.delete(
-          `/cli-providers/${provider.id}/secrets/${encodeURIComponent(s.secretName)}`,
-        );
-        setExistingSecrets((current) =>
-          current.filter((secret) => secret.secretName !== s.secretName),
-        );
-      }
+    const typed = Object.entries(parsedSecrets).filter(([, value]) => value.length > 0);
+    const removed = existingSecrets
+      .map((s) => s.secretName)
+      .filter((name) => !submittedNames.has(name));
+    const providerId = provider.id;
+    const forget = (name: string) =>
+      setExistingSecrets((current) => current.filter((secret) => secret.secretName !== name));
+    // A save that moves where the provider connects sends the typed values and the removed names
+    // with the settings, so a refused save changes no key. The usage grant is written on its own,
+    // as always, and an endpoint stored as a secret is only ever deleted.
+    const sendable = (name: string) =>
+      moves && name !== CLAUDE_USAGE_OAUTH_SECRET && !isEndpointEnvName(name) && !held(name);
+    const sent = typed.filter(([name]) => sendable(name));
+    const cleared = removed.filter(sendable);
+
+    const { provider: updated } = await api.patch<{ provider: CliProvider }>(
+      `/cli-providers/${provider.id}`,
+      {
+        ...payload,
+        ...(sent.length > 0 ? { secrets: Object.fromEntries(sent) } : {}),
+        ...(cleared.length > 0 ? { clearSecrets: cleared } : {}),
+      },
+    );
+    // The settings are committed even if a later secret write or image build fails.
+    onProviderSaved?.(updated);
+    Object.assign(written, Object.fromEntries(sent));
+    cleared.forEach(forget);
+
+    for (const name of removed) {
+      if (cleared.includes(name) || held(name)) continue;
+      await api.delete(`/cli-providers/${providerId}/secrets/${encodeURIComponent(name)}`);
+      forget(name);
     }
 
-    for (const [secretName, value] of Object.entries(parsedSecrets)) {
-      if (value.length > 0 && !held(secretName)) {
-        await api.post(`/cli-providers/${provider.id}/secrets`, { secretName, value });
-        written[secretName] = value;
-      }
+    for (const [secretName, value] of typed) {
+      if (sent.some(([name]) => name === secretName) || held(secretName)) continue;
+      await api.post(`/cli-providers/${provider.id}/secrets`, { secretName, value });
+      written[secretName] = value;
     }
 
     // Every write above is committed: a failed read-back is not a failed save.
@@ -1617,6 +1686,18 @@ export function CliProviderForm({
           onChange={(e) => update('secretsText', e.target.value)}
           placeholder={metadata.apiKeyEnvName ? `${metadata.apiKeyEnvName}=sk-...` : 'KEY=VALUE'}
         />
+        {movesStoredKey && (
+          <InlineMarkdown
+            className="text-xs text-amber-300"
+            body="This change sends the stored key to a new address: enter it again or clear it (remove its line)."
+          />
+        )}
+        {movesSharedToken && (
+          <InlineMarkdown
+            className="text-xs text-amber-300"
+            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login. Removing its line clears it only on this one."
+          />
+        )}
         <p className="mt-1 text-xs text-neutral-500">
           One KEY=VALUE per line. Envelope-encrypted (AES-256-GCM) at rest and injected as
           environment variables into the sandbox at run time.

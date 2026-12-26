@@ -1147,3 +1147,164 @@ describe('T748.5 blank API secrets', () => {
     expect(fake.rows(schema.cliProviderSecrets)).toEqual(before);
   });
 });
+
+describe('moving where a provider sends its stored key', () => {
+  // The seeded row sends to https://old.example.
+  const moved = { ANTHROPIC_BASE_URL: 'https://new.example' };
+
+  async function withStoredKey() {
+    const fake = setup(true);
+    const res = await send('POST', `/${PROVIDER}/secrets`, {
+      secretName: 'ANTHROPIC_API_KEY',
+      value: SECRET_VALUE,
+    });
+    expect(res.status).toBe(201);
+    return fake;
+  }
+
+  it('refuses it while the key is not entered again, and writes nothing', async () => {
+    const fake = await withStoredKey();
+    const before = fake.rows(schema.cliProviders);
+    const audits = fake.rows(schema.auditEvents).length;
+    const res = await send('PATCH', `/${PROVIDER}`, { label: 'renamed', envVars: moved });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code: string; error: string };
+    expect(body.code).toBe('cli_provider_secret_origin');
+    expect(body.error).toContain('ANTHROPIC_API_KEY');
+    expect(fake.rows(schema.cliProviders)).toEqual(before);
+    expect(fake.rows(schema.auditEvents)).toHaveLength(audits);
+    expect(secretValues(fake)).toEqual({ ANTHROPIC_API_KEY: SECRET_VALUE });
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it('keeps the key across an edit on the same origin', async () => {
+    const fake = await withStoredKey();
+    const envVars = { ANTHROPIC_BASE_URL: 'https://old.example/v2', FOO_FLAG: '1' };
+    expect((await send('PATCH', `/${PROVIDER}`, { envVars })).status).toBe(200);
+    expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(envVars);
+    expect(secretValues(fake)).toEqual({ ANTHROPIC_API_KEY: SECRET_VALUE });
+  });
+
+  it.each(['secrets', 'envVars'])('saves it with the key entered again in %s', async (field) => {
+    const fake = await withStoredKey();
+    const fresh = randomBytes(16).toString('hex');
+    const body =
+      field === 'secrets'
+        ? { envVars: moved, secrets: { ANTHROPIC_API_KEY: fresh } }
+        : { envVars: { ...moved, ANTHROPIC_API_KEY: fresh } };
+    expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(200);
+    expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(moved);
+    expect(secretValues(fake)).toEqual({ ANTHROPIC_API_KEY: fresh });
+  });
+
+  it('saves it once the key is cleared', async () => {
+    const fake = await withStoredKey();
+    expect(
+      (await app.request(`/${PROVIDER}/secrets/ANTHROPIC_API_KEY`, { method: 'DELETE' })).status,
+    ).toBe(200);
+    expect((await send('PATCH', `/${PROVIDER}`, { envVars: moved })).status).toBe(200);
+    expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(moved);
+  });
+
+  it('saves it with the key cleared in the same save', async () => {
+    const fake = await withStoredKey();
+    const body = { envVars: moved, clearSecrets: ['ANTHROPIC_API_KEY'] };
+    expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(200);
+    expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(moved);
+    expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+    expect(fake.rows(schema.auditEvents).map((event) => event.action)).toContain(
+      'cli_provider.secret.delete',
+    );
+  });
+
+  it('clears no key when the save is refused', async () => {
+    const fake = await withStoredKey();
+    const other = { secretName: 'OTHER_TOKEN', value: randomBytes(16).toString('hex') };
+    expect((await send('POST', `/${PROVIDER}/secrets`, other)).status).toBe(201);
+    const body = { envVars: moved, clearSecrets: ['ANTHROPIC_API_KEY'] };
+    expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(400);
+    expect(Object.keys(secretValues(fake)).sort()).toEqual(['ANTHROPIC_API_KEY', 'OTHER_TOKEN']);
+  });
+
+  it('does not count an endpoint stored as a secret before these were refused', async () => {
+    const fake = await withStoredKey();
+    fake.insert(schema.cliProviderSecrets, {
+      providerId: PROVIDER,
+      secretName: 'ANTHROPIC_BASE_URL',
+      ...envelopeEncrypt('https://old.example', KEK),
+      fingerprint: '****',
+    });
+    const fresh = randomBytes(16).toString('hex');
+    const body = { envVars: moved, secrets: { ANTHROPIC_API_KEY: fresh } };
+    expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(200);
+  });
+
+  it('records a token typed beside the settings as typed on every row of its set', async () => {
+    const fake = setup(true);
+    fake.insert(schema.cliProviders, {
+      id: '00000000-0000-4000-8000-0000000000b2',
+      userId: USER,
+      name: 'claude-code',
+      label: 'sibling',
+      authMode: 'subscription',
+      isolateAuth: false,
+    });
+    const secrets = { CLAUDE_CODE_OAUTH_TOKEN: randomBytes(16).toString('hex') };
+    expect((await send('PATCH', `/${PROVIDER}`, { envVars: moved, secrets })).status).toBe(200);
+    expect(
+      fake
+        .rows(schema.auditEvents)
+        .filter((event) => event.action === 'cli_provider.secret.set')
+        .map((event) => (event.metadata as { source: string }).source),
+    ).toEqual(['manual', 'manual']);
+  });
+
+  it('refuses to clear the usage grant with the settings', async () => {
+    const fake = setup(true);
+    fake.insert(schema.cliProviderSecrets, {
+      providerId: PROVIDER,
+      secretName: 'CLAUDE_USAGE_OAUTH',
+      ...envelopeEncrypt(randomBytes(16).toString('hex'), KEK),
+      fingerprint: '****',
+    });
+    const body = { clearSecrets: ['CLAUDE_USAGE_OAUTH'] };
+    expect((await send('PATCH', `/${PROVIDER}`, body)).status).toBe(400);
+    expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(1);
+  });
+
+  it('does not count the usage grant, which no run receives', async () => {
+    const fake = setup(true);
+    fake.insert(schema.cliProviderSecrets, {
+      providerId: PROVIDER,
+      secretName: 'CLAUDE_USAGE_OAUTH',
+      ...envelopeEncrypt(randomBytes(16).toString('hex'), KEK),
+      fingerprint: '****',
+    });
+    expect((await send('PATCH', `/${PROVIDER}`, { envVars: moved })).status).toBe(200);
+  });
+});
+
+describe('an endpoint variable is never stored as a secret', () => {
+  it.each([
+    ['POST', `/${PROVIDER}/secrets`, { secretName: 'ANTHROPIC_BASE_URL', value: 'https://x.test' }],
+    ['PATCH', `/${PROVIDER}`, { secrets: { Z_AI_API_URL: 'https://x.test' } }],
+    ['PATCH', `/${PROVIDER}`, { clearSecrets: ['ANTHROPIC_BASE_URL'] }],
+  ])('%s %s refuses it', async (method, path, body) => {
+    const fake = setup(true);
+    const res = await send(method, path, body);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { code: string }).code).toBe('cli_provider_endpoint_secret');
+    expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+  });
+
+  it('keeps one that looks like a secret in the environment', async () => {
+    const fake = setup(true);
+    const envVars = {
+      ANTHROPIC_BASE_URL: 'https://old.example',
+      CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'https://auth.example',
+    };
+    expect((await send('PATCH', `/${PROVIDER}`, { envVars })).status).toBe(200);
+    expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(envVars);
+    expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+  });
+});

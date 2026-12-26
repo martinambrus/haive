@@ -155,6 +155,26 @@ export const updateCliProviderRequestSchema = createCliProviderRequestSchema.par
   // keyed by the model string, so this is for the case the MODEL itself changed behind a
   // stable name — a cloud alias gaining vision, a re-tagged local build.
   clearModelLimits: z.boolean().optional(),
+  // Stored keys typed again, and stored keys to delete, with a change of where the provider
+  // connects: written in the same save.
+  secrets: z
+    .record(
+      z.string().min(1).max(255),
+      z.string().refine((value) => value.trim().length > 0, {
+        message: 'Secret needs a non-blank value',
+      }),
+    )
+    .refine((secrets) => !(CLAUDE_USAGE_OAUTH_SECRET in secrets), {
+      message: `${CLAUDE_USAGE_OAUTH_SECRET} is written by the usage connection only`,
+    })
+    .optional(),
+  clearSecrets: z
+    .array(z.string().min(1).max(255))
+    .max(100)
+    .refine((names) => !names.includes(CLAUDE_USAGE_OAUTH_SECRET), {
+      message: `${CLAUDE_USAGE_OAUTH_SECRET} is removed by the usage connection only`,
+    })
+    .optional(),
 });
 
 export type CreateCliProviderRequest = z.infer<typeof createCliProviderRequestSchema>;

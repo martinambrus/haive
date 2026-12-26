@@ -40,5 +40,14 @@ username and password into `appAuth.loginUrl`, and the runner's Chromium reaches
 save that moves the login page to another origin while a stored username or password is neither typed
 again nor cleared is refused 400 `app_login_origin`; a config saved again after it was removed counts
 as moved. The api keeps only a complete config, so the web refuses to send a username or password while
-a field of it is blank: a login stored with no page is asked for again. A redirect away from the login
-page is not checked.
+a field of it is blank: a login stored with no page is asked for again. `browser-login.js` types and
+submits only while the page is on `loginUrl`'s origin, or the same host upgraded from http to https; a
+redirect anywhere else, an SSO page on another host included, fails the login with the origin it moved
+to, so such a page has to be the configured one.
+
+The desktop's Chromium checks certificates. `start-browser-desktop.sh` imports mkcert's CA into the
+runner user's NSS database before it starts Chromium (MEASURED on Chromium 156: `mkcert -install`
+creates no NSS database, so without the import a DDEV site is refused), and
+`--allow-insecure-localhost` covers an app that serves localhost with a certificate of its own. Every
+other invalid certificate is refused. `browser-check.js`, the headless page check, still ignores
+certificate errors, and types nothing.

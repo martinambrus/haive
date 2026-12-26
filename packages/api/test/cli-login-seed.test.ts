@@ -95,3 +95,57 @@ describe('login set seed without decryption', () => {
     },
   );
 });
+
+describe("the set's token and a row that sends it elsewhere", () => {
+  const gateway = { ANTHROPIC_BASE_URL: 'https://gateway.test/anthropic' };
+
+  async function seed(joinerEnv: Record<string, string>, holders: Array<[string, object | null]>) {
+    const candidates = holders.map(([value]) => candidate(value));
+    const { tx, values } = transaction(candidates);
+    const result = await seedJoinerFromSet(tx, {
+      userId: 'user',
+      joinerId: 'joiner',
+      joinerEnv,
+      members: [
+        { id: 'joiner' },
+        ...candidates.map((c, i) => ({
+          id: c.providerId,
+          envVars: holders[i]![1] as Record<string, string> | null,
+        })),
+      ],
+      assertHeld: vi.fn(),
+    });
+    return { seeded: result.row !== undefined && values.mock.calls.length === 1, result };
+  }
+
+  const token = () => randomBytes(8).toString('hex');
+
+  it('is withheld while every holder sends it to Anthropic', async () => {
+    const { seeded, result } = await seed(gateway, [[token(), null]]);
+    expect(seeded).toBe(false);
+    expect(result.events).toEqual([]);
+  });
+
+  it('is withheld when the only member there holds no token', async () => {
+    const { seeded } = await seed(gateway, [
+      [token(), null],
+      ['', gateway],
+    ]);
+    expect(seeded).toBe(false);
+  });
+
+  it('is given when a holder sends it there already', async () => {
+    const { seeded } = await seed(gateway, [
+      [token(), null],
+      [token(), { ANTHROPIC_BASE_URL: 'https://gateway.test' }],
+    ]);
+    expect(seeded).toBe(true);
+  });
+
+  it('is given to a row that sends to Anthropic whatever the holders do', async () => {
+    const { seeded } = await seed({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }, [
+      [token(), gateway],
+    ]);
+    expect(seeded).toBe(true);
+  });
+});

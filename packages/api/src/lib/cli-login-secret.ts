@@ -2,7 +2,14 @@ import { cliAuthScope, type CliAuthProvider } from '@haive/shared/cli-auth-state
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
-import { isEmptyEnvelope, lockLoginSet, secretsService, upsertProviderSecret } from '@haive/shared';
+import {
+  isEmptyEnvelope,
+  lockLoginSet,
+  providerKeyDestinations,
+  secretsService,
+  sendsSecretElsewhere,
+  upsertProviderSecret,
+} from '@haive/shared';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from './audit.js';
 
 /** Keep the captured credential, legacy-env cleanup and security trail together. */
@@ -192,20 +199,40 @@ export async function deleteLoginTokenFromSet(
   return { deletedIds: deleted.map((d) => d.providerId), setSize: members.length };
 }
 
+/** Whether a joiner sends the set's token nowhere a member holding it does not already send it. */
+function sendsOnlyWhereHeld(
+  joinerEnv: Record<string, string> | null | undefined,
+  candidates: { providerId: string; encryptedValue: string }[],
+  members: { id: string; envVars?: Record<string, string> | null }[],
+): boolean {
+  const vendor = providerKeyDestinations('claude-code', {});
+  const wanted = providerKeyDestinations('claude-code', joinerEnv);
+  if (!sendsSecretElsewhere(vendor, wanted)) return true;
+  const held = new Set(
+    candidates.filter((c) => !isEmptyEnvelope(c.encryptedValue)).map((c) => c.providerId),
+  );
+  const reached = members
+    .filter((member) => held.has(member.id))
+    .flatMap((member) => providerKeyDestinations('claude-code', member.envVars));
+  return !sendsSecretElsewhere([...vendor, ...reached], wanted);
+}
+
 /** Gives a row that joined a set the login of the set: the token and credential state of the member
  * that holds the newest token. The caller locked `members` (the joiner included) with `lockLoginSet`
- * before writing anything for the request. Nothing is written when no other member holds a token.
- * `row` is the joiner as it stands after the seed, and absent when nothing was seeded. */
+ * before writing anything for the request. Nothing is written when no other member holds a token,
+ * or when `joinerEnv` sends it somewhere none of them does. `row` is the joiner as it stands after
+ * the seed, and absent when nothing was seeded. */
 export async function seedJoinerFromSet(
   tx: Parameters<Parameters<Database['transaction']>[0]>[0],
   opts: {
     userId: string;
     joinerId: string;
-    members: { id: string }[];
+    joinerEnv?: Record<string, string> | null;
+    members: { id: string; envVars?: Record<string, string> | null }[];
     assertHeld: () => Promise<void>;
   },
 ): Promise<{ events: AuditEvent[]; row?: typeof schema.cliProviders.$inferSelect }> {
-  const { userId, joinerId, members, assertHeld } = opts;
+  const { userId, joinerId, joinerEnv, members, assertHeld } = opts;
   const others = members.filter((m) => m.id !== joinerId).map((m) => m.id);
   if (others.length === 0) return { events: [] };
   const candidates = await tx
@@ -233,7 +260,7 @@ export async function seedJoinerFromSet(
     )
     .orderBy(desc(schema.cliProviderSecrets.updatedAt), asc(schema.cliProviderSecrets.providerId));
   const source = candidates.find((candidate) => !isEmptyEnvelope(candidate.encryptedValue));
-  if (!source) return { events: [] };
+  if (!source || !sendsOnlyWhereHeld(joinerEnv, candidates, members)) return { events: [] };
   const event: AuditEvent = {
     actorUserId: userId,
     action: 'cli_provider.secret.set',

@@ -3,9 +3,11 @@ import { credentialDestinations } from '../src/forge/known-hosts.js';
 import {
   appLoginDestinations,
   mailDestinations,
+  providerKeyDestinations,
   sendsSecretElsewhere,
   urlDestination,
 } from '../src/schemas/secret-destination.js';
+import { isEndpointEnvName } from '../src/constants/secret-env.js';
 
 const moves = (before: string[], after: string[]) => sendsSecretElsewhere(before, after);
 
@@ -99,5 +101,143 @@ describe('where a Git credential sends its secret', () => {
     expect(changed({ provider: 'github' }, { ...github, provider: 'gitlab' })).toBe(false);
     expect(changed({ provider: 'bitbucket_cloud' }, github)).toBe(true);
     expect(changed({ host: 'gitlab.com' }, github)).toBe(true);
+  });
+});
+
+describe('which env names choose where a CLI sends its key', () => {
+  it.each([
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_BEDROCK_BASE_URL',
+    'ANTHROPIC_VERTEX_BASE_URL',
+    'ANTHROPIC_FOUNDRY_RESOURCE',
+    'CLAUDE_CODE_CUSTOM_OAUTH_URL',
+    'Z_AI_API_URL',
+    'OPENAI_BASE_URL',
+    'CODEX_REFRESH_TOKEN_URL_OVERRIDE',
+    'GOOGLE_GEMINI_BASE_URL',
+    'CODE_ASSIST_ENDPOINT',
+    'AWS_ENDPOINT_URL_BEDROCK_RUNTIME',
+    'AMP_URL',
+    'ANTHROPIC_UNIX_SOCKET',
+    'OPENAI_API_BASE',
+  ])('%s does', (name) => expect(isEndpointEnvName(name)).toBe(true));
+
+  it.each([
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_AUTH_TOKEN',
+    'ANTHROPIC_CUSTOM_HEADERS',
+    'CLAUDE_CODE_EFFORT_LEVEL',
+    'GEMINI_CLI_HOME',
+    'DATABASE_URL',
+    'HTTPS_PROXY',
+  ])('%s does not', (name) => expect(isEndpointEnvName(name)).toBe(false));
+});
+
+describe('whether a provider edit moves where its key goes', () => {
+  type Name = Parameters<typeof providerKeyDestinations>[0];
+  type Env = Record<string, string>;
+  const gw = 'https://gateway.test';
+  const moved = (name: Name, before: Env, after: Env) =>
+    moves(providerKeyDestinations(name, before), providerKeyDestinations(name, after));
+
+  it.each<[string, Name, Env, Env]>([
+    [
+      'another path on the same origin',
+      'claude-code',
+      { ANTHROPIC_BASE_URL: `${gw}/a` },
+      { ANTHROPIC_BASE_URL: `${gw}/b` },
+    ],
+    ['the vendor spelled out', 'zai', {}, { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic' }],
+    ['a blank base URL on claude', 'claude-code', {}, { ANTHROPIC_BASE_URL: '' }],
+    // The zai adapter reads a blank endpoint as absent and falls back to z.ai's own.
+    ['a blank base URL on zai', 'zai', {}, { ANTHROPIC_BASE_URL: '' }],
+    ['a blank Z_AI_API_URL on zai', 'zai', {}, { Z_AI_API_URL: '  ' }],
+    [
+      'the in-stack ollama daemon spelled out',
+      'ollama',
+      {},
+      { ANTHROPIC_BASE_URL: 'http://ollama:11434' },
+    ],
+    ['ollama.com dropped', 'ollama', { ANTHROPIC_BASE_URL: 'https://ollama.com' }, {}],
+    [
+      'the raw openrouter gateway dropped',
+      'openrouter',
+      { ANTHROPIC_BASE_URL: 'https://openrouter.ai/api' },
+      {},
+    ],
+    ['a model variable', 'claude-code', {}, { ANTHROPIC_MODEL: 'x' }],
+    [
+      'a path on a grok gateway',
+      'grok',
+      { XAI_API_BASE_URL: `${gw}/a` },
+      { XAI_API_BASE_URL: `${gw}/b` },
+    ],
+    [
+      'zai switched to Z_AI_API_URL on the same origin',
+      'zai',
+      { ANTHROPIC_BASE_URL: gw },
+      { Z_AI_API_URL: gw },
+    ],
+  ])('not across %s', (_what, name, before, after) => {
+    expect(moved(name, before, after)).toBe(false);
+  });
+
+  it.each<[string, Name, Env, Env]>([
+    ['a new claude gateway', 'claude-code', {}, { ANTHROPIC_BASE_URL: gw }],
+    [
+      'another gateway',
+      'muse',
+      { ANTHROPIC_BASE_URL: gw },
+      { ANTHROPIC_BASE_URL: 'https://other.test' },
+    ],
+    ['a gateway dropped for the vendor', 'claude-code', { ANTHROPIC_BASE_URL: gw }, {}],
+    [
+      'the scheme',
+      'claude-code',
+      { ANTHROPIC_BASE_URL: gw },
+      { ANTHROPIC_BASE_URL: 'http://gateway.test' },
+    ],
+    ['Z_AI_API_URL', 'zai', {}, { Z_AI_API_URL: gw }],
+    [
+      'a gateway dropped beside a blank Z_AI_API_URL',
+      'zai',
+      { Z_AI_API_URL: '', ANTHROPIC_BASE_URL: gw },
+      { Z_AI_API_URL: '' },
+    ],
+    [
+      'ANTHROPIC_BASE_URL beside Z_AI_API_URL',
+      'zai',
+      { Z_AI_API_URL: gw },
+      { Z_AI_API_URL: gw, ANTHROPIC_BASE_URL: 'https://other.test' },
+    ],
+    ['openrouter', 'openrouter', {}, { ANTHROPIC_BASE_URL: gw }],
+    [
+      'an external ollama',
+      'ollama',
+      {},
+      { ANTHROPIC_BASE_URL: 'http://host.docker.internal:11434' },
+    ],
+    ['codex', 'codex', {}, { OPENAI_BASE_URL: gw }],
+    ['gemini', 'gemini', {}, { GOOGLE_GEMINI_BASE_URL: gw }],
+    ['the gemini Code Assist endpoint', 'gemini', {}, { CODE_ASSIST_ENDPOINT: gw }],
+    ['amp', 'amp', {}, { AMP_URL: gw }],
+    ['grok', 'grok', {}, { XAI_BASE_URL: gw }],
+    ['bedrock', 'claude-code', {}, { ANTHROPIC_BEDROCK_BASE_URL: gw }],
+    ['a foundry resource', 'claude-code', {}, { ANTHROPIC_FOUNDRY_RESOURCE: 'mine' }],
+    ['a grok gateway dropped for the default', 'grok', { XAI_API_BASE_URL: gw }, {}],
+    [
+      'Z_AI_API_URL dropped for the ANTHROPIC_BASE_URL beside it',
+      'zai',
+      { Z_AI_API_URL: gw, ANTHROPIC_BASE_URL: 'https://other.test' },
+      { ANTHROPIC_BASE_URL: 'https://other.test' },
+    ],
+    [
+      'ANTHROPIC_BASE_URL taking the address of an unused variable',
+      'claude-code',
+      { ANTHROPIC_BEDROCK_BASE_URL: gw },
+      { ANTHROPIC_BEDROCK_BASE_URL: gw, ANTHROPIC_BASE_URL: gw },
+    ],
+  ])('across %s', (_what, name, before, after) => {
+    expect(moved(name, before, after)).toBe(true);
   });
 });
