@@ -1,0 +1,454 @@
+import { safeErrorMessage } from '@haive/shared/logger';
+import { fullCommitSha } from '@haive/shared/forge';
+import { eq } from 'drizzle-orm';
+import { boundedLockWait, lockRepositoryTasksKey, schema } from '@haive/database';
+import {
+  buildCredentialHelper,
+  gitRun,
+  originGitRun,
+  OriginUrlError,
+  scrubSecret,
+} from '../repo/git-push.js';
+import { checkoutHoldingTasks } from '../repo/refresh.js';
+import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
+import { handBackAfterMove } from './git-merge.js';
+import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
+import { headCommit } from '../plan/merge.js';
+import {
+  claimMergeDir,
+  inMergeDirUnlessClaimed,
+  releaseMergeDir,
+  withMergeDirSection,
+  otherLiveClaim,
+  type DbHandle,
+} from './merge-dir-claim.js';
+import {
+  MOVE_ATTEMPTS,
+  putBackAfterFailure,
+  putBackProjections,
+  recoverAfterMoveFailure,
+  restoreProjectionsInTx,
+  resyncWithKeptMetadata,
+  setAsideHaiveProjections,
+  type KeptFiles,
+  type RestoreSection,
+  type SetAsideResult,
+} from '../project-state/set-aside.js';
+import type { StepContext } from './step-definition.js';
+
+export const LANDING_FETCH_TIMEOUT_MS = 30_000;
+
+export async function baseCheckoutHolders(conn: DbHandle, ctx: StepContext, repositoryId: string) {
+  return (
+    (await checkoutHoldingTasks(conn, repositoryId, {
+      excludeTaskId: ctx.taskId,
+      rootOnly: true,
+    })) + ((await otherLiveClaim(conn, ctx.repoPath, ctx.taskId)) ? 1 : 0)
+  );
+}
+
+/** Best-effort `git fetch origin <base>` with the repo's bound credential. Network
+ *  failures and refused origins warn-and-continue. */
+export async function fetchOrigin(
+  ctx: StepContext,
+  base: string,
+  repositoryId: string | null,
+  landing?: { timeoutMs?: number },
+): Promise<{ ok: boolean; error: string | null; tip?: string }> {
+  // Bound credential for a private origin (same lookup 12-worktree-cleanup uses).
+  const repo = repositoryId
+    ? await ctx.db.query.repositories.findFirst({
+        where: eq(schema.repositories.id, repositoryId),
+        columns: { credentialsSecretId: true, remoteUrl: true },
+      })
+    : null;
+  const credentialId = repo?.credentialsSecretId;
+  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
+  const argv: string[] = [];
+  let secret: string | null = null;
+  if (credentialId) {
+    try {
+      const helper = await buildCredentialHelper(ctx.db, credentialId, ctx.userId, repo.remoteUrl);
+      secret = helper.secret;
+      Object.assign(env, helper.env);
+      argv.push(...helper.argv);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `credential load failed: ${landing ? safeErrorMessage(err) : (err as Error).message}`,
+      };
+    }
+  }
+  argv.push('fetch');
+  // A polling fetch must neither follow a configured refmap into a local branch
+  // nor mistake a stale tracking ref for the branch it just fetched.
+  if (landing)
+    argv.push(
+      '--no-write-fetch-head',
+      '--no-tags',
+      '--no-prune',
+      '--no-recurse-submodules',
+      '--refmap=',
+      '--porcelain',
+      '--verbose',
+    );
+  argv.push(
+    '--end-of-options',
+    'origin',
+    landing ? `+refs/heads/${base}:refs/remotes/origin/${base}` : `refs/heads/${base}`,
+  );
+
+  let res;
+  try {
+    res = await originGitRun(
+      ctx.repoPath,
+      argv,
+      { db: ctx.db, userId: ctx.userId },
+      env,
+      landing
+        ? {
+            exclusiveFetch: true,
+            timeout: landing.timeoutMs ?? LANDING_FETCH_TIMEOUT_MS,
+            signal: ctx.signal,
+          }
+        : undefined,
+    );
+  } catch (err) {
+    if (!(err instanceof OriginUrlError)) {
+      // Only this scope knows the bound secret. Preserve typed control-flow
+      // errors when the transport did not echo it.
+      if (landing && secret && safeErrorMessage(err).includes(secret))
+        throw new Error(scrubSecret(safeErrorMessage(err), secret));
+      throw err;
+    }
+    if (!landing) ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
+    return { ok: false, error: err.message };
+  }
+  if (res.code !== 0) {
+    return {
+      ok: false,
+      error: scrubSecret(res.stderr || res.stdout, secret)
+        .trim()
+        .slice(0, 500),
+    };
+  }
+  if (landing) {
+    // --verbose includes an already current tracking ref. Bind the proof to
+    // this fetch's result even if another writer replaces that ref afterwards.
+    const fields = res.stdout.trim().split(/\s+/);
+    const tip = fullCommitSha(fields.at(-2));
+    if (!tip || fields.at(-1) !== `refs/remotes/origin/${base}`)
+      return { ok: false, error: 'Git did not identify the fetched base.' };
+    return { ok: true, error: null, tip };
+  }
+  return { ok: true, error: null };
+}
+
+type BaseMoveTarget =
+  | { kind: 'ref' }
+  | { kind: 'checkout'; repositoryId: string | null }
+  | { kind: 'landing'; repositoryId: string; tip: string; verify: () => Promise<boolean> };
+
+type BaseMoveResult =
+  | { kind: 'ff'; reason: null }
+  | { kind: 'seed' | 'projection' | 'held' | 'changed' | 'git' | 'origin'; reason: string };
+
+/** Fast-forward the checked-out base with its index and projections. Only 00a can
+ *  request a different branch by ref or deepen a shallow clone before retrying. */
+export async function fastForwardBase(
+  ctx: StepContext,
+  base: string,
+  target: BaseMoveTarget,
+): Promise<BaseMoveResult> {
+  const db = planCheckoutDatabase(ctx.db);
+  const onCurrent = target.kind !== 'ref';
+  const repositoryId = onCurrent ? target.repositoryId : null;
+  const landing = target.kind === 'landing' ? target : null;
+  const ff = (): Promise<{ code: number; stderr: string; stdout: string }> =>
+    onCurrent
+      ? gitRun(ctx.repoPath, [
+          'merge',
+          '--ff-only',
+          // A background poll must refuse a local edit even if Git would stash
+          // it and try to reapply it after moving the branch.
+          ...(landing
+            ? ['--no-autostash', '--no-overwrite-ignore', landing.tip]
+            : [`origin/${base}`]),
+        ])
+      : originGitRun(
+          ctx.repoPath,
+          ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
+          { db, userId: ctx.userId },
+        );
+
+  // Another task working in the checkout itself (no worktree of its own) holds the base where it is.
+  const fence = (conn: DbHandle) => baseCheckoutHolders(conn, ctx, repositoryId!);
+  let asided = false;
+  const kept: KeptFiles = new Map();
+  const owner = {
+    mergeDir: ctx.repoPath,
+    stepId: ctx.taskStepId,
+    taskId: ctx.taskId,
+    epoch: ctx.epoch,
+  };
+  const putBackSection: RestoreSection = (fn) => inMergeDirUnlessClaimed(db, owner, fn);
+  const setAside = async (): Promise<SetAsideResult> => {
+    if (!repositoryId) return { outcome: 'clean' };
+    let aside: SetAsideResult;
+    try {
+      aside = await setAsideHaiveProjections(db, repositoryId, ctx.repoPath, fence, {
+        restore: (fn) => withMergeDirSection(db, owner, fn),
+        putBack: putBackSection,
+      });
+    } catch (err) {
+      if (asided)
+        await putBackAfterFailure(db, repositoryId, ctx.repoPath, kept, err, putBackSection);
+      throw err;
+    }
+    if (aside.outcome === 'set-aside') {
+      asided = true;
+      for (const [file, was] of aside.kept) if (!kept.has(file)) kept.set(file, was);
+    }
+    return aside;
+  };
+  if (repositoryId) {
+    try {
+      await seedPlanBaseFromCheckout(db, repositoryId, ctx.repoPath);
+    } catch (err) {
+      if (landing)
+        ctx.logger.warn(
+          { repositoryId, err: scrubSecret(safeErrorMessage(err), null).slice(0, 500) },
+          'claim landing plan seed failed, retaining hold',
+        );
+      return {
+        kind: 'seed',
+        reason: `the plan's base could not be read from the checkout (${(err as Error).message}); the base was not moved. Retry this step.`,
+      };
+    }
+  }
+  const moveBase = async (): Promise<BaseMoveResult> => {
+    const before = await headCommit(ctx.repoPath);
+    const first = await setAside();
+    if (first.outcome === 'held') {
+      return {
+        kind: 'held',
+        reason: `${first.holding} other task${first.holding === 1 ? ' is' : 's are'} working in this checkout; the base was not moved. Retry this step once ${first.holding === 1 ? 'it finishes' : 'they finish'}.`,
+      };
+    }
+    if (first.outcome === 'refused') {
+      return {
+        kind: 'projection',
+        reason: `${first.reason}; the base was not moved. Commit or discard that change, then Retry this step.`,
+      };
+    }
+
+    const runFF = async () => {
+      if (landing && !(await landing.verify()))
+        return {
+          code: 1,
+          stderr: 'The checkout or fetched base changed.',
+          stdout: '',
+          unmoved: 'changed' as const,
+        };
+      const res = await ff();
+      return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
+    };
+
+    // Under both projection locks, so no sweep can rewrite a file between the check and the move. A
+    // file found rewritten ends the transaction unmoved and goes back to the set-aside.
+    const ffLocked = async (): Promise<{
+      code: number;
+      stderr: string;
+      stdout: string;
+      unmoved?: 'held' | 'projection' | 'changed';
+      after?: string;
+    }> => {
+      if (!repositoryId) return runFF();
+      for (let attempt = 1; ; attempt++) {
+        // A claimed section: no merge in this checkout interleaves, and a cancelled pass is refused.
+        const moved = await withMergeDirSection(db, owner, async (tx) => {
+          // Every task's start and every revival take this lock, so none lands between the fence and the move.
+          if (landing) await boundedLockWait(tx, () => lockRepositoryTasksKey(tx, repositoryId));
+          else await lockRepositoryTasksKey(tx, repositoryId);
+          const again = await restoreProjectionsInTx(tx, repositoryId, ctx.repoPath);
+          if (again.outcome !== 'clean') return { again, res: null, holding: 0 };
+          const holding = await fence(tx);
+          return holding > 0
+            ? { again, res: null, holding }
+            : { again, res: await runFF(), holding };
+        });
+        if (moved.res) return moved.res;
+        if (moved.holding > 0) {
+          return {
+            code: 1,
+            stderr: `${moved.holding} other task${moved.holding === 1 ? ' is' : 's are'} working in this checkout`,
+            stdout: '',
+            unmoved: 'held',
+          };
+        }
+        if (moved.again.outcome === 'refused') {
+          return { code: 1, stderr: moved.again.reason, stdout: '', unmoved: 'projection' };
+        }
+        if (attempt === MOVE_ATTEMPTS) {
+          return {
+            code: 1,
+            stderr: "Haive's project files kept changing under the move; Retry this step",
+            stdout: '',
+            unmoved: 'projection',
+          };
+        }
+        const again = await setAside();
+        if (again.outcome === 'held') {
+          return {
+            code: 1,
+            stderr: `${again.holding} other task${again.holding === 1 ? ' is' : 's are'} working in this checkout`,
+            stdout: '',
+            unmoved: 'held',
+          };
+        }
+        if (again.outcome === 'refused') {
+          return { code: 1, stderr: again.reason, stdout: '', unmoved: 'projection' };
+        }
+      }
+    };
+
+    let res: Awaited<ReturnType<typeof ffLocked>>;
+    try {
+      res = await ffLocked();
+      // A shallow clone may need one bounded deepen first, never --unshallow.
+      // A landing already proved ancestry and spent this poll's one fetch.
+      if (!landing && res.code !== 0 && !res.unmoved && res.after === before) {
+        // The deepen is a network fetch: Haive's files go back first, and the retry sets them aside again.
+        if (repositoryId && asided) {
+          await putBackProjections(db, repositoryId, ctx.repoPath, kept, putBackSection);
+          kept.clear();
+          asided = false;
+        }
+        await originGitRun(
+          ctx.repoPath,
+          ['fetch', '--deepen=50', '--end-of-options', 'origin', `refs/heads/${base}`],
+          { db, userId: ctx.userId },
+        );
+        res = await ffLocked();
+      }
+    } catch (err) {
+      if (repositoryId && asided) {
+        try {
+          await recoverAfterMoveFailure(
+            db,
+            repositoryId,
+            ctx.repoPath,
+            kept,
+            before,
+            err,
+            putBackSection,
+          );
+        } catch (recovered) {
+          if (recovered !== err || !(err instanceof OriginUrlError)) throw recovered;
+        }
+      }
+      if (err instanceof OriginUrlError) {
+        ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
+        return { kind: 'origin', reason: err.message };
+      }
+      throw err;
+    }
+    const headMoved = onCurrent && !res.unmoved && res.after !== before;
+    if (headMoved) {
+      await finishBaseMove(ctx, repositoryId, before, kept, !!landing);
+    } else if (repositoryId && asided) {
+      await putBackProjections(db, repositoryId, ctx.repoPath, kept, putBackSection);
+    }
+    if (res.code !== 0) {
+      if (headMoved)
+        throw new Error(
+          `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
+        );
+      if (landing && !res.unmoved)
+        ctx.logger.warn(
+          {
+            repositoryId,
+            stderr: scrubSecret(res.stderr || res.stdout, null)
+              .trim()
+              .slice(0, 500),
+          },
+          'claim landing fast-forward refused, retaining hold',
+        );
+      if (!landing)
+        ctx.logger.warn(
+          { base, stderr: res.stderr },
+          'sync base: fast-forward failed; continuing with local base',
+        );
+      return {
+        kind: res.unmoved ?? 'git',
+        reason: `fast-forward failed: ${res.stderr || res.stdout}`,
+      };
+    }
+    return { kind: 'ff', reason: null };
+  };
+  if (!repositoryId) return moveBase();
+  // The set-aside and the move write the checkout, so they hold its merge-dir claim as a merge does.
+  const claim = await claimMergeDir(db, owner);
+  if (claim.kind === 'held') {
+    return {
+      kind: 'held',
+      reason: `Task "${claim.holder.title}" (${claim.holder.id}) is merging in this checkout; the base was not moved. Retry this step once it finishes.`,
+    };
+  }
+  let out: BaseMoveResult;
+  try {
+    out = await moveBase();
+  } catch (err) {
+    await releaseMergeDir(db, owner).catch(() => undefined);
+    throw err;
+  }
+  // A claim left behind would hold every other task out of this checkout, so its release must land.
+  await releaseMergeDir(db, owner);
+  return out;
+}
+
+export class LandingRecoveryError extends Error {}
+
+/** A poll can see the moved tip before ownership and projection recovery have finished.
+ * Keep the original pre-move commit for the same strict hand-back on replay. */
+export async function finishBaseMove(
+  ctx: StepContext,
+  repositoryId: string | null,
+  before: string,
+  kept: KeptFiles,
+  landing: boolean,
+): Promise<void> {
+  const db = planCheckoutDatabase(ctx.db);
+  try {
+    let handBackFailed = false;
+    try {
+      await handBackAfterMove(ctx.repoPath, before, landing);
+    } catch (err) {
+      handBackFailed = true;
+      throw err;
+    } finally {
+      if (repositoryId) {
+        try {
+          // 00a leaves incomplete recovery to the durable sweep. A waiter must retry it first.
+          const synced = await resyncWithKeptMetadata(
+            db,
+            repositoryId,
+            ctx.repoPath,
+            kept,
+            'sync_base',
+          );
+          if (landing && !synced) throw new Error('Project file resync incomplete');
+        } catch (err) {
+          if (!handBackFailed) throw err;
+          ctx.logger.warn(
+            { err: landing ? scrubSecret(safeErrorMessage(err), null) : err },
+            'projection resync failed after hand-back failure',
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (!landing) throw err;
+    throw new LandingRecoveryError(scrubSecret(safeErrorMessage(err), null));
+  }
+}

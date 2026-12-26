@@ -155,9 +155,26 @@ NOTHING`), so a later write never changes the outcome.
   `claimed_at`. A `failed` or `cancelled` ending is always `ended_without_landing`, and so is a
   completion with no such observation (keep, remove only, a closed PR, a manual finalize).
   The PR event carries the forge's merge commit when the forge names a full one, and that becomes
-  `landed_commit`: a waiter resumes once its base branch holds it (a repository refresh or a new
-  task's base sync brings it in). A landing with no named commit keeps its waiters parked until
-  Proceed anyway.
+  `landed_commit`. If the local base lacks a landing, the continuation fetches that branch from
+  origin at most once per release per minute in the worker. Under the checkout mutation lease it
+  fast-forwards the base when the fetched tip contains both the landing and the local tip, then
+  checks again. At the root, `merge --ff-only` updates the checked-out base, index and files as in
+  `00a-sync-base`. Only a branch free in every worktree moves by ref alone.
+  The cooldown applies separately to each base branch. The waiter stays parked during that
+  cooldown or another fetch, if the fetch fails, if origin lacks a landing or if the local base
+  has diverged. A busy root claim, a task working in the root, another merge claim, an open Git
+  operation or a linked worktree holding the base also keeps it parked. So does an unavailable
+  managed checkout, a missing, symbolic, unreadable or changed ref, a conflicting local file,
+  a failed plan read, a refused projection set-aside or a Git refusal. After a move the waiter
+  stays parked until the worker releases its merge claim, restores file ownership, resyncs the
+  project files and verifies every landing again. If the recorded base is unavailable, the
+  waiter stays parked. After an interrupted move the worker clears the pin if the base has
+  not moved. Otherwise it retries ownership and project file recovery once per minute per
+  repository, using the original pre-move commit even if the base has advanced again. It
+  clears the pin on success and the waiter resumes once the base contains every landing.
+  Proceed anyway is refused (`claim_park_recovering`) while the pin is set: it would clear the
+  step's park pointer, and no later poll would run the recovery.
+  A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
   settles in `task-queue.ts`, `dead-task-boot.ts`, and the api cancel, Stop and urgent-stop paths.
@@ -311,7 +328,9 @@ deferred units wait on holders, and drive the continuation. A step reports its b
 - **Switch-off drain:** with the switch turned off, a park retires only its own revisit
   reservation, and only while that is unconsumed and unstarted (locked before the decision, in the
   order Stop and Retry use). A revisit already started finishes and its reply is ignored. Other runs
-  are untouched.
+  are untouched. A park still owed a landing hand-back (`landingMove`) runs that recovery first,
+  taking the root claim. While it cannot finish, the step stays held with no park banner (the view
+  needs the switch), until the recovery succeeds or the user retries or stops the task.
 - **Ending a parked step:** every writer that ends or resets a marked step supersedes its park in
   the same transaction (`supersedeClaimParks`): Stop and Cancel (api and worker), Resume's re-offer,
   Retry and rerun resets, the recovery reset and the abandoned-orphan requeue. The requeue passes
@@ -444,7 +463,8 @@ one `task.claim_new_overlap` event on each of the two tasks (`recordNewOverlaps`
 
 ## Rollback
 
-Switch the kill switch off to stop every read and write. Migrations `0259` (one table, one
+Switch the kill switch off to stop every read and write, except a pending landing hand-back
+(Switch-off drain above). Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
 forward only ([Database migrations](migrations.md)). Reverting the releases, planning or park code leaves their rows in place;
 with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial

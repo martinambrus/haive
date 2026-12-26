@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { boundedLockWait, LATE_LOCK_WAIT_MS, schema, type DbTx } from '@haive/database';
-import { claimDeferredUnitSchema } from './task-claim-continuation.js';
+import { isBranchName } from './git-args.js';
+import { claimDeferredUnitSchema, claimResumeSchema } from './task-claim-continuation.js';
 
 /** Before any release exists the park still needs its exact deferred subset and source
  * identity. This envelope occupies the existing opaque journal column until sync intent
@@ -18,6 +19,15 @@ export const claimParkEnvelopeSchema = z
       })
       .strict(),
     units: z.array(claimDeferredUnitSchema).min(1),
+    // A worker can die after advancing HEAD but before returning the files to the sandbox.
+    landingMove: z
+      .object({
+        base: z.string().refine(isBranchName),
+        before: claimResumeSchema.shape.baseCommit.unwrap(),
+        tip: claimResumeSchema.shape.baseCommit.unwrap(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
