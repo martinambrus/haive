@@ -1086,7 +1086,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
-  it('recognises a running MySQL target despite DDEV log noise', async () => {
+  it.each([
+    '8.0.36\tMySQL Community Server - GPL',
+    '8.0.36\tSource distribution',
+    '8.0.36-0ubuntu0.22.04.1\t(Ubuntu)',
+  ])('recognises a running MySQL target despite DDEV log noise (%s)', async (row) => {
     await writeFile(
       path.join(workspace, '.ddev/config.yaml'),
       'name: app\ndatabase: {type: mysql, version: "8.0"}\n',
@@ -1096,7 +1100,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     });
     m.runnerExec.mockResolvedValueOnce({
       exitCode: 0,
-      output: 'notice\n8.0.36\tMySQL Community Server - GPL\n',
+      output: 'notice\n' + row + '\n',
     });
     await migrate();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
@@ -1107,7 +1111,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await writeConfig('10.11');
     m.runnerExec.mockResolvedValueOnce({
       exitCode: 0,
-      output: '10.11.12-MariaDB-ubu2204\tMariaDB Server\n',
+      output: '10.11.6-MariaDB-1:10.11.6+maria~ubu2204\tmariadb.org binary distribution\n',
     });
     m.runnerExec.mockResolvedValueOnce(absent);
     await expect(migrate()).resolves.toMatchObject({ snapshotName: null });

@@ -208,9 +208,7 @@ function liveDatabase(output: string): { type: string; version: string } | null 
   if (rows.length !== 1) return null;
   const match = /^(\d+\.\d+\.\d+)(?:-[^\t]*)?\t[^\t]+$/.exec(rows[0]!);
   if (!match) return null;
-  const maria = /\bMariaDB\b/i.test(match[0]);
-  const mysql = /\bMySQL\b/i.test(match[0]);
-  if (maria === mysql) return null;
+  const maria = /MariaDB/i.test(match[0]);
   return { type: maria ? 'mariadb' : 'mysql', version: match[1]! };
 }
 
