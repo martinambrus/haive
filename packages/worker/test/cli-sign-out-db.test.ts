@@ -6,6 +6,8 @@ import { createDatabase, schema, tryCliAuthLock } from '@haive/database';
 import { cliAuthScope, advanceVolumeLoginGeneration } from '@haive/shared/cli-auth-state';
 import { copySecretLikeProviderEnv } from '../src/secrets/move-secret-env.js';
 import { resolveProviderSecrets } from '../src/secrets/provider-secrets.js';
+import { ClaudeCodeAdapter } from '../src/cli-adapters/claude-code.js';
+import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import {
   handleLoginCreateJob,
   handleProbeJob,
@@ -631,6 +633,34 @@ describe.skipIf(!url)('a login token an older release copied, on PostgreSQL', ()
     // A change that names no endpoint.
     await moved(source, 'DEBUG', '2026-11-22');
     expect(await held(sibling)).toBe(true);
+  });
+
+  /** The environment a run and a shell of the row are given. */
+  async function environments(id: string) {
+    const provider = (await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, id),
+    })) as CliProviderRecord;
+    const secrets = await resolveProviderSecrets(db, id);
+    const adapter = new ClaudeCodeAdapter();
+    return [
+      { ...adapter.buildCliInvocation(provider, 'prompt', {}).env, ...secrets },
+      adapter.buildShellEnv(provider, secrets),
+    ];
+  }
+
+  // A row an older release saved also holds its login in plain env, until the secret move.
+  it('is kept from a run and a shell in plain env too, on a row that may not send it', async () => {
+    const vendor = await row();
+    const copied = await row({ ...GATEWAY, [TOKEN]: randomBytes(16).toString('hex') });
+    await copy(copied, vendor);
+    expect((await environments(copied)).map((env) => TOKEN in env)).toEqual([false, false]);
+  });
+
+  it('is given to a run and a shell from plain env by a row that may send it', async () => {
+    const plain = randomBytes(16).toString('hex');
+    const own = await row({ ...GATEWAY, [TOKEN]: plain });
+    await db.delete(schema.cliProviderSecrets).where(eq(schema.cliProviderSecrets.providerId, own));
+    expect((await environments(own)).map((env) => env[TOKEN] === plain)).toEqual([true, true]);
   });
 
   it('is sent when the row, or one connecting where it does, had it entered', async () => {

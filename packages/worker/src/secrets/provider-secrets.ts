@@ -29,20 +29,20 @@ export function omitWorkerOnlyEnv(
   );
 }
 
-/** A row's plain env for a container: no worker-only name, and for an api_key row no login token,
- *  which a row keeps in plain env until the committed secret move removes it. */
+/** A row's plain env for a container: no worker-only name and no login token. A row may hold one
+ *  there until the committed secret move removes it, and a CLI gets it only from
+ *  resolveProviderSecrets, which keeps it from a row that may not send it. */
 export function providerPlainEnv(provider: {
   envVars?: Record<string, string> | null;
-  authMode: string;
 }): Record<string, string> {
-  const env = omitWorkerOnlyEnv(provider.envVars);
-  if (provider.authMode !== 'api_key') return env;
   return Object.fromEntries(
-    Object.entries(env).filter(([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name)),
+    Object.entries(omitWorkerOnlyEnv(provider.envVars)).filter(
+      ([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name),
+    ),
   );
 }
 
-/** The resolver for every env builder. */
+/** The resolver for every env builder, and the only source of a row's login token. */
 export async function resolveProviderSecrets(
   db: Database,
   providerId: string,
@@ -51,6 +51,9 @@ export async function resolveProviderSecrets(
     where: eq(schema.cliProviders.id, providerId),
   });
   const resolved = await storedSecrets(db, providerId, provider?.authMode);
+  // A row an older release saved holds its login in plain env until the committed secret move.
+  const plain = provider?.envVars?.[LOGIN_TOKEN];
+  if (provider && provider.authMode !== 'api_key' && plain?.trim()) resolved[LOGIN_TOKEN] ??= plain;
   if (provider?.name !== 'claude-code' || !(LOGIN_TOKEN in resolved)) return resolved;
   if (!(await isStrayLogin(db, provider, resolved))) return resolved;
   delete resolved[LOGIN_TOKEN];

@@ -125,18 +125,14 @@ describe('worker-only provider secrets', () => {
   });
 });
 
-it('T721.5 leaves a plain-env login token out of an API-key row only', () => {
+it('T721.5 leaves a login token and a worker-only name out of plain env', () => {
   const envVars = {
     CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
     [CLAUDE_USAGE_OAUTH_SECRET]: GRANT,
     ANTHROPIC_MODEL: 'm',
   };
-  expect(providerPlainEnv({ envVars, authMode: 'api_key' })).toEqual({ ANTHROPIC_MODEL: 'm' });
-  expect(providerPlainEnv({ envVars, authMode: 'subscription' })).toEqual({
-    CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
-    ANTHROPIC_MODEL: 'm',
-  });
-  expect(providerPlainEnv({ envVars: null, authMode: 'api_key' })).toEqual({});
+  expect(providerPlainEnv({ envVars })).toEqual({ ANTHROPIC_MODEL: 'm' });
+  expect(providerPlainEnv({ envVars: null })).toEqual({});
 });
 
 it('T721.5 a shell for an API-key row gets the key, not a plain-env login token', () => {
