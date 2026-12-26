@@ -87,7 +87,7 @@ async function dirtyWorktreeFiles(
   signal?: AbortSignal,
   propagateResourceErrors = false,
   gitCwd = worktreePath,
-  options: { trackedOnly?: boolean } = {},
+  options: { trackedOnly?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<DirtyScan> {
   try {
     // -z keeps a name literal; plain porcelain C-quotes one with a space or a non-ASCII byte.
@@ -99,7 +99,7 @@ async function dirtyWorktreeFiles(
         '-z',
         options.trackedOnly ? '--untracked-files=no' : '-uall',
       ],
-      { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal },
+      { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal, env: options.env },
     );
     const files: string[] = [];
     const untracked: string[] = [];
@@ -160,8 +160,12 @@ export async function collectSnapshotRootChanges(
   tracked: ReadonlySet<string>,
   signal?: AbortSignal,
   gitCwd = worktreePath,
+  env?: NodeJS.ProcessEnv,
 ): Promise<HeadSnapshot['changed']> {
-  const scan = await dirtyWorktreeFiles(worktreePath, signal, true, gitCwd, { trackedOnly: true });
+  const scan = await dirtyWorktreeFiles(worktreePath, signal, true, gitCwd, {
+    trackedOnly: true,
+    env,
+  });
   const all = [...new Set(scan.files.filter((p) => tracked.has(p)))];
   return {
     files: all.slice(0, MAX_LISTED_FILES),

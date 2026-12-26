@@ -225,6 +225,7 @@ export function createStepHostServices(
             new Set(tracked),
             ctx.signal,
             held ? `/proc/self/fd/${held.fd}` : resolved,
+            { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
           );
           return {
             ref,
