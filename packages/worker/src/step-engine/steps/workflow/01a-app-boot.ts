@@ -245,8 +245,8 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
     const containerTool = (deps.containerTool as string) ?? 'none';
     // DDEV is owned by the dedicated nested-Docker env step (01c-ddev-env).
     if (containerTool === 'ddev') return false;
-    if (containerTool !== 'none') return true;
-    // none: run when the app is actually runnable — a dev script, a recognized
+    if (!usesAppRunner(containerTool)) return true;
+    // Run when the app is actually runnable — a dev script, a recognized
     // framework entrypoint, or (for a browser-testing project with a built env
     // image) so the LLM/form can determine how to run it in the app-runner. A
     // project with none of these has nothing to boot, so the step skips.

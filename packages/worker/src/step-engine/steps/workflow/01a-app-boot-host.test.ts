@@ -125,6 +125,14 @@ describe('01a-app-boot never runs a project command on the worker', () => {
     expect(m.execFile).not.toHaveBeenCalled();
   });
 
+  it('skips plain Docker before the LLM and form when there is nothing to run', async () => {
+    template('docker', 'img:tag');
+    await writeFile(path.join(workspace, 'package.json'), '{}');
+    expect(
+      await appBootStep.shouldRun!({ ...(ctx as object), workspacePath: workspace } as never),
+    ).toBe(false);
+  });
+
   it('does not ask for a new image when the repository is missing', async () => {
     template('docker', 'img:tag');
     m.resolveDdevWorkspace.mockResolvedValueOnce(null);
