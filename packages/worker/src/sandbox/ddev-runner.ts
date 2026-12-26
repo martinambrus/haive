@@ -3463,9 +3463,15 @@ export function restoreExistingDdevDatabase(
     if (workspace === 'other') return 'workspace-mismatch';
     if (!(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' })))
       throw new Error('DDEV runner checkout is out of date');
-    // There is no client to count with on a database-free project. Keep the
-    // obligation in case the database is enabled again.
-    if (await explicitlyOmitsDatabase(handle, signal)) return 'database-omitted';
+    // A config edit does not stop a running database. Never infer settlement
+    // from its tables or restore into it while the project says to omit it.
+    if (await explicitlyOmitsDatabase(handle, signal)) {
+      const tables = await countDdevTablesUnknownEngine(handle, signal);
+      if (tables === null) return 'database-omitted';
+      throw new Error(
+        `DDEV configuration omits db but the database is still running (${tables} tables). Check the project before retrying.`,
+      );
+    }
     const tables = await recoveryTableCount(handle, taskId, signal);
     if (tables === null) throw new Error('Cannot count DDEV database tables');
     if (tables === 0) await restoreDatabaseSnapshot(handle, taskId, undefined, signal);

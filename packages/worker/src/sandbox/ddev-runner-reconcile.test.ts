@@ -624,6 +624,24 @@ it('distinguishes another workspace from an unreadable label before touching the
   expect(h.settle).not.toHaveBeenCalled();
 });
 
+it.each(['0', '3'])(
+  'refuses CLI pickup after omit was added while the database still reports %s tables',
+  async (tables) => {
+    h.owed = renameDump;
+    h.started = true;
+    counting(tables);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+    );
+    await expect(
+      restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+    ).rejects.toThrow(/omit.*still running/i);
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
 it('does not waive an owed restore at CLI pickup when the project omits the database', async () => {
   h.owed = 'saved';
   counting(null);
@@ -634,7 +652,7 @@ it('does not waive an owed restore at CLI pickup when the project omits the data
   await expect(
     restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
   ).resolves.toBe('database-omitted');
-  expect(h.spawn).not.toHaveBeenCalled();
+  expect(h.spawn).toHaveBeenCalledTimes(2);
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('ddev snapshot restore')).toBe(false);
 });
