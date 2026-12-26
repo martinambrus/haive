@@ -91,6 +91,12 @@ afterEach(() => {
   while (releases.length) releases.pop()!();
 });
 
+it.each(['repoReads', 'workspace'] as const)('returns a failure when %s rejects', async (probe) => {
+  h[probe].mockRejectedValueOnce(new Error('lookup failed'));
+  await expect(restart()).resolves.toEqual({ ok: false, output: '', error: 'lookup failed' });
+  expect(h.exec).not.toHaveBeenCalled();
+});
+
 describe('ddev-control during runtime replacement', () => {
   function holdReplacement() {
     const release = Promise.withResolvers<void>();

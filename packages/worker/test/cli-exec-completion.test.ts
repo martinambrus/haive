@@ -1103,12 +1103,15 @@ describe('runner replacement before CLI execution', () => {
     expect(stubs.executeByKind).not.toHaveBeenCalled();
   });
 
-  it.each(['not DDEV', 'another workspace'])(
+  it.each(['not DDEV', 'another workspace', 'database omitted'])(
     'warns and admits the CLI when Haive cannot address the running database (%s)',
     async (why) => {
       const { db } = fakeDb({ owed: 'saved' });
       if (why === 'not DDEV') stubs.classify.mockResolvedValue({ mode: 'none' });
-      else stubs.restore.mockResolvedValue('workspace-mismatch');
+      else
+        stubs.restore.mockResolvedValue(
+          why === 'database omitted' ? 'database-omitted' : 'workspace-mismatch',
+        );
       stubs.executeByKind.mockResolvedValue(ok);
       const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
       try {

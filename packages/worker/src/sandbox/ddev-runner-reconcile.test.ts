@@ -598,12 +598,15 @@ it('distinguishes another workspace from an unreadable label before touching the
 
 it('does not waive an owed restore at CLI pickup when the project omits the database', async () => {
   h.owed = 'saved';
-  counting('0');
+  counting(null);
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) =>
     args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
   );
-  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).resolves.toBe('database-omitted');
+  expect(h.spawn).not.toHaveBeenCalled();
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('ddev snapshot restore')).toBe(false);
 });

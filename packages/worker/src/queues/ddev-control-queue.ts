@@ -69,18 +69,18 @@ async function resolveTaskRepo(
  *  failure. Never throws — a failure is returned as { ok:false, error } so the api relays
  *  it to the agent. */
 export async function runDdevControl(payload: DdevControlPayload): Promise<DdevControlResult> {
-  const db = getDb();
-  const repo = await resolveTaskRepo(db, payload.taskId);
-  if (!repo) return { ok: false, output: '', error: 'no repo path for task' };
-  const ws = await resolveDdevWorkspace(db, payload.taskId, repo.repoPath);
-  if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
-  const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
-
-  // The API gives up before the runner's one-hour wait. Refuse a visible fence before
-  // dispatch and recheck after the restart path's async reads. Recovery can still meet
-  // a later fence during probes or while waiting for a boot turn or admission.
-  if (runnerFenced(handle.container)) return runnerBusy();
   try {
+    const db = getDb();
+    const repo = await resolveTaskRepo(db, payload.taskId);
+    if (!repo) return { ok: false, output: '', error: 'no repo path for task' };
+    const ws = await resolveDdevWorkspace(db, payload.taskId, repo.repoPath);
+    if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
+    const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
+
+    // The API gives up before the runner's one-hour wait. Refuse a visible fence before
+    // dispatch and recheck after the restart path's async reads. Recovery can still meet
+    // a later fence during probes or while waiting for a boot turn or admission.
+    if (runnerFenced(handle.container)) return runnerBusy();
     if (payload.action === 'status') {
       const r = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
       return {

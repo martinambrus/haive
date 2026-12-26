@@ -132,6 +132,8 @@ logs a warning and admits the run, leaving the restore owed. Otherwise, pickup r
 into a database with no tables, behind the replacement fence. If an unnamed restore is owed
 and a successful listing finds no snapshot for the task, recovery logs a warning and clears the
 obligation. This also applies to **Rebuild DDEV**.
+Pickup checks the merged configuration before counting tables. When it explicitly omits the
+database, pickup admits the CLI and leaves the restore owed.
 
 Stop, Retry and Cancel can interrupt the wait for the boot turn and the probes. Once the snapshot
 command starts, pickup waits for its result and records it before honouring cancellation and
@@ -273,6 +275,7 @@ note is `[ddev restart failed (exit N); the project was down; the runtime recove
 back]` for `warm-start` and `[...; the runner or its dockerd was not usable; the runtime
 recovery brought it back]` for `cold-boot`. A probe with no answer, or a throw from
 `ensureDdevStarted`, answers `ok: false` with its own error.
+Repository and workspace lookup errors also return `ok: false`.
 
 **An HTTP 4xx from the mandatory runtime smoke is UNSURE, not PASS.** The unauthenticated
 probe cannot distinguish a login/access wall from a broken route. `08-phase-5-verify`

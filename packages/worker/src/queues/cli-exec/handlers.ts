@@ -518,6 +518,13 @@ async function restoreBeforeCli(
         restoreExistingDdevDatabase(taskId, repoSubpath, signal),
       );
       throwIfCancelled();
+      if (result === 'database-omitted') {
+        log.warn(
+          { taskId },
+          'CLI pickup leaves the restore owed because this project omits its database',
+        );
+        return true;
+      }
       if (result === 'workspace-mismatch') {
         log.warn({ taskId }, 'CLI pickup cannot restore a DDEV runner for another workspace');
         return true;

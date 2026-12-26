@@ -3365,7 +3365,7 @@ export function restoreExistingDdevDatabase(
   taskId: string,
   repoSubpath: string,
   signal: AbortSignal,
-): Promise<'workspace-mismatch' | 'checked'> {
+): Promise<'workspace-mismatch' | 'database-omitted' | 'checked'> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
     const handle = runnerHandleForTask(taskId, repoSubpath);
     const id = await taskRunnerId(handle);
@@ -3375,12 +3375,12 @@ export function restoreExistingDdevDatabase(
     if (workspace === 'other') return 'workspace-mismatch';
     if (!(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' })))
       throw new Error('DDEV runner checkout is out of date');
-    // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
-    // needs a settled event even when the configuration changed after the interruption.
+    // There is no client to count with on a database-free project. Keep the
+    // obligation in case the database is enabled again.
+    if (await explicitlyOmitsDatabase(handle, signal)) return 'database-omitted';
     const tables = await recoveryTableCount(handle, taskId, signal);
     if (tables === null) throw new Error('Cannot count DDEV database tables');
-    if (tables === 0 && !(await explicitlyOmitsDatabase(handle, signal)))
-      await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
+    if (tables === 0) await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
     return 'checked';
   });
 }
