@@ -408,6 +408,7 @@ describe('snapshot agent isolation', () => {
         workerRoot: join(fx.repoRoot, 'pinned'),
         subpath: 'owned/tree',
         tracked: new Set<string>(),
+        omissions: [],
       },
       base: null,
     };
