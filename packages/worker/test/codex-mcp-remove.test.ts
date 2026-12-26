@@ -10,6 +10,7 @@ afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true
 it.each([
   'optional',
   'required-remove',
+  'required-reserved-remove',
   'required-append',
   'marker-optional',
   'marker-absent',
@@ -18,7 +19,12 @@ it.each([
   const root = mkdtempSync(join(tmpdir(), 'codex-remove-'));
   roots.push(root);
   mkdirSync(join(root, 'bin'));
-  const name = mode === 'required-append' ? 'valid' : 'a b';
+  const name =
+    mode === 'required-reserved-remove'
+      ? 'haive-custom'
+      : mode === 'required-append'
+        ? 'valid'
+        : 'a b';
   const cause = 'Required fixture unavailable';
   const optional = ['optional', 'marker-optional', 'marker-absent'].includes(mode);
   if (mode.startsWith('marker-')) writeFileSync(join(root, '.haive-mcp-managed'), name + '\n');
@@ -37,7 +43,7 @@ it.each([
   writeFileSync(
     join(root, 'bin/codex'),
     `#!/bin/sh
-if [ "$3" = 'a b' ]; then echo 'invalid name synthetic-secret' >&2; exit 1; fi
+if [ "$2" = remove ] && { [ "$3" = 'a b' ] || { [ "$3" = 'haive-custom' ] && [ "$FAIL_RESERVED" = 1 ]; }; }; then echo 'invalid name synthetic-secret' >&2; exit 1; fi
 exit 0
 `,
     { mode: 0o755 },
@@ -58,6 +64,7 @@ exit 0
         ...process.env,
         PATH: join(root, 'bin') + ':' + process.env.PATH,
         API_TOKEN: 'synthetic-secret',
+        FAIL_RESERVED: mode === 'required-reserved-remove' ? '1' : '0',
       },
     },
   );
@@ -70,6 +77,7 @@ exit 0
   } else {
     expect(result.status).toBe(98);
     expect(result.stderr).toContain(cause);
-    if (mode === 'required-remove') expect(existsSync(join(root, 'config.toml'))).toBe(false);
+    if (mode === 'required-remove' || mode === 'required-reserved-remove')
+      expect(existsSync(join(root, 'config.toml'))).toBe(false);
   }
 });
