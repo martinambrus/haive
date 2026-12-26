@@ -246,6 +246,8 @@ export class CodexAdapter extends BaseCliAdapter {
         cliArgs.push(...stored.slice(i));
         break;
       }
+      // A missing effort value must not consume the next flag.
+      if (arg === '--effort' && (!stored[i + 1] || stored[i + 1]?.startsWith('-'))) continue;
       const pair =
         arg === '-c' ||
         arg === '--config' ||
@@ -267,11 +269,11 @@ export class CodexAdapter extends BaseCliAdapter {
         const raw = configArgValue(group, 'model_reasoning_effort');
         if (raw !== undefined) level = configEffort(raw);
       }
-      if (!level) {
-        // Leave malformed TOML to the CLI, as exec does.
+      if (level === undefined) {
         cliArgs.push(...group);
         continue;
       }
+      if (!level) continue;
       if (policy?.effort && level !== policy.effort) {
         throw new TransportPolicyRefusal(
           'raw-override',

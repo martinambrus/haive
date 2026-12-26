@@ -125,6 +125,24 @@ describe('codex stored model parity', () => {
     }
   });
 
+  it.each([
+    { cliArgs: ['--effort', '--search'] },
+    { cliArgs: ['--search', '--effort'] },
+    { cliArgs: ['--effort=', '--search'] },
+    { cliArgs: ['-c', 'model_reasoning_effort="low', '--search'] },
+    { cliArgs: ["-c model_reasoning_effort='low", '--search'] },
+  ])('drops malformed stored effort and preserves other flags: $cliArgs', ({ cliArgs }) => {
+    const adapter = new CodexAdapter();
+    const row = provider({ cliVersion: '0.180.0', cliArgs });
+    for (const steeringMode of [false, true]) {
+      const opts = { steeringMode, effortLevel: 'high' };
+      const clean = { ...row, cliArgs: ['--search'] };
+      expect(adapter.buildCliInvocation(row, 'prompt', opts)).toEqual(
+        adapter.buildCliInvocation(clean, 'prompt', opts),
+      );
+    }
+  });
+
   it.each(['0.180.0', '0.181.0', '1.0.0'])(
     'uses --effort on %s for exec and fallback',
     (cliVersion) => {
