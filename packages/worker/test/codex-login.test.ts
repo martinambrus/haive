@@ -1,0 +1,236 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, expect, it, vi } from 'vitest';
+import { runInSandbox } from '../src/sandbox/sandbox-runner.js';
+import {
+  resolveTaskAuthMounts,
+  mergeCliMcpIntoTaskVolume,
+} from '../src/sandbox/task-auth-volume.js';
+import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
+import * as credentials from '../src/sandbox/codex-credentials.js';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function token(seconds: number) {
+  const part = () => randomBytes(18).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds }),
+  ).toString('base64url');
+  return JSON.stringify({
+    tokens: { access_token: [part(), payload, part()].join('.'), refresh_token: part() },
+  });
+}
+
+function fixture(seconds = 600) {
+  const base = mkdtempSync(join(tmpdir(), 'codex-login-'));
+  dirs.push(base);
+  const login = join(base, 'login');
+  mkdirSync(login);
+  const initial = token(seconds),
+    fresh = token(7200);
+  const auth = (dir: string) => join(dir, 'auth.json');
+  writeFileSync(auth(login), initial);
+  utimesSync(auth(login), 100, 100);
+  writeFileSync(join(base, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(base, 'runuser'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
+  writeFileSync(
+    join(base, 'codex'),
+    `#!/bin/sh
+set -eu
+flock -n "$LOGIN/.auth-mirror.lock" true && exit 80
+flock -n "$ROOT/.auth-mirror.lock" true && exit 81
+echo "$2" >> "$BASE/calls"
+cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(base, 'fresh'), fresh);
+  writeFileSync(join(base, 'calls'), '');
+  const active = new Set<string>();
+  const markers = () => readdirSync(login).filter((n) => n.startsWith('.haive-codex-run-'));
+  const calls: DockerRunOpts[] = [];
+  function task() {
+    const taskId = randomUUID(),
+      invocationId = randomUUID();
+    const root = join(base, taskId);
+    mkdirSync(root);
+    const shared = join(root, '.haive-cred');
+    mkdirSync(shared);
+    for (const dir of [root, shared]) {
+      writeFileSync(auth(dir), initial);
+      utimesSync(auth(dir), 100, 100);
+    }
+    const gate: credentials.CodexLogin = {
+      taskId,
+      invocationId,
+      withLock: async (run) => run({ volume: 'permanent' }),
+    };
+    const mounts = resolveTaskAuthMounts('codex', taskId);
+    mounts[0]!.codexLogin = gate;
+    const starts: boolean[] = [];
+    const docker = {
+      volumeExists: async () => true,
+      run: async (opts: DockerRunOpts) => {
+        calls.push(opts);
+        const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
+        if (opts.user === 'node') {
+          expect(opts.mounts?.some((m) => m.source === 'permanent')).toBe(false);
+          starts.push(readFileSync(auth(shared), 'utf8') === fresh);
+          return ok;
+        }
+        let body = opts.cmd[2]!;
+        for (const m of opts.mounts!)
+          body = body
+            .replaceAll("'" + m.target + "'", "'" + (m.source === 'permanent' ? login : root) + "'")
+            .replaceAll(m.target + '/', m.target === '/auth' ? '/auth/' : root + '/');
+        return promisify(execFile)('sh', ['-c', body], {
+          timeout: 3000,
+          env: { PATH: base + ':' + process.env.PATH, ROOT: root, BASE: base, LOGIN: login },
+        }).then(
+          ({ stdout, stderr }) => ({ ...ok, stdout, stderr }),
+          (err) => ({ ...ok, exitCode: err.code, stdout: err.stdout, stderr: err.stderr }),
+        );
+      },
+    } as unknown as DockerRunner;
+    const dispatch = (beforeRun?: () => Promise<boolean>, timeoutMs = 900_000) =>
+      runInSandbox(
+        { command: 'codex', args: [], timeoutMs, beforeRun },
+        { image: 'test-image', extraMounts: mounts, docker, invocationId },
+      );
+    const mcp = () =>
+      mergeCliMcpIntoTaskVolume(
+        taskId,
+        'codex',
+        'test-image',
+        [{ name: 'fixture', command: 'node', args: [] }],
+        docker,
+        undefined,
+        gate,
+      );
+    return {
+      invocationId,
+      taskId,
+      root,
+      dispatch,
+      docker,
+      mounts,
+      starts,
+      mcp,
+      rotate: () => writeFileSync(auth(shared), fresh),
+    };
+  }
+  return {
+    login,
+    task,
+    active,
+    markers,
+    calls,
+    rotated: () => readFileSync(auth(login), 'utf8') === fresh,
+    commands: () => readFileSync(join(base, 'calls'), 'utf8'),
+  };
+}
+
+it('S serializes different tasks of one login before create and publishes an in-run rotation at release', async () => {
+  const f = fixture(),
+    a = f.task(),
+    b = f.task();
+  f.active.add(a.invocationId);
+  await a.dispatch(async () => {
+    await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    a.rotate();
+    return true;
+  });
+  expect(f.rotated()).toBe(true);
+  await b.dispatch();
+  expect(b.starts).toEqual([true]);
+});
+it.each(['refresh', 'mcp'])(
+  'S carries %s to a previously seeded task before its next decision',
+  async (mode) => {
+    const f = fixture(-1),
+      a = f.task(),
+      b = f.task();
+    if (mode === 'refresh') await a.dispatch();
+    else await a.mcp();
+    expect(f.rotated()).toBe(true);
+    await b.dispatch();
+    expect(b.starts).toEqual([true]);
+    expect(f.commands()).toBe(mode === 'refresh' ? 'list\n' : 'add\n');
+  },
+);
+it('S uses only login then task lock order, including MCP and release', async () => {
+  const f = fixture(),
+    a = f.task();
+  await a.dispatch();
+  await a.mcp();
+  const scripts = f.calls.filter((c) => c.user === 'root').map((c) => c.cmd[2]!);
+  expect(scripts).toHaveLength(3);
+  for (const s of scripts) {
+    expect(s).toMatch(/flock .* 8\b[^]*flock .* 9\b/);
+    expect(s).not.toMatch(/flock .* 9\b[^]*flock .* 8\b/);
+  }
+});
+
+it('S verifies the current provider and both labels under the same advisory lock as harvest', async () => {
+  const { codexLoginForRun } = await import('../src/sandbox/task-auth-volume.js');
+  const locks = await import('../src/sandbox/cli-auth-lock.js');
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const release = Object.assign(
+    vi.fn(async () => {}),
+    { assertHeld: vi.fn(async () => {}) },
+  );
+  const lock = vi.spyOn(locks, 'waitForCliAuthLock').mockResolvedValue(release);
+  const provider = {
+    id: randomUUID(),
+    userId: randomUUID(),
+    name: 'codex',
+    isolateAuth: false,
+    authMode: 'subscription',
+  } as const;
+  const volume = cliAuthScope(provider);
+  let source = volume;
+  const db = {
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      cliInvocations: { findMany: async () => [] },
+    },
+  } as unknown as import('@haive/database').Database;
+  const docker = {
+    volumeExists: async () => true,
+    volumeLabel: async (_: string, key: string) =>
+      key === 'haive.auth-source'
+        ? JSON.stringify({ ...provider, userVolume: source, version: 1 })
+        : null,
+  } as unknown as DockerRunner;
+  const login = codexLoginForRun(db, provider, randomUUID(), randomUUID(), docker);
+  const run = vi.fn(async (scope?: credentials.CodexScope) => {
+    expect(lock).toHaveBeenCalledWith(db, volume, 0);
+    expect(release.assertHeld).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(scope?.volume).toBe(volume);
+  });
+  try {
+    await login.withLock(run, 'refresh');
+    source = 'elsewhere';
+    await expect(login.withLock(run, 'mcp')).rejects.toThrow('cli_auth_probe_unknown');
+    expect(run).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(2);
+  } finally {
+    lock.mockRestore();
+  }
+});

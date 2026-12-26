@@ -1,5 +1,8 @@
 import {
   CODEX_LOCK_WAIT_MS,
+  credentialMounts,
+  type CodexLogin,
+  type CodexScope,
   CODEX_LOGIN_BUSY,
   CodexLoginBusyError,
   CODEX_MCP_FAILED,
@@ -1133,6 +1136,10 @@ async function makeTaskCopy(
       // matches, so the next probe retries: one wasted recopy instead of a permanent miss.
       `fp=$(${sourceFingerprintSh('/src', credRelPath)}); ` +
       `cp -a /src/. /dst/ 2>/dev/null || true; ` +
+      // Admission records belong only to the permanent login.
+      (ctx.providerName === 'codex'
+        ? 'rm -f -- /dst/.haive-codex-run-* /dst/.auth-mirror.lock; '
+        : '') +
       `printf '%s' "$fp" > /dst/${SOURCE_MARKER}; ` +
       `chown -R 1000:1000 /dst; touch /dst/${READY_MARKER}; fi`
     : emptyCopy;
@@ -1767,6 +1774,7 @@ export async function mergeCliMcpIntoTaskVolume(
   servers: McpServerSpec[],
   runner: DockerRunner = defaultDockerRunner,
   diagnostics?: CliMcpMergeDiagnostics,
+  login?: CodexLogin,
 ): Promise<boolean> {
   // The surface is the same for siblings of one fan-out. Include it in the key
   // so only byte-equivalent preparations coalesce or skip; a genuinely different
@@ -1778,7 +1786,7 @@ export async function mergeCliMcpIntoTaskVolume(
     cliMcpMergeRuns,
     scope,
     surfaceKey,
-    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner),
+    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner, login),
     success,
     (result) => result.applied,
   );
@@ -1792,6 +1800,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   image: string | null,
   servers: McpServerSpec[],
   runner: DockerRunner,
+  login?: CodexLogin,
 ): Promise<CliMcpMergeResult> {
   const meta = getCliProviderMetadata(providerName);
   // Index 0 is the CLI's own home dir for both cli-merge providers (`~/.grok`, `~/.codex`).
@@ -1861,14 +1870,16 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
 
   // MCP commands can rotate root auth.json even when an add fails. Reseed before any
   // agent is allowed to start, and fail preparation if that carry cannot complete.
-  const result = await runner.run({
-    image,
-    cmd: ['sh', '-c', codex ? lockedCodexMcpScript(home, script) : script],
-    mounts: [{ source: taskVol, target: home, readOnly: false }],
-    entrypoint: '',
-    user: 'root',
-    timeoutMs: HELPER_TIMEOUT_MS + (codex ? CODEX_LOCK_WAIT_MS : 0),
-  });
+  const execute = (scope?: CodexScope) =>
+    runner.run({
+      image,
+      cmd: ['sh', '-c', codex ? lockedCodexMcpScript(home, script, scope) : script],
+      mounts: credentialMounts(taskVol, home, scope),
+      entrypoint: '',
+      user: 'root',
+      timeoutMs: HELPER_TIMEOUT_MS + (codex ? CODEX_LOCK_WAIT_MS : 0),
+    });
+  const result = await (login ? login.withLock(execute, 'mcp') : execute());
   if (
     codex &&
     (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
@@ -2136,6 +2147,79 @@ export interface AuthSyncProvider {
   isolateAuth: boolean;
   /** Read under the auth lock for the pre-label transition only. */
   createdAt?: Date;
+}
+
+/** Dispatch and harvest resolve the same permanent volume. Never let a task
+ * label choose a mount by name. A login change, moved provider or sign-out
+ * between ensure and launch must not send a token into another scope. */
+export function codexLoginForRun(
+  db: Database,
+  provider: AuthSyncProvider,
+  taskId: string,
+  invocationId: string,
+  runner: DockerRunner = defaultDockerRunner,
+): CodexLogin {
+  const volume = cliAuthScope(provider);
+  const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+  return {
+    taskId,
+    invocationId,
+    async withLock(run, mode) {
+      const release = await waitForCliAuthLock(db, volume, 0);
+      if (!release) throw new CodexLoginBusyError();
+      try {
+        if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) {
+          if (
+            mode === 'check' ||
+            (provider.authMode === 'api_key' &&
+              (await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL)) === NO_SOURCE_SENTINEL)
+          )
+            return await run();
+          throw new CliAuthRetryableError('cli_auth_probe_unknown');
+        }
+        if (mode !== 'check') {
+          const ledger = { missingProvider: false };
+          const rows = (await taskAuthProviders(db, taskId, ledger)).filter(
+            (p) => p.name === 'codex',
+          );
+          const current = rows.find((p) => p.id === provider.id);
+          if (
+            !current ||
+            current.userId !== provider.userId ||
+            current.authMode !== provider.authMode ||
+            cliAuthScope(current) !== volume
+          )
+            throw new CliAuthRetryableError('cli_auth_probe_unknown');
+          const label = await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL);
+          if (label === NO_SOURCE_SENTINEL && provider.authMode === 'api_key') return await run();
+          const identity = authSourceIdentity(
+            { ...provider, providerName: 'codex', providerId: provider.id },
+            0,
+          );
+          const refused =
+            label === null
+              ? rows.some((p) => cliAuthScope(p) !== volume || p.authMode !== provider.authMode) ||
+                (await legacyAuthSourceUnchanged(db, taskId, rows, current, ledger.missingProvider))
+              : authSourceLabelRefusal(label, identity);
+          if (refused) throw new CliAuthRetryableError('cli_auth_probe_unknown');
+          // A two-way carry requires coverage in both directions.
+          const destinations = async (name: string) =>
+            labelledDestinations(
+              'codex',
+              await runner.volumeLabel?.(name, LOGIN_DESTINATIONS_LABEL),
+            );
+          const source = await destinations(volume),
+            copy = await destinations(taskVol);
+          if (!coversDestinations(copy, source) || !coversDestinations(source, copy))
+            throw new CliAuthRetryableError('cli_auth_probe_unknown');
+        }
+        await release.assertHeld();
+        return await run({ volume });
+      } finally {
+        await release();
+      }
+    },
+  };
 }
 
 /** An unlabeled copy has no recorded baseline. Require a complete ledger, old provider

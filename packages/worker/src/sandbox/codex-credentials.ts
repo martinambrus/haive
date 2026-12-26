@@ -4,6 +4,7 @@ import {
   defaultDockerRunner,
   type DockerRunner,
   type DockerRunOpts,
+  type DockerVolumeMount,
 } from './docker-runner.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { shellQuote } from './shell-quote.js';
@@ -14,11 +15,49 @@ const log = logger.child({ module: 'codex-credentials' });
 // a refresh, plus the refresh itself. Allow that wait even for an ordinary seed.
 export const CODEX_LOCK_WAIT_MS = 5 * 60_000;
 
+// The permanent volume is mounted only behind a root-only parent. Neither
+// the provider wrapper nor the agent gets a writable permanent CLI home.
+const LOGIN = '/root/haive-login';
+export interface CodexScope {
+  volume: string;
+}
+export interface CodexLogin {
+  taskId: string;
+  invocationId: string;
+  withLock<T>(
+    run: (scope?: CodexScope) => Promise<T>,
+    mode: 'check' | 'refresh' | 'mirror' | 'mcp',
+  ): Promise<T>;
+}
+
+export function credentialMounts(
+  volume: string,
+  target: string,
+  scope?: CodexScope,
+): DockerVolumeMount[] {
+  return [
+    { source: volume, target, readOnly: false },
+    ...(scope ? [{ source: scope.volume, target: LOGIN, readOnly: false }] : []),
+  ];
+}
+
+// One order everywhere: cliAuthScope advisory lock, permanent login flock
+// (8), task flock (9). Task-only repair, ensure and harvest mirror need
+// only the last flock and never acquire an earlier lock from inside it.
 /** Runs only over a Docker auth volume, never over repository paths. */
-function lockCredentials(root: string): string {
+function lockCredentials(root: string, scope?: CodexScope): string {
   return `set -eu
 root=${shellQuote(root)}
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
+${
+  scope
+    ? `login=${shellQuote(LOGIN)}
+regular_or_absent "$login/.auth-mirror.lock" || exit 91
+exec 8>>"$login/.auth-mirror.lock"
+flock -x 8
+regular_or_absent "$login/auth.json" || exit 91`
+    : 'login="$root"'
+}
 regular_or_absent "$root/.auth-mirror.lock" || exit 91
 exec 9>>"$root/.auth-mirror.lock"
 flock -x 9
@@ -68,6 +107,53 @@ if [ ! -e "$root/auth.json" ] || [ "$tmp" -nt "$root/auth.json" ]; then
 fi
 `;
 
+// Both endpoints are volume roots. Snapshot the task file without following
+// links and apply the harvest's parse and mtime guards inside the container.
+// On equal mtimes the permanent copy wins, including a coarse-clock recopy.
+const carry = `
+carry() (
+  set -eu
+  from=$1
+  to=$2
+  regular_or_absent "$from/auth.json" && regular_or_absent "$to/auth.json" || exit 91
+  [ -f "$from/auth.json" ] || exit 0
+  if [ -e "$to/auth.json" ] && [ ! "$from/auth.json" -nt "$to/auth.json" ]; then
+    [ "$from" = "$login" ] && [ ! "$to/auth.json" -nt "$from/auth.json" ] || exit 0
+    cmp -s "$from/auth.json" "$to/auth.json" && exit 0
+  fi
+  tmp=$(mktemp "$to/.auth-mirror-XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  cp -a "$from/auth.json" "$tmp"
+  [ ! -L "$tmp" ] && [ -f "$tmp" ] || exit 91
+  if [ "$to" = "$login" ]; then
+    node -e '
+      try {
+        const token = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))?.tokens?.access_token;
+        if (typeof token !== "string" || !token) process.exit(3);
+      } catch { process.exit(1); }
+    ' "$tmp" || { [ "$?" = 3 ] && exit 0; exit 91; }
+  fi
+  chown -h 1000:1000 "$tmp"
+  chmod 600 "$tmp"
+  if [ ! -e "$to/auth.json" ] || [ "$tmp" -nt "$to/auth.json" ] ||
+     { [ "$from" = "$login" ] && [ ! "$to/auth.json" -nt "$tmp" ]; }; then
+    mv -fT -- "$tmp" "$to/auth.json"
+  fi
+)
+`;
+const publish = 'carry "$root" "$login"\n';
+const reconcile =
+  carry +
+  `(
+${mirror}
+)
+${publish}
+carry "$login" "$root"
+(
+${seed}
+)
+`;
+
 // docker create, network connect and teardown have separate budgets. Codex
 // itself can rotate 60 s *before* exp, so include both in the overlap test.
 const LAUNCH_ALLOWANCE_MS = 60_000;
@@ -91,7 +177,7 @@ function credentialDecision(
 regular_or_absent "$cred/auth.json" || exit 91
 verdict=skip
 if [ -f "$cred/auth.json" ]; then
-verdict=$(node - "$cred" "$root" ${shellQuote(claim)} ${shellQuote(String(timeoutMs))} <<'NODE'
+verdict=$(node - "$cred" "$login" ${shellQuote(claim)} ${shellQuote(String(timeoutMs))} <<'NODE'
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const [cred, root, claim, budget] = process.argv.slice(2);
@@ -134,7 +220,8 @@ function hasActiveRun() {
 }
 
 async function refresh() {
-  if (process.getuid() === 0) {
+  const active = hasActiveRun();
+  if (process.getuid() === 0 && !checkOnly) {
     process.setgroups([]);
     process.setgid(1000);
     process.setuid(1000);
@@ -142,7 +229,6 @@ async function refresh() {
   if (!Number.isSafeInteger(lifetime) || lifetime < 0) throw Error();
   const exp = expiry();
   if (exp === null) return { action: 'skip' };
-  const active = hasActiveRun();
   const remaining = exp - Date.now();
   const seconds = Math.floor(remaining / 1000);
   if (active && remaining < lifetime + dueMs) return { action: 'wait', seconds };
@@ -178,13 +264,21 @@ async function refresh() {
 refresh().then(({ action, seconds }) => {
   // Still under fd 9. Even a far run counts if a longer sibling arrives.
   if (claim && seconds !== undefined && action !== 'wait') {
-    fs.writeFileSync(root + '/.haive-codex-run-' + claim + '-' + (Date.now() + lifetime),
-      '', { flag: 'wx' });
+    process.stdout.write(String(Date.now() + lifetime) + ':');
   }
   process.stdout.write(seconds === undefined ? action : action + ' ' + seconds);
 }).catch(() => { process.exitCode = 1; });
 NODE
 ) || exit 91
+# Only the parent can reach the permanent volume after the uid drop.
+case "$verdict" in
+  *:*)
+    deadline=\${verdict%%:*}
+    verdict=\${verdict#*:}
+    case "$deadline" in ''|*[!0-9]*) exit 91 ;; esac
+    (set -C; : > "$login/.haive-codex-run-"${shellQuote(claim)}-"$deadline")
+    ;;
+esac
 fi
 `;
 }
@@ -195,17 +289,40 @@ export function codexCredentialScript(
   timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
   claim = '',
   command = 'codex',
+  scope?: CodexScope,
 ): string {
   if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');
-  const lock = lockCredentials(root);
+  const lock =
+    mode === 'check' && scope
+      ? `set -eu
+login=${shellQuote(root)}
+cred="$login"
+regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
+regular_or_absent "$login/.auth-mirror.lock" || exit 91
+exec 8>>"$login/.auth-mirror.lock"
+flock -x 8
+`
+      : lockCredentials(root, scope);
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
-    const release = claim ? `rm -f -- "$root"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
-    return lock + release + mirror;
+    const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
+    return (
+      lock +
+      release +
+      (scope
+        ? carry +
+          `(
+${mirror}
+)
+` +
+          publish
+        : mirror)
+    );
   }
   const decision =
     'exec 2>/dev/null\n' +
     lock +
+    (scope && mode !== 'check' ? reconcile : '') +
     credentialDecision(mode === 'check', timeoutMs, claim, command) +
     `printf '%s' "$verdict"\n`;
   if (mode === 'check') return decision;
@@ -218,7 +335,12 @@ export function codexCredentialScript(
   *) exit 91 ;;
 esac
 ` +
-    mirror
+    (scope
+      ? `(
+${mirror}
+)
+` + publish
+      : mirror)
   );
 }
 
@@ -226,21 +348,32 @@ export async function codexLoginBusy(
   volume: string,
   timeoutMs: number | undefined,
   runner: DockerRunner = defaultDockerRunner,
+  login?: CodexLogin,
 ): Promise<boolean> {
-  // A pickup can precede volume creation or repair. The check in the actual
-  // launch helper below remains authoritative even if this hint is unavailable.
-  if (!(await runner.volumeExists(volume))) return false;
-  const result = await runner.run({
-    image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
-    entrypoint: '',
-    user: 'root',
-    network: 'none',
-    pull: 'never',
-    cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs)],
-    mounts: [{ source: volume, target: '/auth', readOnly: false }],
-    timeoutMs: CODEX_LOCK_WAIT_MS,
-  });
-  return result.exitCode === 0 && result.stdout.startsWith('wait ');
+  const check = async (scope?: CodexScope) => {
+    // A pickup can precede volume creation or repair. The check in the actual
+    // launch helper below remains authoritative even if this hint is unavailable.
+    if (login && !scope) return false;
+    const source = scope?.volume ?? volume;
+    if (!(await runner.volumeExists(source))) return false;
+    const result = await runner.run({
+      image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+      entrypoint: '',
+      user: 'root',
+      network: 'none',
+      pull: 'never',
+      cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs, '', undefined, scope)],
+      mounts: [{ source, target: '/auth', readOnly: false }],
+      timeoutMs: CODEX_LOCK_WAIT_MS,
+    });
+    return result.exitCode === 0 && result.stdout.startsWith('wait ');
+  };
+  try {
+    return await (login ? login.withLock(check, 'check') : check());
+  } catch (err) {
+    if (err instanceof CodexLoginBusyError) return true;
+    throw err;
+  }
 }
 
 // Reserve a distinct result for a best-effort MCP failure. Any other nonzero
@@ -248,22 +381,25 @@ export async function codexLoginBusy(
 export const CODEX_MCP_FAILED = 1;
 export const CODEX_RESEED_FAILED = 92;
 
-export function lockedCodexMcpScript(root: string, commands: string): string {
+export function lockedCodexMcpScript(root: string, commands: string, scope?: CodexScope): string {
   // Subshells keep the mirror's early exits, the MCP exit status and each
   // temp-file trap local. The parent holds fd 9 until the reseed finishes.
   return (
     // A shell or copy error can itself exit 1. Only a completed credential
     // carry may return that status to the existing MCP diagnostics path.
     "trap 'exit 91' EXIT\n" +
-    lockCredentials(root) +
-    `
-(
+    lockCredentials(root, scope) +
+    (scope
+      ? reconcile
+      : `(
 ${mirror}
 )
+`) +
+    `
 # Only an active agent can race an MCP add under this lock. The helper's
 # one-minute command budget plus the refresh window bounds this check.
 verdict=skip
-for marker in "$root"/.haive-codex-run-*; do
+for marker in "$login"/.haive-codex-run-*; do
   [ ! -L "$marker" ] && [ -f "$marker" ] || continue
   {
     ${credentialDecision(true, 0)}
@@ -280,6 +416,7 @@ mcp_status=$?
 (
 set -e
 regular_or_absent "$root/auth.json" || exit 91
+${scope ? publish : ''}
 ${seed}
 )
 [ "$?" = 0 ] || exit ${CODEX_RESEED_FAILED}
@@ -297,32 +434,40 @@ export async function refreshCodexCredentials(
   > & { command: string },
   timeoutMs: number | undefined,
   claim: string,
+  login?: CodexLogin,
 ): Promise<void> {
-  // Never apply provider PATH, loader or Node options to the privileged
-  // credential helper. Only the sandbox uid gets the run's environment.
-  options.signal?.throwIfAborted();
-  const { command, env, mounts, ...runtime } = options;
-  const result = await runner
-    .run({
-      ...runtime,
-      env: { HAIVE_CODEX_ENV: JSON.stringify(env ?? {}) },
-      privateEnvNames: ['HAIVE_CODEX_ENV'],
-      entrypoint: '',
-      user: 'root',
-      cmd: ['sh', '-c', codexCredentialScript('refresh', '/auth', timeoutMs, claim, command)],
-      mounts: [{ source: volume, target: '/auth', readOnly: false }, ...(mounts ?? [])],
-      timeoutMs: CODEX_LOCK_WAIT_MS,
-    })
-    .catch(() => null);
-  options.signal?.throwIfAborted();
-  if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
-  if (!result || result.exitCode !== 0 || result.timedOut) {
-    log.warn(
-      { volume, exitCode: result?.exitCode, timedOut: result?.timedOut },
-      'failed to refresh Codex credentials',
-    );
-    throw new Error('Codex credential refresh failed');
-  }
+  const refresh = async (scope?: CodexScope) => {
+    // Never apply provider PATH, loader or Node options to the privileged
+    // credential helper. Only the sandbox uid gets the run's environment.
+    options.signal?.throwIfAborted();
+    const { command, env, mounts, ...runtime } = options;
+    const result = await runner
+      .run({
+        ...runtime,
+        env: { HAIVE_CODEX_ENV: JSON.stringify(env ?? {}) },
+        privateEnvNames: ['HAIVE_CODEX_ENV'],
+        entrypoint: '',
+        user: 'root',
+        cmd: [
+          'sh',
+          '-c',
+          codexCredentialScript('refresh', '/auth', timeoutMs, claim, command, scope),
+        ],
+        mounts: [...credentialMounts(volume, '/auth', scope), ...(mounts ?? [])],
+        timeoutMs: CODEX_LOCK_WAIT_MS,
+      })
+      .catch(() => null);
+    options.signal?.throwIfAborted();
+    if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
+    if (!result || result.exitCode !== 0 || result.timedOut) {
+      log.warn(
+        { volume, exitCode: result?.exitCode, timedOut: result?.timedOut },
+        'failed to refresh Codex credentials',
+      );
+      throw new Error('Codex credential refresh failed');
+    }
+  };
+  return login ? login.withLock(refresh, 'refresh') : refresh();
 }
 
 export async function ensureCodexCredentials(volume: string, runner: DockerRunner): Promise<void> {
@@ -352,16 +497,23 @@ export async function mirrorCodexCredentials(
   volume: string,
   runner: DockerRunner = defaultDockerRunner,
   claim?: string,
+  login?: CodexLogin,
 ): Promise<boolean | 'structural'> {
   try {
-    const result = await runner.run({
-      image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
-      entrypoint: '',
-      user: 'root',
-      cmd: ['sh', '-c', codexCredentialScript('mirror', '/auth', undefined, claim)],
-      mounts: [{ source: volume, target: '/auth', readOnly: false }],
-      timeoutMs: CODEX_LOCK_WAIT_MS + 30_000,
-    });
+    const run = (scope?: CodexScope) =>
+      runner.run({
+        image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+        entrypoint: '',
+        user: 'root',
+        cmd: [
+          'sh',
+          '-c',
+          codexCredentialScript('mirror', '/auth', undefined, claim, undefined, scope),
+        ],
+        mounts: credentialMounts(volume, '/auth', scope),
+        timeoutMs: CODEX_LOCK_WAIT_MS + 30_000,
+      });
+    const result = await (login ? login.withLock(run, 'mirror') : run());
     if (result.exitCode !== 0 || result.timedOut) {
       log.warn(
         {

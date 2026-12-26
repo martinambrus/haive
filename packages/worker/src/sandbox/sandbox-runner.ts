@@ -513,6 +513,7 @@ export async function runInSandbox(
           },
           spec.timeoutMs,
           codexClaim,
+          mount.codexLogin,
         );
       }
     }
@@ -611,7 +612,7 @@ export async function runInSandbox(
         const docker = options.docker ?? defaultDockerRunner;
         try {
           if (await docker.volumeExists(mount.source, { throwOnFailure: true }))
-            await mirrorCodexCredentials(mount.source, docker, codexClaim);
+            await mirrorCodexCredentials(mount.source, docker, codexClaim, mount.codexLogin);
         } catch (err) {
           log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
         }

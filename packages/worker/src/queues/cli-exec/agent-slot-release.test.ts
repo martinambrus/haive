@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DelayedError } from 'bullmq';
-import { CLI_EXEC_JOB_NAMES, cliAuthTaskVolumeName } from '@haive/shared';
+import { CLI_EXEC_JOB_NAMES, cliAuthVolumeName } from '@haive/shared';
 
+vi.mock('../../sandbox/cli-auth-lock.js', () => ({
+  waitForCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));
 const pool = new Map<string, string>();
 const fakeRedis = {
   hset: async (_k: string, f: string, v: string) => void pool.set(f, v),
@@ -295,7 +298,7 @@ it('defers a near Codex pickup for 30 s before starting and releases the lane', 
   const job = { ...invokeJob, data, moveToDelayed: vi.fn(async () => undefined) };
   findInvocation.mockResolvedValue({
     id: data.invocationId,
-    cliProvider: { name: 'codex' },
+    cliProvider: { name: 'codex', userId: 'owner', authMode: 'subscription', isolateAuth: false },
     task: { status: 'running', budgetParkedAt: null },
   });
   writes.mockClear();
@@ -307,14 +310,14 @@ it('defers a near Codex pickup for 30 s before starting and releases the lane', 
     expect(writes.mock.calls).toEqual([
       [
         {
-          statusMessage: expect.stringMatching(/another Codex run.*task.*finish.*login.*renew/i),
+          statusMessage: expect.stringMatching(/another Codex run.*login.*finish.*login.*renew/i),
         },
       ],
     ]);
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0]).toMatchObject({
       user: 'root',
-      mounts: [{ source: cliAuthTaskVolumeName(taskId, 'codex', 0) }],
+      mounts: [{ source: cliAuthVolumeName('owner', 'codex', 0) }],
     });
   } finally {
     vi.useRealTimers();

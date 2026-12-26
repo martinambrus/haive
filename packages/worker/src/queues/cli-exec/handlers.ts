@@ -151,6 +151,7 @@ import { houseRulesOf } from '../../orchestrator/house-rules.js';
 import { scoreHouseRulesInBackground } from '../../orchestrator/house-rules-similarity.js';
 import {
   cleanupTaskAuthVolumes,
+  codexLoginForRun,
   findTaskAuthVolumes,
   clearTaskAuthPreparationState,
   syncRefreshedAuthToUserVolumes,
@@ -306,7 +307,7 @@ async function deferCodexLogin(
   await markWaiting(
     db,
     payload.invocationId,
-    'Waiting for another Codex run of this task to finish because the login is about to renew.',
+    'Waiting for another Codex run using this login to finish because the login is about to renew.',
   ).catch((err: unknown) => {
     log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
   });
@@ -331,7 +332,9 @@ async function readCliInvocation(db: Database, invocationId: string) {
     },
     with: {
       task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } },
-      cliProvider: { columns: { name: true } },
+      cliProvider: {
+        columns: { name: true, id: true, userId: true, authMode: true, isolateAuth: true },
+      },
     },
   });
   if (!row) {
@@ -522,7 +525,12 @@ async function runCliExecJob(
   if (
     row.cliProvider?.name === 'codex' &&
     !row.startedAt &&
-    (await codexLoginBusy(cliAuthTaskVolumeName(payload.taskId, 'codex', 0), payload.timeoutMs))
+    (await codexLoginBusy(
+      cliAuthTaskVolumeName(payload.taskId, 'codex', 0),
+      payload.timeoutMs,
+      undefined,
+      codexLoginForRun(db, row.cliProvider, payload.taskId, row.id),
+    ))
   ) {
     return deferCodexLogin(db, payload, budgetJob);
   }
