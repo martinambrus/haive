@@ -343,8 +343,9 @@ async function relaunch(
 ): Promise<{ answered: boolean; reason?: string }> {
   // Neither the wait for a turn nor the install takes the signal, so a Stop is read after both.
   throwIfStopped(ctx);
-  if (!port || !bootCommand) return { answered: true };
+  if (!port) return { answered: false };
   if (await waitForPortInRunner(handle, port, 3000, probe)) return { answered: true };
+  if (!bootCommand?.trim()) return { answered: false };
   let installFailure = '';
   if (installCommand && !(await isInstalledInRunner(handle))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');

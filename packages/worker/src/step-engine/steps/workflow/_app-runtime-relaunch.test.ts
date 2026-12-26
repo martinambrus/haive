@@ -74,7 +74,7 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
 
 import { launchAppInRunner } from '../../../sandbox/app-runner.js';
 import { appBootStep } from './01a-app-boot.js';
-import { ensureAppServing } from './_app-runtime.js';
+import { AppDidNotAnswerError, ensureAppServing } from './_app-runtime.js';
 
 const emitProgress = vi.fn(async () => {});
 const warn = vi.fn();
@@ -122,6 +122,34 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.useRealTimers());
+
+it.each([
+  { port: null, bootCommand: 'npm run dev' },
+  { port: 3000, bootCommand: null },
+])('does not assume an incomplete boot record answers (%j)', async (app) => {
+  h.boot.mockResolvedValueOnce({
+    ...app,
+    booted: true,
+    containerized: true,
+    runtimeContainer: 'app',
+  });
+  const result = await settle(ensureAppServing(ctx).catch((err: unknown) => err));
+  expect(result).toBeInstanceOf(AppDidNotAnswerError);
+  expect(h.state.ran).toEqual([]);
+});
+
+it('accepts a measured answer even if an old record has no launch command', async () => {
+  h.state.up = true;
+  h.boot.mockResolvedValueOnce({
+    port: 3000,
+    bootCommand: null,
+    booted: true,
+    containerized: true,
+    runtimeContainer: 'app',
+  });
+  await expect(serve()).resolves.toMatchObject([{ mode: 'app-runner' }]);
+  expect(h.state.ran).toEqual([]);
+});
 
 it('redacts the full app log before keeping its tail', async () => {
   const secret = randomBytes(24).toString('hex');

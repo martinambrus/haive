@@ -248,9 +248,10 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
     ctx: { launchStillWanted?: () => Promise<boolean> },
     handle: unknown,
     app: unknown,
+    probe?: { anyStatus?: boolean },
   ) => {
     h.state.launchStillWanted = ctx.launchStillWanted;
-    h.state.calls.push(['relaunchAppIfDown', handle, app]);
+    h.state.calls.push(['relaunchAppIfDown', handle, app, probe]);
     if (h.state.relaunchFailure) throw h.state.relaunchFailure;
     return !h.state.unanswered;
   },
@@ -445,6 +446,7 @@ describe('reconcileRunnerAccess', () => {
         'relaunchAppIfDown',
         { container: APP, projectDir: `/repos/${SUBPATH}` },
         { port: 3000, bootCommand: 'npm run dev', installCommand: 'npm ci' },
+        { anyStatus: true },
       ],
     ]);
   });

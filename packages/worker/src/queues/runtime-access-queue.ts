@@ -319,11 +319,12 @@ async function replaceAppRunner(
       const task = await readTaskState(db, taskId);
       return task !== undefined && isAdvancing(task);
     };
-    const answered = await relaunchAppIfDown({ taskId, logger: log, launchStillWanted }, handle, {
-      port: app.port,
-      bootCommand: app.bootCommand,
-      installCommand: app.installCommand,
-    }).catch((err: unknown) => rethrowRelaunchFailure(err, handle.projectDir));
+    const answered = await relaunchAppIfDown(
+      { taskId, logger: log, launchStillWanted },
+      handle,
+      { port: app.port, bootCommand: app.bootCommand, installCommand: app.installCommand },
+      { anyStatus: true },
+    ).catch((err: unknown) => rethrowRelaunchFailure(err, handle.projectDir));
     if (!answered) throw new Error(`The app of task ${taskId} did not answer after its relaunch`);
   }
 }
