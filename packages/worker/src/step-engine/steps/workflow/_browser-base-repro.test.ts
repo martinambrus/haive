@@ -27,6 +27,36 @@ describe('browser base reproduction', () => {
     expect(errorSignature({ bodyText: 'SQLSTATE[HY000]  missing database' })).toBe(signature);
     expect(errorSignature({ bodyText: 'SQLSTATE[HY000] other failure' })).not.toBe(signature);
   });
+  it('matches the same PHP fatal across roots and request noise, preserving diagnostics', () => {
+    const task = '/repos/user/repo/.haive/worktrees/task';
+    const base = '/tmp/haive-replay-abc-01234567';
+    const fatal = (root: string, type = 'DatabaseException', message = 'missing table', line = 8) =>
+      errorSignature(
+        {
+          pageTitle: root === task ? 'Oops' : 'Unavailable',
+          bodyText:
+            [
+              root === task
+                ? '2026-12-26T10:01:02Z request=0123456789abcdef'
+                : '2026-12-27T00:01:00.123+01:00 request=beefabcd-1234-4321-9876-baadbeef0000',
+              'Fatal error: Uncaught ' + type + ': ' + message + ' in ' + root + '/index.php:3',
+            ].join(' ') +
+            '\n#0 ' +
+            root +
+            '/db.php(' +
+            line +
+            '): connect()\nFooter ' +
+            root.length,
+        },
+        root,
+      );
+    const original = fatal(task);
+    expect(original).toBeTruthy();
+    expect(fatal(base)).toBe(original);
+    expect(fatal(base, 'LogicException')).not.toBe(original);
+    expect(fatal(base, undefined, 'missing column')).not.toBe(original);
+    expect(fatal(base, undefined, undefined, 9)).not.toBe(original);
+  });
   it('changes only the origin of a safe GET', () => {
     expect(replayUrl(url, origin, 'http://localhost:4000', 'GET')).toBe(
       'http://localhost:4000/install?step=1#start',
@@ -208,7 +238,7 @@ it('drives the exact installer request on two pinned runners and refuses stale e
           finalUrl: url,
           httpStatus: 503,
           comparison: 1,
-          bodyText: 'DatabaseException',
+          bodyText: 'DatabaseException: failed in ' + handle.projectDir + '/db.php:5',
         }),
       };
     });

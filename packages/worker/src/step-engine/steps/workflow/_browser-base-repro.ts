@@ -68,13 +68,30 @@ type Probe = {
   pageTitle?: string | null;
   bodyText?: string;
 };
-export function errorSignature(probe: Probe) {
-  const text = [probe.pageTitle, probe.bodyText].join(' ').replace(/\s+/g, ' ').trim();
+const exception =
+  /\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
+const fatal = /\b(?:fatal|parse) error:\s+\S.{6,}/i;
+const frame = /\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
+
+export function errorSignature(probe: Probe, projectDir?: string) {
+  const lines = [probe.pageTitle, probe.bodyText].join('\n').split(/\r?\n/);
+  const diagnostics: string[] = [];
+  let needsMessage = false;
+  for (const raw of lines) {
+    const line = (projectDir ? raw.replaceAll(projectDir + '/', '<root>/') : raw)
+      .replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
+      .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!line) continue;
+    const id = exception.exec(line);
+    if (id || fatal.test(line) || frame.test(line) || needsMessage || /^message:/i.test(line))
+      diagnostics.push(line);
+    needsMessage = !!id && /^:?$/.test(line.slice(id.index + id[0].length));
+  }
+  const text = diagnostics.join('\n');
   // A generic HTTP error template or identical empty response proves nothing.
-  const identifier =
-    /\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
-  const diagnostic = /\b(?:fatal|parse) error:\s+\S.{6,}|\.[a-z]+\s*\((?:line )?\d+\)/i;
-  if (!identifier.test(text) && !diagnostic.test(text)) return null;
+  if (!exception.test(text) && !fatal.test(text) && !frame.test(text)) return null;
   return createHash('sha256').update(text).digest('hex');
 }
 
@@ -242,7 +259,7 @@ export async function replayFailure(
               return null;
             return {
               ...page,
-              signature: errorSignature(page),
+              signature: errorSignature(page, handle.projectDir),
               healthy: page.httpStatus < 300 && !input.isErrorPage(page),
             };
           };

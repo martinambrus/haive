@@ -546,7 +546,7 @@ function observeNavigation(
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
     ...(runtime.mode === 'app-runner'
-      ? { signature: probe.directGet ? errorSignature(probe) : null }
+      ? { signature: probe.directGet ? errorSignature(probe, runtime.handle.projectDir) : null }
       : {}),
     referencesProse: [
       url,
