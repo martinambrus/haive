@@ -153,19 +153,22 @@ async function dirtyWorktreeFiles(
   }
 }
 
-/** Dirty paths represented by a HEAD snapshot, without reading any task fork point.
- *  Filter before capping so untracked paths cannot crowd out tracked ones. */
+/** Read root status immediately after HEAD, before the snapshot inventory is available.
+ *  Untracked content is never enumerated or inspected for this caller. */
 export async function collectSnapshotRootChanges(
   worktreePath: string,
-  tracked: ReadonlySet<string>,
   signal?: AbortSignal,
   gitCwd = worktreePath,
   env?: NodeJS.ProcessEnv,
-): Promise<HeadSnapshot['changed']> {
-  const scan = await dirtyWorktreeFiles(worktreePath, signal, true, gitCwd, {
-    trackedOnly: true,
-    env,
-  });
+): Promise<DirtyScan> {
+  return dirtyWorktreeFiles(worktreePath, signal, true, gitCwd, { trackedOnly: true, env });
+}
+
+/** Filter before capping, once the issued snapshot supplies its tracked inventory. */
+export function snapshotRootChanges(
+  scan: DirtyScan,
+  tracked: ReadonlySet<string>,
+): HeadSnapshot['changed'] {
   const all = [...new Set(scan.files.filter((p) => tracked.has(p)))];
   return {
     files: all.slice(0, MAX_LISTED_FILES),

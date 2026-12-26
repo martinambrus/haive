@@ -16,6 +16,7 @@ import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import {
   collectImplementationFiles,
   collectSnapshotRootChanges,
+  snapshotRootChanges,
 } from './steps/workflow/_impl-changes.js';
 import { loadTaskWorktreeDecision, decidedWorktreePath } from '../repo/task-worktree.js';
 import { checkHostCancellation, hostCall } from './host-call.js';
@@ -216,17 +217,19 @@ export function createStepHostServices(
           throw new StepHostBindingError('The task has no repository to snapshot.');
         const { resolved, held } = await bind();
         try {
-          const { ref, data } = await issueTaskCommittedSnapshot(ctx.db, ctx.taskId, () =>
-            readHead(resolved, held),
-          );
+          let scan!: Awaited<ReturnType<typeof collectSnapshotRootChanges>>;
+          const { ref, data } = await issueTaskCommittedSnapshot(ctx.db, ctx.taskId, async () => {
+            const head = await readHead(resolved, held);
+            scan = await collectSnapshotRootChanges(
+              resolved,
+              ctx.signal,
+              held ? `/proc/self/fd/${held.fd}` : resolved,
+              { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
+            );
+            return head;
+          });
           const tracked = data.entries.map((e) => e.path);
-          const changed = await collectSnapshotRootChanges(
-            resolved,
-            new Set(tracked),
-            ctx.signal,
-            held ? `/proc/self/fd/${held.fd}` : resolved,
-            { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
-          );
+          const changed = snapshotRootChanges(scan, new Set(tracked));
           return {
             ref,
             tracked,

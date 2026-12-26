@@ -1016,7 +1016,7 @@ export interface HeadSnapshot {
   /** Uncommitted paths in the bound tree that also occur in `tracked`, including deletions.
    *  Staged additions absent from the snapshot and untracked paths are excluded before the
    *  collector's 100-file cap. No fork point is read; a failed status sets `scanError`.
-   *  This observes the live tree during issuance, not an atomic snapshot of its status. */
+   *  Status is read immediately after HEAD, before materialization; the two reads are not atomic. */
   changed: { files: string[]; truncated: boolean; scanError: string | null };
 }
 export type SnapshotFile =
