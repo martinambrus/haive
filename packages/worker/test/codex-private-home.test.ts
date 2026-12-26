@@ -296,7 +296,10 @@ it('structural mirror refusal is distinct from a transient failure', async () =>
   expect(await mirrorCodexCredentials('fixture-volume', { run } as unknown as DockerRunner)).toBe(
     'structural',
   );
-  expect(warnings).not.toHaveBeenCalled();
+  expect(warnings).toHaveBeenCalledWith(
+    { volume: 'fixture-volume', exitCode: 91, stderr: 'fixture refusal', timedOut: false },
+    'failed to mirror Codex credentials',
+  );
 });
 
 it('E1 mirror carries a newer shared token before the MCP helper reads root', async () => {
@@ -426,4 +429,23 @@ it.each(
   expect(script('ensure', root).status, kind).toBe(0);
   expect(readdirSync(join(root, '.haive-cred'))).not.toContain(file);
   expect(script('mirror', root).status, kind).toBe(0);
+});
+
+it('N4 bounds stderr on failed mirror exits and reports timeouts', async () => {
+  for (const [exitCode, timedOut] of [
+    [91, false],
+    [125, false],
+    [0, true],
+  ] as const) {
+    warnings.mockClear();
+    const stderr = 'x'.repeat(700) + 'fixture-tail';
+    const run = vi
+      .fn()
+      .mockResolvedValue({ exitCode, timedOut, stderr, stdout: '', durationMs: 0 });
+    await mirrorCodexCredentials('fixture-volume', { run } as unknown as DockerRunner);
+    expect(warnings).toHaveBeenCalledWith(
+      { volume: 'fixture-volume', exitCode, timedOut, stderr: stderr.slice(-500) },
+      'failed to mirror Codex credentials',
+    );
+  }
 });

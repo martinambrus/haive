@@ -99,7 +99,6 @@ export async function mirrorCodexCredentials(
       mounts: [{ source: volume, target: '/auth', readOnly: false }],
       timeoutMs: 30_000,
     });
-    if (result.exitCode === 91 && !result.timedOut) return 'structural';
     if (result.exitCode !== 0 || result.timedOut) {
       log.warn(
         {
@@ -110,7 +109,7 @@ export async function mirrorCodexCredentials(
         },
         'failed to mirror Codex credentials',
       );
-      return false;
+      return result.exitCode === 91 && !result.timedOut ? 'structural' : false;
     }
     return true;
   } catch (err) {
