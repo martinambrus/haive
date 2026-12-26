@@ -9,7 +9,10 @@ const h = vi.hoisted(() => ({
   tree: undefined as unknown,
   sockets: [] as WebSocket[],
   urls: [] as string[],
-  rfbs: [] as EventTarget[],
+  rfbs: [] as (EventTarget & {
+    clipboardPasteFrom: ReturnType<typeof vi.fn>;
+    sendKey: ReturnType<typeof vi.fn>;
+  })[],
   canvases: new Set<object>(),
   post: vi.fn(),
   mailpitUrl: null as string | null,
@@ -64,6 +67,8 @@ vi.mock('@/components/markdown/inline-markdown', () => ({ InlineMarkdown: () => 
 vi.mock('./SplitTerminalPane', () => ({ SplitTerminalPane: () => null }));
 vi.mock('@novnc/novnc', () => ({
   default: class extends EventTarget {
+    clipboardPasteFrom = vi.fn();
+    sendKey = vi.fn();
     readonly canvas = { tagName: 'CANVAS' };
     constructor(_target: unknown, urlOrSocket: string | WebSocket) {
       super();
@@ -176,6 +181,14 @@ const texts = () =>
   elements(h.tree).flatMap((el) =>
     typeof el.props.children === 'string' ? [el.props.children] : [],
   );
+function clickButton(label: string) {
+  draw();
+  const button = elements(h.tree).find(
+    (el) => el.type === 'button' && el.props.children === label,
+  )!;
+  (button.props.onClick as () => void)();
+}
+
 const openMailpit = async () => {
   h.mailpitUrl = 'http://p.ddev.site:8025';
   draw();
@@ -288,6 +301,50 @@ const toggleBrowser = async () => {
   clickBrowserToggle();
   await vi.advanceTimersByTimeAsync(0);
 };
+
+it('Paste sends Ctrl+V to the same connection after loading its clipboard', async () => {
+  vi.stubGlobal('navigator', { clipboard: { readText: async () => 'host text' } });
+  clickButton('Paste');
+  await vi.advanceTimersByTimeAsync(149);
+  const rfb = h.rfbs[0]!;
+  expect(rfb.clipboardPasteFrom).toHaveBeenCalledWith('host text');
+  expect(rfb.sendKey).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(rfb.sendKey.mock.calls).toEqual([
+    [0xffe3, 'ControlLeft', true],
+    [0x76, 'KeyV', true],
+    [0x76, 'KeyV', false],
+    [0xffe3, 'ControlLeft', false],
+  ]);
+});
+
+it('Paste drops a clipboard read that finishes after reconnecting', async () => {
+  const read = Promise.withResolvers<string>();
+  vi.stubGlobal('navigator', { clipboard: { readText: () => read.promise } });
+  clickButton('Paste');
+  await dropAndWait(1006);
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  read.resolve('host text');
+  await vi.advanceTimersByTimeAsync(150);
+
+  for (const rfb of h.rfbs) {
+    expect.soft(rfb.clipboardPasteFrom).not.toHaveBeenCalled();
+    expect.soft(rfb.sendKey).not.toHaveBeenCalled();
+  }
+});
+
+it('Paste cancels Ctrl+V if Hide and Show replaces the connection during the delay', async () => {
+  vi.stubGlobal('navigator', { clipboard: { readText: async () => 'host text' } });
+  clickButton('Paste');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.rfbs[0]!.clipboardPasteFrom).toHaveBeenCalledWith('host text');
+
+  await toggleBrowser();
+  await toggleBrowser();
+  h.rfbs[1]!.dispatchEvent(new Event('connect'));
+  await vi.advanceTimersByTimeAsync(150);
+  for (const rfb of h.rfbs) expect(rfb.sendKey).not.toHaveBeenCalled();
+});
 
 it('Hide past the retry delay and Show starts a fresh connection', async () => {
   await toggleBrowser();

@@ -359,12 +359,13 @@ export function BrowserVncPanelSession({
     try {
       text = await navigator.clipboard.readText();
     } catch {
+      if (rfbRef.current !== rfb) return;
       // Permission denied / no gesture — surface a hint instead of a silent no-op.
       setPasteNote('Allow clipboard access, then click Paste again');
       setTimeout(() => setPasteNote(null), 4000);
       return;
     }
-    if (!text) return;
+    if (rfbRef.current !== rfb || !text) return;
     // Load the remote clipboard, THEN inject Ctrl+V so the paste actually lands in the
     // focused remote field. clipboardPasteFrom alone only sets the remote clipboard —
     // the user would otherwise have to press Ctrl+V inside the VNC themselves, which
@@ -372,12 +373,11 @@ export function BrowserVncPanelSession({
     // the cut text before the keystroke asks for it. Keysyms: 0xffe3 = Control_L, 0x76 = 'v'.
     rfb.clipboardPasteFrom(text);
     setTimeout(() => {
-      const r = rfbRef.current;
-      if (!r) return;
-      r.sendKey(0xffe3, 'ControlLeft', true);
-      r.sendKey(0x76, 'KeyV', true);
-      r.sendKey(0x76, 'KeyV', false);
-      r.sendKey(0xffe3, 'ControlLeft', false);
+      if (rfbRef.current !== rfb) return;
+      rfb.sendKey(0xffe3, 'ControlLeft', true);
+      rfb.sendKey(0x76, 'KeyV', true);
+      rfb.sendKey(0x76, 'KeyV', false);
+      rfb.sendKey(0xffe3, 'ControlLeft', false);
     }, 150);
   }, []);
 
