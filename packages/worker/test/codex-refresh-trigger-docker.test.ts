@@ -23,8 +23,10 @@ const commands = {
   exec: ['exec', '--skip-git-repo-check', '-c', 'approval_policy="never"', 'Hello'],
 };
 type Command = keyof typeof commands;
+type LockFile = 'auth.lock' | 'auth.json.lock';
+type Options = { config?: string; lockFile?: LockFile };
 
-function fixture(now: number, setting: Setting) {
+function fixture(now: number, setting: Setting, lockFile: LockFile = 'auth.lock') {
   const identity = jwt(now + 3600);
   const old = randomBytes(32).toString('hex');
   const fresh = randomBytes(32).toString('hex');
@@ -66,8 +68,9 @@ http.createServer((req,res) => {
       if (state.firstTokenAt === null) {
         state.firstTokenAt = Date.now();
         // Inspect an existing file only. Never create a lock for an unlocked control.
-        if (fs.existsSync('/auth/auth.lock')) {
-          const status = spawnSync('flock', ['-n', '-x', '/auth/auth.lock', 'true']).status;
+        const path = '/auth/${lockFile}';
+        if (fs.existsSync(path)) {
+          const status = spawnSync('flock', ['-n', '-x', path, 'true']).status;
           state.lockAtToken = status === 1 ? 'busy' : status === 0 ? 'free' : 'unknown';
         } else state.lockAtToken = 'absent';
       }
@@ -133,12 +136,13 @@ const files = [...new Set([...before.keys(),...after.keys()])].sort()
   .map(name => (!after.has(name) ? 'D ' : before.has(name) ? 'C ' : 'A ')+name);
 const finalRaw = fs.existsSync(auth) ? fs.readFileSync(auth,'utf8') : null;
 const final = JSON.parse(finalRaw ?? 'null');
+const authWriteMs = finalRaw !== null && raw !== finalRaw ? fs.statSync(auth).mtimeMs - started : null;
 const tokensChanged = ['access','refresh','id'].filter(k =>
   initial.tokens[k+'_token'] !== final?.tokens?.[k+'_token']);
 const addedConfig = args[1] === 'add' && fs.existsSync(home+'/config.toml')
   ? fs.readFileSync(home+'/config.toml','utf8') : undefined;
 process.stdout.write(JSON.stringify({started,elapsedMs,remainingMs:exp*1000-started,exit:result.status,signal:result.signal,
-  authChanged:raw !== finalRaw,tokensChanged,lastRefreshChanged:initial.last_refresh !== final?.last_refresh,
+  authChanged:raw !== finalRaw,authWriteMs,tokensChanged,lastRefreshChanged:initial.last_refresh !== final?.last_refresh,
   files,addedConfig}));`;
 
 type Measurement = {
@@ -148,6 +152,7 @@ type Measurement = {
   exit: number | null;
   signal: string | null;
   authChanged: boolean;
+  authWriteMs: number | null;
   tokensChanged: string[];
   lastRefreshChanged: boolean;
   files: string[];
@@ -164,12 +169,24 @@ type Counts = {
 
 // The mock deliberately returns a model error. A nonzero exec exit alone says
 // nothing about the lock. Compare the token request with the observed unlock.
-function lockOutcome(tokenMs: number | null, releaseMs: number, elapsedMs: number) {
+function lockOutcome(
+  tokenMs: number | null,
+  releaseMs: number,
+  { elapsedMs, authWriteMs }: Pick<Measurement, 'elapsedMs' | 'authWriteMs'>,
+) {
   if (tokenMs === null)
     return elapsedMs < releaseMs ? 'ended while held, no refresh' : 'no refresh';
   if (tokenMs >= releaseMs) return 'refresh after wait';
+  if (authWriteMs !== null)
+    return authWriteMs < releaseMs
+      ? 'wrote auth while held'
+      : 'requested while held, wrote auth after release';
   return elapsedMs < releaseMs ? 'finished while held' : 'requested while held, finished later';
 }
+
+// Only these messages can go into a row. Docker stderr and JSON parse errors
+// can echo the mock program or the credentials passed to the container.
+class ProbeError extends Error {}
 
 function dk(args: string[], timeout: number, input?: string) {
   try {
@@ -181,14 +198,8 @@ function dk(args: string[], timeout: number, input?: string) {
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
   } catch (error) {
-    // execFileSync's default message includes the mock program and its generated credentials.
-    const { code, status, stderr } = error as NodeJS.ErrnoException & {
-      status: number;
-      stderr?: string;
-    };
-    throw new Error(
-      `docker ${args[0]} failed (${code ?? status}, limit ${timeout}ms) ${stderr?.trim().slice(-500) ?? ''}`,
-    );
+    const { code, status } = error as NodeJS.ErrnoException & { status: number };
+    throw new ProbeError(`docker ${args[0]} failed (${code ?? status}, limit ${timeout}ms)`);
   }
 }
 
@@ -224,21 +235,30 @@ function probe(
   setting: Setting,
   command: Command,
   suiteDeadline: number,
-  config?: string,
+  { config, lockFile }: Options,
 ) {
   const id = `t984-${randomBytes(12).toString('hex')}`;
   const owner = `haive.probe=${id}`;
   const labels = ['--label', label, '--label', owner];
   const network = `${id}-net`,
     server = `${id}-mock`;
-  const lock = name === 'Q6';
-  const deadline = Math.min(suiteDeadline, Date.now() + (lock || name === 'Q5' ? 65000 : 35000));
+  const deadline = Math.min(
+    suiteDeadline,
+    Date.now() + (lockFile || name === 'Q5' ? 45000 : 35000),
+  );
   function docker(args: string[], input?: string) {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error('Case or suite deadline exceeded');
+    if (remaining <= 0) throw new ProbeError('Case or suite deadline exceeded');
     return dk(args, remaining, input);
   }
+  const rows: Record<string, unknown>[] = [];
+  let first:
+    | { refreshes: number; apiRequests: number; exit: number | null; addedConfig?: string }
+    | undefined;
+  let error: string | undefined;
+  const canStart = Date.now() < deadline;
   try {
+    if (!canStart) throw new ProbeError('Suite deadline exceeded');
     docker(['network', 'create', '--internal', ...labels, network]);
     const volume = docker(['volume', 'create', ...labels]);
     const common = ['run', '--pull', 'never', ...labels, '--network', network];
@@ -246,7 +266,7 @@ function probe(
       '--mount',
       `type=volume,source=${volume},target=${target},volume-nocopy`,
     ];
-    const { credentials, mock } = fixture(Math.floor(Date.now() / 1000), setting);
+    const { credentials, mock } = fixture(Math.floor(Date.now() / 1000), setting, lockFile);
     docker([
       ...common,
       '-d',
@@ -275,7 +295,9 @@ function probe(
       ]);
     waitFor('ready', 5);
     // A separate process in the mock container owns the same inode as the CLI sees.
-    if (lock) {
+    // Start the CLI with four seconds left on the 20 s hold. Its 8 s window
+    // then covers both contention and a refresh after release.
+    if (lockFile) {
       docker([
         'exec',
         '-d',
@@ -285,15 +307,16 @@ function probe(
         'sh',
         '-ec',
         `
-        exec 9>/auth/auth.lock
+        exec 9>/auth/${lockFile}
         flock -x 9
+        sleep 16
         date +%s%3N > /tmp/held
-        sleep 20
+        sleep 4
         date +%s%3N > /tmp/unlocking
         flock -u 9
         mv /tmp/unlocking /tmp/released`,
       ]);
-      waitFor('held', 5);
+      waitFor('held', 21);
     }
 
     function run(reader: number) {
@@ -325,7 +348,7 @@ function probe(
           force: name === 'Q4',
           config,
           args: commands[command],
-          limit: lock ? '40s' : '20s',
+          limit: command === 'exec' ? '8s' : '20s',
         }),
       );
       const { addedConfig, started, ...result } = JSON.parse(output) as Measurement;
@@ -341,42 +364,59 @@ function probe(
       ) as Counts;
       const { firstTokenAt, ...counts } = state;
       const tokenMs = firstTokenAt === null ? null : firstTokenAt - started;
-      const releaseMs = lock ? Number(waitFor('released', 23)) - started : undefined;
+      const releaseMs = lockFile ? Number(waitFor('released', 6)) - started : undefined;
       if (releaseMs !== undefined && !(releaseMs > 0))
-        throw new Error('Lock released before CLI startup');
-      const line =
-        'PROBE ' +
-        JSON.stringify({
-          name,
-          command,
-          reader,
-          ...setting,
-          forcedEpoch: name === 'Q4',
-          ...counts,
-          ...result,
-          tokenMs,
-          releaseMs,
-          lockOutcome:
-            releaseMs === undefined ? undefined : lockOutcome(tokenMs, releaseMs, result.elapsedMs),
-          layer: changes ? changes.split('\n') : [],
-        }) +
-        '\n';
-      process.stdout.write(line);
-      if (process.env.CODEX_PROBE_OUT) appendFileSync(process.env.CODEX_PROBE_OUT, line);
-      if (result.exit === 124 || result.exit === null)
-        throw new Error(`CLI timed out or was killed after ${result.elapsedMs}ms`);
-      return { ...counts, addedConfig };
+        throw new ProbeError('Lock released before CLI startup');
+      // GNU timeout normally returns 124. Its kill-after escalation can also
+      // kill timeout itself along with the process group.
+      const escalated =
+        command === 'exec' &&
+        result.elapsedMs >= 8000 &&
+        (result.exit === 137 || result.signal === 'SIGKILL');
+      const exit = escalated ? 124 : result.exit;
+      rows.push({
+        ...counts,
+        ...result,
+        exit,
+        killedAfterRefresh: exit === 124 && counts.refreshes > 0,
+        tokenMs,
+        releaseMs,
+        lockOutcome: releaseMs === undefined ? undefined : lockOutcome(tokenMs, releaseMs, result),
+        layer: changes ? changes.split('\n') : [],
+      });
+      return { ...counts, exit, addedConfig };
     }
-    const first = run(1);
+    first = run(1);
     if (name === 'Q5') run(2);
-    return first;
-  } catch (error) {
-    throw new Error(`${name} ${command} ${JSON.stringify(setting)} failed (${id})`, {
-      cause: error,
-    });
+  } catch (cause) {
+    error = cause instanceof ProbeError ? cause.message : 'Could not read probe measurement';
+    rows.push({});
   } finally {
-    cleanup(owner);
+    try {
+      if (canStart) cleanup(owner);
+    } catch {
+      error = error ? `${error}, cleanup failed` : 'Cleanup failed';
+    }
   }
+  for (const [index, row] of rows.entries()) {
+    const line =
+      'PROBE ' +
+      JSON.stringify({
+        id,
+        name,
+        command,
+        reader: index + 1,
+        ...setting,
+        forcedEpoch: name === 'Q4',
+        lockFile,
+        ...row,
+        error: index === rows.length - 1 ? error : undefined,
+      }) +
+      '\n';
+    process.stdout.write(line);
+    if (process.env.CODEX_PROBE_OUT) appendFileSync(process.env.CODEX_PROBE_OUT, line);
+  }
+  return { first, failure: error && `${name} ${command} (${id}): ${error}` };
 }
 
 // Manual offline measurement. Real CLI startup and the 20 s lock holder exceed the unit budget.
@@ -386,29 +426,38 @@ describe.skipIf(!enabled)('Codex refresh triggers (0.180.0)', () => {
     () => {
       const deadline = Date.now() + 13 * 60_000;
       if (process.env.CODEX_PROBE_OUT) writeFileSync(process.env.CODEX_PROBE_OUT, '');
-      const run = (name: string, setting: Setting, command: Command = 'exec', config?: string) =>
-        probe(name, setting, command, deadline, config);
+      const failures: string[] = [];
+      const run = (
+        name: string,
+        setting: Setting,
+        command: Command = 'exec',
+        options: Options = {},
+      ) => {
+        const { first, failure } = probe(name, setting, command, deadline, options);
+        if (failure) failures.push(failure);
+        return first;
+      };
       let due: Setting | undefined;
       let notDue: Setting | undefined;
       for (const expSeconds of [-60, 60, 600, 7200, 10 * day]) {
         const setting = { ...recent, expSeconds };
         const row = run('Q1', setting);
-        if (row.refreshes) due ??= setting;
-        else if (row.apiRequests && expSeconds > 0) notDue = setting;
+        if (row?.refreshes) due ??= setting;
+        else if (row?.apiRequests && expSeconds > 0) notDue = setting;
       }
       for (const ageDays of ['epoch', 9, 7, 1] as const) {
         const setting = { ...recent, ageDays };
-        if (run('Q2', setting).refreshes) due ??= setting;
+        if (run('Q2', setting)?.refreshes) due ??= setting;
       }
 
       // If neither axis alone triggered a refresh, try the model test's combined setting.
       if (!due) {
         const combined: Setting = { expSeconds: -60, ageDays: 'epoch' };
-        if (run('control', combined).refreshes) due = combined;
+        if (run('control', combined)?.refreshes) due = combined;
       }
       const trigger = due ?? { expSeconds: -60, ageDays: 'epoch' };
+      const refreshed = new Map<Command, string | undefined>();
       let preferred: Command | undefined;
-      let removeConfig: string | undefined;
       for (const [kind, setting] of [
         ['due', due],
         ['notDue', notDue],
@@ -420,18 +469,22 @@ describe.skipIf(!enabled)('Codex refresh triggers (0.180.0)', () => {
             `Q3-${kind}${setting ? '' : '-unconfirmed'}`,
             setting ?? (kind === 'due' ? trigger : recent),
             command,
-            command === 'remove' ? config : undefined,
+            { config: command === 'remove' ? config : undefined },
           );
-          if (command === 'add') config = row.addedConfig;
-          if (kind === 'due' && row.refreshes && !preferred) {
-            preferred = command;
-            if (command === 'remove') removeConfig = config;
-          }
+          if (command === 'add') config = row?.addedConfig;
+          // Keep exec as a control. Prefer a clean helper that refreshed only when due.
+          if (command === 'exec' || row?.exit !== 0 || (command === 'remove' && !config)) continue;
+          if (kind === 'due' && row.refreshes)
+            refreshed.set(command, command === 'remove' ? config : undefined);
+          if (kind === 'notDue' && !row.refreshes && refreshed.has(command)) preferred ??= command;
         }
       }
-      run('Q4', recent, preferred ?? 'exec', removeConfig);
+      const forceCommand = preferred ?? refreshed.keys().next().value ?? 'exec';
+      run('Q4', recent, forceCommand, { config: refreshed.get(forceCommand) });
       run('Q5', trigger);
-      run('Q6', trigger);
+      for (const lockFile of ['auth.lock', 'auth.json.lock'] as const)
+        run('Q6', trigger, 'exec', { lockFile });
+      if (failures.length) throw new Error(`Invalid probe cases:\n${failures.join('\n')}`);
     },
     14 * 60_000,
   );
