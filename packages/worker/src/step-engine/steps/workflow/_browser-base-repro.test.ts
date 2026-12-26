@@ -66,6 +66,57 @@ describe('browser base reproduction', () => {
     expect(fatal(base, undefined, 'missing column')).not.toBe(original);
     expect(fatal(base, undefined, undefined, 9)).not.toBe(original);
   });
+  it.each([
+    [
+      'Express',
+      'Error: Query failed: column "x" does not exist',
+      'Error: Query failed: password authentication failed',
+    ],
+    ['lowercase', 'error: unknown column', 'error: missing credentials'],
+    ['exception', 'Exception: unknown column', 'Exception: missing credentials'],
+    ['unlabelled', 'unknown column', 'missing credentials'],
+    [
+      'multiline',
+      'OperationalError at /x/\nquery failed\nunknown column\nDetails',
+      'OperationalError at /x/\nquery failed\nmissing credentials\nDetails',
+    ],
+  ])('keeps the entire %s message above shared frames', (_, a, b) => {
+    const trace = (message: string) =>
+      errorSignature({
+        bodyText: message + '\n    at query (<root>/db.js:12:11)\n    at <root>/app.js:8:3',
+      });
+    expect(trace(a)).toBeTruthy();
+    expect(trace(b)).not.toBe(trace(a));
+  });
+  it('keeps the message when the first frame itself names an error', () => {
+    const trace = (message: string) =>
+      errorSignature({
+        bodyText: message + '\n    at query.throwError (<root>/db.js:12:11)',
+      });
+    expect(trace('unknown column')).not.toBe(trace('missing credentials'));
+  });
+  it('keeps Python frames and the final traceback message', () => {
+    const trace = (message: string, line = 12) =>
+      errorSignature({
+        bodyText: `Traceback (most recent call last):\n  File "<root>/db.py", line ${line}, in query\n    execute()\nOperationalError: query failed\n${message}`,
+      });
+    const first = trace('column missing');
+    expect(first).toBeTruthy();
+    expect(trace('credentials missing')).not.toBe(first);
+    expect(trace('column missing', 13)).not.toBe(first);
+  });
+  it('includes the eighth frame but stops before the ninth', () => {
+    const trace = (eighth: number, ninth: number) =>
+      errorSignature({
+        bodyText: [
+          'DatabaseException: failed',
+          ...[1, 2, 3, 4, 5, 6, 7, eighth, ninth].map((n) => '  File "db.py", line ' + n),
+        ].join('\n'),
+      });
+    expect(trace(8, 9)).toBeTruthy();
+    expect(trace(8, 10)).toBe(trace(8, 9));
+    expect(trace(80, 9)).not.toBe(trace(8, 9));
+  });
   it('changes only the origin of a safe GET', () => {
     expect(replayUrl(url, origin, 'http://localhost:4000', 'GET')).toBe(
       'http://localhost:4000/install?step=1#start',

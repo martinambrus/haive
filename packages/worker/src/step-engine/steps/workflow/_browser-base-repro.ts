@@ -75,30 +75,45 @@ const exception =
 const fatal = /\b(?:fatal|parse) error:\s+\S.{6,}/i;
 const fatalName = /\b(?:fatal|parse) error\b/i;
 const location = /\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
-const frame = /\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
+const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
+const diagnosticStart = /\b(?:error|exception|fatal)\b/i;
+const MAX_FRAMES = 8;
 
 function diagnosticsFor(probe: Probe, projectDir?: string) {
   const lines = [probe.pageTitle, probe.bodyText].join('\n').split(/\r?\n/);
   const diagnostics: string[] = [];
-  let needsMessage = false;
-  for (const raw of lines) {
+  let previous = '';
+  let frames = 0;
+  for (const [index, raw] of lines.entries()) {
     const line = (projectDir ? raw.replaceAll(projectDir + '/', '<root>/') : raw)
       .replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
       .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
     if (!line) continue;
-    const id = exception.exec(line);
-    if (id || fatal.test(line) || frame.test(line) || needsMessage || /^message:/i.test(line))
-      diagnostics.push(line);
-    needsMessage = !!id && /^:?$/.test(line.slice(id.index + id[0].length));
+    const frame = location.test(line) || pythonFrame.test(line);
+    if (!diagnostics.length) {
+      // The first frame can itself contain an error name. Preserve the
+      // preceding body message even in that case, never an unrelated title.
+      if (frame && previous) diagnostics.push(previous);
+      if (!frame && !exception.test(line) && !diagnosticStart.test(line)) {
+        if (index > 0) previous = line;
+        continue;
+      }
+    }
+    diagnostics.push(line);
+    if (frame && ++frames === MAX_FRAMES) break;
   }
+  // Exclude a trailing page footer, never a line between diagnostics.
+  if (/^footer\b/i.test(diagnostics.at(-1) ?? '')) diagnostics.pop();
   const text = diagnostics.join('\n');
   // A generic HTTP error template or identical empty response proves nothing.
+  const python = pythonFrame.exec(text);
   const identifier =
     exception.exec(text)?.[0] ??
     (fatal.test(text) ? text.match(fatalName)?.[0] : undefined) ??
-    text.match(location)?.[0];
+    text.match(location)?.[0] ??
+    (python ? path.basename(python[1]!) + ':' + python[2] : undefined);
   return { identifier, signature: identifier ? digest(text) : null };
 }
 
