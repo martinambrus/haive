@@ -5462,30 +5462,29 @@ async function handleCleanupRepoResources(
   db: Database,
   payload: RepoResourceCleanupPayload,
 ): Promise<void> {
-  try {
-    await killRepoIdeRunner(payload.repositoryId);
-  } catch (err) {
-    logger.warn(
-      { err, repositoryId: payload.repositoryId },
-      'repo-cleanup: editor teardown failed',
-    );
-    if (err instanceof RunnerProbeError) {
-      // An unreadable runner is not gone. Keep its session and durable cleanup row,
-      // and spend no sweep attempt while Docker cannot establish its state.
-      await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
-      throw err;
+  let firstProbeError: RunnerProbeError | undefined;
+  async function cleanupEditor(taskId?: string): Promise<void> {
+    const { repositoryId } = payload;
+    try {
+      if (taskId !== undefined) await killTaskIdeContainers(taskId, db);
+      else await killRepoIdeRunner(repositoryId);
+    } catch (err) {
+      logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor teardown failed');
+      if (err instanceof RunnerProbeError) {
+        // Keep this session for retry without delaying unrelated cleanup.
+        firstProbeError ??= err;
+        return;
+      }
     }
+    await getRedis()
+      .del(ideSessionKey(taskId ?? repoIdeSessionId(repositoryId)))
+      .catch((err) =>
+        logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor session cleanup failed'),
+      );
   }
-  await getRedis()
-    .del(ideSessionKey(repoIdeSessionId(payload.repositoryId)))
-    .catch((err) =>
-      logger.warn(
-        { err, repositoryId: payload.repositoryId },
-        'repo-cleanup: editor session cleanup failed',
-      ),
-    );
-  // Per-task runners — incl. failed tasks whose DDEV/app runners were kept for
-  // recovery and are otherwise never torn down.
+
+  await cleanupEditor();
+  // Include failed tasks whose runners and editor were kept for recovery.
   for (const taskId of payload.taskIds) {
     await killTaskDdevRunners(taskId).catch((err) =>
       logger.warn({ err, taskId }, 'repo-cleanup: ddev runner teardown failed'),
@@ -5493,6 +5492,7 @@ async function handleCleanupRepoResources(
     await killTaskAppRunners(taskId).catch((err) =>
       logger.warn({ err, taskId }, 'repo-cleanup: app runner teardown failed'),
     );
+    await cleanupEditor(taskId);
   }
 
   // Env images no longer referenced by any task OUTSIDE this repo's captured set
@@ -5510,7 +5510,19 @@ async function handleCleanupRepoResources(
         columns: { imageTag: true },
       });
       const imageTag = tpl?.imageTag ?? payload.envImageTags?.[envTemplateId];
-      if (imageTag) {
+      // A retry after a probe error reaches this loop again with the row already gone and only
+      // the captured tag left. A default tag is built from the template name, so a template
+      // built since may hold it now: its image is not ours to remove.
+      const reused =
+        imageTag &&
+        (await db.query.envTemplates.findFirst({
+          where: and(
+            eq(schema.envTemplates.imageTag, imageTag),
+            ne(schema.envTemplates.id, envTemplateId),
+          ),
+          columns: { id: true },
+        }));
+      if (imageTag && !reused) {
         const result = await defaultDockerRunner.remove(imageTag);
         if (!result.ok) {
           logger.warn(
@@ -5547,6 +5559,11 @@ async function handleCleanupRepoResources(
     await removeNoFollow(WORKER_REPO_STORAGE_ROOT, rel).catch((err: unknown) =>
       logger.warn({ err, rel }, 'repo-cleanup: upload archive rm failed'),
     );
+  }
+
+  if (firstProbeError) {
+    await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+    throw firstProbeError;
   }
 
   logger.info(

@@ -2,12 +2,15 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { ideUserDataVolumeName, volumeName } from '@haive/shared';
+import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
 
 const h = vi.hoisted(() => ({
+  list: vi.fn(async (): Promise<string[]> => []),
+  docker: vi.fn(async () => ({ stdout: '', stderr: '' })),
   volumes: new Map<string, string | null>(),
   exists: vi.fn(async (name: string, _options?: unknown) => h.volumes.has(name)),
-  remove: vi.fn(async () => ({ ok: true })),
+  remove: vi.fn(async () => ({ ok: true, stderr: '' })),
   warn: vi.fn(),
   label: vi.fn(async (name: string, key: string): Promise<string | null | undefined> =>
     key === 'haive.task.id' ? h.volumes.get(name) : null,
@@ -19,8 +22,15 @@ vi.mock('@haive/shared', async (original) => ({
   logger: { child: () => ({ warn: h.warn }) },
 }));
 vi.mock('../src/sandbox/runtime-runner-ownership.js', () => ({
-  listOwnedTaskRunnerIds: async () => [],
+  listOwnedTaskRunnerIds: h.list,
 }));
+vi.mock('node:child_process', async (original) => {
+  const { promisify } = await import('node:util');
+  return {
+    ...(await original<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.docker }),
+  };
+});
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/docker-runner.js')>()),
@@ -47,6 +57,7 @@ const db = fake.db as unknown as Database;
 const ensure = (id: string) => ensureIdeVolumes(id, 'user', '{}', db);
 beforeEach(() => {
   h.volumes.clear();
+  h.docker.mockClear();
   h.remove.mockClear();
   h.warn.mockClear();
   h.run.mockClear();
@@ -113,6 +124,8 @@ it('never seeds the legacy volume on an unreadable owner', async () => {
 it.each([
   [task, [task, other], true],
   [null, [task], true],
+  [null, [], false],
+  [task, [], true],
   [other, [task], false],
   [null, [task, other], false],
 ] as const)('task-end cleanup with legacy owner %s and task rows %j', async (owner, ids, owned) => {
@@ -142,4 +155,62 @@ it('keeps and logs legacy data when task-end inspection fails', async () => {
     expect.objectContaining({ taskId: task, legacy }),
     expect.any(String),
   );
+});
+
+it('sheds every owned editor for PR wait without removing either user-data volume', async () => {
+  h.volumes.set(full, null);
+  h.volumes.set(legacy, task);
+  h.list.mockResolvedValueOnce(['one', 'two']);
+  await killTaskIdeContainers(task, db, { keepUserData: true });
+  expect(h.remove).not.toHaveBeenCalled();
+  expect(h.docker).toHaveBeenCalledWith(
+    'docker',
+    ['rm', '-f', '-v', 'one', 'two'],
+    expect.anything(),
+  );
+  expect(h.docker.mock.calls[0]).toContainEqual(['stop', '--time', '10', 'one', 'two']);
+});
+
+it('attempts both owned volumes before reporting a failed task editor listing', async () => {
+  h.volumes.set(full, null);
+  h.volumes.set(legacy, task);
+  h.list.mockRejectedValueOnce(new Error('listing timed out'));
+  await expect(killTaskIdeContainers(task, db)).rejects.toBeInstanceOf(RunnerProbeError);
+  expect(h.docker).not.toHaveBeenCalled();
+  expect(h.remove.mock.calls).toEqual([[full], [legacy]]);
+});
+
+it('preserves both volumes on a failed task editor listing during PR wait', async () => {
+  h.volumes.set(full, null);
+  h.volumes.set(legacy, task);
+  h.list.mockRejectedValueOnce(new Error('listing timed out'));
+  await expect(killTaskIdeContainers(task, db, { keepUserData: true })).rejects.toBeInstanceOf(
+    RunnerProbeError,
+  );
+  expect(h.remove).not.toHaveBeenCalled();
+});
+
+it.each(['nonzero exit', 'rejection'])(
+  'warns on full-ID removal %s and still cleans up owned legacy data',
+  async (failure) => {
+    h.volumes.set(legacy, task);
+    if (failure === 'nonzero exit')
+      h.remove.mockResolvedValueOnce({ ok: false, stderr: 'volume is in use' });
+    else h.remove.mockRejectedValueOnce(new Error('daemon unavailable'));
+    await killTaskIdeContainers(task, db);
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: task, volume: full }),
+      expect.any(String),
+    );
+    expect(h.remove).toHaveBeenCalledWith(legacy);
+  },
+);
+
+it('does not warn when the full-ID volume was already removed', async () => {
+  h.remove.mockResolvedValueOnce({
+    ok: false,
+    stderr: `Error response from daemon: no such volume: ${full}`,
+  });
+  await killTaskIdeContainers(task, db);
+  expect(h.warn).not.toHaveBeenCalled();
 });

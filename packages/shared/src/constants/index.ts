@@ -1034,7 +1034,8 @@ export function ideExtensionsVolumeName(userId: string): string {
  *  at launch, workbench state, and hot-exit backups. Persists across the idle-grace
  *  container reap so reopening restores unsaved work. Task teardown (completed or
  *  cancelled) removes owned task user data and keeps legacy volumes of uncertain
- *  ownership; repository deletion removes the repository editor's. */
+ *  ownership. Repository deletion applies the same cleanup to every captured
+ *  task and removes the repository editor's data too. */
 export function ideUserDataVolumeName(sessionId: string): string {
   const sessionSlug = sessionId.startsWith('repo-')
     ? `repo_${sessionId.slice(5).replace(/-/g, '')}`

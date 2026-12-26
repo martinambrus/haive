@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown,
   removed: [] as string[],
   killRepoIde: vi.fn(),
+  killTaskIde: vi.fn(),
+  killDdev: vi.fn(async () => 0),
+  killApp: vi.fn(async () => 0),
   del: vi.fn(),
 }));
 
@@ -26,6 +29,7 @@ vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/sandbox/ide-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/ide-runner.js')>()),
   killRepoIdeRunner: h.killRepoIde,
+  killTaskIdeContainers: h.killTaskIde,
 }));
 vi.mock('../src/redis.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/redis.js')>()),
@@ -43,11 +47,11 @@ vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => ({
 }));
 vi.mock('../src/sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/ddev-runner.js')>()),
-  killTaskDdevRunners: async () => 0,
+  killTaskDdevRunners: h.killDdev,
 }));
 vi.mock('../src/sandbox/app-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/app-runner.js')>()),
-  killTaskAppRunners: async () => 0,
+  killTaskAppRunners: h.killApp,
 }));
 
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
@@ -74,6 +78,9 @@ afterAll(() => {
 beforeEach(() => {
   h.removed.length = 0;
   h.killRepoIde.mockReset().mockResolvedValue(undefined);
+  h.killTaskIde.mockReset().mockResolvedValue(0);
+  h.killDdev.mockClear();
+  h.killApp.mockClear();
   h.del.mockReset().mockResolvedValue(1);
 });
 
@@ -83,6 +90,21 @@ describe('repository resource cleanup', () => {
     await cleanup({ taskIds: [], envTemplateIds: [] });
     expect(h.killRepoIde).toHaveBeenCalledWith('00000000-0000-4000-8000-0000000000b1');
     expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
+  });
+
+  it('tears down every captured task editor despite an ordinary failure on the first', async () => {
+    const fake = createFakeDb({ tasks: schema.tasks });
+    h.db = fake.db;
+    const taskIds = [
+      '00000000-0000-4000-8000-0000000000d1',
+      '00000000-0000-4000-8000-0000000000d2',
+    ];
+    for (const id of taskIds)
+      fake.insert(schema.tasks, { id, status: 'failed', repositoryId: null });
+    h.killTaskIde.mockRejectedValueOnce(new Error('other teardown error'));
+    await cleanup({ taskIds, envTemplateIds: [] });
+    expect(h.killTaskIde.mock.calls).toEqual(taskIds.map((id) => [id, h.db]));
+    for (const id of taskIds) expect(h.del).toHaveBeenCalledWith(`ide:session:${id}`);
   });
 
   it('removes the image of a template whose row went with its user', async () => {
@@ -98,6 +120,18 @@ describe('repository resource cleanup', () => {
     await cleanup({ envImageTags: { [TEMPLATE]: 'haive-env:abc' } });
     expect(h.removed).toEqual(['haive-env:current']);
     expect(fake.rows(schema.envTemplates)).toHaveLength(0);
+  });
+
+  it('keeps an image whose captured tag another template has taken since', async () => {
+    const fake = createFakeDb({ tasks: schema.tasks, envTemplates: schema.envTemplates });
+    fake.insert(schema.envTemplates, {
+      id: '00000000-0000-4000-8000-0000000000da',
+      imageTag: 'haive-env-shop:latest',
+    });
+    h.db = fake.db;
+    await cleanup({ envImageTags: { [TEMPLATE]: 'haive-env-shop:latest' } });
+    expect(h.removed).toEqual([]);
+    expect(fake.rows(schema.envTemplates)).toHaveLength(1);
   });
 
   it('keeps a captured template that a task outside the repository still links', async () => {
@@ -142,35 +176,56 @@ describe('repository resource cleanup', () => {
       expect(fake.rows(schema.repoCleanups).map((r) => r.id)).toEqual([OTHER]);
     });
 
-    it('keeps the editor session and refunds the claim on unknown teardown, then finishes on Retry', async () => {
-      const fake = withRows();
-      const claim = new Date('2026-11-13T08:00:00.000Z');
-      await fake.db
-        .update(schema.repoCleanups)
-        .set({ attempts: 3, lastEnqueuedAt: claim })
-        .where(eq(schema.repoCleanups.id, ROW));
-      const error = new RunnerProbeError('fixture-editor', new Error('daemon unavailable'));
-      h.killRepoIde.mockRejectedValueOnce(error);
-      const payload = {
-        taskIds: [],
-        envTemplateIds: [],
-        cleanupId: ROW,
-        claimStamp: claim.toISOString(),
-      };
+    it.each(['repository', 'task'])(
+      'keeps the %s editor session and refunds an unreadable probe until retry',
+      async (kind) => {
+        const taskId = '00000000-0000-4000-8000-0000000000d1';
+        const isTask = kind === 'task';
+        const session = isTask ? taskId : 'repo-00000000-0000-4000-8000-0000000000b1';
+        const fake = withRows();
+        const claim = new Date('2026-11-13T08:00:00.000Z');
+        await fake.db
+          .update(schema.repoCleanups)
+          .set({ attempts: 3, lastEnqueuedAt: claim })
+          .where(eq(schema.repoCleanups.id, ROW));
+        const error = new RunnerProbeError('fixture-editor', new Error('daemon unavailable'));
+        (isTask ? h.killTaskIde : h.killRepoIde).mockRejectedValueOnce(error);
+        const payload = {
+          taskIds: isTask ? [taskId] : [],
+          envTemplateIds: [],
+          cleanupId: ROW,
+          claimStamp: claim.toISOString(),
+        };
 
-      await expect(cleanup(payload)).rejects.toBe(error);
+        await expect(cleanup(payload)).rejects.toBe(error);
 
-      expect(h.del).not.toHaveBeenCalled();
-      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
-      const [kept] = fake.rows(schema.repoCleanups);
-      expect(new PgDialect().sqlToQuery(kept!.attempts as SQL).sql).toBe(
-        'greatest("repo_cleanups"."attempts" - 1, 0)',
-      );
-      expect(kept!.lastEnqueuedAt).toEqual(new Date(claim.getTime() + 1));
+        expect(h.del).not.toHaveBeenCalledWith(`ide:session:${session}`);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+        const [kept] = fake.rows(schema.repoCleanups);
+        expect(new PgDialect().sqlToQuery(kept!.attempts as SQL).sql).toBe(
+          'greatest("repo_cleanups"."attempts" - 1, 0)',
+        );
+        expect(kept!.lastEnqueuedAt).toEqual(new Date(claim.getTime() + 1));
 
-      await cleanup(payload);
-      expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
-      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+        await cleanup(payload);
+        expect(h.del).toHaveBeenCalledWith(`ide:session:${session}`);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+      },
+    );
+
+    it('reports the first probe error and keeps every unresolved session', async () => {
+      withRows();
+      const taskIds = [
+        '00000000-0000-4000-8000-0000000000d1',
+        '00000000-0000-4000-8000-0000000000d2',
+      ];
+      const first = new RunnerProbeError('first-editor', new Error('listing timed out'));
+      h.killTaskIde
+        .mockRejectedValueOnce(first)
+        .mockRejectedValueOnce(new RunnerProbeError('second-editor', new Error('daemon down')));
+      await expect(cleanup({ taskIds, cleanupId: ROW })).rejects.toBe(first);
+      expect(h.killTaskIde).toHaveBeenCalledTimes(2);
+      for (const id of taskIds) expect(h.del).not.toHaveBeenCalledWith(`ide:session:${id}`);
     });
 
     it('keeps the session and row on unknown teardown without a sweep claim', async () => {
@@ -230,6 +285,33 @@ describe('repository resource cleanup', () => {
     beforeEach(() => {
       rmSync(dir(), { recursive: true, force: true });
       h.db = createFakeDb({ tasks: schema.tasks, envTemplates: schema.envTemplates }).db;
+    });
+
+    it('finishes repository cleanup after the first task editor probe fails', async () => {
+      const first = '00000000-0000-4000-8000-0000000000d1';
+      const second = '00000000-0000-4000-8000-0000000000d2';
+      const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, USER, REPO);
+      mkdirSync(storagePath, { recursive: true });
+      const upload = put(`${REPO}.zip`);
+      const error = new RunnerProbeError('first-editor', new Error('listing timed out'));
+      h.killTaskIde.mockRejectedValueOnce(error);
+
+      await expect(
+        cleanup({
+          taskIds: [first, second],
+          envImageTags: { [TEMPLATE]: 'haive-env:abc' },
+          storagePath,
+        }),
+      ).rejects.toBe(error);
+
+      expect(h.del).not.toHaveBeenCalledWith(`ide:session:${first}`);
+      expect(h.killDdev).toHaveBeenCalledWith(second);
+      expect(h.killApp).toHaveBeenCalledWith(second);
+      expect(h.killTaskIde).toHaveBeenCalledWith(second, h.db);
+      expect(h.del).toHaveBeenCalledWith(`ide:session:${second}`);
+      expect(h.removed).toEqual(['haive-env:abc']);
+      expect(existsSync(storagePath)).toBe(false);
+      expect(existsSync(upload)).toBe(false);
     });
 
     it.each(['zip', 'tar', 'tar.gz'])('is removed for .%s', async (ext) => {

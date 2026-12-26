@@ -66,6 +66,17 @@ const h = vi.hoisted(() => {
       return out('');
     }
     if (verb === 'ps') {
+      const taskFilter = rest.find((arg) => arg.startsWith('label=haive.task.id='));
+      if (taskFilter) {
+        const id = taskFilter.slice('label=haive.task.id='.length);
+        const name = ideRunnerName(id);
+        const container = state.containers.get(name);
+        return out(
+          container?.labels['haive.task.id'] === id
+            ? `${name}\t${container.labels[INSTALL_LABEL]}`
+            : '',
+        );
+      }
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
       if (
         state.probeFailure &&
@@ -182,6 +193,7 @@ import {
   ensureRepoIdeRunnerStarted,
   stopIdeRunner,
   killRepoIdeRunner,
+  killTaskIdeContainers,
 } from '../src/sandbox/ide-runner.js';
 
 const USER = '00000000-0000-4000-8000-0000000000a1';
@@ -749,6 +761,22 @@ it.each([undefined, '999:2'])(
     expect(h.state.calls.some((call) => call.startsWith('volume rm '))).toBe(false);
   },
 );
+
+it('waits for an in-flight task editor boot before listing containers for teardown', async () => {
+  const starting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  h.state.beforeRun = () => {
+    starting.resolve();
+    return resume.promise;
+  };
+  const opening = taskEditor.ensure();
+  await starting.promise;
+  const teardown = killTaskIdeContainers(TASK, db, { keepUserData: true });
+  resume.resolve();
+  await opening;
+  await expect(teardown).resolves.toBe(1);
+  expect(h.state.containers.has(ideRunnerName(TASK))).toBe(false);
+});
 
 it('drains an Editor boot started before cloning and delayed past the close pass', async () => {
   let entered!: () => void;

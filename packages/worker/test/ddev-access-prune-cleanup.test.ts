@@ -5,7 +5,8 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
 import { type Database, schema } from '@haive/database';
-import { TASK_JOB_NAMES, logger } from '@haive/shared';
+import { TASK_JOB_NAMES, ideSessionKey, logger } from '@haive/shared';
+import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import {
   markTaskCompleted,
   markTaskFailed,
@@ -19,11 +20,14 @@ const h = vi.hoisted(() => ({
   events: [] as { eventType: string; payload: unknown }[],
   db: {} as unknown,
   runnerRemovalFails: false,
+  killIde: vi.fn(async () => 0),
+  del: vi.fn(async () => 0),
+  syncAuth: vi.fn(async () => ({ retainTaskCopy: false })),
   columns: {} as { worktreeBranch: string | null; worktreePath: string | null },
   setupStep: null as { status: string; output: unknown } | null,
 }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
-vi.mock('../src/redis.js', () => ({ getRedis: () => ({ del: async () => 0 }) }));
+vi.mock('../src/redis.js', () => ({ getRedis: () => ({ del: h.del }) }));
 vi.mock('../src/repo/worktree-changes.js', () => ({
   readUncommittedChanges: async () => ({ count: 0 }),
 }));
@@ -55,7 +59,7 @@ vi.mock('../src/sandbox/sandbox-kill.js', async (original) => ({
 }));
 vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
   ...(await original<object>()),
-  syncRefreshedAuthToUserVolumes: async () => ({ retainTaskCopy: false }),
+  syncRefreshedAuthToUserVolumes: h.syncAuth,
   clearTaskAuthPreparationState: () => {},
   findTaskAuthVolumes: async () => [],
   cleanupTaskAuthVolumes: async () => ({ removed: [], failed: [] }),
@@ -73,7 +77,7 @@ vi.mock('../src/sandbox/app-runner.js', async (original) => ({
 }));
 vi.mock('../src/sandbox/ide-runner.js', async (original) => ({
   ...(await original<object>()),
-  killTaskIdeContainers: async () => 0,
+  killTaskIdeContainers: h.killIde,
 }));
 vi.mock('../src/sandbox/terminal-session-reaper.js', async (original) => ({
   ...(await original<object>()),
@@ -154,6 +158,9 @@ beforeEach(async () => {
   h.completing = false;
   h.events = [];
   h.runnerRemovalFails = false;
+  h.killIde.mockClear();
+  h.del.mockClear();
+  h.syncAuth.mockClear();
   h.columns = { worktreeBranch: 'wt1', worktreePath: worktree() };
   h.setupStep = null;
   const builder = {
@@ -214,6 +221,26 @@ const complete = () => {
   return markTaskCompleted(h.db as Database, TASK, { epoch: 1 });
 };
 const pruned = () => h.events.filter((e) => e.eventType === 'ddev_access_snapshots.pruned');
+
+it.each([
+  ['cancelled', cancel],
+  ['completed', complete],
+])(
+  'a %s task retains the session and continues cleanup on editor probe failure',
+  async (reason, end) => {
+    const err = new RunnerProbeError('task-editor', new Error('listing timed out'));
+    h.killIde.mockRejectedValueOnce(err);
+    await end();
+    expect(h.killIde).toHaveBeenCalledExactlyOnceWith(TASK, h.db);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { err, taskId: TASK, reason },
+      'cleanup-ide-containers failed',
+    );
+    expect(h.del).not.toHaveBeenCalledWith(ideSessionKey(TASK));
+    expect(h.events.map((event) => event.eventType)).not.toContain('ide_containers.destroyed');
+    expect(h.syncAuth).toHaveBeenCalledWith(h.db, TASK);
+  },
+);
 
 it.each([
   ['cancelled', cancel],

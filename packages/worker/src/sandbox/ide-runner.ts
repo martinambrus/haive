@@ -50,6 +50,7 @@ import { getRedis } from '../redis.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import { ideSessionHeld } from './ide-session.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { isReadOnlyLocalRepo } from '@haive/shared/schemas';
 import { listOwnedTaskRunnerIds, ownsRuntimeRunner } from './runtime-runner-ownership.js';
 
@@ -760,22 +761,48 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<void> {
   await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(sessionId));
 }
 
-/** Tear down every IDE container for a task AND remove its per-task user-data
- *  volume — called at task end. The per-USER extensions volume is preserved
- *  (shared across the user's other tasks). Returns the number of containers
- *  removed. */
-export async function killTaskIdeContainers(taskId: string, db: Database): Promise<number> {
+/** Remove owned editor containers. PR wait keeps all user data for reopening.
+ *  Definitive teardown removes owned task data but always keeps user extensions.
+ *  If listing containers fails, throw RunnerProbeError after attempting any
+ *  requested volume cleanup so callers retain the editor session. */
+export async function killTaskIdeContainers(
+  taskId: string,
+  db: Database,
+  { keepUserData = false }: { keepUserData?: boolean } = {},
+): Promise<number> {
+  // As for repository editors, a boot already in progress could outlive the sweep.
+  await inFlightIdeBoots.get(taskId)?.catch(() => undefined);
   let ids: string[] = [];
+  let probeError: RunnerProbeError | undefined;
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
-  } catch {
-    ids = [];
+  } catch (cause) {
+    // Task end has no retry. Docker refuses to remove volumes still held by a container.
+    probeError = new RunnerProbeError(ideRunnerName(taskId), cause);
   }
   if (ids.length > 0) {
+    // Give code-server the same chance to flush hot-exit backups as the idle reaper.
+    if (keepUserData)
+      await exec('docker', ['stop', '--time', '10', ...ids], { timeout: 30_000 }).catch(() => {});
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
+  if (keepUserData) {
+    if (probeError) throw probeError;
+    return ids.length;
+  }
+
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
-  await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(taskId)).catch(() => undefined);
+  const volume = ideUserDataVolumeName(taskId);
+  const removed = await defaultDockerRunner
+    .volumeRemove(volume)
+    .catch((err: unknown) => ({ ok: false, error: safeErrorMessage(err), stderr: '' }));
+  if (!removed.ok) {
+    // Forced removal normally succeeds for an absent volume. A concurrent teardown
+    // can also report absence explicitly, which needs no operator action.
+    const reason = removed.error || removed.stderr;
+    if (!/\bno such volume\b/i.test(reason))
+      log.warn({ taskId, volume, reason }, 'failed to remove task editor volume');
+  }
   try {
     const legacy = await ownedLegacyData(db, taskId);
     if (legacy && !(await defaultDockerRunner.volumeRemove(legacy)).ok)
@@ -786,5 +813,6 @@ export async function killTaskIdeContainers(taskId: string, db: Database): Promi
       'legacy editor volume cleanup failed',
     );
   }
+  if (probeError) throw probeError;
   return ids.length;
 }

@@ -844,7 +844,13 @@ To preserve that work on upgrade, the editor reuses a legacy volume only when th
 absent and ownership is proven. Its `haive.task.id` label must match, or, if the label is absent,
 this task must be the only row with that prefix across all users and states. Teardown checks the
 legacy name even if the full name exists and removes it under the same ownership rule. If ownership
-is uncertain, the worker keeps the volume and logs a warning.
+is uncertain, the worker keeps the volume and logs a warning. PR wait stops and removes the editor
+containers but keeps both named volumes so reopening can restore unsaved edits.
+
+Repository deletion tears down each captured task editor, including those kept after failure.
+The task rows survive with a null repository id, so the same prefix check still applies. If the
+task row itself is gone, an unlabelled legacy volume stays. An unreadable editor listing keeps
+the session and repository cleanup row and refunds the sweep attempt for retry.
 
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor
@@ -865,9 +871,11 @@ different or empty label), and the next ensure whose inspect succeeds decides. W
 (a non-zero exit, a timeout, an unknown state, more than one line) is unknown. No Docker error text
 is read, so a reworded message cannot turn a failure into "absent" (MEASURED on Docker 29.9.2 and
 29.9.3: an exact name prints its state, a missing or partial name prints nothing, all exit 0). An
-unknown answer never recreates or removes a runner, never clears its browser surcharge, and keeps
-editor sessions, their user-data volumes and a repository's cleanup row for a later retry; the
-same holds when the editor's ownership label cannot be read. `lastSeenAt`
+unknown answer leaves the runner, browser surcharge and editor session in place, as does an
+unreadable editor ownership label; a repository editor's user-data volume is kept as well. If listing task editors fails, teardown still tries to remove
+owned task volumes unless PR wait is keeping them. Docker refuses removal while a container
+holds a volume. Task completion and cancellation log the error without retrying. Repository
+cleanup keeps its row and refunds the attempt for retry. `lastSeenAt`
 is written by the api on attach and detach and by the worker on every ensure (task and repository)
 and before every launch, so a task editor no socket ever reached is reaped as well. The reaper's sweep also lists this
 install's running editors (`listIdeRunnerSessions`: `label=haive.ide`, the session id read off the
