@@ -1809,7 +1809,7 @@ So Haive refreshes a due token before the start, under its own lock; that is bei
 
 OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+14)
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+15)
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T15:41Z · (part C, items 9, 13, 14 and 15 plus the 07c snapshot check, driving on branch `fix/t986c-probe-faults` since 2026-12-26T15:41Z; items 7 and 15 wait for PR 1786, which changes the same files) · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
@@ -1838,6 +1838,7 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 16. (T986 part C review) 07c ignores a failed migration-marker write (`packages/worker/src/step-engine/steps/workflow/07c-ddev-reconcile.ts` ~:490), and a worker death between the migration and the `touch` has the same effect: a later failed restart plus Retry migrates again. Throwing on the `touch` does not help (Retry still finds no marker), and `apply_receipt` does not survive Retry. Fix needs a record that survives Retry, or a live read of the database's version. PRE-EXISTING, consequential but narrow.
 17. (same review) `utility migrate-database` is outside the lifecycle-lock regex in `buildDdevCommand` and has no in-runner deadline (`packages/worker/src/sandbox/ddev-runner.ts`). A host kill at 1800 s leaves it running in the runner with no marker, and Retry can start a second one. PRE-EXISTING, consequential.
 18. (same review) A restart's host deadline is 1815 s (`buildDdevLockedCommand`), above the api's 1200 s ddev-control wait (`packages/api/src/routes/ddev-control.ts` ~:30-34). PRE-EXISTING, minor.
+19. (T986 part C fix round, Codex) `ddevSafeRename` returns success and 07c reports "data preserved" after a FAILED snapshot restore into the renamed project (`packages/worker/src/sandbox/ddev-runner.ts` ~:2120-2128, `07c-ddev-reconcile.ts` ~:600). PRE-EXISTING, consequential (the renamed project runs on an empty database while the copy says the data was kept).
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
