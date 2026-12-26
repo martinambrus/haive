@@ -1086,7 +1086,7 @@ describe('shared login token exclusion on the secrets read', () => {
       ...envelopeEncrypt('', KEK),
     });
     expect(await read()).toEqual({ secrets: [] });
-    fake.patch(schema.cliProviderSecrets, empty, envelopeEncrypt(SECRET_VALUE, KEK));
+    fake.patch(schema.cliProviderSecrets, empty, { ...envelopeEncrypt(SECRET_VALUE, KEK) });
     expect(await read()).toEqual({
       secrets: [],
       ...(excluded ? { loginTokenExcluded: true } : {}),
