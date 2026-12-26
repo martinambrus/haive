@@ -38,7 +38,7 @@ import { type StepContext } from './step-definition.js';
 import { type AdvanceStepParams } from './step-runner.js';
 import { REPO_IS_DATA_AUTHORING_LINES } from './steps/_untrusted-repo.js';
 import { overrideOr } from './dispatch-timeout.js';
-import { runFinishedCleanly, runNeverAnswered } from './run-wait.js';
+import { runFinishedCleanly, runNeverAnswered, runnerAdmissionFailure } from './run-wait.js';
 import { noteSavedCliSkip } from './saved-cli-skip.js';
 import type { DispatchPlan } from '../orchestrator/dispatcher.js';
 
@@ -755,11 +755,16 @@ export async function advanceClaimContinuation(
             !invocation.rawOutput?.trim()))
       ) {
         const retries = nextRevisitRetry(state.revisit.retries, seams.revisitRetryLimit);
-        if (retries === null)
+        if (retries === null) {
+          const guidance =
+            invocation && runnerAdmissionFailure(invocation)
+              ? "Retry once the task's runtime is ready."
+              : 'Retry after restoring the provider.';
           return hold(
-            'The release revisit infrastructure retry limit was reached; retaining the hold. Retry after restoring the provider.',
+            `The release revisit infrastructure retry limit was reached; retaining the hold. ${guidance}`,
             state.revisit.invocationId ?? undefined,
           );
+        }
         await persist(
           {
             ...state,
