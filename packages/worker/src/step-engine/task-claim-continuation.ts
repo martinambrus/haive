@@ -507,6 +507,7 @@ export async function advanceClaimContinuation(
           ctx,
           waiter.repositoryId,
           parkedInput.data?.landingMove,
+          seams,
         );
         if (recovery) return hold(recovery);
         if (parkedInput.data?.landingMove)

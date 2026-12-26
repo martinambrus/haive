@@ -198,6 +198,7 @@ export async function syncClaimLanding(
       return 'A fetch is already running.';
     }
     if (err instanceof LandingRecoveryError) {
+      recent.set(repositoryId, { until: now() + landingFetchIntervalMs, reason: RECOVERY_HELD });
       ctx.logger.warn(
         { repositoryId, err: err.message },
         'claim landing recovery failed, retaining hold',
@@ -270,7 +271,8 @@ const RECOVERY_HELD = 'Waiting to restore file ownership and project files after
 export async function recoverClaimLanding(
   ctx: StepContext,
   repositoryId: string,
-  pending?: { base: string; before: string; tip: string },
+  pending: { base: string; before: string; tip: string } | undefined,
+  { now = Date.now, landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS }: LandingFetchOptions,
 ): Promise<string | null> {
   const dir = { mergeDir: ctx.repoPath, stepId: ctx.taskStepId };
   try {
@@ -279,21 +281,28 @@ export async function recoverClaimLanding(
     const ref = `refs/heads/${pending.base}`;
     // A refusal before Git moved anything owes no hand-back.
     if ((await revParse(ctx.repoPath, ref)) === pending.before) return null;
+    // A hand-back belongs to the repository root, regardless of which release moved it.
+    const start = now();
+    if ((recent.get(repositoryId)?.until ?? 0) > start) return RECOVERY_HELD;
+    recent.set(repositoryId, { until: start + landingFetchIntervalMs, reason: RECOVERY_HELD });
+    const blocked = async (db: StepContext['db']) =>
+      isHostCheckout(ctx.repoPath) ||
+      (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
+      (await baseCheckoutHolders(db, ctx, repositoryId)) ||
+      (await gitOperationInProgress(ctx.repoPath));
+    await requireCheckoutAccess(ctx.db, repositoryId, { mode: 'mutation' });
+    if (await blocked(ctx.db)) return RECOVERY_HELD;
+    ctx.throwIfCancelled();
     return await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
       withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
         const db = planCheckoutDatabase(ctx.db);
-        if (
-          isHostCheckout(ctx.repoPath) ||
-          (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
-          (await baseCheckoutHolders(db, ctx, repositoryId))
-        )
-          return RECOVERY_HELD;
         const claim = await claimMergeDir(db, { ...dir, taskId: ctx.taskId, epoch: ctx.epoch });
         if (claim.kind === 'held') return RECOVERY_HELD;
         try {
           // Recovery changes no ref. Another writer may already have advanced or
           // switched the root, but ownership is still measured from before the move.
-          if (await gitOperationInProgress(ctx.repoPath)) return RECOVERY_HELD;
+          if (await blocked(db)) return RECOVERY_HELD;
+          if ((await revParse(ctx.repoPath, ref)) === pending.before) return null;
           ctx.throwIfCancelled();
           assertCheckoutMutationOwner(owner);
           // The projection outbox already holds the captured metadata.
