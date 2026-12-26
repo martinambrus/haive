@@ -445,9 +445,13 @@ its anonymous volume even with an outstanding restore. Cancel includes DDEV in i
 removal pass. A failed task can still retry, so its database stays protected, as does a
 task's database during PR wait. A refused cleanup keeps the runner's access snapshots.
 
-For MySQL and MariaDB the count covers all visible databases except `information_schema`,
-`mysql`, `performance_schema` and `sys`. An import targeting another database with
-`ddev import-db --database=<name>` can leave the default database empty.
+Warm-start recovery, restore settlement and removal checks count tables across all
+visible MySQL and MariaDB databases except `information_schema`, `mysql`,
+`performance_schema` and `sys`. An import with `ddev import-db --database=<name>` can
+leave the default database empty. Only that default database counts when
+`01c1-restore-database` verifies an import or `11g-save-database` checks for an empty
+database before export. On PostgreSQL both checks and recovery include every
+non-system schema in the connected database.
 
 A warm start that succeeds after repairing `ddev_version_constraint` runs the same
 table count as the first attempt. If the database is empty, recovery restores the snapshot

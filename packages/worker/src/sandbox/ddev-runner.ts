@@ -1818,6 +1818,8 @@ export function ddevImportDb(
   );
 }
 
+type TableCountScope = 'primary' | 'all';
+
 /** Count the tables the project's database actually holds.
  *
  *  `ddev import-db` exits 0 for an import that created NOTHING — a dump for the wrong
@@ -1838,7 +1840,11 @@ export function ddevImportDb(
  *  Returns null when the count could not be READ — an unparseable answer, a client
  *  that is not there, a non-zero exit. Null is "unknown", never "empty": refusing an
  *  import on a probe that failed to run would block projects whose database is fine. */
-export function buildDdevTableCountCommand(projectDir: string, dbType: string | null): string {
+export function buildDdevTableCountCommand(
+  projectDir: string,
+  dbType: string | null,
+  scope: TableCountScope = 'all',
+): string {
   const sql = 'select count(*) from information_schema.tables where table_schema ';
   // EVERY non-system schema on postgres, not just `public`. A project whose tables
   // live in a custom schema is a LIVE database, and counting only `public` reports
@@ -1847,9 +1853,13 @@ export function buildDdevTableCountCommand(projectDir: string, dbType: string | 
   // safe, so the probe has to be right about emptiness or it becomes a data-loss
   // path. A MySQL schema is a database, but a project can populate another
   // one on this server with `ddev import-db --database=<name>`.
-  return dbType === 'postgres'
-    ? `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`
-    : `cd ${projectDir} && ddev mysql -N -B -e "${sql}not in ('information_schema', 'mysql', 'performance_schema', 'sys')"`;
+  if (dbType === 'postgres')
+    return `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`;
+  const predicate =
+    scope === 'primary'
+      ? '= database()'
+      : "not in ('information_schema', 'mysql', 'performance_schema', 'sys')";
+  return `cd ${projectDir} && ddev mysql -N -B -e "${sql}${predicate}"`;
 }
 
 /** The table count from a client's stdout, or null when no count can be read.
@@ -1870,11 +1880,11 @@ export function parseDdevTableCount(output: string): number | null {
 export async function ddevCountTables(
   handle: DdevRunnerHandle,
   dbType: string | null,
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; scope?: TableCountScope } = {},
 ): Promise<number | null> {
   const res = await runnerShellStreaming(
     handle,
-    buildDdevTableCountCommand(handle.projectDir, dbType),
+    buildDdevTableCountCommand(handle.projectDir, dbType, opts.scope),
     undefined,
     opts.timeoutMs ?? 120_000,
     undefined,
