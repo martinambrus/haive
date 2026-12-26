@@ -133,13 +133,18 @@ vi.mock('../../../queues/cli-exec/secret-mask.js', async (importOriginal) => ({
   taskSecretMaskPolicy: async () => null,
 }));
 // A relocation whose index cannot be restored, while the index itself stays usable for the commit.
-const relocation = vi.hoisted(() => ({ holdIndex: false }));
+const relocation = vi.hoisted(() => ({
+  holdIndex: false,
+  /** Runs once the fixer's files are out of the tree, before the pass records anything. */
+  afterMove: undefined as undefined | (() => void),
+}));
 vi.mock('../../git-merge.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../git-merge.js')>();
   return {
     ...real,
     relocateFixerChanges: async (...args: Parameters<typeof real.relocateFixerChanges>) => {
       const out = await real.relocateFixerChanges(...args);
+      relocation.afterMove?.();
       return relocation.holdIndex && out ? { ...out, indexHeld: 'index.lock held' } : out;
     },
   };
@@ -485,6 +490,14 @@ function makeDb(
     stateWrites,
     taskWrites,
     getStatus: () => status,
+    /** A Retry resets the row under the running pass. */
+    takeRow: () => {
+      status = 'pending';
+    },
+    /** The pass after it starts on the row. */
+    startRow: () => {
+      status = 'running';
+    },
     getWarning: () => warningMessage,
     /** A Retry clears the step's warning. */
     clearWarning: () => {
@@ -1557,6 +1570,42 @@ describe('12 merge fix-agent dispatch', () => {
       expect(h.events.map((e) => e.eventType)).toContain('merge.fixer_leftovers');
       expect(h.getWarning()).toContain('.haive/merge-leftovers/t1/');
     } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('records what a pass moved aside even when its save is refused', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await divergeBase(parent, wt);
+      const dbOpts: NonNullable<Parameters<typeof makeDb>[0]> = {};
+      const h = makeDb(dbOpts);
+      const ctx = mkCtx(parent, h.db);
+      const form = { action: 'merge_remove' };
+      const run = (state?: MergeResolveState) =>
+        resolveMergePhase(
+          h.db as never,
+          step,
+          mkCurrent(det(wt), form, state),
+          ctx,
+          mkParams(h.db, dispatching),
+        );
+      await run();
+      const sent = h.getState()!;
+      await writeFile(path.join(sent.mergeDir, 'base.txt'), 'resolved\n', 'utf8');
+      await writeFile(path.join(sent.mergeDir, 'notes.txt'), 'scratch\n', 'utf8');
+      dbOpts.invocation = { id: 'inv1', endedAt: new Date(), exitCode: 0 };
+      relocation.afterMove = () => h.takeRow();
+      await expect(run(sent)).rejects.toBeInstanceOf(StepSupersededError);
+      expect(h.events.map((e) => e.eventType)).toContain('merge.fixer_leftovers');
+
+      // The refused pass put no warning, so the next one names the move.
+      relocation.afterMove = undefined;
+      h.startRow();
+      await run(sent);
+      expect(h.getWarning()).toContain('.haive/merge-leftovers/t1/inv1');
+    } finally {
+      relocation.afterMove = undefined;
       await rm(parent, { recursive: true, force: true });
     }
   });

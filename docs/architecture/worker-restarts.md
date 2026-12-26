@@ -652,11 +652,14 @@ still runs, so inside a pass that has an epoch (`runFencedPass`, set by `advance
 Retry takes them). A write that meets a reset in flight holds its row while it waits, so a late sweep that wants
 that row answers 503. A write made for no pass, or for another task's row, is fenced on the status alone, and a
 transaction that holds the task row exclusively must not await an owned write on another connection.
-The DAG executor's clear of a `retry_ai` request (`clearAiFix`) is an owned write too, and its merge
-cursor (`saveMergeState`, `task_dag_levels.merge_state`) is written in one transaction that calls
-`assertOwnsStep` and then writes the level row, the order a Retry's DAG reset takes them, so a superseded
-pass can neither wipe a new request nor put back what that reset cleared. The executor's other level,
-issue and plan writes carry no fence. The `waiting_cli` hand-off runs outside any pass, so it parks in
+The DAG executor's clear of a `retry_ai` request (`clearAiFix`) is an owned write too. Its merge-status
+writes, its level phase, checkpoint and merge-cursor writes and its plan writes (debt total, replanner
+pointer and decision) each commit in a transaction that takes the step row (`assertOwnsStep`) before
+the DAG row, so a superseded pass can neither wipe a new request nor close a level or record a merge a
+Retry reopened. A replanner decision takes its run first, as a Retry's sweep takes runs before step
+rows. The executor's other issue writes carry no fence. A pass removes a level's worktrees before its
+checkpoint, so a refused one leaves them gone: the next dispatch recreates the worktree of a reopened
+issue, which kept its path. The `waiting_cli` hand-off runs outside any pass, so it parks in
 one transaction: the row (`lockOwnedStep`), then the task under the job's epoch, then the row's write,
 and a reopen lands either before the park, which then writes nothing, or after it.
 A run a pass records for its row goes
@@ -988,7 +991,7 @@ held FOR NO KEY UPDATE is an upgrade that conflicts with that run insert.
 claim write, claim batch publication, claim continuation and a module's guarded write. A reset holds
 every step row of the task while it writes the DAG, so a writer that held a DAG row while it waited
 for its step row would deadlock it (40P01). An insert that references a step takes that row through
-the foreign key, so the merge-conflict write takes its KEY SHARE before the issue row.
+the foreign key, so the merge-conflict write, which logs an event, takes the step row first too.
 
 Plan folds also bound their repository KEY SHARE by `LATE_LOCK_WAIT_MS`: they already
 hold a mining claim, while onboarding/upgrade Retry and revival hold the repository FOR UPDATE

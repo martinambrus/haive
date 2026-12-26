@@ -209,6 +209,19 @@ async function setStepStatus(
   return updateOwnedStep(db, stepRowId, patch);
 }
 
+/** A DAG write the pass commits only while it still owns its step. The step row is locked before any
+ *  DAG row, the order every DAG writer keeps (worker-restarts.md). */
+async function ownedDagWrite(
+  db: Database,
+  stepRowId: string,
+  write: (tx: Parameters<Parameters<Database['transaction']>[0]>[0]) => Promise<unknown>,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await assertOwnsStep(tx, stepRowId);
+    await write(tx);
+  });
+}
+
 interface IntegrationWorktree {
   /** Worker-absolute path to the task's feature-branch worktree (merge target). */
   path: string;
@@ -677,13 +690,12 @@ async function saveMergeState(
   levelId: string,
   ms: LevelMergeState,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    await assertOwnsStep(tx, stepRowId);
-    await tx
+  await ownedDagWrite(db, stepRowId, (tx) =>
+    tx
       .update(schema.taskDagLevels)
       .set({ mergeState: ms, phase: 'merging', updatedAt: new Date() })
-      .where(eq(schema.taskDagLevels.id, levelId));
-  });
+      .where(eq(schema.taskDagLevels.id, levelId)),
+  );
 }
 
 /** An owned write: a superseded pass must not wipe the request of a later `retry_ai`. */
@@ -834,10 +846,12 @@ async function startConflictFix(
   if (opened.kind === 'merged') {
     // The conflict is gone (a branch merged since changed the integration branch): record it and
     // carry on with the rest of the level.
-    await m.db
-      .update(schema.taskDagIssues)
-      .set({ mergeStatus: 'clean', mergedAt: new Date(), updatedAt: new Date() })
-      .where(eq(schema.taskDagIssues.id, target.id));
+    await ownedDagWrite(m.db, m.current.id, (tx) =>
+      tx
+        .update(schema.taskDagIssues)
+        .set({ mergeStatus: 'clean', mergedAt: new Date(), updatedAt: new Date() })
+        .where(eq(schema.taskDagIssues.id, target.id)),
+    );
     target.mergeStatus = 'clean';
     await clearAiFix(m.db, m.current.id);
     return runLevelMerge({
@@ -1077,10 +1091,12 @@ async function runLevelMerge(
         runFinishedCleanly(inv) &&
         (await completeMergeHostSide(integration.path, gitEnv, target.branchName!));
       if (committed) {
-        await db
-          .update(schema.taskDagIssues)
-          .set({ mergeStatus: 'resolved', mergedAt: new Date(), updatedAt: new Date() })
-          .where(eq(schema.taskDagIssues.id, target.id));
+        await ownedDagWrite(db, m.current.id, (tx) =>
+          tx
+            .update(schema.taskDagIssues)
+            .set({ mergeStatus: 'resolved', mergedAt: new Date(), updatedAt: new Date() })
+            .where(eq(schema.taskDagIssues.id, target.id)),
+        );
         target.mergeStatus = 'resolved';
       } else {
         const aborted = await abortMerge(integration.path);
@@ -1132,10 +1148,12 @@ async function runLevelMerge(
     const opened = await openMerge(integration.path, issue.branchName!, ['--no-edit'], gitEnv);
     if (opened.kind === 'refused') return haltRefused(m, issue.branchName!, opened.detail);
     if (opened.kind === 'merged') {
-      await db
-        .update(schema.taskDagIssues)
-        .set({ mergeStatus: 'clean', mergedAt: new Date(), updatedAt: new Date() })
-        .where(eq(schema.taskDagIssues.id, issue.id));
+      await ownedDagWrite(db, m.current.id, (tx) =>
+        tx
+          .update(schema.taskDagIssues)
+          .set({ mergeStatus: 'clean', mergedAt: new Date(), updatedAt: new Date() })
+          .where(eq(schema.taskDagIssues.id, issue.id)),
+      );
       issue.mergeStatus = 'clean';
     } else {
       // Which files conflicted, read while the merge is open: the abort clears them and nothing
@@ -1146,14 +1164,7 @@ async function runLevelMerge(
       if (!aborted.ok) return haltUnaborted(m, issue.branchName!, aborted);
       // Written with the status in one transaction, so a pass that halts or dies before it
       // records neither, and the retry that re-enters records this conflict once.
-      await db.transaction(async (tx) => {
-        // The event's foreign key takes the step row; take that lock before the issue row, as
-        // every DAG writer takes its step row first.
-        await tx
-          .select({ id: schema.taskSteps.id })
-          .from(schema.taskSteps)
-          .where(eq(schema.taskSteps.id, m.current.id))
-          .for('key share');
+      await ownedDagWrite(db, m.current.id, async (tx) => {
         await tx
           .update(schema.taskDagIssues)
           .set({ mergeStatus: 'conflict', updatedAt: new Date() })
@@ -2838,24 +2849,32 @@ async function spawnReplanner(
   // here instead would fail the whole step on a duplicate advance.
   let invId: string;
   try {
-    ({ id: invId } = await insertOwnedRun(ea.db, ea.current.id, {
-      taskId: ea.taskId,
-      taskStepId: ea.current.id,
-      cliProviderId: plan.providerId,
-      effort: plan.effort ?? null,
-      assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
-      mode: 'cli',
-      prompt: plan.effectivePrompt ?? prompt,
-      truncationRetry: afterTruncation,
-    }));
+    ({ id: invId } = await insertOwnedRun(
+      ea.db,
+      ea.current.id,
+      {
+        taskId: ea.taskId,
+        taskStepId: ea.current.id,
+        cliProviderId: plan.providerId,
+        effort: plan.effort ?? null,
+        assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
+        mode: 'cli',
+        prompt: plan.effectivePrompt ?? prompt,
+        truncationRetry: afterTruncation,
+      },
+      // The plan names the run in the insert's transaction, so no Retry lands between the two.
+      async (tx, run) => {
+        await assertOwnsStep(tx, ea.current.id);
+        await tx
+          .update(schema.taskDagPlans)
+          .set({ replannerInvocationId: run.id, updatedAt: new Date() })
+          .where(eq(schema.taskDagPlans.id, ea.plan.id));
+      },
+    ));
   } catch (err) {
     if (isUniqueViolation(err)) return true; // a replanner is already in flight
     throw err;
   }
-  await ea.db
-    .update(schema.taskDagPlans)
-    .set({ replannerInvocationId: invId, updatedAt: new Date() })
-    .where(eq(schema.taskDagPlans.id, ea.plan.id));
   await ea.deps.enqueueCliInvocation({
     invocationId: invId,
     taskId: ea.taskId,
@@ -2883,22 +2902,21 @@ async function ingestReplanner(
         return throwAuxiliaryFault(ea, 'replanner', inv, error);
       }
     }
-    return ea.db.transaction(async (tx) => {
-      // The run, then the step, then the DAG rows: the order a Retry takes them.
-      await tx
-        .select({ id: schema.cliInvocations.id })
-        .from(schema.cliInvocations)
-        .where(eq(schema.cliInvocations.id, inv.id))
-        .for('no key update');
-      await assertOwnsStep(tx, ea.current.id);
-      const action = await applyReplannerDecision({ ...ea, db: tx }, inv, failed);
-      // A content refusal is not a usable decision and neither counts nor clears a streak.
-      if (!isProviderRefusal(inv.errorMessage))
-        await updateAuxiliaryFault({ ...ea, db: tx }, 'replanner', inv, false);
-      return action;
-    });
   }
-  return applyReplannerDecision(ea, inv, failed);
+  return ea.db.transaction(async (tx) => {
+    // The run, then the step, then the DAG rows: the order a Retry takes them.
+    await tx
+      .select({ id: schema.cliInvocations.id })
+      .from(schema.cliInvocations)
+      .where(eq(schema.cliInvocations.id, inv.id))
+      .for('no key update');
+    await assertOwnsStep(tx, ea.current.id);
+    const action = await applyReplannerDecision({ ...ea, db: tx }, inv, failed);
+    // A content refusal is not a usable decision and neither counts nor clears a streak.
+    if (recordsFailures(ea.stepDef) && !isProviderRefusal(inv.errorMessage))
+      await updateAuxiliaryFault({ ...ea, db: tx }, 'replanner', inv, false);
+    return action;
+  });
 }
 
 async function applyReplannerDecision(
@@ -3096,15 +3114,17 @@ export async function resolveEscalationPhase(
       classifyDagIssueFailure({ exitCode: inv.exitCode, errorMessage: inv.errorMessage }) ===
         'truncated' && truncationRetryable(inv);
     if (runNeverAnswered(inv) || truncatedOnce) {
-      await ea.db
-        .update(schema.taskDagPlans)
-        .set({ replannerInvocationId: null, updatedAt: new Date() })
-        .where(
-          and(
-            eq(schema.taskDagPlans.id, ea.plan.id),
-            eq(schema.taskDagPlans.replannerInvocationId, inv.id),
+      await ownedDagWrite(ea.db, ea.current.id, (tx) =>
+        tx
+          .update(schema.taskDagPlans)
+          .set({ replannerInvocationId: null, updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.taskDagPlans.id, ea.plan.id),
+              eq(schema.taskDagPlans.replannerInvocationId, inv.id),
+            ),
           ),
-        );
+      );
       await ea.db
         .update(schema.cliInvocations)
         .set({ consumedAt: new Date() })
@@ -3421,10 +3441,12 @@ export async function resolveDagPhase(
     if (issues.length === 0) {
       if (claimBatch) await settleClaimBatch(db, ctx, current, plan, claimBatch, curLevel);
       else
-        await db
-          .update(schema.taskDagLevels)
-          .set({ phase: 'checkpointed', checkpointedAt: new Date(), updatedAt: new Date() })
-          .where(eq(schema.taskDagLevels.id, curLevel.id));
+        await ownedDagWrite(db, current.id, (tx) =>
+          tx
+            .update(schema.taskDagLevels)
+            .set({ phase: 'checkpointed', checkpointedAt: new Date(), updatedAt: new Date() })
+            .where(eq(schema.taskDagLevels.id, curLevel.id)),
+        );
       await refreshClaimActualFiles(ctx);
       continue;
     }
@@ -3446,10 +3468,12 @@ export async function resolveDagPhase(
           })
           .where(eq(schema.taskDagIssues.id, issue.id));
       }
-      await db
-        .update(schema.taskDagLevels)
-        .set({ phase: 'worktrees_ready', updatedAt: new Date() })
-        .where(eq(schema.taskDagLevels.id, curLevel.id));
+      await ownedDagWrite(db, current.id, (tx) =>
+        tx
+          .update(schema.taskDagLevels)
+          .set({ phase: 'worktrees_ready', updatedAt: new Date() })
+          .where(eq(schema.taskDagLevels.id, curLevel.id)),
+      );
       continue;
     }
 
@@ -3492,6 +3516,14 @@ export async function resolveDagPhase(
       const attachmentsNotice = await augmentPromptWithAttachments(db, ctx.taskId, '');
       let dispatched = 0;
       for (const issue of undispatched) {
+        // A pass that lost the step removes the level's worktrees before its checkpoint is refused,
+        // and an issue the Retry reopened keeps its path.
+        const own = issuePaths(ctx, integration, issue.issueKey);
+        if (
+          issue.worktreePath === own.worktreePath &&
+          !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath)))
+        )
+          await createIssueWorktree(ctx, integration, own.worktreePath, own.branchName);
         const issueSpec = await issueSpecText(specView, issue);
         // This path bypasses resolveLlmPhase's augmentation chain entirely, so the attachments
         // notice, the ledger, the learned guidance and the terseness directive are applied here
@@ -3639,10 +3671,12 @@ export async function resolveDagPhase(
         );
         continue;
       }
-      await db
-        .update(schema.taskDagLevels)
-        .set({ phase: 'coding', updatedAt: new Date() })
-        .where(eq(schema.taskDagLevels.id, curLevel.id));
+      await ownedDagWrite(db, current.id, (tx) =>
+        tx
+          .update(schema.taskDagLevels)
+          .set({ phase: 'coding', updatedAt: new Date() })
+          .where(eq(schema.taskDagLevels.id, curLevel.id)),
+      );
       const updated = await setStepStatus(db, current.id, {
         status: 'waiting_cli',
         statusMessage: `Implementing level ${curLevel.level} (${dispatched} issue(s))…`,
@@ -4100,21 +4134,9 @@ export async function resolveDagPhase(
 
     // (F) Cleanup worktrees + checkpoint, then advance to the next level.
     await cleanupLevelWorktrees(ctx, issues);
-    const checkpointed = claimBatch
-      ? await settleClaimBatch(db, ctx, current, plan, claimBatch, curLevel)
-      : true;
-    if (!claimBatch)
-      await db
-        .update(schema.taskDagLevels)
-        .set({
-          phase: 'checkpointed',
-          checkpointedAt: new Date(),
-          mergeState: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.taskDagLevels.id, curLevel.id));
 
-    // Aggregate accumulated debt by severity across the whole DAG (for the summary).
+    // Aggregate accumulated debt by severity across the whole DAG (for the summary). Written before
+    // the checkpoint, so a refused pass leaves the level open for the next one to redo.
     const debtRows = (await db
       .select({ debtItems: schema.taskDagIssues.debtItems })
       .from(schema.taskDagIssues)
@@ -4128,10 +4150,28 @@ export async function resolveDagPhase(
         agg.total += 1;
       }
     }
-    await db
-      .update(schema.taskDagPlans)
-      .set({ debtAggregate: agg, updatedAt: new Date() })
-      .where(eq(schema.taskDagPlans.id, plan.id));
+    await ownedDagWrite(db, current.id, (tx) =>
+      tx
+        .update(schema.taskDagPlans)
+        .set({ debtAggregate: agg, updatedAt: new Date() })
+        .where(eq(schema.taskDagPlans.id, plan.id)),
+    );
+
+    const checkpointed = claimBatch
+      ? await settleClaimBatch(db, ctx, current, plan, claimBatch, curLevel)
+      : true;
+    if (!claimBatch)
+      await ownedDagWrite(db, current.id, (tx) =>
+        tx
+          .update(schema.taskDagLevels)
+          .set({
+            phase: 'checkpointed',
+            checkpointedAt: new Date(),
+            mergeState: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.taskDagLevels.id, curLevel.id)),
+      );
 
     // Also after a partial batch: its work is in the tree while the level stays open.
     await refreshClaimActualFiles(ctx);
