@@ -340,3 +340,16 @@ it.each(['link', 'fifo'])('E2 mirror ignores a non-regular auth.lock (%s)', (kin
   expect(script('mirror', root).status).toBe(0);
   expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe('new');
 });
+it('E3 ln refuses a directory link planted at publication', () => {
+  const root = fixture();
+  const victim = join(root, 'victim');
+  mkdirSync(victim);
+  writeFileSync(join(root, 'auth.json'), 'credential');
+  writeFileSync(
+    join(root, 'bin/ln'),
+    `#!/bin/sh\n/bin/ln -s '${victim}' '${root}/.haive-cred/auth.json'\nexec /bin/ln "$@"\n`,
+    { mode: 0o755 },
+  );
+  script('ensure', root);
+  expect(readdirSync(victim)).toEqual([]);
+});

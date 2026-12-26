@@ -32,7 +32,7 @@ if [ -f "$root/auth.json" ] && { [ ! -e "$cred/auth.json" ] || [ "$root/auth.jso
   if [ -e "$cred/auth.json" ] || [ -L "$cred/auth.json" ]; then
     if [ "$tmp" -nt "$cred/auth.json" ]; then mv -fT -- "$tmp" "$cred/auth.json"; fi
   else
-    ln "$tmp" "$cred/auth.json" 2>/dev/null || true
+    ln -T "$tmp" "$cred/auth.json" 2>/dev/null || true
   fi
   rm -f -- "$tmp"
 fi
