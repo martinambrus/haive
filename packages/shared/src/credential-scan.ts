@@ -77,6 +77,16 @@ function hasLiteralAssignment(
   return false;
 }
 
+function hasComposerHeaderCredential(name: string, value: string): boolean {
+  const authorization = /^authorization$/i.test(name);
+  if (authorization) value = value.replace(/^(?:bearer|basic|token)[ \t]+/i, '');
+  if (!value || placeholder(value)) return false;
+  if (authorization || /-(?:token|key)$/i.test(name)) return true;
+  // A media type or product/version can pass the length and digit heuristic.
+  if (/^(?:accept|user-agent)$/i.test(name) && /^[\w.+*-]+\/[\w.+*-]+$/.test(value)) return false;
+  return secretLooking(value);
+}
+
 function hasComposerAuth(text: string): boolean {
   for (const match of text.matchAll(COMPOSER_AUTH)) {
     const key = match[1]!.toLowerCase();
@@ -86,16 +96,27 @@ function hasComposerAuth(text: string): boolean {
     const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
     const headers = key === 'custom-headers';
     const limit = headers ? Infinity : pair ? 2 : 1;
-    for (let i = 0; i < limit; i++) {
+    let position = 0;
+    while (position < limit) {
       const next = arg.exec(text);
       if (!next) break;
+      const word = next[1] ?? next[2] ?? next[3]!;
+      if (word.startsWith('-')) continue;
+      if (headers) {
+        const colon = word.indexOf(':');
+        if (colon < 0) break;
+        if (hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim()))
+          return true;
+        continue;
+      }
       // HTTP basic's first argument is just a username. Bitbucket takes a key and
       // secret, and GitLab accepts either a token alone or a user and token.
-      if (key === 'http-basic' && i === 0) continue;
-      const word = next[1] ?? next[2] ?? next[3]!;
-      const value = headers ? word.slice(word.indexOf(':') + 1).trim() : word;
-      if (!placeholder(value) && secretLooking(value)) return true;
-      if (headers && !word.includes(':')) break;
+      position++;
+      if (key === 'http-basic' && position === 1) continue;
+      if (!word || placeholder(word)) continue;
+      // Short passwords count at a command boundary. Prose continues with more words.
+      if (secretLooking(word) || /^[ \t]*(?:$|[;&|\\#-])/.test(text.slice(arg.lastIndex)))
+        return true;
     }
   }
   return false;

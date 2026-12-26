@@ -136,7 +136,41 @@ describe('common secret shapes beyond key=value', () => {
     expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
   });
 
+  const letters = (bytes: number) => randomBytes(bytes).toString('hex').replace(/\d/g, 'g');
+  it.each(['', '; next', ' && next', ' | next', ' \\', ' # comment', ' --global'])(
+    'withholds a digit-free Composer password before %j',
+    (end) => {
+      const line = 'composer config http-basic.repo.test user ' + letters(3) + end;
+      expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+    },
+  );
+
   it.each([
+    'bearer.repo.test --global ',
+    'http-basic.repo.test --global user ',
+    'http-basic.repo.test user -g ',
+  ])('skips Composer options after the key in %s', (args) => {
+    const line = 'composer config ' + args + secret();
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it.each(['Authorization: Bearer ', 'Authorization: Basic ', 'X-Api-Key: ', 'Private-Token: '])(
+    'withholds a short Composer custom header credential in %s',
+    (header) => {
+      const line =
+        'composer config custom-headers.repo.test "X-Client: app" "' + header + letters(2) + '"';
+      expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+    },
+  );
+
+  it.each([
+    'composer config http-basic.repo.test --global user',
+    'composer config http-basic.repo.test user --global',
+    'composer config bearer.repo.test --global',
+    'composer config custom-headers.repo.test "Accept: application/vnd.github.v3+json"',
+    'composer config custom-headers.repo.test "User-Agent: Composer/2.7"',
+    'composer config custom-headers.repo.test "Authorization: Bearer ${TOKEN_V2}"',
+    'composer config custom-headers.repo.test "X-Api-Key: ${API_KEY_V2}"',
     'Run composer config http-basic.repo.example.org to set the login',
     'composer config github-oauth.github.com and then install',
     'composer config --global http-basic.repo.test',
