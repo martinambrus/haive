@@ -103,6 +103,13 @@ export function BrowserVncPanelSession({
   const [message, setMessage] = useState<string | null>(null);
   // What Open Mailpit found when the app failed to boot: kept until the next click.
   const [mailpitFailure, setMailpitFailure] = useState<string | null>(null);
+  // Counts Open Mailpit requests and every clear of their result, so an answer that arrives after
+  // the panel hid, reconnected or showed the failed boot itself is dropped instead of shown.
+  const mailpitSeqRef = useRef(0);
+  const clearMailpitFailure = useCallback(() => {
+    mailpitSeqRef.current += 1;
+    setMailpitFailure(null);
+  }, []);
   const progress = useRuntimeProgress(taskId, expanded && state === 'connecting');
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -149,9 +156,9 @@ export function BrowserVncPanelSession({
       /* already closed */
     }
     rfbRef.current = null;
-    setMailpitFailure(null);
+    clearMailpitFailure();
     setState('idle');
-  }, [keyboardFullscreen.exit]);
+  }, [keyboardFullscreen.exit, clearMailpitFailure]);
 
   const connect = useCallback(async () => {
     if (!containerRef.current || rfbRef.current) return;
@@ -187,7 +194,7 @@ export function BrowserVncPanelSession({
       rfb.addEventListener('connect', () => {
         connectedRef.current = true;
         retriesRef.current = 0;
-        setMailpitFailure(null);
+        clearMailpitFailure();
         setState('connected');
         if (document.fullscreenElement === panelRef.current) rfb.focus({ preventScroll: true });
       });
@@ -200,7 +207,7 @@ export function BrowserVncPanelSession({
           if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
           retryTimerRef.current = null;
           // The reason shows once: not under Open Mailpit's line too.
-          setMailpitFailure(null);
+          clearMailpitFailure();
           setMessage(closeReason);
           setState('boot-failed');
           return;
@@ -262,7 +269,7 @@ export function BrowserVncPanelSession({
       setMessage((err as Error).message ?? 'Failed to load the VNC client');
       setState('error');
     }
-  }, [taskId, checkoutEpoch]);
+  }, [taskId, checkoutEpoch, clearMailpitFailure]);
   connectRef.current = connect;
 
   const retry = useCallback(() => {
@@ -285,7 +292,8 @@ export function BrowserVncPanelSession({
   const openMailpit = useCallback(async () => {
     setOpeningMailpit(true);
     setMailpitNote(null);
-    setMailpitFailure(null);
+    clearMailpitFailure();
+    const seq = mailpitSeqRef.current;
     try {
       const res = await api.post<{
         ok?: boolean;
@@ -293,12 +301,14 @@ export function BrowserVncPanelSession({
         unavailable?: TaskAccessUnavailable;
         reason?: string;
       }>(`/tasks/${taskId}/open-mailpit`, {});
+      if (seq !== mailpitSeqRef.current) return;
       if (res?.unavailable === 'boot-failed') {
         setMailpitFailure(
           res.reason ? `The app failed to start: ${res.reason}` : 'The app failed to start.',
         );
       } else if (!res?.ok) setMailpitNote('Environment still starting…');
     } catch (err) {
+      if (seq !== mailpitSeqRef.current) return;
       setMailpitNote(
         (err as ApiError)?.status === 409 ? 'No Mailpit here' : 'Could not open Mailpit',
       );
@@ -306,7 +316,7 @@ export function BrowserVncPanelSession({
       setOpeningMailpit(false);
       setTimeout(() => setMailpitNote(null), 4000);
     }
-  }, [taskId]);
+  }, [taskId, clearMailpitFailure]);
 
   const [copiedMailpit, setCopiedMailpit] = useState(false);
   const copyMailpit = useCallback(() => {

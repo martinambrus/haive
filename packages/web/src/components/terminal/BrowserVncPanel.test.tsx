@@ -266,6 +266,34 @@ it('a failed boot after a failed Open Mailpit says why once', async () => {
   expect(texts().filter((t) => t === 'The app failed to start: web exited')).toHaveLength(1);
 });
 
+it('an Open Mailpit answer that arrives after the failed boot shows the reason once', async () => {
+  let answer!: (value: unknown) => void;
+  h.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await openMailpit();
+
+  await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+  answer({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts().filter((t) => t === 'The app failed to start: web exited')).toHaveLength(1);
+});
+
+it('an Open Mailpit answer that arrives after a new connection shows nothing', async () => {
+  let answer!: (value: unknown) => void;
+  h.post.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await openMailpit();
+
+  await dropAndWait(1006);
+  h.rfbs.at(-1)!.dispatchEvent(new Event('connect'));
+  answer({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+
+  expect(texts()).not.toContain('The app failed to start: web exited');
+});
+
 it('a new connection drops what an earlier Open Mailpit found', async () => {
   h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
   await openMailpit();
