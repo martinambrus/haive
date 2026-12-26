@@ -1638,7 +1638,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:05Z · last: 
 
 ### T990 · FNF[runtime-admission] · Runtime admission leftovers from PR 1771
 
-status: open · filed: 2026-12-26T11:20Z by TASKS_02@ACTIVIT21 · found: T988 reviews (PR 1771) · kind: fix bundle · priority: P4 · PRE-EXISTING
+status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 after PR 1771 merged (all four are minor and PRE-EXISTING, and three need a careful runtime-admission review: item 3 is latent, since no built-in workflow starts with a `needsRuntime` step; item 4 needs a design for an agent-held reservation; items 1 and 2 cost a wait or a later relaunch, nothing lost; owner rule 2026-11-14; resume on a user report, a measured wait or a related change in runtime admission) · filed: 2026-12-26T11:20Z by TASKS_02@ACTIVIT21 · found: T988 reviews (PR 1771) · kind: fix bundle · priority: P4 · PRE-EXISTING
 
 1. Minor: an apply-only resume of 07 or 07b still asks for a runtime slot when browser testing is on. The predicate does not look at the row's state (`packages/worker/src/queues/task-queue.ts` ~:3732-3737), so a finished CLI run can wait for capacity before its result is applied.
 2. Minor: `classifyRuntime` ignores a containerized 01a record with `booted: false` (`step-engine/steps/workflow/_app-runtime.ts` ~:143), while Gate 2 recovers it (`09-gate-2-verify-approval.ts` ~:609-611). So 07 and 07b never relaunch that app.
