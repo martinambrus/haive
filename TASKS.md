@@ -1625,6 +1625,12 @@ status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stat
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
 
+### T992 · worktree-alias-sweep "M-A propagates a systemic write failure" assumes one tick finishes inside the 100 ms batch budget
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:40Z · last: 2026-12-26T12:40Z · (test-only fix, session-written) · kind: test-flake · found: PR 1772 CI run 51937972897 (worker 1/2), a PR touching no alias code · priority: P3
+
+`packages/worker/test/worktree-alias-sweep.test.ts` ~:292 builds `new WorktreeAliasSweeper({ next, complete, fail, checkpoint })` with no `maxBatchMs`. The sweeper ends a tick once wall-clock time passes `maxBatchMs`, which defaults to `WORKTREE_ALIAS_BATCH_MS = 100` (`repo/worktree-alias-background.ts` ~:314). On a slow runner the tick ends before the injected `ENOSPC` reaches the catch, so `fail` is never called (`expected "vi.fn()" to be called with arguments`, ~:301). This is the same class as T783, which fixed the DB-test sibling. Fix: give this sweeper an unlimited `maxBatchMs`, and check the file's other sweeper constructions.
+
 ### T991 · FNF[agy-auto-compact] · Antigravity auto-compact leftovers from PR 1772
 
 status: open · filed: 2026-12-26T12:10Z by TASKS_02@ACTIVIT21 · found: T824 review (PR 1772) · kind: fix bundle · priority: P4
