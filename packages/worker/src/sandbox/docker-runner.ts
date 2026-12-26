@@ -5,7 +5,13 @@ import { StringDecoder } from 'node:string_decoder';
 import { mkdirSync, createWriteStream, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CONTAINER_FAMILY, containerName, installLabel, SECRET_LIKE_ENV_NAME } from '@haive/shared';
+import {
+  CONTAINER_FAMILY,
+  containerName,
+  installLabel,
+  logger,
+  SECRET_LIKE_ENV_NAME,
+} from '@haive/shared';
 
 export interface DockerBuildOpts {
   contextDir: string;
@@ -808,8 +814,19 @@ export const defaultDockerRunner: DockerRunner = {
       ['volume', 'ls', '-q', '--filter', `name=${prefix}`],
       { timeoutMs: 15_000 },
     );
-    if (result.exitCode !== 0 || result.timedOut || result.error)
+    if (result.exitCode !== 0 || result.timedOut || result.error) {
+      // The thrown text stays fixed for callers; the operator running the rollback sweep needs
+      // docker's own reason, which only the log carries.
+      logger.warn(
+        {
+          exitCode: result.exitCode,
+          timedOut: result.timedOut,
+          stderr: result.stderr.slice(-500),
+        },
+        'auth volume listing failed',
+      );
       throw new Error('auth volume listing failed');
+    }
     return result.stdout.split(/\r?\n/).filter((name) => name.startsWith(prefix));
   },
 
