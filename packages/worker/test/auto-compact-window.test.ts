@@ -420,3 +420,20 @@ describe('Antigravity auto-compact window', () => {
     expect(antigravity.buildShellEnv(row, {})[AGY_ENV]).toBe(raw);
   });
 });
+
+describe('Antigravity usage', () => {
+  const usage = { inputTokens: 10, outputTokens: 1, totalTokens: 11 };
+  it('records the capped token count from the final env', () => {
+    const spec = antigravity.buildCliInvocation(
+      provider({ cliArgs: ['--model', 'claude-sonnet'], autoCompactWindow: 700000 }),
+      'hello',
+      {},
+    );
+    expect(withAutoCompactWindow(usage, spec)?.autoCompactWindow).toBe(200000);
+    expect(withAutoCompactWindow(null, spec)).toBeNull();
+    spec.env[AGY_ENV] = '50K';
+    expect(withAutoCompactWindow(usage, spec)?.autoCompactWindow).toBe(50000);
+    spec.env[AGY_ENV] = '80%';
+    expect(withAutoCompactWindow(usage, spec)).toEqual(usage);
+  });
+});

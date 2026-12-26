@@ -130,6 +130,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
     const resolved = this.resolvePolicy('antigravity', opts);
     return {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       // agy's own --help: `--input-format stream-json` "reads one NDJSON message
       // per line from stdin and runs a turn for each; it requires --output-format
       // stream-json". So the prompt goes over stdin and NOT in argv, which takes

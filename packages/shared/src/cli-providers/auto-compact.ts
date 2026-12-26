@@ -37,10 +37,10 @@ export function antigravityModelArg(cliArgs: string[] | null): string | undefine
   return model;
 }
 
-export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
+export const CLAUDE_FAMILY_AUTO_COMPACT = {
   kind: 'env',
   name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-};
+} satisfies AutoCompactLever;
 export const CODEX_AUTO_COMPACT: AutoCompactLever = {
   kind: 'config-arg',
   key: 'model_auto_compact_token_limit',
