@@ -471,6 +471,34 @@ it('takes no snapshot of an empty database that was never restored, and replaces
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
 });
 
+it('a run finding no runner gets its owed database before its first cold ensure returns', async () => {
+  h.direct = false;
+  h.owed = 'saved';
+  const docker = h.exec.getMockImplementation()!;
+  const calls: string[] = [];
+  let present = false;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'ps' && !present) return { stdout: '', stderr: '' };
+    if (args[0] === 'run') {
+      calls.push('create');
+      present = true;
+      return { stdout: 'runner-id', stderr: '' };
+    }
+    const command = args.at(-1) ?? '';
+    if (command.includes('ddev start')) calls.push('start');
+    if (command.includes('ddev snapshot restore saved')) calls.push('restore');
+    return docker(bin, args);
+  });
+  h.settle.mockImplementationOnce(async () => {
+    h.owed = undefined;
+    calls.push('settle');
+  });
+  const handle = await ensureDdevStarted(task, subpath);
+  expect(handle.container).toBe(ddevRunnerName(task));
+  expect(h.owed).toBeUndefined();
+  expect(calls).toEqual(['create', 'start', 'restore', 'settle']);
+});
+
 it('does not waive an owed restore at CLI pickup when the project omits the database', async () => {
   h.owed = 'saved';
   counting('0');

@@ -117,7 +117,15 @@ and workspace and the recorded app booted again, or the DDEV ensure runs. Once r
 new runner commands wait for the replacement runner and its database restore. A failed boot or
 restore, or an hour waiting at the fence, fails the waiting command without running it.
 If the wait fails before a CLI invocation starts, the worker records the failure on the first
-attempt and resumes the step. The step can stay in `waiting_cli` if it dispatches another run.
+attempt and resumes the step. A refused run gets no free retry. DAG level coders and reviewers
+can retry within their infrastructure budgets.
+
+CLI pickup skips the runtime check for recaps, runs without tools and completed or cancelled tasks.
+If a restore is owed and no DDEV runner is running, the agent can repair the configuration and its
+first ensure restores the database. Pickup never starts a runner. If one is running, pickup restores
+only into a database with no tables, behind the replacement fence. If the restore remains owed,
+the run fails before it starts and asks the user to **Rebuild DDEV** or import a database.
+
 The DDEV runner of a task
 parked at a form or a pull request is replaced too while its database save is undecided, because
 `11g-save-database` exports from the running runner and never boots one; while the save form itself
