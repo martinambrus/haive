@@ -211,6 +211,7 @@ export class CodexAdapter extends BaseCliAdapter {
       if (arg === '--') break;
       if (arg === '--model' || arg === '-m') storedModel = stored[++i] ?? null;
       else if (arg.startsWith('--model=')) storedModel = arg.slice('--model='.length);
+      else if (arg.startsWith('-m') && arg.length > 2) storedModel = arg.slice(2).replace(/^=/, '');
       else if (arg === '-c' || arg === '--config') i++;
     }
     // Config overrides survive on app-server argv, but an absent turn effort must not
@@ -226,6 +227,8 @@ export class CodexAdapter extends BaseCliAdapter {
       }
     } else if (raw?.startsWith("'") && raw.endsWith("'")) {
       storedEffort = raw.slice(1, -1);
+    } else if (raw !== undefined && !raw.startsWith("'")) {
+      storedEffort = raw.trim();
     }
     return {
       model: policy?.model ?? provider.model ?? storedModel,

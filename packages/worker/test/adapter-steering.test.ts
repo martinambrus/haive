@@ -28,6 +28,8 @@ describe('codex stored model parity', () => {
   const cases: Array<[string, Partial<CliProviderRecord>, InvokeOpts, string | null]> = [
     ['long flag', { cliArgs: ['--model', 'gpt-stored'] }, {}, 'gpt-stored'],
     ['short flag', { cliArgs: ['-m', 'gpt-short'] }, {}, 'gpt-short'],
+    ['attached short flag', { cliArgs: ['-mgpt-attached'] }, {}, 'gpt-attached'],
+    ['attached short equals', { cliArgs: ['-m=gpt-attached-equals'] }, {}, 'gpt-attached-equals'],
     ['equals flag', { cliArgs: ['--model=gpt-equals'] }, {}, 'gpt-equals'],
     ['textarea line', { cliArgs: ['--model "gpt-line"'] }, {}, 'gpt-line'],
     ['quoted equals', { cliArgs: ['--model="gpt-quoted"'] }, {}, 'gpt-quoted'],
@@ -62,6 +64,24 @@ describe('codex stored model parity', () => {
     } else {
       expect(exec.args).not.toContain('--model');
     }
+  });
+
+  it.each([
+    ['short config', ['-c', 'model_reasoning_effort=low']],
+    ['long config', ['--config', 'model_reasoning_effort=low']],
+    ['long config equals', ['--config=model_reasoning_effort=low']],
+    ['attached short config', ['-cmodel_reasoning_effort=low']],
+    ['attached short config equals', ['-c=model_reasoning_effort=low']],
+    ['trimmed bare effort', ['-c', 'model_reasoning_effort=  low  ']],
+  ])('keeps unquoted stored effort on both transports: %s', (_name, cliArgs) => {
+    const adapter = new CodexAdapter();
+    const row = provider({ cliArgs });
+    const opts = { effortLevel: 'stale-level' };
+    const app = adapter.buildCliInvocation(row, 'prompt', { ...opts, steeringMode: true });
+    const exec = adapter.buildCliInvocation(row, 'prompt', opts);
+    expect.soft(app.codexAppServer?.effort).toBe('low');
+    expect.soft(exec.args).toContain('model_reasoning_effort="low"');
+    expect([...codexExecFallbackSpec(app)!.args, 'prompt']).toEqual(exec.args);
   });
 
   it.each([
