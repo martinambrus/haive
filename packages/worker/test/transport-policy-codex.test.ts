@@ -61,6 +61,54 @@ const delivered = (spec: CliCommandSpec) => ({
 const WEB = 'web_search="disabled"';
 
 describe('control 1: full policy on exec and app-server', () => {
+  it.each(['-c model_reasoning_effort="high"', '--effort high', '--effort=high'])(
+    'accepts a stored effort matching the pin: %s',
+    (arg) => {
+      for (const cliVersion of ['0.180.0', '0.154.0']) {
+        const row = provider({ cliVersion, cliArgs: [arg] });
+        const app = appSpec(row);
+        for (const spec of [execSpec(row), app, codexExecFallbackSpec(app)!]) {
+          expect(verifyDeliveredPolicy(spec.transportPolicy!, delivered(spec))).toMatchObject({
+            enforcement: 'verified',
+            effort: 'high',
+          });
+        }
+      }
+    },
+  );
+
+  it.each(['-c model_reasoning_effort="low"', '--effort low'])(
+    'still refuses a conflicting stored effort beside a matching one: %s',
+    (arg) => {
+      const row = provider({ cliVersion: '0.180.0', cliArgs: [arg, '--effort high'] });
+      for (const build of [execSpec, appSpec]) {
+        expect(() => build(row)).toThrow(expect.objectContaining({ code: 'raw-override' }));
+      }
+    },
+  );
+
+  it('verifies --effort and rejects a second effort source on modern exec', () => {
+    const row = provider({ cliVersion: '0.180.0' });
+    for (const spec of [execSpec(row), codexExecFallbackSpec(appSpec(row))!]) {
+      expect(spec.args).toContain('--effort');
+      expect(verifyDeliveredPolicy(spec.transportPolicy!, delivered(spec))).toMatchObject({
+        enforcement: 'verified',
+        effort: 'high',
+      });
+      for (const extra of [
+        ['--effort', 'low'],
+        ['-c', 'model_reasoning_effort="low"'],
+      ]) {
+        expect(() =>
+          verifyDeliveredPolicy(spec.transportPolicy!, {
+            ...delivered(spec),
+            args: [...extra, ...spec.args],
+          }),
+        ).toThrow(TransportPolicyRefusal);
+      }
+    }
+  });
+
   it('stamps and verifies the exec form', () => {
     const spec = execSpec();
     expect(spec.transportPolicy?.transport).toBe('codex-exec');

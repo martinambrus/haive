@@ -1,3 +1,4 @@
+import { STATUS_CODES } from 'node:http';
 import type { CliAuthStatus } from '@haive/shared';
 import type { CliCommandSpec, CliProviderName, CliProviderRecord } from './types.js';
 import { providerPlainEnv } from '../secrets/provider-secrets.js';
@@ -125,7 +126,110 @@ const FRIENDLY_MESSAGES: Record<CliAuthStatus, string> = {
   unknown: 'auth status unknown',
 };
 
-export function classifyAuthProbeOutput(result: AuthProbeExecResult): AuthProbeClassification {
+export const AUTH_PROBE_MESSAGE_LIMIT = 300;
+
+// A bare number can be a stack frame or port. Require a status prefix or a reason phrase.
+function hasHttpFailure(text: string): boolean {
+  if (/\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?)[: ]+[45]\d\d\b/i.test(text)) return true;
+  for (const match of text.matchAll(/\b([45]\d\d) /g)) {
+    const phrase = STATUS_CODES[Number(match[1])];
+    const start = match.index + match[0].length;
+    if (phrase && text.slice(start, start + phrase.length).toLowerCase() === phrase.toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Tracing levels are uppercase. A plain "Error:" starts a diagnostic.
+const CODEX_LOG_LEVEL =
+  /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+)?(TRACE|DEBUG|INFO|WARN|ERROR)\b/;
+
+// Codex writes startup warnings to stderr and its refusal as a JSONL event on stdout.
+// Read only the diagnostic field, never an item payload or the whole event.
+function codexProbeMessage(result: AuthProbeExecResult): string {
+  let fallback = '';
+  let structuredError = '';
+  let error = '';
+  for (const stream of [result.stderr, result.stdout]) {
+    const lines: string[] = [];
+    let plainFailure: number | undefined;
+    let logFailure: number | undefined;
+    let status = -1;
+    for (const line of stream.split(/\r?\n/)) {
+      let text = line.trim();
+      const structured = text.startsWith('{');
+      let isErrorEvent = false;
+      if (structured) {
+        try {
+          const event = JSON.parse(text) as {
+            type?: string;
+            error?: { message?: unknown };
+            message?: unknown;
+          };
+          const message = event.error?.message ?? event.message;
+          if (typeof message !== 'string' || !message.trim()) continue;
+          text = message.trim();
+          isErrorEvent = !!event.error || event.type === 'error' || event.type === 'turn.failed';
+        } catch {
+          continue;
+        }
+      }
+      if (
+        /^Reading additional input from stdin/i.test(text) ||
+        (/deprecated/i.test(text) && /-c\b|--config|model_reasoning_effort/i.test(text))
+      )
+        continue;
+      if (hasHttpFailure(text)) status = lines.length;
+      else if (isErrorEvent) structuredError = text;
+      else if (/error\b|\b(failed|refused|rejected)\b/i.test(text)) {
+        const level = CODEX_LOG_LEVEL.exec(text)?.[1];
+        if (!level) plainFailure ??= lines.length;
+        else if (level === 'ERROR') logFailure ??= lines.length;
+      }
+      lines.push(structured ? text : line);
+    }
+    if (status >= 0) return lines.slice(status).join('\n').trim();
+    const failure = plainFailure ?? logFailure;
+    if (failure !== undefined) error ||= lines.slice(failure).join('\n').trim();
+    fallback ||= lines.join('\n').trim();
+  }
+  return structuredError || error || fallback || `exit ${result.exitCode}`;
+}
+
+function redactProbeMessage(message: string, secrets: readonly string[]): string {
+  // The Test result also becomes persisted provider health. Scrub before clipping.
+  for (const secret of secrets) {
+    if (secret) message = message.replaceAll(secret, '[redacted]');
+  }
+  return (
+    message
+      .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+      // A quote in userinfo must not split the authority and expose the rest of a password.
+      .replace(/https?:\/\/(?:[^\s/?#<>]*@)?[^\s"<>]+/gi, (link) => {
+        const url = URL.parse(link);
+        if (!url || url.username || url.password || url.hash.includes('=')) return '[url]';
+        for (const value of url.searchParams.values()) {
+          // A bare query token parses as a name with an empty value.
+          if (value !== '[redacted]') return '[url]';
+        }
+        return link;
+      })
+  );
+}
+
+export function classifyAuthProbeOutput(
+  result: AuthProbeExecResult,
+  {
+    providerName,
+    messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
+    secrets = [],
+  }: {
+    providerName?: CliProviderName;
+    messageLimit?: number;
+    secrets?: readonly string[];
+  } = {},
+): AuthProbeClassification {
   if (result.timedOut) {
     return { status: 'timeout', message: FRIENDLY_MESSAGES.timeout };
   }
@@ -146,10 +250,13 @@ export function classifyAuthProbeOutput(result: AuthProbeExecResult): AuthProbeC
     return { status: 'ok', message: FRIENDLY_MESSAGES.ok };
   }
 
-  const tail = result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
+  const message =
+    providerName === 'codex'
+      ? codexProbeMessage(result)
+      : result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
   return {
     status: 'unknown_error',
-    message: tail.slice(0, 300),
+    message: redactProbeMessage(message, secrets).slice(0, messageLimit),
   };
 }
 
@@ -193,10 +300,17 @@ export function isAuthProbeSupported(name: CliProviderName): boolean {
 export function buildGatewayProbeCommand(
   adapter: BaseCliAdapter,
   provider: CliProviderRecord,
+  versionDetail?: string,
 ): CliCommandSpec | null {
   if (provider.name !== 'codex') return null;
   if (codexGatewayUrl(provider, providerPlainEnv(provider)) === null) return null;
-  return adapter.buildCliInvocation(provider, AUTH_PROBE_PROMPT, { effortLevel: 'low' });
+  // The Test just ran --version, even for an unpinned or cached image.
+  const installed = versionDetail?.match(/^codex-cli (\d+\.\d+\.\d+)$/m)?.[1];
+  return adapter.buildCliInvocation(
+    installed ? { ...provider, cliVersion: installed } : provider,
+    AUTH_PROBE_PROMPT,
+    { effortLevel: 'low' },
+  );
 }
 
 export function buildAuthProbeCommand(

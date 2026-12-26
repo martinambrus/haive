@@ -99,6 +99,89 @@ describe('codex stored model parity', () => {
     expect(spec.codexAppServer?.effort).toBe(expected);
   });
 
+  it.each([
+    { cliArgs: ['--effort', 'medium'], expected: 'medium' },
+    { cliArgs: ['--effort=medium', '-c model_reasoning_effort="low"'], expected: 'low' },
+    { cliArgs: ['-c model_reasoning_effort=low', '--effort high'], expected: 'high' },
+  ])('delivers one stored effort on both transports: $cliArgs', ({ cliArgs, expected }) => {
+    const adapter = new CodexAdapter();
+    for (const cliVersion of ['0.180.0', '0.154.0']) {
+      const row = provider({ cliVersion, cliArgs });
+      for (const effortLevel of ['stale-level', 'xhigh']) {
+        const level = effortLevel === 'xhigh' ? effortLevel : expected;
+        const app = adapter.buildCliInvocation(row, 'prompt', { steeringMode: true, effortLevel });
+        const exec = adapter.buildCliInvocation(row, 'prompt', { effortLevel });
+        expect(app.codexAppServer?.effort).toBe(level);
+        expect(app.args.join(' ')).not.toMatch(/--effort|model_reasoning_effort/);
+        expect([...codexExecFallbackSpec(app)!.args, 'prompt']).toEqual(exec.args);
+        const flags = exec.args.filter((arg) => /^(--effort|model_reasoning_effort)/.test(arg));
+        if (cliVersion === '0.180.0') {
+          expect(flags).toEqual(['--effort']);
+          expect(exec.args[exec.args.indexOf('--effort') + 1]).toBe(level);
+        } else {
+          expect(flags).toEqual([`model_reasoning_effort="${level}"`]);
+        }
+      }
+    }
+  });
+
+  it.each([
+    { cliArgs: ['--effort', '--search'] },
+    { cliArgs: ['--search', '--effort'] },
+    { cliArgs: ['--effort=', '--search'] },
+    { cliArgs: ['-c', 'model_reasoning_effort="low', '--search'] },
+    { cliArgs: ["-c model_reasoning_effort='low", '--search'] },
+  ])('drops malformed stored effort and preserves other flags: $cliArgs', ({ cliArgs }) => {
+    const adapter = new CodexAdapter();
+    const row = provider({ cliVersion: '0.180.0', cliArgs });
+    for (const steeringMode of [false, true]) {
+      const opts = { steeringMode, effortLevel: 'high' };
+      const clean = { ...row, cliArgs: ['--search'] };
+      expect(adapter.buildCliInvocation(row, 'prompt', opts)).toEqual(
+        adapter.buildCliInvocation(clean, 'prompt', opts),
+      );
+    }
+  });
+
+  it.each(['0.180.0', '0.181.0', '1.0.0'])(
+    'uses --effort on %s for exec and fallback',
+    (cliVersion) => {
+      const adapter = new CodexAdapter();
+      const row = provider({
+        cliVersion,
+        cliArgs: ['-c model_reasoning_effort="low"', '-c', 'other=true'],
+      });
+      for (const [effortLevel, expected] of [
+        ['stale-level', 'low'],
+        ['high', 'high'],
+      ] as const) {
+        const app = adapter.buildCliInvocation(row, 'prompt', { steeringMode: true, effortLevel });
+        const exec = adapter.buildCliInvocation(row, 'prompt', { effortLevel });
+        expect(app.codexAppServer?.effort).toBe(expected);
+        expect(app.args).not.toContain('--effort');
+        expect(
+          exec.args.slice(exec.args.indexOf('--effort'), exec.args.indexOf('--effort') + 2),
+        ).toEqual(['--effort', expected]);
+        expect([...codexExecFallbackSpec(app)!.args, 'prompt']).toEqual(exec.args);
+        for (const args of [app.args, exec.args]) {
+          expect(args.join(' ')).not.toContain('model_reasoning_effort');
+          expect(args).toContain('other=true');
+        }
+      }
+    },
+  );
+
+  it.each(['0.149.1', '0.179.0', null, 'latest'])(
+    'keeps compatible effort for %s',
+    (cliVersion) => {
+      const spec = new CodexAdapter().buildCliInvocation(provider({ cliVersion }), 'prompt', {
+        effortLevel: 'high',
+      });
+      expect(spec.args).toContain('model_reasoning_effort="high"');
+      expect(spec.args).not.toContain('--effort');
+    },
+  );
+
   it('Haive effort overrides stored effort on both transports', () => {
     const spec = new CodexAdapter().buildCliInvocation(
       provider({ cliArgs: ['-c', 'model_reasoning_effort="low"'] }),

@@ -90,6 +90,7 @@ import {
 import {
   deleteLoginTokenFromSet,
   isSetLoginSecret,
+  loginTokenExcluded,
   seedJoinerFromSet,
   writeLoginTokenToSet,
 } from '../lib/cli-login-secret.js';
@@ -1690,7 +1691,7 @@ cliProviderRoutes.get('/:providerId/secrets', async (c) => {
   const userId = c.get('userId');
   const providerId = c.req.param('providerId');
   const db = getDb();
-  await loadOwnedProvider(db, userId, providerId);
+  const provider = await loadOwnedProvider(db, userId, providerId);
 
   const rows = await db.query.cliProviderSecrets.findMany({
     where: eq(schema.cliProviderSecrets.providerId, providerId),
@@ -1707,7 +1708,10 @@ cliProviderRoutes.get('/:providerId/secrets', async (c) => {
   const secrets = rows
     .filter((row) => !isEmptyEnvelope(row.encryptedValue))
     .map(({ encryptedValue: _value, ...metadata }) => metadata);
-  return c.json({ secrets });
+  const excluded =
+    !secrets.some((s) => isSetLoginSecret(provider.name, s.secretName)) &&
+    (await loginTokenExcluded(db, provider));
+  return c.json({ secrets, ...(excluded ? { loginTokenExcluded: true } : {}) });
 });
 
 cliProviderRoutes.post('/:providerId/secrets', async (c) => {

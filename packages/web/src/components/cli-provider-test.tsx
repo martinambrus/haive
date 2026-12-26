@@ -167,6 +167,7 @@ export function CliProviderTest({
               label="CLI path"
               res={result.cli}
               providerName={providerName}
+              authMode={rowAuthMode}
               onLogin={handleLogin}
               loginBlockMessage={loginBlockMessage}
             />
@@ -181,18 +182,21 @@ function PathResultRow({
   label,
   res,
   providerName,
+  authMode,
   onLogin,
   loginBlockMessage,
 }: {
   label: string;
   res: CliProbePathResult;
   providerName: CliProviderName;
+  authMode: CliAuthMode;
   onLogin: () => void;
   loginBlockMessage?: string | null;
 }) {
   const loginPrompt =
     !res.ok &&
     res.authStatus &&
+    authMode !== 'api_key' &&
     CLI_LOGIN_PROVIDERS.includes(providerName) &&
     LOGIN_RECOVERABLE.includes(res.authStatus);
   return (
@@ -225,7 +229,7 @@ function PathResultRow({
         </p>
       ) : (
         <>
-          {res.authMessage && (
+          {res.authMessage && res.authMessage !== res.error && (
             <p className="mt-2 text-xs text-neutral-400">
               <span className="font-semibold text-neutral-300">auth:</span> {res.authMessage}
             </p>

@@ -35,6 +35,7 @@ const docker = vi.hoisted(() => {
       }
       runs.push(...(opts?.mounts ?? []));
       if (opts) commands.push({ cmd: opts.cmd, env: opts.env });
+      if (opts?.cmd.includes('--version')) return { ...done, stdout: 'codex-cli 0.180.0' };
       if (opts?.cmd.includes('exec')) return { ...answer, durationMs: 1, timedOut: false };
       const reads = opts?.cmd[2]?.includes('cat "/vol/') && holders.has(opts.mounts![0]!.source);
       const stdout = reads ? '{}' : '';
@@ -252,7 +253,21 @@ describe('using the stored login', () => {
     expect(await test()).toMatchObject({ ok: true, authStatus: 'ok' });
     const asked = docker.commands.at(-1)!;
     expect(asked.cmd).toEqual(expect.arrayContaining(['exec', 'model_provider="haive_gateway"']));
+    expect(
+      asked.cmd.slice(asked.cmd.indexOf('--effort'), asked.cmd.indexOf('--effort') + 2),
+    ).toEqual(['--effort', 'low']);
     expect(asked.env?.OPENAI_API_KEY).toBe(secrets.OPENAI_API_KEY);
+    Object.assign(docker.answer, {
+      exitCode: 1,
+      stderr: 'Reading additional input from stdin...',
+      stdout: JSON.stringify({
+        type: 'error',
+        message: `HTTP 502 Bad Gateway ${secrets.OPENAI_API_KEY}`,
+      }),
+    });
+    const refused = await test();
+    expect(refused.error).toContain('HTTP 502 Bad Gateway');
+    expect(JSON.stringify(refused).includes(secrets.OPENAI_API_KEY)).toBe(false);
     Object.assign(docker.answer, { exitCode: 1, stderr: 'unexpected status 401 Unauthorized' });
     expect(await test()).toMatchObject({ ok: false, authStatus: 'auth_expired' });
   });

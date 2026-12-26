@@ -1315,9 +1315,9 @@ Only an explicitly successful authenticated result can promote the candidate. Th
 that the login socket is still open before promotion and across the transaction's awaited writes;
 a close observed before the final check rolls back the credential, health and audit together.
 Failure, an unknown/missing result, a thrown probe, session revocation or timeout preserves the
-previous credential and profile. Successful promotion updates encrypted storage, legacy-env
-cleanup, active auth health and the audit of every row of the login's set (below) in one transaction,
-then requests the usage tick.
+previous credential and profile. For each token recipient in the login's set (below), promotion
+stores the encrypted token, cleans up legacy env, updates auth health and records the audit event.
+The transaction advances the whole set's generation. After commit the API requests the usage tick.
 
 For a captured Claude token, wire `auth-success` is sent only after promotion commits, immediately
 before `saved`. The browser uses that event as proof the credential is durable when recovering a
@@ -1330,19 +1330,19 @@ is already stored.
 **A Claude login belongs to its row set.** The rows that share a login are those of one user, CLI and
 auth mode with `isolate_auth` off; a row with it on is a set of one (`cliAuthSetWhere`, beside
 `cliAuthScope` in `@haive/shared/cli-auth-state`: the set is the namespace the auth lock is keyed on).
-The Claude login is a token stored on each row, and a run reads its own row's copy, so a login writes
-it to every row of the set. Inside the promotion transaction `lockLoginSet` (`@haive/shared`) locks the
-set's rows in id order, before any of their secrets; each row in turn gets its strict
-`cli_provider.secret.set` audit, the secret upsert and the legacy-env cleanup; then one update gives all
-of them one new `auth_generation`, status `ok` and a later check stamp. A login through any row
+A run reads its own row's token. Log in writes the token to the clicked row and to siblings that
+send it only to Anthropic or to destinations the clicked row uses. Inside the promotion transaction `lockLoginSet` (`@haive/shared`) locks the
+set's rows in id order, before any of their secrets. Only recipients get the strict
+`cli_provider.secret.set` audit, the secret upsert, legacy-env cleanup, status `ok` and a later
+check stamp. All members get the same new `auth_generation`. A login through any row
 therefore supersedes a sign-out queued from any row of the set. When no volume failed, the sign-out job
 deletes the login token, the usage token and the usage snapshot of every row of the set and resets their
 status, in one transaction that reads the set once, so a row that joined while the volumes were being
 removed is deleted and reset with the rest; a volume that could not be removed leaves all of them as
 they were, and a retry finishes. Its
 supersede check reads the
-clicked row's generation alone, which is enough because the api writers of a login token all write the
-whole set and a row that joins one takes the set's generation (the boot copy of legacy environment
+clicked row's generation alone, which is enough because the API advances the whole set's generation
+even when only some rows receive the token. A joining row copies its token source's generation (the boot copy of legacy environment
 values writes the row it finds and advances no other). A manual login-secret POST, a settings
 save that types the token and a create that types it do so in one transaction under the set's lock (`writeLoginTokenToSet`, `api/src/lib/cli-login-secret.ts`):
 the transaction's first lock on any provider row is `lockLoginSet` over every row it will touch, the clicked
@@ -1352,10 +1352,11 @@ in id order without the auth lock, so a writer that held one row while it waited
 deadlock with it; a create inserts its own row first, which is invisible to other transactions until commit.
 A task insert that names two different providers takes both key-share locks in id order just before the insert,
 since its two foreign-key checks would take them in constraint order.
-The clicked or created row keeps the write and audit event it always had, each sibling gets the token and its
+The clicked or created row keeps the write and audit event it always had. A sibling gets the token only
+if the row where it was entered uses all of that sibling's destinations. Each recipient gets its
 own strict `cli_provider.secret.set` event (`source` `manual` or `environment`, `viaProviderId`, `setSize`),
-and every row written gets one new `auth_generation`. A write made on a sibling between the click and the run
-therefore supersedes the sign-out, and the new token survives on every row. A settings save locks and writes
+and every member of the set gets the same new `auth_generation`. A write on a sibling between the click and the run
+therefore supersedes the sign-out, and the new token survives on each recipient. A settings save locks and writes
 the set the row has after its own update plus the clicked row, so a row that stops being isolated is locked
 with its new set. The manual DELETE of the token removes it from every row of the set
 that holds it (404 only when none does), records `cli_provider.secret.delete` on each row it removed it
@@ -1367,7 +1368,7 @@ sibling's `envVars` (a secret overrides the environment at run time).
 `credentialRepairedAt` skips claude-code rows, since a login's `ok` is not a repair of the usage
 connection. A row already in a set that nobody has logged in or signed out through since this rule began keeps its own token
 and status; the first login, pasted or typed token, sign-out or manual delete through any row of its set
-overwrites (login, paste, typed token) or deletes (sign-out, delete) the stored login of every row in it. Switching to another account goes through Sign out
+overwrites the stored login only on recipients (login, paste, typed token) or deletes it across the set (sign-out, delete). Switching to another account goes through Sign out
 first: a login alone does not change what a usage connection meters (it cannot tell which account it
 belongs to), and only a sign-out removes the usage grants of the set.
 
@@ -1379,8 +1380,9 @@ provider row, over the set and the joining row, in id order (a create or a clone
 which is invisible until commit), under the set's auth lock: a create and a clone wait for it at most
 `CLI_AUTH_JOIN_WAIT_MS` before the 409 `cli_auth_busy`, and a settings save holds both of its scopes as
 before and refuses, before it writes or seeds, a row whose scope moved between its read and the lock.
-`seedJoinerFromSet` (`api/src/lib/cli-login-secret.ts`) then copies, from the other row that holds the
-token with the newest secret `updated_at` (tie: smallest id), its token ciphertext, `auth_status`,
+`seedJoinerFromSet` (`api/src/lib/cli-login-secret.ts`) considers only other token holders that send
+to every destination the joining row uses. From the one with the newest secret `updated_at` (tie: smallest id)
+it copies the token ciphertext, `auth_status`,
 `auth_message`, check stamp (read through text, so its microseconds survive) and `auth_generation`, and
 records one strict `cli_provider.secret.set` event on the joining row (`source` `join`, `viaProviderId`
 the row it copied from, `setSize`) in the same transaction. The set's login replaces a token

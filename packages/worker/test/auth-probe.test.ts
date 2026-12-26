@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  AUTH_PROBE_MESSAGE_LIMIT,
   buildAuthProbeCommand,
   CliAuthProbeUnsupportedError,
   classifyAuthProbeOutput,
@@ -123,6 +125,200 @@ describe('classifyAuthProbeOutput', () => {
       timedOut: true,
     });
     expect(result.status).toBe('timeout');
+  });
+
+  it('keeps the Node crash above frames and port numbers on Codex', () => {
+    const stderr =
+      "TypeError: Cannot read properties of undefined (reading 'model')\n    at run (/dist/index.js:453:11)\n    at connect (localhost:443)";
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(stderr);
+  });
+
+  it('ranks Codex HTTP status above structured errors and structured errors above logs', () => {
+    const log = 'ERROR codex_core::skills: failed to load skill';
+    const message = 'The model does not exist';
+    const event = JSON.stringify({ type: 'turn.failed', error: { message } });
+    const status = 'HTTP 502 Bad Gateway';
+    for (const [stderr, stdout, expected] of [
+      [log, event, message],
+      [event, log, message],
+      [event, status, status],
+      [status, event, status],
+    ] as const) {
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 }, { providerName: 'codex' }).message,
+      ).toBe(expected);
+    }
+  });
+
+  it('starts the capped Codex message at the error after a long warning', () => {
+    const error = 'Error: model not supported';
+    const stderr = 'WARN failed to refresh models'.padEnd(280, '.') + '\n' + error;
+    const result = classifyAuthProbeOutput(
+      { stderr, stdout: '', exitCode: 1 },
+      { providerName: 'codex', messageLimit: error.length },
+    );
+    expect(result.message).toBe(error);
+  });
+
+  it.each([
+    'Error: could not load config.toml\n  TOML parse error at line 3, column 5',
+    'Error: failed to initialize model provider\nCaused by:\n  0: missing field `base_url`\n  1: config error',
+    'Error: model not supported\n2026-12-26T00:00:00.1Z  WARN failed to flush rollout',
+    'Error: model not supported\n2026-12-26T00:00:00.1Z ERROR failed to shut down',
+    'Error: model not supported\nIf this error persists, contact your administrator',
+  ])('keeps the first Codex error and its following lines in %s', (stderr) => {
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(stderr);
+  });
+
+  it('keeps the first Codex error on stderr when stdout reports a cleanup failure', () => {
+    const stderr = 'Error: model not supported';
+    expect(
+      classifyAuthProbeOutput(
+        { stderr, stdout: 'cleanup failed', exitCode: 1 },
+        { providerName: 'codex' },
+      ).message,
+    ).toBe(stderr);
+  });
+
+  it('prefers a plain Codex error to earlier timestamped logs', () => {
+    const error = 'Error: model not supported';
+    const stderr = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR']
+      .map((level) => `2026-12-26T00:00:00.1Z  ${level} failed to load skill`)
+      .concat(error)
+      .join('\n');
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(error);
+  });
+
+  it('starts at the first ERROR log when Codex has no plain error', () => {
+    const logs = '2026-12-26T00:00:00Z ERROR model not supported\nERROR failed to shut down';
+    const stderr = `DEBUG failed to load skill\n${logs}`;
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(logs);
+  });
+
+  it('reads nested Codex errors without copying other event fields', () => {
+    const stdout = JSON.stringify({
+      type: 'error',
+      error: { message: 'model not found' },
+      detail: 'ignored',
+    });
+    expect(
+      classifyAuthProbeOutput({ stderr: 'startup', stdout, exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe('model not found');
+  });
+
+  it.each(['HTTP 502', 'status 502', '502 Bad Gateway'])(
+    'keeps the refusal and following lines for %s',
+    (status) => {
+      const refusal = `${status}\n  Try another model on port 443`;
+      const stderr = `Warning: startup failed\n${refusal}`;
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+          .message,
+      ).toBe(refusal);
+    },
+  );
+
+  it('keeps the original trimmed stderr or stdout for other providers', () => {
+    const text =
+      'Reading additional input from stdin...\n  Failure\nSee https://help.example/guide';
+    const stdout = '{"type":"error","error":{"message":"model not found"}}';
+    for (const stderr of [`  ${text}\n`, ' ']) {
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 }, { providerName: 'gemini' })
+          .message,
+      ).toBe(stderr.trim() || stdout);
+    }
+  });
+
+  it.each([
+    'https://example.test/cb#access_token=TOKEN',
+    'https://example.test/cb#other=TOKEN',
+    'https://example.test/?TOKEN',
+    'https://user:pa"TOKEN@example.test/help',
+  ])('masks unknown URL credentials in %s', (template) => {
+    const key = randomBytes(16).toString('hex');
+    const stderr = `See ${template.replace('TOKEN', key)} for details`;
+    expect(classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }).message).toBe(
+      'See [url] for details',
+    );
+  });
+
+  it('keeps help links and masks URL credentials and known secrets before clipping', () => {
+    const key = randomBytes(16).toString('hex');
+    const stderr = `See https://example.test/help https://user:${key}@example.test https://example.test/?key=${key} https://example.test/${key}`;
+    const result = classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { secrets: [key] });
+    expect(result.message).toBe(
+      'See https://example.test/help [url] https://example.test/?key=[redacted] https://example.test/[redacted]',
+    );
+  });
+
+  it('prefers the gateway refusal to codex startup chatter on either stream', () => {
+    const chatter = 'Warning: -c is deprecated\nReading additional input from stdin...';
+    const message = 'unexpected status 502 Bad Gateway';
+    for (const [stderr, stdout] of [
+      [chatter, JSON.stringify({ type: 'turn.failed', error: { message } })],
+      [chatter + '\n' + message, ''],
+      [chatter, message],
+    ] as const) {
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 }, { providerName: 'codex' }),
+      ).toEqual({
+        status: 'unknown_error',
+        message,
+      });
+    }
+  });
+
+  it('keeps a refusal about a deprecated model', () => {
+    const stderr = 'HTTP 400: model deprecated';
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(stderr);
+  });
+
+  it('keeps bearer credentials, URLs and non-error JSONL fields out of the message', () => {
+    const key = randomBytes(16).toString('hex');
+    const stdout = [
+      JSON.stringify({ type: 'item.completed', item: { text: key } }),
+      JSON.stringify({
+        type: 'error',
+        message: `HTTP 400 Bearer ${key} https://example.test/?token=${key}`,
+        detail: key,
+      }),
+    ].join('\n');
+    const result = classifyAuthProbeOutput(
+      { stderr: '', stdout, exitCode: 1 },
+      { providerName: 'codex' },
+    );
+    expect(result.message).toBe('HTTP 400 Bearer [redacted] [url]');
+  });
+
+  it('clips the selected error to the injected limit', () => {
+    expect(AUTH_PROBE_MESSAGE_LIMIT).toBe(300);
+    expect(
+      classifyAuthProbeOutput(
+        {
+          stderr: 'Reading additional input from stdin...',
+          stdout: 'Error: model unavailable',
+          exitCode: 1,
+        },
+        { providerName: 'codex', messageLimit: 12 },
+      ).message,
+    ).toBe('Error: model');
   });
 
   it('falls back to unknown_error for unrecognised failures', () => {

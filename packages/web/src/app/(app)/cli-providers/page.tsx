@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type CliAuthMode,
   type CliAuthStatus,
   type CliProbePathResult,
   type CliProbeResult,
@@ -36,6 +37,7 @@ import {
 } from '@/components/ui';
 import { ActionMenu } from '@/components/action-menu';
 import { LOGIN_SET_NOTE } from '@/components/claude-usage-auth';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { CliUpgradeAll } from '@/components/cli-upgrade-all';
 import { cliUpgradeLatest, groupUpgradable } from '@/components/cli-upgrade-selection';
 import { IMAGE_BUILD_POLL_MS, anyImageBuilding, cliImageBuild } from '@/lib/cli-image-build';
@@ -591,7 +593,7 @@ export default function CliProvidersPage() {
           <section className="flex flex-col gap-4">
             <h2 className="text-lg font-semibold text-neutral-100">Configured</h2>
             {providers.some((p) => p.name === 'claude-code') && (
-              <p className="text-sm text-neutral-400">{LOGIN_SET_NOTE}</p>
+              <InlineMarkdown className="text-sm text-neutral-400" body={LOGIN_SET_NOTE} />
             )}
             <CliUpgradeAll
               groups={upgradeGroups}
@@ -838,6 +840,7 @@ export default function CliProvidersPage() {
                               label="CLI"
                               res={testState.result.cli}
                               providerName={p.name}
+                              authMode={p.authMode}
                               onLogin={() => handleLogin(p)}
                               loginBlockMessage={image?.reason}
                             />
@@ -847,6 +850,7 @@ export default function CliProvidersPage() {
                               label="API"
                               res={testState.result.api}
                               providerName={p.name}
+                              authMode={p.authMode}
                               onLogin={() => handleLogin(p)}
                               loginBlockMessage={image?.reason}
                             />
@@ -968,18 +972,21 @@ function TestPathLine({
   label,
   res,
   providerName,
+  authMode,
   onLogin,
   loginBlockMessage,
 }: {
   label: string;
   res: CliProbePathResult;
   providerName: CliProviderName;
+  authMode: CliAuthMode;
   onLogin: () => void;
   loginBlockMessage?: string;
 }) {
   const loginPrompt =
     !res.ok &&
     res.authStatus &&
+    authMode !== 'api_key' &&
     CLI_LOGIN_PROVIDERS.includes(providerName) &&
     LOGIN_RECOVERABLE.includes(res.authStatus);
   return (

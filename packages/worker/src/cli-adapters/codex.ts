@@ -1,4 +1,9 @@
-import { CODEX_AUTO_COMPACT, configArgValue, normalizeCliArgsArray } from '@haive/shared';
+import {
+  CODEX_AUTO_COMPACT,
+  configArgValue,
+  isCliVersionBelow,
+  normalizeCliArgsArray,
+} from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
 import type {
   CliCommandSpec,
@@ -10,9 +15,11 @@ import type {
 import { deliverPrompt } from './prompt-delivery.js';
 import { isCodexAppServerSupported } from './codex-app-server-verdict.js';
 import {
+  codexEffortGroup,
   CODEX_WEB_SEARCH_DISABLED,
   CODEX_WEB_SEARCH_KEY,
   type ResolvedTransportPolicy,
+  TransportPolicyRefusal,
 } from './transport-policy.js';
 
 // Mirrors shared/catalog's CODEX_EFFORT_SCALE. Duplicated here because the
@@ -104,6 +111,30 @@ function codexGatewayArgs(url: string | null, keyEnv: string): string[] {
   ].flatMap((setting) => ['-c', setting]);
 }
 
+// Verified by `codex exec --help`. Unpinned images can still contain an older binary.
+const CODEX_EFFORT_FLAG_VERSION = '0.180.0';
+
+function supportsEffortFlag(version: string | null): boolean {
+  return (
+    !!version &&
+    /^\d+\.\d+\.\d+$/.test(version) &&
+    !isCliVersionBelow(version, CODEX_EFFORT_FLAG_VERSION)
+  );
+}
+
+function configEffort(raw: string): string | null {
+  if (raw.startsWith('"')) {
+    try {
+      const value: unknown = JSON.parse(raw);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  if (raw.startsWith("'")) return raw.endsWith("'") ? raw.slice(1, -1) : null;
+  return raw.trim();
+}
+
 export class CodexAdapter extends BaseCliAdapter {
   readonly providerName = 'codex' as const;
   readonly defaultExecutable = 'codex';
@@ -146,12 +177,19 @@ export class CodexAdapter extends BaseCliAdapter {
     opts: InvokeOpts,
   ): CliCommandSpec {
     // Both forms resolve first, so a refusal fires before any spec exists.
-    const execPolicy = this.resolvePolicy('codex-exec', opts);
+    const useFlag = supportsEffortFlag(provider.cliVersion);
+    const execPolicy = this.resolvePolicy('codex-exec', opts, undefined, useFlag);
     const appPolicy = opts.steeringMode ? this.resolvePolicy('codex-app-server', opts) : null;
     const effort = execPolicy?.effort ?? this.resolveEffortLevel(provider, opts);
     const env = this.mergedEnv(provider, opts);
     const gateway = codexGatewayArgs(codexGatewayUrl(provider, env), this.apiKeyEnvName);
-    const turn = this.resolveTurnSettings(provider, effort, execPolicy);
+    const { cliArgs, ...turn } = this.resolveTurnSettings(
+      provider,
+      effort,
+      appPolicy ?? execPolicy,
+    );
+    provider = { ...provider, cliArgs };
+    const execArgs = this.execBaseArgs(provider, turn, gateway, execPolicy, useFlag);
     if (opts.steeringMode) {
       return {
         command: this.resolveExecutable(provider),
@@ -169,10 +207,7 @@ export class CodexAdapter extends BaseCliAdapter {
         codexAppServer: {
           prompt,
           ...turn,
-          execArgs: this.mergedArgs(
-            provider,
-            this.execBaseArgs(provider, effort, gateway, execPolicy),
-          ),
+          execArgs: this.mergedArgs(provider, execArgs),
           ...(execPolicy ? { execTransportPolicy: execPolicy.stamp } : {}),
         },
         ...(appPolicy ? { transportPolicy: appPolicy.stamp } : {}),
@@ -185,10 +220,7 @@ export class CodexAdapter extends BaseCliAdapter {
     return {
       command: this.resolveExecutable(provider),
       autoCompactLever: this.autoCompactWindow,
-      args: this.mergedArgs(provider, [
-        ...this.execBaseArgs(provider, effort, gateway, execPolicy),
-        ...delivery.argv,
-      ]),
+      args: this.mergedArgs(provider, [...execArgs, ...delivery.argv]),
       ...(delivery.stdinPrompt ? { stdinPrompt: delivery.stdinPrompt } : {}),
       env,
       cwd: opts.cwd,
@@ -203,34 +235,56 @@ export class CodexAdapter extends BaseCliAdapter {
     provider: CliProviderRecord,
     effort: string | null,
     policy: ResolvedTransportPolicy | null,
-  ): { model: string | null; effort: string | null } {
+  ): { model: string | null; effort: string | null; cliArgs: string[] } {
     const stored = normalizeCliArgsArray(provider.cliArgs ?? []);
+    const cliArgs: string[] = [];
     let storedModel: string | null = null;
+    let storedEffort: string | null = null;
     for (let i = 0; i < stored.length; i++) {
       const arg = stored[i]!;
-      if (arg === '--') break;
-      if (arg === '--model' || arg === '-m') storedModel = stored[++i] ?? null;
+      if (arg === '--') {
+        cliArgs.push(...stored.slice(i));
+        break;
+      }
+      // A missing effort value must not consume the next flag.
+      if (arg === '--effort' && (!stored[i + 1] || stored[i + 1]?.startsWith('-'))) continue;
+      const pair =
+        arg === '-c' ||
+        arg === '--config' ||
+        arg === '--effort' ||
+        arg === '--model' ||
+        arg === '-m';
+      const group = stored.slice(i, i + (pair ? 2 : 1));
+      if (pair) i++;
+      if (arg === '--model' || arg === '-m') storedModel = group[1] ?? null;
       else if (arg.startsWith('--model=')) storedModel = arg.slice('--model='.length);
       else if (arg.startsWith('-m') && arg.length > 2) storedModel = arg.slice(2).replace(/^=/, '');
-      else if (arg === '-c' || arg === '--config') i++;
-    }
-    // Config overrides survive on app-server argv, but an absent turn effort must not
-    // rely on the server applying that default. Keep exec's last config assignment.
-    let storedEffort: string | null = null;
-    const raw = configArgValue(stored, 'model_reasoning_effort');
-    if (raw?.startsWith('"')) {
-      try {
-        const value: unknown = JSON.parse(raw);
-        if (typeof value === 'string') storedEffort = value;
-      } catch {
-        // Leave malformed TOML to the CLI, as exec does.
+
+      // Both spellings set the same value. Consume each assignment once, with the last
+      // as the fallback, so exec and JSON-RPC never inherit a second source of effort.
+      let level: string | null | undefined;
+      if (arg === '--effort') level = group[1];
+      else if (arg.startsWith('--effort=')) level = arg.slice('--effort='.length);
+      else if (arg.startsWith('-c') || arg.startsWith('--config')) {
+        const raw = configArgValue(group, 'model_reasoning_effort');
+        if (raw !== undefined) level = configEffort(raw);
       }
-    } else if (raw?.startsWith("'") && raw.endsWith("'")) {
-      storedEffort = raw.slice(1, -1);
-    } else if (raw !== undefined && !raw.startsWith("'")) {
-      storedEffort = raw.trim();
+      if (level === undefined) {
+        cliArgs.push(...group);
+        continue;
+      }
+      if (!level) continue;
+      if (policy?.effort && level !== policy.effort) {
+        throw new TransportPolicyRefusal(
+          'raw-override',
+          policy.stamp.transport,
+          'stored effort conflicts with the policy',
+        );
+      }
+      storedEffort = level;
     }
     return {
+      cliArgs,
       model: policy?.model ?? provider.model ?? storedModel,
       effort: effort ?? storedEffort,
     };
@@ -240,19 +294,14 @@ export class CodexAdapter extends BaseCliAdapter {
    *  and for the app-server spec's fallback, so the two cannot drift. */
   private execBaseArgs(
     provider: CliProviderRecord,
-    effort: string | null,
+    turn: { model: string | null; effort: string | null },
     gateway: readonly string[],
-    policy: ResolvedTransportPolicy | null = null,
+    policy: ResolvedTransportPolicy | null,
+    useFlag: boolean,
   ): string[] {
-    // Codex expects reasoning effort as a `codex exec -c key=value` override,
-    // not as an environment variable. TOML string values require quotes, so
-    // we wrap the level (e.g. `model_reasoning_effort="high"`). Emitting
-    // nothing when neither Haive nor stored args select an effort keeps the CLI
-    // at its own configured default.
-    const turn = this.resolveTurnSettings(provider, effort, policy);
-    const reasoningArgs = turn.effort
-      ? ['-c', `model_reasoning_effort=${JSON.stringify(turn.effort)}`]
-      : [];
+    // Older builds need the quoted TOML assignment. With no effort, keep the CLI default.
+    const reasoning = turn.effort ? codexEffortGroup(turn.effort, useFlag) : null;
+    const reasoningArgs = reasoning ? [reasoning.flag, ...reasoning.values] : [];
     // Same contract as the effort override: emit nothing when the provider has
     // no model in the row or stored args, so the CLI keeps its own config. Until this
     // existed the stored model could not reach the run at all, which made the
