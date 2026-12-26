@@ -64,7 +64,7 @@ import {
   startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
 import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
-import { serializeBootError } from '../sandbox/boot-failure.js';
+import { ACCESS_FAILURE_REASON_MAX, serializeBootError } from '../sandbox/boot-failure.js';
 import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
 import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
 import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
@@ -175,9 +175,9 @@ describe('an app that fails to boot', () => {
     mode: 'none',
     bootFailure: { message },
   });
-  const reason = async (err: unknown) => {
+  const reason = async (err: unknown, needsDesktop = false) => {
     h.ensure.mockRejectedValue(err);
-    return (await ensureRuntimeForTask('task')).bootFailure!.message;
+    return (await ensureRuntimeForTask('task', { needsDesktop })).bootFailure!.message;
   };
 
   it('is a finished result with the reason, and is logged', async () => {
@@ -278,7 +278,12 @@ describe('an app that fails to boot', () => {
       expect(message).toContain(`.ddev/${name} at line 14, column 143`);
       expect(message).toContain('Nested mappings are not allowed in compact mappings');
       expect(message).toContain('Wrap the whole command in double quotes.');
-      expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
+
+      const vnc = await reason(ddevGuardFailure(finding), true);
+      expect(vnc).toContain(' at line 14, column 143: ');
+      expect(vnc).toContain('Wrap the whole command in double quotes.');
+      expect(Buffer.byteLength(vnc)).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
     },
   );
 
@@ -292,22 +297,22 @@ describe('an app that fails to boot', () => {
     const name = 'docker-compose.redis.yaml';
     const finding = findDdevYamlBreakage([{ name, content }])!;
     expect(finding.problem).toContain(cause);
-    const message = bootFailureReason(ddevGuardFailure(finding));
+    const message = bootFailureReason(ddevGuardFailure(finding), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain(`.ddev/${name} at line`);
     expect(message).toContain(cause.slice(0, 30));
     expect(message).toContain('Wrap the whole command in double quotes.');
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it('keeps the location and fix when both file and cause are oversized', () => {
     const name = `config.${'long-'.repeat(30)}local.yaml`;
     const content = `a: |${'r'.repeat(160)}\n  x`;
     const finding = findDdevYamlBreakage([{ name, content }])!;
-    const message = bootFailureReason(ddevGuardFailure(finding));
+    const message = bootFailureReason(ddevGuardFailure(finding), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain('.ddev/config.');
     expect(message).toContain(' at line 1, column 5: Block scalar');
     expect(message).toContain('Wrap the whole command in double quotes.');
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it('still keeps the fix when a YAML file name alone would crowd it out', async () => {
@@ -317,7 +322,7 @@ describe('an app that fails to boot', () => {
     expect(message).toContain('.ddev/config.');
     expect(message).toContain('line 1');
     expect(message).toContain('Wrap the whole command in double quotes.');
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it.each([
@@ -331,7 +336,7 @@ describe('an app that fails to boot', () => {
     expect(message).toContain(`.ddev/web-entrypoint.d/${name} at line 2`);
     expect(message).toContain(cause);
     expect(message).toContain(hint);
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it.each([
@@ -343,10 +348,10 @@ describe('an app that fails to boot', () => {
       webserverType: `${family}-fpm`,
       confs: [{ name, content: 'custom' }],
     })!;
-    const message = bootFailureReason(ddevGuardFailure(finding));
+    const message = bootFailureReason(ddevGuardFailure(finding), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain(`Move custom rules to .ddev/${family}/<project>.conf`);
     expect(message).toContain(`Delete .ddev/${dir}/${name} so DDEV regenerates it.`);
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it.each([
@@ -367,9 +372,9 @@ describe('an app that fails to boot', () => {
       'Declare each nginx location only once.',
     ],
   ] as const)('keeps the other DDEV guard hints whole: %s', (finding, hint) => {
-    const message = bootFailureReason(ddevGuardFailure(finding!));
+    const message = bootFailureReason(ddevGuardFailure(finding!), ACCESS_FAILURE_REASON_MAX);
     expect(message).toContain(hint);
-    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    expect(Buffer.byteLength(message)).toBeLessThanOrEqual(ACCESS_FAILURE_REASON_MAX);
   });
 
   it('keeps the fix when shortening a long parser cause after scrubbing', () => {
@@ -383,18 +388,25 @@ describe('an app that fails to boot', () => {
         hint: 'Quote it.',
       },
     });
-    expect(bootFailureReason(err, 39)).toBe('x.yaml at line 2: bad [path]… Quote it.');
+    expect(bootFailureReason(err, 41)).toBe('x.yaml at line 2: bad [path]… Quote it.');
   });
 
   it('caps a very long line at its limit, the ellipsis included', () => {
     const message = bootFailureReason(new Error('boot '.repeat(10)), 12);
 
-    expect(message).toHaveLength(12);
+    expect(Buffer.byteLength(message)).toBe(12);
     expect(message.endsWith('\u2026')).toBe(true);
   });
 
-  it('shows at most 200 characters by default', () => {
-    expect(BOOT_FAILURE_REASON_MAX).toBe(200);
+  it('fits a VNC close and keeps the longer reason for the access panels', async () => {
+    expect(BOOT_FAILURE_REASON_MAX).toBe(123);
+    expect(ACCESS_FAILURE_REASON_MAX).toBe(200);
+    const hint = 'Runner & DB kept. Rebuild DDEV starts over.';
+    const err = Object.assign(new Error('é'.repeat(75) + '. ' + hint), { bootHint: hint });
+    expect(await reason(err)).toBe(err.message);
+    const vnc = await reason(err, true);
+    expect(vnc).toBe('é'.repeat(38) + '… ' + hint);
+    expect(Buffer.byteLength(vnc)).toBe(123);
   });
 
   it('has a reason even when the error says nothing', async () => {

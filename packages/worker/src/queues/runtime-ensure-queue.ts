@@ -5,7 +5,12 @@ import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { bootFailureReason, serializeBootError } from '../sandbox/boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  BOOT_FAILURE_REASON_MAX,
+  bootFailureReason,
+  serializeBootError,
+} from '../sandbox/boot-failure.js';
 export { BOOT_FAILURE_REASON_MAX, bootFailureReason } from '../sandbox/boot-failure.js';
 import { boundQueryError } from '@haive/shared/logger';
 import {
@@ -157,9 +162,9 @@ function isNotABootFailure(err: unknown): boolean {
 
 /** A boot that threw is answered, not failed: BullMQ would hand the api only a message string.
  *  Anything that is not a failed boot still fails the job. */
-function answerFailedBoot(taskId: string, err: unknown): RuntimeEnsureResult {
+function answerFailedBoot(taskId: string, err: unknown, maxBytes: number): RuntimeEnsureResult {
   if (isNotABootFailure(err)) throw err;
-  const bootFailure = { message: bootFailureReason(err) };
+  const bootFailure = { message: bootFailureReason(err, maxBytes) };
   bootLog.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
   return { ok: false, url: null, mode: 'none', bootFailure };
 }
@@ -188,7 +193,11 @@ export async function ensureRuntimeForTask(
   try {
     runtime = await resolveServingRuntime(taskId, emitProgress);
   } catch (err) {
-    return answerFailedBoot(taskId, err);
+    return answerFailedBoot(
+      taskId,
+      err,
+      needsDesktop ? BOOT_FAILURE_REASON_MAX : ACCESS_FAILURE_REASON_MAX,
+    );
   }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   // Only VNC needs a desktop. A request for links must also leave a live browser on its page.
@@ -226,7 +235,7 @@ async function navigateDesktopToMailpit(taskId: string): Promise<RuntimeEnsureRe
   try {
     runtime = await resolveServingRuntime(taskId);
   } catch (err) {
-    return answerFailedBoot(taskId, err);
+    return answerFailedBoot(taskId, err, ACCESS_FAILURE_REASON_MAX);
   }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   if (runtime.mode !== 'ddev') return { ok: false, url: null, mode: runtime.mode };

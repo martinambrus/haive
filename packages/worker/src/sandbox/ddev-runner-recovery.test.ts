@@ -388,6 +388,28 @@ describe('boot panels', () => {
     },
   );
 
+  it.each([12, 123])(
+    'keeps the full warm-start hint in the VNC frame for line %i',
+    async (line) => {
+      const detail = cause.replace('line 5', `line ${line}`);
+      const reason = await failedStart(
+        `Failed to start project(s): ${handle.projectDir}/${config} exists but cannot be read. ` +
+          `It may be invalid due to a syntax error: yaml: unmarshal errors: ${detail}`,
+      );
+      expect(reason).toContain(
+        `${config}: line ${line}: mapping key "php_version" already defined`,
+      );
+      expect(reason).toMatch(/Runner & DB kept\. Rebuild DDEV starts over\.$/);
+      expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(123);
+    },
+  );
+
+  it('reserves the whole hint when a multibyte cause overflows the VNC frame', async () => {
+    const reason = await failedStart(`failed: ${'🧪'.repeat(30)}`);
+    expect(reason).toMatch(/^failed: 🧪+… Runner & DB kept\. Rebuild DDEV starts over\.$/u);
+    expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(123);
+  });
+
   it('does not recover a filename from another checkout or expose a credential', async () => {
     const other = await failedStart(
       `Failed to start project(s): /repos/user/other/${config} exists but cannot be read: yaml: ${cause}`,

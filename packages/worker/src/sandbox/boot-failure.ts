@@ -71,8 +71,21 @@ function bootFailureText(err: unknown): string {
   return safeErrorMessage(err);
 }
 
-/** The longest boot failure reason the access panels show, the ellipsis included. */
-export const BOOT_FAILURE_REASON_MAX = 200;
+// A VNC close carries the reason unchanged. Reserve its 123 UTF-8 bytes including
+// the ellipsis here, while the cause and the repair hint are still distinguishable.
+export const BOOT_FAILURE_REASON_MAX = 123;
+// HTTP-only ensures can keep the longer pre-flight diagnosis.
+export const ACCESS_FAILURE_REASON_MAX = 200;
+
+function bytePrefix(text: string, bytes: number): string {
+  let end = 0;
+  for (const char of text) {
+    bytes -= Buffer.byteLength(char);
+    if (bytes < 0) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
 
 /** One line for the access panels, with no credential or host path in it. */
 export function bootFailureReason(
@@ -81,34 +94,40 @@ export function bootFailureReason(
   projectDir?: string,
 ): string {
   const clean = scrubBootOutput(bootFailureText(err), projectDir);
-  const line = clean
-    .split('\n')
-    .map((l) => l.trim())
-    .find(Boolean);
-  if (!line) return 'The app did not start.';
-  if (line.length <= max) return line;
+  const line =
+    clean
+      .split('\n')
+      .map((l) => l.trim())
+      .find(Boolean) ?? 'The app did not start.';
+  if (Buffer.byteLength(line) <= max) return line;
+
   // Shorten the scrubbed cause first. Only trim the file name if it crowds
   // out the location and cause. Never splice raw text back into the panel.
   const { bootLocation, bootHint } = (err ?? {}) as Record<string, unknown>;
-  if (typeof bootHint === 'string' && line.endsWith(bootHint)) {
-    const hint = line.slice(-(bootHint.length + 1));
-    const room = max - hint.length - 1;
-    if (typeof bootLocation === 'string' && bootLocation) {
-      const location = line.indexOf(bootLocation);
-      const cause = location + bootLocation.length + ': '.length;
-      if (location > 0 && cause >= room) {
-        // Both parts may be oversized. Share what remains after reserving
-        // the location, hint and ellipses, giving the file any unused space.
-        const available = room - (cause - location) - 1;
-        const fileRoom = Math.max(Math.floor(available / 2), max - (line.length - location) - 1);
-        if (fileRoom > 0) {
-          const shortened = `${line.slice(0, fileRoom)}…${line.slice(location)}`;
-          if (shortened.length <= max) return shortened;
-          return `${shortened.slice(0, room)}…${hint}`;
-        }
+  const hint =
+    typeof bootHint === 'string' && line.endsWith(' ' + bootHint)
+      ? line.slice(-(bootHint.length + 1))
+      : '';
+  const ellipsis = Buffer.byteLength('…');
+  const room = max - Buffer.byteLength(hint) - ellipsis;
+  if (room < 0) return bytePrefix(hint.trimStart() || line, max);
+  if (typeof bootLocation === 'string' && bootLocation) {
+    const location = line.indexOf(bootLocation);
+    const locationBytes = Buffer.byteLength(bootLocation + ': ');
+    if (location > 0 && Buffer.byteLength(line.slice(0, location)) + locationBytes >= room) {
+      // Both parts may be oversized. Share what remains after reserving
+      // the location, hint and ellipses, giving the file any unused space.
+      const tail = line.slice(location);
+      const fileRoom = Math.max(
+        Math.floor((room - locationBytes - ellipsis) / 2),
+        max - Buffer.byteLength(tail) - ellipsis,
+      );
+      if (fileRoom > 0) {
+        const shortened = bytePrefix(line, fileRoom) + '…' + tail;
+        if (Buffer.byteLength(shortened) <= max) return shortened;
+        return bytePrefix(shortened, room) + '…' + hint;
       }
     }
-    if (room > 0) return `${line.slice(0, room)}…${hint}`;
   }
-  return `${line.slice(0, max - 1)}\u2026`;
+  return bytePrefix(line, room) + '…' + hint;
 }

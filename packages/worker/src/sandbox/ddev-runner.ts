@@ -2619,7 +2619,7 @@ async function ensureDdevStartedInner(
   }
 }
 
-/** Keep the full error for the fix loop. The panels have 200 characters, and the
+/** Keep the full error for the fix loop. HTTP-only panels have 200 bytes, and the
  *  VNC close frame only 123 bytes, so put the file and cause first. */
 function ddevStartError(
   message: string,
