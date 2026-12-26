@@ -1258,3 +1258,20 @@ it('D6 releases an unadmitted sequential claim and runs its release mirror', asy
   expect(f.calls.length).toBeGreaterThan(beforeRelease);
   expect(f.calls.at(-1)?.cmd[2]).toContain('.haive-codex-run-');
 });
+
+it('T994.21 sweeps interrupted publications only with the permanent login locked', async () => {
+  const f = fixture(),
+    a = f.task();
+  const temp = join(f.login, '.auth-mirror-orphan');
+  writeFileSync(temp, randomBytes(16));
+  await credentials.mirrorCodexCredentials(a.mounts[0]!.source, a.docker);
+  expect(existsSync(temp)).toBe(true);
+  await credentials.mirrorCodexCredentials(
+    a.mounts[0]!.source,
+    a.docker,
+    a.invocationId,
+    a.mounts[0]!.codexLogin,
+  );
+  expect(existsSync(temp)).toBe(false);
+  expect(existsSync(join(f.login, '.auth-mirror.lock'))).toBe(true);
+});

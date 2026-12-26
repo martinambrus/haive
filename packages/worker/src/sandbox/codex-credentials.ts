@@ -163,7 +163,7 @@ regular_or_absent "$${dir}/auth.json" || exit 91
 root=${shellQuote(root)}
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
 login=${scope && !checkLogin ? shellQuote(LOGIN) : '"$root"'}
-` + (scope ? acquire('login', 8) : '');
+` + (scope ? acquire('login', 8) + 'rm -f -- "$login"/.auth-mirror-*\n' : '');
   if (checkLogin) return start + 'cred="$login"\n';
   return (
     start +

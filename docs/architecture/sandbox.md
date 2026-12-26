@@ -113,6 +113,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   keeps the task volume and asks sync-back to retry, so a rotated login is never dropped. A shared file
   that is not a regular file carries nothing (warned), and the root login is read as before. Every move
   goes through the login-destination checks above.
+  A helper killed before its exit trap can leave a `.auth-mirror-*` file beside the permanent
+  login. The next helper holding the login flock sweeps that directory as well (T994.21).
 - **Measured** on codex 0.180.0 against a mock token server on an internal network
   (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
   a refresh writes through the link and leaves it a link, the next container uses the new token, and
