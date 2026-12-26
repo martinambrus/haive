@@ -21,6 +21,12 @@ Because Tailwind skips ignored clones under a glob, `globals.css` imports the ge
 selected external module that exports `./web` or `./dashboard`. That directory is
 `external-modules/<id>/src`, so a module's web sources must live there; classes elsewhere are not
 scanned.
+The web's `dev` script then runs `scripts/web-dev-cache.mjs`, which drops Turbopack's dev cache
+(`.next/dev/cache/turbopack`, kept in the `haive_web_next` volume) whenever the generated files
+changed since the cache was written. Turbopack keeps a failed resolve: a pull that made
+`globals.css` import `module-sources.css` reached the running server before gen-modules wrote the
+file, and every CSS page answered 500 across restarts until `.next` was wiped (T1001, measured). A
+restart now recovers; a restart with unchanged generated files stays warm.
 
 Compiled module pages receive the host's `MarkdownView` component through `ModulePageProps`
 from `@haive/web-kit/host`, alongside `api`, `moduleId` and `path`. Pass this component to
