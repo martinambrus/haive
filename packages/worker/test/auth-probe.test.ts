@@ -163,6 +163,50 @@ describe('classifyAuthProbeOutput', () => {
     expect(result.message).toBe(error);
   });
 
+  it.each([
+    'Error: could not load config.toml\n  TOML parse error at line 3, column 5',
+    'Error: failed to initialize model provider\nCaused by:\n  0: missing field `base_url`\n  1: config error',
+    'Error: model not supported\n2026-12-26T00:00:00.1Z  WARN failed to flush rollout',
+    'Error: model not supported\n2026-12-26T00:00:00.1Z ERROR failed to shut down',
+    'Error: model not supported\nIf this error persists, contact your administrator',
+  ])('keeps the first Codex error and its following lines in %s', (stderr) => {
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(stderr);
+  });
+
+  it('keeps the first Codex error on stderr when stdout reports a cleanup failure', () => {
+    const stderr = 'Error: model not supported';
+    expect(
+      classifyAuthProbeOutput(
+        { stderr, stdout: 'cleanup failed', exitCode: 1 },
+        { providerName: 'codex' },
+      ).message,
+    ).toBe(stderr);
+  });
+
+  it('prefers a plain Codex error to earlier timestamped logs', () => {
+    const error = 'Error: model not supported';
+    const stderr = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR']
+      .map((level) => `2026-12-26T00:00:00.1Z  ${level} failed to load skill`)
+      .concat(error)
+      .join('\n');
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(error);
+  });
+
+  it('starts at the first ERROR log when Codex has no plain error', () => {
+    const logs = '2026-12-26T00:00:00Z ERROR model not supported\nERROR failed to shut down';
+    const stderr = `DEBUG failed to load skill\n${logs}`;
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(logs);
+  });
+
   it('reads nested Codex errors without copying other event fields', () => {
     const stdout = JSON.stringify({
       type: 'error',

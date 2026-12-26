@@ -141,6 +141,10 @@ function hasHttpFailure(text: string): boolean {
   return false;
 }
 
+// Tracing levels are uppercase. A plain "Error:" starts a diagnostic.
+const CODEX_LOG_LEVEL =
+  /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+)?(TRACE|DEBUG|INFO|WARN|ERROR)\b/;
+
 // Codex writes startup warnings to stderr and its refusal as a JSONL event on stdout.
 // Read only the diagnostic field, never an item payload or the whole event.
 function codexProbeMessage(result: AuthProbeExecResult): string {
@@ -149,7 +153,8 @@ function codexProbeMessage(result: AuthProbeExecResult): string {
   let error = '';
   for (const stream of [result.stderr, result.stdout]) {
     const lines: string[] = [];
-    let failure = -1;
+    let plainFailure: number | undefined;
+    let logFailure: number | undefined;
     let status = -1;
     for (const line of stream.split(/\r?\n/)) {
       let text = line.trim();
@@ -177,16 +182,16 @@ function codexProbeMessage(result: AuthProbeExecResult): string {
         continue;
       if (hasHttpFailure(text)) status = lines.length;
       else if (isErrorEvent) structuredError = text;
-      else if (
-        !/^(?:WARN|INFO)\b/i.test(text) &&
-        /error\b|\b(failed|refused|rejected)\b/i.test(text)
-      ) {
-        failure = lines.length;
+      else if (/error\b|\b(failed|refused|rejected)\b/i.test(text)) {
+        const level = CODEX_LOG_LEVEL.exec(text)?.[1];
+        if (!level) plainFailure ??= lines.length;
+        else if (level === 'ERROR') logFailure ??= lines.length;
       }
       lines.push(structured ? text : line);
     }
     if (status >= 0) return lines.slice(status).join('\n').trim();
-    if (failure >= 0) error = lines.slice(failure).join('\n').trim();
+    const failure = plainFailure ?? logFailure;
+    if (failure !== undefined) error ||= lines.slice(failure).join('\n').trim();
     fallback ||= lines.join('\n').trim();
   }
   return structuredError || error || fallback || `exit ${result.exitCode}`;
