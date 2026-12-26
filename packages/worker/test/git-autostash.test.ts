@@ -1,0 +1,143 @@
+import path from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { schema, type Database } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { readTextNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { landPlanMerge } from '../src/plan/merge.js';
+import { handleResyncGit } from '../src/repo/bundle-ingest.js';
+import { gitRun } from '../src/repo/git-exec.js';
+import { fastForward } from '../src/repo/refresh.js';
+import { fastForwardBase } from '../src/step-engine/base-sync.js';
+import { openMerge } from '../src/step-engine/git-merge.js';
+import { gitTemplate } from './support/git-template.js';
+import { gateContext, identity } from './support/nested-repo.js';
+
+// Keep the site's pull and 00a's deepen on the template's local origin.
+vi.mock('../src/repo/git-push.js', async (original) => ({
+  ...(await original<typeof import('../src/repo/git-push.js')>()),
+  originGitRun: (cwd: string, args: string[], _owner: unknown, env?: Record<string, string>) =>
+    gitRun(cwd, args, env, { allowFileTransport: true }),
+}));
+vi.mock('../src/repo/bundle-git.js', () => ({
+  bundleGitAuth: async () => ({ argv: [], env: {}, secret: null }),
+}));
+vi.mock('../src/bundle-parser/index.js', () => ({
+  parseBundle: async () => ({ items: [], ambiguous: [], dropped: [] }),
+  persistBundleItems: async () => ({ inserted: 0, updated: 0, removed: 0 }),
+}));
+vi.mock('../src/project-state/set-aside.js', () => ({
+  setAsideHaiveProjections: async () => ({ outcome: 'clean' }),
+  restoreProjectionsInTx: async () => ({ outcome: 'clean' }),
+  resyncWithKeptMetadata: async () => true,
+}));
+
+async function git(cwd: string, ...args: string[]) {
+  const result = await gitRun(cwd, args, identity, { allowFileTransport: true });
+  if (result.code !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+}
+
+const userId = '00000000-0000-4000-8000-0000000000a1';
+const bundleId = '00000000-0000-4000-8000-0000000000b2';
+const checkout = path.join(userId, bundleId, 'extracted');
+const template = gitTemplate(async (root) => {
+  const origin = path.join(root, 'origin');
+  const local = path.join(root, checkout);
+  await git(root, 'init', '-b', 'main', origin);
+  await writeFileNoFollow(origin, 'file', 'base\n');
+  await git(origin, 'add', 'file');
+  await git(origin, 'commit', '-m', 'base');
+  const before = await git(origin, 'rev-parse', 'HEAD');
+  await git(root, 'clone', '--no-hardlinks', origin, local);
+  await writeFileNoFollow(origin, 'file', 'incoming\n');
+  await git(origin, 'commit', '-am', 'incoming');
+  await git(local, 'fetch', 'origin');
+  await git(local, 'config', 'merge.autoStash', 'true');
+  await writeFileNoFollow(local, 'file', 'user edit\n');
+  return { origin, before, tip: await git(origin, 'rev-parse', 'HEAD') };
+});
+
+async function dirtyCheckout() {
+  const { dir, data } = await template.copy();
+  const local = path.join(dir, checkout);
+  async function unchanged() {
+    expect.soft(await git(local, 'rev-parse', 'HEAD')).toBe(data.before);
+    expect.soft(await readTextNoFollow(local, 'file')).toBe('user edit\n');
+    expect.soft(await git(local, 'ls-files', '-u')).toBe('');
+    expect.soft(await git(local, 'stash', 'list')).toBe('');
+  }
+  return { dir, local, unchanged, ...data };
+}
+
+it('00a refuses a fast-forward over a local edit', async () => {
+  const { local, unchanged } = await dirtyCheckout();
+  const ctx = gateContext(local);
+  const result = await fastForwardBase(ctx, 'main', { kind: 'checkout', repositoryId: null });
+  expect.soft(result.kind).toBe('git');
+  await unchanged();
+});
+
+it('refresh reports a refused fast-forward and preserves the edit', async () => {
+  const { local, origin, unchanged } = await dirtyCheckout();
+  const db = {
+    transaction: async (fn: (tx: unknown) => unknown) => fn(db),
+    execute: async () => [],
+    query: { tasks: { findMany: async () => [] } },
+  } as unknown as Database;
+  const payload = {
+    source: 'local_path' as const,
+    localPath: origin,
+    repositoryId: 'repo',
+    userId,
+  };
+  expect.soft(await fastForward(db, payload, local)).toMatch(/^Not refreshed: git refused/);
+  await unchanged();
+});
+
+it('plan landing names the local edit and leaves it in place', async () => {
+  const { local, tip, unchanged } = await dirtyCheckout();
+  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
+  await unchanged();
+});
+
+it('openMerge reports a refusal without opening or committing a merge', async () => {
+  const { local, tip, unchanged } = await dirtyCheckout();
+  const result = await openMerge(local, tip, ['--no-edit'], identity);
+  expect.soft(result.kind).toBe('refused');
+  expect.soft((await gitRun(local, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code).toBe(1);
+  await unchanged();
+});
+
+it.each([
+  ['merge.autoStash', true, false],
+  ['pull.rebase and rebase.autoStash', false, true],
+] as const)('bundle pull refuses a local edit with %s', async (_label, merge, rebase) => {
+  const { dir, local, origin, unchanged } = await dirtyCheckout();
+  await git(local, 'config', 'merge.autoStash', String(merge));
+  await git(local, 'config', 'pull.rebase', String(rebase));
+  await git(local, 'config', 'rebase.autoStash', String(rebase));
+  const fake = createFakeDb({ customBundles: schema.customBundles });
+  fake.insert(schema.customBundles, {
+    id: bundleId,
+    userId,
+    repositoryId: '00000000-0000-4000-8000-0000000000c1',
+    name: 'bundle',
+    sourceType: 'git',
+    storageRoot: local,
+    gitUrl: origin,
+    gitBranch: 'main',
+  });
+  await expect
+    .soft(handleResyncGit({ bundleId, userId }, fake.db as unknown as Database, dir))
+    .rejects.toThrow('git pull failed');
+  expect.soft(fake.rows(schema.customBundles)[0]?.status).toBe('failed');
+  await unchanged();
+});
+
+it('plan landing also refuses when the branch requests --autostash through mergeOptions', async () => {
+  const { local, tip, unchanged } = await dirtyCheckout();
+  await git(local, 'config', 'merge.autoStash', 'false');
+  await git(local, 'config', 'branch.main.mergeOptions', '--autostash');
+  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
+  await unchanged();
+});

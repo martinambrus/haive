@@ -169,11 +169,9 @@ export async function fastForwardBase(
       ? gitRun(ctx.repoPath, [
           'merge',
           '--ff-only',
-          // A background poll must refuse a local edit even if Git would stash
-          // it and try to reapply it after moving the branch.
-          ...(landing
-            ? ['--no-autostash', '--no-overwrite-ignore', landing.tip]
-            : [`origin/${base}`]),
+          // A conflicting stash reapply can leave unmerged edits even when git exits zero.
+          '--no-autostash',
+          ...(landing ? ['--no-overwrite-ignore', landing.tip] : [`origin/${base}`]),
         ])
       : originGitRun(
           ctx.repoPath,

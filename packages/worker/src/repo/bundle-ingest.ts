@@ -71,7 +71,8 @@ async function gitFetchAndCheckout(
   db: Database,
   bundle: typeof schema.customBundles.$inferSelect,
 ): Promise<void> {
-  const args = ['pull', '--ff-only', 'origin'];
+  // A pull can use rebase.autoStash even with --ff-only when pull.rebase is set.
+  const args = ['pull', '--ff-only', '--no-rebase', '--no-autostash', 'origin'];
   if (bundle.gitBranch) args.push(bundle.gitBranch);
   const auth = await bundleGitAuth(db, bundle);
   const res = await originGitRun(

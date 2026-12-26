@@ -395,7 +395,7 @@ function unreadableOperationRefusal(err: unknown): string {
 }
 
 /** Fast-forward the checkout to its source. Answers why it was left as it was, or null once it is
- *  up to date. `merge --ff-only` never drops a commit or overwrites a local change: git refuses. */
+ *  up to date. `--ff-only` protects local commits and `--no-autostash` keeps conflicting edits in place. */
 export const fastForward: typeof fastForwardInMove = (...args) =>
   withProjectionMove(() => fastForwardInMove(...args));
 
@@ -510,7 +510,7 @@ async function fastForwardInMove(
         if ((await checkoutHoldingTasks(tx, payload.repositoryId)) > 0) {
           return { again: check, merge: null, after: null };
         }
-        const merge = await gitRun(dest, ['merge', '--ff-only', target]);
+        const merge = await gitRun(dest, ['merge', '--ff-only', '--no-autostash', target]);
         // A failed process may still have moved HEAD; only this read decides recovery.
         return { again: check, merge, after: await headCommit(dest) };
       });
