@@ -1,3 +1,4 @@
+import { silentAppFailure } from '../../../../test/support/silent-app.js';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
@@ -59,6 +60,20 @@ describe('08b: the reported test paths a selective run is built from, by how the
     m.run.mockReset().mockResolvedValue({ ran: true, exitCode: 0, output: 'ok' });
     m.ddevExec.mockReset().mockResolvedValue({ exitCode: 0, output: 'ok' });
     m.ensureAppServing.mockReset();
+  });
+
+  it('runs the sandbox tests even when the app is silent', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
+    const out = await apply(false, SYNTAX);
+    expect(m.run).toHaveBeenCalledTimes(1);
+    expect(out.testsPassed).toBe(true);
+  });
+
+  it('propagates other ensure failures even with the same message', async () => {
+    const error = new Error('The app did not answer after relaunch.');
+    m.ensureAppServing.mockRejectedValueOnce(error);
+    await expect(apply(false, SYNTAX)).rejects.toBe(error);
+    expect(m.run).not.toHaveBeenCalled();
   });
 
   it('hands a host run every reported path as one argument, whatever characters it holds', async () => {

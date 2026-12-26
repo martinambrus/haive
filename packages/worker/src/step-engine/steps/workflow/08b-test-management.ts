@@ -20,7 +20,7 @@ import {
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec } from './_spec-artifact.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
-import { ensureAppServing, withDdevProgress } from './_app-runtime.js';
+import { AppDidNotAnswerError, ensureAppServing, withDdevProgress } from './_app-runtime.js';
 import {
   ABORTED_EXIT,
   argvNeedsNode,
@@ -881,7 +881,12 @@ async function runSelectiveTests(
   if (runnable.length === 0) return finish(planned.map((p) => noCommand(p.group)));
   // Idempotent no-op when the runtime is already up; guards against the idle
   // reaper having reclaimed it during the 07→07c chain.
-  await ensureAppServing(ctx);
+  try {
+    await ensureAppServing(ctx);
+  } catch (err) {
+    // Non-DDEV tests run in a separate sandbox. Let the tests decide if they need the app.
+    if (!(err instanceof AppDidNotAnswerError)) throw err;
+  }
 
   const stopped = (group: TestGroup, cmd: TestCommand, output: string, note: string): GroupRun => ({
     group,
