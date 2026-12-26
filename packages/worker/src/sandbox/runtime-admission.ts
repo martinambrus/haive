@@ -733,19 +733,19 @@ async function leaveParkQueue(taskId: string): Promise<void> {
   }
 }
 
-// One worker owns normal admission, the cold-boot pump and optional replays.
-// A replay never queues behind a decision (which can itself run preemption).
-let turn: Promise<void> | undefined;
-async function admissionTurn<T>(work: () => Promise<T>): Promise<T> {
-  const previous = turn;
-  const { promise, resolve } = Promise.withResolvers<void>();
-  turn = promise;
+// Normal gates and the cold-boot pump can overlap, even during preemption.
+// Only a replay needs an exclusive view. Decline if a decision is already
+// running and invalidate the snapshot if one starts during any awaited read.
+// The final check and reservation are synchronous in this single worker.
+let normalDecisions = 0;
+let replayCheck: { interrupted: boolean } | undefined;
+async function duringNormalAdmission<T>(work: () => Promise<T>): Promise<T> {
+  normalDecisions++;
+  if (replayCheck) replayCheck.interrupted = true;
   try {
-    if (previous) await previous;
     return await work();
   } finally {
-    if (turn === promise) turn = undefined;
-    resolve();
+    normalDecisions--;
   }
 }
 
@@ -757,40 +757,43 @@ export async function tryReserveReplay(
   name: string,
   pins?: Parameters<typeof resolveReplayCaps>[2],
 ) {
-  if (turn || waiters.length) return null;
-  return admissionTurn(async () => {
-    try {
-      const caps = await governor();
-      if (!caps) return null;
-      if ((await parkTickets(getRedis())).live.length) return null;
-      const [{ merged }, allocation] = await Promise.all([
-        runtimeOccupancySplit(caps, true),
-        resolveReplayCaps(taskId, caps, pins),
-      ]);
-      const key = replayKey(name);
-      if (
-        waiters.length ||
-        merged.has(key) ||
-        !(sumWeights(merged) + inFlight.weightMb + allocation.weightMb <= caps.runtimeBudgetMb) ||
-        (caps.maxConcurrentRuntimes !== null &&
-          merged.size + inFlight.count >= caps.maxConcurrentRuntimes)
-      )
-        return null;
-      replayReservations.set(key, allocation.weightMb);
-      let released = false;
-      return {
-        ...allocation,
-        release: () => {
-          if (released) return;
-          released = true;
-          replayReservations.delete(key);
-          if (waiters.length) void pump();
-        },
-      };
-    } catch {
+  if (replayCheck || normalDecisions || waiters.length) return null;
+  const check = { interrupted: false };
+  replayCheck = check;
+  try {
+    const caps = await governor();
+    if (!caps) return null;
+    if ((await parkTickets(getRedis())).live.length) return null;
+    const [{ merged }, allocation] = await Promise.all([
+      runtimeOccupancySplit(caps, true),
+      resolveReplayCaps(taskId, caps, pins),
+    ]);
+    const key = replayKey(name);
+    if (
+      check.interrupted ||
+      waiters.length ||
+      merged.has(key) ||
+      !(sumWeights(merged) + inFlight.weightMb + allocation.weightMb <= caps.runtimeBudgetMb) ||
+      (caps.maxConcurrentRuntimes !== null &&
+        merged.size + inFlight.count >= caps.maxConcurrentRuntimes)
+    )
       return null;
-    }
-  });
+    replayReservations.set(key, allocation.weightMb);
+    let released = false;
+    return {
+      ...allocation,
+      release: () => {
+        if (released) return;
+        released = true;
+        replayReservations.delete(key);
+        if (waiters.length) void pump();
+      },
+    };
+  } catch {
+    return null;
+  } finally {
+    replayCheck = undefined;
+  }
 }
 
 export interface RuntimeAdmissionInput {
@@ -853,7 +856,7 @@ export async function runtimeAdmission(
   kind: RuntimeKind,
 ): Promise<RuntimeAdmissionResult> {
   try {
-    return await admissionTurn(() => decideRuntimeAdmission(taskId, kind));
+    return await duringNormalAdmission(() => decideRuntimeAdmission(taskId, kind));
   } catch (err) {
     if (!(err instanceof ConfigUnavailableError)) throw err;
     log.warn(
@@ -952,7 +955,7 @@ async function pump(): Promise<void> {
   }
   pumping = true;
   try {
-    await admissionTurn(async () => {
+    await duringNormalAdmission(async () => {
       do {
         pumpAgain = false;
         while (waiters.length > 0) {

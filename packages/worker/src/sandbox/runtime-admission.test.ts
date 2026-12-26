@@ -304,6 +304,46 @@ describe('runtime admission over an unreadable config store', () => {
     expect(mget).toHaveBeenCalledWith('haive:runtime-park-alive:parked');
     expect(await reserve()).toBeNull();
   });
+  it('lets normal gates overlap even when one has a stalled read', async () => {
+    const stalled = Promise.withResolvers<boolean>();
+    const gate = vi
+      .mocked(configService.getBoolean)
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(false);
+    const first = runtimeAdmission('a', 'app');
+    const second = runtimeAdmission('b', 'app');
+    try {
+      expect(gate).toHaveBeenCalledTimes(2);
+      expect((await second).decision).toBe('proceed');
+      expect(await tryReserveReplay('u', 'replay')).toBeNull();
+    } finally {
+      stalled.resolve(false);
+      await Promise.all([first, second]);
+    }
+  });
+  it('discards a replay snapshot if a normal decision starts during the read', async () => {
+    const stalled = Promise.withResolvers<boolean>();
+    const gate = vi
+      .mocked(configService.getBoolean)
+      .mockReturnValueOnce(stalled.promise)
+      .mockResolvedValueOnce(false);
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: async () => [],
+      hgetall: async () => ({}),
+      smembers: async () => [],
+    } as never);
+    const replay = tryReserveReplay('u', 'replay', async () => ({}));
+    const normal = runtimeAdmission('a', 'app');
+    try {
+      expect(gate).toHaveBeenCalledTimes(2);
+      expect((await normal).decision).toBe('proceed');
+    } finally {
+      stalled.resolve(true);
+      (await replay)?.release();
+      await normal;
+    }
+    expect(await replay).toBeNull();
+  });
   it('does not wait behind normal admission or assume Redis read failures mean free', async () => {
     const pending = Promise.withResolvers<boolean>();
     vi.mocked(configService.getBoolean).mockReturnValueOnce(pending.promise);

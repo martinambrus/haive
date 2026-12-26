@@ -27,8 +27,9 @@ for a decision in progress before it starts, and counts as busy while it runs.
 not run inside `whileRunnerBusy`, or in a function only ever called there.
 
 An 08a base replay costs a second allocation even while its task holds a live runner.
-`tryReserveReplay` shares a serialized decision with normal admission and the cold-boot
-pump. It immediately declines on contention, queued demand, unknown capacity or a RAM
+`tryReserveReplay` declines if another replay is checking capacity or its reads overlap
+normal admission or the cold-boot pump. Normal decisions can proceed concurrently.
+It immediately declines on live queued demand, unknown capacity or a RAM
 or count limit. It never parks or preempts. The reservation includes the app and browser
 weights up front, bounded by the runner cap, with a task memory pin charged in full.
 The replay's Docker weight already includes its desktop. Occupancy uses the unique
