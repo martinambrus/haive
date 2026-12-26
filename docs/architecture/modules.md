@@ -853,7 +853,7 @@ and gitlinks. A module passes no commit, path or limit, and no host path reaches
 50,000 paths), and every later step and dispatch uses that ref; the copy is removed with the task's scratch workspace once the task is completed or cancelled and settled. On
 cancel the call rejects at once while the issue runs on, under the task's scratch lock, until it ends or reaches its
 deadline. `readSnapshotFile({ref, path, maxBytes})` reads one file of a snapshot issued for the same task, user and
-repository: it checks the inventory against the ref's digest, looks the path up exactly, and verifies the bytes
+repository: it checks the inventory against the ref's digest and the ref's commit, tree and owner against the inventory's, looks the path up exactly, and verifies the bytes
 against the recorded blob id. It returns `ready` with the bytes, `too-large` (with the size) or `not-tracked`;
 `maxBytes` must be a positive integer of at most `SNAPSHOT_LIMITS.maxReadBytes` (16 MiB), checked before any read.
 Damaged or missing snapshot data throws `SNAPSHOT_INVALID`.

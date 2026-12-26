@@ -219,6 +219,18 @@ it('refuses a ref of another task, user or repository', async () => {
     ).rejects.toThrow('SNAPSHOT_INVALID');
 });
 
+it("refuses a ref whose commit or tree is not its inventory's", async () => {
+  const { host } = setup();
+  const { ref } = await host.issueHeadSnapshot();
+  for (const mixed of [
+    { ...ref, commitOid: '0'.repeat(ref.commitOid.length) },
+    { ...ref, treeOid: '0'.repeat(ref.treeOid.length) },
+  ])
+    await expect(
+      host.readSnapshotFile({ ref: mixed, path: 'z.txt', maxBytes: 1024 }),
+    ).rejects.toThrow('SNAPSHOT_INVALID');
+});
+
 it('refuses a changed tree byte and a missing inventory', async () => {
   const { host, taskId } = setup();
   const { ref } = await host.issueHeadSnapshot();

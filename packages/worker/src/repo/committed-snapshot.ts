@@ -741,9 +741,11 @@ export async function readTaskSnapshotFile(
       const b = budget(opts);
       const artifact = `${namespace}/${ref.inventoryId}`;
       const body = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
-      const entry = (JSON.parse(body) as { entries: Entry[] }).entries.find(
-        (e) => e.path === input.path,
-      );
+      const inventory = JSON.parse(body) as Record<string, unknown> & { entries: Entry[] };
+      // The digest proves the bytes; the ref must also name this inventory's commit, tree and owner.
+      for (const key of ['commitOid', 'treeOid', 'taskId', 'userId', 'repositoryId'] as const)
+        if (inventory[key] !== ref[key]) throw new CommittedSnapshotError();
+      const entry = inventory.entries.find((e) => e.path === input.path);
       if (!entry) return { status: 'not-tracked' };
       if (entry.size > maxBytes) return { status: 'too-large', bytes: entry.size, maxBytes };
       const read = await readFileNoFollow(anchor, `${artifact}/tree/${entry.path}`, {
