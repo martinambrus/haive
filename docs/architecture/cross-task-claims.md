@@ -157,9 +157,10 @@ NOTHING`), so a later write never changes the outcome.
   The PR event carries the forge's merge commit when the forge names a full one, and that becomes
   `landed_commit`. If the local base lacks a landing, the continuation fetches that branch from
   origin at most once per release per minute in the worker. Under the checkout mutation lease it
-  fast-forwards only the local ref when the fetched tip contains both the landing and the local
-  tip, then checks again. If the root is on that branch, Git can show the unchanged index as
-  staged differences against the new tip. Divergence or a failed fetch keeps the waiter parked.
+  fast-forwards the base when the fetched tip contains both the landing and the local tip, then
+  checks again. At the root, `merge --ff-only` updates the checked-out base, index and files as in
+  `00a-sync-base`. Only a branch free in every worktree moves by ref alone.
+  Divergence or a failed fetch keeps the waiter parked.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
