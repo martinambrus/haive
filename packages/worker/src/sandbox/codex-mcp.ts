@@ -55,6 +55,7 @@ function cli(args, name, requiredCause, optional = false) {
       ' exited ' + result.status + ': ' + tail.slice(-500);
     process.stderr.write(redact(message) + '\\n');
     if (!optional || requiredCause) throw new Error(requiredCause || 'Codex MCP configuration failed');
+    return null;
   }
   return result.stdout;
 }
@@ -84,9 +85,11 @@ try {
   } else {
     // Native remove never refreshes. It owns TOML parsing and preserves unrelated settings.
     // Include incoming names so appending their worker-rendered tables cannot duplicate one.
-    for (const server of inventory) managed.add(server.name);
-    for (const name of managed) cli(['mcp', 'remove', name], name);
+    const required = new Map(inventory.map((server) => [server.name, server.requiredCause]));
+    for (const name of managed) cli(['mcp', 'remove', name], name, required.get(name));
     for (const server of inventory) {
+      if (!managed.has(server.name) &&
+          cli(['mcp', 'remove', server.name], server.name, server.requiredCause, true) === null) continue;
       try {
         appendFileSync(${JSON.stringify(home + '/config.toml')}, '\\n' + server.toml);
       } catch (error) {
