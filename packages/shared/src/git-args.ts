@@ -30,10 +30,13 @@
  *   on every patch diff. `--no-ext-diff` is the lever, and a `diff.<driver>.textconv` has no config
  *   lever either, so both ride the diff subcommands.
  *
- * Host git hardening: merge driver selection (MEASURED on git 2.43.0). For paths without a
+ * Host git hardening: merge driver selection
+ * (MEASURED on git 2.43.0 (host) and 2.56.1 (worker image)). For paths without a
  * merge attribute, `merge.default` can select a command from the repository config alone. Even
  * `text` and the empty name can have a driver. A literal LF is valid in a value but forbidden in
  * a config subsection name, so git finds no such driver and falls back to its built-in text merge.
+ * The LF breaks every host git argv and its `execFile` error text after `merge.default=`, so
+ * logs and test shims that record one line per call must join the lines.
  * `core.attributesFile=/dev/null` stops a repository pointing git at a file that selects a driver
  * even with that default in place. Neither host image configures a global attributes file.
  *
