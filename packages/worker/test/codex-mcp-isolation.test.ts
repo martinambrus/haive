@@ -62,19 +62,21 @@ it.each([
   },
 );
 
-it('reconciles an unmarked terminal server only in each private home, including concurrent inventories', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'codex-mcp-isolation-'));
-  roots.push(root);
-  const source = join(root, 'source');
-  const bin = join(root, 'bin');
-  mkdirSync(source);
-  mkdirSync(bin);
-  // The fake CLI owns its config format, just as Codex owns TOML in production.
-  const inherited = JSON.stringify({ theme: 'dark', servers: { git: {}, stale: {} } });
-  writeFileSync(join(source, 'config.toml'), inherited);
-  writeFileSync(
-    join(bin, 'codex'),
-    `#!/usr/bin/env node
+it.each([false, true])(
+  'isolates two inventories sharing one task home (shared-home negative control: %s)',
+  async (forceShared) => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-mcp-isolation-'));
+    roots.push(root);
+    const source = join(root, 'source');
+    const bin = join(root, 'bin');
+    mkdirSync(source);
+    mkdirSync(bin);
+    // The fake CLI owns its config format, just as Codex owns TOML in production.
+    const inherited = JSON.stringify({ theme: 'dark', servers: { git: {}, stale: {} } });
+    writeFileSync(join(source, 'config.toml'), inherited);
+    writeFileSync(
+      join(bin, 'codex'),
+      `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = process.env.CODEX_HOME + '/config.toml';
 const config = JSON.parse(fs.readFileSync(path, 'utf8'));
@@ -86,32 +88,50 @@ else {
   fs.writeFileSync(path, JSON.stringify(config));
 }
 `,
-    { mode: 0o755 },
-  );
-  const inventories = [[], [{ name: 'git', argv: ['mcp', 'add', 'git', '--', 'git-server'] }]];
-  await Promise.all(
-    inventories.map(async (inventory, i) => {
-      const home = join(root, `home-${i}`);
-      const file = join(root, `inventory-${i}.json`);
-      mkdirSync(home);
-      writeFileSync(file, JSON.stringify(inventory));
-      const mounts = resolveTaskAuthMounts('codex', 'fixture').map((m) =>
-        m.privateCopy ? { ...m, target: home } : m,
-      );
-      const seed = expandPrivateCopies(mounts, true)
-        .seed.replaceAll('/haive/private-copy/0/.', source + '/.')
-        .replaceAll('/haive/codex-mcp.json', file);
-      await promisify(execFile)('sh', ['-c', seed], {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      { mode: 0o755 },
+    );
+    const inventories = [[], [{ name: 'git', argv: ['mcp', 'add', 'git', '--', 'git-server'] }]];
+    // Both runs receive the SAME production mount and target. Model reads are held until
+    // both preludes have finished, so shared config cannot pass just by winning a race.
+    const taskMounts = resolveTaskAuthMounts('codex', 'fixture');
+    const expanded = expandPrivateCopies(taskMounts, true);
+    const target = taskMounts.find((m) => m.privateCopy)!.target;
+    const privateMount = expanded.mounts.find((m) => m.target === target);
+    const homes: string[] = [];
+    const check = async () => {
+      await Promise.all(
+        inventories.map(async (inventory, i) => {
+          const home =
+            privateMount?.tmpfs && !forceShared
+              ? join(root, `container-${i}`)
+              : join(root, 'shared');
+          homes.push(home);
+          mkdirSync(home, { recursive: true });
+          const file = join(root, `inventory-${i}.json`);
+          writeFileSync(file, JSON.stringify(inventory));
+          const seed = expanded.seed
+            .replaceAll('/haive/private-copy/0/.', source + '/.')
+            .replaceAll(target, home)
+            .replaceAll('/haive/codex-mcp.json', file);
+          await promisify(execFile)('flock', [join(root, 'prelude-lock'), 'sh', '-c', seed], {
+            encoding: 'utf8',
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          });
+          return home;
+        }),
+      ).then((runHomes) => {
+        for (const [i, home] of runHomes.entries()) {
+          const config = JSON.parse(readFileSync(join(home, 'config.toml'), 'utf8'));
+          expect(Object.keys(config.servers)).toEqual(i ? ['git'] : []);
+          expect(config.theme).toBe('dark');
+        }
       });
-      const config = JSON.parse(readFileSync(join(home, 'config.toml'), 'utf8'));
-      expect(Object.keys(config.servers)).toEqual(i ? ['git'] : []);
-      expect(config.theme).toBe('dark');
-    }),
-  );
-  expect(readFileSync(join(source, 'config.toml'), 'utf8')).toBe(inherited);
-});
+    };
+    if (forceShared) await expect(check()).rejects.toMatchObject({ name: 'AssertionError' });
+    else await check();
+    expect(readFileSync(join(source, 'config.toml'), 'utf8')).toBe(inherited);
+  },
+);
 
 it.each(['list', 'remove'])('stops before the model when native MCP %s fails', (operation) => {
   const root = mkdtempSync(join(tmpdir(), 'codex-mcp-failure-'));
