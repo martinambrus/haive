@@ -186,10 +186,12 @@ async function advance(v: Renderer, ms: number) {
   v.draw();
 }
 
-async function mountFaked(): Promise<Renderer> {
+async function mountFaked(maxWaitMs?: number): Promise<Renderer> {
   vi.useFakeTimers();
   const { BrowserDirectPanel } = await import('./BrowserDirectPanel');
-  view = createRenderer(() => (shown ? <BrowserDirectPanel taskId="task" /> : null));
+  view = createRenderer(() =>
+    shown ? <BrowserDirectPanel taskId="task" maxWaitMs={maxWaitMs} /> : null,
+  );
   await advance(view, 0);
   return view;
 }
@@ -281,19 +283,24 @@ describe('the direct-access panel while it waits', () => {
     expect(text(v)).toContain('http://localhost:1111');
   });
 
-  it('gives up after 15 minutes even while progress is reported', async () => {
+  it('gives up after its wait limit even while progress is reported', async () => {
     progress = 'Installing...';
     fallback = pending;
-    const v = await mountFaked();
+    const v = await mountFaked(30_000);
 
-    await wait(v, 14 * 60_000);
+    await wait(v, 24_000);
     expect(text(v)).not.toContain(TOO_LONG);
-    await wait(v, 2 * 60_000);
+    await wait(v, 9_000);
     expect(text(v)).toContain(TOO_LONG);
     const spent = posts;
-    await wait(v, 60_000);
+    await wait(v, 30_000);
 
     expect(posts).toBe(spent);
+  });
+
+  it('waits 15 minutes by default', async () => {
+    const { BROWSER_PANEL_MAX_WAIT_MS } = await import('./BrowserDirectPanel');
+    expect(BROWSER_PANEL_MAX_WAIT_MS).toBe(15 * 60_000);
   });
 
   it('stops at once when the task has no booted app, and offers to try again', async () => {

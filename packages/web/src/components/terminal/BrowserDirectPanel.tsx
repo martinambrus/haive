@@ -44,21 +44,24 @@ interface BrowserDirectPanelProps {
   autoCollapse?: boolean;
   /** Stable id (e.g. the owning step id) to persist collapsed/expanded per task. */
   persistId?: string;
+  /** How long the panel waits for a starting app before it gives up; tests pass a short one. */
+  maxWaitMs?: number;
 }
 
 // While the runtime cold-boots the access-urls endpoint returns an empty list (202);
 // retry quietly a bounded number of times before surfacing an error, like the VNC panel.
 // Only quiet retries count: while a running ensure job reports progress the panel keeps
-// waiting, and starts no new request once MAX_WAIT_MS has passed.
+// waiting, and starts no new request once `maxWaitMs` has passed.
 const MAX_RETRIES = 8;
 const RETRY_DELAY_MS = 3000;
-const MAX_WAIT_MS = 15 * 60_000;
+export const BROWSER_PANEL_MAX_WAIT_MS = 15 * 60_000;
 
 export function BrowserDirectPanel({
   taskId,
   title,
   autoCollapse,
   persistId,
+  maxWaitMs = BROWSER_PANEL_MAX_WAIT_MS,
 }: BrowserDirectPanelProps) {
   const [expanded, setExpanded, setExpandedAuto] = usePersistedToggle(
     persistId ? `task-ui:${taskId}:direct:${persistId}` : null,
@@ -125,7 +128,7 @@ export function BrowserDirectPanel({
         // line has cleared by then.
         const quiet = !progressRef.current;
         const waited = Date.now() - (waitingSinceRef.current ?? Date.now());
-        if ((quiet && retriesRef.current >= MAX_RETRIES) || waited >= MAX_WAIT_MS) {
+        if ((quiet && retriesRef.current >= MAX_RETRIES) || waited >= maxWaitMs) {
           waitingSinceRef.current = null;
           setMessage('The app environment is taking longer than expected to start.');
           setState('error');
@@ -140,7 +143,7 @@ export function BrowserDirectPanel({
       setMessage((err as Error).message ?? 'Failed to load the access URLs');
       setState('error');
     }
-  }, [taskId]);
+  }, [taskId, maxWaitMs]);
 
   useEffect(() => {
     if (expanded && state === 'idle') void load();
