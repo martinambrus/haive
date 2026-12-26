@@ -140,12 +140,11 @@ async function main(): Promise<void> {
   await reapSupersededSandboxCores().catch((err) => {
     logger.warn({ err }, 'superseded sandbox-base reap on boot failed');
   });
-  // Drop runtime slot reservations left by the previous process. The reap above removed every
-  // runtime runner, so a reservation from before this boot can only describe a boot that no
-  // longer exists — leaving it would hold a slot out of the pool until its 45-min expiry.
+  // The previous process has no boots in flight. Surviving runners count on their own,
+  // so an old reservation can only hold a slot unnecessarily until its 45-min expiry.
   await clearRuntimeReservations(getPatientRedis());
   await clearAgentLeases(getPatientRedis());
-  // Same reasoning for the browser-desktop surcharges: every runner they described is gone.
+  // The reap preserves durable runners and their desktops. Drop only stale surcharges.
   await clearBrowserSurcharges(getPatientRedis());
   // Before this process starts a worker, whose connection would read as the owner of every active job.
   await requeueOrphanedActiveJobs(getTaskQueue(), () => true);
@@ -185,7 +184,7 @@ async function main(): Promise<void> {
   });
   const globalKbSyncWorker = startGlobalKbSyncWorker();
   // Serves the api's VNC "ensure runtime" requests: brings the task's app +
-  // headed-browser desktop back up on demand (e.g. after a worker-boot reap).
+  // headed-browser desktop back up on demand (e.g. after idle reaping).
   const runtimeEnsureWorker = startRuntimeEnsureWorker();
   // Serves the api's Editor-tab "ensure IDE" requests: lazily launches the task's
   // code-server container when the user opens the editor.

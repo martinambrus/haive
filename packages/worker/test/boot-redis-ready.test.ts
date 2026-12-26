@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { Redis } from 'ioredis';
 import type { Database } from '@haive/database';
 import { WORKER_RUNTIME_VERSION_KEY } from '@haive/shared';
 import { MODULES_LOADED_WORKER_KEY } from '@haive/shared/modularity';
@@ -14,6 +15,12 @@ import {
 } from '../src/sandbox/runtime-admission.js';
 import { closeRedis, getPatientRedis, initRedis } from '../src/redis.js';
 import { startFake, type Fake } from './support/redis-stall.js';
+
+const listContainers = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<object>()),
+  execFile: listContainers,
+}));
 
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<object>()),
@@ -104,8 +111,13 @@ it('all six boot paths wait through 1.2 s of LOADING and publish their writes', 
     expect.arrayContaining([WORKER_RUNTIME_VERSION_KEY, MODULES_LOADED_WORKER_KEY]),
   );
   expect(fake.commands.filter((c) => c[0]!.toUpperCase() === 'DEL').map((c) => c[1])).toEqual(
-    expect.arrayContaining(['haive:runtime-reserve', 'haive:agent-lease', 'haive:runtime-browser']),
+    expect.arrayContaining(['haive:runtime-reserve', 'haive:agent-lease']),
   );
+  expect(
+    fake.commands.some(
+      ([cmd, key]) => cmd?.toUpperCase() === 'SMEMBERS' && key === 'haive:runtime-browser',
+    ),
+  ).toBe(true);
   expect(results[5]).toEqual({ value: 1 });
 });
 
@@ -114,4 +126,25 @@ it('the boot entry point passes the patient client into each soft-state clear', 
   for (const clear of ['clearRuntimeReservations', 'clearAgentLeases', 'clearBrowserSurcharges']) {
     expect(source).toContain(`await ${clear}(getPatientRedis())`);
   }
+});
+
+it('keeps browser surcharges for surviving runners and on a failed listing', async () => {
+  const redis = {
+    smembers: vi.fn(async () => ['haive-ddev-a', 'haive-app-b', 'haive-app-gone']),
+    srem: vi.fn(),
+    del: vi.fn(),
+  };
+  listContainers.mockImplementationOnce((_cmd, _args, _options, callback) =>
+    callback(null, { stdout: 'haive-ddev-a\nhaive-app-b\n' }),
+  );
+  await clearBrowserSurcharges(redis as unknown as Redis);
+  expect(redis.del).not.toHaveBeenCalled();
+  expect(redis.srem).toHaveBeenCalledWith('haive:runtime-browser', 'haive-app-gone');
+
+  listContainers.mockImplementationOnce((_cmd, _args, _options, callback) =>
+    callback(new Error('daemon unavailable')),
+  );
+  await clearBrowserSurcharges(redis as unknown as Redis);
+  expect(redis.srem).toHaveBeenCalledTimes(1);
+  expect(redis.del).not.toHaveBeenCalled();
 });

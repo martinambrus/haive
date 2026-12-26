@@ -19,6 +19,8 @@ const orphanFailures = new Map<string, { root: string; rel: string; code: string
 export const MAX_INVALID_DUMP_PATHS = 1000;
 const invalidDumpPaths = new Set<string>();
 const ENDED_TASK_STATUSES = ['completed', 'failed', 'cancelled'] as const;
+// D1 #1063 (2026-11-11): failed tasks can be retried, so they keep their consumed dump link.
+const TASK_STATUSES_RELEASING_CONSUMED_DUMPS = ['completed', 'cancelled'] as const;
 
 // Group 1 of every shape built from it is the session id.
 const UUID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})';
@@ -109,7 +111,7 @@ async function claimIdleSessions(db: Database, kind: UploadKind, cutoff: Date): 
     .where(and(inArray(table.status, ['uploading', 'completing']), lt(table.updatedAt, cutoff)));
 }
 
-// A failed or cancelled task can be retried, so a dump stays a day after its last task changed;
+// A failed task can be retried, so a dump stays a day after its last task changed;
 // one no task names stays a day after the upload, since task creation follows it.
 async function claimEndedDumps(
   db: Database,
@@ -303,8 +305,8 @@ async function deleteCancelledSessions(
 
 /** Metadata only: source files and bundles have their own lifecycle. None of these tables has a
  *  finished_at; completion/consumption stamps updated_at, the closest existing finish timestamp.
- *  Keep retry sources and every task's consumed-dump link (even ended tasks): ON DELETE SET NULL
- *  would otherwise let a Retry fall through to a saved database instead of the consumed upload. */
+ *  ON DELETE SET NULL is safe only once every linked task is past the cutoff and cannot
+ *  retry the restore. Until then the consumed link prevents fallback to a saved database. */
 async function deleteFinishedMetadata(db: Database, kind: UploadKind, cutoff: Date): Promise<void> {
   const table = kind.table;
   const pin =
@@ -331,7 +333,15 @@ async function deleteFinishedMetadata(db: Database, kind: UploadKind, cutoff: Da
         : db
             .select({ id: schema.tasks.id })
             .from(schema.tasks)
-            .where(eq(schema.tasks.dbUploadId, table.id));
+            .where(
+              and(
+                eq(schema.tasks.dbUploadId, table.id),
+                or(
+                  notInArray(schema.tasks.status, [...TASK_STATUSES_RELEASING_CONSUMED_DUMPS]),
+                  gte(schema.tasks.updatedAt, cutoff),
+                ),
+              ),
+            );
   const eligible = and(
     eq(table.status, table === schema.dbUploads ? 'consumed' : 'complete'),
     lt(table.updatedAt, cutoff),

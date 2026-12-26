@@ -288,3 +288,13 @@ it('R2.7 reaps orphaned credential helpers at boot', async () => {
   });
   expect(await reapAllCliSandboxes('worker boot')).toBe(1);
 });
+
+it('keeps DDEV on the task listing even if the separate runner listing fails', async () => {
+  h.fake.route = (verb, filter) => ({
+    stdout: verb === 'ps' && filter === 'label=haive.task.id' ? 'runner\thaive\t1\n' : '',
+    error: filter === 'label=haive.ddev',
+    hang: false,
+  });
+  await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(0);
+  expect(verbs('rm')).toEqual([]);
+});

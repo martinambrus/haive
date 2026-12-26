@@ -318,6 +318,10 @@
     "./task-claim-paths": {
       "types": "./dist/task-claim-paths.d.ts",
       "import": "./dist/task-claim-paths.js"
+    },
+    "./legacy-upload-import": {
+      "types": "./dist/legacy-upload-import.d.ts",
+      "import": "./dist/legacy-upload-import.js"
     }
   },
   "scripts": {

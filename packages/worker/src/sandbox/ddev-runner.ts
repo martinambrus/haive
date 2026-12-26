@@ -70,11 +70,14 @@ import {
 } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
 import { and, eq, inArray } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, type Database } from '@haive/database';
 import { getDb } from '../db.js';
 import {
   owedDatabaseRestore,
   oweDatabaseRestore,
+  pendingDatabaseRestore,
+  startDatabaseRestore,
+  recordDatabaseProbeMiss,
   settleDatabaseRestore,
 } from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
@@ -516,35 +519,44 @@ export async function startDdevRunner(params: {
   };
 
   params.bootScope?.throwIfAborted();
-  await exec('docker', ['rm', '-f', '-v', name], { timeout: 90_000 }).catch(() => {});
+  // Check the actual occupant again on a name conflict. Never let a late removal
+  // follow the name to a different runner than the one whose database we checked.
+  async function removeStaleRunner(): Promise<void> {
+    if ((await requireRunnerPresence(name)).state === 'absent') return;
+    const id = await runnerId(name);
+    await assertDdevRemovalSafe(id, params.taskId);
+    params.bootScope?.throwIfAborted();
+    await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 }).catch(() => {});
+  }
+  await removeStaleRunner();
   const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
   let chosenPorts: DdevPublishedPorts | null = null;
   let chosenMailpitPorts: DdevPublishedPorts | null = null;
-  let started = false;
+  let createdId: string | undefined;
   const maxAttempts = directAccess || dbAccess ? 5 : 1;
-  for (let attempt = 0; attempt < maxAttempts && !started; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts && !createdId; attempt++) {
     params.bootScope?.throwIfAborted();
     const { args, ports, mailpitPorts } = buildRunArgs(attempt);
     try {
       const { stdout } = await exec('docker', args, { timeout: 60_000 });
-      params.bootScope?.created(stdout.trim());
+      createdId = stdout.trim();
+      params.bootScope?.created(createdId);
       chosenPorts = ports;
       chosenMailpitPorts = mailpitPorts;
-      started = true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Name conflict: a stale runner survived the rm timeout — force-remove and
       // retry the SAME ports once.
       if (/already in use/i.test(msg)) {
         params.bootScope?.throwIfAborted();
-        await exec('docker', ['rm', '-f', '-v', name], { timeout: 90_000 }).catch(() => {});
+        await removeStaleRunner();
         try {
           params.bootScope?.throwIfAborted();
           const { stdout } = await exec('docker', args, { timeout: 60_000 });
-          params.bootScope?.created(stdout.trim());
+          createdId = stdout.trim();
+          params.bootScope?.created(createdId);
           chosenPorts = ports;
           chosenMailpitPorts = mailpitPorts;
-          started = true;
         } catch (err2) {
           const msg2 = err2 instanceof Error ? err2.message : String(err2);
           if ((directAccess || dbAccess) && isHostPortCollision(msg2)) continue; // bump ports, retry
@@ -557,7 +569,7 @@ export async function startDdevRunner(params: {
       throw err;
     }
   }
-  if (!started) {
+  if (!createdId) {
     throw new Error('ddev runner failed to start (host-port allocation exhausted)');
   }
   params.bootScope?.throwIfAborted();
@@ -592,7 +604,8 @@ export async function startDdevRunner(params: {
     }
   }
   if (!up) {
-    await exec('docker', ['rm', '-f', '-v', name], { timeout: 30_000 }).catch(() => {});
+    // No project ran in this new container. An earlier restore is still owed on Retry.
+    await exec('docker', ['rm', '-f', '-v', createdId], { timeout: 30_000 }).catch(() => {});
     throw new Error('ddev runner nested dockerd did not start');
   }
   params.bootScope?.throwIfAborted();
@@ -1408,6 +1421,8 @@ function withWebContainerDeadline(ddevArgs: string, timeoutMs: number): string {
   return `ddev ${ddevArgs.slice(0, head.flagsEnd)} --raw -- ${deadline} bash -c ${shellQuote(ddevQuoteArgs(words))}`;
 }
 
+const DDEV_LIFECYCLE_LOCK = '/tmp/haive-ddev-lifecycle.lock';
+
 function buildDdevLockedCommand(
   projectDir: string,
   command: string,
@@ -1416,7 +1431,7 @@ function buildDdevLockedCommand(
   const waitSeconds = 900;
   const runSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
   return {
-    shell: `cd ${projectDir} && flock --exclusive --conflict-exit-code 75 --timeout ${waitSeconds} /tmp/haive-ddev-lifecycle.lock timeout --kill-after=10s ${runSeconds}s ${command}`,
+    shell: `cd ${projectDir} && flock --exclusive --conflict-exit-code 75 --timeout ${waitSeconds} ${DDEV_LIFECYCLE_LOCK} timeout --kill-after=10s ${runSeconds}s ${command}`,
     hostTimeoutMs: (waitSeconds + runSeconds + 15) * 1000,
   };
 }
@@ -1801,6 +1816,8 @@ export function ddevImportDb(
   );
 }
 
+type TableCountScope = 'primary' | 'all';
+
 /** Count the tables the project's database actually holds.
  *
  *  `ddev import-db` exits 0 for an import that created NOTHING — a dump for the wrong
@@ -1821,18 +1838,26 @@ export function ddevImportDb(
  *  Returns null when the count could not be READ — an unparseable answer, a client
  *  that is not there, a non-zero exit. Null is "unknown", never "empty": refusing an
  *  import on a probe that failed to run would block projects whose database is fine. */
-export function buildDdevTableCountCommand(projectDir: string, dbType: string | null): string {
+export function buildDdevTableCountCommand(
+  projectDir: string,
+  dbType: string | null,
+  scope: TableCountScope = 'all',
+): string {
   const sql = 'select count(*) from information_schema.tables where table_schema ';
   // EVERY non-system schema on postgres, not just `public`. A project whose tables
   // live in a custom schema is a LIVE database, and counting only `public` reports
   // it as empty — which the warm-start branch would answer by restoring an older
   // snapshot OVER it. "Provably empty" is the whole basis for that restore being
   // safe, so the probe has to be right about emptiness or it becomes a data-loss
-  // path. MySQL needs no equivalent: there a schema IS the database, so
-  // `database()` already covers everything the project can see.
-  return dbType === 'postgres'
-    ? `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`
-    : `cd ${projectDir} && ddev mysql -N -B -e "${sql}= database()"`;
+  // path. A MySQL schema is a database, but a project can populate another
+  // one on this server with `ddev import-db --database=<name>`.
+  if (dbType === 'postgres')
+    return `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`;
+  const predicate =
+    scope === 'primary'
+      ? '= database()'
+      : "not in ('information_schema', 'mysql', 'performance_schema', 'sys')";
+  return `cd ${projectDir} && ddev mysql -N -B -e "${sql}${predicate}"`;
 }
 
 /** The table count from a client's stdout, or null when no count can be read.
@@ -1853,11 +1878,11 @@ export function parseDdevTableCount(output: string): number | null {
 export async function ddevCountTables(
   handle: DdevRunnerHandle,
   dbType: string | null,
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; scope?: TableCountScope } = {},
 ): Promise<number | null> {
   const res = await runnerShellStreaming(
     handle,
-    buildDdevTableCountCommand(handle.projectDir, dbType),
+    buildDdevTableCountCommand(handle.projectDir, dbType, opts.scope),
     undefined,
     opts.timeoutMs ?? 120_000,
     undefined,
@@ -2078,7 +2103,7 @@ export async function ddevSafeRename(
   const start = await ddevExec(handle, 'start', { timeoutMs: 900_000, onLine: opts.onLine });
   if (start.exitCode !== 0) return start;
   if (hadSnapshot) {
-    const restore = await ddevSnapshotRestore(handle, snapshotName);
+    const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName);
     if (restore.exitCode !== 0) {
       log.warn(
         { snapshotName, output: restore.output.slice(-300) },
@@ -2330,6 +2355,7 @@ export async function ensureDdevStarted(
         withDdevBootCancellation(
           signal,
           async (id) => {
+            // The boot owns this new ID until wiring completes. A failed restore can leave tables.
             (opts.onPhase ?? opts.onProgress)?.('Removing the incomplete DDEV startup…');
             await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
           },
@@ -2409,9 +2435,11 @@ async function ensureDdevStartedInner(
     !(await runnerCheckoutMatches(existing.container, repoSubpath, { onUnknown: 'retry' }))
   ) {
     beginRunnerReplacement(taskId);
-    if (presence.running)
-      await exec('docker', ['stop', '--time', '10', existing.container], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', existing.container], { timeout: 90_000 });
+    const id = await runnerId(existing.container);
+    await assertDdevRemovalSafe(id, taskId);
+    scope.throwIfAborted();
+    if (presence.running) await exec('docker', ['stop', '--time', '10', id], { timeout: 30_000 });
+    await exec('docker', ['rm', '-v', id], { timeout: 90_000 });
     if ((await requireRunnerPresence(existing.container)).state !== 'absent')
       throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
   }
@@ -2446,6 +2474,24 @@ async function ensureDdevStartedInner(
       });
       scope.throwIfAborted();
       if (warm.exitCode === 75) throw ddevLifecycleBusyError();
+      // A version-constraint rejection is not a wedged runner — a cold rebuild cannot
+      // satisfy the pin, so fail fast with an actionable error instead of looping. An
+      // exact pin or a too-low ceiling is the case we can fix ourselves: relax it and
+      // retry this warm start once (a cold rebuild would pay 900s to reach the same config).
+      if (warm.exitCode !== 0 && isDdevVersionConstraintFailure(warm.output)) {
+        if (!(await repairVersionConstraint(taskId, repoSubpath, warm.output, opts.onProgress))) {
+          throw ddevVersionConstraintError(warm.output);
+        }
+        warm = await ddevExec(existing, 'start', {
+          onLine: opts.onProgress,
+          timeoutMs: 300_000,
+        });
+        scope.throwIfAborted();
+        if (warm.exitCode === 75) throw ddevLifecycleBusyError();
+        if (warm.exitCode !== 0 && isDdevVersionConstraintFailure(warm.output)) {
+          throw ddevVersionConstraintError(warm.output);
+        }
+      }
       if (warm.exitCode === 0) {
         // Normally NO restoreLatestSnapshot here: the container survived, so its
         // nested DB volume survived and holds the live (possibly newer) DB, and a
@@ -2464,7 +2510,7 @@ async function ensureDdevStartedInner(
         // EMPTY database cannot clobber a live one, which is the whole reason the skip
         // exists — and an unreadable count (null) is not evidence of emptiness, so it
         // keeps today's behaviour.
-        const tables = await countDdevTablesUnknownEngine(existing);
+        const tables = await recoveryTableCount(existing, taskId);
         if (tables === 0) {
           log.warn(
             { taskId },
@@ -2495,26 +2541,6 @@ async function ensureDdevStartedInner(
           }
         }
         return existing;
-      }
-      // A version-constraint rejection is not a wedged runner — a cold rebuild cannot
-      // satisfy the pin, so fail fast with an actionable error instead of looping. An
-      // exact pin or a too-low ceiling is the case we can fix ourselves: relax it and
-      // retry this warm start once (a cold rebuild would pay 900s to reach the same config).
-      if (isDdevVersionConstraintFailure(warm.output)) {
-        if (!(await repairVersionConstraint(taskId, repoSubpath, warm.output, opts.onProgress))) {
-          throw ddevVersionConstraintError(warm.output);
-        }
-        const retry = await ddevExec(existing, 'start', {
-          onLine: opts.onProgress,
-          timeoutMs: 300_000,
-        });
-        scope.throwIfAborted();
-        if (retry.exitCode === 75) throw ddevLifecycleBusyError();
-        if (retry.exitCode === 0) return existing;
-        if (isDdevVersionConstraintFailure(retry.output)) {
-          throw ddevVersionConstraintError(retry.output);
-        }
-        warm = retry;
       }
       // A failed start (including a lost exec or lock deadline) says nothing about the
       // nested store, so the runner and its live DB are kept. The message carries the
@@ -2612,27 +2638,31 @@ function ddevLifecycleBusyError(): Error {
   );
 }
 
-/** A cancelled or completed task never comes back; a failed one can be retried. */
-async function taskHasEnded(taskId: string): Promise<boolean> {
-  const row = await getDb().query.tasks.findFirst({
+/** A failed task can retry. Completion, cancellation and repository deletion discard its runtime. */
+async function taskHasEnded(taskId: string, db = getDb()): Promise<boolean> {
+  const row = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { status: true },
+    columns: { status: true, repositoryId: true },
   });
-  return (TERMINAL_TASK_STATUSES as readonly unknown[]).includes(row?.status);
+  return (
+    !row ||
+    row.repositoryId === null ||
+    (TERMINAL_TASK_STATUSES as readonly string[]).includes(row.status)
+  );
 }
 
 /** Removes the runner by immutable ID, through the guard where there is one. False when kept. */
 async function removeDdevRunner(
+  taskId: string,
   handle: DdevRunnerHandle,
   scope: DdevBootScope,
   removalGuard?: RemovalGuard,
 ): Promise<boolean> {
-  const { stdout: id } = await exec('docker', ['inspect', '-f', '{{.Id}}', handle.container], {
-    timeout: 8000,
-  });
+  const id = await runnerId(handle.container);
+  await assertDdevRemovalSafe(id, taskId);
   scope.throwIfAborted();
   const remove = async () => {
-    await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
+    await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
   };
   if (removalGuard) {
     if (!(await removalGuard(remove))) return false;
@@ -2659,14 +2689,14 @@ export async function retireDdevRunner(
         async () => {},
         async (scope) => {
           const existing = runnerHandleForTask(taskId, repoSubpath);
-          // A runner the ensure would drop and boot anew has no database left in it to save.
+          // An unusable runner cannot take a snapshot. Removal still checks what it may hold.
           if (
             !(await runnerCheckoutMatches(existing.container, repoSubpath, {
               onUnknown: 'retry',
             })) ||
             (await probeDdevRecovery(existing, repoSubpath)) === 'cold-boot'
           ) {
-            await removeDdevRunner(existing, scope, removalGuard);
+            await removeDdevRunner(taskId, existing, scope, removalGuard);
             return existing;
           }
           // Starts a stopped project, which is the only kind DDEV can save a database from.
@@ -2727,16 +2757,17 @@ async function reconcileDdevAccess(
     if (ended) return handle;
     // A database still owed a restore has nothing to save, and a snapshot of it would outrank the
     // one it is owed.
-    owed = await owedDatabaseRestore(getDb(), taskId);
-    scope.throwIfAborted();
-    // The merged config above did not waive preservation. An unknown count must keep it.
-    if (owed !== undefined && (await countDdevTablesUnknownEngine(handle)) !== 0) {
-      const kept =
-        'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
-      if (outdated) throw new Error(`Cannot recreate the DDEV runner with updated mounts. ${kept}`);
-      log.warn({ taskId }, kept);
+    if (await ddevHoldsUnrestoredWork(handle, taskId)) {
+      if (outdated)
+        throw new Error(
+          `Cannot recreate the DDEV runner with updated mounts. ${KEEP_DDEV_DATABASE}`,
+        );
+      log.warn({ taskId }, KEEP_DDEV_DATABASE);
       return handle;
     }
+    scope.throwIfAborted();
+    // The guard can settle an interrupted restore. Save that live database before replacing it.
+    owed = await owedDatabaseRestore(getDb(), taskId);
     scope.throwIfAborted();
   }
   if (hasDatabase && owed === undefined) {
@@ -2775,7 +2806,8 @@ async function reconcileDdevAccess(
         : 'Recreating DDEV with the selected browser access…',
     );
   }
-  if (!(await removeDdevRunner(handle, scope, opts.removalGuard)) || opts.removeOnly) return handle;
+  if (!(await removeDdevRunner(taskId, handle, scope, opts.removalGuard)) || opts.removeOnly)
+    return handle;
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
     taskId,
@@ -2940,6 +2972,33 @@ export async function restoreLatestSnapshot(
   await restoreDatabaseSnapshot(handle, taskId, requested);
 }
 
+// The task event survives loss of the docker exec client. A known failure,
+// including a lock timeout, must not look like a lost success on the next pickup.
+async function restoreWithReceipt(
+  handle: DdevRunnerHandle,
+  taskId: string,
+  snapshot: string,
+  signal?: AbortSignal,
+  probeOnly = false,
+) {
+  const db = getDb();
+  await startDatabaseRestore(db, taskId, snapshot, probeOnly);
+  let success = false;
+  try {
+    signal?.throwIfAborted();
+    const result = await ddevSnapshotRestore(handle, snapshot);
+    success = result.exitCode === 0;
+    return result;
+  } finally {
+    if (!success) {
+      // Probing a legacy name after a clean, empty listing created no prior
+      // obligation. A miss must not turn a first boot into a failed restore.
+      if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot);
+      else await oweDatabaseRestore(db, taskId, snapshot);
+    }
+  }
+}
+
 async function restoreDatabaseSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
@@ -2949,7 +3008,8 @@ async function restoreDatabaseSnapshot(
   const db = getDb();
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   // An owed restore comes first: a snapshot taken since may hold the empty database it left.
-  const wanted = requested ?? (await owedDatabaseRestore(db, taskId));
+  const pending = requested == null ? await pendingDatabaseRestore(db, taskId) : undefined;
+  const wanted = requested ?? (pending?.probeOnly ? undefined : pending?.snapshot);
   let snapshot: string | null;
   try {
     snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath));
@@ -2959,9 +3019,7 @@ async function restoreDatabaseSnapshot(
   }
   signal?.throwIfAborted();
   if (snapshot) {
-    await oweDatabaseRestore(db, taskId, snapshot);
-    signal?.throwIfAborted();
-    const restored = await ddevSnapshotRestore(handle, snapshot);
+    const restored = await restoreWithReceipt(handle, taskId, snapshot, signal);
     // 75 is the lifecycle lock's conflict code: the restore never ran, so the snapshot has not
     // failed and a retry after the holder finishes can still restore it.
     if (restored.exitCode === 75) throw ddevLifecycleBusyError();
@@ -2983,7 +3041,7 @@ async function restoreDatabaseSnapshot(
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();
-    const res = await ddevSnapshotRestore(handle, name);
+    const res = await restoreWithReceipt(handle, taskId, name, signal, true);
     if (res.exitCode === 0) {
       await settleDatabaseRestore(db, taskId);
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
@@ -3003,14 +3061,62 @@ async function restoreDatabaseSnapshot(
   );
 }
 
+const KEEP_DDEV_DATABASE =
+  'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
+
+async function runnerId(container: string): Promise<string> {
+  const { stdout } = await exec('docker', ['inspect', '-f', '{{.Id}}', container], {
+    timeout: 8000,
+  });
+  const id = stdout.trim();
+  if (!id) throw new RunnerProbeError(container, new Error('Missing container ID'));
+  return id;
+}
+
+async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
+  if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
+}
+
 /** A database still owed a restore may hold work done since, unless it provably has no tables.
- *  Removing its runner drops it unsaved, which only Rebuild DDEV, a user's choice, may do. */
+ *  Only Rebuild DDEV may drop it unsaved while the task can still continue. */
 export async function ddevHoldsUnrestoredWork(
-  handle: DdevRunnerHandle,
+  runner: DdevRunnerHandle | string,
   taskId: string,
+  db = getDb(),
 ): Promise<boolean> {
-  const db = getDb();
-  if ((await owedDatabaseRestore(db, taskId)) === undefined) return false;
+  const pending = await pendingDatabaseRestore(db, taskId);
+  if (!pending || (await taskHasEnded(taskId, db))) return false;
+  let handle: DdevRunnerHandle;
+  if (typeof runner === 'string') {
+    // Cleanup has an immutable container ID, sometimes for a different checkout.
+    // Probe its own boot directory. A missing label cannot prove emptiness.
+    const { stdout } = await exec(
+      'docker',
+      [
+        'inspect',
+        '-f',
+        `{{.State.Status}}|{{.State.StartedAt}}|{{index .Config.Labels "${RUNNER_SUBPATH_LABEL}"}}`,
+        runner,
+      ],
+      { timeout: 8000 },
+    );
+    const [status, startedAt, subpath] = stdout.trim().split('|');
+    // Docker can leave a created container after port allocation failed. Only
+    // a never-started one proves no project could have written to its volume.
+    if (status === 'created' && startedAt === '0001-01-01T00:00:00Z') return false;
+    if (status !== 'running' || !subpath || subpath === '<no value>') return true;
+    handle = { container: runner, projectDir: shellQuote(`/repos/${subpath}`) };
+  } else handle = runner;
+  if (pending.started) {
+    // A teardown by ID may be looking at a different checkout. Only a
+    // recovery check in the task's workspace may infer completion.
+    const tables = await countAfterRestore(handle);
+    if (tables !== null && tables > 0 && typeof runner !== 'string') {
+      await settleInterruptedRestore(db, taskId, pending.snapshot, tables);
+      return false;
+    }
+    return tables !== 0;
+  }
   const tables = await countDdevTablesUnknownEngine(handle);
   if (tables !== null) return tables !== 0;
   // A cold boot interrupted before restoreLatestSnapshot can leave an obligation even
@@ -3054,7 +3160,7 @@ export function restoreExistingDdevDatabase(
       throw new Error('DDEV runner checkout is out of date');
     // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
     // needs a settled event even when the configuration changed after the interruption.
-    const tables = await countDdevTablesUnknownEngine(handle, signal);
+    const tables = await recoveryTableCount(handle, taskId, signal);
     if (tables === null) throw new Error('Cannot count DDEV database tables');
     if (tables === 0 && !(await explicitlyOmitsDatabase(handle, signal)))
       await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
@@ -3062,14 +3168,84 @@ export function restoreExistingDdevDatabase(
   });
 }
 
-/** Restores into a database that has no tables, as a warm start does. One with tables may hold
- *  work since, so it is left as it is, still owed. */
+async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
+  try {
+    await whileRunnerBusy(handle.container, () =>
+      exec(
+        'docker',
+        [
+          'exec',
+          '-u',
+          'ddev',
+          handle.container,
+          'flock',
+          '-n',
+          '--conflict-exit-code',
+          '75',
+          DDEV_LIFECYCLE_LOCK,
+          'true',
+        ],
+        { timeout: 10_000, signal },
+      ),
+    );
+    return true;
+  } catch (err) {
+    signal?.throwIfAborted();
+    // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
+    if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
+    return false;
+  }
+}
+
+// A worker can die after dispatch while the runner finishes under flock.
+// Check before counting (a partial database can look populated or empty)
+// and again before acting on the result. Plain obligations never infer success.
+async function countAfterRestore(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (!(await lifecycleLockFree(handle, signal))) return null;
+  const tables = await countDdevTablesUnknownEngine(handle, signal);
+  if (tables !== null && !(await lifecycleLockFree(handle, signal))) return null;
+  signal?.throwIfAborted();
+  return tables;
+}
+
+async function settleInterruptedRestore(
+  db: Database,
+  taskId: string,
+  snapshot: string | null,
+  tables: number,
+) {
+  await settleDatabaseRestore(db, taskId);
+  log.info(
+    { taskId, snapshot, tables },
+    'settled a DDEV snapshot restore that outlived its worker',
+  );
+}
+
+async function recoveryTableCount(
+  handle: DdevRunnerHandle,
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const db = getDb();
+  const pending = await pendingDatabaseRestore(db, taskId);
+  if (!pending?.started) return countDdevTablesUnknownEngine(handle, signal);
+  const tables = await countAfterRestore(handle, signal);
+  if (tables !== null && tables > 0)
+    await settleInterruptedRestore(db, taskId, pending.snapshot, tables);
+  return tables;
+}
+
+/** Only an empty database can be restored over. A plain obligation with tables
+ * stays owed because they may be later work. */
 export async function restoreEmptyDdevDatabase(
   handle: DdevRunnerHandle,
   taskId: string,
 ): Promise<void> {
-  if ((await countDdevTablesUnknownEngine(handle)) === 0)
-    await restoreLatestSnapshot(handle, taskId);
+  if ((await recoveryTableCount(handle, taskId)) === 0) await restoreLatestSnapshot(handle, taskId);
 }
 
 /** Whether a warm start that came back EMPTY may carry on after attempting recovery.
@@ -3653,6 +3829,8 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
   const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId);
   let failure: unknown;
   if (ids.length > 0) {
+    // A refusal must reject so task cleanup retains the access snapshots too.
+    for (const id of ids) await assertDdevRemovalSafe(id, taskId);
     // `rm -f` of a container that is already gone succeeds, so a rejection means one may remain.
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch((err: unknown) => {
       failure = err;

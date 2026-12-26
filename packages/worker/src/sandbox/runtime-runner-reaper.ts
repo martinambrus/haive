@@ -122,6 +122,7 @@ export async function runnerSettled(
 }
 
 export interface RunnerContainer {
+  ddev?: boolean;
   id: string;
   install?: string | null;
   taskId: string | null;
@@ -353,6 +354,26 @@ export class RuntimeRunnerReaper {
     return evicted;
   }
 
+  private async keepDatabase(c: RunnerContainer): Promise<boolean> {
+    if (!c.ddev || !c.taskId) return false;
+    try {
+      // Probe by ID under the fence. A probe by name would wait for this
+      // very removal decision and could follow the name to a replacement.
+      const { ddevHoldsUnrestoredWork } = await import('./ddev-runner.js');
+      if (!(await ddevHoldsUnrestoredWork(c.id, c.taskId, this.db))) return false;
+      log.warn(
+        { id: c.id, taskId: c.taskId },
+        'kept a DDEV runner owed a restore that may hold work. Only Rebuild DDEV can discard it.',
+      );
+    } catch (err) {
+      log.warn(
+        { err, id: c.id, taskId: c.taskId },
+        'could not check DDEV database before removal, keeping runner',
+      );
+    }
+    return true;
+  }
+
   /** Single sweep pass. Exposed for tests so they can drive it deterministically. */
   async sweep(): Promise<{ scanned: number; reaped: number }> {
     const containers = await this.listRunnerContainers();
@@ -364,14 +385,16 @@ export class RuntimeRunnerReaper {
         return null;
       });
       if (!reason) continue;
-      if ((reason === 'paused-grace' || reason === 'dead-grace') && c.taskId) {
+      const held = reason === 'paused-grace' || reason === 'dead-grace';
+      if ((held || c.ddev) && c.taskId) {
         const taskId = c.taskId;
-        const reapedHeld = await withRunnersFenced(taskId, async (idle) => {
-          if (!(await runnerSettled(this.db, taskId).catch(() => false)) || !idle()) return false;
+        const removed = await withRunnersFenced(taskId, async (idle) => {
+          if (held && !(await runnerSettled(this.db, taskId).catch(() => false))) return false;
+          if (!idle() || (await this.keepDatabase(c)) || !idle()) return false;
           await this.reap(c.id);
           return true;
         });
-        if (!reapedHeld) continue;
+        if (!removed) continue;
       } else {
         await this.reap(c.id);
       }
@@ -451,18 +474,29 @@ export class RuntimeRunnerReaper {
       )
         eligible.push(c);
     }
-    const pick = pickPreemptibleRunner(eligible, taskById, scoreTier);
-    if (!pick) {
-      // Nothing takeable. The usual reason under the score tier is that every outscored holder is
-      // mid-CLI-run, and `settled` (rightly) refuses to pull an environment out from under a
-      // running agent. That window normally opens on its own — the agent-preemption sweeper
-      // evicts a lower-voted task's agent whenever a higher-voted task has queued AGENT work —
-      // but a waiter that only wants an ENVIRONMENT generates no agent demand, so on a quiet
-      // machine it could park forever. After the threshold, force the window: evict the holder's
-      // agent (budget-free, re-dispatches cleanly) and take the runner on the next pass.
-      await this.forceSettledWindow(scoreTier, waitedMs, eligible, taskById);
-      return false;
+    for (;;) {
+      const pick = pickPreemptibleRunner(eligible, taskById, scoreTier);
+      if (!pick) {
+        // Nothing takeable. The usual reason under the score tier is that every outscored holder is
+        // mid-CLI-run, and `settled` (rightly) refuses to pull an environment out from under a
+        // running agent. That window normally opens on its own — the agent-preemption sweeper
+        // evicts a lower-voted task's agent whenever a higher-voted task has queued AGENT work —
+        // but a waiter that only wants an ENVIRONMENT generates no agent demand, so on a quiet
+        // machine it could park forever. After the threshold, force the window: evict the holder's
+        // agent (budget-free, re-dispatches cleanly) and take the runner on the next pass.
+        await this.forceSettledWindow(scoreTier, waitedMs, eligible, taskById);
+        return false;
+      }
+      const result = await this.tryPreempt(pick, scoreTier);
+      if (result !== 'protected') return result;
+      eligible.splice(eligible.indexOf(pick), 1);
     }
+  }
+
+  private async tryPreempt(
+    pick: RunnerContainer,
+    scoreTier: number | null,
+  ): Promise<boolean | 'protected'> {
     // Re-verify immediately before reaping: a `failed` task may have been retried, or a paused
     // one resumed, in the gap since we listed (list->reap TOCTOU). Only reap if the task is
     // still preemptible. An orphan (task row gone) stays reapable — findFirst returns undefined,
@@ -499,10 +533,12 @@ export class RuntimeRunnerReaper {
           return false;
         }
         if (!idle()) return false;
+        if (await this.keepDatabase(pick)) return 'protected';
+        if (!idle()) return false;
         await this.reap(pick.id);
         return true;
       });
-      if (!reaped) return false;
+      if (reaped !== true) return reaped;
     } else {
       await this.reap(pick.id);
     }
@@ -581,12 +617,13 @@ export class RuntimeRunnerReaper {
   /** This install's DDEV and app runners, running or not. */
   async listRunnerContainers(): Promise<RunnerContainer[]> {
     const [ddev, app] = await Promise.all([this.psIds('haive.ddev'), this.psIds(APP_RUNNER_LABEL)]);
+    const ddevIds = new Set(ddev);
     const ids = Array.from(new Set([...ddev, ...app]));
     const infos = await Promise.all(ids.map((id) => this.inspect(id)));
     const owned: RunnerContainer[] = [];
     for (const info of infos) {
       if (info && (await ownsTaskRunner(info.id, info.install, info.taskId, this.db)))
-        owned.push(info);
+        owned.push({ ...info, ddev: ddevIds.has(info.id) });
     }
     return owned;
   }

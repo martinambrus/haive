@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
+import { safeErrorMessage } from '@haive/shared/logger';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { StepSupersededError, updateOwnedStep } from '../../step-ownership.js';
 import { describeChanges, readUncommittedChanges } from '../../../repo/worktree-changes.js';
@@ -77,11 +78,18 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
       // on disk so a "Reopen environment" can rebuild it to address review feedback.
       // Idempotent (a no-op if already gone); detect runs once (its output is persisted),
       // so a later reopen is not clobbered by a re-run.
-      await Promise.allSettled([
+      const shed = await Promise.allSettled([
         killTaskDdevRunners(ctx.taskId),
         killTaskAppRunners(ctx.taskId),
         killTaskIdeContainers(ctx.taskId),
       ]);
+      // A DDEV database still owed a restore refuses removal; say so rather than drop it.
+      for (const result of shed)
+        if (result.status === 'rejected')
+          ctx.logger.warn(
+            { err: safeErrorMessage(result.reason) },
+            'PR wait kept a runtime it could not shed',
+          );
     }
     return {
       ragUsage: await readUsage(ctx),

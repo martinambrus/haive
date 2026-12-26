@@ -8,7 +8,12 @@ const RESTORE_EVENT = 'ddev.database.restore';
 async function record(
   db: Database,
   taskId: string,
-  payload: { snapshot: string | null; restored: boolean },
+  payload: {
+    snapshot: string | null;
+    restored: boolean;
+    started?: boolean;
+    probe?: 'started' | 'miss';
+  },
 ): Promise<void> {
   await db.insert(schema.taskEvents).values({ taskId, eventType: RESTORE_EVENT, payload });
 }
@@ -22,6 +27,31 @@ export function oweDatabaseRestore(
   return record(db, taskId, { snapshot, restored: false });
 }
 
+// An obligation recorded before startup is not evidence that the command ever ran.
+export function startDatabaseRestore(
+  db: Database,
+  taskId: string,
+  snapshot: string,
+  probeOnly: boolean,
+): Promise<void> {
+  return record(db, taskId, {
+    snapshot,
+    restored: false,
+    started: true,
+    ...(probeOnly ? { probe: 'started' as const } : {}),
+  });
+}
+
+// The first-boot fallback tries names even when the listing found no snapshot.
+// A miss ends that speculative attempt without recording a successful restore.
+export function recordDatabaseProbeMiss(
+  db: Database,
+  taskId: string,
+  snapshot: string,
+): Promise<void> {
+  return record(db, taskId, { snapshot, restored: false, probe: 'miss' });
+}
+
 /** The database holds what it should again: a restore or an import ran. */
 export function settleDatabaseRestore(db: Database, taskId: string): Promise<void> {
   return record(db, taskId, { snapshot: null, restored: true });
@@ -33,6 +63,15 @@ export async function owedDatabaseRestore(
   db: Database,
   taskId: string,
 ): Promise<string | null | undefined> {
+  const pending = await pendingDatabaseRestore(db, taskId);
+  // A guessed legacy name must never become a required snapshot on cold boot.
+  return pending?.probeOnly ? null : pending?.snapshot;
+}
+
+export async function pendingDatabaseRestore(
+  db: Database,
+  taskId: string,
+): Promise<{ snapshot: string | null; started: boolean; probeOnly: boolean } | undefined> {
   const latest = await db.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, taskId),
@@ -41,6 +80,12 @@ export async function owedDatabaseRestore(
     orderBy: [desc(schema.taskEvents.createdAt)],
     columns: { payload: true },
   });
-  const payload = latest?.payload as { snapshot?: string | null; restored?: boolean } | undefined;
-  return payload && !payload.restored ? (payload.snapshot ?? null) : undefined;
+  const payload = latest?.payload;
+  if (!payload || payload.restored || payload.probe === 'miss') return undefined;
+  const snapshot = typeof payload.snapshot === 'string' ? payload.snapshot : null;
+  return {
+    snapshot,
+    started: snapshot !== null && payload.started === true,
+    probeOnly: payload.probe === 'started',
+  };
 }

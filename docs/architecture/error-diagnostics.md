@@ -498,7 +498,7 @@ throws. A timed-out SET's compensating release can also fail on the finite clien
 key to its existing 120-second TTL.
 
 `getPatientRedis()` keeps the old options for boot and socket-lifetime work: the bootstrap
-version SET, initial module report, boot reservation/lease/surcharge clears, boot-requeue
+version SET, initial module report, boot reservation and lease clears, stale browser-surcharge removal, boot-requeue
 counter, terminal output and registry bookkeeping, and the dedicated mid-run steer subscriber
 duplicated from it. Each boot command waits for its own client's ready check, independently of
 ConfigService's connection, so a LOADING store cannot silently skip the clears or counter or

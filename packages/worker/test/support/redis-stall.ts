@@ -81,7 +81,7 @@ export async function startFake(): Promise<Fake> {
           const body = `redis_version:7.0.0\r\nloading:${fake.loading ? 1 : 0}\r\n`;
           sock.write(`$${body.length}\r\n${body}\r\n`);
         } else if (name === 'EVAL') sock.write('*2\r\n:1\r\n:1\r\n');
-        else if (name === 'HGETALL') sock.write('*0\r\n');
+        else if (name === 'HGETALL' || name === 'SMEMBERS') sock.write('*0\r\n');
         else if (name === 'INCR' || name === 'EXPIRE') sock.write(':1\r\n');
         else if (name === 'GET') sock.write('$-1\r\n');
         else if (name === 'PING') sock.write('+PONG\r\n');
