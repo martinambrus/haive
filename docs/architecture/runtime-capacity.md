@@ -26,6 +26,16 @@ for a decision in progress before it starts, and counts as busy while it runs.
 `runner-exec-fence-guard.test.ts` fails any attached `docker exec` in the runner modules that does
 not run inside `whileRunnerBusy`, or in a function only ever called there.
 
+An 08a base replay costs a second allocation even while its task holds a live runner.
+`tryReserveReplay` shares a serialized decision with normal admission and the cold-boot
+pump. It immediately declines on contention, queued demand, unknown capacity or a RAM
+or count limit. It never parks or preempts. The reservation includes the app and browser
+weights up front, bounded by the runner cap, with a task memory pin charged in full.
+The replay's Docker weight already includes its desktop. Occupancy uses the unique
+attempt name for both reservation and live listing, so the agent pool counts it once
+and only subtracts pending weight from measured free RAM. A leaked live runner keeps
+its charge after the reservation is released.
+
 Cold-boot reservation reads follow the unreadable-limits policy: a coded Redis outage polls
 every two seconds for up to eight minutes (injectable read bounds), honoring Stop/abort,
 then throws the retryable outage. Recovery reads the same task reservation before joining

@@ -144,6 +144,22 @@ A mixed report keeps every failure at the gate. The fixer prompt and diagnosis g
 status as context and list only unresolved failures for repair. A fixer pass keeps all failures
 without exclusions until a re-test establishes a new verdict.
 
+The first failed 08a tester pass in a START can also establish `base_reproduced` on an
+app-runner project. This covers a single blocked read-only GET or the failures from one
+health probe. The worker first confirms the failure on the task runner. It resolves the
+fork point from the latest 01 output and the held task tree, with no fallback to HEAD.
+Verified Git blobs and executable bits go into a private directory inside the disposable
+runner. The export refuses links, submodules, missing objects and trees over 50,000 entries
+or 512 MiB of file data. The runner uses the task runner's image ID, recorded install and
+launch commands and internal port. It has only loopback networking and no task database
+or checkout mount. An install that needs network access may therefore be inconclusive.
+
+Two pairs of responses on the same boots must agree on destination, exact status and a
+digest of specific diagnostic evidence. The failed check and screenshots stay at Gate 2,
+which defaults to Reject and names the short base SHA when automatic repair stops.
+A healthy base keeps the repair path. Inconsistent or generic responses, unavailable
+capacity, DDEV projects and a ten-minute deadline also leave routing unchanged.
+
 `08-phase-5-verify`'s lint follows the same rule. A missing `vendor/bin/phpcs` (exit 127, as on a
 site with no composer.json) and a phpcs run that used its whole 600 s cap read as NOT RUN with a
 note, never as a failing check: no fix round can install a linter or speed one up. Gate 2 still
