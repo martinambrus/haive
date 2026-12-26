@@ -172,16 +172,26 @@ describe('a restore the database is still owed', () => {
   });
 });
 
-// Post-start hooks can fill a new database before its restore runs, so tables prove nothing.
-it('restores a database still owed one, even with tables in it', async () => {
+// Whatever filled it since is work a restore would drop, so it stays owed and 11g refuses.
+it('leaves an owed database that has tables as it is', async () => {
   restore.owed.mockResolvedValue('haive-access-task-0');
   database();
+  spawned.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from('3\n'));
+      child.emit('close', 0);
+    });
+    return child;
+  });
 
   await restoreEmptyDdevDatabase(handle, 'task');
 
-  expect(run).toHaveBeenLastCalledWith(
-    'docker',
-    expect.arrayContaining([expect.stringContaining('ddev snapshot restore haive-access-task-0')]),
-    expect.anything(),
-  );
+  expect(
+    run.mock.calls.some(([, args]) => (args as string[]).at(-1)?.includes('ddev snapshot restore')),
+  ).toBe(false);
 });

@@ -32,7 +32,10 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => false }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
-    query: { taskSteps: { findFirst: h.step } },
+    query: {
+      taskSteps: { findFirst: h.step },
+      taskEvents: { findFirst: async () => undefined },
+    },
     insert: () => ({ values: h.event }),
   }),
 }));

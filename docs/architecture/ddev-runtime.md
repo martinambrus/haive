@@ -102,8 +102,8 @@ none for a dead one), a CLI run is live, an exec is attached, or someone is conn
 established connection to the browser desktop (5900), Chrome's DevTools (9223), the Node inspector
 (9229) or Xdebug (9003), read from the runner's `/proc/net/tcp`, since the api pipes VNC straight to
 the runner and records nothing. Right before the removal it looks again, behind the runner fence, and
-also counts a CLI run started meanwhile: a runner something took up is kept. A failed or kept runner
-is not queued again for ten minutes.
+also counts a step that ran, or a CLI run that started or ended, meanwhile: a runner something took up
+is kept. A failed or kept runner is not queued again for ten minutes.
 
 What happens next depends on whether the runner will be used again. A task between two steps
 (`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
@@ -121,11 +121,13 @@ Before the removal, the worker records what boots each replacement (the Redis ha
 `haive:runtime-access:owed`) and keeps the record until the replacement runs or the task no longer
 wants it. A run cut off by a restart, or one whose boot, restore or app relaunch failed, is taken up
 again from it, by the sweep if nothing else and at most every ten minutes, whether the old runner is
-gone, stopped or still there; a runner that exists is booted by its own labels. It relaunches the app
-and restores a DDEV database still owed one (see [Project database
-persistence](database-persistence.md)). For a task that no longer wants the runner it only restores
-the database. The DDEV database port belongs to the database access switch and stays. Switching
-access on queues nothing: the next ensure publishes again.
+gone, stopped or still there. It waits, like a first replacement, while anything uses the task's
+runners. A runner that exists is booted by its own labels, the record being for one that is gone, and
+the recorded app is launched again. The job restores no database: the ensure does. A cold boot
+restores into its new database; a warm start, or a serving runner still owed a restore, only into one
+with no tables (see [Project database persistence](database-persistence.md)). A task that no longer
+wants the runner gets nothing until its next ensure. The DDEV database port belongs to the database
+access switch and stays. Switching access on queues nothing: the next ensure publishes again.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see

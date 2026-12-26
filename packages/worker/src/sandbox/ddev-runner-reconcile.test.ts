@@ -16,11 +16,12 @@ const h = vi.hoisted(() => ({
   checkout: true,
   /** The snapshot the database is still owed; undefined when none is. */
   owed: undefined as string | undefined,
+  settle: vi.fn(),
 }));
 vi.mock('../repo/database-restore.js', () => ({
   owedDatabaseRestore: async () => h.owed,
   oweDatabaseRestore: async () => {},
-  settleDatabaseRestore: async () => {},
+  settleDatabaseRestore: h.settle,
 }));
 vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
@@ -88,6 +89,7 @@ beforeEach(() => {
   h.dockerd = 'up';
   h.checkout = true;
   h.owed = undefined;
+  h.settle.mockClear();
   h.down.mockClear();
   h.exec.mockClear();
   h.spawn.mockClear();
@@ -382,6 +384,35 @@ it('takes no snapshot of a database that was never restored', async () => {
 
   await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
 
-  expect(h.spawn).not.toHaveBeenCalled();
+  expect(saves()).toEqual([]);
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
+});
+
+// A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
+it.each([
+  ['restores', '0', true],
+  ['leaves', '12', false],
+])('%s a serving database still owed a restore with %s tables', async (_what, tables, restores) => {
+  h.direct = false;
+  h.owed = `haive-access-${task}-0`;
+  h.spawn.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from(`${tables}\n`));
+      child.emit('close', 0);
+    });
+    return child;
+  });
+
+  await ensureDdevStarted(task, subpath);
+
+  const commands = h.exec.mock.calls.map(([, args]) => (args as string[]).at(-1) ?? '');
+  expect(commands.some((c) => c.includes(`ddev snapshot restore haive-access-${task}-0`))).toBe(
+    restores,
+  );
+  expect(h.settle).toHaveBeenCalledTimes(restores ? 1 : 0);
 });

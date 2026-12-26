@@ -1,5 +1,5 @@
 import { Queue, Worker, type Job } from 'bullmq';
-import { and, eq, gte, inArray } from 'drizzle-orm';
+import { and, eq, gte, inArray, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   QUEUE_NAMES,
@@ -21,12 +21,7 @@ import {
   readRunnerSpec,
   retireAppRunner,
 } from '../sandbox/app-runner.js';
-import {
-  readDdevPublishedPorts,
-  restoreEmptyDdevDatabase,
-  retireDdevRunner,
-  runnerHandleForTask,
-} from '../sandbox/ddev-runner.js';
+import { readDdevPublishedPorts, retireDdevRunner } from '../sandbox/ddev-runner.js';
 import {
   runnerSessionOpen,
   withRunnersFenced,
@@ -187,8 +182,9 @@ function readTaskState(db: Database, taskId: string) {
   });
 }
 
-/** Whether the task still lives and nothing uses its runners. `since` also counts a CLI run started
- *  after it: one that came and went meanwhile may have written to a database already saved. */
+/** Whether the task still lives and nothing uses its runners. `since` also counts a step that ran,
+ *  and a CLI run that started or ended, after it: one that came and went meanwhile may have written
+ *  to a database already saved. */
 async function runnersFree(db: Database, taskId: string, since?: Date): Promise<boolean> {
   const task = await readTaskState(db, taskId);
   if (!task || isEnded(task.status)) return false;
@@ -211,10 +207,22 @@ async function runnersFree(db: Database, taskId: string, since?: Date): Promise<
   });
   if (saving) return false;
   if (since) {
+    const stepped = await db.query.taskSteps.findFirst({
+      where: and(
+        eq(schema.taskSteps.taskId, taskId),
+        or(
+          gte(schema.taskSteps.startedAt, since),
+          gte(schema.taskSteps.endedAt, since),
+          gte(schema.taskSteps.waitingStartedAt, since),
+        ),
+      ),
+      columns: { id: true },
+    });
+    if (stepped) return false;
     const ran = await db.query.cliInvocations.findFirst({
       where: and(
         eq(schema.cliInvocations.taskId, taskId),
-        gte(schema.cliInvocations.startedAt, since),
+        or(gte(schema.cliInvocations.startedAt, since), gte(schema.cliInvocations.endedAt, since)),
       ),
       columns: { id: true },
     });
@@ -266,15 +274,14 @@ async function appRunnerSpec(
 }
 
 /** A runner that exists is booted by its own labels, since a step may have booted it again since the
- *  record was written. */
-async function appSpecFor(
-  db: Database,
-  taskId: string,
-  recorded: RunnerReplacement['app'],
-): Promise<NonNullable<RunnerReplacement['app']>> {
-  const presence = await requireRunnerPresence(appRunnerName(taskId));
-  if (recorded && presence.state === 'absent') return recorded;
-  return appRunnerSpec(db, taskId);
+ *  record was written; the record is for one that is gone. */
+async function specFor<T>(
+  name: string,
+  recorded: T | undefined,
+  fromLabels: () => Promise<T>,
+): Promise<T> {
+  const presence = await requireRunnerPresence(name);
+  return recorded && presence.state === 'absent' ? recorded : fromLabels();
 }
 
 /** The same image on the same workspace, then the app 01a booted started again. */
@@ -313,28 +320,8 @@ async function ddevWorkspace(taskId: string): Promise<string> {
   return repoSubpath;
 }
 
-/** The DDEV ensure reconciles the access itself, and saves the database before it replaces. */
-async function replaceDdevRunner(
-  db: Database,
-  taskId: string,
-  repoSubpath: string,
-  removalGuard: RemovalGuard,
-  finishing: boolean,
-): Promise<void> {
-  const handle = await ensureDdevWithProgress({ taskId, db }, repoSubpath, { removalGuard });
-  if (finishing) await restoreEmptyDdevDatabase(handle, taskId);
-}
-
-/** A replacement cut off between `ddev start` and its restore leaves an empty database, which a
- *  task that will not be booted again must still get back. */
-async function fillEmptyDdevDatabase(taskId: string): Promise<void> {
-  if (!(await isRunning(ddevRunnerName(taskId)))) return;
-  const handle = runnerHandleForTask(taskId, await ddevWorkspace(taskId));
-  await restoreEmptyDdevDatabase(handle, taskId);
-}
-
-/** `busy`: left before anything was touched. `deferred`: kept, because something started using it
- *  while the replacement or removal was under way. */
+/** `busy`: left before anything was touched. `deferred`: something uses the runner, so it was kept,
+ *  or the replacement an earlier run recorded waits. */
 export type RunnerAccessOutcome =
   'allowed' | 'nothing' | 'busy' | 'deferred' | 'replaced' | 'removed';
 
@@ -374,7 +361,6 @@ export async function reconcileRunnerAccess(
       ddev: ddevWanted ? replacing?.ddev : undefined,
     };
     const resuming = Boolean(resume.app || resume.ddev);
-    if (replacing && !advancing && !resume.ddev) await fillEmptyDdevDatabase(taskId);
     if (allowed && !resuming) return 'nothing';
     const publishing = allowed ? { app: false, ddev: false } : await publishingRunners(taskId);
     const todo = {
@@ -382,12 +368,18 @@ export async function reconcileRunnerAccess(
       ddev: publishing.ddev || Boolean(resume.ddev),
     };
     if (!todo.app && !todo.ddev) return 'nothing';
-    if (!resuming && !(await runnersFree(db, taskId))) return 'busy';
+    // A runner that survived what cut the earlier run off may be serving again.
+    if (!(await runnersFree(db, taskId))) return resuming ? 'deferred' : 'busy';
     const plan: RunnerReplacement = {
-      app: todo.app && advancing ? await appSpecFor(db, taskId, resume.app) : undefined,
+      app:
+        todo.app && advancing
+          ? await specFor(appRunnerName(taskId), resume.app, () => appRunnerSpec(db, taskId))
+          : undefined,
       ddev:
         todo.ddev && ddevWanted
-          ? (resume.ddev ?? { repoSubpath: await ddevWorkspace(taskId) })
+          ? await specFor(ddevRunnerName(taskId), resume.ddev, async () => ({
+              repoSubpath: await ddevWorkspace(taskId),
+            }))
           : undefined,
     };
     let kept = false;
@@ -400,9 +392,11 @@ export async function reconcileRunnerAccess(
       else if (!(await retireAppRunner(taskId, guard()))) kept = true;
     }
     if (todo.ddev) {
+      // The ensure reconciles the access itself, and saves the database before it replaces.
       if (plan.ddev) {
-        const { repoSubpath } = plan.ddev;
-        await replaceDdevRunner(db, taskId, repoSubpath, guard(mark), Boolean(resume.ddev));
+        await ensureDdevWithProgress({ taskId, db }, plan.ddev.repoSubpath, {
+          removalGuard: guard(mark),
+        });
       } else await retireDdevRunner(taskId, await ddevWorkspace(taskId), guard());
     }
     if (kept) return 'deferred';

@@ -23,6 +23,9 @@ const h = vi.hoisted(() => {
     busyStep: undefined as Record<string, unknown> | undefined,
     /** A CLI run that started after the replacement began. */
     ranSince: undefined as Record<string, unknown> | undefined,
+    /** The column a step or a CLI run was stamped on after the job began: its query must ask. */
+    stepStamp: undefined as string | undefined,
+    cliStamp: undefined as string | undefined,
     /** What happens while a replacement is under way, before its removal. */
     meanwhile: null as null | (() => unknown),
     /** The job's data writes, each with the app runner's bindings as they stood then. */
@@ -132,14 +135,23 @@ vi.mock('../db.js', () => ({
       tasks: { findFirst: async () => h.state.task },
       taskSteps: {
         findFirst: async ({ where }: { where: SQL }) => {
-          const { params } = new PgDialect().sqlToQuery(where);
-          return params.includes('11g-save-database') && params.includes('waiting_form')
-            ? h.state.saveForm
-            : h.state.busyStep;
+          const { sql, params } = new PgDialect().sqlToQuery(where);
+          if (params.includes('11g-save-database') && params.includes('waiting_form'))
+            return h.state.saveForm;
+          if (!sql.includes('"started_at"')) return h.state.busyStep;
+          return h.state.stepStamp && sql.includes(`"${h.state.stepStamp}"`)
+            ? { id: 'ran-step' }
+            : undefined;
         },
       },
       taskDatabaseStates: { findFirst: async () => h.state.saveState },
-      cliInvocations: { findFirst: async () => h.state.ranSince },
+      cliInvocations: {
+        findFirst: async ({ where }: { where: SQL }) =>
+          h.state.cliStamp &&
+          new PgDialect().sqlToQuery(where).sql.includes(`"${h.state.cliStamp}"`)
+            ? { id: 'ran-cli' }
+            : h.state.ranSince,
+      },
     },
   }),
 }));
@@ -191,9 +203,6 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
 }));
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
-  restoreEmptyDdevDatabase: async (handle: { container: string }, taskId: string) => {
-    h.state.calls.push(['restoreEmptyDdevDatabase', handle.container, taskId]);
-  },
   retireDdevRunner: async (taskId: string, subpath: string, removalGuard: Guard) => {
     h.state.calls.push(['retireDdevRunner', taskId, subpath]);
     await h.state.meanwhile?.();
@@ -318,6 +327,8 @@ beforeEach(() => {
   h.state.unanswered = false;
   h.state.busyStep = undefined;
   h.state.ranSince = undefined;
+  h.state.stepStamp = undefined;
+  h.state.cliStamp = undefined;
   h.state.meanwhile = null;
   h.state.settled = true;
   h.state.boot = BOOT;
@@ -464,6 +475,46 @@ describe('reconcileRunnerAccess', () => {
     expect(calls()).toEqual([]);
   });
 
+  // A quick migration can start and finish between the database save and the removal.
+  it.each([
+    ['a step started and finished', () => (h.state.stepStamp = 'started_at')],
+    ['a running step finished', () => (h.state.stepStamp = 'ended_at')],
+    ['a step parked at a form', () => (h.state.stepStamp = 'waiting_started_at')],
+    ['a running CLI run finished', () => (h.state.cliStamp = 'ended_at')],
+  ])('keeps the DDEV runner when %s while its database was saved', async (_what, ran) => {
+    ddevRunner();
+    h.state.meanwhile = ran;
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('deferred');
+
+    expect(h.state.runners.has(DDEV)).toBe(true);
+  });
+
+  // A replacement recorded as owed may find its runner booted again and in use.
+  it.each([
+    ['a step runs on the DDEV runner', () => ddevRunner(false), DDEV_PLAN, 'busyStep'],
+    ['an exec is attached to the DDEV runner', () => ddevRunner(false), DDEV_PLAN, 'settled'],
+    ['a step runs on the app runner', () => appRunner('{}'), APP_PLAN, 'busyStep'],
+  ] as const)('waits to finish a replacement while %s', async (_why, boot, replacing, use) => {
+    boot();
+    if (use === 'busyStep') h.state.busyStep = { id: 's1' };
+    else h.state.settled = false;
+
+    await expect(reconcileRunnerAccess(TASK, { replacing })).resolves.toBe('deferred');
+
+    expect(h.state.calls).toEqual([]);
+  });
+
+  // A retried worktree setup can have booted DDEV on another workspace since the record.
+  it('finishes a DDEV replacement on the workspace its runner serves', async () => {
+    ddevRunner(false);
+    const stale = { ddev: { repoSubpath: 'u1/r1/.haive/worktrees/old' } };
+
+    await expect(reconcileRunnerAccess(TASK, { replacing: stale })).resolves.toBe('replaced');
+
+    expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
+  });
+
   it.each([
     ['a step starts', () => (h.state.busyStep = { id: 's1' })],
     ['a CLI run starts and ends', () => (h.state.ranSince = { id: 'c1' })],
@@ -564,13 +615,14 @@ describe('a task no step is about to run on', () => {
     expect(h.state.runners.has(APP)).toBe(true);
   });
 
-  it('still fills a DDEV database that replacement left empty', async () => {
+  // An ensure restores a database still owed one, so nothing has to be done for it here.
+  it('leaves a failed task its DDEV database to the next ensure', async () => {
     ddevRunner(false);
     h.state.task = { repositoryId: null, status: 'failed' };
 
     await expect(reconcileRunnerAccess(TASK, { replacing: DDEV_PLAN })).resolves.toBe('nothing');
 
-    expect(h.state.calls).toEqual([['restoreEmptyDdevDatabase', DDEV, TASK]]);
+    expect(h.state.calls).toEqual([]);
   });
 
   it('removes a runner that replacement never got to', async () => {
@@ -730,7 +782,7 @@ describe('a replacement a restart interrupted', () => {
   });
 
   it.each(['running', 'waiting_user'])(
-    'boots the DDEV runner of a %s task again and restores its database',
+    'boots the DDEV runner of a %s task again',
     async (status) => {
       ddevRunner();
       h.state.task = { repositoryId: null, status };
@@ -739,10 +791,7 @@ describe('a replacement a restart interrupted', () => {
 
       await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
 
-      expect(h.state.calls).toEqual([
-        ['ensureDdevWithProgress', TASK, SUBPATH],
-        ['restoreEmptyDdevDatabase', DDEV, TASK],
-      ]);
+      expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
     },
   );
 
@@ -799,10 +848,20 @@ describe('a replacement that did not run', () => {
 
     await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
 
-    expect(h.state.calls).toEqual([
-      ['ensureDdevWithProgress', TASK, SUBPATH],
-      ['restoreEmptyDdevDatabase', DDEV, TASK],
-    ]);
+    expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
+    expect(h.state.owed.size).toBe(0);
+  });
+
+  it('keeps the record of a replacement it had to put off', async () => {
+    ddevRunner(false);
+    h.state.owed.set(TASK, JSON.stringify(DDEV_PLAN));
+    h.state.busyStep = { id: 's1' };
+
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('deferred');
+    expect(h.state.owed.has(TASK)).toBe(true);
+
+    h.state.busyStep = undefined;
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
     expect(h.state.owed.size).toBe(0);
   });
 
@@ -901,7 +960,7 @@ describe('the worker side of the queue', () => {
     ]);
   });
 
-  it('restores a DDEV database that came back empty, even once access is on again', async () => {
+  it('boots a DDEV runner it still owes, even once access is on again', async () => {
     ddevRunner(false);
     h.state.access = true;
     h.state.owed.set(TASK, JSON.stringify(DDEV_PLAN));
@@ -911,10 +970,7 @@ describe('the worker side of the queue', () => {
       'replaced',
     );
 
-    expect(h.state.calls).toEqual([
-      ['ensureDdevWithProgress', TASK, SUBPATH],
-      ['restoreEmptyDdevDatabase', DDEV, TASK],
-    ]);
+    expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
   });
 });
 

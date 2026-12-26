@@ -2401,6 +2401,14 @@ async function ensureDdevStartedInner(
 
   switch (recovery) {
     case 'reuse':
+      // A boot cut off before its restore leaves a serving database still owed one. Not fatal: the
+      // dump import that settles it comes through here, and 11g refuses to save it meanwhile.
+      if ((await owedDatabaseRestore(getDb(), taskId)) !== undefined) {
+        await restoreEmptyDdevDatabase(existing, taskId).catch((err: unknown) =>
+          log.warn({ err, taskId }, 'the DDEV database is still owed its restore'),
+        );
+        scope.throwIfAborted();
+      }
       return existing; // already serving — don't re-boot (preserves an imported DB)
     case 'warm-start': {
       // Container + nested dockerd are alive; only the DDEV project is down (e.g.
@@ -2921,16 +2929,13 @@ export async function restoreLatestSnapshot(
   );
 }
 
-/** Restores into a database still owed a restore, or one that came back with no tables, as a warm
- *  start does: a replacement cut off between `ddev start` and its restore leaves one behind. */
+/** Restores into a database that has no tables, as a warm start does. One with tables may hold
+ *  work since, so it is left as it is, still owed. */
 export async function restoreEmptyDdevDatabase(
   handle: DdevRunnerHandle,
   taskId: string,
 ): Promise<void> {
-  if (
-    (await owedDatabaseRestore(getDb(), taskId)) !== undefined ||
-    (await countDdevTablesUnknownEngine(handle)) === 0
-  )
+  if ((await countDdevTablesUnknownEngine(handle)) === 0)
     await restoreLatestSnapshot(handle, taskId);
 }
 
