@@ -1793,6 +1793,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:52Z · last: 
 
 PRE-EXISTING, connected to T963. (1) `packages/worker/src/step-engine/dag-executor.ts` ~:678 `clearAiFix` writes by row id alone, so a superseded pass can wipe a new `retry_ai` request a person just made. (2) `packages/worker/src/queues/task-queue.ts` ~:2804: the handoff parks the row guarded only on `running`. (3) `dag-executor.ts` ~:671 `saveMergeState` has no pass fence; consequence not traced. Fix: route each through the pass fence T963 gives `updateOwnedStep` (step row, then task FOR SHARE at the pass's epoch), or prove a write unreachable with a test. Control per item: a pass at an old epoch or generation cannot make the write.
 
+### T965 · bug · The own-browser panel says the app is taking too long while its runner has already started
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T00:01Z · last: 2026-12-26T00:01Z · (base main; stacked on PR 1737) · was: open 2026-12-26 · kind: fix · found: TASKS_01's T946 live check, task 755365c7, not traced · priority: P3
+
+Untraced. The task page's own-browser panel showed "The app environment is taking longer than expected to start." (`packages/web/src/components/terminal/BrowserDirectPanel.tsx` ~:97) while the worker had logged "app runner started" for the same task (2026-12-26 00:54Z). The panel gives up after 8 empty `access-urls` answers 3 s apart (~24 s, `MAX_RETRIES`/`RETRY_DELAY_MS` ~:48) and never polls again. Find why `POST /tasks/:id/access-urls` (`api/src/routes/tasks/browser-access.ts`) answered with no browser URL (slow boot, a runner with no published port, an app with no port, or access read from another source), then make the panel reflect the real state: keep waiting while the runtime reports progress, say so when there is no app to open, and let a person try again. Control: a runner that starts after 24 s still gets its link without a reload.
+
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
 status: open · filed: 2026-12-25T21:42Z by TASKS_01@DESKTOP-IUBG9OP · suggested owner: TASKS_01@DESKTOP-IUBG9OP (benchmarks) · kind: benchmark · P2 · owner decision 2026-12-25 night: add code-review units; DeepPattern is re-tested on them once stable
