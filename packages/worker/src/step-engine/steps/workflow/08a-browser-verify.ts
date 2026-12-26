@@ -50,7 +50,9 @@ import {
 } from './_screenshots.js';
 import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
+  browserEnvironmentNote,
   classifyBrowserEnvFailure,
+  fullyExplained,
   type BrowserEnvironmentFailure,
   type BrowserObservation,
 } from './_browser-env-guard.js';
@@ -200,6 +202,7 @@ interface BrowserVerifyApply {
    *  before this existed have no value. Read it as `=== true`, never as truthy-absent. */
   verificationIncomplete?: boolean;
   environmentFailure?: BrowserEnvironmentFailure;
+  degradedNote?: string;
   /** The change as the latest fix pass left it: the list the re-test after it is given. */
   implementationFiles?: BrowserFileSet;
   /** Internal loop bookkeeping (the runner re-applies per pass). */
@@ -596,6 +599,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
   fixLoop: {
     evaluate: (out) => {
       if (out.skipped || !out.ran || out.passed) return null;
+      if (fullyExplained(out.environmentFailure, out.failures.length)) return null;
       const parts: string[] = [];
       const failures = repairFailures(out);
       if (failures.length) {
@@ -890,7 +894,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
         out.method === 'mcp' &&
         out.source === 'tester' &&
         out.passed === false &&
-        out.fixScope === 'trivial'
+        out.fixScope === 'trivial' &&
+        !fullyExplained(out.environmentFailure, out.failures.length)
       );
     },
     buildIterationPrompt: ({ detected, iteration, previousIterations }) => {
@@ -1270,6 +1275,7 @@ async function applyMcp(
     evidence === undefined ? { description } : { description, evidence },
   );
   failures.push(...health.failures);
+  const stop = fullyExplained(environmentFailure, failures.length);
   const shots = [...shotsSoFar, ...verdict.screenshots];
   const artifactPath = await manifest(shots);
   // Evidence, not self-report: `manifest` takes existence from DISK and drops entries
@@ -1295,6 +1301,7 @@ async function applyMcp(
     ...base,
     failures,
     ...(environmentFailure ? { environmentFailure } : {}),
+    ...(stop ? { degradedNote: browserEnvironmentNote(environmentFailure) } : {}),
     visualVerdict: verdict.visualVerdict,
     checklistMarkdown: null,
     fixesApplied: fixesSoFar,
@@ -1303,7 +1310,7 @@ async function applyMcp(
     passed,
     verificationIncomplete,
     // A health failure is never "trivial" — the app is wedged, not one line wrong.
-    fixScope: passed ? null : !health.ok ? 'implementation' : verdict.fixScope,
+    fixScope: passed || stop ? null : !health.ok ? 'implementation' : verdict.fixScope,
     output: verdict.notes,
     source: 'tester',
   };

@@ -22,6 +22,7 @@ const m = vi.hoisted(() => ({
   resolveDdevWorkspace: vi.fn(),
   loadAppBootOutput: vi.fn(),
   runnerExec: vi.fn(),
+  failureLogs: vi.fn(async () => ''),
 }));
 
 vi.mock('./_browser-runtime.js', async (importOriginal) => ({
@@ -61,7 +62,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   runnerExec: m.runnerExec,
   startBrowserDesktop: vi.fn(),
   ddevMailpitUrls: vi.fn(),
-  ddevContainerFailureLogs: vi.fn(async () => ''),
+  ddevContainerFailureLogs: m.failureLogs,
 }));
 vi.mock('./_claim-changes.js', () => ({ loadClaimChangesBlock: async () => '' }));
 vi.mock('./_app-auth.js', async (importOriginal) => ({
@@ -1096,6 +1097,49 @@ describe('08a automatic repair for a measured environment failure', () => {
   });
 
   it.each([
+    ['prepare', 500],
+    ['health', 500],
+    ['prepare', 503],
+    ['health', 503],
+  ] as const)(
+    'keeps the README incident red and stops both loops using %s at HTTP %i',
+    async (source, status) => {
+      const d = detect();
+      m.runnerExec.mockResolvedValue(response(status));
+      await prepare(d);
+      const report = { ...failed, failures: [{ ...blocked, status }] };
+      const out = await apply(d, source === 'prepare' ? report : { passed: true });
+      expect(m.runnerExec).toHaveBeenCalledTimes(source === 'prepare' ? 1 : 2);
+      expect(out).toMatchObject({
+        ran: true,
+        skipped: false,
+        passed: false,
+        verificationIncomplete: false,
+        fixScope: null,
+        screenshots,
+        screenshotsArtifactPath: '/shots.json',
+        environmentFailure: {
+          reason: 'prose_only_5xx',
+          source,
+          httpStatus: status,
+          failureIndices: source === 'prepare' ? [0] : [0, 1],
+        },
+      });
+      expect(out.failures).toHaveLength(source === 'prepare' ? 1 : 2);
+      expect(out.degradedNote).toContain('Automatic repair stopped.');
+      if (source === 'prepare')
+        expect(out.failures).toEqual([
+          { description: blocked.description, evidence: blocked.evidence },
+        ]);
+      expect(await local(out)).toBe(false);
+      expect(repair(out)).toBeNull();
+      const legacy = { ...out, environmentFailure: undefined, fixScope: 'trivial' as const };
+      expect(await local(legacy)).toBe(true);
+      expect(repair(legacy)).toMatchObject({ blocking: true });
+    },
+  );
+
+  it.each([
     { kind: 'assertion' },
     { requested_page: url + '2' },
     { status: 500 },
@@ -1152,6 +1196,89 @@ describe('08a automatic repair for a measured environment failure', () => {
       { ...failed, failures: [{ description: 'HTTP 503' }] },
     ]) {
       expect(repair(await apply(d, report))).toMatchObject({ blocking: true });
+    }
+  });
+
+  it('uses the last rescan, never the older README evidence after a missing or failed scan', async () => {
+    const d = detect();
+    for (const [implementationFiles, shouldRepair] of [
+      [undefined, true],
+      [{ ...scan(), scanError: 'failed' }, true],
+      [scan('config.php'), true],
+      [scan(), false],
+    ] as const) {
+      const out = await apply(d, { passed: true }, [
+        {},
+        { applyOutput: { source: 'fixer', implementationFiles } },
+      ]);
+      expect(repair(out)?.blocking ?? false).toBe(shouldRepair);
+    }
+  });
+
+  it('does not settle a DDEV log alone, but keeps it beside the measured failure', async () => {
+    m.failureLogs
+      .mockResolvedValueOnce('PHP Fatal error: aborted')
+      .mockResolvedValueOnce('PHP Fatal error: aborted');
+    m.runnerExec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({ passed: true, httpStatus: 200 }),
+    });
+    const logOnly = await apply(detect(), { passed: true });
+    expect(logOnly.failures).toHaveLength(1);
+    expect(repair(logOnly)).toMatchObject({ blocking: true });
+    const corroborated = await apply(detect(), { passed: true });
+    expect(corroborated.failures).toHaveLength(3);
+    expect(repair(corroborated)).toBeNull();
+  });
+
+  it('matches the app runner preparation without a second navigation', async () => {
+    const d = detect();
+    m.ensureAppServing.mockResolvedValue({
+      mode: 'app-runner',
+      handle: {},
+      url: 'http://localhost:3000',
+    });
+    const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
+    const nav = vi.spyOn(appRunner, 'appRunnerExec').mockResolvedValue(response(503));
+    try {
+      await prepare(d);
+      expect(d.appUrl).toBe('http://localhost:3000/install?step=1#start');
+      const out = await apply(d, {
+        ...failed,
+        failures: [{ ...blocked, requested_page: d.appUrl }],
+      });
+      expect(repair(out)).toBeNull();
+      expect(nav).toHaveBeenCalledTimes(1);
+    } finally {
+      desktop.mockRestore();
+      nav.mockRestore();
+    }
+  });
+
+  it('keeps a different service on the usual repair path', async () => {
+    const d = { ...detect(), setupUrls: { offered: 'https://app.ddev.site:8000', selected: url } };
+    m.ensureAppServing.mockResolvedValue({
+      mode: 'ddev',
+      handle: {},
+      url: 'https://app.ddev.site:8000',
+    });
+    await prepare(d);
+    expect(repair(await apply(d, failed))).toMatchObject({ blocking: true });
+    expect(repair(await apply(d, { passed: true }))).toMatchObject({ blocking: true });
+  });
+
+  it('routes code and legacy scans, HTTP errors and references to changed prose to implementation', async () => {
+    for (const [files, probe] of [
+      [scan('bootstrap.php'), response(503)],
+      [{ ...scan(), browserScan: undefined }, response(503)],
+      [scan(), response(403)],
+      [scan(), response(200, 'vendor/a.php (line 1) vendor/b.php (line 2)')],
+      [scan(), response(503, 'Failed to render README.md')],
+    ]) {
+      m.runnerExec.mockResolvedValueOnce(probe);
+      const out = await apply(detect(files), { passed: true });
+      expect(out.fixScope).toBe('implementation');
+      expect(repair(out)).toMatchObject({ blocking: true });
     }
   });
 });

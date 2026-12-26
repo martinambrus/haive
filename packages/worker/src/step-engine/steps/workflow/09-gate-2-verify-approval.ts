@@ -16,7 +16,12 @@ import {
   type VerificationFreshness,
 } from './_verification-stamps.js';
 import { CHECK_RESULT_INPUTS } from '@haive/shared/step-ports';
-import { CHECK_RESULT_ROLES } from '@haive/shared/step-outputs';
+import {
+  browserEnvironmentNote,
+  fullyExplained,
+  type BrowserEnvironmentFailure,
+} from './_browser-env-guard.js';
+import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { readRole } from '../../read-role.js';
 import { isCappedCoverage } from '@haive/shared/review';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
@@ -233,6 +238,7 @@ interface VerifyGateDetect {
     /** The browser tester claimed a pass but left no evidence it drove a browser.
      *  Same contract as codeReview.reviewIncomplete: no fix round, no silent approve. */
     verificationIncomplete: boolean;
+    environmentFailure?: BrowserEnvironmentFailure;
   } | null;
   /** Phase 6 code review result (null when the step didn't run / no reviews). */
   codeReview: {
@@ -433,6 +439,7 @@ const RECURRENCE_LEGEND =
   'It marks a complaint that keeps coming back, not necessarily the identical defect._';
 
 interface Phase5aOutput {
+  environmentFailure?: BrowserEnvironmentFailure;
   /** Absent on rows written before 08a reported it; treated as false. A pass with no
    *  browser evidence used to be indistinguishable from a real one. */
   verificationIncomplete?: boolean;
@@ -733,6 +740,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         checklistMarkdown: pa.checklistMarkdown ?? null,
         skipped: pa.skipped === true,
         verificationIncomplete: pa.verificationIncomplete === true,
+        // Only the built-in browser worker can attest to the scan and navigation.
+        ...(phase5a.producer?.stepId === STEP_ROLE_REGISTRY[phase5a.role].legacyStepId &&
+        pa.environmentFailure
+          ? { environmentFailure: pa.environmentFailure }
+          : {}),
       };
     }
 
@@ -1300,6 +1312,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         );
       } else {
         lines.push('', `**Result:** ${b.passed ? 'PASS' : 'FAIL'}`);
+        if (!b.passed && fullyExplained(b.environmentFailure, b.failures.length)) {
+          lines.push('', browserEnvironmentNote(b.environmentFailure));
+        }
         if (b.verificationIncomplete) {
           lines.push(
             '',

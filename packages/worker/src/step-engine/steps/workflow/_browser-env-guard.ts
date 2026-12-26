@@ -94,3 +94,25 @@ export function classifyBrowserEnvFailure(
     ? { reason: 'prose_only_5xx', source, httpStatus: status, failureIndices }
     : null;
 }
+
+/** A partial match reduces the repair list only. A complete one stops both loops. */
+export function fullyExplained(
+  failure: BrowserEnvironmentFailure | null | undefined,
+  count: number,
+): failure is BrowserEnvironmentFailure {
+  return (
+    failure?.reason === 'prose_only_5xx' &&
+    (failure.source === 'prepare' || failure.source === 'health') &&
+    Number.isInteger(failure.httpStatus) &&
+    failure.httpStatus >= 500 &&
+    failure.httpStatus <= 599 &&
+    count > 0 &&
+    Array.isArray(failure.failureIndices) &&
+    failure.failureIndices.length === count &&
+    failure.failureIndices.every((index, i) => index === i)
+  );
+}
+
+export function browserEnvironmentNote(failure: BrowserEnvironmentFailure): string {
+  return `The selected page returned HTTP ${failure.httpStatus}. The change only edits README or CHANGELOG prose, so the server failure appears unrelated. Automatic repair stopped.`;
+}

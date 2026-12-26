@@ -4585,6 +4585,14 @@
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
+    "symbol": "gate2VerifyApprovalStep.detect",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Gate 2 shows the automatic repair decision only for the built-in browser worker on the selected role edge."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
     "symbol": "gate2VerifyApprovalStep.detect.phase5a",
     "context": "readRole",
     "value": "@roles",
