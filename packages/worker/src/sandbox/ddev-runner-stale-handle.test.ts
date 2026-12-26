@@ -50,6 +50,26 @@ describe('stale runner handle note on a failed exec', () => {
     );
   });
 
+  it('logs a redacted registry probe fault with the exit code and tail', async () => {
+    const warn = vi.fn();
+    mock.run
+      .mockRejectedValueOnce(
+        Object.assign(new Error('exec failed'), {
+          code: 125,
+          stderr: 'password=' + 'a'.repeat(350) + '\nrunner down',
+        }),
+      )
+      .mockResolvedValue({ stdout: 'mine', stderr: '' });
+    await expect(ddevRegisteredProjectName(handle, { warn })).rejects.toThrow(/Retry/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exitCode: 125,
+        output: 'content withheld by secret policy.\nrunner down',
+      }),
+      expect.any(String),
+    );
+  });
+
   it('still returns null for a successful read of an empty registry', async () => {
     mock.run.mockResolvedValue({ stdout: '', stderr: '' });
     await expect(ddevRegisteredProjectName(handle)).resolves.toBeNull();

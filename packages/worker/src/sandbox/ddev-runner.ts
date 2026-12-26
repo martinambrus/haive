@@ -2029,11 +2029,18 @@ export function parseDdevProjectListForApproot(yamlText: string, approot: string
  *  data-safe rename is needed instead. NOTE: read the registry, NOT `ddev list` — list
  *  reports each project's CURRENT config name, so after a rename it already shows the NEW
  *  name and the drift is invisible. */
-export async function ddevRegisteredProjectName(handle: DdevRunnerHandle): Promise<string | null> {
+export async function ddevRegisteredProjectName(
+  handle: DdevRunnerHandle,
+  stepLogger: Pick<typeof logger, 'warn'> = log,
+): Promise<string | null> {
   const res = await runnerExec(handle, 'cat "$HOME/.ddev/project_list.yaml" 2>/dev/null || true', {
     timeoutMs: 15_000,
   });
   if (res.exitCode !== 0) {
+    stepLogger.warn(
+      { exitCode: res.exitCode, output: redactCredentialText(res.output).slice(-300) },
+      'Could not read the registered DDEV project name',
+    );
     throw new Error('Could not read the registered DDEV project name. Retry the step.');
   }
   return parseDdevProjectListForApproot(res.output, handle.projectDir);

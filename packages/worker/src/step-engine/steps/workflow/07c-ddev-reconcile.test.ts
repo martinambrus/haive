@@ -687,6 +687,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await rm(workspace, { recursive: true, force: true });
   });
 
+  const warn = vi.fn();
   const ctx = {
     taskId: 'task-1',
     repoPath: '/tmp/r',
@@ -695,7 +696,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
       }),
     },
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    logger: { info() {}, warn, error() {}, debug() {} },
     throwIfCancelled() {},
   } as never;
   const writeConfig = (version: string) =>
@@ -705,6 +706,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     );
 
   beforeEach(() => {
+    warn.mockClear();
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
@@ -729,6 +731,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(
       ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
     ).rejects.toThrow(/^Could not read the database migration marker in DDEV\. Retry the step\.$/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exitCode: probe.exitCode,
+        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
+      }),
+      expect.any(String),
+    );
     expect(m.runnerExec).toHaveBeenCalledOnce();
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();

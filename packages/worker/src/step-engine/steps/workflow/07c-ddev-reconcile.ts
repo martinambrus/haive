@@ -456,6 +456,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       });
       // An absent marker exits zero too. A failed exec cannot authorize another migration.
       if (seen.exitCode !== 0) {
+        ctx.logger.warn(
+          { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
+          'Could not read the DDEV migration marker',
+        );
         throw new Error('Could not read the database migration marker in DDEV. Retry the step.');
       }
       // A retry can find a partially migrated database. Keep the original backup even
@@ -563,7 +567,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // under the OLD name, so DDEV refuses ("already contains a project named <old>"). Detect
     // it and do a data-safe rename (snapshot -> stop --unlist old -> start new -> restore)
     // instead of restarting into the conflict.
-    const registeredName = await ddevRegisteredProjectName(handle);
+    const registeredName = await ddevRegisteredProjectName(handle, ctx.logger);
     const configText = workspace
       ? await readTextNoFollow(ddevConfigRef(workspace).anchor, ddevConfigRef(workspace).rel)
       : null;

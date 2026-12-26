@@ -1,6 +1,7 @@
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
@@ -220,11 +221,18 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
         timeoutMs: 60_000,
       });
       if (probe.exitCode !== 0) {
-        throw new Error('Could not check the Drupal database connection in DDEV. Retry the step.');
+        ctx.logger.warn(
+          { exitCode: probe.exitCode, output: redactCredentialText(probe.output).slice(-300) },
+          'Drupal database connection probe failed',
+        );
+        throw new Error(
+          `Could not check the Drupal database connection in DDEV (probe exit ${probe.exitCode}). ` +
+            'Retry the step. If Drush is missing or keeps failing, choose Skip to continue without migrating.',
+        );
       }
       if (!/connected/i.test(probe.output)) {
         ctx.logger.warn(
-          { taskId: ctx.taskId, probe: probe.output.slice(-300) },
+          { taskId: ctx.taskId, probe: redactCredentialText(probe.output).slice(-300) },
           '06a-db-migrate: Drupal has no live DB connection — skipping migration (site not installed / DB not wired)',
         );
         return {

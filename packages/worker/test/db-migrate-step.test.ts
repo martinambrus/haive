@@ -37,7 +37,7 @@ const ctx = {
   taskId: 'task-1',
   logger: {
     info: () => undefined,
-    warn: () => undefined,
+    warn: vi.fn(),
     error: () => undefined,
     debug: () => undefined,
   },
@@ -75,7 +75,16 @@ describe('06a-db-migrate apply', () => {
     await expect(
       dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true })),
     ).rejects.toThrow(
-      /^Could not check the Drupal database connection in DDEV\. Retry the step\.$/,
+      new RegExp(
+        `^Could not check the Drupal database connection in DDEV .*exit ${probe.exitCode}.*Retry.*Skip.*$`,
+      ),
+    );
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exitCode: probe.exitCode,
+        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
+      }),
+      expect.any(String),
     );
     expect(ddevExec).toHaveBeenCalledExactlyOnceWith(
       ENSURED_HANDLE,
