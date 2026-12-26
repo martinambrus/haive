@@ -324,31 +324,52 @@ function mapPlaceholder(value: string): boolean {
 
 // Count braces once across pretty-printed values. Keep no credential bytes
 // between progress updates, and ignore braces inside JSON strings.
-const COMPOSER_AUTH_LINES = 50;
+export const COMPOSER_AUTH_LINES = 50;
 
-function composerAuthLines() {
+/** Line budgets of the multiline trackers. Tests pass small values; production uses the defaults. */
+export interface CredentialLineLimits {
+  composerAuthLines?: number;
+  keyProgressLines?: number;
+}
+
+function composerAuthLines(limit = COMPOSER_AUTH_LINES) {
   let remaining = 0;
   let escaped = false;
   let depth = 0;
   let quoted = false;
+  let innerEscape = false;
   return (line: string): boolean => {
     let start = 0;
-    if (depth && COMPOSER_AUTH_JSON.test(line)) remaining = COMPOSER_AUTH_LINES;
+    // A JSON string never spans lines, so an escape never carries over.
+    innerEscape = false;
+    if (depth && COMPOSER_AUTH_JSON.test(line)) remaining = limit;
     if (!depth) {
       const match = COMPOSER_AUTH_JSON.exec(line);
       if (!match) return false;
       start = match.index + match[0].length;
       escaped = match[1] === '"';
       quoted = false;
+      innerEscape = false;
       depth = 1;
-      remaining = COMPOSER_AUTH_LINES;
+      remaining = limit;
     }
     for (let i = start; i < line.length; i++) {
-      const c = line[i];
-      if (c === '\\') {
-        if (escaped && line[i + 1] === '"') quoted = !quoted;
-        i++;
-      } else if (c === '"' && !escaped) quoted = !quoted;
+      let c = line[i]!;
+      // In a double-quoted value, read the outer escapes first: `\"` is a quote of the inner
+      // JSON and `\\` its backslash, so `\\\"` is an escaped quote inside an inner string.
+      if (escaped) {
+        if (c === '"') continue;
+        if (c === '\\') {
+          const next = line[++i];
+          if (next === 'u') {
+            c = String.fromCharCode(Number.parseInt(line.slice(i + 1, i + 5), 16) || 0);
+            i += 4;
+          } else c = next === '"' || next === '\\' || next === '/' ? next : ' ';
+        }
+      }
+      if (innerEscape) innerEscape = false;
+      else if (c === '\\') innerEscape = true;
+      else if (c === '"') quoted = !quoted;
       else if (!quoted && c === '{') depth++;
       else if (!quoted && c === '}' && --depth === 0) {
         if (start && placeholderAuthMap(line.slice(start - 1, i + 1), escaped)) {
@@ -366,10 +387,11 @@ function composerAuthLines() {
 export function visitCredentials(
   content: string,
   visit: (line: number, kind: CredentialCandidate['kind']) => void,
+  limits: CredentialLineLimits = {},
 ): void {
   if (content.includes('\0')) return;
   const lines = content.split(/\r?\n/);
-  const inAuth = composerAuthLines();
+  const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuedThrough = -1;
   let composerCredential = false;
   for (let i = 0; i < lines.length; i++) {
@@ -415,23 +437,27 @@ export function visitCredentials(
 }
 
 /** Deliberately candidates, never verdicts. Tests, examples and upstream files need judgement. */
-export function scanTextForCredentials(file: string, content: string): CredentialCandidate[] {
+export function scanTextForCredentials(
+  file: string,
+  content: string,
+  limits: CredentialLineLimits = {},
+): CredentialCandidate[] {
   const hits: CredentialCandidate[] = [];
-  visitCredentials(content, (line, kind) => hits.push({ file, line, kind }));
+  visitCredentials(content, (line, kind) => hits.push({ file, line, kind }), limits);
   return hits;
 }
 
 // A lone marker must not silence progress forever. Evidence stays closed through EOF.
-const KEY_PROGRESS_LINES = 200;
+export const KEY_PROGRESS_LINES = 200;
 
-function privateKeyLines(mode: 'progress' | 'evidence') {
+function privateKeyLines(mode: 'progress' | 'evidence', limit = KEY_PROGRESS_LINES) {
   let end: string | undefined;
   let withheld = 0;
   return (line: string): boolean => {
     if (PRIVATE_KEY.test(line)) withheld = 0;
     end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
     if (!end) return false;
-    if (line.includes(end) || (mode === 'progress' && ++withheld >= KEY_PROGRESS_LINES)) {
+    if (line.includes(end) || (mode === 'progress' && ++withheld >= limit)) {
       end = undefined;
       withheld = 0;
     }
@@ -441,9 +467,9 @@ function privateKeyLines(mode: 'progress' | 'evidence') {
 
 /** One instance per output stream. Until a credential key appears, resume
  * parsing on the next line without hiding unrelated Composer commands. */
-export function createCredentialLineRedactor() {
-  const inKey = privateKeyLines('progress');
-  const inAuth = composerAuthLines();
+export function createCredentialLineRedactor(limits: CredentialLineLimits = {}) {
+  const inKey = privateKeyLines('progress', limits.keyProgressLines);
+  const inAuth = composerAuthLines(limits.composerAuthLines);
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
   return (line: string): string => {
@@ -456,7 +482,7 @@ export function createCredentialLineRedactor() {
     continuing = composer && more;
     const auth = inAuth(line);
     if (inKey(line) || auth || composer) return CREDENTIAL_WITHHELD;
-    return redactCredentialText(line);
+    return redactCredentialText(line, limits);
   };
 }
 
@@ -464,11 +490,11 @@ export function createCredentialLineRedactor() {
  * bytes and line endings. A private-key marker also withholds its multiline body
  * through the corresponding end marker (or EOF for an unfinished key). */
 export const CREDENTIAL_WITHHELD = 'content withheld by secret policy.';
-export function redactCredentialText(content: string): string {
+export function redactCredentialText(content: string, limits: CredentialLineLimits = {}): string {
   // Discovery skips binary text. Evidence sinks must never retain its unscanned bytes.
   if (content.includes('\0')) return CREDENTIAL_WITHHELD;
   const lines = new Set<number>();
-  visitCredentials(content, (line) => lines.add(line));
+  visitCredentials(content, (line) => lines.add(line), limits);
   if (!lines.size) return content;
   let line = 0;
   const inKey = privateKeyLines('evidence');

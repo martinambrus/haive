@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  COMPOSER_AUTH_LINES,
   CREDENTIAL_WITHHELD,
+  KEY_PROGRESS_LINES,
   createCredentialLineRedactor,
   redactCredentialText,
   scanTextForCredentials,
@@ -71,28 +73,31 @@ describe('committed-secret rules at evidence sinks', () => {
     expect(redact('ready')).toBe('ready');
   });
 
-  it('resumes progress after 200 lines including a lone BEGIN mention', () => {
+  it('resumes progress after the key budget, including a lone BEGIN mention', () => {
+    expect(KEY_PROGRESS_LINES).toBe(200);
     const begin = 'found -----BEGIN ' + ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
-    const lines = [begin, ...Array<string>(199).fill('Starting web server'), 'ready'];
-    const withheld = Array<string>(200).fill(CREDENTIAL_WITHHELD);
-    expect(lines.map(createCredentialLineRedactor())).toEqual([...withheld, 'ready']);
+    const lines = [begin, 'Starting web server', 'Starting web server', 'ready'];
+    const withheld = Array<string>(3).fill(CREDENTIAL_WITHHELD);
+    const limits = { keyProgressLines: 3 };
+    expect(lines.map(createCredentialLineRedactor(limits))).toEqual([...withheld, 'ready']);
     // Stored evidence still withholds an unfinished block through EOF.
-    expect(redactCredentialText(lines.join('\n'))).toBe(
+    expect(redactCredentialText(lines.join('\n'), limits)).toBe(
       [...withheld, CREDENTIAL_WITHHELD].join('\n'),
     );
   });
 
   it('restarts the progress key budget on a new BEGIN', () => {
     const label = ['PRIVATE', 'KEY-----'].join(' ');
-    const body = Array.from({ length: 26 }, () => randomBytes(48).toString('base64'));
+    const body = Array.from({ length: 3 }, () => randomBytes(48).toString('base64'));
     const lines = [
       'found -----BEGIN ' + label,
-      ...Array<string>(190).fill('Starting web server'),
+      'Starting web server',
+      'Starting web server',
       '-----BEGIN ' + label,
       ...body,
       '-----END ' + label,
     ];
-    const shown = lines.map(createCredentialLineRedactor());
+    const shown = lines.map(createCredentialLineRedactor({ keyProgressLines: 4 }));
     for (const line of body) expect(shown).not.toContain(line);
   });
 
@@ -444,15 +449,25 @@ describe('common secret shapes beyond key=value', () => {
     const token = secret();
     const lines = [
       'Set COMPOSER_AUTH={',
-      ...Array.from({ length: 45 }, (_, i) => `line ${i}`),
+      'line 1',
+      'line 2',
       'COMPOSER_AUTH={',
       '  "bearer": {',
-      '    "a.test": "x",',
-      '    "b.test": "y",',
       '    "c.test": "' + token + '"',
       '  }',
       '}',
     ];
+    const limits = { composerAuthLines: 4 };
+    expect(redactCredentialText(lines.join('\n'), limits)).not.toContain(token);
+    expect(lines.map(createCredentialLineRedactor(limits)).join('\n')).not.toContain(token);
+  });
+
+  it('withholds the password after an escaped quote in a double-quoted COMPOSER_AUTH map', () => {
+    const token = secret();
+    const value = { 'http-basic': { 'a.test': { username: 'build"}}}', password: token } } };
+    const body = JSON.stringify(value, null, 2).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const lines = ('COMPOSER_AUTH="' + body + '"').split('\n');
+    expect(lines.some((line) => line.includes('\\\\\\"}}}'))).toBe(true);
     expect(redactCredentialText(lines.join('\n'))).not.toContain(token);
     expect(lines.map(createCredentialLineRedactor()).join('\n')).not.toContain(token);
   });
@@ -484,13 +499,15 @@ describe('common secret shapes beyond key=value', () => {
     }
   });
 
-  it('limits a truncated COMPOSER_AUTH dump to 50 lines', () => {
-    const lines = ['COMPOSER_AUTH={', ...Array<string>(49).fill('  "bearer": {},'), 'ready'];
+  it('limits a truncated COMPOSER_AUTH dump to its line budget', () => {
+    expect(COMPOSER_AUTH_LINES).toBe(50);
+    const limits = { composerAuthLines: 3 };
+    const lines = ['COMPOSER_AUTH={', '  "bearer": {},', '  "bearer": {},', 'ready'];
     const text = lines.join('\n');
-    const safe = [...Array<string>(50).fill(CREDENTIAL_WITHHELD), 'ready'];
-    expect(flagged(text)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
-    expect(redactCredentialText(text)).toBe(safe.join('\n'));
-    expect(lines.map(createCredentialLineRedactor())).toEqual(safe);
+    const safe = [...Array<string>(3).fill(CREDENTIAL_WITHHELD), 'ready'];
+    expect(scanTextForCredentials('f', text, limits).map((h) => h.line)).toEqual([1, 2, 3]);
+    expect(redactCredentialText(text, limits)).toBe(safe.join('\n'));
+    expect(lines.map(createCredentialLineRedactor(limits))).toEqual(safe);
   });
 
   it('withholds a multiline COMPOSER_AUTH value and resumes after its closing brace', () => {
