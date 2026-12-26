@@ -184,6 +184,11 @@ function withoutStoredSecrets(
     .join('\n');
 }
 
+interface ProviderSecrets {
+  secrets: CliProviderSecret[];
+  loginTokenExcluded?: boolean;
+}
+
 function loginTokenWrittenAt(secrets: CliProviderSecret[]): string | undefined {
   return secrets.find((s) => s.secretName === LOGIN_TOKEN_SECRET)?.updatedAt;
 }
@@ -320,6 +325,7 @@ export function CliProviderForm({
   const [existingSecrets, setExistingSecrets] = useState<Pick<CliProviderSecret, 'secretName'>[]>(
     [],
   );
+  const [loginTokenExcluded, setLoginTokenExcluded] = useState(false);
   // The load rewrites the text when it answers, and a save deletes every secret the text does not
   // list, so the field takes no typing until then.
   const [secretsLoaded, setSecretsLoaded] = useState(mode !== 'edit');
@@ -527,6 +533,12 @@ export function CliProviderForm({
       loginDestinations(provider.name, []),
       destinationsOf(provider.name, state.envVarsText),
     );
+  const missingSharedToken =
+    secretsLoaded &&
+    loginTokenExcluded &&
+    !state.isolateAuth &&
+    state.authMode === savedState.authMode &&
+    !movesKey;
   // A token typed here is written to the Claude providers that share this one's login and connect
   // where it does.
   const movesSharedToken =
@@ -631,10 +643,11 @@ export function CliProviderForm({
     setSecretsError(null);
     (async () => {
       try {
-        const { secrets } = await api.get<{ secrets: CliProviderSecret[] }>(
+        const { secrets, loginTokenExcluded } = await api.get<ProviderSecrets>(
           `/cli-providers/${provider.id}/secrets`,
         );
         if (cancelled || read !== secretsReads.current) return;
+        setLoginTokenExcluded(loginTokenExcluded === true);
         setExistingSecrets(secrets);
         const names = secrets.map((s) => s.secretName);
         const nextSecretsText = secretNameLines(names);
@@ -908,10 +921,9 @@ export function CliProviderForm({
     let stored: CliProviderSecret[] | null = null;
     const ownRead = ++secretsReads.current;
     try {
-      const read = await api.get<{ secrets: CliProviderSecret[] }>(
-        `/cli-providers/${provider.id}/secrets`,
-      );
+      const read = await api.get<ProviderSecrets>(`/cli-providers/${provider.id}/secrets`);
       stored = read.secrets;
+      setLoginTokenExcluded(read.loginTokenExcluded === true);
       setSecretsError(null);
     } catch (err) {
       setSecretsError(err instanceof Error ? err.message : 'Request failed');
@@ -1720,10 +1732,14 @@ export function CliProviderForm({
             body="The stored login is not sent to a new address: log in again after saving."
           />
         )}
-        {movesSharedToken && (
+        {(movesSharedToken || missingSharedToken) && (
           <InlineMarkdown
             className="text-xs text-amber-300"
-            body="The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login and connects to the same address. Removing its line clears it only on this one."
+            body={
+              missingSharedToken
+                ? 'The shared login token does not cover this address. Paste a token here or use Log in on this row if available.'
+                : 'The Claude login token is shared: a token typed here changes it on every Claude provider that shares this login and connects to the same address. Removing its line clears it only on this one.'
+            }
           />
         )}
         <p className="mt-1 text-xs text-neutral-500">

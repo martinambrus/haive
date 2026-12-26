@@ -158,6 +158,35 @@ it('says an amp login made through AMP_URL must be made again for ampcode.com', 
   expect(screen.getByText(/stored login is not sent to a new address/)).toBeTruthy();
 });
 
+it('explains a missing shared token on opening and drops the note after login', async () => {
+  const missing = /shared login token does not cover this address/i;
+  h.get.mockResolvedValue({ secrets: [], loginTokenExcluded: true });
+  const form = (nonce: number) => (
+    <CliProviderForm
+      mode="edit"
+      metadata={metadata}
+      provider={provider}
+      secretsReloadNonce={nonce}
+    />
+  );
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(form(0));
+  });
+  expect(screen.getByText(missing).textContent).toContain('Log in');
+  fireEvent.click(field('Isolate auth from other claude-code providers'));
+  expect(screen.queryByText(missing)).toBeNull();
+  fireEvent.click(field('Isolate auth from other claude-code providers'));
+  h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });
+  await act(async () => view.rerender(form(1)));
+  expect(screen.queryByText(missing)).toBeNull();
+});
+
+it('does not imply a shared token exists just because a row has a custom address', async () => {
+  await open();
+  expect(screen.queryByText(/shared login token does not cover/i)).toBeNull();
+});
+
 it('says that a Claude login token is shared, typed again or removed', async () => {
   const shared = /login token is shared/;
   h.get.mockResolvedValue({ secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN' }] });

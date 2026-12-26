@@ -1,4 +1,4 @@
-import { cliAuthScope, type CliAuthProvider } from '@haive/shared/cli-auth-state';
+import { cliAuthScope, cliAuthSetWhere, type CliAuthProvider } from '@haive/shared/cli-auth-state';
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
@@ -21,12 +21,65 @@ const claudeDestinations = (env: Record<string, string> | null | undefined) =>
 
 /** Rows that keep an endpoint variable as a secret, stored before that was refused: where they send
  * cannot be read from their env, so no token is copied to or from them. */
-async function rowsWithEndpointSecrets(tx: Transaction, ids: string[]): Promise<Set<string>> {
+async function rowsWithEndpointSecrets(
+  tx: Pick<Database, 'query'>,
+  ids: string[],
+): Promise<Set<string>> {
   const stored = await tx.query.cliProviderSecrets.findMany({
     where: inArray(schema.cliProviderSecrets.providerId, ids),
     columns: { providerId: true, secretName: true },
   });
   return new Set(stored.filter((s) => isEndpointEnvName(s.secretName)).map((s) => s.providerId));
+}
+
+function receivesToken(member: SetMember, enteredFor: string[], unknown: Set<string>): boolean {
+  return (
+    !unknown.has(member.id) && !sendsSecretElsewhere(enteredFor, claudeDestinations(member.envVars))
+  );
+}
+
+/** The Secrets editor knows this row has no token. Check only its own login set, without
+ * decrypting a token or returning another row's metadata. */
+export async function loginTokenExcluded(
+  db: Database,
+  row: CliAuthProvider & SetMember,
+): Promise<boolean> {
+  if (row.name !== 'claude-code' || row.isolateAuth || row.envVars?.CLAUDE_CODE_OAUTH_TOKEN?.trim())
+    return false;
+  if (!sendsSecretElsewhere(claudeDestinations({}), claudeDestinations(row.envVars))) return false;
+
+  const members = await db.query.cliProviders.findMany({
+    where: cliAuthSetWhere(row),
+    columns: { id: true, envVars: true },
+  });
+  const others = members.filter((m) => m.id !== row.id);
+  if (!others.length) return false;
+  const tokens = await db.query.cliProviderSecrets.findMany({
+    where: and(
+      inArray(
+        schema.cliProviderSecrets.providerId,
+        others.map((m) => m.id),
+      ),
+      eq(schema.cliProviderSecrets.secretName, 'CLAUDE_CODE_OAUTH_TOKEN'),
+    ),
+    columns: { providerId: true, encryptedValue: true },
+  });
+  const holders = new Set(
+    tokens.filter((t) => !isEmptyEnvelope(t.encryptedValue)).map((t) => t.providerId),
+  );
+  // The worker still reads a subscription token left in plain env by an older release.
+  if (row.authMode === 'subscription') {
+    for (const member of others) {
+      if (member.envVars?.CLAUDE_CODE_OAUTH_TOKEN?.trim()) holders.add(member.id);
+    }
+  }
+  if (!holders.size) return false;
+  const unknown = await rowsWithEndpointSecrets(db, [row.id, ...holders]);
+  return others.some(
+    (m) =>
+      holders.has(m.id) &&
+      (unknown.has(m.id) || !receivesToken(row, claudeDestinations(m.envVars), unknown)),
+  );
 }
 
 /** The rows of a set that a token entered on `viaId` is written to: that row, and each other one
@@ -44,11 +97,7 @@ async function tokenRecipients(
     members.map((m) => m.id),
   );
   const enteredFor = [...alsoFor, ...(unknown.has(viaId) ? [] : claudeDestinations(viaEnv))];
-  return members.filter(
-    (m) =>
-      m.id === viaId ||
-      (!unknown.has(m.id) && !sendsSecretElsewhere(enteredFor, claudeDestinations(m.envVars))),
-  );
+  return members.filter((m) => m.id === viaId || receivesToken(m, enteredFor, unknown));
 }
 
 /** Keep the captured credential, legacy-env cleanup and security trail together. */

@@ -1022,6 +1022,65 @@ describe('T748.1 clone ignores unconfigured secrets', () => {
   );
 });
 
+describe('shared login token exclusion on the secrets read', () => {
+  it('counts a legacy login in the set and ignores an isolated recipient', async () => {
+    const fake = setup(true);
+    fake.insert(schema.cliProviders, {
+      userId: USER,
+      name: 'claude-code',
+      authMode: 'subscription',
+      isolateAuth: false,
+      envVars: { CLAUDE_CODE_OAUTH_TOKEN: SECRET_VALUE },
+    });
+    const read = async () => (await app.request(`/${PROVIDER}/secrets`)).json();
+    expect(await read()).toEqual({ secrets: [], loginTokenExcluded: true });
+    fake.patch(schema.cliProviders, PROVIDER, { isolateAuth: true });
+    expect(await read()).toEqual({ secrets: [] });
+  });
+
+  it.each([
+    ['vendor token', {}, true],
+    ['other gateway', { envVars: { ANTHROPIC_BASE_URL: 'https://other.example' } }, true],
+    ['same origin', { envVars: { ANTHROPIC_BASE_URL: 'https://old.example/v2' } }, false],
+    ['isolated', { isolateAuth: true }, false],
+    ['another user', { userId: randomUUID() }, false],
+    ['another mode', { authMode: 'api_key' }, false],
+  ] as const)('%s', async (_label, overrides, excluded) => {
+    const fake = setup(true);
+    const id = randomUUID();
+    fake.insert(schema.cliProviders, {
+      id,
+      userId: USER,
+      name: 'claude-code',
+      authMode: 'subscription',
+      isolateAuth: false,
+      envVars: {},
+      ...overrides,
+    });
+    const read = async () => (await app.request(`/${PROVIDER}/secrets`)).json();
+    const empty = randomUUID();
+    fake.insert(schema.cliProviderSecrets, {
+      id: empty,
+      providerId: id,
+      secretName: 'CLAUDE_CODE_OAUTH_TOKEN',
+      ...envelopeEncrypt('', KEK),
+    });
+    expect(await read()).toEqual({ secrets: [] });
+    fake.patch(schema.cliProviderSecrets, empty, envelopeEncrypt(SECRET_VALUE, KEK));
+    expect(await read()).toEqual({
+      secrets: [],
+      ...(excluded ? { loginTokenExcluded: true } : {}),
+    });
+    fake.insert(schema.cliProviderSecrets, {
+      providerId: PROVIDER,
+      secretName: 'CLAUDE_CODE_OAUTH_TOKEN',
+      ...envelopeEncrypt(SECRET_VALUE, KEK),
+    });
+    expect(await read()).not.toHaveProperty('loginTokenExcluded');
+    expect(secretsService.getMasterKek).not.toHaveBeenCalled();
+  });
+});
+
 describe('T748.4 configured secrets list', () => {
   it('omits exactly-empty rows and keeps legacy whitespace rows with metadata only', async () => {
     const fake = setup(true);
