@@ -176,18 +176,28 @@ export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): 
     .find(Boolean);
   if (!line) return 'The app did not start.';
   if (line.length <= max) return line;
-  // Shorten only the scrubbed line. Prefer trimming an oversized file name, then
-  // the parser detail. Never splice raw error text back into the panel.
+  // Shorten the scrubbed cause first. Only trim the file name if it crowds
+  // out the location and cause. Never splice raw text back into the panel.
   const { bootLocation, bootHint } = (err ?? {}) as Record<string, unknown>;
   if (typeof bootHint === 'string' && line.endsWith(bootHint)) {
-    const location =
-      typeof bootLocation === 'string' && bootLocation ? line.lastIndexOf(bootLocation) : -1;
-    const tail =
-      location > 0 && line.length - location < max - 1
-        ? location
-        : line.length - bootHint.length - 1;
-    const room = max - (line.length - tail) - 1;
-    if (room > 0) return `${line.slice(0, room)}…${line.slice(tail)}`;
+    const hint = line.slice(-(bootHint.length + 1));
+    const room = max - hint.length - 1;
+    if (typeof bootLocation === 'string' && bootLocation) {
+      const location = line.indexOf(bootLocation);
+      const cause = location + bootLocation.length + ': '.length;
+      if (location > 0 && cause >= room) {
+        // Both parts may be oversized. Share what remains after reserving
+        // the location, hint and ellipses, giving the file any unused space.
+        const available = room - (cause - location) - 1;
+        const fileRoom = Math.max(Math.floor(available / 2), max - (line.length - location) - 1);
+        if (fileRoom > 0) {
+          const shortened = `${line.slice(0, fileRoom)}…${line.slice(location)}`;
+          if (shortened.length <= max) return shortened;
+          return `${shortened.slice(0, room)}…${hint}`;
+        }
+      }
+    }
+    if (room > 0) return `${line.slice(0, room)}…${hint}`;
   }
   return `${line.slice(0, max - 1)}\u2026`;
 }

@@ -256,6 +256,34 @@ describe('an app that fails to boot', () => {
     },
   );
 
+  it.each([
+    [
+      'a: |\n    \n  x',
+      'Block scalars with more-indented leading empty lines must use an explicit indentation indicator',
+    ],
+    [`a: |${'r'.repeat(60)}\n  x`, 'Block scalar header includes extra characters'],
+  ])('shortens the parser cause before a normal file name for %s', (content, cause) => {
+    const name = 'docker-compose.redis.yaml';
+    const finding = findDdevYamlBreakage([{ name, content }])!;
+    expect(finding.problem).toContain(cause);
+    const message = bootFailureReason(ddevGuardFailure(finding));
+    expect(message).toContain(`.ddev/${name} at line`);
+    expect(message).toContain(cause.slice(0, 30));
+    expect(message).toContain('Wrap the whole command in double quotes.');
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it('keeps the location and fix when both file and cause are oversized', () => {
+    const name = `config.${'long-'.repeat(30)}local.yaml`;
+    const content = `a: |${'r'.repeat(160)}\n  x`;
+    const finding = findDdevYamlBreakage([{ name, content }])!;
+    const message = bootFailureReason(ddevGuardFailure(finding));
+    expect(message).toContain('.ddev/config.');
+    expect(message).toContain(' at line 1, column 5: Block scalar');
+    expect(message).toContain('Wrap the whole command in double quotes.');
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
   it('still keeps the fix when a YAML file name alone would crowd it out', async () => {
     const name = `config.${'long-'.repeat(30)}local.yaml`;
     const finding = findDdevYamlBreakage([{ name, content: "exec: echo 'WARN: failed'" }])!;
