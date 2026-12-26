@@ -117,8 +117,7 @@ export async function syncClaimLanding(
     )
       return 'The checkout or fetched base changed.';
     if (await baseCheckoutHolders(ctx.db, ctx, repositoryId)) return 'The checkout is in use.';
-    if (await checkoutBlocked(ctx.repoPath, ref, 'root')) return CHECKOUT_BLOCKED;
-    return null;
+    return checkoutHold(ctx.repoPath, ref, 'root');
   }
 
   async function sync(): Promise<string | null> {
@@ -167,7 +166,7 @@ export async function syncClaimLanding(
             // the proven SHA even if another fetch replaces the tracking ref.
             verify: async () => {
               if (
-                (await checkoutBlocked(ctx.repoPath, ref, 'root')) ||
+                (await checkoutHold(ctx.repoPath, ref, 'root')) ||
                 (await revParse(ctx.repoPath, tracking)) !== tip ||
                 !(await checkoutMatches(ctx.repoPath, { ref, sha: local }))
               )
@@ -238,29 +237,30 @@ export async function syncClaimLanding(
   return attempt.reason;
 }
 
-const CHECKOUT_BLOCKED =
-  'Another worktree or Git operation holds the base. If this persists, check for a stale index.lock.';
+const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
+const RECOVERY_HELD = 'Waiting to restore file ownership and project files.';
 
-async function landingOperationOpen(repoPath: string): Promise<boolean> {
-  return (
-    (await gitOperationMarker(repoPath, repoPath, repoPath, [
-      'index.lock',
-      ...GIT_OPERATION_STATE_ENTRIES,
-    ])) !== null
-  );
+async function landingOperationHold(repoPath: string, reason: string): Promise<string | null> {
+  const marker = await gitOperationMarker(repoPath, repoPath, repoPath, [
+    'index.lock',
+    ...GIT_OPERATION_STATE_ENTRIES,
+  ]);
+  if (marker === 'index.lock')
+    return `${reason} If this persists, check for a stale Git index.lock.`;
+  return marker ? reason : null;
 }
 
-async function checkoutBlocked(
+async function checkoutHold(
   repoPath: string,
   ref: string,
   allowedCheckout: 'root' | 'none',
-): Promise<boolean> {
-  return (
-    (await landingOperationOpen(repoPath)) ||
-    (await worktreesHoldingBranch(repoPath, ref, true)).some(
-      (dir) => allowedCheckout === 'none' || dir !== repoPath,
-    )
+): Promise<string | null> {
+  const operation = await landingOperationHold(repoPath, CHECKOUT_BLOCKED);
+  if (operation) return operation;
+  const held = (await worktreesHoldingBranch(repoPath, ref, true)).some(
+    (dir) => allowedCheckout === 'none' || dir !== repoPath,
   );
+  return held ? CHECKOUT_BLOCKED : null;
 }
 
 async function advanceFreeBranch(
@@ -282,7 +282,8 @@ async function advanceFreeBranch(
       .from(schema.tasks)
       .where(taskWriteTarget(ctx.taskId, { epoch: ctx.epoch! }));
     if (!live) throw new StepSupersededError(ctx.taskStepId);
-    if (await checkoutBlocked(ctx.repoPath, ref, 'none')) return CHECKOUT_BLOCKED;
+    const hold = await checkoutHold(ctx.repoPath, ref, 'none');
+    if (hold) return hold;
     ctx.throwIfCancelled();
     assertCheckoutMutationOwner(owner);
     const move = await gitRun(ctx.repoPath, ['update-ref', '--no-deref', '--stdin'], undefined, {
@@ -296,9 +297,6 @@ async function advanceFreeBranch(
     return 'Git refused the fast-forward.';
   });
 }
-
-const RECOVERY_HELD =
-  'Waiting to restore file ownership and project files. If this persists, check for a stale Git index.lock.';
 
 /** The merge-dir claim can outlive a worker even when the base already contains
  * the landing. Release only this step's root claim, never its integration claim. */
@@ -314,13 +312,18 @@ export async function recoverClaimLanding(
     if (!pending) return await recoverSupersededLandings(ctx.db, options, ctx.taskId);
     // A hand-back belongs to the repository root, regardless of which release moved it.
     if (!beginRecovery(repositoryId, options)) return RECOVERY_HELD;
-    const blocked = async (db: StepContext['db']) =>
-      isHostCheckout(ctx.repoPath) ||
-      (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
-      (await baseCheckoutHolders(db, ctx, repositoryId)) ||
-      (await landingOperationOpen(ctx.repoPath));
+    const recoveryHold = async (db: StepContext['db']) => {
+      if (
+        isHostCheckout(ctx.repoPath) ||
+        (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
+        (await baseCheckoutHolders(db, ctx, repositoryId))
+      )
+        return RECOVERY_HELD;
+      return landingOperationHold(ctx.repoPath, RECOVERY_HELD);
+    };
     await requireCheckoutAccess(ctx.db, repositoryId, { mode: 'mutation' });
-    if (await blocked(ctx.db)) return RECOVERY_HELD;
+    const hold = await recoveryHold(ctx.db);
+    if (hold) return hold;
     ctx.throwIfCancelled();
     return await withCheckoutMutation(ctx.db, repositoryId, ctx.userId, (owner) =>
       withPlanCheckoutAccess({ mode: 'mutation', owner }, async () => {
@@ -328,7 +331,8 @@ export async function recoverClaimLanding(
         const claim = await claimMergeDir(db, { ...dir, taskId: ctx.taskId, epoch: ctx.epoch });
         if (claim.kind === 'held') return RECOVERY_HELD;
         try {
-          if (await blocked(db)) return RECOVERY_HELD;
+          const recheck = await recoveryHold(db);
+          if (recheck) return recheck;
           return await finishLandingRecovery(ctx, repositoryId, pending, owner);
         } finally {
           await releaseMergeDir(db, dir);
@@ -345,14 +349,16 @@ export async function recoverClaimLanding(
   }
 }
 
-async function landingStatus(repoPath: string): Promise<'clean' | 'dirty' | 'unknown'> {
+async function landingStatus(repoPath: string): Promise<'clean' | 'dirty' | { hold: string }> {
   const status = await gitRun(repoPath, [
     '--no-optional-locks',
     'status',
     '--porcelain',
     '--untracked-files=normal',
   ]);
-  if (status.code !== 0 || (await landingOperationOpen(repoPath))) return 'unknown';
+  if (status.code !== 0) return { hold: RECOVERY_HELD };
+  const hold = await landingOperationHold(repoPath, RECOVERY_HELD);
+  if (hold) return { hold };
   return status.stdout ? 'dirty' : 'clean';
 }
 
@@ -370,7 +376,7 @@ async function finishLandingRecovery(
   const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
   if (unchanged) {
     const status = await landingStatus(repoPath);
-    if (status === 'unknown') return RECOVERY_HELD;
+    if (typeof status === 'object') return status.hold;
     if (status === 'clean' && (await revParse(repoPath, 'HEAD')) === before) return null;
   }
   ctx.throwIfCancelled?.();
@@ -438,7 +444,7 @@ export async function recoverSupersededLandings(
     )
     .limit(batch);
   // A scoped poll cannot resume until it knows there are no older pins left.
-  let held = taskId !== undefined && rows.length === batch;
+  let hold: string | null = taskId !== undefined && rows.length === batch ? RECOVERY_HELD : null;
   for (const park of rows) {
     const original = park.resumeState;
     if (!original?.landingMove) continue;
@@ -455,7 +461,7 @@ export async function recoverSupersededLandings(
       });
       const repositoryId = task?.repositoryId;
       if (!repositoryId || !beginRecovery(repositoryId, options, start)) {
-        held = true;
+        hold ??= RECOVERY_HELD;
         continue;
       }
       // Record only the park that took the repository cooldown. Commit before
@@ -471,7 +477,7 @@ export async function recoverSupersededLandings(
         .where(and(samePark, eq(parks.resumeState, original)))
         .returning({ id: parks.id });
       if (!stamped) {
-        held = true;
+        hold ??= RECOVERY_HELD;
         continue;
       }
       // A contender can stamp this pin and then lose the root claim. Ignore only
@@ -488,17 +494,17 @@ export async function recoverSupersededLandings(
         isHostCheckout(repoPath) ||
         (await checkoutHoldingTasks(db, repositoryId, holders))
       ) {
-        held = true;
+        hold ??= RECOVERY_HELD;
         continue;
       }
-      const done = await withCheckoutMutation(db, repositoryId, task.userId, (owner) =>
+      const reason = await withCheckoutMutation(db, repositoryId, task.userId, (owner) =>
         withPlanCheckoutAccess({ mode: 'mutation', owner }, () =>
           // A terminal task cannot claim a merge dir. Hold the dir lock through
           // recovery, including release of this step's leftover root claim.
           inMergeDirLock(planCheckoutDatabase(db), repoPath, async (tx) => {
             // Another poll may have settled this pin since the sweep read it.
             const [owed] = await tx.select({ id: parks.id }).from(parks).where(target);
-            if (!owed) return true;
+            if (!owed) return null;
             // A revival while acquiring the lease gives the waiting park back to its poll.
             if (
               park.state === 'waiting' &&
@@ -507,7 +513,7 @@ export async function recoverSupersededLandings(
                 columns: { id: true },
               }))
             )
-              return false;
+              return RECOVERY_HELD;
             await releaseMergeDir(tx, { mergeDir: repoPath, stepId: park.taskStepId });
             const claim = await tx.query.mergeDirClaims.findFirst({
               where: eq(schema.mergeDirClaims.mergeDir, repoPath),
@@ -515,36 +521,35 @@ export async function recoverSupersededLandings(
             if (
               (claim && (await liveClaimHolder(tx, claim))) ||
               (await loadRepositoryRoot(db, repositoryId)) !== repoPath ||
-              (await checkoutHoldingTasks(tx, repositoryId, holders)) ||
-              (await landingOperationOpen(repoPath))
+              (await checkoutHoldingTasks(tx, repositoryId, holders))
             )
-              return false;
-            if (
-              await finishLandingRecovery(
-                { db, repoPath, logger },
-                repositoryId,
-                landingMove,
-                owner,
-              )
-            )
-              return false;
+              return RECOVERY_HELD;
+            const blocked = await landingOperationHold(repoPath, RECOVERY_HELD);
+            if (blocked) return blocked;
+            const pending = await finishLandingRecovery(
+              { db, repoPath, logger },
+              repositoryId,
+              landingMove,
+              owner,
+            );
+            if (pending) return pending;
             const cleared = await tx
               .update(parks)
               .set({ resumeState: rest })
               .where(target)
               .returning({ id: parks.id });
-            return cleared.length === 1;
+            return cleared.length === 1 ? null : RECOVERY_HELD;
           }),
         ),
       );
-      if (!done) held = true;
+      if (reason) hold = reason;
     } catch (err) {
-      held = true;
+      hold ??= RECOVERY_HELD;
       logger.warn(
         { parkId: park.id, err: scrubSecret(safeErrorMessage(err), null) },
         'claim landing recovery deferred',
       );
     }
   }
-  return held ? RECOVERY_HELD : null;
+  return hold;
 }

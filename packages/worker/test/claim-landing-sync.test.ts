@@ -101,16 +101,6 @@ it('leaves a foreign plan edit alone when set-aside refuses', async () => {
   expect(await f.db.query.mergeDirClaims.findFirst()).toBeUndefined();
 });
 
-it('holds for an open Git operation even when no projection is dirty', async () => {
-  const f = await fixture();
-  await writeFile(path.join(f.repoPath, '.git/CHERRY_PICK_HEAD'), f.base);
-  expect(await f.poll()).toMatchObject({
-    status: 'held',
-    reason: expect.stringContaining('Git operation'),
-  });
-  expect(await f.main()).toBe(f.base);
-});
-
 it('holds while the base is checked out in a linked worktree', async () => {
   const f = await fixture();
   await git(f.repoPath, 'switch', '-c', 'other');

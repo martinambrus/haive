@@ -131,7 +131,7 @@ export async function proceedClaimPark(
     if (envelope.data.landingMove)
       throw new HttpError(
         409,
-        'Wait for file recovery to finish before proceeding. If recovery stalls, check for a stale Git index.lock.',
+        'Wait for file recovery to finish before proceeding.',
         'claim_park_recovering',
       );
     const [changed] = await tx

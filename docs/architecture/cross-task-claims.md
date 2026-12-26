@@ -177,9 +177,11 @@ NOTHING`), so a later write never changes the outcome.
   paths in the diff from the original commit to the pinned tip, including newly written
   files the index missed. It retries ownership and project file recovery using
   the original pre-move commit even if the base has advanced again. A 55-second cooldown per
-  repository leaves room for timer jitter between minute sweeps. It
-  clears the pin on success and the waiter resumes once the base contains every landing.
-  Proceed anyway is refused (`claim_park_recovering`) while the pin is set. Retry, Stop and
+  repository leaves room for timer jitter between minute sweeps. The worker clears the pin
+  on success and the waiter resumes once the base contains every landing. A hold mentions
+  `index.lock` only when the worker saw that marker. Proceed anyway is refused
+  (`claim_park_recovering`) while the pin is set. The API sees only the journal, so the
+  refusal gives no diagnosis of the checkout. Retry, Stop and
   cancel supersede the park and leave its pin in the journal. If a failed or cancelled task
   still has a waiting park, the sweep also recovers its pin, rechecking the task under the
   directory lock and preserving the park state for Retry. The worker retries these pins

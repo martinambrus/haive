@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import * as locks from '../src/step-engine/merge-dir-claim.js';
 import { configService } from '@haive/shared';
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import { schema } from '@haive/database';
 import * as merge from '../src/step-engine/git-merge.js';
 import {
@@ -205,4 +206,15 @@ it('excludes only the polling task from both root holder checks', async () => {
   f.fake.patch(schema.tasks, peer, { status: 'completed' });
   expect(await poll()).toBeNull();
   expect(f.handBack).toHaveBeenCalledTimes(2);
+});
+
+it('holds a missing repository path without suggesting a stale lock', async () => {
+  const f = await superseded('failed');
+  f.fake.patch(schema.repositories, f.repositoryId, { storagePath: null, localPath: null });
+  const hold = await recoverSupersededLandings(f.db, { now: () => 100 });
+  expect(hold).toMatch(/ownership/);
+  expect(hold).not.toContain('index.lock');
+  f.fake.patch(schema.repositories, f.repositoryId, { storagePath: f.repoPath });
+  await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
+  expect(await recoverSupersededLandings(f.db, { now: () => 60_100 })).toContain('index.lock');
 });

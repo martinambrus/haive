@@ -38,7 +38,7 @@ describe('Proceed anyway admission', () => {
   });
 });
 
-it('names index.lock when a recovery pin prevents Proceed', async () => {
+it('refuses Proceed without guessing why file recovery is pending', async () => {
   const taskId = crypto.randomUUID(),
     userId = crypto.randomUUID(),
     parkId = crypto.randomUUID();
@@ -113,6 +113,6 @@ it('names index.lock when a recovery pin prevents Proceed', async () => {
   ).rejects.toMatchObject({
     status: 409,
     code: 'claim_park_recovering',
-    message: expect.stringContaining('index.lock'),
+    message: 'Wait for file recovery to finish before proceeding.',
   });
 });
