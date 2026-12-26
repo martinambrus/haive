@@ -4668,7 +4668,7 @@ All low unless marked.
 
 ### T993 · FNF[codex-rollback-sweep] · The Codex rollback sweep's failed-listing path has no real test, and its error drops docker's reason
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (driving with /codex-sonnet) · was: open · filed: 2026-12-26T11:44Z by TASKS_01@DESKTOP-IUBG9OP · found: T907 PR B review 7 (#1769) · kind: test · P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (in review as PR 1776; both items, written by the session) · was: open · filed: 2026-12-26T11:44Z by TASKS_01@DESKTOP-IUBG9OP · found: T907 PR B review 7 (#1769) · kind: test · P3
 
 1. `packages/worker/test/codex-rollback-mirror.test.ts:6-16` mocks the whole docker runner, so the line that turns a failed `docker volume ls` into a rejection (`docker-runner.ts:811-812`, `volumeList`) never runs there, and no other worker test asserts it. If `volumeList` returned `[]` on a non-zero exit, the rollback sweep would exit 0 having mirrored nothing before a revert. REGRESSION of #1769 fix round 7 (coverage only). Fix: drop the module mock in that case and put a `docker` stub that exits 1 first on `PATH` (`vi.stubEnv`), expect `auth volume listing failed`.
 2. `volumeList` throws the fixed text `auth volume listing failed` and drops docker's stderr, so an operator running the rollback sweep does not see why the listing failed. PRE-EXISTING in `volumeList`, newly reached by the sweep. Fix: log the exit code and a bounded stderr excerpt at warn, keep the thrown text fixed.
