@@ -115,6 +115,10 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   goes through the login-destination checks above.
   A helper killed before its exit trap can leave a `.auth-mirror-*` file beside the permanent
   login. The next helper holding the login flock sweeps that directory as well (T994.21).
+  Before either publication path renames its snapshot, it compares the nonempty string
+  `tokens.account_id` with the permanent login's. A change, including an ID on only one side,
+  leaves the login untouched and logs `codex_account_changed` without IDs or tokens (T994.5).
+  Two missing IDs still match. This local comparison cannot authenticate the token itself.
 - **Measured** on codex 0.180.0 against a mock token server on an internal network
   (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
   a refresh writes through the link and leaves it a link, the next container uses the new token, and

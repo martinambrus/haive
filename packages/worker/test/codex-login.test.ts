@@ -1275,3 +1275,37 @@ it('T994.21 sweeps interrupted publications only with the permanent login locked
   expect(existsSync(temp)).toBe(false);
   expect(existsSync(join(f.login, '.auth-mirror.lock'))).toBe(true);
 });
+
+it.each(['changed', 'removed', 'same'])(
+  'T994.5 checks the %s account on the publication snapshot',
+  async (change) => {
+    const f = fixture(),
+      a = f.task();
+    const file = join(f.login, 'auth.json');
+    const previous = JSON.parse(token(600)),
+      next = JSON.parse(token(7200));
+    previous.tokens.account_id = randomUUID();
+    if (change !== 'removed')
+      next.tokens.account_id = change === 'same' ? previous.tokens.account_id : randomUUID();
+    writeFileSync(file, JSON.stringify(previous));
+    utimesSync(file, 100, 100);
+    writeFileSync(join(a.root, '.haive-cred', 'auth.json'), JSON.stringify(next));
+    logged.warn.mockClear();
+    const result = await credentials.mirrorCodexCredentials(
+      a.mounts[0]!.source,
+      a.docker,
+      a.invocationId,
+      a.mounts[0]!.codexLogin,
+    );
+    expect(result).toBe(change === 'same' ? true : 'structural');
+    expect(readFileSync(file, 'utf8') === JSON.stringify(change === 'same' ? next : previous)).toBe(
+      true,
+    );
+    if (change !== 'same') {
+      expect(logged.warn).toHaveBeenCalled();
+      const log = JSON.stringify(logged.warn.mock.calls);
+      for (const value of [...Object.values(previous.tokens), ...Object.values(next.tokens)])
+        expect(log.includes(String(value))).toBe(false);
+    }
+  },
+);

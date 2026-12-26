@@ -184,7 +184,7 @@ refuse_copy() {
   rm -f -- "$cred/auth.json" "$root/auth.json" || exit 92`
       : ''
   }
-  exit 91
+  exit "\${3:-91}"
 }
 # Reject a large source before even the first snapshot. A failed stat is retryable.
 check_size() {
@@ -246,7 +246,7 @@ fi
 // Count JSON containers outside strings before asking the parser to allocate them.
 function authReader(scope?: CodexScope) {
   return String.raw`
-function readAuth(fd) {
+function readAuth(fd, invalid = 91) {
   const bytes = Buffer.alloc(${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} + 1);
   let length = 0;
   while (length < bytes.length) {
@@ -254,7 +254,7 @@ function readAuth(fd) {
     if (!n) break;
     length += n;
   }
-  if (length === bytes.length) process.exit(91);
+  if (length === bytes.length) process.exit(invalid);
   const raw = bytes.toString("utf8", 0, length);
   let depth = 0, quoted = false;
   for (let i = 0; i < raw.length; i++) {
@@ -262,12 +262,46 @@ function readAuth(fd) {
     if (quoted && c === "\\") i++;
     else if (c === "\"") quoted = !quoted;
     else if (!quoted && (c === "[" || c === "{")) {
-      if (++depth > ${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH}) process.exit(91);
+      if (++depth > ${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH}) process.exit(invalid);
     } else if (!quoted && (c === "]" || c === "}")) depth--;
   }
   return raw;
 }
 `;
+}
+
+export const CODEX_ACCOUNT_CHANGED = 95;
+
+// Both publication paths validate the actual temp beside the permanent auth.json.
+// Reading the task file earlier does not protect against a replacement before cp.
+// Only bytes we could read get a structural verdict. An unreadable destination
+// says nothing about the task copy, so keep it and retry.
+export function codexPublicationCheck(requireLogin: boolean, scope?: CodexScope): string {
+  return `node -e ${shellQuote(`
+    const fs = require("node:fs");
+    ${authReader(scope)}
+    function tokens(path, destination) {
+      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+      try {
+        const fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        if (!fs.fstatSync(fd).isFile()) process.exit(92);
+        return JSON.parse(readAuth(fd, destination ? 92 : 91))?.tokens;
+      } catch (error) {
+        if (destination && error.code === "ENOENT") return;
+        process.exit(!destination && error instanceof SyntaxError ? 91 : 92);
+      }
+    }
+    // Same nonempty tokens.account_id as CODEX_CREDENTIAL_FILE.extract.
+    function account(t) {
+      return typeof t?.account_id === "string" && t.account_id ? t.account_id : null;
+    }
+    const copy = tokens(process.argv[1], false);
+    if (typeof copy?.access_token !== "string" || !copy.access_token)
+      process.exit(${requireLogin ? 91 : 3});
+    const path = require("node:path");
+    const login = tokens(path.join(path.dirname(process.argv[1]), "auth.json"), true);
+    if (account(copy) !== account(login)) process.exit(${CODEX_ACCOUNT_CHANGED});
+  `)}`;
 }
 
 // Both endpoints are volume roots. Snapshot the task file without following
@@ -290,21 +324,11 @@ carry() (
   cp -a "$from/auth.json" "$tmp"
   [ ! -L "$tmp" ] && [ -f "$tmp" ] || exit 91
   if [ "$to" = "$login" ]; then
-    # Only bytes that were read get a verdict (91). A read fault is no verdict on the copy.
-    node -e '
-      const fs = require("node:fs");
-      ${authReader(scope)}
-      let raw;
-      try { raw = readAuth(fs.openSync(process.argv[1], "r")); } catch { process.exit(2); }
-      try {
-        const token = JSON.parse(raw)?.tokens?.access_token;
-        if (typeof token !== "string" || !token) process.exit(${requireLogin ? 91 : 3});
-      } catch (err) { process.exit(err instanceof SyntaxError ? 91 : 92); }
-    ' "$tmp" || {
+    ${codexPublicationCheck(requireLogin, scope)} "$tmp" || {
       s=$?
       ${requireLogin ? '' : '[ "$s" = 3 ] && exit 0'}
-      [ "$s" = 91 ] || exit 92
-      refuse_copy "$tmp"
+      [ "$s" = 91 ] || [ "$s" = ${CODEX_ACCOUNT_CHANGED} ] || exit 92
+      refuse_copy "$tmp" "" "$s"
     }
   fi
   chown -h 1000:1000 "$tmp"
@@ -601,11 +625,17 @@ done
           ],
         });
         scope.signal?.throwIfAborted();
-        if (result.exitCode !== 91 || result.timedOut) {
+        if (
+          (result.exitCode !== 91 && result.exitCode !== CODEX_ACCOUNT_CHANGED) ||
+          result.timedOut
+        ) {
           checkCredentialResult(result);
           continue;
         }
-        reason = 'invalid login copy';
+        reason =
+          result.exitCode === CODEX_ACCOUNT_CHANGED
+            ? 'codex_account_changed'
+            : 'invalid login copy';
       } else reason = 'volume gone';
     } catch (err) {
       scope.signal?.throwIfAborted();
@@ -730,6 +760,7 @@ async function coreCredentials(
 
 function helperDiagnostics(result: DockerRunResult) {
   return {
+    ...(result.exitCode === CODEX_ACCOUNT_CHANGED ? { reason: 'codex_account_changed' } : {}),
     exitCode: result.exitCode,
     timedOut: result.timedOut,
     // Redact before slicing so a long value cannot lose its key. Withhold
@@ -742,6 +773,8 @@ function helperDiagnostics(result: DockerRunResult) {
 
 function checkCredentialResult(result: DockerRunResult) {
   if (result.timedOut) throw new Error('Codex credential refresh failed');
+  if (result.exitCode === CODEX_ACCOUNT_CHANGED)
+    log.warn({ reason: 'codex_account_changed' }, 'Codex publication refused');
   if (
     result.exitCode === CODEX_LOGIN_BUSY ||
     (result.exitCode === 0 && result.stdout.startsWith('wait '))
@@ -909,7 +942,10 @@ export async function mirrorCodexCredentials(
         },
         'failed to mirror Codex credentials',
       );
-      return result.exitCode === 91 && !result.timedOut ? 'structural' : false;
+      return (result.exitCode === 91 || result.exitCode === CODEX_ACCOUNT_CHANGED) &&
+        !result.timedOut
+        ? 'structural'
+        : false;
     }
     return true;
   } catch (err) {

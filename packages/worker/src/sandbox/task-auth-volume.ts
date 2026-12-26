@@ -1,5 +1,7 @@
 import {
   drainCodexPublications,
+  CODEX_ACCOUNT_CHANGED,
+  codexPublicationCheck,
   codexHelperLabels,
   liveCodexClaims,
   type CodexLogin,
@@ -2697,7 +2699,14 @@ export async function syncProviderAuthBack(
     if (!shouldSyncAuthBack(taskToken, userToken, taskMtime, userMtime)) return false;
 
     await release.assertHeld();
-    const copied = await copyAuthFileBack(taskVol, userVol, source.relPath, runner);
+    const copied = await copyAuthFileBack(
+      taskVol,
+      userVol,
+      source.relPath,
+      runner,
+      provider.name === 'codex',
+    );
+    if (copied === 'refused') return false;
     if (copied) {
       log.info(
         { taskId, provider: provider.name, taskVol, userVol, relPath: source.relPath },
@@ -2800,7 +2809,8 @@ async function copyAuthFileBack(
   userVol: string,
   relPath: string,
   runner: DockerRunner,
-): Promise<boolean> {
+  codex: boolean,
+): Promise<boolean | 'refused'> {
   const safeRel = relPath.replace(/["'`$]/g, '');
   const temp = `/dst/${safeRel}.haive-tmp-${randomUUID()}`;
   // Fold hygiene into the existing copy helper. A killed helper cannot run its trap;
@@ -2815,7 +2825,8 @@ async function copyAuthFileBack(
     // Every helper owns its temp, including its exit cleanup; a concurrent sync cannot
     // overwrite, rename or remove another helper's in-progress credential.
     `trap 'rm -f -- "${temp}"' EXIT`,
-    `cp -p "/src/${safeRel}" "${temp}"`,
+    `cp -p${codex ? 'P' : ''} "/src/${safeRel}" "${temp}"`,
+    ...(codex ? [`${codexPublicationCheck(true)} "${temp}"`] : []),
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
     `mv "${temp}" "/dst/${safeRel}"`,
@@ -2834,6 +2845,24 @@ async function copyAuthFileBack(
   });
   if (result.stderr.includes('AUTH_TEMP_SWEEP_FAILED')) {
     log.warn({ userVol, relPath }, 'auth sync-back temp sweep failed; credential carry continued');
+  }
+  if (
+    codex &&
+    !result.timedOut &&
+    (result.exitCode === CODEX_ACCOUNT_CHANGED || result.exitCode === 91)
+  ) {
+    log.warn(
+      {
+        taskVol,
+        userVol,
+        reason:
+          result.exitCode === CODEX_ACCOUNT_CHANGED
+            ? 'codex_account_changed'
+            : 'invalid login copy',
+      },
+      'Codex publication refused',
+    );
+    return 'refused';
   }
   if (result.exitCode === SYNC_SKIPPED_NOT_NEWER_EXIT) {
     log.info(

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -137,7 +137,7 @@ function fixture() {
       const result = spawnSync(opts.cmd[0]!, ['-c', script], {
         encoding: 'utf8',
         timeout: 500,
-        env: { PATH: `${root}/bin:/usr/bin:/bin` },
+        env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },
       });
       return {
         exitCode: result.status,
@@ -1061,4 +1061,27 @@ it('E6 successful unresolved mirror precedes the root credential read', async ()
   expect(calls.length).toBeGreaterThan(1);
   expect(readFileSync(join(dir, 'auth.json'), 'utf8')).toContain(f.rotated);
   f.unchanged();
+});
+
+it('T994.5 rejects a Codex account swap during teardown, even after the initial read', async () => {
+  const f = fixture();
+  const user = join(f.dirs.get(f.userVol)!, 'auth.json');
+  const task = join(f.dirs.get(f.taskVol)!, 'auth.json');
+  const account = randomUUID();
+  const auth = (id: string, token: string) =>
+    JSON.stringify({ tokens: { access_token: token, account_id: id } });
+  writeFileSync(user, auth(account, f.prior));
+  utimesSync(user, 100, 100);
+  writeFileSync(task, auth(account, f.rotated));
+  const run = f.runner.run;
+  f.runner.run = async (opts) => {
+    if (opts.mounts?.length === 2) writeFileSync(task, auth(randomUUID(), f.rotated));
+    return run(opts);
+  };
+  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+    retainTaskCopy: false,
+  });
+  f.unchanged();
+  expect(logs.warn).toHaveBeenCalled();
+  expect(JSON.stringify(logs.warn.mock.calls).includes(f.rotated)).toBe(false);
 });
