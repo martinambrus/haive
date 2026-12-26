@@ -1673,13 +1673,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 
 1. A `08a-browser-setup` preset overrides the person's own later choice in every later round: `06-run-config` always writes `preAnswers['08a-browser-setup'].mode` (`packages/worker/src/step-engine/steps/workflow/06-run-config.ts` ~:620), and the runner overlays it on the form default (`step-runner.ts` ~:4438) and auto-submits it (~:4578). Someone who picks `skip` or `interactive` at 08a gets 06's `mcp` back next round, unseen under auto-continue. A task-type preset naming `appUrl` would override the remembered page the same way. Fix direction: 08a's apply writes the chosen mode back into `tasks.preAnswers['08a-browser-setup']`; do not change the runner's shared preset precedence. PRE-EXISTING, consequential.
 2. A Retry of 08a in the same round offers the previous round's page (round 0: the runtime root), not what was just typed in that round (`08a-browser-setup.ts` detect reads `round - 1`). PRE-EXISTING, minor.
 
-### T1011 · FNF[ddev-restore-leftovers] · DDEV restore leftovers from live batch 73, tester E (+1)
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:45Z · last: 2026-12-26T16:45Z · (driving on branch `fix/t1011-restore-leftovers`) · was: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: TASKS_01 live batch 73, tester E (main `4e2a2f526`) · kind: fnf · priority: P4
-
-1. A stopped DDEV runner does not come back with a plain `docker start`: stale `/run/docker.pid` and `containerd.pid` stop the nested dockerd (`packages/worker/docker/ddev-runner/entrypoint.sh`). Haive's own warm start restored the owed snapshot in the same check, and Rebuild DDEV covers a manual restart. Fix direction: the entrypoint removes stale pid files whose process is gone before starting dockerd. PRE-EXISTING, minor.
-2. `01c1-restore-database` with an uploaded dump parks on a form with no fields, so the person clicks Continue with nothing to choose (`packages/worker/src/step-engine/steps/workflow/01c1-restore-database.ts`). Fix direction: return no form when there is nothing to decide. PRE-EXISTING, minor.
-
 ### T1012 · FNF[dev-libs-stamp] · dev-libs build stamp leftovers after T1009 (+2)
 
 status: open · filed: 2026-12-26T17:48Z by TASKS_02@ACTIVIT21 · found: T1009 reviews (PR 1791) · kind: fnf · priority: P4
@@ -4773,6 +4766,7 @@ status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 202
 
 ## Done
 
+- **T1011** DDEV restore leftovers from live batch 73, tester E (+1): DONE 2026-12-26T17:54Z #1792 (`972f97001`, CI all pass, Greptile 5/5 and Codex clean on head): item 1 fixed (the runner entrypoint keeps a dockerd/containerd pid file only while `/proc/<pid>/comm` names that daemon; measured: `docker start` of a stopped runner works again); item 2 INVALID (manual mode parks every formless step by design). New runner images pick it up via the entrypoint hash; nothing to install. The exited-runner-owed-a-restore gap is T986 item 21; minor: Auto-continue switched on does not release an already parked 01c1 upload Continue form.
 - **T1009** `pnpm docker restart web` also restarts the worker: DONE 2026-12-26T17:48Z #1791 (`eaf79329d`, CI all pass, Greptile 5/5 and Codex clean on head; install: one full `pnpm docker restart`, after which web restarts leave the worker alone). Leftovers in T1012.
 - **T1008** 08a's browser-setup form forgets the page typed in the previous fix round (+0): DONE 2026-12-26T17:37Z #1790 (`404249942`, CI all pass, Greptile 5/5 and Codex clean on head; install: worker restart). Leftovers in T1010.
 - **T984** Two codex runs of one task at once can burn its login (codex does not serialize a token refresh): DONE 2026-12-26T17:37Z #1780 (`9362cfa92`, CI all pass, Greptile 5/5 and Codex clean on head; install: worker restart). Leftovers in T994 items 9-20.
