@@ -27,18 +27,22 @@ export function scrubBootOutput(text: string, projectDir?: string): string {
 
 // A completed job has no failed-job log, so this line is the only record of the error.
 // Keep pino's whole serialization (stack frames, stdout, cause, custom fields) with its
-// paths, which logs may hold (error-diagnostics.md). Withhold only credentials and an
-// exec's raw argument list, which can carry them.
+// paths, which logs may hold (error-diagnostics.md). Top-level strings are checked for
+// credentials, colour codes first, and an exec's argument list (`cmd`, `spawnargs`) is
+// withheld, since it can carry them. Nested objects are logged as the shared logger
+// logs them.
 export function serializeBootError(err: unknown) {
   const base = serializeError(err);
   if (boundQueryError(err) || !base || typeof base !== 'object') return base;
   const { cmd } = (err ?? {}) as Record<string, unknown>;
   const redact = (text: string) =>
-    redactCredentialText(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text);
+    redactCredentialText(
+      stripAnsi(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text),
+    );
   return Object.fromEntries(
     Object.entries(base).map(([key, value]) => [
       key,
-      key === 'cmd' && typeof value === 'string'
+      (key === 'cmd' && typeof value === 'string') || (key === 'spawnargs' && Array.isArray(value))
         ? '[command]'
         : typeof value === 'string'
           ? redact(value)

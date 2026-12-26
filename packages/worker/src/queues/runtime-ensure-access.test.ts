@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   ensure: vi.fn(),
   warn: vi.fn(),
   children: [] as unknown[][],
+  bootWarn: vi.fn(),
   ddevDesktop: vi.fn(),
   ddevUrls: vi.fn(),
   ddevExec: vi.fn(),
@@ -34,7 +35,14 @@ vi.mock('@haive/shared', async (original) => ({
   logger: {
     child: (...args: unknown[]) => {
       h.children.push(args);
-      return { error: vi.fn(), info: vi.fn(), warn: h.warn, debug: vi.fn() };
+      // The failed-boot logger is the one built with a serializer.
+      const warn = (args[1] as { serializers?: unknown } | undefined)?.serializers
+        ? (...a: unknown[]) => {
+            h.bootWarn(...a);
+            return h.warn(...a);
+          }
+        : h.warn;
+      return { error: vi.fn(), info: vi.fn(), warn, debug: vi.fn() };
     },
   },
 }));
@@ -216,7 +224,18 @@ describe('an app that fails to boot', () => {
     expect(JSON.stringify(logged)).not.toContain(cmd);
   });
 
-  it('logs a failed boot through the serializer above', () => {
+  it('withholds a spawn argument list and a colour-wrapped credential', () => {
+    const secret = 'DB_PASSWORD=' + randomBytes(18).toString('base64url');
+    const err = Object.assign(new Error('spawn docker ENOENT'), {
+      spawnargs: ['run', '-e', secret, 'img'],
+      stderr: `\u001b[31m${secret}\u001b[0m`,
+    });
+    const logged = serializeBootError(err) as Record<string, unknown>;
+    expect(logged.spawnargs).toBe('[command]');
+    expect(JSON.stringify(logged)).not.toContain(secret);
+  });
+
+  it('logs a failed boot through the serializer above', async () => {
     expect(
       h.children.some(
         ([, options]) =>
@@ -224,6 +243,13 @@ describe('an app that fails to boot', () => {
           serializeBootError,
       ),
     ).toBe(true);
+    h.bootWarn.mockClear();
+    h.ensure.mockRejectedValue(new Error('the dev server exited with code 1'));
+    await ensureRuntimeForTask('task');
+    expect(h.bootWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'task' }),
+      'runtime-ensure: the app failed to boot',
+    );
   });
 
   it('reads stderr rather than the command line, with host paths scrubbed', async () => {
