@@ -93,6 +93,7 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => ({
   recordLedgerEntry: stubs.recordLedgerEntry,
 }));
 
+import { DdevSnapshotRestoreError } from '../src/sandbox/ddev-runner.js';
 import * as runners from '../src/sandbox/runner-activity.js';
 import { log } from '../src/queues/cli-exec/_shared.js';
 import { handleCliExecJob } from '../src/queues/cli-exec/handlers.js';
@@ -1038,28 +1039,41 @@ describe('runner replacement before CLI execution', () => {
     }
   });
 
-  it.each(['no repository', 'not DDEV', 'unknown presence'])(
-    'protects a possible live database with %s',
+  it.each(['no repository', 'unknown presence', 'checkout unavailable', 'fence failure'])(
+    'recommends retry before rebuild for %s',
     async (why) => {
       const { db, writes } = fakeDb({ owed: 'saved', noRepo: why === 'no repository' });
-      if (why === 'not DDEV') stubs.classify.mockResolvedValue({ mode: 'none' });
       if (why === 'unknown presence') stubs.presence.mockRejectedValue(new Error('probe failed'));
-      await handleCliExecJob(db, base);
-      expect(stubs.restore).not.toHaveBeenCalled();
-      expect(stubs.executeByKind).not.toHaveBeenCalled();
-      expect(runWrites(writes).at(-1)?.set.errorMessage).toMatch(/Rebuild DDEV.*import a database/);
+      if (why === 'checkout unavailable') stubs.restore.mockRejectedValue(new Error('unavailable'));
+      const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+      if (why === 'fence failure') busy.mockRejectedValueOnce(new runners.RunnerWaitError());
+      try {
+        await handleCliExecJob(db, base);
+        expect(stubs.restore).toHaveBeenCalledTimes(why === 'checkout unavailable' ? 1 : 0);
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+        const error = runWrites(writes).at(-1)?.set.errorMessage;
+        expect(error).toMatch(
+          /^The task's runtime was being replaced .*Retry the step.*Rebuild DDEV/,
+        );
+        expect(error).not.toMatch(/runner was kept/i);
+        expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(base, false, error);
+      } finally {
+        busy.mockRestore();
+      }
     },
   );
 
   it.each([
     ['surviving partial database', 'snapshot'],
     ['step restarted a runner with an unnamed obligation', null],
-    ['restore throws again after restart', 'broken'],
+    ['restore fails again after restart', 'broken'],
   ] as const)('owed restore blocks CLI admission after restart (%s)', async (_why, owed) => {
     const { db, writes } = fakeDb({ owed });
     const job = { id: 'boot', moveToDelayed: vi.fn(), attemptsMade: 0, opts: { attempts: 2 } };
     stubs.executeByKind.mockResolvedValue(ok);
-    if (owed === 'broken') stubs.restore.mockRejectedValueOnce(new Error('restore failed'));
+    if (owed === 'broken') {
+      stubs.restore.mockRejectedValueOnce(new DdevSnapshotRestoreError('restore failed'));
+    }
     await handleCliExecJob(db, base, undefined, { job, token: 'tok' });
     expect(stubs.executeByKind).not.toHaveBeenCalled();
     expect(stubs.restore).toHaveBeenCalledOnce();

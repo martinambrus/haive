@@ -29,7 +29,11 @@ vi.mock('@haive/shared/fs-safe', async () => ({
   lstatNoFollow: stat,
 }));
 
-import { restoreEmptyDdevDatabase, restoreLatestSnapshot } from './ddev-runner.js';
+import {
+  DdevSnapshotRestoreError,
+  restoreEmptyDdevDatabase,
+  restoreLatestSnapshot,
+} from './ddev-runner.js';
 
 const handle = { container: 'runner', projectDir: '/repos/user/project' };
 const config = (yaml: string) => '# Complete processed project configuration:\n' + yaml;
@@ -158,7 +162,9 @@ describe('a restore the database is still owed', () => {
     let failing = true;
     database(() => failing);
 
-    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('could not be restored');
+    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toBeInstanceOf(
+      DdevSnapshotRestoreError,
+    );
 
     expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
     expect(restore.settle).not.toHaveBeenCalled();

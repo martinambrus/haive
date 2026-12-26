@@ -2910,6 +2910,9 @@ async function oweNewDatabase(
   if (snapshot) await oweDatabaseRestore(db, taskId, snapshot);
 }
 
+// Only a failed snapshot command justifies advising a rebuild after a thrown error.
+export class DdevSnapshotRestoreError extends Error {}
+
 /** Restore the newest known durability snapshot, including a later re-import. Refuse
  * a failed restore of a known snapshot rather than silently rolling back to an older DB.
  * If the directory is absent, preserve legacy probing by name; absent snapshots
@@ -2956,7 +2959,7 @@ async function restoreDatabaseSnapshot(
     signal?.throwIfAborted();
     const restored = await ddevSnapshotRestore(handle, snapshot);
     if (restored.exitCode !== 0) {
-      throw new Error(
+      throw new DdevSnapshotRestoreError(
         `DDEV database snapshot ${snapshot} could not be restored: ${restored.output.slice(-1500)}`,
       );
     }
@@ -3030,17 +3033,17 @@ export function restoreExistingDdevDatabase(
 ): Promise<void> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
     const handle = runnerHandleForTask(taskId, repoSubpath);
-    if (
-      (await runnerSubpathVerdict(handle.container, repoSubpath)) !== 'match' ||
-      !(await runnerCheckoutMatches(handle.container, repoSubpath, { onUnknown: 'retry' }))
-    )
-      return;
+    const workspace = await runnerSubpathVerdict(handle.container, repoSubpath);
+    if (workspace === 'absent')
+      throw new RunnerProbeError(handle.container, new Error('Cannot read runner workspace label'));
+    if (workspace === 'other') return;
+    if (!(await runnerCheckoutMatches(handle.container, repoSubpath, { onUnknown: 'retry' })))
+      throw new Error('DDEV runner checkout is out of date');
     // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
     // needs a settled event even when the configuration changed after the interruption.
-    if (
-      (await countDdevTablesUnknownEngine(handle, signal)) === 0 &&
-      !(await explicitlyOmitsDatabase(handle, signal))
-    )
+    const tables = await countDdevTablesUnknownEngine(handle, signal);
+    if (tables === null) throw new Error('Cannot count DDEV database tables');
+    if (tables === 0 && !(await explicitlyOmitsDatabase(handle, signal)))
       await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
   });
 }

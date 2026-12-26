@@ -159,7 +159,11 @@ import {
   classifyRuntime,
   withDdevProgress,
 } from '../../step-engine/steps/workflow/_app-runtime.js';
-import { restoreExistingDdevDatabase, withDdevRestoreFence } from '../../sandbox/ddev-runner.js';
+import {
+  DdevSnapshotRestoreError,
+  restoreExistingDdevDatabase,
+  withDdevRestoreFence,
+} from '../../sandbox/ddev-runner.js';
 import { requireRunnerPresence } from '../../sandbox/runner-probe.js';
 import { resolveRepoPath } from './app-reach.js';
 import { pollTaskCancellation } from '../../step-engine/task-cancellation.js';
@@ -362,7 +366,8 @@ function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
   );
 }
 
-const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. The runner was kept to protect possible later work. Use Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.`;
+const RESTORE_RETRY = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, Rebuild DDEV restores the saved database and discards later changes.`;
+const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. Use Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.`;
 
 async function admitCliExecJob(
   db: Database,
@@ -393,7 +398,7 @@ async function admitCliExecJob(
       payload,
       err,
       (await owedDatabaseRestore(db, payload.taskId)) !== undefined
-        ? RESTORE_REFUSAL
+        ? RESTORE_RETRY
         : `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`,
     );
   }
@@ -433,7 +438,7 @@ async function restoreBeforeCli(
       if (presence.state === 'absent' || !presence.running) return true;
 
       const repoPath = await resolveRepoPath(db, taskId);
-      if (!repoPath) return false;
+      if (!repoPath) throw new Error('Task repository is unavailable for database recovery');
       const runtime = await classifyRuntime({
         db,
         taskId,
@@ -459,7 +464,7 @@ async function restoreBeforeCli(
         restoreExistingDdevDatabase(taskId, repoSubpath, signal),
       );
       throwIfCancelled();
-      // Tables or an unreadable count leave the database untouched and the event outstanding.
+      // Never overwrite later work. Tables leave the event outstanding.
       return (await owedDatabaseRestore(db, taskId)) === undefined;
     });
   } finally {
@@ -491,7 +496,8 @@ async function runCliExecJob(
     const ready = await restoreBeforeCli(db, payload, row.task.orchestrationEpoch).catch(
       (err: unknown) => {
         log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
-        return false;
+        // A probe or wait that threw established nothing about the database.
+        return err instanceof DdevSnapshotRestoreError ? false : undefined;
       },
     );
     // A restore can outlast the step or task that requested it.
@@ -503,10 +509,10 @@ async function runCliExecJob(
       after.row.task.status === 'cancelled' ||
       after.row.task.orchestrationEpoch > row.task.orchestrationEpoch
     ) {
-      const failure = new RunnerWaitError(RESTORE_REFUSAL);
+      const failure = new RunnerWaitError(ready === false ? RESTORE_REFUSAL : RESTORE_RETRY);
       // A redelivery cannot finalize a run another pickup already owns.
       if (row.startedAt || after.row.startedAt) throw failure;
-      return recordCliFailure(db, payload, failure, RESTORE_REFUSAL);
+      return recordCliFailure(db, payload, failure, failure.message);
     }
     await enforceTaskBudgetGate(
       db,

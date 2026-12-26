@@ -511,7 +511,17 @@ it('does not waive an owed restore at CLI pickup when the project omits the data
   expect(ran('ddev snapshot restore')).toBe(false);
 });
 
-it.each(['0', '3', null])(
+it('reports an unreadable table count as a probe failure at CLI pickup', async () => {
+  h.owed = 'saved';
+  counting(null);
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).rejects.toThrow(/count/i);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot restore')).toBe(false);
+});
+
+it.each(['0', '3'])(
   'CLI recovery only restores a confirmed empty database (%s tables)',
   async (tables) => {
     h.owed = 'saved';

@@ -126,8 +126,8 @@ first ensure restores the database. Pickup never starts a runner. If one is runn
 only into a database with no tables, behind the replacement fence. Stop, Retry and Cancel can
 interrupt the wait for the boot turn and the probes. Once the snapshot command starts, pickup
 waits for its result and records it before honouring cancellation and skipping the CLI.
-If the restore remains owed,
-the run fails before it starts and asks the user to **Rebuild DDEV** or import a database.
+If a probe or wait fails, retry the step first. If tables prevent a safe restore or the snapshot
+command fails, the run stops before it starts and asks the user to **Rebuild DDEV** or import a database.
 
 The DDEV runner of a task
 parked at a form or a pull request is replaced too while its database save is undecided, because
