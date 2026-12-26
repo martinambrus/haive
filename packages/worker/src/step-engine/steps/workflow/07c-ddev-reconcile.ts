@@ -18,6 +18,7 @@ import {
 import { hashDdevInputs } from '../_ddev-inputs-hash.js';
 import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
 import {
+  buildDdevVersionProbe,
   runnerExec,
   ddevRestart,
   ddevSnapshot,
@@ -177,6 +178,23 @@ export function classifyDrift(
   }
 
   return { kind: 'restart', migrateTarget: null, unsupportedReason: null };
+}
+
+// mysql -N -B prints a tab-separated row. Require one identifiable server,
+// allowing DDEV's own log lines and distro suffixes on the patch version.
+function liveDatabase(output: string): { type: string; version: string } | null {
+  const rows = output.split(/\r?\n/).filter((line) => /^\d.*\t/.test(line));
+  if (rows.length !== 1) return null;
+  const match = /^(\d+\.\d+\.\d+)(?:-[^\t]*)?\t[^\t]+$/.exec(rows[0]!);
+  if (!match) return null;
+  const maria = /\bMariaDB\b/i.test(match[0]);
+  const mysql = /\bMySQL\b/i.test(match[0]);
+  if (maria === mysql) return null;
+  return { type: maria ? 'mariadb' : 'mysql', version: match[1]! };
+}
+
+function versionMatches(live: string, configured: string): boolean {
+  return live === configured || live.startsWith(configured + '.');
 }
 
 const APPLIED_BASELINE_ROUNDS = 100;
@@ -465,20 +483,30 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
 
       const prefix = `haive-pre-migrate-${ctx.taskId}-`;
       const backupMarker = `/tmp/haive-db-backup-${ctx.taskId}`;
-      const marker = `/tmp/haive-db-migrated-${ctx.taskId}`;
-      // Idempotency: the runner is kept alive on a failed step, so a Retry re-runs
-      // apply. The marker (written only after a successful migrate) means "already
-      // migrated" — skip straight to the restart rather than double-migrating.
-      const seen = await runnerExec(handle, `test -f ${marker} && echo HAIVE_MIGRATED || true`, {
-        timeoutMs: 15_000,
-      });
-      // An absent marker exits zero too. A failed exec cannot authorize another migration.
-      if (seen.exitCode !== 0) {
+      // A worker can die after migrate-database succeeds but before any local
+      // receipt. Ask the server itself, even on Retry with a saved backup.
+      const probe = buildDdevVersionProbe(handle.projectDir);
+      const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
+      if (seen.exitCode === 75)
+        throw new Error('An earlier DDEV operation is still running. Retry after it finishes.');
+      const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
+      if (!live) {
         ctx.logger.warn(
           { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
-          'Could not read the DDEV migration marker',
+          'Could not read the live DDEV database version',
         );
-        throw new Error('Could not read the database migration marker in DDEV. Retry the step.');
+        throw new Error('Could not read the live database version in DDEV. Retry the step.');
+      }
+      const [engine, version = ''] = drift.migrateTarget.split(':');
+      const migrated = live.type === engine && versionMatches(live.version, version);
+      if (
+        !migrated &&
+        (live.type !== engine ||
+          (baseline.dbVersion && !versionMatches(live.version, yamlScalar(baseline.dbVersion))))
+      ) {
+        throw new Error(
+          'The live database does not match the booted or requested version. Check the database before retrying.',
+        );
       }
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
@@ -499,7 +527,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
         throw new Error('Could not read the database backup marker in DDEV. Retry the step.');
       }
-      if (!seen.output.includes('HAIVE_MIGRATED')) {
+      if (!migrated) {
         ctx.throwIfCancelled();
         if (!snapshotName) {
           const name = `${prefix}${Date.now()}`;
@@ -581,9 +609,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           // The message opens with the head it was given: the output and the logs follow it.
           throw new AdvisedStepError(message, `${lead})${message.slice(head.length)}`, restore);
         }
-        await runnerExec(handle, `touch ${marker}`, { timeoutMs: 15_000 });
       } else {
-        ctx.logger.info({ marker }, 'DB already migrated (marker present) — skipping re-migrate');
+        ctx.logger.info({ live }, 'DDEV database already runs the requested version');
       }
 
       ctx.throwIfCancelled();

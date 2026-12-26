@@ -191,6 +191,12 @@ A `utility migrate-database` takes the same lock without waiting. A second attem
 75 and 07c asks for Retry after the active operation finishes. Waiting would let it run
 on a stale migration-marker check. The migration gets 1,800 seconds inside the runner,
 ten more before KILL and a 1,815-second host deadline.
+The version probe now replaces the migration success marker and takes the same nonblocking lock.
+`ddev describe -j` supplies project status and URLs. To identify the running database, 07c asks
+`ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. A server already on the requested
+engine and version series (including a patch release) needs only the restart. An unreadable or
+ambiguous answer or a version outside both the known baseline and target stops the step.
+The runner marker for the original backup still names the rollback snapshot.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.

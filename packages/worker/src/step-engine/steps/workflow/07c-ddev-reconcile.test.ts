@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -50,6 +50,8 @@ import { AdvisedStepError } from '../../step-definition.js';
 import { parseDdevProjectListForApproot } from '../../../sandbox/ddev-runner.js';
 import { parseDdevConfig, renderDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 import type { DdevBaseline } from './01c-ddev-env.js';
+
+const source = { exitCode: 0, output: '10.4.34-MariaDB\tMariaDB Server\n' };
 
 describe('07c-ddev-reconcile form', () => {
   const detect = (driftKind: string, migrateTarget: string | null = null) =>
@@ -581,7 +583,7 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     m.runnerExec
       .mockReset()
       .mockResolvedValue({ exitCode: 0, output: '' })
-      .mockResolvedValueOnce({ exitCode: 0, output: '' })
+      .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: SNAPSHOT + '\n' });
     m.ddevSnapshot.mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: DDEV_OUTPUT });
@@ -722,7 +724,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.ddevRegisteredProjectName.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
-    m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
+    m.runnerExec
+      .mockReset()
+      .mockImplementation(async (_handle, cmd: string) =>
+        cmd.includes('SELECT VERSION()') ? source : { exitCode: 0, output: '' },
+      );
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshotWritten
       .mockReset()
@@ -816,14 +822,14 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it.each([
     { exitCode: 1, output: '' },
-    { exitCode: 125, output: '/private/runner password=secret' },
-    { exitCode: 124, output: 'HAIVE_MIGRATED\n' },
-  ])('stops on a migration marker probe fault (exit $exitCode)', async (probe) => {
+    { exitCode: 125, output: 'password=' + randomBytes(16).toString('hex') },
+    { exitCode: 124, output: source.output },
+  ])('stops on a live version probe fault (exit $exitCode)', async (probe) => {
     await writeConfig('10.11');
     m.runnerExec.mockResolvedValueOnce(probe);
     await expect(
       ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
-    ).rejects.toThrow(/^Could not read the database migration marker in DDEV\. Retry the step\.$/);
+    ).rejects.toThrow(/^Could not read the live database version in DDEV\. Retry the step\.$/);
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
         exitCode: probe.exitCode,
@@ -841,6 +847,14 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
   const backup = 'haive-pre-migrate-task-1-1798300560000';
   const absent = { exitCode: 0, output: '' };
+
+  it('refuses to read a live version during an earlier lifecycle operation', async () => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce({ exitCode: 75, output: source.output });
+    await expect(migrate()).rejects.toThrow(/still running.*Retry/);
+    expect(m.runnerExec.mock.calls[0]![1]).toContain('--nonblock');
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
 
   it.each([1, 75, 124])('stops before migration on a failed backup (exit %i)', async (exitCode) => {
     await writeConfig('10.11');
@@ -897,7 +911,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     { exitCode: 0, output: 'haive-pre-migrate-other-1798300560000' },
   ])('stops on an unreadable or invalid backup marker ($output)', async (probe) => {
     await writeConfig('10.11');
-    m.runnerExec.mockResolvedValueOnce(absent).mockResolvedValueOnce(probe);
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce(probe);
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
@@ -907,7 +921,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   it('stops when the backup marker cannot be written', async () => {
     await writeConfig('10.11');
     m.runnerExec
-      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce(source)
       .mockResolvedValueOnce(absent)
       .mockResolvedValueOnce({ exitCode: 1, output: 'full' });
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
@@ -918,7 +932,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
     m.runnerExec
-      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
     m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
     await expect(migrate()).rejects.toThrow(/still running.*Retry/);
@@ -942,7 +956,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     );
 
     m.runnerExec
-      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: name + '\n' });
     await expect(migrate()).resolves.toMatchObject({ snapshotName: name });
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
@@ -950,9 +964,58 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
-  it('only restarts when a successful probe finds the migration marker', async () => {
+  it('does not repeat migration after a failed restart with no success marker', async () => {
     await writeConfig('10.11');
-    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: 'HAIVE_MIGRATED\n' });
+    m.ddevRestart.mockResolvedValueOnce({ exitCode: 1, output: 'down' });
+    m.ddevFailureMessage.mockResolvedValueOnce('restart failed');
+    await expect(migrate()).rejects.toThrow('restart failed');
+    m.runnerExec
+      .mockResolvedValueOnce({ exitCode: 0, output: '10.11.9-MariaDB\tMariaDB Server\n' })
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).toHaveBeenCalledTimes(2);
+    expect(m.runnerExec.mock.calls[0]![1]).toContain('SELECT VERSION()');
+  });
+
+  it.each([
+    '',
+    '10.11',
+    '10.110.1-MariaDB\tMariaDB Server',
+    '8.0.36\tMySQL Community Server - GPL',
+    source.output.repeat(2),
+  ])('refuses a missing, ambiguous or unexpected live version (%s)', async (output) => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output });
+    await expect(migrate()).rejects.toThrow(/live database/i);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('recognises a running MySQL target despite DDEV log noise', async () => {
+    await writeFile(
+      path.join(workspace, '.ddev/config.yaml'),
+      'name: app\ndatabase: {type: mysql, version: "8.0"}\n',
+    );
+    m.loadPreviousStepOutput.mockResolvedValue({
+      output: { baseline: baseline({ dbType: 'mysql', dbVersion: '5.7' }) },
+    });
+    m.runnerExec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: 'notice\n8.0.36\tMySQL Community Server - GPL\n',
+    });
+    await migrate();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('only restarts when the live database already runs the target patch series', async () => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: '10.11.12-MariaDB-ubu2204\tMariaDB Server\n',
+    });
     m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: backup });
     await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
     expect(m.runnerExec).toHaveBeenCalledTimes(2);

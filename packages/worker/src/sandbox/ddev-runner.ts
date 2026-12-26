@@ -1270,7 +1270,7 @@ export function buildDdevCommand(
   ddevArgs: string,
   timeoutMs: number,
 ): { shell: string; hostTimeoutMs: number } {
-  // Retry has already checked the success marker. Never queue another migration
+  // Retry has already checked the live server version. Never queue another migration
   // behind one that could finish while we wait and make that check stale.
   if (/^utility\s+migrate-database(?:\s|$)/.test(ddevArgs))
     return buildDdevLockedCommand(projectDir, `ddev ${ddevArgs}`, timeoutMs, 0);
@@ -1856,6 +1856,17 @@ export function buildDdevTableCountCommand(
       ? '= database()'
       : "not in ('information_schema', 'mysql', 'performance_schema', 'sys')";
   return `cd ${projectDir} && ddev mysql -N -B -e "${sql}${predicate}"`;
+}
+
+// Never sample a server midway through an orphaned migration. Like the migration,
+// refuse a busy lock immediately so Retry has to make a fresh decision.
+export function buildDdevVersionProbe(projectDir: string) {
+  return buildDdevLockedCommand(
+    projectDir,
+    'ddev mysql -N -B -e "SELECT VERSION(), @@version_comment"',
+    15_000,
+    0,
+  );
 }
 
 /** The table count from a client's stdout, or null when no count can be read.
