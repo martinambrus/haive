@@ -178,6 +178,9 @@ refuse_copy() {
     repair
       ? `# A concurrent rotation belongs to the next attempt.
   [ ! "$cred/auth.json" -nt "$1" ] || exit 92
+  # A live file refused by size is removed only while it is still the file that was measured;
+  # a rotation renamed over it after the stat has another inode.
+  if [ -n "\${2:-}" ] && [ "$(stat -c '%s %i %Y' -- "$1" 2>/dev/null)" != "$2" ]; then exit 92; fi
   rm -f -- "$cred/auth.json" "$root/auth.json" || exit 92`
       : ''
   }
@@ -185,8 +188,8 @@ refuse_copy() {
 }
 # Reject a large source before even the first snapshot. A failed stat is retryable.
 check_size() {
-  bytes=$(stat -c %s -- "$1") || exit 92
-  [ "$bytes" -le ${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} ] || refuse_copy "$1"
+  meta=$(stat -c '%s %i %Y' -- "$1") || exit 92
+  [ "\${meta%% *}" -le ${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} ] || refuse_copy "$1" "$meta"
 }
 `
   );

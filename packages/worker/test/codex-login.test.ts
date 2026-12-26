@@ -1085,6 +1085,47 @@ it.each(['size', 'depth'])(
   },
 );
 
+// Greptile on PR 1795: a size refusal of the live task copy compared the file with itself,
+// so a rotation renamed over it after the stat was deleted and the marker cleared unpublished.
+it('T994a keeps a rotation renamed over an oversized task copy after its size check', async () => {
+  const f = fixture(),
+    a = f.task();
+  const file = join(a.root, '.haive-cred', 'auth.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(token(7200)), extra: 'x'.repeat(512) }));
+  const marker = `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  // The first stat of the task copy measures the oversized file, then a rotation lands.
+  writeFileSync(
+    join(dirname(f.login), 'stat'),
+    `#!/bin/sh
+out=$(PATH="\${PATH#*:}" stat "$@") || exit $?
+case "$*" in *.haive-cred/auth.json*)
+  if [ ! -e "$BASE/stat-rotated" ]; then
+    : > "$BASE/stat-rotated"
+    cp "$BASE/fresh" "$ROOT/.haive-cred/.rotation"
+    mv -f "$ROOT/.haive-cred/.rotation" "$ROOT/.haive-cred/auth.json"
+  fi;;
+esac
+printf '%s\\n' "$out"
+`,
+    { mode: 0o755 },
+  );
+  const scope = { volume: 'permanent', maxAuthBytes: 512, maxAuthDepth: 4 };
+  const drain = () =>
+    credentials.drainCodexPublications(
+      scope,
+      a.docker,
+      async () => a.mounts[0]!.source,
+      async () => [],
+    );
+  await expect(drain()).rejects.toBeInstanceOf(credentials.CodexLoginBusyError);
+  expect(f.markers()).toEqual([marker]);
+  expect(existsSync(file)).toBe(true);
+  await expect(drain()).resolves.toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+});
+
 it('T994.17 bounds Codex login reads and ignores escaped strings at the depth limit', async () => {
   expect(credentials.CODEX_AUTH_MAX_BYTES).toBe(256 * 1024);
   expect(credentials.CODEX_AUTH_MAX_DEPTH).toBe(64);
