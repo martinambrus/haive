@@ -1630,14 +1630,6 @@ status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 re
 1. Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
 2. (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
 
-### T1004 · FNF[app-boot-followups] · App boot failure summary and boot form gaps found by live batch 73 (+0)
-
-status: review · PR 1787 opened 2026-12-26T15:40Z (one Codex build, one Codex fix round, session fixes; three Sonnet reviews) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:52Z · last: 2026-12-26T14:52Z · (driving on branch `fix/t1004-boot-summary`; item 1 is a regression of PR 1765) · was: open · filed: 2026-12-26T14:51Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester A (T970/T981 checks on main 3404ad665) · kind: fnf · priority: P3
-
-1. Gap in PR 1765's claim that a boot failure summary keeps the file location and repair advice through the 200-character cut. On a DDEV boot broken by a duplicate `php_version` key in `.ddev/config.yaml`, both the VNC panel and Open Mailpit showed: "The app failed to start: ddev start failed, runner and database kept (Rebuild DDEV starts over): Failed to start project(s): [path] exists but ca…". The file name is scrubbed to `[path]`, and the YAML parser's cause is cut after the fixed prefix. REGRESSION of PR 1765 (claim not met), consequential for diagnosis. Fix direction: keep a repository-relative path (`.ddev/config.yaml`) and scrub only host paths outside the checkout; put the cause before the fixed advice, or give the cause its own budget. Evidence: a screenshot on TASKS_01's PC (kept local: it shows the owner's account).
-2. "Plain docker" skips app boot with "Build an environment template" even right after one was built (`packages/worker/src/step-engine/steps/workflow/01a-app-boot.ts` ~:282-302). PRE-EXISTING, minor.
-3. DDEV + MySQL accepts a blank database version on the form, then fails at `01-declare-deps`. PRE-EXISTING, minor. Fix direction: require the version on the form, or default it.
-
 ### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+2)
 
 status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3
@@ -1651,7 +1643,7 @@ status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's 
 
 ### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+2)
 
-status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:25Z · last: 2026-12-26T17:25Z · (driving on branch `fix/t1006-app-serving-truth`) · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
 
 1. `ensureAppServing` discards `relaunchAppIfDown`'s `false` (`packages/worker/src/step-engine/steps/workflow/_app-runtime.ts` ~:251), so an app that never answered still returns a serving URL, and the access ensure (`packages/worker/src/queues/runtime-ensure-queue.ts` ~:138) reports no boot failure. `runtime-access-queue.ts` ~:332-339 does check the same result. PRE-EXISTING, consequential (the panel says the app is up when it is not).
 2. The live DDEV progress line is only ANSI-stripped and cut to 140 characters, with no credential redaction (`_app-runtime.ts` ~:361). PRE-EXISTING; check whether DDEV output can carry a credential there.
@@ -4794,6 +4786,7 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ## Done
 
+- **T1004** App boot failure summary and boot form gaps found by live batch 73 (+0): DONE 2026-12-26T17:25Z #1787 (`69a472e56`, 25 CI pass, Greptile 5/5 and Codex clean on head; install: `pnpm docker libs`, then worker, api and web restart). Leftovers in T1006.
 - **T989 item 9** Codex effort help names `--effort` (codex 0.180.0 and later) instead of `-c model_reasoning_effort` — merged #1784 (6a33f21ce), 2026-12-26 by TASKS_02@ACTIVIT21. REGRESSION of PR 1770, copy only. T989 itself stays parked. Install: web restart.
 - **T1001** web dev cache survives a module-sources change and serves 500 — merged #1782 (fdd445fda), 2026-12-26 by TASKS_02@ACTIVIT21. Regression of PR 1777 (T995). The web dev script now runs `scripts/web-dev-cache.mjs` after `gen-modules.mjs`: it hashes `src/generated` and drops `.next/dev/cache/turbopack` when the digest changed, so a stale Turbopack cache no longer serves 500 for a newly generated file. The guard fails open. Install: web restart.
 - **T996** Runner admission refusals: leftovers outside the DDEV restore — merged #1783 (0a2b38ec4), 2026-12-26 by TASKS_02@ACTIVIT21. A mining fan-out whose agents were all refused at runner admission fails the step instead of finishing as an incomplete review (an 08e Resume is the exception); boot keeps the browser RAM surcharges of runners that survive a restart; the claim-revisit message names the runtime; the coder exhaustion halt states its diagnosis once. Install: worker restart.
