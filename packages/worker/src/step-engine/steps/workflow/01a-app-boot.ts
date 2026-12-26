@@ -11,6 +11,7 @@ import {
   ensureAppRunnerStarted,
   installInRunner,
   launchAppInRunner,
+  withAppRunnerTurn,
 } from '../../../sandbox/app-runner.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
@@ -477,20 +478,23 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         );
 
         let installOut = '';
-        if (installCommand) {
-          await ctx.emitProgress('Installing dependencies…');
-          const ins = await installInRunner(handle, installCommand);
-          installOut = ins.output.slice(-1500);
-          if (ins.exitCode !== 0) {
-            ctx.logger.warn(
-              { installCommand, exitCode: ins.exitCode },
-              'dependency install failed',
-            );
+        // One turn for both, so no replacement of the runner comes between install and launch.
+        const { healthy, logTail } = await withAppRunnerTurn(handle.container, async () => {
+          if (installCommand) {
+            await ctx.emitProgress('Installing dependencies…');
+            const ins = await installInRunner(handle, installCommand);
+            installOut = ins.output.slice(-1500);
+            if (ins.exitCode !== 0) {
+              ctx.logger.warn(
+                { installCommand, exitCode: ins.exitCode },
+                'dependency install failed',
+              );
+            }
           }
-        }
 
-        await ctx.emitProgress('Launching the app…');
-        const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
+          await ctx.emitProgress('Launching the app…');
+          return launchAppInRunner(handle, bootCommand, port);
+        });
         ctx.logger.info(
           { healthy, appUrl, container: handle.container },
           'app-runner launch complete',

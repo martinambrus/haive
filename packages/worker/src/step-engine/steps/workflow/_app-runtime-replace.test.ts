@@ -1,0 +1,235 @@
+import { setTimeout as realDelay } from 'node:timers/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A fake docker where each container has its own filesystem (the install marker), its app port and
+// what ran in it, and where removing one kills the exec running in it.
+const h = vi.hoisted(() => {
+  interface Box {
+    labels: Record<string, string>;
+    published: string[];
+    installed: boolean;
+    up: boolean;
+    ran: string[];
+  }
+  const state = {
+    boxes: new Map<string, Box>(),
+    access: false,
+    /** Holds installs until released. */
+    hold: null as Promise<void> | null,
+  };
+  const out = (stdout = '') => ({ stdout, stderr: '' });
+  const exit = (code: number) => Object.assign(new Error(`exit ${code}`), { code });
+  const box = (name: string) => {
+    const found = state.boxes.get(name);
+    if (!found) throw exit(1);
+    return found;
+  };
+  const run = async (name: string, command: string) => {
+    const target = box(name);
+    if (command.startsWith('curl')) return out(target.up ? 'HAIVE_UP\n' : '');
+    if (command.startsWith('test -f')) return out(target.installed ? 'HAIVE_INSTALLED\n' : '');
+    if (command.startsWith('touch ')) {
+      target.installed = true;
+      return out();
+    }
+    if (command.includes('nohup')) {
+      target.ran.push('boot');
+      target.up = target.installed;
+      return out();
+    }
+    if (command.endsWith('&& npm ci')) {
+      target.ran.push('install');
+      await state.hold;
+      if (state.boxes.get(name) !== target) throw exit(137);
+      return out('added 1 package');
+    }
+    if (command.startsWith('tail')) return out();
+    throw new Error(`fake docker: unhandled ${command}`);
+  };
+  const docker = async (_file: string, args: string[]) => {
+    const [verb, ...rest] = args;
+    const last = rest[rest.length - 1]!;
+    if (verb === 'ps') {
+      const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
+      return out(state.boxes.has(name) ? 'running\n' : '');
+    }
+    if (verb === 'inspect') {
+      const format = rest[1]!;
+      if (format.includes('PortBindings')) {
+        return out(JSON.stringify(Object.fromEntries(box(last).published.map((p) => [p, []]))));
+      }
+      const label = /"(.+)"/.exec(format)![1]!;
+      return out(`${box(last).labels[label] ?? ''}\n`);
+    }
+    if (verb === 'run') {
+      const labels: Record<string, string> = {};
+      const published: string[] = [];
+      rest.forEach((arg, i) => {
+        if (rest[i - 1] === '--label') labels[arg.split('=')[0]!] = arg.slice(arg.indexOf('=') + 1);
+        if (rest[i - 1] === '-p') published.push(`${arg.split(':').at(-1)}/tcp`);
+      });
+      const name = rest[rest.indexOf('--name') + 1]!;
+      state.boxes.set(name, { labels, published, installed: false, up: false, ran: [] });
+      return out();
+    }
+    if (verb === 'rm') {
+      for (const name of rest.filter((arg) => !arg.startsWith('-'))) state.boxes.delete(name);
+      return out();
+    }
+    if (verb === 'stop' || verb === 'cp' || verb === 'network') return out();
+    // `exec <name> bash -lc <command>`; the asset injection's mkdir and chmod answer empty.
+    if (verb === 'exec') return rest[1] === 'bash' ? run(rest[0]!, last) : out();
+    throw new Error(`fake docker: unhandled ${verb}`);
+  };
+  return { state, docker };
+});
+vi.mock('node:child_process', async (original) => {
+  const { promisify } = await import('node:util');
+  return {
+    ...(await original<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.docker }),
+  };
+});
+vi.mock('../../../db.js', () => ({
+  getDb: () => ({
+    query: {
+      tasks: { findFirst: async () => null },
+      taskSteps: { findFirst: async () => undefined },
+    },
+  }),
+}));
+vi.mock('../../../sandbox/_browser-access.js', () => ({
+  resolveTaskDirectAccess: async () => h.state.access,
+}));
+vi.mock('../../../sandbox/checkout-identity.js', () => ({
+  CHECKOUT_IDENTITY_LABEL: 'haive.checkout.identity',
+  checkoutIdentity: async () => '1:2',
+  runnerCheckoutMatches: async () => true,
+}));
+vi.mock('../../../sandbox/runtime-caps.js', () => ({
+  RUNTIME_WEIGHT_LABEL: 'haive.runtime.weight',
+  buildResourceLimitArgs: () => [],
+  resolveRunnerCaps: async () => null,
+  resolveRuntimeWeightMb: async () => 2048,
+}));
+vi.mock('../../../sandbox/runtime-admission.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/runtime-admission.js')>()),
+  acquireRuntimeSlot: async () => () => {},
+}));
+vi.mock('../../../sandbox/runner-mounts.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/runner-mounts.js')>()),
+  buildRunnerRepoMounts: async () => [],
+}));
+vi.mock('./_task-meta.js', async (original) => ({
+  ...(await original<typeof import('./_task-meta.js')>()),
+  resolveDdevWorkspace: async () => ({ workspace: '/nonexistent', repoSubpath: 'u/r' }),
+  loadAppBootOutput: async () => ({
+    booted: true,
+    skipped: false,
+    containerized: true,
+    runtimeContainer: 'app',
+    port: 3000,
+    bootCommand: 'npm run dev',
+    installCommand: 'npm ci',
+    appUrl: 'http://localhost:3000',
+  }),
+}));
+vi.mock('../env-replicate/_shared.js', async (original) => ({
+  ...(await original<typeof import('../env-replicate/_shared.js')>()),
+  getTaskEnvTemplate: async () => ({ status: 'ready', imageTag: 'img:tag' }),
+}));
+
+import { RUNNER_SUBPATH_LABEL, appRunnerName } from '@haive/shared';
+import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from '../../../sandbox/runner-mounts.js';
+import { TaskCancelledError } from '../../step-definition.js';
+import { ensureAppServing } from './_app-runtime.js';
+
+const TASK = '00000000-0000-4000-8000-0000000000c1';
+const NAME = appRunnerName(TASK);
+const ctx = {
+  db: {} as never,
+  taskId: TASK,
+  repoPath: '/nonexistent',
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+} as never;
+
+/** Let every pending call move: a port probe waits 4 s on faked timers, between real reads of the
+ *  workspace that need real time. */
+const pump = async () => {
+  for (let i = 0; i < 60; i += 1) {
+    await realDelay(5);
+    await vi.advanceTimersByTimeAsync(100);
+  }
+};
+
+beforeEach(() => {
+  h.state.boxes.clear();
+  h.state.access = false;
+  h.state.hold = null;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+});
+
+afterEach(() => vi.useRealTimers());
+
+/** A reusable runner with nothing installed, and installs held until `release` is called. */
+function runnerWithHeldInstalls() {
+  const before = {
+    labels: { [RUNNER_SUBPATH_LABEL]: 'u/r', [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION },
+    published: [],
+    installed: false,
+    up: false,
+    ran: [] as string[],
+  };
+  h.state.boxes.set(NAME, before);
+  let release!: () => void;
+  h.state.hold = new Promise<void>((resolve) => (release = resolve));
+  return { before, release };
+}
+
+describe('a runner replaced while the app is being relaunched in it', () => {
+  it('ends with the app installed and launched in the replacement', async () => {
+    const { before, release } = runnerWithHeldInstalls();
+    let over = 0;
+    const serve = () => ensureAppServing(ctx).finally(() => (over += 1));
+
+    const gate = serve();
+    await pump();
+    expect(before.ran).toEqual(['install']);
+    // An administrator switches access on, and an open panel asks for another ensure.
+    h.state.access = true;
+    const panel = serve();
+    await pump();
+    h.state.hold = null;
+    release();
+    while (over < 2) await vi.advanceTimersByTimeAsync(500);
+    await Promise.all([gate, panel]);
+
+    const after = h.state.boxes.get(NAME)!;
+    expect(after).not.toBe(before);
+    expect(after.published).toEqual(['3000/tcp']);
+    expect(after.ran).toEqual(['install', 'boot']);
+    expect(after.up).toBe(true);
+  });
+
+  it('is not replaced for a caller stopped while it waited', async () => {
+    const { before, release } = runnerWithHeldInstalls();
+    const gate = ensureAppServing(ctx);
+    await pump();
+    h.state.access = true;
+    const stop = new AbortController();
+    const panel = ensureAppServing({ ...(ctx as object), signal: stop.signal } as never).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await pump();
+    stop.abort();
+    h.state.hold = null;
+    release();
+    let over = false;
+    void Promise.all([gate, panel]).then(() => (over = true));
+    while (!over) await vi.advanceTimersByTimeAsync(500);
+
+    expect(await panel).toBeInstanceOf(TaskCancelledError);
+    expect(h.state.boxes.get(NAME)).toBe(before);
+  });
+});

@@ -27,6 +27,7 @@ import {
   installInRunner,
   isInstalledInRunner,
   waitForPortInRunner,
+  withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
@@ -240,24 +241,18 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   return { mode: 'none', url: null };
 }
 
-/** Relaunches under way, by runner: two at once would install into one tree. */
-const relaunching = new Map<string, Promise<void>>();
-
 /** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
  *  comes back as `sleep infinity` without the dev server: probe the port and, when it does not
  *  answer, install the recorded dependencies the runner lacks and relaunch the recorded boot
- *  command. A caller that arrives while this runs waits for it. */
+ *  command. It holds the runner's turn, so callers never install into one tree at once and the
+ *  runner is not replaced between the install and the launch. */
 export function relaunchAppIfDown(
   ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress'>,
   handle: AppRunnerHandle,
   app: RecordedApp,
   probe?: { anyStatus?: boolean },
 ): Promise<void> {
-  const running = relaunching.get(handle.container);
-  if (running) return running;
-  const run = relaunch(ctx, handle, app, probe).finally(() => relaunching.delete(handle.container));
-  relaunching.set(handle.container, run);
-  return run;
+  return withAppRunnerTurn(handle.container, () => relaunch(ctx, handle, app, probe));
 }
 
 interface RecordedApp {

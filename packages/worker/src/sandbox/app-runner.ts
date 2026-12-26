@@ -284,6 +284,19 @@ const inFlightAppRunnerBoots = new Map<
   { subpath: string; boot: Promise<AppRunnerHandle> }
 >();
 
+/** One operation at a time on a task's app runner: checking and replacing it, or installing and
+ *  launching into it. Interleaved, an install dies with the old container and the launch runs in
+ *  its replacement without it. */
+const runnerTurns = new Map<string, Promise<unknown>>();
+
+export function withAppRunnerTurn<T>(container: string, run: () => Promise<T>): Promise<T> {
+  const turn = (runnerTurns.get(container) ?? Promise.resolve()).catch(() => {}).then(run);
+  runnerTurns.set(container, turn);
+  return turn.finally(() => {
+    if (runnerTurns.get(container) === turn) runnerTurns.delete(container);
+  });
+}
+
 export async function ensureAppRunnerStarted(
   taskId: string,
   repoSubpath: string,
@@ -319,9 +332,13 @@ export async function ensureAppRunnerStarted(
       throw err;
     }
   }
-  const boot: Promise<AppRunnerHandle> = withSubpathInteractiveCheckout(repoSubpath, () =>
-    ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, signal),
-  ).finally(() => {
+  const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(appRunnerName(taskId), () => {
+    // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
+    if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
+    return withSubpathInteractiveCheckout(repoSubpath, () =>
+      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, signal),
+    );
+  }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
   });
   inFlightAppRunnerBoots.set(taskId, { subpath: repoSubpath, boot });

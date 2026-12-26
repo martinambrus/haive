@@ -67,6 +67,8 @@ error that changes nothing. A replaced runner has no dev server, so a caller tha
 app relaunches it (`relaunchAppIfDown`: `ensureAppServing` and the gate 2 panel). The relaunch
 first runs the install command 01a recorded, unless that runner already ran it (a marker in the
 runner's own filesystem), since an install outside the repository volume goes with its container.
+An app runner takes one operation at a time (`withAppRunnerTurn`), so no replacement lands between
+an install and its launch.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see
