@@ -4572,20 +4572,6 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       );
     });
 
-    it('re-dispatches a level coder for free after a runner wait failure', async () => {
-      const { issueUpdates } = await ingestCoder('running', {
-        ...killedCoder,
-        startedAt: null,
-        supersededAt: null,
-        exitCode: -1,
-        errorMessage:
-          "The task's runtime was being replaced and did not become ready. Retry the step when the runtime is ready.",
-      });
-      expect(issueUpdates).toEqual([
-        expect.objectContaining({ outcome: 'pending', cliInvocationId: null, infraRetries: 1 }),
-      ]);
-    });
-
     it('still resets a transiently killed level coder to pending for step (B)', async () => {
       const { issueUpdates, h } = await ingestCoder(
         'running',

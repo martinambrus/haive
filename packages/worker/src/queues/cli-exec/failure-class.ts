@@ -192,7 +192,6 @@ export function isTransientCliFailure(sig: {
   return (
     killedByExit ||
     isCliAuthWaitFailure(sig) ||
-    isCliRunnerWaitFailure(sig) ||
     (!!sig.errorMessage &&
       !isCommittedSnapshotFailure(sig.errorMessage) &&
       TRANSIENT_CLI_FAILURE_RE.test(sig.errorMessage))
@@ -224,12 +223,10 @@ export function isCliPreemptionFailure(sig: { errorMessage?: string | null }): b
   return !!sig.errorMessage && sig.errorMessage.startsWith(CLI_PREEMPTED_HEADLINE);
 }
 
-/** Shared with rows recorded before the runner wait message stopped naming a restore. */
+/** A run that never started because its runner wait failed. Deliberately NOT transient: a
+ *  never-started run is re-dispatched free of every budget, so a transient class would retry it
+ *  forever while the replacement stays broken. It ends as a genuine failure the user retries. */
 export const CLI_RUNNER_WAIT_HEADLINE = "The task's runtime was being replaced";
-
-export function isCliRunnerWaitFailure(run: { errorMessage?: string | null }): boolean {
-  return run.errorMessage?.startsWith(CLI_RUNNER_WAIT_HEADLINE) === true;
-}
 
 /** Worker-authored code prefixes, never matches embedded CLI output. Auth waits
  * spend no agent budget; the step entry gate separately paces/bounds admission. */
