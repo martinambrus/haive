@@ -396,6 +396,8 @@ export async function recoverSupersededLandings(
   options: LandingFetchOptions = {},
   taskId?: string,
 ): Promise<string | null> {
+  // The background sweep has no polling task to exclude.
+  const holders = { rootOnly: true, excludeTaskId: taskId };
   const parks = schema.taskClaimParks;
   const ended = inArray(schema.tasks.status, ['failed', 'cancelled']);
   // Measure from the sweep tick so query latency cannot cost the next minute's retry.
@@ -474,7 +476,7 @@ export async function recoverSupersededLandings(
       if (
         !repoPath ||
         isHostCheckout(repoPath) ||
-        (await checkoutHoldingTasks(db, repositoryId, { rootOnly: true }))
+        (await checkoutHoldingTasks(db, repositoryId, holders))
       ) {
         held = true;
         continue;
@@ -503,7 +505,7 @@ export async function recoverSupersededLandings(
             if (
               (claim && (await liveClaimHolder(tx, claim))) ||
               (await loadRepositoryRoot(db, repositoryId)) !== repoPath ||
-              (await checkoutHoldingTasks(tx, repositoryId, { rootOnly: true })) ||
+              (await checkoutHoldingTasks(tx, repositoryId, holders)) ||
               (await landingOperationOpen(repoPath))
             )
               return false;

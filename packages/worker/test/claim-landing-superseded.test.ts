@@ -234,3 +234,22 @@ it('can retry at the next minute even when the first query took longer', async (
   await sweep();
   expect(f.handBack).toHaveBeenCalledTimes(2);
 });
+
+it('excludes only the polling task from both root holder checks', async () => {
+  const f = await superseded('running');
+  f.fake.patch(schema.tasks, f.ctx.taskId, { worktreePath: null, worktreeBranch: null });
+  const options = { landingFetchIntervalMs: 0 };
+  const poll = () => recoverSupersededLandings(f.db, options, f.ctx.taskId);
+  expect(await recoverSupersededLandings(f.db, options)).toMatch(/ownership/);
+  const peer = crypto.randomUUID();
+  f.fake.insert(schema.tasks, {
+    id: peer,
+    repositoryId: f.repositoryId,
+    status: 'running',
+    deadAt: null,
+  });
+  expect(await poll()).toMatch(/ownership/);
+  f.fake.patch(schema.tasks, peer, { status: 'completed' });
+  expect(await poll()).toBeNull();
+  expect(f.handBack).toHaveBeenCalledTimes(2);
+});
