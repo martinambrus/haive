@@ -1,5 +1,5 @@
 import { isResourceLimitError } from '@haive/shared/fs-safe';
-import type { ImplementationFileSet, ChangedLineNotes } from '@haive/shared/step';
+import type { ImplementationFileSet, ChangedLineNotes, HeadSnapshot } from '@haive/shared/step';
 export type { ImplementationFileSet, ChangedLineNotes, FileCoverage } from '@haive/shared/step';
 import type { DiffHunk, DiffFile } from '@haive/shared/step/review';
 import { parseChangedLineRanges, parseDiffHunks } from '@haive/shared/step/review';
@@ -57,6 +57,8 @@ const COMMITTED_CHANGE_UNREAD = 'the change committed since the fork point could
  *  wrote nothing — so the empty-set guard below has to be able to tell them apart. */
 interface DirtyScan {
   files: string[];
+  /** Rename sources disappeared from the live tree but can still be in a HEAD snapshot. */
+  renamedFrom: string[];
   /** Paths git reports as untracked (`??`). They appear in no diff at all — there is no
    *  old side to diff against — so the line notes have to learn "new file" from here. */
   untracked: string[];
@@ -95,10 +97,12 @@ async function dirtyWorktreeFiles(
       { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal },
     );
     const files: string[] = [];
+    const renamedFrom: string[] = [];
     const untracked: string[] = [];
     const nestedRepositories: NonNullable<ImplementationFileSet['nestedRepositories']> = {};
     for (const entry of parsePorcelainZ(stdout)) {
       files.push(entry.path);
+      if (entry.oldPath && (entry.x === 'R' || entry.y === 'R')) renamedFrom.push(entry.oldPath);
       if (entry.x === '?' && entry.y === '?') {
         untracked.push(entry.path);
         // -uall expands ordinary directories, but never an embedded checkout.
@@ -123,7 +127,7 @@ async function dirtyWorktreeFiles(
         }
       }
     }
-    return { files, untracked, nestedRepositories, error: null };
+    return { files, renamedFrom, untracked, nestedRepositories, error: null };
   } catch (err) {
     if (propagateResourceErrors && isResourceLimitError(err)) throw err;
     const detail = err as { stderr?: unknown; message?: unknown };
@@ -134,6 +138,7 @@ async function dirtyWorktreeFiles(
     // cut is stated, the same way the changed-file cap states its own.
     return {
       files: [],
+      renamedFrom: [],
       untracked: [],
       nestedRepositories: {},
       error:
@@ -142,6 +147,23 @@ async function dirtyWorktreeFiles(
           : reason,
     };
   }
+}
+
+/** Dirty paths represented by a HEAD snapshot, without reading any task fork point.
+ *  Filter before capping so untracked paths cannot crowd out tracked ones. */
+export async function collectSnapshotRootChanges(
+  worktreePath: string,
+  tracked: ReadonlySet<string>,
+  signal?: AbortSignal,
+  gitCwd = worktreePath,
+): Promise<HeadSnapshot['changed']> {
+  const scan = await dirtyWorktreeFiles(worktreePath, signal, true, gitCwd);
+  const all = [...new Set([...scan.files, ...scan.renamedFrom].filter((p) => tracked.has(p)))];
+  return {
+    files: all.slice(0, MAX_LISTED_FILES),
+    truncated: all.length > MAX_LISTED_FILES,
+    scanError: scan.error,
+  };
 }
 
 /** Ceiling on the raw `git diff` output read for line ranges. `--unified=0` still prints

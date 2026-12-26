@@ -1013,6 +1013,11 @@ export interface HeadSnapshot {
   /** Every committed path, sorted. */
   tracked: readonly string[];
   omissions: readonly SnapshotOmission[];
+  /** Uncommitted paths in the bound tree that also occur in `tracked`, including deletions.
+   *  Staged additions absent from the snapshot and untracked paths are excluded before the
+   *  collector's 100-file cap. No fork point is read; a failed status sets `scanError`.
+   *  This observes the live tree during issuance, not an atomic snapshot of its status. */
+  changed: { files: string[]; truncated: boolean; scanError: string | null };
 }
 export type SnapshotFile =
   | { status: 'ready'; data: Uint8Array }
