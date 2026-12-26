@@ -83,7 +83,11 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
   afterEach(() => vi.restoreAllMocks());
 
   // A failed task that ended 25 h ago, the age at which the upload reaper takes its dump.
-  function failedTask(dump: { status: string }, imported = false): StepContext {
+  function failedTask(
+    dump: { status: string },
+    imported = false,
+    siblingImported = false,
+  ): StepContext {
     const fake = createFakeDb({
       tasks: schema.tasks,
       dbUploads: schema.dbUploads,
@@ -117,9 +121,24 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
         importedAt: new Date(),
       });
     }
+    if (siblingImported) {
+      const sibling = randomUUID();
+      fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'completed' });
+      fake.insert(schema.taskDatabaseStates, {
+        taskId: sibling,
+        repositoryId: randomUUID(),
+        baseRevision: 0,
+        importedAt: new Date(),
+      });
+    }
     vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
     return { db: fake.db, taskId } as unknown as StepContext;
   }
+
+  it('skips, as before T593, a consumed dump no task has a recorded import of', async () => {
+    // Imports before T593 stamped no importedAt: this may be the task that consumed it.
+    expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }))).toBe(false);
+  });
 
   it('runs for a complete dump', async () => {
     expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }))).toBe(true);
@@ -132,7 +151,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
   });
 
   it('refuses a cached detection if another task consumed the upload before apply', async () => {
-    const ctx = failedTask({ status: 'consumed' });
+    const ctx = failedTask({ status: 'consumed' }, false, true);
     const task = await ctx.db.query.tasks.findFirst();
     await expect(
       restoreDatabaseStep.apply(ctx, {
@@ -304,6 +323,13 @@ describe('Shared dump before expiry', () => {
       status: 'done',
       detectOutput: { dbUploadId },
       output: { imported: true },
+    });
+    fake.insert(schema.taskDatabaseStates, {
+      taskId: sibling,
+      repositoryId,
+      baseRevision: 0,
+      sourceSnapshotId: null,
+      importedAt: new Date(),
     });
     fake.insert(schema.tasks, {
       id: taskId,

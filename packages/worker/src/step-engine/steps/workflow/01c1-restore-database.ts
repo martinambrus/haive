@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { FormSchema } from '@haive/shared';
 import { schema } from '@haive/database';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
@@ -54,12 +54,34 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
       });
       importedAt = state?.importedAt;
     }
-    if (!importedAt)
+    // Refuse only on positive evidence that ANOTHER task imported it. Imports before T593 did
+    // not stamp `importedAt`, so a task that consumed its own upload back then has none, and
+    // refusing on its absence alone would turn that task's Retry into this refusal.
+    if (!importedAt && (await siblingImported(ctx, id)))
       throw new Error(
         'The uploaded database dump was already used by another task and is no longer stored. Upload it again and start a new task with it.',
       );
   }
   return upload;
+}
+
+async function siblingImported(ctx: StepContext, uploadId: string): Promise<boolean> {
+  const siblings = await ctx.db.query.tasks.findMany({
+    where: and(eq(schema.tasks.dbUploadId, uploadId), ne(schema.tasks.id, ctx.taskId)),
+    columns: { id: true },
+  });
+  if (siblings.length === 0) return false;
+  const imported = await ctx.db.query.taskDatabaseStates.findFirst({
+    where: and(
+      inArray(
+        schema.taskDatabaseStates.taskId,
+        siblings.map((task) => task.id),
+      ),
+      isNotNull(schema.taskDatabaseStates.importedAt),
+    ),
+    columns: { taskId: true },
+  });
+  return imported !== undefined;
 }
 
 interface RestoreDetect {
