@@ -1,3 +1,4 @@
+import { codexInventoryServers } from './support/codex-mcp-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { CONFIG_KEYS, configService, type CliExecJobPayload } from '@haive/shared';
@@ -140,7 +141,7 @@ const run = (over: Partial<CliExecJobPayload> = {}): Run => ({
   ...over,
 });
 
-type Provider = 'claude-code' | 'codex' | 'gemini' | 'antigravity';
+type Provider = 'claude-code' | 'codex' | 'gemini' | 'antigravity' | 'grok';
 type Files = Array<{ containerPath: string; content: string }>;
 type Entry = { command: string; args: string[]; env?: Record<string, string> };
 
@@ -187,7 +188,10 @@ async function entryOf(
     const servers = merged.gemini[0]![1] as Record<string, Entry>;
     return { entry: servers['haive-custom'], files };
   }
-  const servers = merged.cli[0]![3] as Array<{ name: string } & Entry>;
+  const servers =
+    provider === 'codex'
+      ? codexInventoryServers(files)
+      : (merged.cli[0]![3] as Array<{ name: string } & Entry>);
   const spec = servers.find((s) => s.name === 'haive-custom');
   return { entry: spec && { command: spec.command, args: spec.args, env: spec.env }, files };
 }
@@ -515,7 +519,7 @@ describe.each<Provider>(['claude-code', 'codex', 'gemini'])(
   },
 );
 
-describe.each<Provider>(['codex', 'gemini'])(
+describe.each<Provider>(['grok', 'gemini'])(
   'the CLI configuration of a step with tools, for %s, in a task volume that does not take it',
   (provider) => {
     const db = () => dbFor(pinned([repoStatus, houseRules]));
@@ -548,7 +552,7 @@ describe('a cli-merge CLI whose mcp add failed for a server', () => {
   it('[C1] names the server whose add failed in the cause', async () => {
     writers.landed = false;
     writers.failed = ['haive-rag'];
-    const message = await notWritten('codex', db(), run());
+    const message = await notWritten('grok', db(), run());
     expect(message).toContain('`haive-rag`');
     expect(message).toContain('mcp add');
     expect(message).toContain('repo_status, house_rules');
@@ -556,7 +560,7 @@ describe('a cli-merge CLI whose mcp add failed for a server', () => {
 
   it('keeps the default cause when no name is known', async () => {
     writers.landed = false;
-    const message = await notWritten('codex', db(), run());
+    const message = await notWritten('grok', db(), run());
     expect(message).toContain(
       "the CLI's MCP configuration could not be written to its task volume",
     );
@@ -567,8 +571,10 @@ describe('a cli-merge CLI whose mcp add failed for a server', () => {
 describe('a CLI whose configuration is bound into each invocation', () => {
   it('wires a run whatever the volume writers report', async () => {
     writers.landed = false;
-    const { entry } = await entryOf('claude-code', dbFor(pinned([repoStatus, houseRules])), run());
-    expect(entry).toEqual(ENTRY);
+    for (const provider of ['claude-code', 'codex'] as const) {
+      const { entry } = await entryOf(provider, dbFor(pinned([repoStatus, houseRules])), run());
+      expect(entry).toEqual(ENTRY);
+    }
   });
 });
 

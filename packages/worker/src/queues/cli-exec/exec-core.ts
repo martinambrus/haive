@@ -1,3 +1,4 @@
+import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import type { ProjectSettingsPolicy } from './project-settings.js';
 import type { PreparedInvocation, PreparedInvocationSpawner } from './invocation-contracts.js';
 import { executePreparedInvocation } from './invocation-kernel.js';
@@ -557,7 +558,10 @@ export async function executeByKind(
           : {
               files:
                 payload.purpose === 'step_summary' && providerRow
-                  ? serenaOffFiles(providerRow.name as CliProviderName)
+                  ? [
+                      ...serenaOffFiles(providerRow.name as CliProviderName),
+                      ...(providerRow.name === 'codex' ? [codexMcpInventory([])] : []),
+                    ]
                   : [],
               extraArgs: [],
             };

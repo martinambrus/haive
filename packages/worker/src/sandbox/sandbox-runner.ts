@@ -1,4 +1,5 @@
 import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
+import { codexMcpPrelude } from './codex-mcp.js';
 import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
@@ -261,7 +262,8 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
       seed +=
         `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +
         `ln -s /haive/codex-cred/auth.json ${shellQuote(`${m.target}/auth.json`)} && ` +
-        `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; `;
+        `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; ` +
+        codexMcpPrelude(m.target);
     }
   }
   return { mounts: out, seed };

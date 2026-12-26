@@ -1,3 +1,4 @@
+import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
 import { lspProviderIdentity } from '../../lsp/composed-evidence.js';
 import {
@@ -429,6 +430,7 @@ export async function resolveMcpExtraFiles(
       ? codexLoginForRun(db, selectedProvider, taskId, run.invocationId, runner)
       : undefined;
   if (profile === 'none') {
+    if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
     await clearVolumeBackedMcp(taskId, providerName, sandboxImage, login);
     return empty;
   }
@@ -640,10 +642,18 @@ export async function resolveMcpExtraFiles(
     return empty;
   }
 
-  // Only a `bind` config may become an extra file. Every other delivery mode names a path INSIDE
-  // the CLI's auth-volume mount, where a bind mount is destructive in two ways at once — see the
-  // McpDelivery docs and mergeCliMcpIntoTaskVolume. Each of these writes into the volume instead
-  // and contributes no config file to the invocation.
+  // Codex gets an exact inventory AFTER its private home is copied. Never prepare MCP in
+  // the shared task volume: inherited terminal entries lack our marker, and siblings race.
+  if (providerName === 'codex') {
+    return {
+      files: [codexMcpInventory(resolveStdioMcpServers(servers, userServers)), ...serverFiles],
+      extraArgs: [],
+      ...serena,
+    };
+  }
+
+  // Other providers keep their existing delivery. A config nested in an auth volume must
+  // be merged there, never shadowed with an MCP-only bind mount.
   switch (config.delivery) {
     case 'volume-merge':
       // Gemini reads MCP servers from the SAME settings.json that holds `selectedAuthType`, so

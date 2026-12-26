@@ -1,0 +1,136 @@
+import { promisify } from 'node:util';
+import { codexMcpPrelude } from '../src/sandbox/codex-mcp.js';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { configService } from '@haive/shared';
+import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
+import {
+  resolveTaskAuthMounts,
+  mergeCliMcpIntoTaskVolume,
+} from '../src/sandbox/task-auth-volume.js';
+import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
+import { emptyMcpSurface } from '../src/sandbox/mcp-surface.js';
+
+vi.mock('../src/sandbox/task-auth-volume.js', async (original) => ({
+  ...(await original<object>()),
+  mergeCliMcpIntoTaskVolume: vi.fn(async () => true),
+}));
+vi.mock('../src/sandbox/mcp-surface.js', async (original) => ({
+  ...(await original<object>()),
+  resolveMcpSurface: vi.fn(async () => ({ ...emptyMcpSurface(), hasGitDirectory: true })),
+}));
+vi.mock('../src/sandbox/git-mcp-pin.js', async (original) => ({
+  ...(await original<object>()),
+  imageCarriesGitMcp: vi.fn(async () => true),
+}));
+const roots: string[] = [];
+afterEach(() => {
+  roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+it.each([
+  ['snapshot', 'full', false],
+  ['snapshot', 'none', false],
+  ['repository', 'full', true],
+] as const)('gives a %s/%s Codex run its own exact MCP inventory', async (kind, profile, git) => {
+  vi.spyOn(configService, 'getNumber').mockImplementation(async (_key, value) => value!);
+  const result = await resolveMcpExtraFiles(
+    null as never,
+    'task',
+    'codex',
+    '/haive/workdir',
+    'fixture-image',
+    profile,
+    false,
+    true,
+    undefined,
+    kind,
+  );
+  const file = result.files.find((f) => f.containerPath === '/haive/codex-mcp.json');
+  expect(file).toBeDefined();
+  const argv = JSON.parse(file!.content) as string[][];
+  expect(argv.some((args) => args.includes('git'))).toBe(git);
+  expect(mergeCliMcpIntoTaskVolume).not.toHaveBeenCalled();
+});
+
+it('reconciles an unmarked terminal server only in each private home, including concurrent inventories', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-mcp-isolation-'));
+  roots.push(root);
+  const source = join(root, 'source');
+  const bin = join(root, 'bin');
+  mkdirSync(source);
+  mkdirSync(bin);
+  // The fake CLI owns its config format, just as Codex owns TOML in production.
+  const inherited = JSON.stringify({ theme: 'dark', servers: { git: {}, stale: {} } });
+  writeFileSync(join(source, 'config.toml'), inherited);
+  writeFileSync(
+    join(bin, 'codex'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = process.env.CODEX_HOME + '/config.toml';
+const config = JSON.parse(fs.readFileSync(path, 'utf8'));
+const args = process.argv.slice(2);
+if (args[1] === 'list') process.stdout.write(JSON.stringify(Object.keys(config.servers).map(name => ({name}))));
+else {
+  if (args[1] === 'remove') delete config.servers[args[2]];
+  else config.servers[args[2]] = {args};
+  fs.writeFileSync(path, JSON.stringify(config));
+}
+`,
+    { mode: 0o755 },
+  );
+  const inventories = [[], [['mcp', 'add', 'git', '--', 'git-server']]];
+  await Promise.all(
+    inventories.map(async (inventory, i) => {
+      const home = join(root, `home-${i}`);
+      const file = join(root, `inventory-${i}.json`);
+      mkdirSync(home);
+      writeFileSync(file, JSON.stringify(inventory));
+      const mounts = resolveTaskAuthMounts('codex', 'fixture').map((m) =>
+        m.privateCopy ? { ...m, target: home } : m,
+      );
+      const seed = expandPrivateCopies(mounts)
+        .seed.replaceAll('/haive/private-copy/0/.', source + '/.')
+        .replaceAll('/haive/codex-mcp.json', file);
+      await promisify(execFile)('sh', ['-c', seed], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+      const config = JSON.parse(readFileSync(join(home, 'config.toml'), 'utf8'));
+      expect(Object.keys(config.servers)).toEqual(i ? ['git'] : []);
+      expect(config.theme).toBe('dark');
+    }),
+  );
+  expect(readFileSync(join(source, 'config.toml'), 'utf8')).toBe(inherited);
+});
+
+it.each(['list', 'remove', 'add'])(
+  'stops before the model when native MCP %s fails',
+  (operation) => {
+    const root = mkdtempSync(join(tmpdir(), 'codex-mcp-failure-'));
+    roots.push(root);
+    mkdirSync(join(root, 'bin'));
+    const file = join(root, 'inventory.json');
+    writeFileSync(file, JSON.stringify([['mcp', 'add', 'current', '--', 'server']]));
+    writeFileSync(
+      join(root, 'bin/codex'),
+      `#!/bin/sh
+[ "$2" != '${operation}' ] || exit 1
+if [ "$2" = list ]; then echo '[{"name":"inherited"}]'; fi
+`,
+      { mode: 0o755 },
+    );
+    const prelude = codexMcpPrelude(root).replaceAll('/haive/codex-mcp.json', file);
+    const result = spawnSync('sh', ['-c', prelude + 'echo MODEL_STARTED'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(97);
+    expect(result.stdout).not.toContain('MODEL_STARTED');
+  },
+);

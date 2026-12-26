@@ -1,3 +1,4 @@
+import { codexInventoryServers } from './support/codex-mcp-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -78,7 +79,7 @@ const SECRET = 'integrations-mcp-wiring-test-secret';
 const NOW_MS = 1_800_000_000_000;
 const CUSTOM_STEP_ID = 'custom.demo.audit';
 
-type Provider = 'claude-code' | 'codex' | 'gemini' | 'antigravity';
+type Provider = 'claude-code' | 'codex' | 'gemini' | 'antigravity' | 'grok';
 type Files = Array<{ containerPath: string; content: string }>;
 type Entry = { command: string; args: string[]; env?: Record<string, string> };
 type Run = NonNullable<Parameters<typeof resolveMcpExtraFiles>[8]>;
@@ -166,7 +167,10 @@ async function resolve(
   if (provider === 'gemini') {
     return { servers: (merged.gemini[0]?.[1] ?? {}) as Record<string, Entry>, files };
   }
-  const specs = (merged.cli[0]?.[3] ?? []) as Array<{ name: string } & Entry>;
+  const specs =
+    provider === 'codex'
+      ? codexInventoryServers(files)
+      : ((merged.cli[0]?.[3] ?? []) as Array<{ name: string } & Entry>);
   return {
     servers: Object.fromEntries(
       specs.map(({ name, command, args, env }) => [
@@ -440,7 +444,9 @@ describe.each(PROVIDERS)(
         true,
         run(),
       );
-      expect(files).toEqual([]);
+      expect(files).toEqual(
+        provider === 'codex' ? [{ containerPath: '/haive/codex-mcp.json', content: '[]' }] : [],
+      );
       expect(extraArgs).toEqual([]);
     });
 
@@ -465,7 +471,7 @@ describe.each(PROVIDERS)(
   },
 );
 
-describe.each<Provider>(['codex', 'gemini'])(
+describe.each<Provider>(['grok', 'gemini'])(
   'a stamped run whose CLI configuration does not land in its task volume, for %s',
   (provider) => {
     it('[W3] fails with the unwired reason, and the same call is wired while the write lands', async () => {
@@ -491,7 +497,7 @@ describe('a stamped run on a cli-merge CLI whose mcp add failed for a server', (
   it('[C2] names the server whose add failed in the unwired cause', async () => {
     writers.landed = false;
     writers.failed = ['haive-rag'];
-    const message = await unwired('codex', stampedDatabase(), run());
+    const message = await unwired('grok', stampedDatabase(), run());
     expect(message).toContain('`haive-rag`');
     expect(message).toContain('mcp add');
   });
@@ -500,7 +506,7 @@ describe('a stamped run on a cli-merge CLI whose mcp add failed for a server', (
 describe('a CLI whose configuration is bound into each invocation', () => {
   it('[W3] wires a stamped run whatever the volume writers report', async () => {
     writers.landed = false;
-    for (const provider of ['claude-code', 'antigravity'] as const) {
+    for (const provider of ['claude-code', 'antigravity', 'codex'] as const) {
       const { servers } = await resolve(provider, stampedDatabase(), run());
       expect(servers[SERVER_NAME], provider).toEqual(ENTRY);
     }
