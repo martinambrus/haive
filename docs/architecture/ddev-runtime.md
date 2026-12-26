@@ -424,6 +424,14 @@ no obligation. The guard covers existing runners. A failed or aborted ensure rem
 the immutable ID it just created, even if a snapshot is owed or the nested daemon
 timed out. The restore remains owed for the next cold boot if it never finished.
 
+On a manual `docker start`, the runner entrypoint removes stale `/run/docker.pid` and
+`/run/docker/containerd/containerd.pid` before starting dockerd, keeping a file only while
+`/proc/<pid>/comm` names that daemon. MEASURED on the runner image with the old entrypoint: the
+restarted dockerd got PID 8 again, read 8 from the stale file and refused to start. The name
+check also removes a stale PID that some other process holds at cleanup time. Haive itself
+never runs `docker start` on a runner: ensure refuses an exited runner owed a restore, and
+removes and recreates any other.
+
 Checkout identity repair and checkout replacement check the database before stopping the
 container, while it can still answer. A refusal keeps the mount in place and blocks the
 checkout move. Interactive replacement checks every candidate before stopping any
