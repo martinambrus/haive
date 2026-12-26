@@ -948,7 +948,8 @@ it.each(['run', 'refresh'])('T994.9 publishes after Stop during %s', async (phas
   expect(f.markers()).toEqual([]);
   expect(f.acquire.mock.calls.at(-1)?.[3]).toBeInstanceOf(AbortSignal);
   expect(f.acquire.mock.calls.at(-1)?.[3]).not.toBe(controller.signal);
-  expect(f.calls.at(-1)?.signal).toBe(f.acquire.mock.calls.at(-1)?.[3]);
+  expect(f.calls.at(-1)?.signal).toBeInstanceOf(AbortSignal);
+  expect(f.calls.at(-1)?.signal).not.toBe(controller.signal);
 });
 
 it.each(['exit', 'throw'])(
@@ -1126,3 +1127,61 @@ it('T994a D1 keeps publication owed when aborted Docker attach returns zero', as
     expect.stringContaining('publication still owed'),
   );
 });
+
+it('T994a D2 gives publication a fresh minute after the lock and drain', async () => {
+  const f = guarded(),
+    a = f.task();
+  a.rotate();
+  const deadlines = vi.spyOn(AbortSignal, 'timeout');
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (opts) => {
+    await opts.guardCreate?.(async () => ({
+      exitCode: 0,
+      timedOut: false,
+      stdout: '',
+      stderr: '',
+      durationMs: 1,
+    }));
+    return run(opts);
+  });
+  await credentials.releaseCodexClaim(a.mounts[0]!, a.docker, a.invocationId);
+  const [list, publish] = f.calls;
+  const minute = deadlines.mock.results
+    .filter((_, i) => deadlines.mock.calls[i]![0] === 60_000)
+    .map((result) => result.value);
+  expect(minute).toContain(list!.signal);
+  expect(minute).toContain(publish!.signal);
+  expect(publish!.signal).not.toBe(list!.signal);
+  expect(publish!.timeoutMs).toBe(60_000);
+  expect(f.acquire.mock.calls.at(-1)?.[3]).toBe(publish!.signal);
+  expect(f.rotated()).toBe(true);
+});
+
+it.each(['mirror', 'clear'])(
+  'T994a D2 stops the drain on aborted %s even on exit zero',
+  async (phase) => {
+    const f = fixture(),
+      a = f.task();
+    const marker = `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`;
+    writeFileSync(join(f.login, marker), '');
+    const deadline = new AbortController();
+    const run = a.docker.run;
+    const calls = vi
+      .spyOn(a.docker, 'run')
+      .mockImplementationOnce(run)
+      .mockImplementationOnce(async () => {
+        deadline.abort();
+        return { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1 };
+      });
+    await expect(
+      credentials.drainCodexPublications(
+        { volume: 'permanent', signal: deadline.signal },
+        a.docker,
+        async () => (phase === 'mirror' ? a.mounts[0]!.source : null),
+        async () => [],
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(calls.mock.calls[1]?.[0].signal).toBe(deadline.signal);
+    expect(f.markers()).toEqual([marker]);
+  },
+);

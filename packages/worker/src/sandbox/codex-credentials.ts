@@ -101,12 +101,9 @@ async function finishClaim(
   claim: string,
   login?: CodexLogin,
 ) {
-  // Stop ends the invocation, but a refresh may already have spent the login.
-  // Supply a separate deadline so withLock does not watch the stopped run.
-  const signal = AbortSignal.timeout(HELPER_TIMEOUT_MS);
   try {
     if (await runner.volumeExists(volume, { throwOnFailure: true })) {
-      const published = await mirrorCodexCredentials(volume, runner, claim, login, signal);
+      const published = await mirrorCodexCredentials(volume, runner, claim, login);
       if (login && published !== true)
         log.warn({ volume, claim }, 'Codex publication still owed on the next login check');
     }
@@ -579,6 +576,7 @@ done
       user: 'root',
       network: 'none',
       labels: codexHelperLabels({ taskId, invocationId: id }),
+      signal: scope.signal,
       timeoutMs: HELPER_TIMEOUT_MS,
     } as const;
     // Only a definite verdict on the copy clears the marker. A Docker, disk or database fault
@@ -587,6 +585,7 @@ done
     let result: DockerRunResult | undefined;
     try {
       const volume = await verify(taskId);
+      scope.signal?.throwIfAborted();
       if (volume) {
         result = await runner.run({
           ...helper,
@@ -598,6 +597,7 @@ done
             codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope, true),
           ],
         });
+        scope.signal?.throwIfAborted();
         if (result.exitCode !== 91 || result.timedOut) {
           checkCredentialResult(result);
           continue;
@@ -634,6 +634,7 @@ done
           lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
         ],
       });
+      scope.signal?.throwIfAborted();
       checkCredentialResult(result);
     } catch (err) {
       scope.signal?.throwIfAborted();
@@ -925,12 +926,17 @@ export async function mirrorCodexCredentials(
   signal?: AbortSignal,
 ): Promise<boolean | 'structural'> {
   try {
-    const run = (scope?: CodexScope) =>
-      runner.run({
+    // A stopped run may already have spent the login. Give the lock and
+    // drain their own deadline, independent of Stop and of publication.
+    const lockSignal = signal ?? (login ? AbortSignal.timeout(HELPER_TIMEOUT_MS) : undefined);
+    const run = async (scope?: CodexScope) => {
+      lockSignal?.throwIfAborted();
+      const publication = signal ?? (claim ? AbortSignal.timeout(HELPER_TIMEOUT_MS) : undefined);
+      const result = await runner.run({
         image: SANDBOX_CORE_IMAGE,
         network: 'none',
-        guardCreate: scope?.guard?.(scope.taskId, scope.signal),
-        signal,
+        guardCreate: scope?.guard?.(scope.taskId, publication),
+        signal: publication,
         labels: codexHelperLabels(login),
         entrypoint: '',
         user: 'root',
@@ -942,9 +948,11 @@ export async function mirrorCodexCredentials(
         mounts: credentialMounts(volume, '/auth', scope),
         timeoutMs: HELPER_TIMEOUT_MS,
       });
-    const result = await (login ? login.withLock(run, 'mirror', signal) : run());
-    // An aborted Docker attach can still report exit zero.
-    signal?.throwIfAborted();
+      // An aborted Docker attach can still report exit zero.
+      publication?.throwIfAborted();
+      return result;
+    };
+    const result = await (login ? login.withLock(run, 'mirror', lockSignal) : run());
     if (result.exitCode !== 0 || result.timedOut) {
       log.warn(
         {
