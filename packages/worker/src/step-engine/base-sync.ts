@@ -417,12 +417,14 @@ export async function finishBaseMove(
   before: string,
   kept: KeptFiles,
   landing: boolean,
+  interruptedTip?: string,
 ): Promise<void> {
   const db = planCheckoutDatabase(ctx.db);
   try {
     let handBackFailed = false;
     try {
-      await handBackAfterMove(ctx.repoPath, before, landing);
+      if (interruptedTip) await handBackAfterMove(ctx.repoPath, before, landing, interruptedTip);
+      else await handBackAfterMove(ctx.repoPath, before, landing);
     } catch (err) {
       handBackFailed = true;
       throw err;

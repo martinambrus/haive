@@ -13,6 +13,7 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
+import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
@@ -20,7 +21,7 @@ import { checkoutMatches } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
-import { gitOperationInProgress } from '../repo/git-operation.js';
+import { gitOperationMarker } from '../repo/git-operation.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
@@ -171,8 +172,9 @@ export async function syncClaimLanding(
             },
           }),
         );
-        // A known refusal owes no recovery, even if a later writer advances the base.
-        if (result.kind !== 'ff') await recordMove(null);
+        // Only a refusal before Git ran proves nothing was written. Even a
+        // nonzero exit can leave a partially updated index or worktree.
+        if (result.kind !== 'ff' && result.kind !== 'git') await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
           case 'ff':
@@ -226,13 +228,22 @@ export async function syncClaimLanding(
 
 const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
 
+async function landingOperationOpen(repoPath: string): Promise<boolean> {
+  return (
+    (await gitOperationMarker(repoPath, repoPath, repoPath, [
+      'index.lock',
+      ...GIT_OPERATION_STATE_ENTRIES,
+    ])) !== null
+  );
+}
+
 async function checkoutBlocked(
   repoPath: string,
   ref: string,
   allowedCheckout: 'root' | 'none',
 ): Promise<boolean> {
   return (
-    (await gitOperationInProgress(repoPath)) ||
+    (await landingOperationOpen(repoPath)) ||
     (await worktreesHoldingBranch(repoPath, ref, true)).some(
       (dir) => allowedCheckout === 'none' || dir !== repoPath,
     )
@@ -287,16 +298,13 @@ export async function recoverClaimLanding(
   try {
     await releaseMergeDir(ctx.db, dir);
     if (!pending) return await recoverSupersededLandings(ctx.db, options, ctx.taskId);
-    const ref = `refs/heads/${pending.base}`;
-    // A refusal before Git moved anything owes no hand-back.
-    if ((await revParse(ctx.repoPath, ref)) === pending.before) return null;
     // A hand-back belongs to the repository root, regardless of which release moved it.
     if (!beginRecovery(repositoryId, options)) return RECOVERY_HELD;
     const blocked = async (db: StepContext['db']) =>
       isHostCheckout(ctx.repoPath) ||
       (await loadRepositoryRoot(db, repositoryId)) !== ctx.repoPath ||
       (await baseCheckoutHolders(db, ctx, repositoryId)) ||
-      (await gitOperationInProgress(ctx.repoPath));
+      (await landingOperationOpen(ctx.repoPath));
     await requireCheckoutAccess(ctx.db, repositoryId, { mode: 'mutation' });
     if (await blocked(ctx.db)) return RECOVERY_HELD;
     ctx.throwIfCancelled();
@@ -306,17 +314,8 @@ export async function recoverClaimLanding(
         const claim = await claimMergeDir(db, { ...dir, taskId: ctx.taskId, epoch: ctx.epoch });
         if (claim.kind === 'held') return RECOVERY_HELD;
         try {
-          // Recovery changes no ref. Another writer may already have advanced or
-          // switched the root, but ownership is still measured from before the move.
           if (await blocked(db)) return RECOVERY_HELD;
-          if ((await revParse(ctx.repoPath, ref)) === pending.before) return null;
-          ctx.throwIfCancelled();
-          assertCheckoutMutationOwner(owner);
-          // The projection outbox already holds the captured metadata.
-          await withProjectionMove(() =>
-            finishBaseMove(ctx, repositoryId, pending.before, new Map(), true),
-          );
-          return null;
+          return await finishLandingRecovery(ctx, repositoryId, pending, owner);
         } finally {
           await releaseMergeDir(db, dir);
         }
@@ -330,6 +329,38 @@ export async function recoverClaimLanding(
     );
     return RECOVERY_HELD;
   }
+}
+
+/** Called under checkout and merge-dir exclusion. Git writes files before
+ * advancing HEAD. An interrupted write can include new, still untracked paths,
+ * so only the pinned commit pair bounds the files to return in that case. */
+async function finishLandingRecovery(
+  ctx: Parameters<typeof finishBaseMove>[0] & Partial<Pick<StepContext, 'throwIfCancelled'>>,
+  repositoryId: string,
+  pending: { base: string; before: string; tip: string },
+  owner: RootClaimHandle,
+): Promise<string | null> {
+  const { repoPath } = ctx;
+  const { base, before, tip } = pending;
+  const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
+  if (unchanged) {
+    const status = await gitRun(repoPath, [
+      '--no-optional-locks',
+      'status',
+      '--porcelain',
+      '--untracked-files=normal',
+    ]);
+    if (status.code !== 0 || (await landingOperationOpen(repoPath))) return RECOVERY_HELD;
+    if (!status.stdout && (await revParse(repoPath, 'HEAD')) === before) return null;
+  }
+  ctx.throwIfCancelled?.();
+  assertCheckoutMutationOwner(owner);
+  // A later writer may have advanced the root again. Keep the existing
+  // before-to-worktree hand-back for that case.
+  await withProjectionMove(() =>
+    finishBaseMove(ctx, repositoryId, before, new Map(), true, unchanged ? tip : undefined),
+  );
+  return null;
 }
 
 function beginRecovery(
@@ -410,23 +441,18 @@ export async function recoverSupersededLandings(
               (claim && (await liveClaimHolder(tx, claim))) ||
               (await loadRepositoryRoot(db, repositoryId)) !== repoPath ||
               (await checkoutHoldingTasks(tx, repositoryId, { rootOnly: true })) ||
-              (await gitOperationInProgress(repoPath))
+              (await landingOperationOpen(repoPath))
             )
               return false;
             if (
-              (await revParse(repoPath, `refs/heads/${landingMove.base}`)) !== landingMove.before
-            ) {
-              assertCheckoutMutationOwner(owner);
-              await withProjectionMove(() =>
-                finishBaseMove(
-                  { db, repoPath, logger },
-                  repositoryId,
-                  landingMove.before,
-                  new Map(),
-                  true,
-                ),
-              );
-            }
+              await finishLandingRecovery(
+                { db, repoPath, logger },
+                repositoryId,
+                landingMove,
+                owner,
+              )
+            )
+              return false;
             const cleared = await tx
               .update(parks)
               .set({ resumeState: rest })

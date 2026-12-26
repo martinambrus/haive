@@ -168,9 +168,12 @@ NOTHING`), so a later write never changes the outcome.
   a failed plan read, a refused projection set-aside or a Git refusal. After a move the waiter
   stays parked until the worker releases its merge claim, restores file ownership, resyncs the
   project files and verifies every landing again. If the recorded base is unavailable, the
-  waiter stays parked. After an interrupted move the worker clears the pin if the base has
-  not moved. Otherwise it retries ownership and project file recovery once per minute per
-  repository, using the original pre-move commit even if the base has advanced again. It
+  waiter stays parked. After an interruption the worker waits for Git operations and
+  `index.lock` to clear. It skips recovery only if the base and HEAD still name the original
+  commit and `git status --porcelain` is empty. With the base unchanged, it hands back
+  paths in the diff from the original commit to the pinned tip, including newly written
+  files the index missed. It retries ownership and project file recovery once per minute
+  per repository, using the original pre-move commit even if the base has advanced again. It
   clears the pin on success and the waiter resumes once the base contains every landing.
   Proceed anyway is refused (`claim_park_recovering`) while the pin is set. Retry, Stop and
   cancel supersede the park and leave its pin in the journal. The worker retries these pins
