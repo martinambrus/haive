@@ -1,4 +1,3 @@
-import { setTimeout as realDelay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A fake docker where each container has its own filesystem (the install marker), its app port and
@@ -16,6 +15,8 @@ const h = vi.hoisted(() => {
     access: false,
     /** Holds installs until released. */
     hold: null as Promise<void> | null,
+    /** Called as an install starts. */
+    onInstall: null as (() => void) | null,
   };
   const out = (stdout = '') => ({ stdout, stderr: '' });
   const exit = (code: number) => Object.assign(new Error(`exit ${code}`), { code });
@@ -39,6 +40,7 @@ const h = vi.hoisted(() => {
     }
     if (command.endsWith('&& npm ci')) {
       target.ran.push('install');
+      state.onInstall?.();
       await state.hold;
       if (state.boxes.get(name) !== target) throw exit(137);
       return out('added 1 package');
@@ -153,25 +155,28 @@ const ctx = {
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 } as never;
 
-/** Let every pending call move: a port probe waits 4 s on faked timers, between real reads of the
- *  workspace that need real time. */
-const pump = async () => {
-  for (let i = 0; i < 60; i += 1) {
-    await realDelay(5);
-    await vi.advanceTimersByTimeAsync(100);
-  }
-};
+/** Runs the faked clock until `work` settles: the port probes wait on faked timers between reads of
+ *  the workspace, which are real. */
+async function drive<T>(work: Promise<T>): Promise<T> {
+  let settled = false;
+  const mark = () => void (settled = true);
+  work.then(mark, mark);
+  while (!settled) await vi.advanceTimersByTimeAsync(500);
+  return work;
+}
 
 beforeEach(() => {
   h.state.boxes.clear();
   h.state.access = false;
   h.state.hold = null;
+  h.state.onInstall = null;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 });
 
 afterEach(() => vi.useRealTimers());
 
-/** A reusable runner with nothing installed, and installs held until `release` is called. */
+/** A reusable runner with nothing installed, and installs held until `release` is called.
+ *  `installing` settles as the first one starts. */
 function runnerWithHeldInstalls() {
   const before = {
     labels: { [RUNNER_SUBPATH_LABEL]: 'u/r', [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION },
@@ -183,26 +188,37 @@ function runnerWithHeldInstalls() {
   h.state.boxes.set(NAME, before);
   let release!: () => void;
   h.state.hold = new Promise<void>((resolve) => (release = resolve));
-  return { before, release };
+  const installing = new Promise<void>((resolve) => (h.state.onInstall = resolve));
+  return { before, release, installing };
+}
+
+/** An ensure whose `queued` settles once it has asked for the runner and waits for its turn. */
+function queuedEnsure(extra: object = {}) {
+  let asked!: () => void;
+  const asking = new Promise<void>((resolve) => (asked = resolve));
+  const done = ensureAppServing({
+    ...(ctx as object),
+    ...extra,
+    emitProgress: async () => asked(),
+  } as never);
+  // It reports progress just before it asks; one more turn of the loop and it has.
+  const queued = drive(asking).then(() => vi.advanceTimersByTimeAsync(0));
+  return { done, queued };
 }
 
 describe('a runner replaced while the app is being relaunched in it', () => {
   it('ends with the app installed and launched in the replacement', async () => {
-    const { before, release } = runnerWithHeldInstalls();
-    let over = 0;
-    const serve = () => ensureAppServing(ctx).finally(() => (over += 1));
+    const { before, release, installing } = runnerWithHeldInstalls();
 
-    const gate = serve();
-    await pump();
-    expect(before.ran).toEqual(['install']);
+    const gate = ensureAppServing(ctx);
+    await drive(installing);
     // An administrator switches access on, and an open panel asks for another ensure.
     h.state.access = true;
-    const panel = serve();
-    await pump();
+    const panel = queuedEnsure();
+    await panel.queued;
     h.state.hold = null;
     release();
-    while (over < 2) await vi.advanceTimersByTimeAsync(500);
-    await Promise.all([gate, panel]);
+    await drive(Promise.all([gate, panel.done]));
 
     const after = h.state.boxes.get(NAME)!;
     expect(after).not.toBe(before);
@@ -212,24 +228,23 @@ describe('a runner replaced while the app is being relaunched in it', () => {
   });
 
   it('is not replaced for a caller stopped while it waited', async () => {
-    const { before, release } = runnerWithHeldInstalls();
+    const { before, release, installing } = runnerWithHeldInstalls();
     const gate = ensureAppServing(ctx);
-    await pump();
+    await drive(installing);
     h.state.access = true;
     const stop = new AbortController();
-    const panel = ensureAppServing({ ...(ctx as object), signal: stop.signal } as never).then(
+    const panel = queuedEnsure({ signal: stop.signal });
+    const outcome = panel.done.then(
       () => null,
       (err: unknown) => err,
     );
-    await pump();
+    await panel.queued;
     stop.abort();
     h.state.hold = null;
     release();
-    let over = false;
-    void Promise.all([gate, panel]).then(() => (over = true));
-    while (!over) await vi.advanceTimersByTimeAsync(500);
+    const [, err] = await drive(Promise.all([gate, outcome]));
 
-    expect(await panel).toBeInstanceOf(TaskCancelledError);
+    expect(err).toBeInstanceOf(TaskCancelledError);
     expect(h.state.boxes.get(NAME)).toBe(before);
   });
 });
