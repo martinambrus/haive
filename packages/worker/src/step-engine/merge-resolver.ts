@@ -1773,8 +1773,11 @@ async function resolveMergePhaseInMove(
       if (inv.supersededAt != null) await assertOwnsStep(db, current.id);
       const ingesting = state;
       const maskSource = await maskSourceOnce(db, params.taskId);
-      const relocated = await section(ingesting.mergeDir, async (tx) => {
-        const found = await relocateFixerChanges(
+      const moved: { leftovers: Awaited<ReturnType<typeof relocateFixerChanges>> } = {
+        leftovers: null,
+      };
+      state = await section(ingesting.mergeDir, async (tx) => {
+        moved.leftovers = await relocateFixerChanges(
           ingesting.mergeDir,
           ingesting.fixBaseline,
           { taskId: params.taskId, runId: inv.id },
@@ -1782,15 +1785,29 @@ async function resolveMergePhaseInMove(
         );
         // Spent once used: a later pass comparing it with a tree the merge has since left would put
         // the merge's files back. Kept while the index still holds what the fixer staged, for the retry.
-        if (ingesting.fixBaseline && !found?.indexHeld) {
+        if (ingesting.fixBaseline && !moved.leftovers?.indexHeld) {
           const spent = { ...ingesting, fixBaseline: null };
           await saveMergeState(tx, current.id, spent);
-          return { leftovers: found, state: spent };
+          return spent;
         }
-        return { leftovers: found, state: ingesting };
+        return ingesting;
+      }).catch(async (err: unknown) => {
+        // The files are out of the tree whether or not the save committed, and only this records them.
+        // Not marked reported: no warning goes on the step here, so the next relocation names them.
+        if (moved.leftovers)
+          await recordFixerLeftovers(
+            db,
+            params.taskId,
+            current.id,
+            ingesting.featureBranch,
+            moved.leftovers,
+            () => undefined,
+          ).catch((recordErr: unknown) =>
+            ctx.logger.warn({ err: recordErr }, 'could not record what the fixer left'),
+          );
+        throw err;
       });
-      const leftovers = relocated.leftovers;
-      state = relocated.state;
+      const leftovers = moved.leftovers;
       if (leftovers) {
         await recordFixerLeftovers(db, params.taskId, current.id, state.featureBranch, leftovers);
         current = await appendStepWarning(
