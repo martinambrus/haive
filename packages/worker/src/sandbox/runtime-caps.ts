@@ -151,6 +151,25 @@ export async function resolveRuntimeWeightMb(taskId: string, kind: RuntimeKind):
   }
 }
 
+/** A replay cannot assume the default weight on a failed pin read. Its
+ * desktop is mandatory, so reserve it now, clamped to the Docker ceiling. */
+export async function resolveReplayCaps(
+  taskId: string,
+  limits: RuntimeCaps,
+  readPins = () => loadTaskResourceLimits(getDb(), taskId),
+) {
+  const pins = await readPins();
+  const memoryMb = pins.memoryLimitMb ?? limits.perRunnerMemoryMb;
+  return {
+    caps: {
+      memoryMb,
+      cpus: pins.cpuLimitMilli == null ? limits.perRunnerCpus : pins.cpuLimitMilli / 1000,
+      pidsLimit: limits.perRunnerPidsLimit,
+    },
+    weightMb: pins.memoryLimitMb ?? Math.min(memoryMb, limits.appWeightMb + limits.browserWeightMb),
+  };
+}
+
 /** Effective per-container caps for a task's runner, or null when the governor is
  *  disabled (caller then spawns with no cap flags). Layers the per-task
  *  tasks.memoryLimitMb/cpuLimitMilli override on top of the derived caps. An unreadable config

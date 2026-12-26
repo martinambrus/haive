@@ -1,3 +1,4 @@
+import { REPLAY_LABEL } from './replay-identity.js';
 import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import { ReplyError, type Redis } from 'ioredis';
 import { execFile } from 'node:child_process';
@@ -21,6 +22,7 @@ import {
 import { clampVoteScore, TASK_VOTE_MAX } from '@haive/shared/fair-priority';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { resolveReplayCaps } from './runtime-caps.js';
 import { getDb } from '../db.js';
 import { getRedis, RedisUnavailableError } from '../redis.js';
 import {
@@ -145,13 +147,18 @@ export function parseRunnerWeights(
   stdout: string,
   fallbackWeightMb: number,
   surcharge?: BrowserSurcharge,
+  replay = false,
 ): Map<string, number> {
   const weights = new Map<string, number>();
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
     if (line.length === 0) continue;
     const [taskId, containerId, weightRaw, containerName] = line.split('|');
-    const key = taskId && taskId.length > 0 ? taskId : `container:${containerId}`;
+    const key = replay
+      ? replayKey(containerName || containerId!)
+      : taskId && taskId.length > 0
+        ? taskId
+        : `container:${containerId}`;
     const parsed = Number.parseInt(weightRaw ?? '', 10);
     const base = Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackWeightMb;
     const weightMb = withBrowserSurcharge(base, containerName, surcharge);
@@ -164,6 +171,7 @@ function listRunnerWeightsByLabel(
   label: string,
   fallbackWeightMb: number,
   surcharge?: BrowserSurcharge,
+  strict = false,
 ): Promise<Map<string, number>> {
   return exec(
     'docker',
@@ -176,8 +184,21 @@ function listRunnerWeightsByLabel(
     ],
     { timeout: 10_000 },
   )
-    .then(({ stdout }) => parseRunnerWeights(stdout, fallbackWeightMb, surcharge))
-    .catch(() => new Map<string, number>());
+    .then(({ stdout }) => {
+      if (
+        strict &&
+        stdout
+          .trim()
+          .split('\n')
+          .some((line) => line && !/^[^|]+\|[^|]+\|[1-9]\d*\|[^|]+$/.test(line))
+      )
+        throw new Error('Unreadable runtime listing');
+      return parseRunnerWeights(stdout, fallbackWeightMb, surcharge, label === REPLAY_LABEL);
+    })
+    .catch((error) => {
+      if (strict) throw error;
+      return new Map<string, number>();
+    });
 }
 
 /** What an unknown weight counts as: the heaviest runner kind, browser desktop included.
@@ -192,21 +213,37 @@ function heaviestWeightMb(caps: RuntimeCaps): number {
  *  docker ANDs multiple --filter label flags, so a single call can't OR the two labels. Each
  *  runner is charged its stamped class weight plus the browser surcharge for as long as its
  *  headed desktop is up. */
-async function liveRuntimeWeights(caps: RuntimeCaps): Promise<Map<string, number>> {
-  const browserContainers = await browserDesktopContainers();
-  const [ddev, app] = await Promise.all([
-    listRunnerWeightsByLabel('haive.ddev', heaviestWeightMb(caps), {
-      containers: browserContainers,
-      weightMb: caps.browserWeightMb,
-      capMb: heaviestWeightMb(caps),
-    }),
-    listRunnerWeightsByLabel(APP_RUNNER_LABEL, caps.appWeightMb + caps.browserWeightMb, {
-      containers: browserContainers,
-      weightMb: caps.browserWeightMb,
-      capMb: caps.appWeightMb + caps.browserWeightMb,
-    }),
+async function liveRuntimeWeights(caps: RuntimeCaps, strict = false): Promise<Map<string, number>> {
+  const browserContainers = await browserDesktopContainers(strict);
+  const [ddev, app, replay] = await Promise.all([
+    listRunnerWeightsByLabel(
+      'haive.ddev',
+      heaviestWeightMb(caps),
+      {
+        containers: browserContainers,
+        weightMb: caps.browserWeightMb,
+        capMb: heaviestWeightMb(caps),
+      },
+      strict,
+    ),
+    listRunnerWeightsByLabel(
+      APP_RUNNER_LABEL,
+      caps.appWeightMb + caps.browserWeightMb,
+      {
+        containers: browserContainers,
+        weightMb: caps.browserWeightMb,
+        capMb: caps.appWeightMb + caps.browserWeightMb,
+      },
+      strict,
+    ),
+    listRunnerWeightsByLabel(
+      REPLAY_LABEL,
+      caps.appWeightMb + caps.browserWeightMb,
+      undefined,
+      strict,
+    ),
   ]);
-  const merged = new Map(ddev);
+  const merged = new Map([...ddev, ...replay]);
   for (const [taskId, weightMb] of app) {
     merged.set(taskId, Math.max(merged.get(taskId) ?? 0, weightMb));
   }
@@ -282,7 +319,7 @@ const RESERVE_TTL_MS = 45 * 60_000;
 /** Tasks holding a reservation and the MB each reserved, expired fields pruned. A Redis failure
  *  returns an empty map: reservations then stop counting and the gate falls back to live runners
  *  only — the pre-reservation behavior, never a block. */
-async function reservedWeights(caps: RuntimeCaps): Promise<Map<string, number>> {
+async function reservedWeights(caps: RuntimeCaps, strict = false): Promise<Map<string, number>> {
   try {
     const redis = getRedis();
     const all = await redis.hgetall(RESERVE_KEY);
@@ -291,6 +328,11 @@ async function reservedWeights(caps: RuntimeCaps): Promise<Map<string, number>> 
     const expired: string[] = [];
     for (const [taskId, value] of Object.entries(all)) {
       const [expiresAt, weightRaw] = value.split('|');
+      if (
+        strict &&
+        (!Number.isFinite(Number(expiresAt)) || !weightRaw || !/^[1-9]\d*$/.test(weightRaw))
+      )
+        throw new Error('Unreadable reservation');
       if (Number(expiresAt) > now) {
         const parsed = Number.parseInt(weightRaw ?? '', 10);
         // An unparseable weight (a reservation written by an older worker) counts as the
@@ -303,6 +345,7 @@ async function reservedWeights(caps: RuntimeCaps): Promise<Map<string, number>> 
     if (expired.length > 0) await redis.hdel(RESERVE_KEY, ...expired);
     return live;
   } catch (err) {
+    if (strict) throw err;
     log.warn({ err }, 'runtime reservation read failed; counting live runners only');
     return new Map();
   }
@@ -365,10 +408,11 @@ const BROWSER_KEY = 'haive:runtime-browser';
 /** Runner containers whose headed desktop is up. Fails to an empty set — an unreadable set means
  *  the surcharge is not applied, which is the same under-count as a runner started before this
  *  existed, rather than a blocked boot. */
-async function browserDesktopContainers(): Promise<Set<string>> {
+async function browserDesktopContainers(strict = false): Promise<Set<string>> {
   try {
     return new Set(await getRedis().smembers(BROWSER_KEY));
   } catch (err) {
+    if (strict) throw err;
     log.warn({ err }, 'browser surcharge read failed; charging runners without it');
     return new Set();
   }
@@ -416,8 +460,14 @@ export async function clearBrowserSurcharges(redis?: Redis): Promise<void> {
  *  of docker/redis reads serves both, so nothing is queried twice. */
 async function runtimeOccupancySplit(
   caps: RuntimeCaps,
+  strict = false,
 ): Promise<{ merged: Map<string, number>; pendingMb: number }> {
-  const [running, reserved] = await Promise.all([liveRuntimeWeights(caps), reservedWeights(caps)]);
+  const [running, reserved] = await Promise.all([
+    liveRuntimeWeights(caps, strict),
+    reservedWeights(caps, strict),
+  ]);
+  // The same key moves from pending to live on the first successful listing.
+  for (const [key, weight] of replayReservations) reserved.set(key, weight);
   const merged = new Map(running);
   let pendingMb = inFlight.weightMb;
   for (const [taskId, weightMb] of reserved) {
@@ -674,6 +724,66 @@ async function leaveParkQueue(taskId: string): Promise<void> {
   }
 }
 
+// One worker owns normal admission, the cold-boot pump and optional replays.
+// A replay never queues behind a decision (which can itself run preemption).
+let turn: Promise<void> | undefined;
+async function admissionTurn<T>(work: () => Promise<T>): Promise<T> {
+  const previous = turn;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  turn = promise;
+  try {
+    if (previous) await previous;
+    return await work();
+  } finally {
+    if (turn === promise) turn = undefined;
+    resolve();
+  }
+}
+
+const replayKey = (name: string) => 'replay:' + name;
+const replayReservations = new Map<string, number>();
+
+export async function tryReserveReplay(
+  taskId: string,
+  name: string,
+  pins?: Parameters<typeof resolveReplayCaps>[2],
+) {
+  if (turn || waiters.length) return null;
+  return admissionTurn(async () => {
+    try {
+      const caps = await governor();
+      if (!caps) return null;
+      if ((await getRedis().zcard(PARK_QUEUE_KEY)) !== 0) return null;
+      const [{ merged }, allocation] = await Promise.all([
+        runtimeOccupancySplit(caps, true),
+        resolveReplayCaps(taskId, caps, pins),
+      ]);
+      const key = replayKey(name);
+      if (
+        waiters.length ||
+        merged.has(key) ||
+        !(sumWeights(merged) + inFlight.weightMb + allocation.weightMb <= caps.runtimeBudgetMb) ||
+        (caps.maxConcurrentRuntimes !== null &&
+          merged.size + inFlight.count >= caps.maxConcurrentRuntimes)
+      )
+        return null;
+      replayReservations.set(key, allocation.weightMb);
+      let released = false;
+      return {
+        ...allocation,
+        release: () => {
+          if (released) return;
+          released = true;
+          replayReservations.delete(key);
+          if (waiters.length) void pump();
+        },
+      };
+    } catch {
+      return null;
+    }
+  });
+}
+
 export interface RuntimeAdmissionInput {
   /** Null when the governor is off — the gate is a no-op. */
   budgetMb: number | null;
@@ -734,7 +844,7 @@ export async function runtimeAdmission(
   kind: RuntimeKind,
 ): Promise<RuntimeAdmissionResult> {
   try {
-    return await decideRuntimeAdmission(taskId, kind);
+    return await admissionTurn(() => decideRuntimeAdmission(taskId, kind));
   } catch (err) {
     if (!(err instanceof ConfigUnavailableError)) throw err;
     log.warn(
@@ -833,58 +943,60 @@ async function pump(): Promise<void> {
   }
   pumping = true;
   try {
-    do {
-      pumpAgain = false;
-      while (waiters.length > 0) {
-        let caps: RuntimeCaps | null;
-        try {
-          caps = await governor();
-        } catch (err) {
-          if (!(err instanceof ConfigUnavailableError)) throw err;
-          // Not readable is not "off": keep every waiter queued. The repump interval retries and
-          // each waiter's own deadline timer is the bound.
-          log.warn(
-            { err, waiting: waiters.length },
-            'runtime pump: config store unreadable; waiters stay queued',
-          );
-          break;
+    await admissionTurn(async () => {
+      do {
+        pumpAgain = false;
+        while (waiters.length > 0) {
+          let caps: RuntimeCaps | null;
+          try {
+            caps = await governor();
+          } catch (err) {
+            if (!(err instanceof ConfigUnavailableError)) throw err;
+            // Not readable is not "off": keep every waiter queued. The repump interval retries and
+            // each waiter's own deadline timer is the bound.
+            log.warn(
+              { err, waiting: waiters.length },
+              'runtime pump: config store unreadable; waiters stay queued',
+            );
+            break;
+          }
+          if (!caps) {
+            for (const w of waiters.splice(0)) w.admit('disabled');
+            break;
+          }
+          const occupancy = await runtimeOccupancy(caps);
+          const busyMb = sumWeights(occupancy) + inFlight.weightMb;
+          const head = waiters[0];
+          if (!head) break;
+          const decision = runtimeAdmissionDecision({
+            budgetMb: caps.runtimeBudgetMb,
+            busyMb,
+            myWeightMb: head.weightMb,
+            // The in-process queue IS the order, so the head has nothing ahead of it.
+            weightsAheadMb: [],
+            hasLiveRunner: false,
+            maxCount: caps.maxConcurrentRuntimes,
+            busyCount: occupancy.size + inFlight.count,
+          });
+          if (decision === 'proceed') {
+            head.admit('slot');
+          } else {
+            // Pool full. Before parking the waiters, try to reclaim capacity by preempting a
+            // runner whose task is no longer running (a dead task's grace-runner) — a live
+            // waiter's demand outranks a retry-cache. A reclaim frees a running runner, so loop
+            // again to re-count and admit. Best-effort: never let it fail the pump.
+            // waitedMs 0: this is the in-process cold-boot queue, which holds no park ticket. The
+            // escape hatch belongs to the task-level gate, where a wait is measured in minutes.
+            if (reclaimer && (await reclaimer(head.voteScore, 0).catch(() => false))) continue;
+            // Nothing to preempt: tell every still-queued waiter WHY it's blocked (a resource
+            // queue, not a slow boot) so its caller's progress line can say so. Fires on the
+            // initial pump and each repump, refreshing the numbers as runners come/go.
+            for (const w of waiters) w.onWait?.(busyMb, caps.runtimeBudgetMb);
+            break;
+          }
         }
-        if (!caps) {
-          for (const w of waiters.splice(0)) w.admit('disabled');
-          break;
-        }
-        const occupancy = await runtimeOccupancy(caps);
-        const busyMb = sumWeights(occupancy) + inFlight.weightMb;
-        const head = waiters[0];
-        if (!head) break;
-        const decision = runtimeAdmissionDecision({
-          budgetMb: caps.runtimeBudgetMb,
-          busyMb,
-          myWeightMb: head.weightMb,
-          // The in-process queue IS the order, so the head has nothing ahead of it.
-          weightsAheadMb: [],
-          hasLiveRunner: false,
-          maxCount: caps.maxConcurrentRuntimes,
-          busyCount: occupancy.size + inFlight.count,
-        });
-        if (decision === 'proceed') {
-          head.admit('slot');
-        } else {
-          // Pool full. Before parking the waiters, try to reclaim capacity by preempting a
-          // runner whose task is no longer running (a dead task's grace-runner) — a live
-          // waiter's demand outranks a retry-cache. A reclaim frees a running runner, so loop
-          // again to re-count and admit. Best-effort: never let it fail the pump.
-          // waitedMs 0: this is the in-process cold-boot queue, which holds no park ticket. The
-          // escape hatch belongs to the task-level gate, where a wait is measured in minutes.
-          if (reclaimer && (await reclaimer(head.voteScore, 0).catch(() => false))) continue;
-          // Nothing to preempt: tell every still-queued waiter WHY it's blocked (a resource
-          // queue, not a slow boot) so its caller's progress line can say so. Fires on the
-          // initial pump and each repump, refreshing the numbers as runners come/go.
-          for (const w of waiters) w.onWait?.(busyMb, caps.runtimeBudgetMb);
-          break;
-        }
-      }
-    } while (pumpAgain);
+      } while (pumpAgain);
+    });
   } finally {
     pumping = false;
   }
