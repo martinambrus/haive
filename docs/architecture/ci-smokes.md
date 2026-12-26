@@ -49,8 +49,8 @@ now models each split job with those historical numbers and explicit setup allow
   The extra 62 s conservatively allows moving module preparation from the old gated step into this job's setup.
 - `postgres-gated` allows 120 s for setup and modules per leg and 10 s per ordinary row. `HEAVY_ROW_SECONDS` uses
   the green PR #1760 times measured on 2026-12-26 for benchmark-runtime-db (300 s) and project-state-writer-postgres
-  (116 s). Round-robin put both on leg 2. At 1.5 times the modelled load, three legs could hold 2520 s in the
-  21-minute step and the list needed 2566 s. On 2026-11-12 on ubuntu-latest, the gated step
+  (116 s). Round-robin put both on leg 2. Three legs hold at most 2520 s of modelled load (3 x 1260 s / 1.5) within
+  the 21-minute step, and the list models 2566 s. On 2026-11-12 on ubuntu-latest, the gated step
   took 1222 s for 134 rows on main and 1423 s for 143 rows, about 10 s per row, so the older 7.5 s figure
   undercounted. The 120 s allowance rounds up the historical 62 s setup maximum to include module preparation.
 - Both jobs retain at least 600 s over modelled green, stay within twice that model and leave room for a check's

@@ -867,6 +867,11 @@ jobs:
           if (( shards > 1 )); then
             rows=$(node scripts/lib/ci-gated-budget.mjs "$shard" "$shards" <<< "$rows")
           fi
+          # A planner that prints nothing would otherwise be a green leg that ran no test.
+          if [ -z "${rows//[[:space:]]/}" ]; then
+            echo '::error::no gated rows selected for this shard'
+            exit 1
+          fi
           while IFS=' ' read -r pkg file var db server; do
             [ -n "$pkg" ] || continue
             echo "::group::$pkg $file ($var, database $db on $server)"
