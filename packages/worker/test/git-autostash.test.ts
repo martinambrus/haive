@@ -227,3 +227,21 @@ it('bundle pull fast-forwards past an unrelated unstaged edit with pull.rebase=t
   expect(await readTextNoFollow(local, 'other')).toBe('user edit\n');
   expect(await git(local, 'diff', '--name-only')).toBe('other');
 });
+
+it('plan landing names and preserves an ignored .env at an incoming path', async () => {
+  const { local, before, tip } = await cleanCheckout();
+  await git(local, 'switch', '--detach', tip);
+  await writeFileNoFollow(local, '.env', 'incoming');
+  await git(local, 'add', '-f', '.env');
+  await git(local, 'commit', '-m', 'add .env');
+  const incoming = await git(local, 'rev-parse', 'HEAD');
+  await git(local, 'switch', 'main');
+  await writeFileNoFollow(local, '.git/info/exclude', '.env\n');
+  await writeFileNoFollow(local, '.env', 'mine');
+  expect(await git(local, 'check-ignore', '.env')).toBe('.env');
+  await expect
+    .soft(landPlanMerge(local, incoming))
+    .rejects.toThrow('untracked file would be overwritten (.env)');
+  expect.soft(await readTextNoFollow(local, '.env')).toBe('mine');
+  expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
+});

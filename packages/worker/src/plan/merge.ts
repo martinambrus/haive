@@ -373,9 +373,13 @@ export async function headCommit(repoPath: string): Promise<string> {
  */
 export async function landPlanMerge(repoPath: string, sha: string): Promise<string> {
   const before = await headCommit(repoPath);
-  const res = await gitRun(repoPath, ['merge', '--ff-only', '--no-autostash', sha], {
-    LC_ALL: 'C',
-  });
+  const res = await gitRun(
+    repoPath,
+    ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', sha],
+    {
+      LC_ALL: 'C',
+    },
+  );
   if (res.code !== 0) {
     const blockers = await mergeBlockers(res.stderr, { repoPath });
     if (blockers) throw new Error(`${blockers}, so the result could not be fast-forwarded in.`);
