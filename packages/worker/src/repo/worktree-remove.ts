@@ -5,6 +5,7 @@ import { lstatNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
 import { gitExec } from './git-exec.js';
+import { submoduleHistoryAtRisk } from './submodule-history.js';
 
 export interface WorktreeRemovalResult {
   removed: boolean;
@@ -103,6 +104,15 @@ export async function removeTaskWorktree(
       })
     : null;
   const repoRoot = repo?.storagePath ?? null;
+  // Removal deletes each submodule's git data too, and `branch -d` could then drop the gitlink.
+  const atRisk = repoRoot ? await submoduleHistoryAtRisk(repoRoot, worktreePath) : null;
+  if (atRisk) {
+    logger.warn(
+      { taskId, worktreePath, reason: atRisk },
+      'worktree kept: removing it could lose submodule commits',
+    );
+    return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
+  }
   const removal = await removeWorktreeDir(repoRoot, worktreePath);
 
   // Safe delete only: `-d` refuses a branch with unmerged commits, so a task

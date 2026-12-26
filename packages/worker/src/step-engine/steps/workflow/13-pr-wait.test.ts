@@ -11,6 +11,7 @@ import { eq } from 'drizzle-orm';
 import type { StepContext } from '../../step-definition.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import { prWaitStep } from './13-pr-wait.js';
+import { addWorktreeSubmodule } from '../../../../test/support/submodule-worktree.js';
 import {
   resolveInvocationUsesWorktreeGitBoundary,
   resolveInvocationWorkerTree,
@@ -523,4 +524,36 @@ describe('finalize: the worktree (real git)', () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
+
+  it('keeps a worktree whose submodule holds an unpushed commit', async () => {
+    const { parent, wt } = await setupWorktree();
+    const sub = await addWorktreeSubmodule(wt, 'unpushed');
+    try {
+      const ctx = finalizeCtx(parent);
+      const out = await finalize(ctx, wt);
+      expect(out).toMatchObject({ finalized: true, removed: false });
+      expect(out.message).toContain('not reachable from its remote-tracking refs');
+      expect(await sub.read()).toBe('commit');
+      expect(ctx.logger.warn).toHaveBeenCalled();
+    } finally {
+      await sub.cleanup();
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['tag', 'pushed'] as const)(
+    'removes a worktree whose submodule commit is retained: %s',
+    async (state) => {
+      const { parent, wt } = await setupWorktree();
+      const sub = await addWorktreeSubmodule(wt, state);
+      try {
+        const out = await finalize(finalizeCtx(parent), wt);
+        expect(out).toMatchObject({ finalized: true, removed: true });
+        expect(await exists(wt)).toBe(false);
+      } finally {
+        await sub.cleanup();
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
 });

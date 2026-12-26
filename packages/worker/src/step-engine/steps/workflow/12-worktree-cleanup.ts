@@ -20,6 +20,7 @@ import { gitRun } from '../../../repo/git-exec.js';
 import { OriginUrlError, getOriginUrl, pushBranch, taskRemoteUrl } from '../../../repo/git-push.js';
 import { worktreesHoldingBranch } from '../../../repo/git-workspace.js';
 import { removeWorktreeDir } from '../../../repo/worktree-remove.js';
+import { submoduleHistoryAtRisk } from '../../../repo/submodule-history.js';
 import {
   listBranchProjectionEdits,
   projectionRevertNotes,
@@ -818,6 +819,23 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           message: `${merged ? `merged ${d.branchName} into ${mergeTarget}; ` : ''}worktree kept at ${d.worktreePath}: ${held === null ? 'it could not be checked for uncommitted changes' : `removing it would delete ${describeChanges(held.count)}`}.`,
         };
       }
+    }
+
+    // Removal deletes each submodule's git data too, ticked box or not.
+    const atRisk = await submoduleHistoryAtRisk(ctx.repoPath, d.worktreePath);
+    if (atRisk) {
+      ctx.logger.warn(
+        { worktreePath: d.worktreePath, reason: atRisk },
+        'worktree kept: removing it could lose submodule commits',
+      );
+      return {
+        action,
+        removed: false,
+        merged,
+        branchDeleted: false,
+        mode: 'worktree',
+        message: `${merged ? `merged ${d.branchName} into ${mergeTarget}; ` : ''}worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+      };
     }
 
     // Remove the worktree (merge_remove after a successful merge, or remove_only).

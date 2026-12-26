@@ -574,6 +574,18 @@ stashes and objects. The check uses local remote-tracking evidence and performs 
 fetch or push; it does not prove the remote still retains those commits. As with
 the clean-tree check, a writer can change refs after the last check.
 
+The same check (`unretainedSubmoduleHistory`, `worker/src/repo/submodule-history.ts`) guards the
+three removals at a task's end: `12-worktree-cleanup`, the `13-pr-wait` finalize and cancel's
+`removeTaskWorktree`. Each keeps the worktree, and cancel also keeps the branch, when a submodule
+commit is not proven to survive; step 12 keeps it even with "discard uncommitted changes" ticked,
+since that option covers uncommitted work only. There tags count as evidence too
+(`--not --remotes --tags`): a submodule pinned to a release tag that no branch reaches would
+otherwise keep every task's worktree in that repository. The cost is that a tag created by hand
+inside the worktree's submodule and never pushed counts as retained. A worktree directory that is
+already gone holds nothing to check, and a read that fails keeps the worktree. The no-change
+cleanup keeps its stricter rule. DAG issue worktrees and the merge resolvers' temporary worktrees
+are removed without the check: agents cannot run git, and no step commits inside a submodule there.
+
 Inode-bound staging, durable
 removal authorization and owned recovery cuts are described in
 [Worker restarts](worker-restarts.md#no-change-cleanup-recovery). Git's prune command

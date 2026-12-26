@@ -1,6 +1,6 @@
 import { relative, resolve } from 'node:path';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
-import { gitRun } from './git-exec.js';
+import { gitExec, gitRun } from './git-exec.js';
 import { NESTED_ENV } from './nested-repository.js';
 
 /** Removing a worktree also drops its submodule admin dirs, including every ref, stash
@@ -53,4 +53,23 @@ export async function unretainedSubmoduleHistory(
     if (nested) return nested;
   }
   return null;
+}
+
+/** {@link unretainedSubmoduleHistory} as a task-end removal asks it: tags retain, a worktree
+ *  already gone or without its repository holds nothing, and a failed read never throws. */
+export async function submoduleHistoryAtRisk(
+  anchor: string,
+  worktreePath: string,
+): Promise<string | null> {
+  try {
+    const rel = relative(anchor, worktreePath);
+    if (!(await lstatNoFollow(anchor, rel, { strict: true }))) return null;
+    if (!(await lstatNoFollow(anchor, '.git', { strict: true }))) return null;
+    // A gitfile an agent repointed would read as unreadable; removal repairs it the same way.
+    if ((await lstatNoFollow(anchor, `${rel}/.git`))?.kind === 'file')
+      await gitExec(['-C', anchor, 'worktree', 'repair', worktreePath]).catch(() => undefined);
+    return await unretainedSubmoduleHistory(anchor, worktreePath, { tagsRetain: true });
+  } catch {
+    return 'the submodule history is unreadable';
+  }
 }
