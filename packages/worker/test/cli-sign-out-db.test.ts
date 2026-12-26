@@ -587,17 +587,63 @@ describe.skipIf(!url)('a login token an older release copied, on PostgreSQL', ()
     expect(await held(last)).toBe(true);
   });
 
+  /** The audit row a saved change to a row's endpoint variables leaves. */
+  const moved = (targetId: string, name: string, at: string) =>
+    wrote(targetId, { fields: ['envVars'], envNames: [name] }, at, 'cli_provider.update');
+  const typed = (targetId: string, at: string) =>
+    wrote(targetId, { source: 'manual', secretCount: 1, secretNames: [TOKEN] }, at);
+
+  it('is not sent from a row that changed its endpoint since its token was written', async () => {
+    // Isolated and moved to the gateway after the copy, with a token of its own typed there.
+    const later = await row(GATEWAY);
+    await typed(later, '2026-11-18');
+    const stale = await row(GATEWAY);
+    await copy(stale, later);
+    await moved(later, 'ANTHROPIC_BASE_URL', '2026-11-22');
+    await typed(later, '2026-11-23');
+    // Moved between the token being typed and the copy, by a release that asked for no retype.
+    const early = await row(GATEWAY);
+    await typed(early, '2026-11-18');
+    await moved(early, 'ANTHROPIC_BASE_URL', '2026-11-19');
+    const taken = await row(GATEWAY);
+    await copy(taken, early);
+    // An address kept as a secret, deleted after the copy, from a row whose token write is unaudited.
+    const hidden = await row(GATEWAY);
+    const fromHidden = await row(GATEWAY);
+    await copy(fromHidden, hidden);
+    const gone = { source: 'manual', secretName: 'ANTHROPIC_BASE_URL' };
+    await wrote(hidden, gone, '2026-11-22', 'cli_provider.secret.delete');
+    expect([await held(stale), await held(taken), await held(fromHidden)]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(await status(stale)).toBe('auth_expired');
+  });
+
+  it('is sent from a row whose endpoint has not changed since its token was written', async () => {
+    const source = await row(GATEWAY);
+    // Moved first, then given its token.
+    await moved(source, 'ANTHROPIC_BASE_URL', '2026-11-17');
+    await typed(source, '2026-11-18');
+    const sibling = await row(GATEWAY);
+    await copy(sibling, source);
+    // A change that names no endpoint.
+    await moved(source, 'DEBUG', '2026-11-22');
+    expect(await held(sibling)).toBe(true);
+  });
+
   it('is sent when the row, or one connecting where it does, had it entered', async () => {
     const vendor = await row();
     await copy(vendor, await row(GATEWAY));
     const gateway = await row(GATEWAY);
     const sibling = await row(GATEWAY);
     await copy(sibling, gateway);
-    const typed = await row(GATEWAY);
-    await copy(typed, vendor);
-    await wrote(typed, { source: 'manual', secretCount: 1, secretNames: [TOKEN] }, '2026-11-21');
+    const retyped = await row(GATEWAY);
+    await copy(retyped, vendor);
+    await typed(retyped, '2026-11-21');
     const unrecorded = await row(GATEWAY);
-    for (const id of [vendor, sibling, typed, unrecorded]) {
+    for (const id of [vendor, sibling, retyped, unrecorded]) {
       expect([await held(id), await status(id)]).toEqual([true, 'ok']);
     }
   });

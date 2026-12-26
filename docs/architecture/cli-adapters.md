@@ -133,11 +133,13 @@ variable as a secret neither gives nor takes a token, because its destinations c
 that an earlier version already copied to a row that sends elsewhere stays stored but is not sent:
 `resolveProviderSecrets` follows the audit of a row connecting past the vendor back to the row its
 token was entered on, drops the token unless each row on that path still exists and connects where
-this one does, and marks the row `auth_expired` until a login or a typed token on it. A copy with no
-audit event (a clone from before clones were audited) is kept. The zai usage poll asks the first of
-`Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and is skipped
-when that is not one of the row's destinations: a blank or malformed value never falls back to
-api.z.ai.
+this one does, and marks the row `auth_expired` until a login or a typed token on it. A row on that
+path is judged by its settings now, so one that saved an endpoint change since its token was written
+there (since the copy, where no write is on record) drops the copy too: the audit keeps no old
+address. A copy with no audit event (a clone from before clones were audited) is kept. The zai usage
+poll asks the first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the
+vendor's, and is skipped when that is not one of the row's destinations: a blank or malformed value
+never falls back to api.z.ai.
 
 A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
 rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made

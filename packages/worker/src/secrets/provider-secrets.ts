@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   envelopeDecrypt,
+  isEndpointEnvName,
   loginDestinations,
   providerKeyDestinations,
   secretsService,
@@ -62,12 +63,14 @@ export async function resolveProviderSecrets(
 }
 
 /** Releases before T943 copied a shared login to every row of its set. A row connecting elsewhere
- *  keeps one only if each row the audit says it came from connects there too. */
+ *  keeps one only if each row the audit says it came from connects there too, and has saved no
+ *  endpoint change since its own token was written. */
 async function isStrayLogin(
   db: Database,
   row: typeof schema.cliProviders.$inferSelect,
   secrets: Record<string, string>,
-  before?: Date,
+  // The write that copied the token from `row`, once the walk has left the row asked about.
+  copy?: { id: string; createdAt: Date },
   // Audit events already followed: every join adds a link, so the path has no natural limit.
   seen = new Set<string>(),
 ): Promise<boolean> {
@@ -81,10 +84,12 @@ async function isStrayLogin(
       eq(a.targetId, row.id),
       inArray(a.action, ['cli_provider.secret.set', 'cli_provider.clone']),
       sql`(${a.metadata}->>'secretName' = ${LOGIN_TOKEN} or ${a.metadata}->'secretNames' ? ${LOGIN_TOKEN})`,
-      before && lt(a.createdAt, before),
+      copy && lt(a.createdAt, new Date(copy.createdAt.getTime() + 1)),
     ),
     orderBy: desc(a.createdAt),
   });
+  // A row copied from is compared by its settings now, and the audit keeps no older address.
+  if (copy && (await movedSince(db, row.id, (written ?? copy).id))) return true;
   const meta = written?.metadata as Record<string, string | undefined> | undefined;
   const from = meta?.viaProviderId ?? meta?.sourceProviderId;
   if (!written || !from || from === row.id || seen.has(written.id)) return false;
@@ -94,8 +99,34 @@ async function isStrayLogin(
   const entered = loginDestinations('claude-code', reaches(source, held));
   if (sendsSecretElsewhere(entered, reached)) return true;
   // Then the source's own copy, as it stood when this one was made from it.
-  const then = new Date(written.createdAt.getTime() + 1);
-  return isStrayLogin(db, source, held, then, seen.add(written.id));
+  return isStrayLogin(db, source, held, written, seen.add(written.id));
+}
+
+/** Whether the row saved a change to an endpoint variable after the audit event. */
+async function movedSince(db: Database, providerId: string, eventId: string): Promise<boolean> {
+  const a = schema.auditEvents;
+  const later = await db.query.auditEvents.findMany({
+    where: and(
+      eq(a.targetId, providerId),
+      inArray(a.action, [
+        'cli_provider.update',
+        'cli_provider.secret.set',
+        'cli_provider.secret.delete',
+      ]),
+      // Compared in SQL: a Date drops the microseconds that order the events of one save.
+      sql`${a.createdAt} > (select created_at from audit_events where id = ${eventId})`,
+    ),
+    columns: { metadata: true },
+  });
+  return later.some(({ metadata }) => {
+    const m = (metadata ?? {}) as {
+      envNames?: string[];
+      secretNames?: string[];
+      secretName?: string;
+    };
+    const names = [...(m.envNames ?? []), ...(m.secretNames ?? []), m.secretName ?? ''];
+    return names.some(isEndpointEnvName);
+  });
 }
 
 async function storedSecrets(
