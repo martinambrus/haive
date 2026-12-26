@@ -155,7 +155,10 @@ import {
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
 import { owedDatabaseRestore } from '../../repo/database-restore.js';
-import { classifyRuntime } from '../../step-engine/steps/workflow/_app-runtime.js';
+import {
+  classifyRuntime,
+  withDdevProgress,
+} from '../../step-engine/steps/workflow/_app-runtime.js';
 import { restoreExistingDdevDatabase, withDdevRestoreFence } from '../../sandbox/ddev-runner.js';
 import { requireRunnerPresence } from '../../sandbox/runner-probe.js';
 import { resolveRepoPath } from './app-reach.js';
@@ -396,9 +399,23 @@ async function admitCliExecJob(
   }
 }
 
+// Progress can arrive after the restore finishes. Never overwrite a live or finalized run.
+function unstartedInvocation(invocationId: string) {
+  return and(
+    eq(schema.cliInvocations.id, invocationId),
+    isNull(schema.cliInvocations.startedAt),
+    isNull(schema.cliInvocations.endedAt),
+    isNull(schema.cliInvocations.supersededAt),
+  );
+}
+
 // Boot preserves runtime containers but loses the in-process fence. A CLI can reach the
 // serving app directly, so it cannot rely on its first command to trigger recovery.
-async function restoreBeforeCli(db: Database, taskId: string, epoch: number): Promise<boolean> {
+async function restoreBeforeCli(
+  db: Database,
+  { taskId, invocationId }: CliExecJobPayload,
+  epoch: number,
+): Promise<boolean> {
   const cancellation = pollTaskCancellation(
     db,
     taskId,
@@ -427,7 +444,20 @@ async function restoreBeforeCli(db: Database, taskId: string, epoch: number): Pr
       });
       if (runtime.mode !== 'ddev' || !runtime.repoSubpath) return false;
       throwIfCancelled();
-      await restoreExistingDdevDatabase(taskId, runtime.repoSubpath, signal);
+      const { repoSubpath } = runtime;
+      const emitProgress = async (statusMessage: string) => {
+        try {
+          await db
+            .update(schema.cliInvocations)
+            .set({ statusMessage })
+            .where(unstartedInvocation(invocationId));
+        } catch (err) {
+          log.warn({ err, invocationId }, 'failed to update database restore progress');
+        }
+      };
+      await withDdevProgress({ emitProgress }, 'Restoring the DDEV database…', () =>
+        restoreExistingDdevDatabase(taskId, repoSubpath, signal),
+      );
       throwIfCancelled();
       // Tables or an unreadable count leave the database untouched and the event outstanding.
       return (await owedDatabaseRestore(db, taskId)) === undefined;
@@ -458,7 +488,7 @@ async function runCliExecJob(
     needsRuntime(payload, row.task.status) &&
     (await owedDatabaseRestore(db, payload.taskId)) !== undefined
   ) {
-    const ready = await restoreBeforeCli(db, payload.taskId, row.task.orchestrationEpoch).catch(
+    const ready = await restoreBeforeCli(db, payload, row.task.orchestrationEpoch).catch(
       (err: unknown) => {
         log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
         return false;
@@ -795,14 +825,7 @@ async function recordCliFailure(
       // Stop, Retry or another pickup may have won while we waited. Only the winner
       // may close the stream, fail the mining row and resume the step.
       const [ended] = await failure
-        .where(
-          and(
-            byId,
-            isNull(schema.cliInvocations.startedAt),
-            isNull(schema.cliInvocations.endedAt),
-            isNull(schema.cliInvocations.supersededAt),
-          ),
-        )
+        .where(unstartedInvocation(invocationId))
         .returning({ id: schema.cliInvocations.id });
       if (!ended) return false;
     }

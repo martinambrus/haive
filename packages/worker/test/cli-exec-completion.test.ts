@@ -1162,6 +1162,41 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
+  it('reports progress on the unstarted invocation and fences other commands until settlement', async () => {
+    const opts: { owed?: string } = { owed: 'saved' };
+    const { db, writes } = fakeDb(opts);
+    const finish = Promise.withResolvers<void>();
+    stubs.executeByKind.mockResolvedValue(ok);
+    stubs.restore.mockImplementationOnce(async () => {
+      await finish.promise;
+      delete opts.owed;
+    });
+    vi.useFakeTimers();
+    const pickup = handleCliExecJob(db, base);
+    try {
+      await vi.advanceTimersByTimeAsync(2500);
+      const [progress] = runWrites(writes);
+      expect(progress?.set).toEqual({
+        statusMessage: expect.stringMatching(/restoring.*database/i),
+      });
+      const guard = new PgDialect().sqlToQuery(progress!.where as SQL).sql;
+      for (const column of ['started_at', 'ended_at', 'superseded_at'])
+        expect(guard).toContain(`"${column}" is null`);
+      const run = vi.fn(async () => {});
+      const command = runners.whileTaskRunnersBusy(base.taskId, run);
+      expect(run).not.toHaveBeenCalled();
+      finish.resolve();
+      await Promise.all([pickup, command]);
+      expect(run).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      finish.resolve();
+      await pickup;
+      vi.useRealTimers();
+    }
+  });
+
   it('starts no run if the task fails during the runner wait', async () => {
     const opts = {
       task: { status: 'running', deadAt: null },
