@@ -1672,7 +1672,7 @@ status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_0
 
 ### T1009 · FNF[dev-restart-scope] · `pnpm docker restart web` also restarts the worker
 
-status: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:29Z · last: 2026-12-26T16:29Z · (driving on branch `fix/t1009-libs-unchanged`) · was: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
 
 1. Consequential: a web-only restart is not web-only. `dev-libs` rebuilds the external modules' `dist` on the bind mount, and the worker's polling tsx watcher restarted on 3 of 4 `pnpm docker restart web` runs ("change in ./../../external-modules/deep-analysis/dist/... Restarting"). `pnpm docker rebuild web` does the same (seen 2026-12-26T14:31Z). A web-only install can therefore interrupt live CLI work and in-progress steps. Fix direction: skip rewriting a `dist` file whose bytes are unchanged, or build the modules into a temporary directory and swap in only changed files, so the watchers see no change (`scripts/dev.sh`, `scripts/build-libs.sh`).
 
