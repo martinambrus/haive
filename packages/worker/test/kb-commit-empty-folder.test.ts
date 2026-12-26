@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, rm, unlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import type { StepContext } from '../src/step-engine/step-definition.js';
@@ -16,9 +16,10 @@ const identity = {
 };
 
 describe('knowledge commit with an empty learnings folder', () => {
+  let template: string;
   let repo: string;
-  async function command(args: string[]): Promise<string> {
-    const result = await gitRun(repo, args, identity);
+  async function command(args: string[], cwd = repo): Promise<string> {
+    const result = await gitRun(cwd, args, identity);
     if (result.code !== 0) throw new Error(result.stderr || result.stdout);
     return result.stdout.trim();
   }
@@ -36,16 +37,25 @@ describe('knowledge commit with an empty learnings folder', () => {
       } as unknown as StepContext['db'],
     });
   const committed = () => command(['show', '--name-status', '--format=', 'HEAD']);
-  const write = (rel: string, body: string) =>
-    writeFileNoFollow(repo, rel, body, { createParents: true });
+  const write = (rel: string, body: string, root = repo) =>
+    writeFileNoFollow(root, rel, body, { createParents: true });
 
+  beforeAll(async () => {
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+    template = await mkdtemp(path.join(tmpdir(), 'haive-kb-empty-template-'));
+    await command(['init', '-q', '-b', 'main'], template);
+    await write(`${KB_DIR}/entry.md`, 'base\n', template);
+    await command(['add', '-A'], template);
+    await command(['commit', '-qm', 'base'], template);
+    vi.unstubAllEnvs();
+  });
+  afterAll(async () => {
+    await rm(template, { recursive: true, force: true });
+  });
   beforeEach(async () => {
     vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
     repo = await mkdtemp(path.join(tmpdir(), 'haive-kb-empty-'));
-    await command(['init', '-q', '-b', 'main']);
-    await write(`${KB_DIR}/entry.md`, 'base\n');
-    await command(['add', '-A']);
-    await command(['commit', '-qm', 'base']);
+    await cp(template, repo, { recursive: true });
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
