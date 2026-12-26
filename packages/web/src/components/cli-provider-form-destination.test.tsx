@@ -54,6 +54,8 @@ const baseUrl = (url: string) =>
     target: { value: `ANTHROPIC_BASE_URL=${url}` },
   });
 const secrets = (text: string) => fireEvent.change(field('Secrets'), { target: { value: text } });
+const env = (text: string) =>
+  fireEvent.change(field('Environment variables'), { target: { value: text } });
 const save = () =>
   act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -125,4 +127,90 @@ it('asks for no value of an endpoint an older version stored as a secret', async
   await open();
   baseUrl('https://new.example');
   expect(screen.queryByText(note)).toBeNull();
+});
+
+it('sends a key typed in the env field with the move, and takes its line out', async () => {
+  const value = randomBytes(8).toString('hex');
+  await open();
+  env(`ANTHROPIC_BASE_URL=https://new.example\nANTHROPIC_AUTH_TOKEN=${value}`);
+  expect(screen.queryByText(note)).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Rebuild image' }));
+  });
+  expect(h.patch).toHaveBeenCalledWith(
+    '/cli-providers/provider',
+    expect.objectContaining({ secrets: { ANTHROPIC_AUTH_TOKEN: value } }),
+  );
+  expect(h.post.mock.calls.map(([path]) => path)).toEqual([
+    '/cli-providers/provider/sandbox-image/build',
+  ]);
+  expect((field('Environment variables') as HTMLTextAreaElement).value).toBe(
+    'ANTHROPIC_BASE_URL=https://new.example',
+  );
+});
+
+// A stored login token, and what the parent does when an interactive login completes.
+async function openBeforeLogin() {
+  let writtenAt = 0;
+  h.get.mockImplementation(async (path: string) => {
+    if (path.endsWith('/disable-impact')) return { taskCount: 1, stepCount: 1 };
+    if (path.endsWith('/secrets'))
+      return { secrets: [{ secretName: 'CLAUDE_CODE_OAUTH_TOKEN', updatedAt: `${writtenAt}` }] };
+    throw new Error(`Unexpected GET ${path}`);
+  });
+  const form = (nonce: number) => (
+    <CliProviderForm
+      mode="edit"
+      metadata={metadata}
+      provider={provider}
+      secretsReloadNonce={nonce}
+    />
+  );
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(form(0));
+  });
+  return async () => {
+    writtenAt = 1;
+    await act(async () => {
+      view.rerender(form(1));
+    });
+  };
+}
+const typedToken = () => `CLAUDE_CODE_OAUTH_TOKEN=${randomBytes(8).toString('hex')}`;
+const patched = () => h.patch.mock.calls.map(([, body]) => body);
+
+it.each(['typed', 'removed', 'typed in the env field'])(
+  'leaves a login token stored while a move waited for confirmation (%s)',
+  async (line) => {
+    const login = await openBeforeLogin();
+    if (line === 'typed in the env field') {
+      env(`ANTHROPIC_BASE_URL=https://new.example\n${typedToken()}`);
+    } else {
+      baseUrl('https://new.example');
+      secrets(line === 'typed' ? typedToken() : '');
+    }
+    fireEvent.click(field('Enabled'));
+    await save();
+    // The login lands while the disable dialog is open.
+    await login();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disable provider' }));
+    });
+    expect(patched()).toEqual([expect.not.objectContaining({ secrets: expect.anything() })]);
+    expect(patched()[0]).not.toHaveProperty('clearSecrets');
+    expect(h.delete).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a login's token over one typed in the env field before it, on a move", async () => {
+  const login = await openBeforeLogin();
+  env(`ANTHROPIC_BASE_URL=https://new.example\n${typedToken()}`);
+  await login();
+  await save();
+  expect(patched()).toHaveLength(1);
+  expect(patched()[0]).not.toHaveProperty('secrets');
+  expect(h.delete).not.toHaveBeenCalled();
+  expect(h.post).not.toHaveBeenCalled();
 });

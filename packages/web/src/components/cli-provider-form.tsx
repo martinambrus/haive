@@ -213,8 +213,9 @@ function withStoredNames(
 }
 
 /** The secrets a save carries by name: the secret-like env lines, then the secrets box, which wins.
- *  On a save that moves where the provider connects, an empty placeholder line does not hide a value
- *  typed in the env field: that is the key typed again. */
+ *  On a save that moves where the provider connects, an empty placeholder line does not hide a key
+ *  typed in the env field: that is the key typed again. Not the login token, which a login may have
+ *  stored since it was typed there. */
 function formSecrets(
   envVarsText: string,
   secretsText: string,
@@ -222,7 +223,8 @@ function formSecrets(
 ): Record<string, string> {
   const merged = splitSecretLikeEnv(parseEnvVars(envVarsText)).secrets;
   for (const [name, value] of Object.entries(parseEnvVars(secretsText))) {
-    if (value.length > 0 || !moves || !Object.hasOwn(merged, name)) merged[name] = value;
+    const boxWins = value.length > 0 || !moves || name === LOGIN_TOKEN_SECRET;
+    if (boxWins || !Object.hasOwn(merged, name)) merged[name] = value;
   }
   return merged;
 }
@@ -514,8 +516,8 @@ export function CliProviderForm({
     movesKey &&
     provider?.name === 'claude-code' &&
     !state.isolateAuth &&
-    (existingSecrets.some((s) => s.secretName === 'CLAUDE_CODE_OAUTH_TOKEN') ||
-      !!formSecrets(state.envVarsText, state.secretsText).CLAUDE_CODE_OAUTH_TOKEN);
+    (existingSecrets.some((s) => s.secretName === LOGIN_TOKEN_SECRET) ||
+      !!formSecrets(state.envVarsText, state.secretsText, true)[LOGIN_TOKEN_SECRET]);
 
   // Upgrade hint: the saved pin is a known, older entry in the version list.
   // versions[] is newest-first; the upgrade target is versions[0] (the newest

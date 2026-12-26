@@ -127,7 +127,8 @@ Not covered: a token typed or signed in on one member of a shared login set stil
 member (the form says so), a subscription login kept in an auth volume follows the row's base URL
 with no key to type again, an endpoint stored as a secret before it was refused can be deleted,
 which moves the other keys unchecked, a key posted after a save moved the row is taken as entered
-for the new address, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
+for the new address, a login that finishes while such a save is in flight can be replaced or
+cleared by it, and `cliArgs`, a wrapper or a proxy variable can still redirect a run.
 
 ## Auto-compact window per provider
 
