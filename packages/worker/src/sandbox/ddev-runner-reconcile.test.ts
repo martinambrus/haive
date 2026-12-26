@@ -924,22 +924,44 @@ it('keeps an interrupted rename dump when a post-start hook created a table', as
   expect(ran('--cleanup')).toBe(false);
 });
 
-it.each(['rename', 'pickup'])('cleans only a settled rename snapshot after %s', async (mode) => {
-  const name = renameDump;
-  countAfterDispatch('2');
+function renameProject() {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
     if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
       return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
     return docker(bin, args);
   });
+  return ddevSafeRename(
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'before',
+    renameDump,
+    { taskId: task },
+  );
+}
+
+it('restores over post-start tables during a rename', async () => {
+  counting('2');
+  await expect(renameProject()).resolves.toMatchObject({ exitCode: 0 });
+  expect(h.locked).toHaveBeenCalledOnce();
+  expect(ran('ddev snapshot restore ' + renameDump)).toBe(true);
+  expect(h.owed).toBeUndefined();
+});
+
+it('does not replay the rename if its obligation settled before authorization', async () => {
+  counting('2');
+  h.locked.mockImplementationOnce(() => {
+    h.owed = undefined;
+  });
+  await renameProject();
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it.each(['rename', 'pickup'])('cleans only a settled rename snapshot after %s', async (mode) => {
+  const name = renameDump;
+  countAfterDispatch('2');
   if (mode === 'rename') {
-    await ddevSafeRename(
-      { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
-      'before',
-      name,
-      { taskId: task },
-    );
+    await renameProject();
   } else {
     h.owed = name;
 

@@ -2201,7 +2201,7 @@ export async function ddevSafeRename(
   if (start.exitCode !== 0) return start;
   if (hadSnapshot) {
     const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName, {
-      empty: { owed: snapshotName },
+      rename: true,
     });
     if (!restore) return start;
     if (restore.exitCode !== 0) {
@@ -3347,7 +3347,8 @@ async function restoreWithReceipt(
     signal,
     probeOnly = false,
     empty,
-  }: { signal?: AbortSignal; probeOnly?: boolean; empty?: EmptyRecovery } = {},
+    rename = false,
+  }: { signal?: AbortSignal; probeOnly?: boolean; empty?: EmptyRecovery; rename?: boolean } = {},
 ) {
   const db = getDb();
   let started = false;
@@ -3360,14 +3361,16 @@ async function restoreWithReceipt(
   let success = false;
   try {
     let result;
-    if (empty) {
+    if (empty || rename) {
       // Warm start can discover a snapshot without an existing obligation.
       // Keep it owed even if the runner never grants the lock.
-      if (!probeOnly) await oweDatabaseRestore(db, taskId, snapshot);
-      const expected = probeOnly ? empty.owed : snapshot;
+      // A rename already recorded its obligation before starting the new project.
+      if (!probeOnly && !rename) await oweDatabaseRestore(db, taskId, snapshot);
+      const expected = probeOnly ? empty?.owed : snapshot;
       result = await restoreUnderLock(handle, snapshot, async (pinned) => {
         signal?.throwIfAborted();
-        const tables = await countDdevTablesUnknownEngine(pinned, signal);
+        // Only the immediate rename may replace tables created by post-start hooks.
+        const tables = rename ? undefined : await countDdevTablesUnknownEngine(pinned, signal);
         const owed = await owedDatabaseRestore(db, taskId);
         if (owed !== expected) {
           if (owed === undefined) return false;
@@ -3375,7 +3378,7 @@ async function restoreWithReceipt(
             `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
           );
         }
-        if (tables !== 0)
+        if (!rename && tables !== 0)
           throw new DdevSnapshotRestoreError(
             `Cannot restore ${snapshot}. Found ${tables ?? 'an unknown number of'} tables under the DDEV lifecycle lock. The backup was kept.`,
           );
