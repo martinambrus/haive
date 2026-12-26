@@ -1989,3 +1989,31 @@ it('R2.3 coalesces identical Codex MCP preparations with distinct invocation ids
   await merge();
   expect(runner.runCalls).toHaveLength(1);
 });
+
+it('R2.8 warns once across phases for an unverifiable pre-label copy', async () => {
+  const { codexLoginForRun } = await import('../src/sandbox/task-auth-volume.js');
+  const taskId = crypto.randomUUID();
+  const provider = {
+    id: 'provider',
+    userId: 'owner',
+    name: 'codex',
+    authMode: 'subscription',
+    isolateAuth: false,
+  } as const;
+  const runner = makeRunner({
+    preExistingVolumes: [cliAuthScope(provider), cliAuthTaskVolumeName(taskId, 'codex', 0)],
+  });
+  runner.volumeLabel = async () => null;
+  const db = {
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      tasks: { findFirst: async () => undefined },
+    },
+  } as unknown as Database;
+  const login = codexLoginForRun(db, provider, taskId, crypto.randomUUID(), runner);
+  logged.warn.mockClear();
+  for (const mode of ['mcp', 'refresh', 'mirror'] as const)
+    await login.withLock(async (scope) => expect(scope).toBeUndefined(), mode);
+  expect(logged.warn).toHaveBeenCalledOnce();
+});

@@ -2243,6 +2243,18 @@ async function verifyCodexCopy(
       ? rows.some((p) => cliAuthScope(p) !== volume || p.authMode !== provider.authMode) ||
         (await legacyAuthSourceUnchanged(db, taskId, rows, current, ledger.missingProvider))
       : authSourceLabelRefusal(label, identity);
+  if (refused && label === null && !recovery) {
+    // A copy from before source labels can still serve its own task. No
+    // permanent mount in either direction without a proven history.
+    warnAuthCopyOnce(
+      taskVol,
+      typeof refused === 'string' ? refused : 'ambiguous_provider_rows',
+      { taskId, providerId: provider.id, provider: provider.name, retained: true },
+      'unlabeled Codex task copy kept local, sync-back refused',
+      'unlabeled',
+    );
+    return false;
+  }
   if (refused) throw new CliAuthRetryableError('cli_auth_probe_unknown');
   // A two-way carry requires coverage in both directions.
   const destinations = async (name: string) =>

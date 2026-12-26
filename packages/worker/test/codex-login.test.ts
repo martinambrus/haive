@@ -658,3 +658,19 @@ it('R2.7 aborts a pending login wait before any helper starts', async () => {
     await first;
   }
 });
+it('R2.8 runs an unverifiable pre-label copy without syncing it back', async () => {
+  const f = guarded('subscription', true),
+    a = f.task();
+  await a.mcp();
+  await a.dispatch(async () => {
+    a.rotate();
+    return true;
+  });
+  expect(a.starts).toHaveLength(1);
+  expect(f.rotated()).toBe(false);
+  expect(
+    f.calls.some(
+      (c) => c.mounts?.length === 2 && c.mounts.some((m) => m.source === cliAuthScope(f.provider)),
+    ),
+  ).toBe(false);
+});
