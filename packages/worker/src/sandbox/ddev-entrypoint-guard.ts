@@ -371,20 +371,25 @@ function existenceTestedPaths(commands: ShellCommand[]): Set<string> {
  * and chgrp succeeds for a group the user is already in, so flagging either would condemn
  * working scripts.
  */
-function rootOnlyAdvice(command: string, args: string[]): string | null {
+function rootOnlyAdvice(command: string, args: string[]) {
+  const root = { advice: ROOT_ADVICE, hint: 'Run the command with sudo in the web container.' };
+  const packages = {
+    advice: PACKAGE_ADVICE,
+    hint: 'Install packages at build time with webimage_extra_packages.',
+  };
   switch (command) {
     case 'chown':
-      return chownChangesOwner(args) ? ROOT_ADVICE : null;
+      return chownChangesOwner(args) ? root : null;
     case 'useradd':
     case 'usermod':
     case 'groupadd':
     case 'adduser':
-      return ROOT_ADVICE;
+      return root;
     case 'apt':
     case 'apt-get':
-      return args.some((a) => !a.startsWith('-') && APT_MUTATING.test(a)) ? PACKAGE_ADVICE : null;
+      return args.some((a) => !a.startsWith('-') && APT_MUTATING.test(a)) ? packages : null;
     case 'dpkg':
-      return args.some((a) => DPKG_MUTATING.test(a)) ? PACKAGE_ADVICE : null;
+      return args.some((a) => DPKG_MUTATING.test(a)) ? packages : null;
     default:
       return null;
   }
@@ -426,17 +431,19 @@ export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevG
             `${where} calls \`${command}${args[0] ? ` ${args[0]}` : ''}\`, which ends the web ` +
             `container's entrypoint.`,
           advice: CONTROL_FLOW_ADVICE,
+          bootSummary: `DDEV stops when the script calls ${command}. Let the script finish successfully. ${where}`,
         };
       }
       if (guarded) continue;
-      const advice = rootOnlyAdvice(command, args);
-      if (!advice) continue;
+      const fix = rootOnlyAdvice(command, args);
+      if (!fix) continue;
       return {
         problem:
           `${where} runs \`${command}\`, which needs root, where a failure aborts the ` +
           `entrypoint. DDEV sources every script in that directory into the web container's ` +
           `entrypoint on each start.`,
-        advice,
+        advice: fix.advice,
+        bootSummary: `DDEV runs this script without root privileges. ${command} needs root. ${fix.hint} ${where}`,
       };
     }
 
@@ -458,6 +465,7 @@ export function findDdevEntrypointBreakage(files: DdevEntrypointScript[]): DdevG
           `user with \`chown\` — so the write succeeds on the first start and fails on every ` +
           `one after it.`,
         advice: IDEMPOTENCE_ADVICE,
+        bootSummary: `DDEV cannot repeat the write after chown. Only create the path if it is missing. ${where}`,
       };
     }
   }

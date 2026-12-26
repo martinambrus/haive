@@ -131,6 +131,9 @@ export function findDdevHealthcheckBreakage(input: {
       `was removed) and no config in .ddev/${generated.dir}/ serves \`${HEALTHCHECK_PATH}\`. ` +
       `DDEV's web container health check requests that path on every start, so it will never ` +
       `become healthy and \`ddev start\` will fail at its readiness timeout.`,
+    bootSummary:
+      `Restore the DDEV health check in .ddev/${generated.dir}/${generated.file}. ` +
+      `Move custom rules to .ddev/${family}/<project>.conf so DDEV can regenerate the site configuration.`,
     // `generated` is a row of GENERATED_SITE_CONF, never text read from the repository.
     advice:
       `Fix: delete .ddev/${generated.dir}/${generated.file} so DDEV regenerates it, and ` +

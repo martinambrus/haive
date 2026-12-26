@@ -50,6 +50,11 @@ import {
   bootFailureReason,
   ensureRuntimeForTask,
 } from './runtime-ensure-queue.js';
+import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
+import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
+import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
+import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
+import { findDdevYamlBreakage } from '../sandbox/ddev-config-yaml-guard.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
 
@@ -235,6 +240,51 @@ describe('an app that fails to boot', () => {
     const message = await reason(new Error(`connect postgres://admin:${password}@db.local/app`));
 
     expect(message).toBe('content withheld by secret policy.');
+  });
+
+  it.each(['config.yaml', `config.${'long-'.repeat(30)}local.yaml`])(
+    'keeps the YAML fix hint whole for %s',
+    async (name) => {
+      const finding = findDdevYamlBreakage([{ name, content: "exec: echo 'WARN: failed'" }])!;
+      const message = await reason(ddevGuardFailure(finding));
+
+      expect(message).toContain('DDEV loads this file on every start. Fix it before retrying.');
+      expect(message).toContain('Wrap the whole command in double quotes.');
+      expect(message).toContain('line 1');
+      expect(message).toContain('.ddev/config.');
+      expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    },
+  );
+
+  it.each([
+    [
+      findDdevBuildBreakage([{ name: 'Dockerfile', content: 'RUN apk add curl' }]),
+      'Use apt-get to install Debian packages.',
+    ],
+    [
+      findDdevHealthcheckBreakage({
+        webserverType: 'nginx-fpm',
+        confs: [{ name: 'nginx-site.conf', content: 'server {}' }],
+      }),
+      'Restore the DDEV health check',
+    ],
+    [
+      findDdevNginxIncludeCollisions({
+        siteConfs: [
+          {
+            name: 'site.conf',
+            content: 'server {\nlocation / {\n}\ninclude /mnt/ddev_config/nginx/*.conf;\n}',
+          },
+        ],
+        snippets: [{ name: 'shared.conf', content: 'location / {\n}' }],
+      }),
+      'Declare each nginx location only once.',
+    ],
+    [findDdevEntrypointBreakage([{ name: 'init.sh', content: 'exit 1' }]), 'Let the script finish'],
+  ] as const)('keeps the other DDEV guard hints whole: %s', (finding, hint) => {
+    const message = bootFailureReason(ddevGuardFailure(finding!));
+    expect(message).toContain(hint);
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
   });
 
   it('caps a very long line at its limit, the ellipsis included', () => {

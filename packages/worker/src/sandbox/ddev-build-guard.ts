@@ -41,12 +41,19 @@ export const DDEV_BUILD_INPUT_PREFIX = 'DDEV image-build inputs are invalid:';
 export interface DdevGuardFinding {
   problem: string;
   advice: string;
+  /** Access panels cap the first line. Put a short fix before variable file details. */
+  bootSummary?: string;
 }
 
 /** `message` is the whole text, `diagnosis` the same without the `advice` written into it. */
-export function ddevGuardFailure({ problem, advice }: DdevGuardFinding): AdvisedStepError {
+export function ddevGuardFailure({
+  problem,
+  advice,
+  bootSummary,
+}: DdevGuardFinding): AdvisedStepError {
   const diagnosis = `DDEV cannot start: ${problem}`;
-  return new AdvisedStepError(`${diagnosis} ${advice}`, diagnosis, advice);
+  const error = new AdvisedStepError(`${diagnosis} ${advice}`, diagnosis, advice);
+  return bootSummary ? Object.assign(error, { bootSummary }) : error;
 }
 
 const PHP_EXTENSION_ADVICE =
@@ -181,6 +188,12 @@ export function findDdevBuildBreakage(files: DdevBuildFile[]): DdevGuardFinding 
           `in the image DDEV builds from, so the build fails with "command not found" ` +
           `(exit 127) on every start.`,
         advice: hit.advice,
+        bootSummary:
+          `DDEV cannot run ${hit.command}. ` +
+          (hit.command === 'apk'
+            ? 'Use apt-get to install Debian packages.'
+            : 'Check which PHP extensions are installed and add missing ones with webimage_extra_packages.') +
+          ` Check ${file.name}.`,
       };
     }
   }
