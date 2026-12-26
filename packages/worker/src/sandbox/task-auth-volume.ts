@@ -1,4 +1,11 @@
-import { ensureCodexCredentials, mirrorCodexCredentials } from './codex-credentials.js';
+import {
+  CODEX_LOCK_WAIT_MS,
+  CODEX_MCP_FAILED,
+  CODEX_RESEED_FAILED,
+  lockedCodexMcpScript,
+  ensureCodexCredentials,
+  mirrorCodexCredentials,
+} from './codex-credentials.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1748,8 +1755,8 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
  * again as a safety net: same shape as {@link seedRtkInTaskVolume}, and the repair pass is what
  * fixes a root-owned stub left in the volume by a task that started before this existed.
  *
- * Best-effort by contract, like {@link mergeGeminiMcpIntoSettings}: every failure is logged and
- * swallowed. A missing MCP server degrades a run; throwing here would kill it.
+ * MCP commands are best-effort, like {@link mergeGeminiMcpIntoSettings}. A missing
+ * server degrades a run. A failed Codex credential carry must stop it.
  */
 export async function mergeCliMcpIntoTaskVolume(
   taskId: string,
@@ -1818,6 +1825,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   // it can open. Only the repair and the marker write need root.
   const runCli = asSandboxUser(`env HOME=${shellQuote(SANDBOX_USER_HOME)} ${exec}`);
 
+  const codex = providerName === 'codex';
   const script = [
     'set -u',
     SANDBOX_USER_PREFIX_INIT,
@@ -1836,7 +1844,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
       const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);
-      return `${runCli} ${argv} >/dev/null || { echo ${failure} >&2; add_failed=1; }`;
+      return `${runCli} ${argv} >/dev/null${codex ? ' 2>&1' : ''} || { echo ${failure} >&2; add_failed=1; }`;
     }),
     // Written by the root shell (the redirection is the shell's, not the CLI's) and owned
     // back by the trailing repair. Nothing but this module reads it, so the sub-second
@@ -1849,20 +1857,24 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
-  if (providerName === 'codex' && (await mirrorCodexCredentials(taskVol, runner)) !== true) {
-    throw new Error('Codex credential mirror failed before MCP preparation');
-  }
+  // MCP commands can rotate root auth.json even when an add fails. Reseed before any
+  // agent is allowed to start, and fail preparation if that carry cannot complete.
   const result = await runner.run({
     image,
-    cmd: ['sh', '-c', script],
+    cmd: ['sh', '-c', codex ? lockedCodexMcpScript(home, script) : script],
     mounts: [{ source: taskVol, target: home, readOnly: false }],
     entrypoint: '',
     user: 'root',
-    timeoutMs: HELPER_TIMEOUT_MS,
+    timeoutMs: HELPER_TIMEOUT_MS + (codex ? CODEX_LOCK_WAIT_MS : 0),
   });
-  // MCP commands can rotate root auth.json even when an add fails. Reseed before any
-  // agent is allowed to start, and fail preparation if that carry cannot complete.
-  if (providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+  if (
+    codex &&
+    (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
+  ) {
+    if (result.exitCode === CODEX_RESEED_FAILED)
+      throw new Error('Codex credential directory preparation failed after MCP');
+    throw new Error('Codex credential mirror failed or MCP preparation was interrupted');
+  }
   if (result.exitCode !== 0) {
     const failedNames = result.stderr
       .split('\n')

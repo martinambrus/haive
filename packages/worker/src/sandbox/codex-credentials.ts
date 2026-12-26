@@ -142,6 +142,40 @@ export function codexCredentialScript(
   return quiet + lockCredentials(root) + body[mode];
 }
 
+// Reserve a distinct result for a best-effort MCP failure. Any other nonzero
+// status (including a failed copy, lock or Docker launch) must block dispatch.
+export const CODEX_MCP_FAILED = 1;
+export const CODEX_RESEED_FAILED = 92;
+
+export function lockedCodexMcpScript(root: string, commands: string): string {
+  // Subshells keep the mirror's early exits, the MCP exit status and each
+  // temp-file trap local. The parent holds fd 9 until the reseed finishes.
+  return (
+    // A shell or copy error can itself exit 1. Only a completed credential
+    // carry may return that status to the existing MCP diagnostics path.
+    "trap 'exit 91' EXIT\n" +
+    lockCredentials(root) +
+    `
+(
+${mirror}
+)
+trap - EXIT
+set +e
+(
+${commands}
+)
+mcp_status=$?
+(
+set -e
+regular_or_absent "$root/auth.json" || exit 91
+${seed}
+)
+[ "$?" = 0 ] || exit ${CODEX_RESEED_FAILED}
+[ "$mcp_status" = 0 ] || exit ${CODEX_MCP_FAILED}
+`
+  );
+}
+
 export async function refreshCodexCredentials(
   volume: string,
   runner: DockerRunner,
