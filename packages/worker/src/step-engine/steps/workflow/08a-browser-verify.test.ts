@@ -4,7 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { gitTemplate } from '../../../../test/support/git-template.js';
+import { git as fixtureGit } from '../../../../test/support/nested-repo.js';
+import * as gitExec from '../../../repo/git-exec.js';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
   resolveBrowserRuntime: vi.fn(),
@@ -92,7 +95,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
 
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { TaskCancelledError } from '../../step-definition.js';
-import { CHANGE_UNREAD_AFTER_FIX_LEAD } from './_impl-changes.js';
+import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
 import {
   appHealthFailures,
   browserVerifyStep,
@@ -1023,7 +1026,20 @@ describe('08a automatic repair for a measured environment failure', () => {
     changedLines: { [file]: 'lines 1' },
     browserScan: { version: 1, ordinaryEdits: true },
   });
+  const project = gitTemplate(async (dir) => {
+    await fixtureGit(dir, ['init', '-q', '-b', 'main']);
+    await writeFile(path.join(dir, 'CHANGELOG.md'), '# 1.0\n');
+    await writeFile(path.join(dir, 'README.md'), 'See CHANGELOG.md\n');
+    await writeFile(path.join(dir, 'layout.php'), '<?php echo "1.0";\n');
+    await fixtureGit(dir, ['add', '-A']);
+    await fixtureGit(dir, ['commit', '-qm', 'base']);
+  });
+  let workspace: string;
+  beforeAll(async () => {
+    workspace = (await project.copy()).dir;
+  });
   const detect = (implementationFiles: unknown = scan()) => ({
+    workspace,
     available: true,
     mode: 'mcp',
     spec: 'test',
@@ -1079,6 +1095,73 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.runnerExec.mockRejectedValueOnce(stop);
     await expect(prepare(d)).rejects.toBe(stop);
   });
+
+  it.each([true, false])(
+    'checks a tracked layout for CHANGELOG consumption (reads file: %s)',
+    async (reads) => {
+      const { dir } = await project.copy();
+      if (reads) {
+        await writeFile(
+          path.join(dir, 'layout.php'),
+          '<?php echo version(file_get_contents("CHANGELOG.md"));\n',
+        );
+        await fixtureGit(dir, ['commit', '-qam', 'read version in layout']);
+      }
+      await writeFile(path.join(dir, 'CHANGELOG.md'), 'Release 1.1\n');
+      const files = await collectChangeSet(
+        dir,
+        'main',
+        new Set(),
+        undefined,
+        undefined,
+        false,
+        dir,
+        1,
+      );
+      expect(files.browserScan?.ordinaryEdits).toBe(true);
+      const d = { ...detect(files), workspace: dir };
+      m.runnerExec.mockResolvedValue(response(500));
+      m.failureLogs.mockResolvedValueOnce('PHP Fatal error in src/Version.php');
+      await prepare(d);
+      const out = await apply(d, { ...failed, failures: [{ ...blocked, status: 500 }] });
+      expect(out.environmentFailure?.reason).toBe(reads ? undefined : 'prose_only_5xx');
+      expect(await local(out)).toBe(reads);
+    },
+  );
+
+  it('checks every changed basename case-insensitively and ignores prose and untracked mentions', async () => {
+    const { dir } = await project.copy();
+    for (const name of ['README', 'notes.TXT', 'details.rst', 'example.php']) {
+      await writeFile(path.join(dir, name), 'changelog.md\n');
+    }
+    await fixtureGit(dir, ['add', 'README', 'notes.TXT', 'details.rst']);
+    const files = {
+      ...scan(),
+      files: ['README', 'CHANGELOG.md'],
+      total: 2,
+      changedLines: { README: 'lines 1', 'CHANGELOG.md': 'lines 2' },
+    };
+    const d = { ...detect(files), workspace: dir };
+    expect((await apply(d, { passed: true })).environmentFailure?.reason).toBe('prose_only_5xx');
+    await fixtureGit(dir, ['add', 'example.php']);
+    expect((await apply(d, { passed: true })).environmentFailure).toBeUndefined();
+  });
+
+  it.each([128, gitExec.GIT_TIMED_OUT, gitExec.GIT_NO_EXIT])(
+    'refuses an inconclusive grep (exit %i)',
+    async (code) => {
+      const grep = vi
+        .spyOn(gitExec, 'gitRun')
+        .mockResolvedValueOnce({ code, stdout: '', stderr: 'failed' });
+      try {
+        const out = await apply(detect(), { passed: true });
+        expect(out.environmentFailure).toBeUndefined();
+        expect(repair(out)).toMatchObject({ blocking: true });
+      } finally {
+        grep.mockRestore();
+      }
+    },
+  );
 
   it('keeps a tester-first 500 actionable when the DDEV parse error names README.md', async () => {
     const d = detect();

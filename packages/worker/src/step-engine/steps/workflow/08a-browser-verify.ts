@@ -56,6 +56,7 @@ import {
   type BrowserEnvironmentFailure,
   type BrowserObservation,
 } from './_browser-env-guard.js';
+import { gitRun } from '../../../repo/git-exec.js';
 import { ROOT_CAUSE_LINES } from './_fix-loop.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import {
@@ -341,6 +342,35 @@ function fixerFiles(previous: StepLoopPassRecord[]): {
   return collected.scanError
     ? { files: null, scanFailed: true }
     : { files: collected, scanFailed: false };
+}
+
+/** Only called for validated root prose names. Check all of them in one tracked
+ * worktree search. Only a clean no-match is evidence against consumption. */
+async function noTrackedProseReferences(
+  workspace: string | undefined,
+  names: string[],
+): Promise<boolean> {
+  if (!workspace) return false;
+  const result = await gitRun(
+    workspace,
+    [
+      'grep',
+      '-I',
+      '-l',
+      '-F',
+      '-i',
+      '--no-textconv',
+      ...names.flatMap((name) => ['-e', name]),
+      '--',
+      ...names.map((name) => `:(exclude,literal)${name}`),
+      ':(exclude,icase)*.md',
+      ':(exclude,icase)*.txt',
+      ':(exclude,icase)*.rst',
+    ],
+    undefined,
+    { timeout: 5000, maxBuffer: 64 * 1024 },
+  );
+  return result.code === 1 && !result.stderr;
 }
 
 function repairFailures(out: BrowserVerifyApply): TestFailure[] {
@@ -1255,7 +1285,7 @@ async function applyMcp(
   // the old list available to the prompt, never to the classifier.
   const files =
     args.iteration === 0 ? detected.implementationFiles : fixerFiles(args.previousIterations).files;
-  const environmentFailure =
+  const candidate =
     passed ||
     visualFail ||
     verdict.visualVerdict === 'NEEDS_POLISH' ||
@@ -1276,6 +1306,10 @@ async function applyMcp(
                 failures: verdict.failures,
               },
         );
+  const environmentFailure =
+    candidate && files && (await noTrackedProseReferences(detected.workspace, files.files))
+      ? candidate
+      : null;
   // Request hints are for matching only. Keep the existing stored failure shape.
   const failures: TestFailure[] = verdict.failures.map(({ description, evidence }) =>
     evidence === undefined ? { description } : { description, evidence },
