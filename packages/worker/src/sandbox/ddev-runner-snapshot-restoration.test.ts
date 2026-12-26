@@ -1,12 +1,19 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { run, listing, stat, spawned } = vi.hoisted(() => ({
+const { run, listing, stat, spawned, restore } = vi.hoisted(() => ({
   run: vi.fn(),
   listing: vi.fn(),
   stat: vi.fn(),
   spawned: vi.fn(),
+  restore: { owed: vi.fn(), owe: vi.fn(), settle: vi.fn() },
 }));
+vi.mock('../repo/database-restore.js', () => ({
+  owedDatabaseRestore: restore.owed,
+  oweDatabaseRestore: restore.owe,
+  settleDatabaseRestore: restore.settle,
+}));
+vi.mock('../db.js', () => ({ getDb: () => ({}) }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const { promisify } = await import('node:util');
@@ -30,7 +37,20 @@ beforeEach(() => {
   vi.clearAllMocks();
   listing.mockResolvedValue([{ name: 'haive-import-task-postgres_17.zst' }]);
   stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  restore.owed.mockResolvedValue(undefined);
 });
+
+/** A DDEV whose database is configured; `ddev snapshot restore` fails while `fails` says so. */
+const database = (fails = () => false) =>
+  run.mockImplementation(async (_bin: string, args: string[]) => {
+    const command = args.at(-1) ?? '';
+    if (command.includes('ddev snapshot restore') && fails())
+      throw Object.assign(new Error('failed'), { code: 1, stdout: '', stderr: 'disk full' });
+    return {
+      stdout: command.includes('configyaml') ? config('omit_containers: []\n') : '',
+      stderr: '',
+    };
+  });
 
 describe('database restoration after no-DB access replacement and later cold recovery', () => {
   it('does not inspect or restore old backups for an explicitly database-free replacement', async () => {
@@ -109,4 +129,59 @@ describe('a database that came back empty from an interrupted replacement', () =
       ),
     ).toBe(restores);
   });
+});
+
+describe('a restore the database is still owed', () => {
+  it('records the snapshot it could not restore, and settles it once one restores', async () => {
+    let failing = true;
+    database(() => failing);
+
+    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('could not be restored');
+
+    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
+    expect(restore.settle).not.toHaveBeenCalled();
+    failing = false;
+    await restoreLatestSnapshot(handle, 'task');
+    expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task');
+  });
+
+  it('restores the owed snapshot ahead of a newer one', async () => {
+    restore.owed.mockResolvedValue('haive-access-task-0');
+    database();
+
+    await restoreLatestSnapshot(handle, 'task');
+
+    expect(run).toHaveBeenLastCalledWith(
+      'docker',
+      expect.arrayContaining([
+        expect.stringContaining('ddev snapshot restore haive-access-task-0'),
+      ]),
+      expect.anything(),
+    );
+    expect(listing).not.toHaveBeenCalled();
+    expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task');
+  });
+
+  it('records a restore as owed when the snapshots cannot be listed', async () => {
+    listing.mockRejectedValue(new Error('directory unreadable'));
+    database();
+
+    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('directory unreadable');
+
+    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', null);
+  });
+});
+
+// Post-start hooks can fill a new database before its restore runs, so tables prove nothing.
+it('restores a database still owed one, even with tables in it', async () => {
+  restore.owed.mockResolvedValue('haive-access-task-0');
+  database();
+
+  await restoreEmptyDdevDatabase(handle, 'task');
+
+  expect(run).toHaveBeenLastCalledWith(
+    'docker',
+    expect.arrayContaining([expect.stringContaining('ddev snapshot restore haive-access-task-0')]),
+    expect.anything(),
+  );
 });

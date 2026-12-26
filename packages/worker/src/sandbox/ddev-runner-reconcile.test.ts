@@ -14,6 +14,13 @@ const h = vi.hoisted(() => ({
   dockerd: 'up',
   /** Whether the runner still mounts the checkout it was created on. */
   checkout: true,
+  /** The snapshot the database is still owed; undefined when none is. */
+  owed: undefined as string | undefined,
+}));
+vi.mock('../repo/database-restore.js', () => ({
+  owedDatabaseRestore: async () => h.owed,
+  oweDatabaseRestore: async () => {},
+  settleDatabaseRestore: async () => {},
 }));
 vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
@@ -80,6 +87,7 @@ beforeEach(() => {
   h.project = 'running';
   h.dockerd = 'up';
   h.checkout = true;
+  h.owed = undefined;
   h.down.mockClear();
   h.exec.mockClear();
   h.spawn.mockClear();
@@ -366,4 +374,14 @@ it('makes an ensure that arrives meanwhile boot its own', async () => {
   release();
   await retired;
   await expect(ensuring).rejects.toBe(reached);
+});
+
+// A new snapshot of it would be newer than the data it never got, and restore "successfully".
+it('takes no snapshot of a database that was never restored', async () => {
+  h.owed = `haive-access-${task}-0`;
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+
+  expect(h.spawn).not.toHaveBeenCalled();
+  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
 });

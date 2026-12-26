@@ -38,8 +38,9 @@ import { ddevEnvStep } from '../src/step-engine/steps/workflow/01c-ddev-env.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import * as taskMeta from '../src/step-engine/steps/workflow/_task-meta.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
+import { oweDatabaseRestore, settleDatabaseRestore } from '../src/repo/database-restore.js';
 
-const runtime = vi.hoisted(() => ({ import: vi.fn(), config: vi.fn() }));
+const runtime = vi.hoisted(() => ({ import: vi.fn(), config: vi.fn(), tables: 1 }));
 vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', () => ({
   ensureDdevWithProgress: async () => ({ container: 'test', projectDir: '/repos/test' }),
   withDdevProgress: async (_ctx: unknown, _label: string, fn: (onLine: () => void) => unknown) =>
@@ -52,7 +53,8 @@ vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/ddev-runner.js')>()),
   ddevExec: runtime.config,
   ddevImportDb: runtime.import,
-  ddevCountTables: async () => 1,
+  ddevCountTables: async () => runtime.tables,
+  ddevRunnerRunning: async () => true,
   ddevSnapshot: async () => ({ exitCode: 0, output: '' }),
 }));
 
@@ -72,6 +74,7 @@ describe.skipIf(!url)('database snapshot lifecycle on Postgres', () => {
     process.env.REPO_STORAGE_ROOT = root;
   });
   beforeEach(async () => {
+    runtime.tables = 1;
     runtime.import.mockReset().mockResolvedValue({ exitCode: 0, output: 'imported' });
     runtime.config.mockReset().mockResolvedValue({
       exitCode: 0,
@@ -417,6 +420,39 @@ describe.skipIf(!url)('database snapshot lifecycle on Postgres', () => {
     expect(databaseSaveForm(detected)?.description).toContain(
       'Database export failed: No DDEV workspace is available',
     );
+  });
+
+  // A replacement whose restore failed leaves the runner with an empty database, which is not the
+  // task's database.
+  it('refuses to save a database that was never restored, keeping the saved dump', async () => {
+    const a = await task('saved first');
+    const saved = await candidate(a);
+    expect((await saveDatabaseStep.apply(a, saveArgs('save:0'))).outcome).toBe('saved');
+    const b = await task('lost restore');
+    await oweDatabaseRestore(db, b.taskId, 'haive-access-lost-0');
+    runtime.tables = 0;
+    const workspace = vi
+      .spyOn(taskMeta, 'resolveDdevWorkspace')
+      .mockResolvedValue({ workspace: root, repoSubpath: 'test' });
+    try {
+      await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).rejects.toThrow(
+        'Database export failed',
+      );
+      expect((await loadDatabaseSnapshotState(b))!.state).toMatchObject({
+        outcome: 'pending',
+        exportError: expect.stringContaining('never restored'),
+      });
+      expect(await head()).toMatchObject({ revision: 1, snapshotId: saved.id });
+      await expect(access(path.join(root, databaseSnapshotRel(saved)))).resolves.toBeUndefined();
+
+      // A restore that ran lifts the refusal.
+      await settleDatabaseRestore(db, b.taskId);
+      await expect(saveDatabaseStep.apply(b, saveArgs('save:1'))).resolves.toMatchObject({
+        outcome: 'empty database; no snapshot saved',
+      });
+    } finally {
+      workspace.mockRestore();
+    }
   });
 
   it('requires explicit approval before saving even with a ready candidate', async () => {

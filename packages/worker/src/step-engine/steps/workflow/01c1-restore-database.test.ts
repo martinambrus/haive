@@ -167,7 +167,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 
 describe('uploaded dump cleanup after import', () => {
   it.each([false, true])('consumes the upload when cleanup fails: %s', async (fails) => {
-    const fake = createFakeDb({ dbUploads: schema.dbUploads });
+    const fake = createFakeDb({ dbUploads: schema.dbUploads, taskEvents: schema.taskEvents });
     const userId = randomUUID();
     const dumpId = randomUUID();
     const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';

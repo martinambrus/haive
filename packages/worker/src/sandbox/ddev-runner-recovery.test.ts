@@ -15,6 +15,13 @@ const h = vi.hoisted(() => ({
   release: vi.fn(),
   stale: false,
   held: false,
+  owe: vi.fn(),
+  snapshots: null as { name: string }[] | null,
+}));
+vi.mock('../repo/database-restore.js', () => ({
+  owedDatabaseRestore: async () => undefined,
+  oweDatabaseRestore: h.owe,
+  settleDatabaseRestore: async () => {},
 }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -28,7 +35,10 @@ vi.mock('./runner-mounts.js', async (original) => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
-  lstatNoFollow: vi.fn(async () => null),
+  lstatNoFollow: vi.fn(async (_anchor: string, rel: string) =>
+    rel.includes('db_snapshots/') ? { kind: 'file', stats: { mtimeMs: 1 } } : null,
+  ),
+  readdirNoFollow: vi.fn(async () => h.snapshots),
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
@@ -77,6 +87,8 @@ beforeEach(() => {
   vi.restoreAllMocks();
   h.stale = false;
   h.held = false;
+  h.owe.mockClear();
+  h.snapshots = null;
   h.exec.mockReset();
   h.acquire.mockReset().mockResolvedValue(h.release);
   h.release.mockReset();
@@ -303,4 +315,23 @@ it.each(['workspace', 'dockerd'])('recovers %s during a running task step', asyn
     dockerd = 'down';
   }
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
+});
+
+// A boot that fails after the runner exists can leave its database up and empty.
+it('records the snapshot a new database is owed before it starts DDEV', async () => {
+  presence = '';
+  h.snapshots = [{ name: `haive-import-${task}-postgres_17.zst` }];
+  const real = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'run') return reply('container-id');
+    const command = args.at(-1) ?? '';
+    if (args[0] === 'exec' && command.endsWith('ddev start'))
+      throw Object.assign(new Error('failed'), { code: 1, stdout: '', stderr: 'boot failed' });
+    if (args[0] === 'exec') return reply(command.includes('docker info') ? 'up' : '');
+    return real(bin, args);
+  });
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow('ddev start failed');
+
+  expect(h.owe).toHaveBeenCalledWith(expect.anything(), task, `haive-import-${task}`);
 });

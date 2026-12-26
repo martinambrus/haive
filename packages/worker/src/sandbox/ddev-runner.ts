@@ -72,6 +72,11 @@ import { splitRepoSubpath, splitUploadPath } from '../repo/worktree-paths.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { getDb } from '../db.js';
+import {
+  owedDatabaseRestore,
+  oweDatabaseRestore,
+  settleDatabaseRestore,
+} from '../repo/database-restore.js';
 import { buildMountArgs, type DockerVolumeMount } from './docker-runner.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import {
@@ -2033,7 +2038,7 @@ export async function ddevSafeRename(
   handle: DdevRunnerHandle,
   oldName: string,
   snapshotName: string,
-  opts: { onLine?: (line: string) => void } = {},
+  opts: { taskId: string; onLine?: (line: string) => void },
 ): Promise<{ exitCode: number; output: string }> {
   const snap = await ddevSnapshot(handle, snapshotName);
   const hadSnapshot = snap.exitCode === 0;
@@ -2050,6 +2055,8 @@ export async function ddevSafeRename(
       'ddev stop --unlist non-zero (continuing to start under the new name)',
     );
   }
+  // The new name starts an empty database, which is owed the snapshot until it restores.
+  if (hadSnapshot) await oweDatabaseRestore(getDb(), opts.taskId, snapshotName);
   const start = await ddevExec(handle, 'start', { timeoutMs: 900_000, onLine: opts.onLine });
   if (start.exitCode !== 0) return start;
   if (hadSnapshot) {
@@ -2059,7 +2066,7 @@ export async function ddevSafeRename(
         { snapshotName, output: restore.output.slice(-300) },
         'ddev snapshot restore after rename non-zero',
       );
-    }
+    } else await settleDatabaseRestore(getDb(), opts.taskId);
   }
   return start;
 }
@@ -2511,6 +2518,9 @@ async function ensureDdevStartedInner(
     scope.throwIfAborted();
     const handle = await startDdevRunner({ taskId, repoSubpath, bootScope: scope });
     scope.throwIfAborted();
+    // Recorded before `ddev start`: a boot that fails from here can leave an empty database up.
+    await oweNewDatabase(taskId, repoSubpath, opts.restoreSnapshot);
+    scope.throwIfAborted();
     let start = await ddevExec(handle, 'start', { onLine: opts.onProgress, timeoutMs: 900_000 });
     scope.throwIfAborted();
     // An unsatisfiable ddev_version_constraint cannot be fixed by a second IDENTICAL start,
@@ -2678,12 +2688,20 @@ async function reconcileDdevAccess(
   const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
   scope.throwIfAborted();
   let accessSnapshot: { next: string; previous: string | null } | null = null;
-  if (config.exitCode !== 0 || ddevConfigOmitsDatabase(config.output) !== true) {
+  let owed: string | null | undefined;
+  const hasDatabase = config.exitCode !== 0 || ddevConfigOmitsDatabase(config.output) !== true;
+  if (hasDatabase) {
     // Task cleanup prunes an ended task's snapshots, so none may be written for one. Its runner is
     // left as it is, since replacing it without a snapshot would drop the database.
     const ended = await taskHasEnded(taskId);
     scope.throwIfAborted();
     if (ended) return handle;
+    // A database still owed a restore has nothing to save, and a snapshot of it would outrank the
+    // one it is owed.
+    owed = await owedDatabaseRestore(getDb(), taskId);
+    scope.throwIfAborted();
+  }
+  if (hasDatabase && owed === undefined) {
     onPhase?.(
       outdated
         ? `Saving the database before recreating the runner with updated mounts${accessChanged ? ' and the selected browser access' : ''}…`
@@ -2724,7 +2742,11 @@ async function reconcileDdevAccess(
   const replacement = await ensureDdevStartedInner(
     taskId,
     repoSubpath,
-    { ...opts, restoreSnapshot: accessSnapshot?.next ?? null },
+    // null is the explicit no-database state; undefined lets the cold boot pick.
+    {
+      ...opts,
+      restoreSnapshot: owed === undefined ? (accessSnapshot?.next ?? null) : (owed ?? undefined),
+    },
     scope,
   );
   scope.throwIfAborted();
@@ -2824,6 +2846,21 @@ export function selectLatestDurabilitySnapshot(
   return candidates.sort((a, b) => b.modified - a.modified)[0]?.name ?? null;
 }
 
+/** A new runner's database is owed the task's snapshot until `restoreLatestSnapshot` restores it. */
+async function oweNewDatabase(
+  taskId: string,
+  repoSubpath: string,
+  requested: string | null | undefined,
+): Promise<void> {
+  if (requested === null) return;
+  const db = getDb();
+  const snapshot =
+    requested ??
+    (await owedDatabaseRestore(db, taskId)) ??
+    (await latestDurabilitySnapshot(taskId, repoSubpath));
+  if (snapshot) await oweDatabaseRestore(db, taskId, snapshot);
+}
+
 /** Restore the newest known durability snapshot, including a later re-import. Refuse
  * a failed restore of a known snapshot rather than silently rolling back to an older DB.
  * If the directory is absent, preserve legacy probing by name; absent snapshots
@@ -2840,14 +2877,25 @@ export async function restoreLatestSnapshot(
   const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
   if (config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true) return;
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
-  const snapshot = requested ?? (await latestDurabilitySnapshot(taskId, repoSubpath));
+  const db = getDb();
+  // An owed restore comes first: a snapshot taken since may hold the empty database it left.
+  const wanted = requested ?? (await owedDatabaseRestore(db, taskId));
+  let snapshot: string | null;
+  try {
+    snapshot = wanted ?? (await latestDurabilitySnapshot(taskId, repoSubpath));
+  } catch (err) {
+    await oweDatabaseRestore(db, taskId, null);
+    throw err;
+  }
   if (snapshot) {
+    await oweDatabaseRestore(db, taskId, snapshot);
     const restored = await ddevSnapshotRestore(handle, snapshot);
     if (restored.exitCode !== 0) {
       throw new Error(
         `DDEV database snapshot ${snapshot} could not be restored: ${restored.output.slice(-1500)}`,
       );
     }
+    await settleDatabaseRestore(db, taskId);
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
     return;
   }
@@ -2855,6 +2903,7 @@ export async function restoreLatestSnapshot(
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     const res = await ddevSnapshotRestore(handle, name);
     if (res.exitCode === 0) {
+      await settleDatabaseRestore(db, taskId);
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
       return;
     }
@@ -2872,13 +2921,16 @@ export async function restoreLatestSnapshot(
   );
 }
 
-/** Restores the newest durability snapshot into a database that came back with no tables, as a warm
+/** Restores into a database still owed a restore, or one that came back with no tables, as a warm
  *  start does: a replacement cut off between `ddev start` and its restore leaves one behind. */
 export async function restoreEmptyDdevDatabase(
   handle: DdevRunnerHandle,
   taskId: string,
 ): Promise<void> {
-  if ((await countDdevTablesUnknownEngine(handle)) === 0)
+  if (
+    (await owedDatabaseRestore(getDb(), taskId)) !== undefined ||
+    (await countDdevTablesUnknownEngine(handle)) === 0
+  )
     await restoreLatestSnapshot(handle, taskId);
 }
 
