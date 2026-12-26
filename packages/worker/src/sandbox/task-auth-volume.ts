@@ -4,12 +4,7 @@ import {
   liveCodexClaims,
   type CodexLogin,
   type CodexScope,
-  CODEX_LOGIN_BUSY,
   CodexLoginBusyError,
-  CODEX_MCP_FAILED,
-  CODEX_RESEED_FAILED,
-  lockedCodexMcpScript,
-  withCodexMcpLogin,
   ensureCodexCredentials,
   mirrorCodexCredentials,
 } from './codex-credentials.js';
@@ -33,7 +28,7 @@ import {
 import type { AuthMode, CliProviderName } from '@haive/shared';
 import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
 import { expandTildeToSandbox } from './cli-auth-volume.js';
-import { buildMcpAddArgv, type McpServerSpec } from './mcp-config.js';
+import { buildMcpAddArgv, managedMcpServerNames, type McpServerSpec } from './mcp-config.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 import { forgetGeminiSettings } from './gemini-settings.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
@@ -401,7 +396,7 @@ function coalesceAuthPreparation<T>(
  * overlapped an agent's codex boot and killed it with `config.toml: Permission denied`.
  *
  * LAST-applied, not ever-seen: {@link mergeCliMcpIntoTaskVolume} RECONCILES (it removes
- * every server named in the marker and re-adds the current set), so a surface that goes
+ * every marker name and reserved Haive name and re-adds the current set), so a surface that goes
  * 4 -> 2 -> 4 must run all three times. An ever-seen cache would skip the third and leave
  * the volume holding the wrong set.
  *
@@ -424,24 +419,19 @@ async function applyAuthPreparationOnce<T = boolean>(
   work: () => Promise<T>,
   success: T = true as T,
   isApplied: (result: T) => boolean = (result) => result === true,
-  deferIfBusy = false,
 ): Promise<T> {
   if (appliedAuthPreparations.get(scope) === key) return success;
   return coalesceAuthPreparation(runs, `${scope}|${key}`, () =>
-    withScopeLock(
-      scope,
-      async () => {
-        // Re-checked INSIDE the lock: an identical preparation may have been applied while
-        // this one waited, which is the whole point of queueing behind it.
-        if (appliedAuthPreparations.get(scope) === key) return success;
-        appliedAuthPreparations.delete(scope);
-        const applied = await work();
-        if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
-        else appliedAuthPreparations.delete(scope);
-        return applied;
-      },
-      deferIfBusy,
-    ),
+    withScopeLock(scope, async () => {
+      // Re-checked INSIDE the lock: an identical preparation may have been applied while
+      // this one waited, which is the whole point of queueing behind it.
+      if (appliedAuthPreparations.get(scope) === key) return success;
+      appliedAuthPreparations.delete(scope);
+      const applied = await work();
+      if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
+      else appliedAuthPreparations.delete(scope);
+      return applied;
+    }),
   );
 }
 
@@ -1672,8 +1662,8 @@ async function seedRtkInTaskVolumeUnlocked(
  *  wrote last time are removed and the current set added, so a surface that shrinks actually
  *  shrinks and — the reason it matters — a `toolProfile: 'none'` invocation can take it to
  *  nothing. A purely additive merge could add a surface but never take one away, while the
- *  volume outlives the invocation. The marker is what keeps the user's OWN `mcpServers`, copied
- *  in with the rest of their gemini settings, out of it: unmarked entries are never touched.
+ *  volume outlives the invocation. Haive's reserved names and the marker's names are removed;
+ *  every other entry copied in with the user's gemini settings is kept.
  *
  *  `clear` only says "run even though the map is empty"; the reconcile is the same either way.
  *
@@ -1716,18 +1706,9 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   // Not applied — the volume may exist by the time the next invocation asks.
   if (!(await runner.volumeExists(taskVol))) return false;
 
-  // Embed the MCP servers JSON via a heredoc so any prompt-style content
-  // can't accidentally inject shell. node is in the sandbox image and gives
-  // us atomic JSON merge with parse-error tolerance. The merge itself runs as the
-  // sandbox user (see asSandboxUser) so settings.json is never momentarily root-owned
-  // under a sibling agent that is reading it.
-  const script = `
-set -e
-${SANDBOX_USER_PREFIX_INIT}
-mkdir -p /vol
-${repairOwnership('/vol')}
-cd /vol
-${asSandboxUser('node')} -e '
+  // Quote the complete program as one shell word, including incoming server data.
+  // The merge runs as the sandbox user so settings.json stays readable to sibling agents.
+  const program = `
 const fs = require("fs");
 const path = "/vol/settings.json";
 let cur = {};
@@ -1742,17 +1723,22 @@ const servers = JSON.parse(incoming);
 // string literal it sits in. The helper then exits non-zero and the best-effort merge
 // swallows it, so gemini loses its MCP servers silently.
 const marker = "/vol/${MCP_MANAGED_MARKER}";
-let prev = [];
-if (fs.existsSync(marker)) {
-  try { prev = fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean); } catch (err) {}
-}
 const merged = { ...(cur.mcpServers || {}) };
-for (const name of prev) delete merged[name];
+const managed = ${JSON.stringify(managedMcpServerNames())};
+if (fs.existsSync(marker)) managed.push(...fs.readFileSync(marker, "utf8").split("\\n").filter(Boolean));
+for (const name of managed) delete merged[name];
 Object.assign(merged, servers);
 cur.mcpServers = merged;
 fs.writeFileSync(path, JSON.stringify(cur, null, 2));
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
-'
+`;
+  const script = `
+set -e
+${SANDBOX_USER_PREFIX_INIT}
+mkdir -p /vol
+${repairOwnership('/vol')}
+cd /vol
+${asSandboxUser('node')} -e ${shellQuote(program)}
 chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
 `;
 
@@ -1799,9 +1785,9 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
 /**
  * Write Haive's MCP servers into the task auth volume using the CLI's OWN `mcp add`.
  *
- * grok and codex keep MCP servers in the same file as everything else they know —
- * `~/.grok/config.toml` also holds `[[marketplace.sources]]` and `[plugins]`, `~/.codex/config.toml`
- * holds user settings — and that file sits INSIDE the auth-volume mount. Bind-mounting an
+ * grok keeps MCP servers in the same file as everything else it knows —
+ * `~/.grok/config.toml` also holds `[[marketplace.sources]]` and `[plugins]`
+ * and that file sits INSIDE the auth-volume mount. Bind-mounting an
  * MCP-only body over it does two silent kinds of damage. Docker materialises the missing mount
  * target inside the volume as a ROOT-owned stub that outlives the container, so the next
  * invocation that writes config as uid 1000 dies with `Permission denied (os error 13)` — that is
@@ -1813,7 +1799,7 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
  *
  * Reconciles rather than only adding: the MCP surface varies per invocation (a rag-only mining
  * run, a step with no browser), and a server left behind points at a proxy script that is no
- * longer bind-mounted. Everything named in the marker is removed first and the current set
+ * longer bind-mounted. Marker names and reserved Haive names are removed first and the current set
  * re-added — `mcp add` is add-or-update, so a survivor costs one redundant write and no
  * membership test.
  *
@@ -1822,7 +1808,7 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
  * fixes a root-owned stub left in the volume by a task that started before this existed.
  *
  * MCP commands are best-effort, like {@link mergeGeminiMcpIntoSettings}. A missing
- * server degrades a run. A failed Codex credential carry must stop it.
+ * server degrades a run. Required custom and integration failures are handled by the resolver.
  */
 export async function mergeCliMcpIntoTaskVolume(
   taskId: string,
@@ -1831,7 +1817,6 @@ export async function mergeCliMcpIntoTaskVolume(
   servers: McpServerSpec[],
   runner: DockerRunner = defaultDockerRunner,
   diagnostics?: CliMcpMergeDiagnostics,
-  login?: CodexLogin,
 ): Promise<boolean> {
   // The surface is the same for siblings of one fan-out. Include it in the key
   // so only byte-equivalent preparations coalesce or skip; a genuinely different
@@ -1843,10 +1828,9 @@ export async function mergeCliMcpIntoTaskVolume(
     cliMcpMergeRuns,
     scope,
     surfaceKey,
-    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner, login),
+    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner),
     success,
     (result) => result.applied,
-    !!login,
   );
   if (diagnostics) diagnostics.failedNames = result.failedNames;
   return result.applied;
@@ -1858,10 +1842,11 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   image: string | null,
   servers: McpServerSpec[],
   runner: DockerRunner,
-  login?: CodexLogin,
 ): Promise<CliMcpMergeResult> {
+  if (providerName === 'codex')
+    throw new Error('Codex MCP must be delivered in its private run home');
   const meta = getCliProviderMetadata(providerName);
-  // Index 0 is the CLI's own home dir for both cli-merge providers (`~/.grok`, `~/.codex`).
+  // Index 0 is grok's own home dir (`~/.grok`); Codex prepares its private run home instead.
   const authPath = meta.authConfigPaths[0];
   if (!authPath) return { applied: true, failedNames: [] };
   if (!image) {
@@ -1894,26 +1879,24 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   // it can open. Only the repair and the marker write need root.
   const runCli = asSandboxUser(`env HOME=${shellQuote(SANDBOX_USER_HOME)} ${exec}`);
 
-  const codex = providerName === 'codex';
   const script = [
     'set -u',
     SANDBOX_USER_PREFIX_INIT,
     'add_failed=0',
     repairOwnership(home),
-    // `mcp remove <name>` is the same on grok and codex (measured against 1.0.3 / 0.147.0);
-    // only `mcp add` differs, which is why that one goes through buildMcpAddArgv.
+    ...managedMcpServerNames().map(
+      (name) => `${runCli} mcp remove ${shellQuote(name)} </dev/null >/dev/null 2>&1 || true`,
+    ),
     `if [ -f ${quotedMarker} ]; then`,
-    '  while IFS= read -r name; do',
+    '  while IFS= read -r name || [ -n "$name" ]; do',
     '    [ -n "$name" ] || continue',
-    // `</dev/null` is load-bearing: the loop's stdin IS the marker file, and a CLI that reads
-    // stdin would swallow the remaining names and silently skip their removal.
     `    ${runCli} mcp remove "$name" </dev/null >/dev/null 2>&1 || true`,
     `  done < ${quotedMarker}`,
     'fi',
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
       const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);
-      return `${runCli} ${argv} >/dev/null${codex ? ' 2>&1' : ''} || { echo ${failure} >&2; add_failed=1; }`;
+      return `${runCli} ${argv} >/dev/null || { echo ${failure} >&2; add_failed=1; }`;
     }),
     // Written by the root shell (the redirection is the shell's, not the CLI's) and owned
     // back by the trailing repair. Nothing but this module reads it, so the sub-second
@@ -1926,32 +1909,14 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
-  // MCP commands can rotate root auth.json even when an add fails. Reseed before any
-  // agent is allowed to start, and fail preparation if that carry cannot complete.
-  const execute = () =>
-    runner.run({
-      image,
-      cmd: ['sh', '-c', codex && !login?.apiKey ? lockedCodexMcpScript(home, script) : script],
-      mounts: [{ source: taskVol, target: home, readOnly: false }],
-      labels: codex ? codexHelperLabels(login) : undefined,
-      entrypoint: '',
-      user: 'root',
-      timeoutMs: HELPER_TIMEOUT_MS,
-    });
-  const result = await (login ? withCodexMcpLogin(login, taskVol, runner, execute) : execute());
-  if (
-    codex &&
-    (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
-  ) {
-    if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut)
-      throw new CodexLoginBusyError(
-        undefined,
-        result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
-      );
-    if (result.exitCode === CODEX_RESEED_FAILED)
-      throw new Error('Codex credential directory preparation failed after MCP');
-    throw new Error('Codex credential mirror failed or MCP preparation was interrupted');
-  }
+  const result = await runner.run({
+    image,
+    cmd: ['sh', '-c', script],
+    mounts: [{ source: taskVol, target: home, readOnly: false }],
+    entrypoint: '',
+    user: 'root',
+    timeoutMs: HELPER_TIMEOUT_MS,
+  });
   if (result.exitCode !== 0) {
     const failedNames = result.stderr
       .split('\n')
@@ -2386,7 +2351,7 @@ export function codexLoginForRun(
           cancel?.throwIfAborted();
           return create();
         }, cancel);
-      // Pickup and MCP precede the sandbox watcher. A sequence can also
+      // Pickup precedes the sandbox watcher. A sequence can also
       // release after its last sandbox watcher has stopped.
       const watch = !signal && mode !== 'refresh' ? watchSupersededRun(invocationId) : undefined;
       signal ??= watch?.signal;

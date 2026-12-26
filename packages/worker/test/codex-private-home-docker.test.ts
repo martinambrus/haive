@@ -2,10 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import {
-  mergeCliMcpIntoTaskVolume,
-  resolveTaskAuthMounts,
-} from '../src/sandbox/task-auth-volume.js';
+import { resolveTaskAuthMounts } from '../src/sandbox/task-auth-volume.js';
 import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
 import { buildMountArgs } from '../src/sandbox/docker-runner.js';
 import { codexCredentialScript } from '../src/sandbox/codex-credentials.js';
@@ -215,48 +212,6 @@ res.writeHead(400);res.end(JSON.stringify({error:{message:'fixture model reply u
         );
         return;
       }
-      if (sharedNewer)
-        helper(
-          `node -e 'const fs=require("fs"); const p="/auth/.haive-cred/auth.json"; const c=JSON.parse(fs.readFileSync(p)); c.tokens["refresh"+"_token"]=${JSON.stringify(fresh)}; c.tokens["access"+"_token"]=${JSON.stringify(access)}; c.last_refresh=new Date().toISOString(); fs.writeFileSync(p,JSON.stringify(c)); fs.utimesSync("/auth/auth.json",100,100);'`,
-        );
-      const beforeMcp = state();
-      let mcpCalls = 0;
-      await mergeCliMcpIntoTaskVolume(
-        id,
-        'codex',
-        image,
-        [{ name: 'fixture', command: 'node', args: ['-e', 'process.exit(0)'] }],
-        {
-          volumeExists: async () => true,
-          run: async (opts: import('../src/sandbox/docker-runner.js').DockerRunOpts) => {
-            if (opts.cmd[2]!.includes("'mcp' 'add'")) mcpCalls++;
-            await agent(opts.cmd[2]!.replace("root='/auth'", "root='/home/node/.codex'"), true);
-            return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
-          },
-        } as unknown as import('../src/sandbox/docker-runner.js').DockerRunner,
-      );
-      expect(mcpCalls).toBe(1);
-      const afterMcp = state();
-      process.stdout.write(JSON.stringify({ beforeMcp, afterMcp }) + '\n');
-      expect(afterMcp.refreshes).toBe(sharedNewer ? 0 : 1);
-      expect(afterMcp.oldRefreshRequests).toBe(sharedNewer ? 0 : 1);
-      const read = () =>
-        JSON.parse(helper('cat /auth/.haive-cred/auth.json')) as typeof credentials;
-      expect(read().tokens[key('refresh')]).toBe(fresh);
-      for (let turn = 0; turn < 2; turn++) {
-        const before = state();
-        await agent(command);
-        const after = state();
-        process.stdout.write(JSON.stringify({ turn, before, after }) + '\n');
-        expect(after.newAccessRequests).toBeGreaterThan(before.newAccessRequests);
-        expect(after.oldRefreshRequests).toBe(sharedNewer ? 0 : 1);
-        expect(after.reused).toBe(0);
-      }
-      helper(codexCredentialScript('mirror'));
-      expect(JSON.parse(helper('cat /auth/auth.json')).tokens[key('refresh')]).toBe(fresh);
-      process.stdout.write(
-        'PASS MCP credential carry; both agents sent new access token; no spent refresh\n',
-      );
     } finally {
       try {
         dk(['rm', '-f', server]);
@@ -271,11 +226,6 @@ res.writeHead(400);res.end(JSON.stringify({error:{message:'fixture model reply u
   }
 
   it('refreshes just once before concurrent starts', () => runContract('prestart'), 180_000);
-  it.each([false, true])(
-    'carries credentials around root-home MCP commands (shared newer: %s)',
-    runContract,
-    180_000,
-  );
   it(
     'persists a private-agent refresh through the auth link for the next agent and root mirror',
     () => runContract(),

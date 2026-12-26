@@ -158,7 +158,7 @@ afterEach(() => {
   delete process.env.CONFIG_ENCRYPTION_KEY;
 });
 
-describe.each(['codex', 'gemini'] as const)(
+describe.each(['gemini'] as const)(
   'a stamped run whose CLI configuration does not land in its task volume, through the job handler, for %s',
   (provider) => {
     beforeEach(() => {
@@ -216,7 +216,7 @@ describe('a stamped run whose configuration landed, through the job handler', ()
 
     await expect(handleCliExecJob(db, payload)).rejects.toThrow(WENT_ON);
 
-    expect(stubs.writes).toBe(1);
+    expect(stubs.writes).toBe(0);
     expect(String(endings(writes)[0]!.set.errorMessage)).not.toContain(UNWIRED_REASON);
   });
 });

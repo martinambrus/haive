@@ -95,12 +95,18 @@ describe('toolProfile: none clears a volume-backed surface', () => {
     });
   });
 
-  for (const provider of ['codex', 'grok']) {
+  for (const provider of ['grok']) {
     it(`reconciles ${provider} to an empty server set`, async () => {
       await clear(provider);
       expect(mergeCliMcpIntoTaskVolume).toHaveBeenCalledWith('task-1', provider, 'img:tag', []);
     });
   }
+
+  it('gives Codex an empty private inventory without mutating its task volume', async () => {
+    const result = await clear('codex');
+    expect(result.files).toContainEqual({ containerPath: '/haive/codex-mcp.json', content: '[]' });
+    expect(mergeCliMcpIntoTaskVolume).not.toHaveBeenCalled();
+  });
 
   // Antigravity is `bind` now, so it clears by ABSENCE like the claude family rather than having
   // an empty file written into the auth volume. Writing one there was never effective anyway: the

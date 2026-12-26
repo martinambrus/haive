@@ -1,3 +1,4 @@
+import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
 import { lspProviderIdentity } from '../../lsp/composed-evidence.js';
 import {
@@ -233,8 +234,8 @@ async function resolveRunnerBrowserCdpUrl(taskId: string): Promise<string | unde
  *  `00-model-health` is step index 0, so on gemini/codex/grok/antigravity that earlier
  *  dispatch is the normal case rather than an edge one.
  *
- *  Each mode clears the way its writer allows, and both merges RECONCILE from a marker so a
- *  server the USER configured is never removed — only what Haive wrote. `cli-merge` takes an
+ *  Each mode clears the way its writer allows: both merges remove Haive's reserved names
+ *  and the marker's names and keep every other entry. `cli-merge` takes an
  *  empty server list; gemini needs `clear` to say "run even though the map is empty";
  *  antigravity's file holds nothing but MCP servers, so an empty body is the whole clear.
  *  Best-effort throughout, like the writers themselves. */
@@ -242,7 +243,6 @@ async function clearVolumeBackedMcp(
   taskId: string,
   providerName: CliProviderName,
   sandboxImage: string | null,
-  login?: ReturnType<typeof codexLoginForRun>,
 ): Promise<void> {
   const config = buildMcpConfigForCli(providerName, [], SANDBOX_USER_HOME, {}, true);
   if (!config) return; // amp wires no MCP at all, so there is nothing to clear
@@ -253,17 +253,7 @@ async function clearVolumeBackedMcp(
       await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true });
       return;
     case 'cli-merge':
-      if (login)
-        await mergeCliMcpIntoTaskVolume(
-          taskId,
-          providerName,
-          sandboxImage,
-          [],
-          undefined,
-          undefined,
-          login,
-        );
-      else await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
+      await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
       return;
     case 'volume-write':
       await writeMcpFileIntoTaskVolume(taskId, providerName, config.path, config.content);
@@ -424,12 +414,9 @@ export async function resolveMcpExtraFiles(
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<McpResolution> {
   const empty: McpResolution = { files: [], extraArgs: [] };
-  const login =
-    providerName === 'codex' && selectedProvider && run?.invocationId
-      ? codexLoginForRun(db, selectedProvider, taskId, run.invocationId, runner)
-      : undefined;
   if (profile === 'none') {
-    await clearVolumeBackedMcp(taskId, providerName, sandboxImage, login);
+    if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
+    await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
     return empty;
   }
   const ragOnly = profile === 'rag_only' || workspaceKind === 'snapshot';
@@ -579,7 +566,11 @@ export async function resolveMcpExtraFiles(
   // rag-only invocations so they reach nothing but RAG.
   const userServers = surface.userServers;
 
-  if (servers.length === 0 && Object.keys(userServers).length === 0) return empty;
+  if (servers.length === 0 && Object.keys(userServers).length === 0) {
+    if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
+    await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
+    return empty;
+  }
 
   // The haive-rag proxy is a bind-mounted script run via `node`; ship it
   // whenever rag is enabled so the MCP server command resolves.
@@ -640,10 +631,33 @@ export async function resolveMcpExtraFiles(
     return empty;
   }
 
-  // Only a `bind` config may become an extra file. Every other delivery mode names a path INSIDE
-  // the CLI's auth-volume mount, where a bind mount is destructive in two ways at once — see the
-  // McpDelivery docs and mergeCliMcpIntoTaskVolume. Each of these writes into the volume instead
-  // and contributes no config file to the invocation.
+  // Codex gets an exact inventory AFTER its private home is copied. Never prepare MCP in
+  // the shared task volume: inherited terminal entries lack our marker, and siblings race.
+  if (providerName === 'codex') {
+    return {
+      files: [
+        codexMcpInventory(resolveStdioMcpServers(servers, userServers), {
+          ...(surface.custom
+            ? {
+                'haive-custom': unwired('codex MCP configuration failed', surface.custom.tools)
+                  .message,
+              }
+            : {}),
+          ...(integrationsFiles !== null
+            ? {
+                'haive-integrations': integrationsUnwired('codex MCP configuration failed').message,
+              }
+            : {}),
+        }),
+        ...serverFiles,
+      ],
+      extraArgs: [],
+      ...serena,
+    };
+  }
+
+  // Other providers keep their existing delivery. A config nested in an auth volume must
+  // be merged there, never shadowed with an MCP-only bind mount.
   switch (config.delivery) {
     case 'volume-merge':
       // Gemini reads MCP servers from the SAME settings.json that holds `selectedAuthType`, so
@@ -661,7 +675,6 @@ export async function resolveMcpExtraFiles(
         resolveStdioMcpServers(servers, userServers),
         undefined,
         diagnostics,
-        login,
       );
       const failed = merged ? [] : diagnostics.failedNames;
       requireWritten(

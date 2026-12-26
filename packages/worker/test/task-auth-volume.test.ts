@@ -1172,12 +1172,9 @@ describe('mergeCliMcpIntoTaskVolume', () => {
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [RAG], runner);
     const script = runner.runCalls[0]!.cmd[2]!;
 
-    // Reads the marker, removes each name, then rewrites the marker with the new set.
-    expect(script).toContain(`< '/home/node/.grok/.haive-mcp-managed'`);
-    expect(script).toContain(`'grok' mcp remove "$name" </dev/null`);
+    expect(script).toContain("mcp remove 'git'");
+    expect(script).toContain('done <');
     expect(script).toContain(`printf '%s\\n' 'haive-rag' > '/home/node/.grok/.haive-mcp-managed'`);
-    // The remove loop must not eat its own stdin — the marker IS the loop's input.
-    expect(script).toMatch(/mcp remove "\$name" <\/dev\/null/);
   });
 
   it('truncates the marker when the surface drops to no servers', async () => {
@@ -1437,15 +1434,15 @@ describe('mergeGeminiMcpIntoSettings', () => {
     expect(runner.runCalls).toHaveLength(2);
   });
 
-  it('reconciles from a marker, so only what Haive wrote is ever removed', async () => {
+  it('removes managed inherited entries, preserving other settings', async () => {
     // The user's own gemini settings are copied into the task volume, `mcpServers` included.
-    // An unmarked entry must survive every merge and every clear.
+    // An unmarked user entry survives unless its name is reserved for a Haive server.
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', servers, runner);
     const script = runner.runCalls[0]!.cmd[2]!;
     expect(script).toContain('.haive-mcp-managed');
-    expect(script).toContain('for (const name of prev) delete merged[name];');
-    expect(script).toContain('Object.assign(merged, servers);');
+    expect(script).toContain('const merged = { ...(cur.mcpServers || {}) };');
+    expect(script).toContain('for (const name of managed) delete merged[name];');
     // The marker is rewritten with THIS set, so the next reconcile knows what to undo.
     expect(script).toContain('fs.writeFileSync(marker,');
 
@@ -1463,7 +1460,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeGeminiMcpIntoSettings('taskgem-0000', {}, runner, { clear: true });
     expect(runner.runCalls).toHaveLength(1);
-    expect(runner.runCalls[0]!.cmd[2]!).toContain('for (const name of prev) delete merged[name];');
+    expect(runner.runCalls[0]!.cmd[2]!).toContain('const merged = { ...(cur.mcpServers || {}) };');
   });
 
   it('an empty no-op does not record an identity that skips a later clear', async () => {
@@ -1976,20 +1973,6 @@ describe('a task copy and the addresses its login was made for', () => {
   });
 });
 
-it('R2.3 coalesces identical Codex MCP preparations with distinct invocation ids', async () => {
-  const taskId = crypto.randomUUID();
-  const runner = makeRunner({ preExistingVolumes: [cliAuthTaskVolumeName(taskId, 'codex', 0)] });
-  const merge = () =>
-    mergeCliMcpIntoTaskVolume(taskId, 'codex', 'image', [], runner, undefined, {
-      taskId,
-      invocationId: crypto.randomUUID(),
-      withLock: async (run) => run(),
-    });
-  await Promise.all([merge(), merge(), merge()]);
-  await merge();
-  expect(runner.runCalls).toHaveLength(1);
-});
-
 it('R2.8 warns once across phases for an unverifiable pre-label copy', async () => {
   const { codexLoginForRun } = await import('../src/sandbox/task-auth-volume.js');
   const taskId = crypto.randomUUID();
@@ -2013,7 +1996,7 @@ it('R2.8 warns once across phases for an unverifiable pre-label copy', async () 
   } as unknown as Database;
   const login = codexLoginForRun(db, provider, taskId, crypto.randomUUID(), runner);
   logged.warn.mockClear();
-  for (const mode of ['mcp', 'refresh', 'mirror'] as const)
+  for (const mode of ['refresh', 'mirror'] as const)
     await login.withLock(async (scope) => expect(scope).toBeUndefined(), mode);
   expect(logged.warn).toHaveBeenCalledOnce();
 });

@@ -27,7 +27,7 @@ and a token one refreshes in a run is not synced back to the login volume:
 The image entrypoint (`restore-claude.sh`) runs before the copy, so a `_haive_saved.json` in the
 volume is no longer restored to `~/.claude.json`.
 
-Haive's helpers (populate, RTK seed, MCP merge, settings preparation) still write the volume, and so
+Haive's helpers (populate, RTK seed, the MCP merge of every CLI but Codex, settings preparation) still write the volume, and so
 does step 01b, whose plugin installs must reach later runs: its container mounts the volume writable
 while it runs third-party plugin code against the repo, so that path can still leave state for the
 task's lifetime. Grok and amp still mount the task volume writable.
@@ -52,8 +52,7 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   flock. Ensure and the harvest mirror can take the task flock alone or under the advisory lock.
   Per-login exclusion during rotation relies on a single worker process, with the boot
   reaper killing the previous worker's helpers.
-  No path takes a login lock while holding a task flock. MCP registration holds only the task
-  flock from mirror through reseed. Before admission the helper reconciles the permanent login and
+  No path takes a login lock while holding a task flock. Before admission the helper reconciles the permanent login and
   task root, reseeds the shared file and reads the access token's JWT `exp`. With five minutes
   or less left the job delays until 60 seconds remain, then takes the locks and checks again.
   A due or expired login gets `codex mcp list` in a private home linked to the shared file.
@@ -76,7 +75,7 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   Admission records an invocation marker on the permanent volume under the same locks.
   Sequential steps and synthesis share one claim covering their combined budgets. Release
   waits up to a minute to publish a rotation; a task copy with no login (a signed-out
-  subscription) has nothing to publish, so release and the mirror after MCP preparation succeed
+  subscription) has nothing to publish, so release succeeds
   without one. The claim records the task that owes publication
   until the mirror succeeds. The next pickup, harvest or release retries before admission.
   It clears the marker only on a verdict about the copy: a missing task copy (with a warning),
@@ -88,9 +87,26 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   Ended or superseded runs and lost containers no longer count. The worker covers the gaps
   before create and between steps. A marker expires after the run budget plus one minute
   per launch even when Docker cannot confirm removal.
-- **Root-side `codex mcp add`.** MEASURED: it refreshes an expiring token. So the MCP registration first
-  mirrors a newer shared token into the root (a failed mirror fails preparation rather than send a spent
-  refresh token), and ensure reseeds after it, before any agent container starts.
+- **Codex MCP servers, per run (T957 U4).** Nothing writes Codex MCP servers into the task root any
+  more: an entry written there, or by the terminal into the permanent login home, reached every later
+  run, including snapshot runs Haive never wires `git` for. Each run instead gets its own inventory
+  (`/haive/codex-mcp.json`, built by the resolver, or `[]` when no server applies: profile `none`, a run
+  with nothing to wire, and every step summary, whose inventory `exec-core.ts` builds), and a
+  prelude in the run's container applies it to the private home before codex starts
+  (`sandbox/codex-mcp.ts`). It removes Haive's reserved names (`managedMcpServerNames()`, every name a
+  Haive surface can register; a test pins it to `HAIVE_MCP_SERVER_NAMES` minus `postgres`, which Haive
+  never writes) and the names in `.haive-mcp-managed`, and keeps every other entry, so a server the
+  user configured stays. MEASURED: `codex mcp list` and `add` refresh an expiring token and `remove`
+  never does, so the prelude runs list and add only for a run the per-login admission above admitted,
+  or one on an API key, which holds no refresh token; an unadmitted run removes the names and appends
+  worker-rendered TOML instead. A failed remove of a reserved name fails the run on both paths, so an
+  inherited `git` never survives; so does any failed remove on the admitted path. A failed add, and on
+  the unadmitted path a failed remove of a name only the marker or the inventory holds, skips that
+  server; a required one (custom tools, integrations) fails the run with its own cause. The prelude
+  runs the run's resolved command (a configured executable path or wrapper), as credential refresh
+  does, within 60 s overall and 15 s per command (`CODEX_MCP_PREPARATION_MS`,
+  `CODEX_MCP_COMMAND_TIMEOUT_MS`). A failed copy exits 97 and a failed prelude 98, and neither falls
+  back from the app server to `codex exec`.
 - **Mirror.** At the end of every codex run, and before sync-back and the reaper's retention check read
   the root, a newer shared `auth.json` is copied into the root: snapshot without dereferencing, regular
   file only, under the same lock ensure takes, temp file and rename, mtime kept. A failed mirror
@@ -1798,9 +1814,11 @@ A declared run also gets the tool names added to its retrieval block at launch (
 available (`HAIVE_LSP_AVAILABLE=1`), so that server's tool text says `LSP + grep`.
 
 A server declared earlier leaves the CLI's task volume on the next run that resolves MCP and fails
-the gate, through the same marker-driven merge as every Haive server. A `step_summary` run skips
-that step and boots what the volume holds, so codex, gemini and antigravity summary runs mount an
-empty `/haive/serena-off`, which the launcher refuses on.
+the gate, through the same reconcile as every Haive server; for Codex, whose task volume no longer
+holds MCP servers, the run's private copy drops it. A
+`step_summary` run skips that step: a codex summary run gets an empty inventory, and gemini and
+antigravity summary runs boot what the volume holds, so all three mount an empty
+`/haive/serena-off`, which the launcher refuses on.
 
 A server that fails to start during a run. A Claude-family run is discarded and re-dispatched (see
 the git MCP server above); every other run keeps its result, and Haive only says what it can read

@@ -15,10 +15,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { runInSandbox } from '../src/sandbox/sandbox-runner.js';
-import {
-  resolveTaskAuthMounts,
-  mergeCliMcpIntoTaskVolume,
-} from '../src/sandbox/task-auth-volume.js';
+import { resolveTaskAuthMounts } from '../src/sandbox/task-auth-volume.js';
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 import * as credentials from '../src/sandbox/codex-credentials.js';
 
@@ -130,16 +127,6 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
         { command: 'codex', args: [], timeoutMs, beforeRun },
         { image: 'test-image', extraMounts: mounts, docker, invocationId },
       );
-    const mcp = () =>
-      mergeCliMcpIntoTaskVolume(
-        taskId,
-        'codex',
-        'test-image',
-        [{ name: 'fixture', command: 'node', args: [] }],
-        docker,
-        undefined,
-        mounts[0]!.codexLogin,
-      );
     return {
       invocationId,
       taskId,
@@ -148,7 +135,6 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
       docker,
       mounts,
       starts,
-      mcp,
       rotate: () => writeFileSync(auth(shared), fresh),
     };
   }
@@ -185,20 +171,16 @@ it('S serializes different tasks of one login before create and publishes an in-
   await b.dispatch();
   expect(b.starts).toEqual([true]);
 });
-it.each(['refresh', 'mcp'])(
-  'S carries %s to a previously seeded task before its next decision',
-  async (mode) => {
-    const f = fixture(-1),
-      a = f.task(),
-      b = f.task();
-    if (mode === 'refresh') await a.dispatch();
-    else await a.mcp();
-    expect(f.rotated()).toBe(true);
-    await b.dispatch();
-    expect(b.starts).toEqual([true]);
-    expect(f.commands()).toBe(mode === 'refresh' ? 'list\n' : 'add\n');
-  },
-);
+it('S carries refresh to a previously seeded task before its next decision', async () => {
+  const f = fixture(-1),
+    a = f.task(),
+    b = f.task();
+  await a.dispatch();
+  expect(f.rotated()).toBe(true);
+  await b.dispatch();
+  expect(b.starts).toEqual([true]);
+  expect(f.commands()).toBe('list\n');
+});
 it('S reseeds a stale task even when a permanent rotation ties its mtime', async () => {
   const f = fixture(-1),
     a = f.task(),
@@ -209,38 +191,17 @@ it('S reseeds a stale task even when a permanent rotation ties its mtime', async
   expect(f.commands()).toBe('list\n');
   expect(b.starts).toEqual([true]);
 });
-it.each(['unreadable', 'due'])(
-  'stops MCP beside an active run when expiry is %s',
-  async (expiry) => {
-    const f = fixture(),
-      a = f.task(),
-      b = f.task();
-    await a.dispatch(async () => {
-      f.active.add(a.invocationId);
-      if (expiry === 'unreadable') {
-        writeFileSync(join(f.login, '..', 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-        await expect(b.mcp()).rejects.toThrow('credential refresh failed');
-      } else {
-        writeFileSync(join(f.login, 'auth.json'), token(50));
-        await expect(b.mcp()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
-      }
-      expect(f.commands()).toBe('');
-      return true;
-    });
-  },
-);
-
 // A signed-out subscription must reach the run, whose login-required failure offers the login,
 // and its release must not report a publication it never owed.
 it.each(['unscoped', 'per-login'])(
-  'prepares MCP and releases a %s subscription whose login holds no auth.json yet',
+  'admits and releases a %s subscription whose login holds no auth.json yet',
   async (kind) => {
     const f = kind === 'per-login' ? guarded() : fixture(),
       a = f.task();
     rmSync(join(f.login, 'auth.json'));
     rmSync(join(a.root, '.haive-cred', 'auth.json'), { force: true });
     rmSync(join(a.root, 'auth.json'), { force: true });
-    // A signed-out `codex mcp add` writes no login, so nothing exists to publish afterwards.
+    // A signed-out `codex` call writes no login, so nothing exists to publish afterwards.
     writeFileSync(
       join(dirname(f.login), 'codex'),
       `#!/bin/sh
@@ -250,7 +211,6 @@ echo "$2" >> "$BASE/calls"
 `,
       { mode: 0o755 },
     );
-    await expect(a.mcp()).resolves.not.toThrow();
     expect(existsSync(join(a.root, 'auth.json'))).toBe(false);
     logged.warn.mockClear();
     await a.dispatch();
@@ -261,13 +221,12 @@ echo "$2" >> "$BASE/calls"
   },
 );
 
-it('S uses only login then task lock order, including MCP and release', async () => {
+it('S uses only login then task lock order, including admission and release', async () => {
   const f = fixture(),
     a = f.task();
   await a.dispatch();
-  await a.mcp();
   const scripts = f.calls.filter((c) => c.user === 'root').map((c) => c.cmd[2]!);
-  expect(scripts.filter((s) => s.includes('exec 8>>'))).toHaveLength(4);
+  expect(scripts.filter((s) => s.includes('exec 8>>'))).toHaveLength(2);
   for (const s of scripts) {
     if (!s.includes('exec 8>>')) {
       expect(s).toMatch(/flock .* 9\b/);
@@ -322,7 +281,7 @@ it('S verifies the current provider and both labels under the same advisory lock
   try {
     await login.withLock(run, 'refresh');
     source = 'elsewhere';
-    await expect(login.withLock(run, 'mcp')).rejects.toThrow('cli_auth_probe_unknown');
+    await expect(login.withLock(run, 'refresh')).rejects.toThrow('cli_auth_probe_unknown');
     expect(run).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledTimes(2);
   } finally {
@@ -426,7 +385,7 @@ it('D3 never blocks a pickup on the login or task flock', async () => {
 });
 
 it.each(['login', 'task'])(
-  'D3 an occupied %s lock defers both launch and MCP without a marker',
+  'D3 an occupied %s lock defers launch without a marker',
   async (which) => {
     const f = fixture(),
       a = f.task();
@@ -447,8 +406,7 @@ it.each(['login', 'task'])(
       return { durationMs: 0, exitCode: code, timedOut: false, stdout: '', stderr: '' };
     });
     await expect(a.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
-    await expect(a.mcp()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
-    expect(opts).toHaveLength(2);
+    expect(opts).toHaveLength(1);
     expect(f.markers()).toEqual([]);
   },
 );
@@ -609,11 +567,10 @@ it('R2.2 uses a gateway key with an existing unlabelled key volume without login
       a.mounts[0]!.codexLogin,
     ),
   ).toBe(false);
-  await a.mcp();
   await a.dispatch();
   expect(a.starts).toHaveLength(1);
   expect(f.acquire).not.toHaveBeenCalled();
-  expect(f.calls.filter((c) => c.user === 'root')).toHaveLength(1);
+  expect(f.calls.filter((c) => c.user === 'root')).toHaveLength(0);
   expect(
     f.calls.flatMap((c) => c.mounts ?? []).every((m) => m.source !== cliAuthScope(f.provider)),
   ).toBe(true);
@@ -633,27 +590,22 @@ it('R2.4 waits briefly for the login and runs far helpers outside the advisory l
     return run(o);
   });
   await credentials.codexLoginBusy(a.mounts[0]!.source, 120000, a.docker, a.mounts[0]!.codexLogin);
-  await a.mcp();
   await a.dispatch(undefined, 120000);
   expect(states).not.toContain(true);
   expect(f.acquire.mock.calls[0]?.[2]).toBe(15000);
 });
-it.each(['refresh', 'mcp'])(
-  'R2.5 isolates %s from the permanent login and publishes with core',
-  async (mode) => {
-    const f = fixture(-1),
-      a = f.task();
-    if (mode === 'refresh') await a.dispatch();
-    else await a.mcp();
-    const helpers = f.calls.filter((c) => c.user === 'root');
-    const cli = helpers.find((c) => c.image === 'test-image')!;
-    expect(cli.mounts?.map((m) => m.source)).toEqual([a.mounts[0]!.source]);
-    const permanent = helpers.filter((c) => c.mounts?.some((m) => m.source === 'permanent'));
-    expect(permanent.length).toBeGreaterThan(0);
-    for (const c of permanent) expect(c.image).toBe(SANDBOX_CORE_IMAGE);
-    expect(f.rotated()).toBe(true);
-  },
-);
+it('R2.5 isolates refresh from the permanent login and publishes with core', async () => {
+  const f = fixture(-1),
+    a = f.task();
+  await a.dispatch();
+  const helpers = f.calls.filter((c) => c.user === 'root');
+  const cli = helpers.find((c) => c.image === 'test-image')!;
+  expect(cli.mounts?.map((m) => m.source)).toEqual([a.mounts[0]!.source]);
+  const permanent = helpers.filter((c) => c.mounts?.some((m) => m.source === 'permanent'));
+  expect(permanent.length).toBeGreaterThan(0);
+  for (const c of permanent) expect(c.image).toBe(SANDBOX_CORE_IMAGE);
+  expect(f.rotated()).toBe(true);
+});
 it('R2.6 keeps a claim live after create when Docker no longer lists the agent', async () => {
   const f = fixture(),
     a = f.task();
@@ -680,7 +632,6 @@ it('R2.7 keeps credential helpers out of agent and task sweeps', async () => {
   const f = fixture(-1),
     a = f.task();
   await a.dispatch();
-  await a.mcp();
   for (const c of f.calls.filter((c) => c.user === 'root')) {
     expect(c.labels?.['haive.credential-helper']).toBe(a.taskId);
     expect(c.labels?.['haive.task.id']).toBeUndefined();
@@ -720,7 +671,6 @@ it('R2.7 aborts a pending login wait before any helper starts', async () => {
 it('R2.8 runs an unverifiable pre-label copy without syncing it back', async () => {
   const f = guarded('subscription', true),
     a = f.task();
-  await a.mcp();
   await a.dispatch(async () => {
     a.rotate();
     return true;
@@ -893,7 +843,7 @@ it('R3.4 leaves an expired pre-label copy for the agent to refresh', async () =>
   expect(f.calls.filter((c) => c.image === 'test-image' && c.user === 'root')).toEqual([]);
 });
 
-it.each(['check', 'mcp'])('R3.4 Stop cancels the %s login wait', async (phase) => {
+it('R3.4 Stop cancels the login check wait', async () => {
   const f = guarded(),
     a = f.task(),
     mount = a.mounts[0]!;
@@ -906,10 +856,7 @@ it.each(['check', 'mcp'])('R3.4 Stop cancels the %s login wait', async (phase) =
     signal?.throwIfAborted();
     return null;
   });
-  const wait =
-    phase === 'check'
-      ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
-      : a.mcp();
+  const wait = credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin);
   await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
   expect(f.acquire.mock.calls[0]?.[3]).toBe(stop.signal);
   expect(watcher.stop).toHaveBeenCalledOnce();
@@ -1285,4 +1232,29 @@ exec ${JSON.stringify(process.execPath)} "$@"
   await expect(drain()).resolves.toBe(true);
   expect(f.markers()).toEqual([]);
   expect(f.rotated()).toBe(true);
+});
+
+it('D6 releases an unadmitted sequential claim and runs its release mirror', async () => {
+  const f = guarded('subscription', true),
+    a = f.task();
+  let beforeRelease = 0;
+  await credentials.withCodexSequence(a.mounts, 2, 200_000, async () => {
+    await a.dispatch();
+    await a.dispatch();
+    expect(
+      await credentials.liveCodexClaims(
+        [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+        async () => [],
+      ),
+    ).toEqual([a.invocationId]);
+    beforeRelease = f.calls.length;
+  });
+  expect(
+    await credentials.liveCodexClaims(
+      [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+      async () => [],
+    ),
+  ).toEqual([]);
+  expect(f.calls.length).toBeGreaterThan(beforeRelease);
+  expect(f.calls.at(-1)?.cmd[2]).toContain('.haive-codex-run-');
 });

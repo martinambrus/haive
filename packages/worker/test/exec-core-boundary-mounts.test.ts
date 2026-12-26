@@ -788,6 +788,10 @@ it('turns haive-serena off for a codex summary run', async () => {
     await executeByKind(db, payload, {} as never, {});
     const [spec] = stubs.runInSandbox.mock.calls[0]!;
     expect(spec.extraFiles).toContainEqual({ containerPath: '/haive/serena-off', content: '' });
+    expect(spec.extraFiles).toContainEqual({
+      containerPath: '/haive/codex-mcp.json',
+      content: '[]',
+    });
     expect(stubs.mcp).not.toHaveBeenCalled();
   } finally {
     provider.name = 'claude-code';

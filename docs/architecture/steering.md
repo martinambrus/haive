@@ -107,7 +107,7 @@ code or wording, only on success results and structural fields; that is also why
 steer is NOT a downgrade, since a steer racing the turn's end is refused the same way. codex exits
 ~0.12 s after stdin EOF when no turn ran but ~5.1 s after an interrupted one, with the image's
 entrypoint and without it. And the MCP surface needs no reconciling: both transports read the same
-`~/.codex/config.toml` that `cli-merge` writes (`initialize` reports `codexHome:
+`~/.codex/config.toml`, which the run's MCP prelude writes in its private home before codex starts (`initialize` reports `codexHome:
 /home/node/.codex`), and `codex exec` runs already expose `codex_apps`. Those servers boot
 asynchronously once `thread/start` has answered — MEASURED on live runs, ~0.3 s for `thread/start`
 and ~5 s from container start to `turn/started` — so they never hold up the handshake the 5-min
