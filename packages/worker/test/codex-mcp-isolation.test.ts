@@ -94,7 +94,7 @@ else {
       const mounts = resolveTaskAuthMounts('codex', 'fixture').map((m) =>
         m.privateCopy ? { ...m, target: home } : m,
       );
-      const seed = expandPrivateCopies(mounts)
+      const seed = expandPrivateCopies(mounts, true)
         .seed.replaceAll('/haive/private-copy/0/.', source + '/.')
         .replaceAll('/haive/codex-mcp.json', file);
       await promisify(execFile)('sh', ['-c', seed], {
@@ -125,7 +125,7 @@ if [ "$2" = list ]; then echo '[{"name":"inherited"}]'; fi
 `,
       { mode: 0o755 },
     );
-    const prelude = codexMcpPrelude(root).replaceAll('/haive/codex-mcp.json', file);
+    const prelude = codexMcpPrelude(root, true).replaceAll('/haive/codex-mcp.json', file);
     const result = spawnSync('sh', ['-c', prelude + 'echo MODEL_STARTED'], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
@@ -134,3 +134,50 @@ if [ "$2" = list ]; then echo '[{"name":"inherited"}]'; fi
     expect(result.stdout).not.toContain('MODEL_STARTED');
   },
 );
+
+it('refuses list and add before login admission', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-admission-'));
+  roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(join(root, 'inventory.json'), '[]');
+  writeFileSync(join(root, 'calls'), '');
+  writeFileSync(join(root, 'bin/codex'), `#!/bin/sh\necho \"$2\" >> '${root}/calls'\necho '[]'\n`, {
+    mode: 0o755,
+  });
+  const prelude = codexMcpPrelude(root).replaceAll(
+    '/haive/codex-mcp.json',
+    join(root, 'inventory.json'),
+  );
+  const result = spawnSync('sh', ['-c', prelude], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+  });
+  expect(readFileSync(join(root, 'calls'), 'utf8')).toBe('');
+  expect(result.stderr).toContain('admission');
+});
+
+it('purges an unadmitted private home from TOML without list or add', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-unadmitted-'));
+  roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(join(root, 'inventory.json'), '[]');
+  writeFileSync(
+    join(root, 'config.toml'),
+    '[mcp_servers.git]\ncommand="git-server"\n[mcp_servers."dotted.name"]\nurl="http://example.invalid"\n',
+  );
+  writeFileSync(
+    join(root, 'bin/codex'),
+    '#!/bin/sh\n[ "$2" = remove ] || exit 44\necho "removed $3"\n',
+    { mode: 0o755 },
+  );
+  const script = codexMcpPrelude(root)
+    .replaceAll('/haive/codex-mcp.json', join(root, 'inventory.json'))
+    .replaceAll('/opt/haive-git-mcp-2026.11.11/venv/bin/python', '/usr/bin/python3');
+  const result = spawnSync('sh', ['-c', script], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+  });
+  expect(result.status).toBe(0);
+  // Native stdout is captured; exit 0 proves that only remove reached the stub.
+  expect(result.stderr).toBe('');
+});

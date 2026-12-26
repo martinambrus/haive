@@ -227,7 +227,10 @@ export interface SandboxRunResult extends DockerRunResult {
  *  the shell that fills the tmpfs before anything else runs. A copy that fails is made once more
  *  into an emptied tmpfs, since a writer (01b's plugin install) can move a file mid-copy and leave
  *  what was already copied behind; a second failure stops the run. The terminals use it too. */
-export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
+export function expandPrivateCopies(
+  mounts: readonly DockerVolumeMount[],
+  codexAdmitted = false,
+): {
   mounts: DockerVolumeMount[];
   seed: string;
 } {
@@ -263,7 +266,7 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
         `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +
         `ln -s /haive/codex-cred/auth.json ${shellQuote(`${m.target}/auth.json`)} && ` +
         `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; ` +
-        codexMcpPrelude(m.target);
+        codexMcpPrelude(m.target, codexAdmitted);
     }
   }
   return { mounts: out, seed };
@@ -333,6 +336,7 @@ export async function runInSandbox(
   const policy = options.networkPolicy ?? null;
 
   let codexClaim: string | undefined;
+  let codexAdmitted = false;
   let wrapperId: string | null = null;
   let wrapperWorkerPath: string | null = null;
   let resolvedCommand = spec.command;
@@ -478,7 +482,6 @@ export async function runInSandbox(
         : null;
 
     const expanded = expandPrivateCopies(mounts);
-    const prelude = expanded.seed + (spec.prelude ?? '');
     const finalMounts = resources
       ? expanded.mounts.map((m) =>
           m.tmpfs && !m.readOnly && m.tmpfsSizeBytes === undefined
@@ -501,9 +504,10 @@ export async function runInSandbox(
         const sequence = mount.codexLogin?.sequence;
         if (sequence?.runner) {
           codexClaim = claim;
+          codexAdmitted = true;
           continue;
         }
-        await refreshCodexCredentials(
+        codexAdmitted = await refreshCodexCredentials(
           mount.source,
           runner,
           {
@@ -522,7 +526,7 @@ export async function runInSandbox(
           claim,
           mount.codexLogin,
         );
-        if (sequence) sequence.runner = runner;
+        if (sequence && codexAdmitted) sequence.runner = runner;
         codexClaim = claim;
       }
     }
@@ -539,6 +543,10 @@ export async function runInSandbox(
         capturedLog: null,
       };
     }
+    // Build the native reconciliation only after admission has completed. API-key homes
+    // carry no subscription login and cannot rotate a shared refresh token.
+    codexAdmitted ||= (options.extraMounts ?? []).some((m) => m.codexLogin?.apiKey);
+    const prelude = expandPrivateCopies(mounts, codexAdmitted).seed + (spec.prelude ?? '');
     const ownedName = resources ? await resources.containers.reserve('cli') : undefined;
     const result = await runner.run({
       image,

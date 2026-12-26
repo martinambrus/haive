@@ -826,7 +826,7 @@ export async function refreshCodexCredentials(
   timeoutMs: number | undefined,
   claim: string,
   login?: CodexLogin,
-): Promise<void> {
+): Promise<boolean> {
   let attempted = false;
   let reserved = false;
   const refresh = async (scope?: CodexScope) => {
@@ -834,7 +834,7 @@ export async function refreshCodexCredentials(
     // credential helper. Only the sandbox uid gets the run's environment.
     options.signal?.throwIfAborted();
     // A pre-label copy without a verified scope cannot publish a rotation.
-    if (login && !scope) return;
+    if (login && !scope) return false;
     attempted = true;
     if (login) heldClaims.add(claim);
     if (scope && login) {
@@ -849,7 +849,7 @@ export async function refreshCodexCredentials(
       );
       reserved = true;
       options.signal?.throwIfAborted();
-      if (verdict === 'skip' || verdict.startsWith('skip ')) return;
+      if (verdict === 'skip' || verdict.startsWith('skip ')) return true;
       if (!verdict.startsWith('rotate ')) throw new Error('Codex credential refresh failed');
     }
     // From here through publication the refresh token may be spent.
@@ -880,10 +880,11 @@ export async function refreshCodexCredentials(
     checkCredentialResult(result);
     if (scope && login) await coreCredentials(runner, volume, scope, login, 'mirror', '');
     options.signal?.throwIfAborted();
+    return true;
   };
   if (!login) return refresh();
   try {
-    await login.withLock(refresh, 'refresh', options.signal);
+    return await login.withLock(refresh, 'refresh', options.signal);
   } catch (error) {
     // Stop can land after the helper rotated or claimed but before Docker
     // reported success. Only a refusal before reservation wrote no claim.
