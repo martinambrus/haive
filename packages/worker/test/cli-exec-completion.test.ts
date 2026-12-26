@@ -1080,6 +1080,18 @@ describe('runner replacement before CLI execution', () => {
     },
   );
 
+  it('blocks the CLI, retryably, when the DDEV config cannot be read', async () => {
+    const { db } = fakeDb({ owed: 'saved' });
+    stubs.classify.mockRejectedValue(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }));
+    stubs.executeByKind.mockResolvedValue(ok);
+    await handleCliExecJob(db, base);
+    expect(stubs.classify).toHaveBeenCalledWith(
+      expect.objectContaining({ strictConfigRead: true }),
+    );
+    expect(stubs.restore).not.toHaveBeenCalled();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  });
+
   it.each(['not DDEV', 'another workspace'])(
     'warns and admits the CLI when Haive cannot address the running database (%s)',
     async (why) => {

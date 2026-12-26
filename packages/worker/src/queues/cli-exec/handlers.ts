@@ -440,6 +440,8 @@ async function restoreBeforeCli(
         logger: log,
         signal,
         throwIfCancelled,
+        // An unreadable config proves nothing about DDEV: retry rather than admit onto the database.
+        strictConfigRead: true,
       });
       throwIfCancelled();
       if (runtime.mode !== 'ddev' || !runtime.repoSubpath) {

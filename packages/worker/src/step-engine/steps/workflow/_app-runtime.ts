@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readTextNoFollow } from '@haive/shared/fs-safe';
+import { isPathContainmentError, readTextNoFollow } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { eq } from 'drizzle-orm';
 import {
@@ -65,6 +65,9 @@ export interface AppRuntimeCtx {
    *  that blocked in the admission gate does not resume and clobber a Stopped step's state
    *  once a slot frees. */
   throwIfCancelled?(): void;
+  /** Throw when the DDEV config exists but cannot be read (EIO, EMFILE, a directory), rather than
+   *  answer "not DDEV". A caller that would otherwise admit work on that answer sets it. */
+  strictConfigRead?: boolean;
   /** Aborts when the task is stopped/cancelled, so the admission gate can drop the wait
    *  immediately instead of holding a scarce slot until its 8-minute timeout. */
   signal?: AbortSignal;
@@ -107,6 +110,21 @@ function ddevConfigRef(workspace: string): { anchor: string; rel: string } {
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
 }
 
+/** A linked config is refused as "not DDEV" in both modes, as 01c and 07c refuse it; only an
+ *  unreadable one throws, and only when strict. */
+async function readDdevConfig(
+  ref: { anchor: string; rel: string },
+  strict: boolean | undefined,
+): Promise<string | null> {
+  if (!strict) return readTextNoFollow(ref.anchor, ref.rel);
+  try {
+    return await readTextNoFollow(ref.anchor, ref.rel, { strict: true });
+  } catch (err) {
+    if (isPathContainmentError(err) && err.reason !== 'invalid-path') return null;
+    throw err;
+  }
+}
+
 /** Classify the task's runtime from persisted state, without starting anything.
  *  DDEV wins whenever the active worktree carries a `.ddev/config.yaml` (mirrors
  *  08a/Gate-2). Otherwise the 01a-app-boot row decides containerized app-runner
@@ -128,7 +146,7 @@ export async function classifyRuntime(ctx: AppRuntimeCtx): Promise<RuntimeSpec> 
   // unreadable or refused answers `null`, and only a config that was READ puts the task in ddev mode.
   // A linked `.ddev/config.yaml` therefore no longer selects that mode, matching 01c and 07c.
   const cfgRef = ws ? ddevConfigRef(ws.workspace) : null;
-  const cfgText = cfgRef ? await readTextNoFollow(cfgRef.anchor, cfgRef.rel) : null;
+  const cfgText = cfgRef ? await readDdevConfig(cfgRef, ctx.strictConfigRead) : null;
   if (ws && cfgText !== null) {
     const text = cfgText;
     return {
