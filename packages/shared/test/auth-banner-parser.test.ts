@@ -363,6 +363,19 @@ describe('extractWrappedUrl on output read in chunks', () => {
   });
 });
 
+describe('cursor-forward escapes', () => {
+  it('bounds a huge cursor-forward count in stripAnsi and preserves ordinary spacing', () => {
+    expect(stripAnsi('a\x1b[999999999Cb')).toBe('a' + ' '.repeat(1000) + 'b');
+    expect(stripAnsi('a\x1b[Cb\x1b[3Cc')).toBe('a b   c');
+    const moves = '\x1b[999999999C'.repeat(4);
+    expect(stripAnsi(moves).length).toBeLessThanOrEqual(moves.length + 1000);
+  });
+
+  it('collapses a huge cursor-forward count in ansiToSpaces', () => {
+    expect(ansiToSpaces('a\x1b[999999999Cb')).toBe('a b');
+  });
+});
+
 describe('escape sequences with intermediate bytes', () => {
   it.each([
     ['ESC ( B', '\x1b(B'],

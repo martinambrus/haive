@@ -152,6 +152,20 @@ describe('ensureDdevWithProgress', () => {
     );
   });
 
+  it('keeps DDEV progress live after a huge cursor-forward count', async () => {
+    vi.useFakeTimers();
+    try {
+      const emitProgress = vi.fn(async () => {});
+      await withDdevProgress({ emitProgress }, 'Starting', async (onLine) => {
+        onLine('\x1b[999999999C ready');
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(emitProgress.mock.calls).toEqual([['Starting 3s — ready']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['\u001b[33m', '\u001b[2K'])(
     'redacts DDEV output and command labels after stripping %j',
     async (escape) => {
