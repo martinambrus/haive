@@ -1627,9 +1627,11 @@ Every write that changes a project-state record file creates a stage folder unde
 
 ### T992 · worktree-alias-sweep "M-A propagates a systemic write failure" assumes one tick finishes inside the 100 ms batch budget
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:40Z · last: 2026-12-26T12:55Z · (in review as PR 1773; test-only fix, session-written) · kind: test-flake · found: PR 1772 CI run 51937972897 (worker 1/2), a PR touching no alias code · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:40Z · last: 2026-12-26T12:55Z · (in review as PR 1773, now two flakes; test-only, session-written) · kind: test-flake · found: PR 1772 CI run 51937972897 (worker 1/2), a PR touching no alias code · priority: P3
 
 `packages/worker/test/worktree-alias-sweep.test.ts` ~:292 builds `new WorktreeAliasSweeper({ next, complete, fail, checkpoint })` with no `maxBatchMs`. The sweeper ends a tick once wall-clock time passes `maxBatchMs`, which defaults to `WORKTREE_ALIAS_BATCH_MS = 100` (`repo/worktree-alias-background.ts` ~:314). On a slow runner the tick ends before the injected `ENOSPC` reaches the catch, so `fail` is never called (`expected "vi.fn()" to be called with arguments`, ~:301). This is the same class as T783, which fixed the DB-test sibling. Fix: give this sweeper an unlimited `maxBatchMs`, and check the file's other sweeper constructions.
+
+2. Also in PR 1773: `_app-runtime-relaunch.test.ts` "marks the static line as a heartbeat so a joining job cannot hide the install" asserted one exact order across two concurrent `ensureAppServing` callers. Under load, the second caller's heartbeat arrived after the relaunch (169-file worker run on PR 1771). It now checks the heartbeats and the install-before-relaunch order separately.
 
 ### T991 · FNF[agy-auto-compact] · Antigravity auto-compact leftovers from PR 1772
 
