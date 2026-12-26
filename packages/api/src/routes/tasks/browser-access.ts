@@ -112,8 +112,8 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
   const { id: taskId } = await requireOwnedTask(c.req.param('id'), c.get('userId'));
   let message: string | null = null;
   try {
-    // Both jobs tick while sharing a cold boot. Only its starter gets DDEV
-    // output and phase lines, so prefer those over either initial heartbeat.
+    // VNC can join a boot started by an access job. Prefer live DDEV
+    // output and app-runner phases over either job's initial heartbeat.
     const jobs = await boundedAdd(() =>
       Promise.all([
         getRuntimeEnsureQueue().getJob(vncJobId(taskId)),

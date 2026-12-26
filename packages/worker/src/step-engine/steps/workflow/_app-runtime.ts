@@ -220,7 +220,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   }
 
   if (spec.mode === 'app-runner' && spec.repoSubpath && spec.envImageTag) {
-    await ctx.emitProgress?.('Ensuring the app-runner is up…');
+    await ctx.emitProgress?.('Ensuring the app-runner is up…', 'heartbeat');
     const handle = await ensureAppRunnerStarted(
       ctx.taskId,
       spec.repoSubpath,

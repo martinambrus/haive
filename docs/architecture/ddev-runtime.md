@@ -44,8 +44,8 @@ line is read when the retry is due, so a failed job's line has cleared by then.
 **Only a VNC ensure starts the desktop.** The bridge requests it on `ensure-<taskId>`.
 The URL and database panels join a waiting or active VNC job. Otherwise they share
 `ensure-access-<taskId>` and skip the desktop, as does rebuild recovery.
-The progress route checks both panel job IDs and prefers the starter's DDEV output
-or phase line over a joiner's heartbeat. A desktop failure still leaves the links available and answers `ok: false`.
+The progress route checks both panel job IDs and prefers live DDEV output or app-runner
+install and launch updates over a joiner's heartbeat. A desktop failure still leaves the links available and answers `ok: false`.
 
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.

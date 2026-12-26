@@ -51,6 +51,15 @@ describe('GET /tasks/:id/runtime-progress', () => {
     expect(h.add).not.toHaveBeenCalled();
   });
 
+  it('shows an app install when VNC joins the access job', async () => {
+    const install = 'Installing dependencies in the runner…';
+    h.getJob.mockImplementation(async (id) => ({
+      progress:
+        id === `ensure-${taskId}` ? { heartbeat: 'Ensuring the app-runner is up…' } : install,
+    }));
+    expect(await read()).toEqual({ status: 200, body: { message: install } });
+  });
+
   it('still shows a heartbeat before there is a phase or output', async () => {
     h.getJob.mockResolvedValue({ progress: { heartbeat } });
     expect(await read()).toEqual({ status: 200, body: { message: heartbeat } });
