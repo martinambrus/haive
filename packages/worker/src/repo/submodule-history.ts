@@ -18,10 +18,14 @@ export async function unretainedSubmoduleHistory(
   const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
   const index = await gitRun(dir, [...prefix, 'ls-files', '--stage', '-z'], env);
   if (index.code !== 0) return 'the submodule index is unreadable';
+  // A conflicted gitlink is listed once per stage (1-3), never at stage 0.
+  const links = new Set<string>();
   for (const entry of index.stdout.trim().split('\0')) {
-    const link = /^160000 ([a-f0-9]{40,64}) 0\t([\s\S]+)$/.exec(entry);
-    if (!link) continue;
-    const child = resolve(dir, link[2]!);
+    const link = /^160000 [a-f0-9]{40,64} [0-3]\t([\s\S]+)$/.exec(entry);
+    if (link) links.add(link[1]!);
+  }
+  for (const path of links) {
+    const child = resolve(dir, path);
     const gitfile = await lstatNoFollow(anchor, relative(anchor, `${child}/.git`), {
       strict: true,
     });

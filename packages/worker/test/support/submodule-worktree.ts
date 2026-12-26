@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { gitTemplate } from './git-template.js';
 
 const exec = promisify(execFile);
 const GIT_ENV = {
@@ -22,22 +22,28 @@ const git = async (dir: string, ...args: string[]) =>
 /** Which commit the worktree's submodule `mod` is left on, and recorded as. */
 export type SubmoduleState = 'unpushed' | 'pushed' | 'tag';
 
+const commit = async (dir: string, body: string) => {
+  await writeFile(path.join(dir, 'a'), body);
+  await git(dir, 'add', 'a');
+  await git(dir, 'commit', '-qm', body);
+};
+const buildSource = async (dir: string) => {
+  await git(dir, 'init', '-q', '-b', 'main');
+  await commit(dir, 'base');
+};
+// The submodule's source repository, built once per test file and copied per test.
+const plainSource = gitTemplate(buildSource);
+const taggedSource = gitTemplate(async (dir) => {
+  await buildSource(dir);
+  await git(dir, 'checkout', '-q', '-b', 'release');
+  await commit(dir, 'release');
+  await git(dir, 'tag', 'v1');
+  await git(dir, 'checkout', '-q', 'main');
+  await git(dir, 'branch', '-q', '-D', 'release');
+});
+
 export async function addWorktreeSubmodule(wt: string, state: SubmoduleState) {
-  const source = await mkdtemp(path.join(tmpdir(), 'wt-submodule-'));
-  const commit = async (dir: string, body: string) => {
-    await writeFile(path.join(dir, 'a'), body);
-    await git(dir, 'add', 'a');
-    await git(dir, 'commit', '-qm', body);
-  };
-  await git(source, 'init', '-q', '-b', 'main');
-  await commit(source, 'base');
-  if (state === 'tag') {
-    await git(source, 'checkout', '-q', '-b', 'release');
-    await commit(source, 'release');
-    await git(source, 'tag', 'v1');
-    await git(source, 'checkout', '-q', 'main');
-    await git(source, 'branch', '-q', '-D', 'release');
-  }
+  const { dir: source } = await (state === 'tag' ? taggedSource : plainSource).copy();
   await git(wt, 'submodule', 'add', '-q', source, 'mod');
   const sub = path.join(wt, 'mod');
   if (state === 'tag') await git(sub, 'checkout', '-q', 'v1');
