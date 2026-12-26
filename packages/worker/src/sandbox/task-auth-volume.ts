@@ -1706,18 +1706,9 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   // Not applied — the volume may exist by the time the next invocation asks.
   if (!(await runner.volumeExists(taskVol))) return false;
 
-  // Embed the MCP servers JSON via a heredoc so any prompt-style content
-  // can't accidentally inject shell. node is in the sandbox image and gives
-  // us atomic JSON merge with parse-error tolerance. The merge itself runs as the
-  // sandbox user (see asSandboxUser) so settings.json is never momentarily root-owned
-  // under a sibling agent that is reading it.
-  const script = `
-set -e
-${SANDBOX_USER_PREFIX_INIT}
-mkdir -p /vol
-${repairOwnership('/vol')}
-cd /vol
-${asSandboxUser('node')} -e '
+  // Quote the complete program as one shell word, including incoming server data.
+  // The merge runs as the sandbox user so settings.json stays readable to sibling agents.
+  const program = `
 const fs = require("fs");
 const path = "/vol/settings.json";
 let cur = {};
@@ -1740,7 +1731,14 @@ Object.assign(merged, servers);
 cur.mcpServers = merged;
 fs.writeFileSync(path, JSON.stringify(cur, null, 2));
 fs.writeFileSync(marker, Object.keys(servers).join("\\n"));
-'
+`;
+  const script = `
+set -e
+${SANDBOX_USER_PREFIX_INIT}
+mkdir -p /vol
+${repairOwnership('/vol')}
+cd /vol
+${asSandboxUser('node')} -e ${shellQuote(program)}
 chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
 `;
 
