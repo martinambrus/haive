@@ -309,6 +309,16 @@ describe('the ensure job reports runtime progress on the job', () => {
     return run({ name: 'ensure-runtime', data: payload, updateProgress });
   }
 
+  it('marks a heartbeat so a sibling job with live progress takes precedence', async () => {
+    const updateProgress = vi.fn();
+    h.ensure.mockImplementationOnce(async ({ emitProgress }) => {
+      await emitProgress('Starting containers…', 'heartbeat');
+      return null;
+    });
+    await runner()({ name: 'ensure-runtime', data: payload, updateProgress });
+    expect(updateProgress).toHaveBeenCalledWith({ heartbeat: 'Starting containers…' });
+  });
+
   it('writes the progress line to the job', async () => {
     const updateProgress = vi.fn(async () => {});
     await expect(runEnsure(updateProgress)).resolves.toMatchObject({ ok: false });

@@ -58,7 +58,7 @@ export interface AppRuntimeCtx {
   taskId: string;
   repoPath: string;
   logger: Pick<typeof logger, 'info' | 'warn' | 'error' | 'debug'>;
-  emitProgress?(message: string): Promise<void>;
+  emitProgress?(message: string, kind?: 'heartbeat'): Promise<void>;
   /** Throws TaskCancelledError when the task was stopped/cancelled. A StepContext supplies
    *  it directly; a non-step caller (runtime-ensure job) omits it. Threaded so a bring-up
    *  that blocked in the admission gate does not resume and clobber a Stopped step's state
@@ -312,20 +312,27 @@ export async function withDdevProgress<T>(
   const startedAt = Date.now();
   let lastLine = opts.initialLine ?? '';
   let headline = label;
+  let hasOutput = false;
   const write = () => {
     const secs = Math.round((Date.now() - startedAt) / 1000);
     const tail = lastLine ? ` — ${lastLine}` : '';
-    void ctx.emitProgress?.(`${headline} ${secs}s${tail}`.slice(0, 200));
+    const message = `${headline} ${secs}s${tail}`.slice(0, 200);
+    if (hasOutput) void ctx.emitProgress?.(message);
+    else void ctx.emitProgress?.(message, 'heartbeat');
   };
   const heartbeat = ctx.emitProgress ? setInterval(write, 2500) : null;
   try {
     return await run(
       (line) => {
         const clean = stripAnsi(line).trim();
-        if (clean) lastLine = clean.slice(0, 140);
+        if (clean) {
+          hasOutput = true;
+          lastLine = clean.slice(0, 140);
+        }
       },
       // A phase line becomes the headline, so later output cannot overwrite it.
       (line) => {
+        hasOutput = true;
         headline = stripAnsi(line).trim();
         lastLine = '';
         write();

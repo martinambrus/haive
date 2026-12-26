@@ -39,12 +39,21 @@ describe('GET /tasks/:id/runtime-progress', () => {
     expect(h.add).not.toHaveBeenCalled();
   });
 
-  it('reads access progress even when a joining VNC job has no line', async () => {
+  const heartbeat = 'Ensuring the DDEV environment is up… 5s — starting containers…';
+  it.each([
+    ['ensure-access', 'Ensuring the DDEV environment is up… 8s — Creating web container'],
+    ['ensure', 'Saving the database… 5s'],
+  ])('prefers the live line from %s over the other job’s heartbeat', async (starter, line) => {
     h.getJob.mockImplementation(async (id) => ({
-      progress: id === `ensure-access-${taskId}` ? 'Starting DDEV' : 0,
+      progress: id === `${starter}-${taskId}` ? line : { heartbeat },
     }));
-    expect(await read()).toEqual({ status: 200, body: { message: 'Starting DDEV' } });
+    expect(await read()).toEqual({ status: 200, body: { message: line } });
     expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it('still shows a heartbeat before there is a phase or output', async () => {
+    h.getJob.mockResolvedValue({ progress: { heartbeat } });
+    expect(await read()).toEqual({ status: 200, body: { message: heartbeat } });
   });
 
   it.each([

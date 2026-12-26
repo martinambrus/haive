@@ -22,7 +22,7 @@ ordinary Stop keeps its imported database as before.
 **The status line of a start.** Haive's own phase lines (saving, recreating) lead the line
 and DDEV's output follows them. The Browser tab's ensure job publishes that line as BullMQ job
 progress, read by `GET /tasks/:id/runtime-progress`, since no step owns it. A caller that joins a
-boot another one started receives no lines.
+boot another one started publishes only an elapsed-time heartbeat.
 
 **The access panels are told when no URL can come.** `POST /tasks/:id/access-urls` answers
 `unavailable: 'not-published'` without an ensure job for a task whose `direct_access` is false
@@ -43,8 +43,8 @@ line is read when the retry is due, so a failed job's line has cleared by then.
 
 **Only a VNC ensure starts the desktop.** The bridge requests it on `ensure-<taskId>`.
 The URL and database panels share `ensure-access-<taskId>` and skip the desktop, as does rebuild
-recovery. The progress route checks both panel job IDs because only the job starting a shared
-boot gets progress. A desktop failure still leaves the links available and answers `ok: false`.
+recovery. The progress route checks both panel job IDs and prefers the starter's DDEV output
+or phase line over a joiner's heartbeat. A desktop failure still leaves the links available and answers `ok: false`.
 
 **A changed browser choice must reconcile the runner's immutable published ports.**
 An existing VNC runner cannot gain direct browser ports by changing `tasks.direct_access`.

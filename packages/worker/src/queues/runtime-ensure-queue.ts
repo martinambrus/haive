@@ -387,10 +387,10 @@ export function startRuntimeEnsureWorker(
         }
         const result = await ensureRuntimeForTask(job.data.taskId, {
           needsDesktop: job.data.needsDesktop,
-          emitProgress: async (message) => {
+          emitProgress: async (message, kind) => {
             // Callers discard the promise, so a refused write must not surface as a rejection.
             try {
-              await job.updateProgress(message);
+              await job.updateProgress(kind === 'heartbeat' ? { heartbeat: message } : message);
             } catch (err) {
               log.debug({ taskId: job.data.taskId, err }, 'runtime-ensure progress not written');
             }

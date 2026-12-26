@@ -156,6 +156,7 @@ describe('ensureDdevWithProgress', () => {
     try {
       const emitProgress = vi.fn(async () => {});
       ensureDdevStarted.mockImplementationOnce(async (_task, _subpath, opts) => {
+        await vi.advanceTimersByTimeAsync(2500);
         opts.onPhase?.('Saving the database…');
         opts.onProgress?.('Creating database snapshot...');
         await vi.advanceTimersByTimeAsync(2500);
@@ -165,6 +166,7 @@ describe('ensureDdevWithProgress', () => {
       await ensureDdevWithProgress(Object.assign({}, ctx, { emitProgress }), SUBPATH);
 
       expect(emitProgress.mock.calls).toEqual([
+        [expect.stringContaining('starting containers…'), 'heartbeat'],
         [expect.stringMatching(/^Saving the database… \d+s$/)],
         [expect.stringMatching(/^Saving the database… \d+s — Creating database snapshot\.\.\.$/)],
       ]);

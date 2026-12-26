@@ -105,7 +105,8 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
   const { id: taskId } = await requireOwnedTask(c.req.param('id'), c.get('userId'));
   let message: string | null = null;
   try {
-    // When the two jobs share a cold boot only the one that started it gets progress.
+    // Both jobs tick while sharing a cold boot. Only its starter gets DDEV
+    // output and phase lines, so prefer those over either initial heartbeat.
     const jobs = await boundedAdd(() =>
       Promise.all([
         getRuntimeEnsureQueue().getJob(`ensure-${taskId}`),
@@ -117,6 +118,14 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
       if (typeof progress === 'string' && progress) {
         message = progress.slice(0, 200);
         break;
+      }
+      if (
+        progress &&
+        typeof progress === 'object' &&
+        'heartbeat' in progress &&
+        typeof progress.heartbeat === 'string'
+      ) {
+        message ??= progress.heartbeat.slice(0, 200);
       }
     }
   } catch {
