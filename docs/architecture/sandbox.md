@@ -79,8 +79,9 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   without one. The claim records the task that owes publication
   until the mirror succeeds. The next pickup, harvest or release retries before admission.
   It clears the marker only on a verdict about the copy: a missing task copy (with a warning),
-  or a refused provider row, history or login file (with an error log). A Docker, disk or
-  database fault keeps the marker and holds the run, within the 20-minute limit. Redelivery first settles its previous claim.
+  a refused provider row, history or login file, or a destination-coverage mismatch (with an
+  error log). A Docker, disk or database fault keeps the marker and holds the run. The run
+  fails once the 20-minute limit passes. Redelivery first settles its previous claim.
   Ended or superseded runs and lost containers no longer count. The worker covers the gaps
   before create and between steps. A marker expires after the run budget plus one minute
   per launch even when Docker cannot confirm removal.
