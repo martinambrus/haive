@@ -770,6 +770,26 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
+  it('shows a rename restore hook failure without routing it back to implementation', async () => {
+    await writeConfig('10.4');
+    const hook = "Task failed: Exec command 'setup' in container/service 'db': exit status 1";
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevSafeRename.mockResolvedValueOnce({
+      exitCode: 1,
+      restoreFailed: true,
+      output: 'Database restore failed (exit 1).\n' + hook,
+    });
+    m.ddevFailureMessage.mockImplementationOnce(
+      async (_handle, head, output) => head + ': ' + output,
+    );
+    const route = ddevReconcileStep.fixLoopOnError as (message: string) => boolean;
+    expect(route(hook)).toBe(true);
+    const error = await ddevReconcileStep.apply(ctx, {} as never).catch((err: Error) => err);
+    if (!(error instanceof Error)) throw new Error('Expected rename to fail');
+    expect(error.message).toContain(hook);
+    expect(route(error.message)).toBe(false);
+  });
+
   it('reports the restore failure and gives another rename a fresh snapshot name', async () => {
     await writeConfig('10.4');
     const names = new Set<string>();
@@ -777,7 +797,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
       m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, name) => {
         names.add(name);
-        return { exitCode: 42, output: 'Restore failed. Snapshot in .ddev/db_snapshots/' + name };
+        return {
+          exitCode: 42,
+          restoreFailed: true,
+          output: 'Restore failed. Snapshot in .ddev/db_snapshots/' + name,
+        };
       });
       m.ddevFailureMessage.mockImplementationOnce(
         async (_handle, head, output) => head + ': ' + output,

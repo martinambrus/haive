@@ -794,7 +794,7 @@ async function renameWithRestoreError(code: number, stderr: string) {
   );
   expect(ran('ddev start')).toBe(true);
   expect(ran('ddev snapshot restore saved')).toBe(true);
-  expect(result.exitCode).toBe(code);
+  expect(result).toMatchObject({ exitCode: code, restoreFailed: true });
   expect(result.output).toContain('.ddev/db_snapshots/');
   expect(result.output).toContain('saved');
   expect(result.output).toMatch(

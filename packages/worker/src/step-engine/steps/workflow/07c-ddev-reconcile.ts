@@ -48,6 +48,10 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 // Gated on 01c having booted + recorded a baseline, so add-ddev tasks (01c skipped,
 // 08/08a fresh-boot the new config) and legacy tasks (no baseline) are left alone.
 
+// The fix-loop predicate receives only the message. Keep this marker ahead of
+// project names, restore output and logs, any of which may look like a hook failure.
+const RENAME_RESTORE_PREFIX = 'Database restore incomplete. ';
+
 type DriftKind = 'none' | 'restart' | 'db-migrate' | 'unsupported';
 
 interface ReconcileDetect {
@@ -313,7 +317,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
   //     hook on the `db` service, from `.ddev/scripts/`, hard-failed at round 2 of 5).
   // These are code defects found late, which is exactly what the fix loop is for: hand the log
   // back to the implementer, capped by max_fix_rounds.
-  fixLoopOnError: isDdevAgentFixableFailure,
+  fixLoopOnError: (message) =>
+    !message.startsWith(RENAME_RESTORE_PREFIX) && isDdevAgentFixableFailure(message),
 
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
@@ -625,13 +630,12 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         { initialLine: 'snapshotting + restarting…' },
       );
       if (renamed.exitCode !== 0) {
-        throw new Error(
-          await ddevFailureMessage(
-            handle,
-            `ddev rename ${registeredName} → ${configName} failed`,
-            renamed.output,
-          ),
+        const message = await ddevFailureMessage(
+          handle,
+          `ddev rename ${registeredName} → ${configName} failed`,
+          renamed.output,
         );
+        throw new Error(renamed.restoreFailed ? RENAME_RESTORE_PREFIX + message : message);
       }
       return {
         action: 'restart',

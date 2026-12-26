@@ -2121,7 +2121,7 @@ export async function ddevSafeRename(
   oldName: string,
   snapshotName: string,
   opts: { taskId: string; onLine?: (line: string) => void },
-): Promise<{ exitCode: number; output: string }> {
+): Promise<{ exitCode: number; output: string; restoreFailed?: true }> {
   const snap = await ddevSnapshot(handle, snapshotName);
   const hadSnapshot =
     snap.exitCode === 0 && (await ddevSnapshotWritten(handle, snapshotName)).written === true;
@@ -2167,6 +2167,7 @@ export async function ddevSafeRename(
           : `Database restore failed (exit ${restore.exitCode}). Fix the restore error first.`;
       return {
         exitCode: restore.exitCode,
+        restoreFailed: true,
         output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
       };
     }
