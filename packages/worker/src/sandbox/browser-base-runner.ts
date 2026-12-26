@@ -15,7 +15,7 @@ import {
   type AppRunnerHandle,
 } from './app-runner.js';
 import { activeReplays, removeReplay } from './replay-sweep.js';
-import { tryReserveReplay } from './runtime-admission.js';
+import { ReplayCapacityReadError, tryReserveReplay } from './runtime-admission.js';
 
 const exec = promisify(execFile);
 export class ReplayUnavailable extends Error {}
@@ -98,9 +98,10 @@ export async function withBaseRunner<T>(
       (late) => late?.release(),
       () => {},
     );
+    if (error instanceof ReplayCapacityReadError) throw new ReplayUnavailable(error.message);
     throw error;
   });
-  if (!reservation) throw new ReplayUnavailable('insufficient or unknown runtime capacity');
+  if (!reservation) throw new ReplayUnavailable('insufficient runtime capacity');
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, input.signal]);
   let id: string | undefined;

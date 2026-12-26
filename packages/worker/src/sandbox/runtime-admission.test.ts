@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CONFIG_KEYS, ConfigUnavailableError, configService } from '@haive/shared';
+import { randomUUID } from 'node:crypto';
+import { withBaseRunner } from './browser-base-runner.js';
+import { withReplayDeadline } from '../step-engine/steps/workflow/_browser-base-repro.js';
 import { getRedis } from '../redis.js';
 import {
   ADMISSION_TIMEOUT_MS,
@@ -8,6 +11,7 @@ import {
   acquireRuntimeSlot,
   runtimeAdmission,
   tryReserveReplay,
+  ReplayCapacityReadError,
   runtimeOccupancyMb,
   runtimeAdmissionDecision,
   parseRunnerWeights,
@@ -17,6 +21,11 @@ import {
 
 // docker ps answers nothing and HEXISTS confirms absence; other Redis accounting is unavailable.
 // The gate sees an idle host, so only the config reads steer these tests.
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => {
+  const shared = await original<typeof import('@haive/shared')>();
+  return { ...shared, logger: { ...shared.logger, child: () => ({ warn, info: vi.fn() }) } };
+});
 const listing = vi.hoisted(() => ({ replay: '' }));
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => {
@@ -245,6 +254,37 @@ describe('runtime admission over an unreadable config store', () => {
     vi.restoreAllMocks();
   });
 
+  it('reports a replay capacity read failure separately and logs only its class', async () => {
+    const signal = new AbortController().signal;
+    const run = () =>
+      withReplayDeadline(signal, () =>
+        withBaseRunner(
+          { taskId: randomUUID(), attempt: 'abcdef12', image: 'image', expires: 1234, signal },
+          async () => ({ kind: 'healthy' as const }),
+        ),
+      );
+    vi.mocked(getRedis).mockReturnValue({
+      zrange: vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('private detail'))
+        .mockResolvedValueOnce(['parked']),
+      mget: async () => ['1'],
+    } as never);
+    warn.mockClear();
+    const result = await run();
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ errorClass: 'TypeError' }),
+        expect.any(String),
+      );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private detail');
+    expect(result).toMatchObject({ kind: 'inconclusive', reason: 'runtime capacity read failed' });
+    expect(await run()).toMatchObject({
+      kind: 'inconclusive',
+      reason: 'insufficient runtime capacity',
+    });
+  });
   it('reserves one extra allocation, yields on contention and hands off once to the live runner', async () => {
     maxConcurrent = 1;
     const redis = {
@@ -273,7 +313,9 @@ describe('runtime admission over an unreadable config store', () => {
       listing.replay = '';
       expect(await runtimeOccupancyMb()).toBe(0);
       listing.replay = 'malformed';
-      expect(await tryReserveReplay('t', name, pins)).toBeNull();
+      await expect(tryReserveReplay('t', name, pins)).rejects.toBeInstanceOf(
+        ReplayCapacityReadError,
+      );
       listing.replay = '';
       expect(
         await tryReserveReplay('t', name, async () => ({ memoryLimitMb: Number.MAX_SAFE_INTEGER })),
@@ -281,7 +323,9 @@ describe('runtime admission over an unreadable config store', () => {
       redis.zrange = async () => ['parked'];
       expect(await tryReserveReplay('t', name, pins)).toBeNull();
       mode = 'down';
-      expect(await tryReserveReplay('t', name, pins)).toBeNull();
+      await expect(tryReserveReplay('t', name, pins)).rejects.toBeInstanceOf(
+        ReplayCapacityReadError,
+      );
     } finally {
       one?.release();
       two?.release();
@@ -366,11 +410,9 @@ describe('runtime admission over an unreadable config store', () => {
       hdel: vi.fn(),
     } as never);
     const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
-    expect(await reserve()).toBeNull();
+    await expect(reserve()).rejects.toBeInstanceOf(ReplayCapacityReadError);
     expect(hgetall).toHaveBeenCalledWith('haive:runtime-reserve');
-    const malformed = await reserve();
-    malformed?.release();
-    expect(malformed).toBeNull();
+    await expect(reserve()).rejects.toBeInstanceOf(ReplayCapacityReadError);
     const available = await reserve();
     available?.release();
     expect(available).not.toBeNull();

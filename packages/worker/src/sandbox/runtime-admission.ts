@@ -752,6 +752,9 @@ async function duringNormalAdmission<T>(work: () => Promise<T>): Promise<T> {
 const replayKey = (name: string) => 'replay:' + name;
 const replayReservations = new Map<string, number>();
 
+export class ReplayCapacityReadError extends Error {}
+
+/** A refusal returns null. A failed read must reach the replay as a separate reason. */
 export async function tryReserveReplay(
   taskId: string,
   name: string,
@@ -789,8 +792,10 @@ export async function tryReserveReplay(
         if (waiters.length) void pump();
       },
     };
-  } catch {
-    return null;
+  } catch (error) {
+    const errorClass = error instanceof Error ? error.constructor.name : typeof error;
+    log.warn({ taskId, errorClass }, 'Replay runtime capacity read failed');
+    throw new ReplayCapacityReadError('runtime capacity read failed');
   } finally {
     replayCheck = undefined;
   }
