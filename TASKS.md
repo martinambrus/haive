@@ -1659,7 +1659,7 @@ status: open · item 9 MERGED 2026-12-26T21:48Z as #1802 (`506533de1`; T1005b; i
 
 ### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+8)
 
-status: taken items 6-10 and 11 (except its `ddev-runner.ts` lines, after #1801) as T1006b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T20:15Z · (driving on branch `fix/t1006b-credential-and-relaunch-lows`) · items 1-5 MERGED 2026-12-26T20:14Z as #1794 (`59fe449b0`; one Codex build, two Codex fix rounds plus session fixes for Greptile and CodeQL, three Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · open: items 6-11 (item 7 a minor regression of #1794; next to fix) · last: 2026-12-26T20:14Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
+status: in review (#1804) items 6-10 and 11 (except its `ddev-runner.ts` lines, after #1801) as T1006b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T20:15Z · (driving on branch `fix/t1006b-credential-and-relaunch-lows`) · items 1-5 MERGED 2026-12-26T20:14Z as #1794 (`59fe449b0`; one Codex build, two Codex fix rounds plus session fixes for Greptile and CodeQL, three Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · open: items 6-11 (item 7 a minor regression of #1794; next to fix) · last: 2026-12-26T20:14Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
 
 1. FIXED in #1794. `ensureAppServing` discards `relaunchAppIfDown`'s `false` (`packages/worker/src/step-engine/steps/workflow/_app-runtime.ts` ~:251), so an app that never answered still returns a serving URL, and the access ensure (`packages/worker/src/queues/runtime-ensure-queue.ts` ~:138) reports no boot failure. `runtime-access-queue.ts` ~:332-339 does check the same result. PRE-EXISTING, consequential (the panel says the app is up when it is not).
 2. FIXED in #1794. The live DDEV progress line is only ANSI-stripped and cut to 140 characters, with no credential redaction (`_app-runtime.ts` ~:361). PRE-EXISTING; check whether DDEV output can carry a credential there.
@@ -1672,6 +1672,13 @@ status: taken items 6-10 and 11 (except its `ddev-runner.ts` lines, after #1801)
 9. (same) The 08a health floor can keep a tester's pass for a silent app (`08a-browser-verify.ts` `checkAppHealth` ~:1041-1054); a relaunch that throws something other than `AppDidNotAnswerError` is still recorded as "not probed" in Phase 5 (`08-phase-5-verify.ts` ~:820-822), so Approve can be preselected; the DDEV smoke probes `http://127.0.0.1/` with a 20 s limit. PRE-EXISTING, minor.
 10. (same) A boot record with no port or boot command counts as answering (`_app-runtime.ts` ~:329); runtime-access replacement probes without `anyStatus`, so a 4xx answer leaves the replacement owed (`runtime-access-queue.ts` ~:333). PRE-EXISTING, minor.
 11. (same) Per-line progress redaction cannot cover the body lines of a multiline private key (`_app-runtime.ts` ~:384); desktop start errors keep the last 1000 raw characters (`app-runner.ts` ~:645, `ddev-runner.ts` ~:3489, no credential source found); DDEV command output is cut to 8000 characters before redaction (`ddev-runner.ts` ~:1262, ~:3432). PRE-EXISTING, minor. The `ddev-runner.ts` lines ride with T986 part E; the rest with T1006b.
+
+Leftovers from T1006b (2026-12-26; after #1804 merges):
+
+12. Stream isolation: stdout and stderr from the DDEV runner share one line redactor, so a stderr line can end or extend a block that stdout opened (`sandbox/ddev-runner.ts`; needs `onLine` tagging per stream). PRE-EXISTING, minor.
+13. A `COMPOSER_AUTH` map whose `{` opens on a later line than the assignment is not withheld (`packages/shared/src/credential-scan.ts` `COMPOSER_AUTH_JSON`). PRE-EXISTING, consequential.
+14. Not withheld: `ENV COMPOSER_AUTH ...` (Dockerfile), k8s `- name: COMPOSER_AUTH` / `value:` pairs, `printenv` forms, split quoted words, a second `COMPOSER_AUTH` on the line that closes the first map, and ANSI-C quoting (`$'{\n...'`, as `declare -p` prints it). PRE-EXISTING, minor.
+15. A pretty `bearer` map longer than the 50-line budget shows its later tokens in stored evidence (the limit is shared by progress and evidence). Minor; by design of the budget.
 
 ### T1007 · design · 08a sends an app failure no code change can repair back to implementation, up to the round cap
 
