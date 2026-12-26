@@ -1647,7 +1647,7 @@ status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 re
 
 ### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+2)
 
-status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T19:15Z · last: 2026-12-26T19:15Z · (driving on branch `fix/t1005-runner-name-collisions`) · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3
 
 1. Terminal shell containers are named from 8 characters each of scope, provider and user (`packages/worker/src/terminal/terminal-container.ts` ~:137-145), and are reused or removed by name without comparing `haive.task.id`, which the container carries (~:268-320). Two colliding tasks of one user and provider can attach to, or remove, each other's shell. PRE-EXISTING, consequential (collision odds as T998: about 3e-5 per pair). Fix direction: the T998 guard (full-label check before reuse or removal), fail closed.
 2. A task editor's user-data volume keeps only 12 hex characters of the task id (`packages/shared/src/constants/index.ts` ~:1036-1040, used at `packages/worker/src/sandbox/ide-runner.ts` ~:199,741), so two tasks can share persisted settings and unsaved buffers. PRE-EXISTING, consequential, lower odds than item 1. Fix direction: verify a label on the volume before mounting it, or name new volumes by the full id (an existing volume must keep working).
@@ -1821,7 +1821,7 @@ status: DONE 2026-12-26T04:05Z #1751 (`06dba16ee`, 24 CI pass, Greptile 5/5 and 
 
 ### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+17)
 
-status: open · part C MERGED 2026-12-26T18:09Z as #1788 (`529c9b749`; items 9, 13, 14, 15 and the 07c backup-file check; Greptile's registry-read finding fixed before merge; install: worker restart) · parts A and B merged earlier · open: item 7 (waits for #1786 T998) and items 16-21 · last: 2026-12-26T18:09Z
+status: taken items 17, 18, 19 and 21 as part D · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T19:15Z · last: 2026-12-26T19:15Z · (driving on branch `fix/t986d-ddev-runner-restore`) · then part E (items 16 and 20, 07c) after D merges; item 7 alone after that · part C MERGED 2026-12-26T18:09Z as #1788 (`529c9b749`; items 9, 13, 14, 15 and the 07c backup-file check; Greptile's registry-read finding fixed before merge; install: worker restart) · parts A and B merged earlier · open: item 7 (waits for #1786 T998) and items 16-21 · last: 2026-12-26T18:09Z
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
