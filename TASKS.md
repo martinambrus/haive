@@ -4730,7 +4730,7 @@ All low unless marked.
   - Empty report reads "0 of 0 tasks ran a test command · 0 not run · 0 execution not recorded"; show a dash. NIT.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
-### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+24)
+### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+26)
 
 status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 2026-12-26T18:28Z · (items 9-18 IN REVIEW as PR #1795 since 2026-12-26T18:28Z; two Sonnet xhigh reviews, no HIGH) · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
 
@@ -4757,7 +4757,7 @@ status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 202
 16. A kept marker's warn says only "Codex credential refresh failed", with no exit code, `timedOut` or stderr tail (`codex-credentials.ts` ~:657-690). Minor.
 17. A repeatable failure that is not a refusal keeps the marker with no bound: an oversized or deeply nested task `auth.json` (agent-writable) times the helper out, and every run on that user's login then waits 20 minutes and fails until the task ends (its harvest removes the volume) or the user signs out. One user's own login only. REGRESSION of T984 (before it, the marker cleared), minor.
 18. `docs/architecture/sandbox.md` ~:79-81 names provider row, history and login file as the clearing verdicts, but a destination-coverage mismatch also clears, and it does not say the run fails once the 20-minute limit passes. Minor.
-19. (TASKS_01's T957 U4 review, 2026-12-26) CONSEQUENTIAL under the T984 premise: opening the user's terminal runs native `codex mcp add` on the PERMANENT login home (`packages/worker/src/terminal/terminal-container.ts` ~:811-830). `mcp add` refreshes a due token (T984's probe), so near expiry a terminal open can spend the refresh token beside an admitted task run. PRE-EXISTING. Fix direction: take the per-login claim and lock (or skip the native commands when the token is due) before the terminal's MCP registration; same fix point as item 6.
+19. (TASKS_01's T957 U4 review, 2026-12-26) CONSEQUENTIAL under the T984 premise: opening the user's terminal runs native `codex mcp add` on the PERMANENT login home (`packages/worker/src/terminal/terminal-container.ts` ~:811-830). `mcp add` refreshes a due token (T984's probe), so near expiry a terminal open can spend the refresh token beside an admitted task run. PRE-EXISTING. Fix direction: take the per-login claim and lock (or skip the native commands when the token is due) before the terminal's MCP registration; same fix point as item 6. Re-reported by TASKS_01 2026-12-26: Grok's terminal shell does the same (`terminal-container.ts` ~:228-239), and Codex's `mcp add` refreshes a token within about 60 s of expiry (measured). Alternative fix: write the entries as TOML without running codex.
 20. (same review) The terminal keeps older Haive MCP entries (`git`, dead task tokens) in the permanent codex and grok homes. PRE-EXISTING, minor. (The same inherited-entry leak in the grok and gemini TASK homes is TASKS_01's, in the T957 U4 PR; not here.)
 21. (T994a reviews, 2026-12-26, TASKS_02) A mirror helper killed by the Stop or superseded signal (or its timeout) can leave a token-bearing `.auth-mirror-*` temp file in the permanent login volume; the root sweep (`codex-credentials.ts` ~:172) does not reach it (~:284). REGRESSION of T994a (signal), minor: same volume already holds the token. Fix direction: sweep `$login/.auth-mirror-*` under the login lock.
 22. (same) The open login-wait interval counts wall time that is not login wait (worker downtime, a sleeping host, queue backlog): `defer-job.ts` ~:20-24, `handlers.ts` ~:561. PRE-EXISTING (the old stamp counted all wall time), minor. Fix direction: store the scheduled delay with the stamp and charge at most that plus an allowance.
@@ -4766,6 +4766,8 @@ status: taken items 9-18 only (T994a) · owner: TASKS_02@ACTIVIT21 · since: 202
 25. (same) A database failure in `live()` escapes before the drain and fails pickup (`task-auth-volume.ts` ~:2302). PRE-EXISTING, minor.
 26. (same) A nonzero or timed-out marker listing returns false with no helper diagnostics (`codex-credentials.ts` ~:562). PRE-EXISTING, minor.
 27. (same) Teardown sync-back can bypass the publication size and depth bounds (`task-auth-volume.ts` ~:2706-2737). PRE-EXISTING, minor.
+28. (TASKS_01's T957 U4 review, 2026-12-26) Grok and Gemini step summaries skip MCP resolution and load whatever the task copy holds (`packages/worker/src/queues/cli-exec/exec-core.ts` ~:539-566). PRE-EXISTING, minor.
+29. (same) Grok and Gemini sibling runs share one task-copy MCP config, so a sibling with another tool profile can change a run's servers between that run's preparation and its boot (`packages/worker/src/sandbox/task-auth-volume.ts` ~:1699-1747, ~:1843-1950). PRE-EXISTING, consequential when mixed-profile runs overlap (frequency unmeasured). Fix direction: per-run inventories, as U4 does for Codex.
 
 ## Done
 
