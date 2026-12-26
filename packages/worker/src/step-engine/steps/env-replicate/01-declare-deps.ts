@@ -41,7 +41,12 @@ import {
   decideLegacyLspReplacement,
   isComposedLspSelection,
 } from '../../../lsp/composed-adoption.js';
-import { matchYamlField, parseDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
+import {
+  DDEV_DB_TYPES,
+  matchYamlField,
+  parseDdevConfig,
+  type DdevConfigFields,
+} from '../_ddev-config.js';
 
 /** The CLI of this decision's task default, including the current implicit default. */
 async function taskCliName(
@@ -947,6 +952,15 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
       repoLspServers = repoRow[0]?.lspServers ?? null;
     }
 
+    if (
+      values.containerTool === 'ddev' &&
+      DDEV_DB_TYPES.has(values.databaseKind) &&
+      !values.databaseVersion?.trim() &&
+      !(await readDdevConfig(ctx.repoPath)).present
+    )
+      throw new Error(
+        `Database version (databaseVersion; edit the declared dependencies) is blank: DDEV needs a version for ${values.databaseKind} when Haive writes the DDEV config`,
+      );
     if (values.databaseVersion)
       assertVersionToken(
         values.databaseVersion,
