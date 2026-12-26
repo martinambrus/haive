@@ -62,6 +62,11 @@ async function resolveTaskRepo(
   return repoPath ? { repositoryId: task.repositoryId, repoPath } : null;
 }
 
+// Keep one BullMQ slot available for reads, even across different tasks.
+// Waiting here for a restart permit would itself occupy the last slot.
+const CONTROL_CONCURRENCY = 3;
+let activeRestarts = 0;
+
 /** Run one ddev-control action against the task's runner. Read actions (status/logs)
  *  use a handle to the already-running runner (no boot); restart runs `ddev restart` in
  *  place and, when that fails, recovers with ensureDdevStarted (a warm start or a cold boot,
@@ -69,6 +74,14 @@ async function resolveTaskRepo(
  *  failure. Never throws — a failure is returned as { ok:false, error } so the api relays
  *  it to the agent. */
 export async function runDdevControl(payload: DdevControlPayload): Promise<DdevControlResult> {
+  const restart = payload.action === 'restart';
+  if (restart && activeRestarts >= CONTROL_CONCURRENCY - 1)
+    return {
+      ok: false,
+      output: '',
+      error: 'DDEV restart capacity is full. Retry in a few minutes.',
+    };
+  if (restart) activeRestarts++;
   try {
     const db = getDb();
     const repo = await resolveTaskRepo(db, payload.taskId);
@@ -181,6 +194,8 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     const message = safeErrorMessage(err);
     log.warn({ taskId: payload.taskId, action: payload.action, err }, 'ddev-control failed');
     return { ok: false, output: '', error: message };
+  } finally {
+    if (restart) activeRestarts--;
   }
 }
 
@@ -193,7 +208,7 @@ export function startDdevControlWorker(): Worker<DdevControlPayload, DdevControl
       }
       return runDdevControl(job.data);
     }),
-    { connection: getBullRedis(), concurrency: 3 },
+    { connection: getBullRedis(), concurrency: CONTROL_CONCURRENCY },
   );
   worker.on('failed', (job, err) => {
     log.warn(

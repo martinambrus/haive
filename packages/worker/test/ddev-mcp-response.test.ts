@@ -19,6 +19,12 @@ const relayResult = new Function(
 
 const actions = ['status', 'logs', 'restart'];
 
+it('uses a restart deadline above the API wait and within the fetch headers budget', () => {
+  const limit = Number(/action === 'restart' \? (\d+) :/.exec(DDEV_MCP_SERVER_JS)?.[1]);
+  expect(limit).toBeGreaterThan(244_000);
+  expect(limit).toBeLessThanOrEqual(300_000);
+});
+
 describe('relayResult, the answer the agent is shown', () => {
   it('is the source the standalone script embeds, once', () => {
     expect(DDEV_MCP_SERVER_JS.split(DDEV_RELAY_RESULT_JS)).toHaveLength(2);

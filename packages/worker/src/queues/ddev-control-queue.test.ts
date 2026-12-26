@@ -97,6 +97,29 @@ it.each(['repoReads', 'workspace'] as const)('returns a failure when %s rejects'
   expect(h.exec).not.toHaveBeenCalled();
 });
 
+it('leaves capacity for status and logs while two restarts run and releases it afterwards', async () => {
+  const hold = Promise.withResolvers<void>();
+  h.exec.mockImplementation(async (_handle, action) => {
+    if (action === 'restart') await hold.promise;
+    return { exitCode: 0, output: 'ok' };
+  });
+  const start = () => runDdevControl({ taskId: randomUUID(), action: 'restart' });
+  const first = start();
+  const second = start();
+  const third = start();
+  try {
+    await expect(
+      Promise.race([third, new Promise((resolve) => setImmediate(() => resolve('blocked')))]),
+    ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/retry/i) });
+    for (const action of ['status', 'logs'] as const)
+      await expect(runDdevControl({ taskId, action })).resolves.toMatchObject({ ok: true });
+  } finally {
+    hold.resolve();
+    await Promise.all([first, second, third]);
+  }
+  await expect(start()).resolves.toMatchObject({ ok: true });
+});
+
 describe('ddev-control during runtime replacement', () => {
   function holdReplacement() {
     const release = Promise.withResolvers<void>();
