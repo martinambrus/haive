@@ -1,7 +1,4 @@
-import {
-  ensureCodexCredentials,
-  mirrorCodexCredentials,
-} from './codex-credentials.js';
+import { ensureCodexCredentials, mirrorCodexCredentials } from './codex-credentials.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1859,6 +1856,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     user: 'root',
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  // MCP commands can rotate root auth.json even when an add fails. Reseed before any
+  // agent is allowed to start, and fail preparation if that carry cannot complete.
+  if (providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
   if (result.exitCode !== 0) {
     const failedNames = result.stderr
       .split('\n')

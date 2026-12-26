@@ -13,7 +13,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveTaskAuthMounts, usesPrivateAuthCopy } from '../src/sandbox/task-auth-volume.js';
+import {
+  mergeCliMcpIntoTaskVolume,
+  resolveTaskAuthMounts,
+  usesPrivateAuthCopy,
+} from '../src/sandbox/task-auth-volume.js';
 import { expandPrivateCopies } from '../src/sandbox/sandbox-runner.js';
 import { codexCredentialScript, mirrorCodexCredentials } from '../src/sandbox/codex-credentials.js';
 import type { DockerRunner } from '../src/sandbox/docker-runner.js';
@@ -37,7 +41,10 @@ function fixture() {
   return root;
 }
 function script(mode: 'ensure' | 'mirror', root: string) {
-  return spawnSync('sh', ['-c', codexCredentialScript(mode, root)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` } });
+  return spawnSync('sh', ['-c', codexCredentialScript(mode, root)], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+  });
 }
 
 describe('Codex agent home', () => {
@@ -67,12 +74,18 @@ describe('Codex agent home', () => {
     const root = fixture();
     const source = join(root, 'source');
     const target = join(root, 'home');
-    mkdirSync(source); mkdirSync(target);
+    mkdirSync(source);
+    mkdirSync(target);
     mkdirSync(join(source, '.haive-cred'));
     writeFileSync(join(source, '.haive-cred/poison'), 'unreadable', { mode: 0 });
     writeFileSync(join(source, 'config.toml'), 'settings');
-    const mounts = resolveTaskAuthMounts('codex', 'fixture').map(m => m.privateCopy ? { ...m, target } : m);
-    const seed = expandPrivateCopies(mounts).seed.replaceAll('/haive/private-copy/0/.', source + '/.');
+    const mounts = resolveTaskAuthMounts('codex', 'fixture').map((m) =>
+      m.privateCopy ? { ...m, target } : m,
+    );
+    const seed = expandPrivateCopies(mounts).seed.replaceAll(
+      '/haive/private-copy/0/.',
+      source + '/.',
+    );
     const result = spawnSync('sh', ['-c', seed], { encoding: 'utf8' });
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(join(target, 'config.toml'), 'utf8')).toBe('settings');
@@ -91,7 +104,9 @@ describe('Codex agent home', () => {
     expect(script('ensure', root).status).toBe(0);
     expect(readFileSync(shared, 'utf8')).toBe('first');
     if (process.getuid?.() === 0) {
-      const owned = spawnSync('sh', ['-c', codexCredentialScript('ensure', root)], { encoding: 'utf8' });
+      const owned = spawnSync('sh', ['-c', codexCredentialScript('ensure', root)], {
+        encoding: 'utf8',
+      });
       expect(owned.status).toBe(0);
       expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
     }
@@ -126,7 +141,11 @@ describe('Codex agent home', () => {
     const victim = join(root, 'config.toml');
     writeFileSync(victim, 'unchanged');
     writeFileSync(join(root, 'auth.json'), 'seed');
-    writeFileSync(join(root, 'bin/cp'), `#!/bin/sh\nln -sf '${victim}' '${root}/.haive-cred/auth.json'\nexec /bin/cp "$@"\n`, { mode: 0o755 });
+    writeFileSync(
+      join(root, 'bin/cp'),
+      `#!/bin/sh\nln -sf '${victim}' '${root}/.haive-cred/auth.json'\nexec /bin/cp "$@"\n`,
+      { mode: 0o755 },
+    );
     script('ensure', root);
     expect(readFileSync(victim, 'utf8')).toBe('unchanged');
     expect(codexCredentialScript('ensure')).toContain('chown -h');
@@ -164,17 +183,47 @@ describe('Codex agent home', () => {
       expect(script('mirror', root).status).not.toBe(0);
     }
   });
-  it.each(['link', 'fifo'])('mirror safely snapshots a source swapped to a %s and sweeps killed-helper temps', (kind) => {
-    const root = fixture();
-    mkdirSync(join(root, '.haive-cred'));
-    writeFileSync(join(root, '.haive-cred/auth.json'), 'shared');
-    writeFileSync(join(root, '.auth-mirror-orphan'), 'orphan');
-    const swap = kind === 'link' ? `ln -s /dev/null '${root}/.haive-cred/auth.json'` : `mkfifo '${root}/.haive-cred/auth.json'`;
-    writeFileSync(join(root, 'bin/cp'), `#!/bin/sh\nrm '${root}/.haive-cred/auth.json'\n${swap}\nexec /bin/cp "$@"\n`, { mode: 0o755 });
-    const result = spawnSync('sh', ['-c', codexCredentialScript('mirror', root)], { encoding: 'utf8', timeout: 500, env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` } });
-    expect(result.status).toBe(91);
-    expect(readdirSync(root).filter(n => n.startsWith('.auth-mirror-'))).toEqual([]);
-    expect(codexCredentialScript('mirror')).toContain('flock -x');
+  it.each(['link', 'fifo'])(
+    'mirror safely snapshots a source swapped to a %s and sweeps killed-helper temps',
+    (kind) => {
+      const root = fixture();
+      mkdirSync(join(root, '.haive-cred'));
+      writeFileSync(join(root, '.haive-cred/auth.json'), 'shared');
+      writeFileSync(join(root, '.auth-mirror-orphan'), 'orphan');
+      const swap =
+        kind === 'link'
+          ? `ln -s /dev/null '${root}/.haive-cred/auth.json'`
+          : `mkfifo '${root}/.haive-cred/auth.json'`;
+      writeFileSync(
+        join(root, 'bin/cp'),
+        `#!/bin/sh\nrm '${root}/.haive-cred/auth.json'\n${swap}\nexec /bin/cp "$@"\n`,
+        { mode: 0o755 },
+      );
+      const result = spawnSync('sh', ['-c', codexCredentialScript('mirror', root)], {
+        encoding: 'utf8',
+        timeout: 500,
+        env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+      });
+      expect(result.status).toBe(91);
+      expect(readdirSync(root).filter((n) => n.startsWith('.auth-mirror-'))).toEqual([]);
+      expect(codexCredentialScript('mirror')).toContain('flock -x');
+    },
+  );
+  it('MCP reconciliation reseeds after all root-side Codex commands', async () => {
+    const run = vi
+      .fn()
+      .mockResolvedValue({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false });
+    await mergeCliMcpIntoTaskVolume(
+      'order-fixture',
+      'codex',
+      'test-image',
+      [{ name: 'fixture', command: 'node', args: [] }],
+      { volumeExists: async () => true, run } as unknown as DockerRunner,
+    );
+    const command = run.mock.calls[0]![0].cmd[2] as string;
+    expect(command).toContain("'mcp' 'add'");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]![0].cmd[2]).toContain('.auth-seed-');
   });
   it('mirror failures only warn', async () => {
     const runner = {
