@@ -1686,7 +1686,7 @@ status: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: T1008 d
 
 ### T1011 · FNF[ddev-restore-leftovers] · DDEV restore leftovers from live batch 73, tester E (+1)
 
-status: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: TASKS_01 live batch 73, tester E (main `4e2a2f526`) · kind: fnf · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:45Z · last: 2026-12-26T16:45Z · (driving on branch `fix/t1011-restore-leftovers`) · was: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: TASKS_01 live batch 73, tester E (main `4e2a2f526`) · kind: fnf · priority: P4
 
 1. A stopped DDEV runner does not come back with a plain `docker start`: stale `/run/docker.pid` and `containerd.pid` stop the nested dockerd (`packages/worker/docker/ddev-runner/entrypoint.sh`). Haive's own warm start restored the owed snapshot in the same check, and Rebuild DDEV covers a manual restart. Fix direction: the entrypoint removes stale pid files whose process is gone before starting dockerd. PRE-EXISTING, minor.
 2. `01c1-restore-database` with an uploaded dump parks on a form with no fields, so the person clicks Continue with nothing to choose (`packages/worker/src/step-engine/steps/workflow/01c1-restore-database.ts`). Fix direction: return no form when there is nothing to decide. PRE-EXISTING, minor.
