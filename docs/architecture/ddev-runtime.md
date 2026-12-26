@@ -393,8 +393,8 @@ this guard applies to generated scalar interpolation.
 Repository scans drop non-token runtime/database versions before form defaults while retaining
 the language and database kind, except that Node constraints with a numeric leading dotted
 component retain that major, which a generated DDEV config now writes as `nodejs_version`. The onboarding merge trims first and ignores blank values,
-then applies token checks. Reused runtime/database answers containing non-tokens are blanked so
-form validation uses the current detected defaults. Declaration still checks submitted database
+then applies token checks. Reused non-token runtime versions are blanked for form validation.
+A stale database pin takes the detected version before validation. Declaration still checks submitted database
 and browser pins, including both raw browser picker fields, before any template write. Stored
 unsafe interpolated scalars stop DDEV rendering with the field and a bounded JSON-quoted preview;
 Unicode controls and invisible/bidi characters are escaped as `\uXXXX`. Correct the declared

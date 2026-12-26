@@ -1329,7 +1329,7 @@ export const declareDepsStep: StepDefinition<DeclareDepsDetect, DeclareDepsApply
  *  Only a reused 'none' — the "nothing found" sentinel of either select — is
  *  refreshed from this task's detection. A tool or database kind the user picked
  *  is never overwritten, including when it has since disappeared from the repo.
- *  Non-token versions from older answers are blanked to take safe form defaults.
+ *  Non-token versions from older answers take safe form defaults.
  *  Manual mode never reaches here (reuse is auto-continue-gated) and already shows
  *  the freshly detected values as its form defaults. */
 export function reconcileStaleDeps(
@@ -1337,12 +1337,14 @@ export function reconcileStaleDeps(
   reused: DeclareDepsFormValues,
 ): DeclareDepsFormValues {
   const patch: Partial<DeclareDepsFormValues> = {};
-  // Old answers can carry manifest constraints or Compose substitutions. Blanking
-  // them lets form validation supply this detection's safe defaults before apply.
+  // Blanking old manifest constraints lets validation supply safe runtime defaults.
   for (const { id } of VERSION_FIELDS) {
     if (reused[id] && !isVersionToken(reused[id])) patch[id] = '';
   }
-  if (reused.databaseVersion && !isVersionToken(reused.databaseVersion)) patch.databaseVersion = '';
+  // DDEV checks the raw field before defaulting, so replace a stale Compose pin here.
+  if (reused.databaseVersion && !isVersionToken(reused.databaseVersion)) {
+    patch.databaseVersion = detected.database.version ?? '';
+  }
 
   if (reused.containerTool === 'none' && detected.containerTool !== 'none') {
     patch.containerTool = detected.containerTool;

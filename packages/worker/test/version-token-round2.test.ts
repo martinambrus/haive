@@ -330,6 +330,33 @@ it('omits non-interpolated DDEV fields without refusing legacy data', () => {
   expect(renderDdevConfig({ name: 'safe', nodejsVersion: unsafe })).not.toContain('nodejs_version');
 });
 
+it('auto-continues with the detected DDEV version after replacing a stale database pin', async () => {
+  const repo = await mkdtemp(path.join(os.tmpdir(), 'version-ddev-reuse-'));
+  try {
+    const { ctx } = setup(repo, {
+      containerTool: 'ddev',
+      databaseType: 'postgres',
+      databaseVersion: '16',
+    });
+    const detected = await declareDepsStep.detect!(ctx);
+    expect(detected.needsDdevConfig).toBe(true);
+    const reused = {
+      ...defaults(ctx, detected),
+      containerTool: 'ddev',
+      databaseKind: 'postgres',
+      databaseVersion: '${PG_VERSION:-15}',
+    } as DeclareDepsFormValues;
+    const result = validateFormValues(
+      declareDepsStep.form!(ctx, detected)!,
+      reconcileStaleDeps(detected, reused),
+    );
+    if (!result.success) throw new Error(result.issues.join('; '));
+    expect(result.data).toMatchObject({ databaseVersion: '16' });
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
 it.each(['${PG_VERSION:-15}', '15@sha256:abcdef'])(
   'drops the detected Compose pin %s and repairs reused runtime/database answers before apply',
   async (version) => {
