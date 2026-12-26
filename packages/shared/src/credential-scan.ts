@@ -36,7 +36,7 @@ const AUTH_HEADER =
 // Composer takes credentials as positional arguments. HTTP basic takes a user
 // and password, GitLab also accepts a user and token, the other forms take one token.
 const COMPOSER_AUTH =
-  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:--?[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth)\.[^\s"']+["']?[ \t]+("[^"]*"|'[^']*'|[^\s"';&|]+)(?:[ \t]+["']?([^\s"';&|]+))?/gi;
+  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:-[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth)\.[^\s"']+["']?[ \t]+("[^"]*"|'[^']*'|[^\s"';&|]+)(?:[ \t]+["']?([^\s"';&|]+))?/gi;
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;

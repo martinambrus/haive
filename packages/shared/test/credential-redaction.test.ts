@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -81,9 +82,34 @@ describe('common secret shapes beyond key=value', () => {
   const flagged = (line: string) => scanTextForCredentials('f', line).map((h) => h.line);
   // Built, not literal: secret scanners read `--flag word` in source as a CLI credential.
   const FLAG = '--';
+  it('bounds Composer scanning on a long run of flags without a key', () => {
+    // Isolate synchronous backtracking so a regression cannot hang the test runner.
+    const source = new URL('../src/credential-scan.ts', import.meta.url).href;
+    const cpuMs = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+        import { scanTextForCredentials } from ${JSON.stringify(source)};
+        const line = 'composer config ' + '--aa '.repeat(200) + 'x';
+        const start = process.cpuUsage();
+        const hits = scanTextForCredentials('f', line);
+        const spent = process.cpuUsage(start);
+        if (hits.length) throw new Error('Flags alone are not credentials');
+        process.stdout.write(String((spent.user + spent.system) / 1000));
+      `,
+      ],
+      { timeout: 3000, encoding: 'utf8' },
+    );
+    expect(Number(cpuMs)).toBeLessThan(100);
+  });
+
   it.each([
     ['http-basic', ''],
     ['http-basic', '--global '],
+    ['http-basic', '--global --auth -- '],
+    ['bearer', '-g -a '],
     ['bearer', ''],
     ['gitlab-token', '--global '],
     ['github-oauth', ''],
