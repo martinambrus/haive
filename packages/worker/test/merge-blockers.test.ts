@@ -37,7 +37,8 @@ const template = gitTemplate(async (dir) => {
   await git(dir, ['commit', '-m', 'base']);
   await git(dir, ['switch', '-c', 'incoming']);
   await git(dir, ['rm', 'removed']);
-  for (const name of ['folder', 'victim.txt', 'old.txt', 'a\n\tb\nc'])
+  await ensureDirNoFollow(dir, 'd');
+  for (const name of ['folder', 'victim.txt', 'old.txt', 'a\n\tb\nc', 'd/x'])
     await writeFileNoFollow(dir, name, 'incoming');
   await git(dir, ['add', '-A']);
   await git(dir, ['commit', '-m', 'replace']);
@@ -59,6 +60,14 @@ it.each([
     );
   await expect(failure).rejects.toThrow('uncommitted changes');
   await expect(failure).rejects.toThrow(args[1]!);
+});
+
+it('names a local file that stands where an incoming directory goes', async () => {
+  const { dir, data: tip } = await template.copy();
+  await writeFileNoFollow(dir, 'd', 'mine');
+  const failure = landPlanMerge(dir, tip);
+  await expect.soft(failure).rejects.not.toThrow('some paths could not be listed');
+  await expect(failure).rejects.toThrow(/\(`d`\)/);
 });
 
 it('stops at a crafted newline name even when both apparent entries exist', async () => {

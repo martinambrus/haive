@@ -257,13 +257,21 @@ export async function mergeBlockerPaths(
 ): Promise<ReadonlySet<string>> {
   const paths = new Set<string>();
   const ambiguous = new Set<string>();
+  const addCandidate = (name: string) => {
+    const newline = name.indexOf('\n');
+    if (newline < 0) paths.add(name);
+    else ambiguous.add(name.slice(0, newline));
+  };
   try {
     for (const raw of await differingFrom(dir, before, tip)) {
       const name = utf8Name(raw);
       if (name === null) continue;
-      const newline = name.indexOf('\n');
-      if (newline < 0) paths.add(name);
-      else ambiguous.add(name.slice(0, newline));
+      // Git names the local file or link that stands where an incoming
+      // directory goes, so every parent of a changed path is a candidate too.
+      for (let end = name.indexOf('/'); end > 0; end = name.indexOf('/', end + 1)) {
+        addCandidate(name.slice(0, end));
+      }
+      addCandidate(name);
     }
   } catch {
     return new Set();
