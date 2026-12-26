@@ -90,17 +90,20 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
 - **Codex MCP servers, per run (T957 U4).** Nothing writes Codex MCP servers into the task root any
   more: an entry written there, or by the terminal into the permanent login home, reached every later
   run, including snapshot runs Haive never wires `git` for. Each run instead gets its own inventory
-  (`/haive/codex-mcp.json`, built by the resolver; `[]` for repo-less runs and step summaries), and a
+  (`/haive/codex-mcp.json`, built by the resolver, or `[]` when no server applies: profile `none`, a run
+  with nothing to wire, and every step summary, whose inventory `exec-core.ts` builds), and a
   prelude in the run's container applies it to the private home before codex starts
   (`sandbox/codex-mcp.ts`). It removes Haive's reserved names (`managedMcpServerNames()`, every name a
   Haive surface can register; a test pins it to `HAIVE_MCP_SERVER_NAMES` minus `postgres`, which Haive
   never writes) and the names in `.haive-mcp-managed`, and keeps every other entry, so a server the
   user configured stays. MEASURED: `codex mcp list` and `add` refresh an expiring token and `remove`
-  never does, so the prelude runs list and add only for a run the per-login admission above admitted;
-  an unadmitted run removes the names and appends worker-rendered TOML instead. An optional server
-  whose add or remove fails is skipped; a required one (custom tools, integrations) fails the run with
-  its own cause. A failed copy exits 97 and a failed prelude 98, and neither falls back from the app
-  server to `codex exec`.
+  never does, so the prelude runs list and add only for a run the per-login admission above admitted,
+  or one on an API key, which holds no refresh token; an unadmitted run removes the names and appends
+  worker-rendered TOML instead. A failed remove of a reserved name fails the run on both paths, so an
+  inherited `git` never survives; so does any failed remove on the admitted path. A failed add, and on
+  the unadmitted path a failed remove of a name only the marker or the inventory holds, skips that
+  server; a required one (custom tools, integrations) fails the run with its own cause. A failed copy
+  exits 97 and a failed prelude 98, and neither falls back from the app server to `codex exec`.
 - **Mirror.** At the end of every codex run, and before sync-back and the reaper's retention check read
   the root, a newer shared `auth.json` is copied into the root: snapshot without dereferencing, regular
   file only, under the same lock ensure takes, temp file and rename, mtime kept. A failed mirror
@@ -1795,7 +1798,8 @@ A declared run also gets the tool names added to its retrieval block at launch (
 available (`HAIVE_LSP_AVAILABLE=1`), so that server's tool text says `LSP + grep`.
 
 A server declared earlier leaves the CLI's task volume on the next run that resolves MCP and fails
-the gate, through the same reconcile as every Haive server (for Codex, the run's own inventory). A
+the gate, through the same reconcile as every Haive server; for Codex, whose task volume no longer
+holds MCP servers, the run's private copy drops it. A
 `step_summary` run skips that step: a codex summary run gets an empty inventory, and gemini and
 antigravity summary runs boot what the volume holds, so all three mount an empty
 `/haive/serena-off`, which the launcher refuses on.

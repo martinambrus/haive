@@ -483,7 +483,7 @@ export function codexCredentialScript(
   command = 'codex',
   scope?: CodexScope,
   // Only the owed-publication drain demands a login: its marker says a rotation exists. A
-  // mirror after MCP preparation or at release has nothing to publish for a signed-out login.
+  // mirror at release has nothing to publish for a signed-out login.
   requireLogin = false,
 ): string {
   if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');

@@ -201,7 +201,7 @@ it.each(['unscoped', 'per-login'])(
     rmSync(join(f.login, 'auth.json'));
     rmSync(join(a.root, '.haive-cred', 'auth.json'), { force: true });
     rmSync(join(a.root, 'auth.json'), { force: true });
-    // A signed-out `codex mcp add` writes no login, so nothing exists to publish afterwards.
+    // A signed-out `codex` call writes no login, so nothing exists to publish afterwards.
     writeFileSync(
       join(dirname(f.login), 'codex'),
       `#!/bin/sh

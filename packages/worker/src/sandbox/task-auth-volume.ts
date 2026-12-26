@@ -2351,7 +2351,7 @@ export function codexLoginForRun(
           cancel?.throwIfAborted();
           return create();
         }, cancel);
-      // Pickup and MCP precede the sandbox watcher. A sequence can also
+      // Pickup precedes the sandbox watcher. A sequence can also
       // release after its last sandbox watcher has stopped.
       const watch = !signal && mode !== 'refresh' ? watchSupersededRun(invocationId) : undefined;
       signal ??= watch?.signal;
