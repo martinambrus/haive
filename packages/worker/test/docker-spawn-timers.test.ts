@@ -150,10 +150,15 @@ describe.each(['haive', 'rio'])('cancel container ownership for install %s', (in
   };
   beforeEach(() => vi.stubEnv('HAIVE_INSTALL_ID', install));
 
-  it('leaves DDEV to the dedicated guarded cancellation cleanup', async () => {
-    list([fixture('runner', 'haive.ddev', install)]);
-    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(0);
-    expect(verbs('rm')).toEqual([]);
+  it('removes only the owned DDEV runner and its volume on cancellation', async () => {
+    list([
+      fixture('runner', 'haive.ddev', install),
+      fixture('foreign', 'haive.ddev', 'elsewhere'),
+      fixture('unknown', 'haive.ddev'),
+    ]);
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(1);
+    expect(verbs('rm').map(({ args }) => args)).toEqual([['rm', '-f', '-v', 'runner']]);
+    await expectNoTimerLeft();
   });
 
   it('removes this install’s containers and keeps foreign containers with the same task id', async () => {

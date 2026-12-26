@@ -71,7 +71,7 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: { findFirst: async () => h.task },
+      tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
       taskSteps: { findFirst: async () => undefined },
       taskDatabaseStates: { findFirst: async () => null },
     },

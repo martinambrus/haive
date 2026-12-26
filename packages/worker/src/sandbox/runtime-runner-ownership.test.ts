@@ -9,12 +9,14 @@ vi.mock('./checkout-identity.js', () => ({
   checkoutIdentity: async () => '1:2',
   runnerCheckoutMatches: async () => true,
 }));
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import {
   APP_RUNNER_LABEL,
   IDE_RUNNER_LABEL,
   INSTALL_LABEL,
+  RUNNER_SUBPATH_LABEL,
   configService,
   ideRunnerName,
   ideUserDataVolumeName,
@@ -107,7 +109,22 @@ vi.mock('node:child_process', async (importOriginal) => {
     if (['image', 'exec', 'cp', 'network', 'stop'].includes(args[0]!)) return out();
     throw new Error(`Unexpected docker call: ${args.join(' ')}`);
   };
-  return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: run }) };
+  return {
+    ...actual,
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: run }),
+    spawn: (_command: string, args: string[]) => {
+      h.calls.push(args);
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from('4\n'));
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  };
 });
 vi.mock('../db.js', () => ({
   getDb: () => ({
@@ -365,7 +382,7 @@ it('repository deletion stops a named legacy editor before removing its user-dat
 it.each(['sweep', 'preempt', 'cleanup'])(
   'keeps DDEV with unreadable tables and an owed restore during %s',
   async (mode) => {
-    h.task = terminal;
+    h.task = { ...terminal, status: 'failed', repositoryId: REPO };
     h.restore.mockResolvedValue({ payload: { restored: false, snapshot: null } });
     h.containers.set('protected', container(installId(), mode !== 'sweep'));
     const instance = reaper();
@@ -377,10 +394,41 @@ it.each(['sweep', 'preempt', 'cleanup'])(
 );
 
 it('can preempt an app runner even when the DDEV database is owed a restore', async () => {
-  h.task = terminal;
+  h.task = { ...terminal, status: 'failed', repositoryId: REPO };
   h.restore.mockResolvedValue({ payload: { restored: false, snapshot: 'saved' } });
   h.containers.set('protected', container(installId()));
   h.containers.set('app', container(installId(), true, APP_RUNNER_LABEL));
   await expect(reaper().reclaimOnePreemptible()).resolves.toBe(true);
   expect([...h.containers.keys()]).toEqual(['protected']);
+});
+
+it.each([
+  ['cancelled', REPO, true],
+  ['completed', REPO, true],
+  ['failed', null, true],
+  ['running', REPO, false],
+] as const)(
+  'checks task cleanup with tables, an owed restore and status %s (repository %s)',
+  async (status, repositoryId, discard) => {
+    h.task = { ...terminal, status, repositoryId };
+    h.restore.mockResolvedValue({ payload: { restored: false, snapshot: 'saved' } });
+    const runner = container(installId());
+    runner.labels[RUNNER_SUBPATH_LABEL] = 'user/project';
+    h.containers.set('runner', runner);
+    if (discard) await expect(killTaskDdevRunners(TASK)).resolves.toBe(1);
+    else await expect(killTaskDdevRunners(TASK)).rejects.toThrow(/Rebuild DDEV/);
+    expect(h.containers.has('runner')).toBe(!discard);
+    expect(h.calls.some((args) => args.at(-1)?.includes('information_schema.tables'))).toBe(
+      !discard,
+    );
+  },
+);
+
+it.each(['sweep', 'preempt'])('can %s a cancelled task despite an owed restore', async (mode) => {
+  h.task = { ...terminal, status: 'cancelled', repositoryId: REPO };
+  h.restore.mockResolvedValue({ payload: { restored: false, snapshot: 'saved' } });
+  h.containers.set('ended', container(installId()));
+  if (mode === 'sweep') await expect(reaper().sweep()).resolves.toMatchObject({ reaped: 1 });
+  else await expect(reaper().reclaimOnePreemptible()).resolves.toBe(true);
+  expect(h.containers.has('ended')).toBe(false);
 });

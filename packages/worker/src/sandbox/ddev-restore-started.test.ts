@@ -22,7 +22,10 @@ vi.mock('@haive/shared/fs-safe', async (original) => ({
 }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
-    query: { taskEvents: { findFirst: async () => ({ payload: h.last }) } },
+    query: {
+      tasks: { findFirst: async () => ({ status: 'running', repositoryId: 'repo' }) },
+      taskEvents: { findFirst: async () => ({ payload: h.last }) },
+    },
     insert: () => ({
       values: async (row: { payload: Restore }) => {
         h.last = row.payload;

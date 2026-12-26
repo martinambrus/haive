@@ -1718,33 +1718,39 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
     });
   });
   const ids: string[] = [];
+  const ddevIds: string[] = [];
   for (const line of list.split('\n')) {
     const [id, install, ddev, app, ide] = line.split('\t');
-    // Dedicated DDEV cleanup below checks the database before removing the
-    // runner. A generic rm here would strand its anonymous volume first.
-    if (!id || ddev) continue;
+    if (!id) continue;
     // The task label is daemon-global. Runners need DB proof for a legacy container;
     // CLI sandboxes retain the default install's existing unlabeled compatibility rule.
-    const owned = app || ide ? await ownsTaskRunner(id, install, taskId) : ownsLabelValue(install);
-    if (owned) ids.push(id);
+    const owned =
+      ddev || app || ide ? await ownsTaskRunner(id, install, taskId) : ownsLabelValue(install);
+    if (owned) (ddev ? ddevIds : ids).push(id);
   }
-  if (ids.length === 0) return 0;
-  await new Promise<void>((resolve) => {
-    const child = spawn('docker', ['rm', '-f', ...ids]);
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve();
-    }, 30_000);
-    child.on('close', () => {
-      clearTimeout(timer);
-      resolve();
+  // Cancel discards DDEV. Include its anonymous store here because dedicated cleanup
+  // can only remove volumes for containers that survived this first pass.
+  await Promise.all([remove(ids, false), remove(ddevIds, true)]);
+  return ids.length + ddevIds.length;
+
+  async function remove(targets: string[], volumes: boolean): Promise<void> {
+    if (!targets.length) return;
+    await new Promise<void>((resolve) => {
+      const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve();
+      }, 30_000);
+      child.on('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-  return ids.length;
+  }
 }
 
 async function defaultContainerCleanup(db: Database, taskId: string): Promise<number> {

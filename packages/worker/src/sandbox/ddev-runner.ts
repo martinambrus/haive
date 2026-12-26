@@ -2630,13 +2630,17 @@ function ddevLifecycleBusyError(): Error {
   );
 }
 
-/** A cancelled or completed task never comes back; a failed one can be retried. */
-async function taskHasEnded(taskId: string): Promise<boolean> {
-  const row = await getDb().query.tasks.findFirst({
+/** A failed task can retry. Completion, cancellation and repository deletion discard its runtime. */
+async function taskHasEnded(taskId: string, db = getDb()): Promise<boolean> {
+  const row = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { status: true },
+    columns: { status: true, repositoryId: true },
   });
-  return (TERMINAL_TASK_STATUSES as readonly unknown[]).includes(row?.status);
+  return (
+    !row ||
+    row.repositoryId === null ||
+    (TERMINAL_TASK_STATUSES as readonly string[]).includes(row.status)
+  );
 }
 
 /** Removes the runner by immutable ID, through the guard where there is one. False when kept. */
@@ -3065,14 +3069,14 @@ async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> 
 }
 
 /** A database still owed a restore may hold work done since, unless it provably has no tables.
- *  Removing its runner drops it unsaved, which only Rebuild DDEV, a user's choice, may do. */
+ *  Only Rebuild DDEV may drop it unsaved while the task can still continue. */
 export async function ddevHoldsUnrestoredWork(
   runner: DdevRunnerHandle | string,
   taskId: string,
   db = getDb(),
 ): Promise<boolean> {
   const pending = await pendingDatabaseRestore(db, taskId);
-  if (!pending) return false;
+  if (!pending || (await taskHasEnded(taskId, db))) return false;
   let handle: DdevRunnerHandle;
   if (typeof runner === 'string') {
     // Cleanup has an immutable container ID, sometimes for a different checkout.

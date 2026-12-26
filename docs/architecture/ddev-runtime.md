@@ -149,7 +149,7 @@ restore is kept, ports and all, while it has tables. An unreadable count also ke
 merged configuration explicitly omits the database, in which case the sweep clears the restore
 obligation left by an interrupted boot. While the runner is kept, the sweep leaves its ports alone,
 and an ensure does not replace it for a changed browser choice (for outdated mounts it fails, naming
-**Rebuild DDEV**). Only that rebuild, which the user asks for, discards it.
+**Rebuild DDEV**). While the task can continue, only that rebuild discards it.
 
 Before the removal, the worker records what boots each replacement (the Redis hash
 `haive:runtime-access:owed`). A DDEV replacement is unfinished while its database is owed a restore.
@@ -432,9 +432,13 @@ nested daemon prevented a snapshot.
 The runtime reaper checks DDEV runners inside the activity fence, including exited
 containers. A refusal or a failed check logs a warning. Preemption tries the next eligible
 runner and reports no capacity if none can be taken. Agent preemption targets only CLI
-invocations. The CLI sweep excludes DDEV on the listing that selects its victims. Cancel
-leaves DDEV to task cleanup, which also guards PR wait, completion and repository cleanup.
-A refused cleanup keeps the runner's access snapshots.
+invocations. The CLI sweep excludes DDEV on the listing that selects its victims.
+
+Completing or cancelling the task and deleting its repository each count as explicit
+discard. Task cleanup, repository cleanup and the reaper can then remove the runner and
+its anonymous volume even with an outstanding restore. Cancel includes DDEV in its first
+removal pass. A failed task can still retry, so its database stays protected, as does a
+task's database during PR wait. A refused cleanup keeps the runner's access snapshots.
 
 For MySQL and MariaDB the count covers all visible databases except `information_schema`,
 `mysql`, `performance_schema` and `sys`. An import targeting another database with
