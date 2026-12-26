@@ -3160,22 +3160,33 @@ export function restoreExistingDdevDatabase(
   });
 }
 
-async function requireFreeLifecycleLock(
-  handle: DdevRunnerHandle,
-  signal?: AbortSignal,
-): Promise<void> {
+async function lifecycleLockFree(handle: DdevRunnerHandle, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   try {
     await whileRunnerBusy(handle.container, () =>
       exec(
         'docker',
-        ['exec', '-u', 'ddev', handle.container, 'flock', '-n', DDEV_LIFECYCLE_LOCK, 'true'],
+        [
+          'exec',
+          '-u',
+          'ddev',
+          handle.container,
+          'flock',
+          '-n',
+          '--conflict-exit-code',
+          '75',
+          DDEV_LIFECYCLE_LOCK,
+          'true',
+        ],
         { timeout: 10_000, signal },
       ),
     );
-  } catch {
+    return true;
+  } catch (err) {
     signal?.throwIfAborted();
-    throw ddevLifecycleBusyError();
+    // Docker itself exits 1 for an unavailable runner. Only flock can report contention.
+    if (err instanceof Error && 'code' in err && err.code === 75) throw ddevLifecycleBusyError();
+    return false;
   }
 }
 
@@ -3186,9 +3197,9 @@ async function countAfterRestore(
   handle: DdevRunnerHandle,
   signal?: AbortSignal,
 ): Promise<number | null> {
-  await requireFreeLifecycleLock(handle, signal);
+  if (!(await lifecycleLockFree(handle, signal))) return null;
   const tables = await countDdevTablesUnknownEngine(handle, signal);
-  if (tables !== null) await requireFreeLifecycleLock(handle, signal);
+  if (tables !== null && !(await lifecycleLockFree(handle, signal))) return null;
   signal?.throwIfAborted();
   return tables;
 }

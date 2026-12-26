@@ -59,7 +59,7 @@ beforeEach(() => {
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     const command = args.join(' ');
     if (command.includes('flock -n') && h.locked)
-      throw Object.assign(new Error('busy'), { code: 1 });
+      throw Object.assign(new Error('busy'), { code: 75 });
     if (command.includes('ddev snapshot restore')) {
       h.atDispatch = h.last;
       if (h.failed) throw Object.assign(new Error('failed'), { code: 1 });
@@ -95,7 +95,7 @@ it('settles a started restore with tables only after the runner lock is free', a
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(
     h.exec.mock.calls.some(([, args]) =>
-      args.join(' ').includes('flock -n /tmp/haive-ddev-lifecycle.lock'),
+      args.join(' ').includes('flock -n --conflict-exit-code 75 /tmp/haive-ddev-lifecycle.lock'),
     ),
   ).toBe(true);
   expect(h.last?.restored).toBe(true);
@@ -166,3 +166,14 @@ it('retries an interrupted legacy probe without requiring a nonexistent snapshot
   expect(h.last).toMatchObject({ probe: 'miss', restored: false });
   await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(false);
 });
+
+it.each(['before', 'after'])(
+  'protects without reporting busy on a Docker error %s the count',
+  async (when) => {
+    if (when === 'after') h.exec.mockResolvedValueOnce({ stdout: '', stderr: '' });
+    h.exec.mockRejectedValueOnce(Object.assign(new Error('container stopped'), { code: 1 }));
+    await expect(ddevHoldsUnrestoredWork(handle, 'task')).resolves.toBe(true);
+    expect(h.last).toEqual(started);
+    expect(h.spawn).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+  },
+);

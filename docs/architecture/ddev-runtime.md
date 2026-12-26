@@ -461,8 +461,10 @@ that flag. A known command failure, including a lock timeout, leaves the snapsho
 without the flag. A failed first-boot probe of a speculative name creates no obligation.
 
 CLI pickup, warm start, reuse and the access check probe the runner's lifecycle lock with
-`flock -n` before counting tables and again before acting on a readable count. A busy or
-unreadable lock or an unknown count leaves the attempt pending. With the lock free, zero
+`flock -n` before counting tables and again before acting on a readable count. Only the
+configured conflict exit (75) reports a busy lock. A stopped or missing runner, a Docker
+error or a failed fence makes the count unknown and protects the database. A busy lock
+or unknown count leaves the attempt pending. With the lock free, zero
 tables allow another restore. A positive count after a recorded start is assumed to mean
 the command finished after the worker died. Haive logs and settles it without replay.
 The count cannot distinguish that success from partial data or application writes after
