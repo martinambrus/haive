@@ -1682,7 +1682,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T17:47Z · last: 
 
 ### T1012 · FNF[dev-libs-stamp] · dev-libs build stamp leftovers after T1009 (+2)
 
-status: open · filed: 2026-12-26T17:48Z by TASKS_02@ACTIVIT21 · found: T1009 reviews (PR 1791) · kind: fnf · priority: P4
+status: [parked: diminishing returns] 2026-12-26T18:33Z by TASKS_02@ACTIVIT21: both items need a rare sequence (a hand edit or killed emit plus a revert; host and container builds alternating), are PRE-EXISTING `tsc` behaviour, and item 2's orphan `.sql` in `modules/benchmarks/dist/migrations` is not read in dev (`ensure-schema.ts` `loadMigrations` reads `migrations/` from source under tsx; images build a fresh `dist`). Resume on a measured stale-dist failure or a change to `build-libs.sh` · filed: 2026-12-26T17:48Z by TASKS_02@ACTIVIT21 · found: T1009 reviews (PR 1791) · kind: fnf · priority: P4
 
 1. (T1009 review 2) Incremental `tsc` can still stamp a stale `dist` in rarer paths: a hand edit or deleted output plus a source change before the next run (inputs differ, so `.tsbuildinfo` is kept), or a build killed mid-emit and the source then reverted (`scripts/build-libs.sh`). An external module that keeps its `.tsbuildinfo` outside `dist` is not covered by the full-emit drop. Fix direction: drop `.tsbuildinfo*` whenever the stamp is missing or its `dist` digest differs, and include a package-root `*.tsbuildinfo`. PRE-EXISTING `tsc` behaviour now recorded as verified, minor.
 
