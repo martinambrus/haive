@@ -2,36 +2,13 @@ import { expect, it, vi } from 'vitest';
 import * as locks from '../src/step-engine/merge-dir-claim.js';
 import { configService } from '@haive/shared';
 import { schema } from '@haive/database';
-import { supersedeClaimParks } from '@haive/shared/task-claims';
 import * as merge from '../src/step-engine/git-merge.js';
-import * as projections from '../src/project-state/set-aside.js';
 import {
   LANDING_RECOVERY_BATCH,
   recoverClaimLanding,
   recoverSupersededLandings,
 } from '../src/step-engine/claim-landing-sync.js';
-import { fixture } from './support/claim-landing.js';
-
-async function superseded(status: 'running' | 'failed' | 'cancelled') {
-  const f = await fixture();
-  const handBack = vi
-    .spyOn(merge, 'handBackAfterMove')
-    .mockRejectedValueOnce(new Error('ownership failed'));
-  const sync = vi.spyOn(projections, 'resyncWithKeptMetadata');
-  expect((await f.poll()).status).toBe('held');
-  expect(await f.main()).toBe(f.tip);
-  const park = await f.db.query.taskClaimParks.findFirst();
-  expect(park?.resumeState).toMatchObject({ landingMove: { before: f.base, tip: f.tip } });
-  await f.db.transaction((tx) =>
-    supersedeClaimParks(tx, f.ctx.taskId, [{ id: f.ctx.taskStepId, claimWaitId: park!.id }]),
-  );
-  f.fake.patch(schema.tasks, f.ctx.taskId, { status, orchestrationEpoch: 1 });
-  expect(
-    f.fake.rows(schema.taskSteps).find((row) => row.id === f.ctx.taskStepId)?.claimWaitId,
-  ).toBeNull();
-  expect(await f.db.query.taskClaimParks.findFirst()).toMatchObject({ state: 'superseded' });
-  return { ...f, handBack, sync };
-}
+import { fixture, superseded } from './support/claim-landing.js';
 
 it('recovers the superseded move when Retry reaches the next park without a pin', async () => {
   const f = await superseded('running');
@@ -69,35 +46,6 @@ it.each(['failed', 'cancelled'] as const)(
     expect(await f.db.query.tasks.findFirst()).toMatchObject({ status, orchestrationEpoch: 1 });
   },
 );
-
-it('re-reads the exact pin under the directory lock before handing back', async () => {
-  const f = await superseded('failed');
-  const lock = locks.inMergeDirLock;
-  const [park] = f.fake.rows(schema.taskClaimParks);
-  vi.spyOn(locks, 'inMergeDirLock').mockImplementationOnce((db, dir, work) =>
-    lock(db, dir, (tx) => {
-      f.fake.patch(schema.taskClaimParks, String(park!.id), { resumeState: null });
-      return work(tx);
-    }),
-  );
-  f.handBack.mockClear();
-  await recoverSupersededLandings(f.db);
-  expect(f.handBack).not.toHaveBeenCalled();
-});
-
-it('keeps a replacement journal written during hand-back', async () => {
-  const f = await superseded('failed');
-  const [park] = f.fake.rows(schema.taskClaimParks);
-  const replacement = {
-    ...(park!.resumeState as object),
-    landingMove: { base: 'main', before: f.landed, tip: f.tip },
-  };
-  f.handBack.mockImplementationOnce(async () => {
-    f.fake.patch(schema.taskClaimParks, String(park!.id), { resumeState: replacement });
-  });
-  await recoverSupersededLandings(f.db);
-  expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).toEqual(replacement);
-});
 
 it('recovers a second repository in the same sweep when the first fails', async () => {
   const f = await superseded('failed');

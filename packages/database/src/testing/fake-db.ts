@@ -12,6 +12,7 @@ import { getTableConfig, PgJsonb, PgUUID, PgTable } from 'drizzle-orm/pg-core';
  * wrong folder. It supports exactly the conditions callers build — `and` and `or` of `eq` / `ne` /
  * `gt` / `gte` / `lt` / `lte` / `inArray` / `notInArray` / `isNull` / `isNotNull`, a NULL matching only `isNull`,
  * a jsonb column's key that holds a string (`jsonb_typeof(column -> 'key') = 'string'`),
+ * jsonb equality after removing a nested object member (`column #- '{parent,key}' = value`),
  * a scalar jsonb member extracted as text equal to a string (`column ->> 'key' = value`),
  * and `not(EXISTS (SELECT 1 FROM table WHERE inner_uuid = outer_uuid AND a IS NULL AND b IS NULL))`
  * or the same with `AND (a >= value OR b >= value)` in place of the two IS NULL tests —
@@ -375,6 +376,18 @@ export function createFakeDb<const T extends Record<string, PgTable>>(
       }
       const [col, op, val] = ch;
       const key = is(col, Column) ? keyOf.get(col) : undefined;
+      const omit = /^ #- '\{(\w+),(\w+)\}' = $/.exec(text(op) ?? '');
+      if (ch.length === 3 && key !== undefined && is(col, PgJsonb) && omit && is(val, Param)) {
+        const expected = canonicalJson(val.value);
+        return (row) => {
+          if (row[key] == null || val.value == null) return false;
+          const doc = structuredClone(row[key]) as Record<string, unknown>;
+          const parent = Object.hasOwn(doc, omit[1]!) && doc[omit[1]!];
+          if (parent && typeof parent === 'object' && !Array.isArray(parent))
+            delete (parent as Record<string, unknown>)[omit[2]!];
+          return canonicalJson(doc) === expected;
+        };
+      }
       const textMember = /^ ->> '([^']+)' = $/.exec(text(op) ?? '');
       if (
         ch.length === 3 &&

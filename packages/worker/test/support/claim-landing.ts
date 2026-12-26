@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { afterEach, vi, type Mock, type MockInstance } from 'vitest';
+import { afterEach, expect, vi, type Mock, type MockInstance } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { hardenGitArgs } from '@haive/shared/git-args';
@@ -15,6 +15,9 @@ import { configService } from '@haive/shared';
 import { advanceClaimContinuation } from '../../src/step-engine/task-claim-continuation.js';
 import type { StepContext } from '../../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../../src/step-engine/step-runner.js';
+import { supersedeClaimParks } from '@haive/shared/task-claims';
+import * as merge from '../../src/step-engine/git-merge.js';
+import * as projections from '../../src/project-state/set-aside.js';
 import * as gitPush from '../../src/repo/git-push.js';
 import { fixtureBase, httpOrigin } from './git-http.js';
 import { gitTemplate } from './git-template.js';
@@ -375,4 +378,25 @@ export async function fixture() {
     },
     main: () => git(repoPath, 'rev-parse', 'refs/heads/main'),
   };
+}
+
+export async function superseded(status: 'running' | 'failed' | 'cancelled') {
+  const f = await fixture();
+  const handBack = vi
+    .spyOn(merge, 'handBackAfterMove')
+    .mockRejectedValueOnce(new Error('ownership failed'));
+  const sync = vi.spyOn(projections, 'resyncWithKeptMetadata');
+  expect((await f.poll()).status).toBe('held');
+  expect(await f.main()).toBe(f.tip);
+  const park = await f.db.query.taskClaimParks.findFirst();
+  expect(park?.resumeState).toMatchObject({ landingMove: { before: f.base, tip: f.tip } });
+  await f.db.transaction((tx) =>
+    supersedeClaimParks(tx, f.ctx.taskId, [{ id: f.ctx.taskStepId, claimWaitId: park!.id }]),
+  );
+  f.fake.patch(schema.tasks, f.ctx.taskId, { status, orchestrationEpoch: 1 });
+  expect(
+    f.fake.rows(schema.taskSteps).find((row) => row.id === f.ctx.taskStepId)?.claimWaitId,
+  ).toBeNull();
+  expect(await f.db.query.taskClaimParks.findFirst()).toMatchObject({ state: 'superseded' });
+  return { ...f, handBack, sync };
 }

@@ -456,8 +456,7 @@ export async function recoverSupersededLandings(
       }
       // Record only the park that took the repository cooldown. Commit before
       // recovery so even a failed hand-back moves it behind the other pins.
-      const matches = (journal: Record<string, unknown>) =>
-        and(eq(parks.id, park.id), eq(parks.state, park.state), eq(parks.resumeState, journal));
+      const samePark = and(eq(parks.id, park.id), eq(parks.state, park.state));
       const attempted = {
         ...rest,
         landingMove: { ...landingMove, lastAttemptAt: start },
@@ -465,13 +464,20 @@ export async function recoverSupersededLandings(
       const [stamped] = await db
         .update(parks)
         .set({ resumeState: attempted })
-        .where(matches(original))
+        .where(and(samePark, eq(parks.resumeState, original)))
         .returning({ id: parks.id });
       if (!stamped) {
         held = true;
         continue;
       }
-      const target = matches(attempted);
+      // A contender can stamp this pin and then lose the root claim. Ignore only
+      // its scheduling timestamp for both the locked read and the final clear.
+      const pin = { ...rest, landingMove: { ...landingMove } };
+      delete pin.landingMove.lastAttemptAt;
+      const target = and(
+        samePark,
+        sql`${parks.resumeState} #- '{landingMove,lastAttemptAt}' = ${sql.param(pin, parks.resumeState)}`,
+      );
       const repoPath = await loadRepositoryRoot(db, repositoryId);
       if (
         !repoPath ||

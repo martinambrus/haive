@@ -460,6 +460,21 @@ describe('the fake database', () => {
     expect(matches(null as unknown as Record<string, unknown>)).toBe(0);
   });
 
+  it('omits only the named nested jsonb member without changing the row', () => {
+    const { fake } = setup();
+    const col = schema.tasks.metadata;
+    const matches = fake.compileWhere(
+      schema.tasks,
+      sql`${col} #- '{nested,stamp}' = ${sql.param({ stamp: 1, nested: { value: 2 } }, col)}`,
+    );
+    const metadata = { stamp: 1, nested: { value: 2, stamp: 3 } };
+    expect(matches({ metadata })).toBe(true);
+    expect(metadata.nested.stamp).toBe(3);
+    expect(matches({ metadata: { ...metadata, stamp: 4 } })).toBe(false);
+    expect(matches({ metadata: { stamp: 1, nested: { value: 3 } } })).toBe(false);
+    expect(matches({ metadata: null })).toBe(false);
+  });
+
   it('tells whether a jsonb key holds a string, as jsonb_typeof does, and never of a NULL document', () => {
     const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
     fake.insert(schema.tasks, { id: TASK, userId: USER, type: 'workflow', title: 'task' });

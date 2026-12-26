@@ -184,8 +184,10 @@ NOTHING`), so a later write never changes the outcome.
   directory lock and preserving the park state for Retry. The worker retries these pins
   at boot and every minute, even with claims off or the task ended. Each pass reads at most 100 pins,
   unattempted first, then the oldest attempt, recording `landingMove.lastAttemptAt` on the park that
-  takes the repository cooldown before starting recovery. A new landing poll for
-  the same task also checks them before it continues.
+  takes the repository cooldown before starting recovery. The locked read and the final clear
+  compare the park state and the entire journal except that timestamp, since another attempt
+  can update it before losing the root claim. A new landing poll for the same task also checks
+  these pins before it continues.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
