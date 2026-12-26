@@ -314,6 +314,16 @@ describe('common secret shapes beyond key=value', () => {
     expect(redact('ready')).toBe('ready');
   });
 
+  it.each(['-n', '--global', '-a', '--', '-d /app', '-f auth.json'])(
+    'continues a streamed Composer command immediately after %s',
+    (option) => {
+      const redact = createCredentialLineRedactor();
+      redact('composer config ' + option + '\\');
+      expect(redact(' bearer.host ' + secret()) === CREDENTIAL_WITHHELD).toBe(true);
+      expect(redact('ready')).toBe('ready');
+    },
+  );
+
   it('follows a streamed Composer command split before the credential key', () => {
     const redact = createCredentialLineRedactor();
     redact('composer -n \\');

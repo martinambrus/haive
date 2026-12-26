@@ -164,13 +164,13 @@ function hasComposerAuth(
       command.lastIndex = end;
       let start = end;
       while (text[start] === ' ' || text[start] === '\t') start++;
-      if (start === end) break;
       if (continuation && start === text.length - 1) {
         // At the trailing backslash, the subcommand or key is still to come.
         continuation.prefix =
           'composer ' + (config ? 'config ' : '') + (!options ? '-- ' : expectValue ? '-d ' : '');
         break;
       }
+      if (start === end) break;
       arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;
