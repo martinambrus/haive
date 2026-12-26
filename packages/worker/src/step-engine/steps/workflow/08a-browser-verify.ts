@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { claimReplay, finishReplay, type ReplayResult } from './_browser-base-claim.js';
-import { errorSignature, replayFailure } from './_browser-base-repro.js';
+import { errorIdentifier, replayFailure } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
@@ -546,7 +546,7 @@ function observeNavigation(
   return {
     httpStatus: Number.isInteger(probe.httpStatus) ? probe.httpStatus! : null,
     ...(runtime.mode === 'app-runner'
-      ? { signature: probe.directGet ? errorSignature(probe, runtime.handle.projectDir) : null }
+      ? { identifier: probe.directGet ? errorIdentifier(probe, runtime.handle.projectDir) : null }
       : {}),
     referencesProse: [
       url,
@@ -1408,6 +1408,12 @@ async function applyMcp(
         const status = measured?.observation?.httpStatus ?? tester?.status;
         const original =
           measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
+        // A later tester navigation has no preparation sample. Require a specific
+        // identifier in its report and confirm it independently on the task runner.
+        const identifier = original
+          ? original.identifier
+          : tester &&
+            errorIdentifier({ bodyText: [tester.description, tester.evidence].join('\n') });
         if (
           detected.appRunnerMode &&
           url &&
@@ -1415,7 +1421,7 @@ async function applyMcp(
           status >= 200 &&
           status <= 599 &&
           (!original || original.httpStatus === status) &&
-          (!measured || original?.signature)
+          identifier
         ) {
           result = await replayFailure(
             ctx,
@@ -1423,7 +1429,7 @@ async function applyMcp(
               url,
               status,
               ddevMode: false,
-              signature: original?.signature,
+              identifier,
               isErrorPage: (probe) =>
                 errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !== null,
             },

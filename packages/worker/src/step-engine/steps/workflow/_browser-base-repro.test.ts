@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { TaskCancelledError, StepSupersededError } from '@haive/shared/step';
 import {
+  errorIdentifier,
   errorSignature,
   replayUrl,
   comparePairs,
@@ -15,7 +16,8 @@ const url = origin + '/install?step=1#start';
 const failure = {
   finalUrl: url,
   httpStatus: 503,
-  signature: 'DatabaseException',
+  identifier: 'DatabaseException',
+  signature: 'comparison digest',
   comparison: 1,
   healthy: false,
 };
@@ -81,6 +83,28 @@ describe('browser base reproduction', () => {
     expect(replayUrl(url, origin, origin, 'POST')).toBeNull();
     expect(comparisonCommand(url)).toMatch(/grep .*&& node .* --compare/);
   });
+  it('confirms only status and identifier across render modes before boot', async () => {
+    const original = {
+      url,
+      status: 503,
+      identifier: failure.identifier,
+      signature: 'default digest',
+    };
+    const read = async () => failure;
+    const boot = vi.fn(async () => ({ kind: 'healthy' as const }));
+    expect((await comparePairs(original, read, boot)).kind).toBe('healthy');
+    boot.mockClear();
+    for (const change of [
+      { identifier: 'LogicException' },
+      { identifier: null },
+      { httpStatus: 500 },
+    ]) {
+      expect(
+        (await comparePairs(original, async () => ({ ...failure, ...change }), boot)).kind,
+      ).toBe('inconclusive');
+    }
+    expect(boot).not.toHaveBeenCalled();
+  });
   it('checks both pairs, starting with the task runner, on one base boot', async () => {
     const order: string[] = [];
     const task = async () => {
@@ -92,7 +116,9 @@ describe('browser base reproduction', () => {
       return failure;
     };
     const boot = vi.fn(async (use: (read: typeof base) => Promise<unknown>) => use(base));
-    expect(await comparePairs({ url, status: 503 }, task, boot as never)).toEqual({
+    expect(
+      await comparePairs({ url, status: 503, identifier: failure.identifier }, task, boot as never),
+    ).toEqual({
       kind: 'reproduced',
     });
     expect(order).toEqual(['task', 'base', 'task', 'base']);
@@ -109,7 +135,7 @@ describe('browser base reproduction', () => {
       let i = 0;
       const read = async () => (i++ === index ? { ...failure, ...change } : failure);
       const result = await comparePairs(
-        { url, status: 503, signature: failure.signature },
+        { url, status: 503, identifier: failure.identifier },
         read,
         async (use) => use(read),
       );
@@ -120,13 +146,21 @@ describe('browser base reproduction', () => {
     const ok = { ...failure, httpStatus: 200, healthy: true, signature: null };
     const read = async () => failure;
     expect(
-      (await comparePairs({ url, status: 503 }, read, async (use) => use(async () => ok))).kind,
+      (
+        await comparePairs(
+          { url, status: 503, identifier: failure.identifier },
+          read,
+          async (use) => use(async () => ok),
+        )
+      ).kind,
     ).toBe('healthy');
     let i = 0;
     expect(
       (
-        await comparePairs({ url, status: 503 }, read, async (use) =>
-          use(async () => (i++ ? ok : failure)),
+        await comparePairs(
+          { url, status: 503, identifier: failure.identifier },
+          read,
+          async (use) => use(async () => (i++ ? ok : failure)),
         )
       ).kind,
     ).toBe('inconclusive');
@@ -209,7 +243,13 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       },
     },
   } as never;
-  const input = { url, status: 503, ddevMode: false as const, isErrorPage: () => false };
+  const input = {
+    url,
+    status: 503,
+    identifier: errorIdentifier({ bodyText: 'DatabaseException' })!,
+    ddevMode: false as const,
+    isErrorPage: () => false,
+  };
   try {
     await mkdir(workspace);
     vi.spyOn(runtime, 'classifyRuntime').mockResolvedValue(spec);

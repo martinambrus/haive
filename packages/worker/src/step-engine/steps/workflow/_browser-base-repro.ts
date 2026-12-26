@@ -73,7 +73,7 @@ const exception =
 const fatal = /\b(?:fatal|parse) error:\s+\S.{6,}/i;
 const frame = /\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 
-export function errorSignature(probe: Probe, projectDir?: string) {
+function diagnosticsFor(probe: Probe, projectDir?: string) {
   const lines = [probe.pageTitle, probe.bodyText].join('\n').split(/\r?\n/);
   const diagnostics: string[] = [];
   let needsMessage = false;
@@ -91,19 +91,37 @@ export function errorSignature(probe: Probe, projectDir?: string) {
   }
   const text = diagnostics.join('\n');
   // A generic HTTP error template or identical empty response proves nothing.
-  if (!exception.test(text) && !fatal.test(text) && !frame.test(text)) return null;
+  const identifier =
+    exception.exec(text)?.[0] ??
+    (fatal.test(text) ? text.match(/\b(?:fatal|parse) error/i)?.[0] : undefined) ??
+    text.match(/[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i)?.[0];
+  return { identifier, signature: identifier ? digest(text) : null };
+}
+
+function digest(text: string) {
   return createHash('sha256').update(text).digest('hex');
+}
+
+export function errorSignature(probe: Probe, projectDir?: string) {
+  return diagnosticsFor(probe, projectDir).signature;
+}
+
+// Only this digest crosses from the default, scripted tab to the isolated probe.
+export function errorIdentifier(probe: Probe, projectDir?: string) {
+  const { identifier } = diagnosticsFor(probe, projectDir);
+  return identifier ? digest(identifier) : null;
 }
 
 type Sample = {
   comparison?: number;
   finalUrl?: string;
   httpStatus?: number | null;
+  identifier: string | null;
   signature: string | null;
   healthy: boolean;
 };
 type Read = () => Promise<Sample | null>;
-type Request = { url: string; status: number; signature?: string | null };
+type Request = { url: string; status: number; identifier: string };
 type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
 
 export async function comparePairs(
@@ -120,10 +138,7 @@ export async function comparePairs(
     s.httpStatus === expected.status &&
     !!s.signature &&
     s.signature === first?.signature;
-  if (
-    !matches(first) ||
-    (expected.signature !== undefined && expected.signature !== first?.signature)
-  )
+  if (!matches(first) || !first?.identifier || first.identifier !== expected.identifier)
     return inconclusive('task probe unavailable or original failure not confirmed');
   return boot(async (base) => {
     const a = await base();
@@ -257,9 +272,11 @@ export async function replayFailure(
               page.httpStatus > 599
             )
               return null;
+            const { identifier, signature } = diagnosticsFor(page, handle.projectDir);
             return {
               ...page,
-              signature: errorSignature(page, handle.projectDir),
+              identifier: identifier ? digest(identifier) : null,
+              signature,
               healthy: page.httpStatus < 300 && !input.isErrorPage(page),
             };
           };

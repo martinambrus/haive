@@ -5,7 +5,7 @@ export interface BrowserObservation {
   httpStatus: number | null;
   referencesProse: boolean;
   /** Digest only. A redirect or legacy probe cannot attest to a direct GET. */
-  signature?: string | null;
+  identifier?: string | null;
 }
 
 export type BrowserEnvironmentFailure = NonNullable<

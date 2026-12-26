@@ -1092,7 +1092,11 @@ describe('08a automatic repair for a measured environment failure', () => {
   });
 
   it('consumes the first tester failure before either loop and never boots on retest or Retry', async () => {
-    const d = { ...detect(scan('bootstrap.php')), appRunnerMode: true };
+    const d = {
+      ...detect(scan('bootstrap.php')),
+      appRunnerMode: true,
+      preparation: { httpStatus: 503, identifier: 'a'.repeat(64) },
+    };
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockResolvedValueOnce({
       kind: 'reproduced',
@@ -1145,7 +1149,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(m.replay.mock.calls[0]?.[1]).toMatchObject({
         url: appUrl,
         status: 503,
-        signature: expect.stringMatching(/^[a-f0-9]{64}$/),
+        identifier: expect.stringMatching(/^[a-f0-9]{64}$/),
       });
     } finally {
       nav.mockRestore();
