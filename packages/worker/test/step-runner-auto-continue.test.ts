@@ -8,7 +8,12 @@ vi.mock('../src/step-engine/step-output-contract.js', async (original) => {
 });
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { configService, FIX_LOOP_ACTION_FIELD, type FormSchema } from '@haive/shared';
+import {
+  configService,
+  extractFormDefaults,
+  FIX_LOOP_ACTION_FIELD,
+  type FormSchema,
+} from '@haive/shared';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
@@ -1939,6 +1944,22 @@ describe('08a browser setup presets', () => {
     expect(result.status).toBe('superseded');
     expect(state.taskStepRow.output).toBeNull();
     expect(state.taskRow!.preAnswers).toMatchObject({ [id]: { mode: 'mcp' } });
+  });
+
+  it.each([0, 1])('offers the page just submitted on Retry in round %i', async (round) => {
+    const state = setup({ mode: 'mcp' });
+    if (round) {
+      expect((await run(state, step, { mode: 'mcp', appUrl: base + '/old' })).status).toBe('done');
+      nextRound(state);
+    }
+    const choice = { mode: 'interactive', appUrl: base + '/just-typed?q=2#new' };
+    expect((await run(state, step, choice, { round })).status).toBe('done');
+
+    // Step Retry clears the clicked row in place and holds the form even under auto-continue.
+    state.taskStepRow = { ...freshState().taskStepRow, stepId: id, round, pauseFormOnRetry: true };
+    const retry = await run(state, step, undefined, { round });
+    expect(retry.status).toBe('waiting_form');
+    expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema)).toEqual(choice);
   });
 });
 
