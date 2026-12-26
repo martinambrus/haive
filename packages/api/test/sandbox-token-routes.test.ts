@@ -51,7 +51,7 @@ vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
 
 import { EventEmitter } from 'node:events';
 import { Job, type JobsOptions } from 'bullmq';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
@@ -277,6 +277,21 @@ describe('/ddev', () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toMatchObject({ error: reason });
     expect(h.state).not.toHaveBeenCalled();
+  });
+
+  it('scrubs paths and credentials from a failed restart reason', async () => {
+    const secret = randomBytes(12).toString('hex');
+    const url = new URL('https://example.invalid/repo.git');
+    url.username = 'deploy';
+    url.password = secret;
+    h.wait.mockRejectedValueOnce(
+      new Error(`hook failed in /srv/haive/repos/u/r/.ddev\nclone ${url.href} failed`),
+    );
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(500);
+    const body = JSON.stringify(await res.json());
+    expect(body).not.toContain('/srv/haive/repos');
+    expect(body).not.toContain(secret);
   });
 
   it('does not apply the restart fallback to an expired status wait', async () => {
