@@ -8,11 +8,13 @@ import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import {
+  appRunnerHandleForTask,
   ensureAppRunnerStarted,
   installInRunner,
   launchAppInRunner,
   withAppRunnerTurn,
 } from '../../../sandbox/app-runner.js';
+import { bootFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -501,7 +503,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           if (installCommand) {
             await ctx.emitProgress('Installing dependencies…');
             const ins = await installInRunner(handle, installCommand);
-            installOut = ins.output.slice(-1500);
+            installOut = scrubBootOutput(ins.output, handle.projectDir).slice(-1500);
             if (ins.exitCode !== 0) {
               ctx.logger.warn(
                 { installCommand, exitCode: ins.exitCode },
@@ -529,14 +531,18 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           runtimeContainer: handle.container,
           port,
           installCommand,
-          output: [installOut && `install:\n${installOut}`, `app log:\n${logTail}`]
+          output: [
+            installOut && `install:\n${installOut}`,
+            `app log:\n${scrubBootOutput(logTail, handle.projectDir)}`,
+          ]
             .filter(Boolean)
             .join('\n\n'),
         };
       } catch (err) {
         if (err instanceof TaskCancelledError) throw err;
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
-        const message = err instanceof Error ? err.message : String(err);
+        const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
+        const message = bootFailureReason(err, undefined, projectDir);
         ctx.logger.warn({ err: message }, 'app-runner launch failed');
         return {
           booted: false,
@@ -547,7 +553,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           containerized: true,
           runtimeContainer: null,
           port,
-          output: `app-runner launch failed: ${message}`.slice(0, 2000),
+          output: `app-runner launch failed: ${message}`,
         };
       }
     }

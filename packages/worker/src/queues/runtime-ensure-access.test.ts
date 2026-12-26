@@ -187,7 +187,7 @@ describe('an app that fails to boot', () => {
       failure('the dev server exited with code 1'),
     );
     expect(h.warn).toHaveBeenCalledWith(
-      { taskId: 'task', err },
+      { taskId: 'task', reason: 'the dev server exited with code 1' },
       'runtime-ensure: the app failed to boot',
     );
   });

@@ -5,14 +5,14 @@ import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { redactCredentialText } from '@haive/shared/credential-scan';
-import { boundQueryError, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { bootFailureReason } from '../sandbox/boot-failure.js';
+export { BOOT_FAILURE_REASON_MAX, bootFailureReason } from '../sandbox/boot-failure.js';
+import { boundQueryError } from '@haive/shared/logger';
 import {
   ConfigUnavailableError,
   QUEUE_NAMES,
   RUNTIME_ENSURE_JOB_NAMES,
   logger,
-  stripAnsi,
   type DdevRebuildRefusal,
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
@@ -150,64 +150,12 @@ function isNotABootFailure(err: unknown): boolean {
   );
 }
 
-/** The text a failed boot is explained with: what the thrower chose, else the stderr of an exec
- *  error, whose message is its whole command line, else the message. */
-function bootFailureText(err: unknown): string {
-  const { bootSummary, stderr, cmd } = (err ?? {}) as Record<string, unknown>;
-  if (typeof bootSummary === 'string') return bootSummary;
-  if (typeof stderr === 'string' && stderr.trim()) return stderr;
-  if (typeof cmd === 'string') return 'A command failed or timed out without saying why.';
-  return safeErrorMessage(err);
-}
-
-/** The longest boot failure reason the access panels show, the ellipsis included. */
-export const BOOT_FAILURE_REASON_MAX = 200;
-
-/** One line for the access panels, with no credential or host path in it. */
-export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): string {
-  // Colour codes go first: one touching a path or a credential would hide it from both filters.
-  const redacted = redactCredentialText(stripAnsi(bootFailureText(err)));
-  // A `file://` URL and a `:` in front of a path hide it from the scrubber.
-  const exposed = redacted.replace(/file:\/\//gi, '').replace(/:(?=\/(?!\/))/g, ': ');
-  const clean = scrubErrorPaths(exposed);
-  const line = clean
-    .split('\n')
-    .map((l) => l.trim())
-    .find(Boolean);
-  if (!line) return 'The app did not start.';
-  if (line.length <= max) return line;
-  // Shorten the scrubbed cause first. Only trim the file name if it crowds
-  // out the location and cause. Never splice raw text back into the panel.
-  const { bootLocation, bootHint } = (err ?? {}) as Record<string, unknown>;
-  if (typeof bootHint === 'string' && line.endsWith(bootHint)) {
-    const hint = line.slice(-(bootHint.length + 1));
-    const room = max - hint.length - 1;
-    if (typeof bootLocation === 'string' && bootLocation) {
-      const location = line.indexOf(bootLocation);
-      const cause = location + bootLocation.length + ': '.length;
-      if (location > 0 && cause >= room) {
-        // Both parts may be oversized. Share what remains after reserving
-        // the location, hint and ellipses, giving the file any unused space.
-        const available = room - (cause - location) - 1;
-        const fileRoom = Math.max(Math.floor(available / 2), max - (line.length - location) - 1);
-        if (fileRoom > 0) {
-          const shortened = `${line.slice(0, fileRoom)}…${line.slice(location)}`;
-          if (shortened.length <= max) return shortened;
-          return `${shortened.slice(0, room)}…${hint}`;
-        }
-      }
-    }
-    if (room > 0) return `${line.slice(0, room)}…${hint}`;
-  }
-  return `${line.slice(0, max - 1)}\u2026`;
-}
-
 /** A boot that threw is answered, not failed: BullMQ would hand the api only a message string.
  *  Anything that is not a failed boot still fails the job. */
 function answerFailedBoot(taskId: string, err: unknown): RuntimeEnsureResult {
   if (isNotABootFailure(err)) throw err;
-  log.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
   const bootFailure = { message: bootFailureReason(err) };
+  log.warn({ taskId, reason: bootFailure.message }, 'runtime-ensure: the app failed to boot');
   return { ok: false, url: null, mode: 'none', bootFailure };
 }
 

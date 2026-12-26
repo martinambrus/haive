@@ -90,6 +90,7 @@ import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
+import { bootFailureReason } from '../queues/runtime-ensure-queue.js';
 import { taskRunnerBusy } from './runner-activity.js';
 
 const task = 'recovery-fixture';
@@ -236,7 +237,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       expect((err as Error).message).toContain('Rebuild DDEV in the task action menu');
       // The access panels show one line: the cause DDEV printed last, not the message's first.
       expect((err as { bootSummary?: string }).bootSummary).toMatch(
-        /Rebuild DDEV.*web container exited$/,
+        /web container exited.*Rebuild DDEV starts over/,
       );
       expect(mutations()).toEqual([]);
       expect(taskRunnerBusy(task)).toBe(false);
@@ -346,6 +347,64 @@ it.each(['workspace', 'dockerd'])('recovers %s during a running task step', asyn
     dockerd = 'down';
   }
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
+});
+
+describe('boot panels', () => {
+  const cause = 'line 5: mapping key "php_version" already defined at line 3';
+  const config = '.ddev/config.yaml';
+
+  async function failedStart(output: string, cold = false) {
+    status = 'stopped';
+    if (cold) presence = '';
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') return reply('container-id');
+      const command = args.at(-1) ?? '';
+      if (args[0] === 'exec' && command.endsWith('ddev start'))
+        throw Object.assign(new Error('failed'), { code: 1, stderr: output });
+      if (cold && args[0] === 'exec') return reply(command.includes('docker info') ? 'up' : '');
+      return docker(bin, args);
+    });
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(output);
+    return bootFailureReason(error);
+  }
+
+  it.each([false, true])(
+    'keeps the duplicate key and file through VNC (cold = %s)',
+    async (cold) => {
+      const output =
+        `Failed to start project(s): ${handle.projectDir}/${config} exists but cannot be read. ` +
+        `It may be invalid due to a syntax error: yaml: unmarshal errors:${cold ? '\n  ' : ' '}${cause}`;
+      const reason = await failedStart(output, cold);
+      expect(reason).toContain(config);
+      expect(reason).toContain(cause);
+      expect(reason).not.toContain(handle.projectDir);
+      expect(reason.length).toBeLessThanOrEqual(200);
+      if (cold) expect(reason).not.toContain('kept');
+      else expect(reason).toBe(`${config}: ${cause}. Runner & DB kept. Rebuild DDEV starts over.`);
+      expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(123);
+    },
+  );
+
+  it('does not recover a filename from another checkout or expose a credential', async () => {
+    const other = await failedStart(
+      `Failed to start project(s): /repos/user/other/${config} exists but cannot be read: yaml: ${cause}`,
+    );
+    expect(other).toContain(`[path]: ${cause}`);
+    const secret = await failedStart(`connect postgres://admin:secret@db.local/app`);
+    expect(secret).toContain('content withheld by secret policy.');
+  });
+
+  it('reserves the warm rebuild advice and only shows paths under the runner project', async () => {
+    const reason = await failedStart(
+      `open ${handle.projectDir}/src/main.php:5 from /other/private: ${'detail '.repeat(30)}`,
+    );
+    expect(reason).toContain('src/main.php:5 from [path]');
+    expect(reason).toContain('Rebuild DDEV starts over');
+    expect(reason.length).toBeLessThanOrEqual(200);
+  });
 });
 
 // A boot that fails after the runner exists can leave its database up and empty.

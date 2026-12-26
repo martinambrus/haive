@@ -4,6 +4,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
+import { bootFailureReason } from './boot-failure.js';
 import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -437,6 +438,14 @@ async function ensureAppRunnerStartedInner(
   const releaseSlot = await acquireRuntimeSlot(taskId, 'app', undefined, signal);
   try {
     return await startAppRunner({ taskId, repoSubpath, imageTag, appPort, debugMode });
+  } catch (err) {
+    // Preserve the error class for retry decisions, and the project location for access panels.
+    if (err instanceof Error && Object.isExtensible(err)) {
+      const { projectDir } = appRunnerHandleForTask(taskId, repoSubpath);
+      const bootSummary = bootFailureReason(err, undefined, projectDir);
+      if (bootSummary !== err.message) Object.assign(err, { bootSummary });
+    }
+    throw err;
   } finally {
     releaseSlot();
   }

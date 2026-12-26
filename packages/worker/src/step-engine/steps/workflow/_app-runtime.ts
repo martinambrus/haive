@@ -30,6 +30,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
+import { scrubBootOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -309,10 +310,7 @@ async function relaunch(
     await ctx.emitProgress?.('Installing dependencies in the runner…');
     const { exitCode } = await installInRunner(handle, installCommand);
     if (exitCode !== 0) {
-      ctx.logger.warn(
-        { taskId: ctx.taskId, installCommand, exitCode },
-        'dependency install failed',
-      );
+      ctx.logger.warn({ taskId: ctx.taskId, exitCode }, 'dependency install failed');
     }
   }
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
@@ -320,7 +318,10 @@ async function relaunch(
   throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
   if (!healthy) {
-    ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
+    ctx.logger.warn(
+      { taskId: ctx.taskId, logTail: scrubBootOutput(logTail, handle.projectDir) },
+      'app did not respond after relaunch',
+    );
   }
   return healthy;
 }

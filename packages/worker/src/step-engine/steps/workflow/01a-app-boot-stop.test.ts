@@ -116,6 +116,17 @@ describe('01a-app-boot app-runner launch', () => {
     });
   });
 
+  it('shows only the app-runner project file and scrubbed stderr on launch failure', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('Command failed: docker run ...'), {
+        cmd: 'docker run ...',
+        stderr: 'open file:///repos/u/r/src/main.ts:7 from /host/private',
+      }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe('app-runner launch failed: open src/main.ts:7 from [path]');
+  });
+
   it('still records any other launch failure as booted:false', async () => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(new Error('docker unavailable'));
 
