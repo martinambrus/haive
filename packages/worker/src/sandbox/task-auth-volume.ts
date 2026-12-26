@@ -303,7 +303,7 @@ const CREDENTIAL_ABSENT = 'absent';
 function sourceFingerprintSh(dir: string, relPath: string | null): string {
   // Narrowed to the credential wherever the registry names one. A whole-directory hash calls
   // any write a credential change, and these volumes are written by things that are not:
-  // opening a Terminal runs `codex mcp add` against the USER volume, rewriting
+  // opening a Codex terminal merges MCP servers into the user volume's
   // `~/.codex/config.toml`. That reported `source_moved`, and the recopy that followed would
   // replace a task's OWN rotated credential with the user volume's older one — turning a
   // working task into an authentication failure, which is the exact opposite of the point.
