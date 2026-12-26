@@ -567,6 +567,26 @@ it('settles an in-flight snapshot restore even when CLI pickup is cancelled', as
   expect(verbs()).not.toContain('rm');
 });
 
+it('cancels an active table count before trying another engine or restoring', async () => {
+  h.owed = 'saved';
+  const stop = new AbortController();
+  counting(null);
+  const spawn = h.spawn.getMockImplementation()!;
+  h.spawn.mockImplementationOnce((bin, args, opts) => {
+    const child = spawn(bin, args, opts);
+    stop.abort();
+    return child;
+  });
+  await expect(restoreExistingDdevDatabase(task, subpath, stop.signal)).rejects.toThrow(/abort/i);
+  expect(h.spawn).toHaveBeenCalledExactlyOnceWith(
+    'docker',
+    expect.any(Array),
+    expect.objectContaining({ signal: stop.signal }),
+  );
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot restore')).toBe(false);
+});
+
 // A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
 it.each([
   ['restores', '0', true],

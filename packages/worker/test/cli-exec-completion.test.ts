@@ -166,8 +166,8 @@ function fakeDb(opts: {
   const handle = (tx: number | null): unknown => ({
     query: {
       cliInvocations: {
-        findFirst: async () => ({
-          id: RUN,
+        findFirst: async ({ where }: { where: unknown }) => ({
+          id: conditionValues(where)[0],
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -1211,6 +1211,40 @@ describe('runner replacement before CLI execution', () => {
       }
     },
   );
+
+  it('serializes two pickups and rechecks the obligation before the second restore', async () => {
+    const opts: { owed?: string } = { owed: 'saved' };
+    const { db, writes } = fakeDb(opts);
+    const second = { ...base, invocationId: '66666666-6666-4666-8666-666666666666' };
+    const finish = Promise.withResolvers<void>();
+    stubs.executeByKind.mockResolvedValue(ok);
+    stubs.restore.mockImplementation(async () => {
+      await finish.promise;
+      delete opts.owed;
+    });
+    vi.useFakeTimers();
+    // Both pickups must see the debt before the first takes the boot turn.
+    const pickups = Promise.all([handleCliExecJob(db, base), handleCliExecJob(db, second)]);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stubs.restore).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      finish.resolve();
+      await pickups;
+      expect(stubs.presence).toHaveBeenCalledOnce();
+      expect(stubs.restore).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).toHaveBeenCalledTimes(2);
+      const starts = runWrites(writes).filter((w) => w.set.startedAt);
+      expect(starts.map((w) => conditionValues(w.where)[0]).sort()).toEqual([
+        RUN,
+        second.invocationId,
+      ]);
+    } finally {
+      finish.resolve();
+      await pickups;
+      vi.useRealTimers();
+    }
+  });
 
   it('reports progress on the unstarted invocation and fences other commands until settlement', async () => {
     const opts: { owed?: string } = { owed: 'saved' };
