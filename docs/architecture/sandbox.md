@@ -1294,8 +1294,8 @@ is already stored.
 **A Claude login belongs to its row set.** The rows that share a login are those of one user, CLI and
 auth mode with `isolate_auth` off; a row with it on is a set of one (`cliAuthSetWhere`, beside
 `cliAuthScope` in `@haive/shared/cli-auth-state`: the set is the namespace the auth lock is keyed on).
-The Claude login is a token stored on each row, and a run reads its own row's copy, so a login writes
-it to every row of the set. Inside the promotion transaction `lockLoginSet` (`@haive/shared`) locks the
+A run reads its own row's token. Log in writes the token to the clicked row and to siblings that
+send it only to Anthropic or to destinations the clicked row uses. Inside the promotion transaction `lockLoginSet` (`@haive/shared`) locks the
 set's rows in id order, before any of their secrets; each row in turn gets its strict
 `cli_provider.secret.set` audit, the secret upsert and the legacy-env cleanup; then one update gives all
 of them one new `auth_generation`, status `ok` and a later check stamp. A login through any row
@@ -1305,8 +1305,8 @@ status, in one transaction that reads the set once, so a row that joined while t
 removed is deleted and reset with the rest; a volume that could not be removed leaves all of them as
 they were, and a retry finishes. Its
 supersede check reads the
-clicked row's generation alone, which is enough because the api writers of a login token all write the
-whole set and a row that joins one takes the set's generation (the boot copy of legacy environment
+clicked row's generation alone, which is enough because the API advances the whole set's generation
+even when only some rows receive the token. A joining row copies its token source's generation (the boot copy of legacy environment
 values writes the row it finds and advances no other). A manual login-secret POST, a settings
 save that types the token and a create that types it do so in one transaction under the set's lock (`writeLoginTokenToSet`, `api/src/lib/cli-login-secret.ts`):
 the transaction's first lock on any provider row is `lockLoginSet` over every row it will touch, the clicked
@@ -1316,7 +1316,8 @@ in id order without the auth lock, so a writer that held one row while it waited
 deadlock with it; a create inserts its own row first, which is invisible to other transactions until commit.
 A task insert that names two different providers takes both key-share locks in id order just before the insert,
 since its two foreign-key checks would take them in constraint order.
-The clicked or created row keeps the write and audit event it always had, each sibling gets the token and its
+The clicked or created row keeps the write and audit event it always had. A sibling gets the token only
+if the row where it was entered uses all of that sibling's destinations. Each recipient gets its
 own strict `cli_provider.secret.set` event (`source` `manual` or `environment`, `viaProviderId`, `setSize`),
 and every row written gets one new `auth_generation`. A write made on a sibling between the click and the run
 therefore supersedes the sign-out, and the new token survives on every row. A settings save locks and writes
@@ -1343,8 +1344,9 @@ provider row, over the set and the joining row, in id order (a create or a clone
 which is invisible until commit), under the set's auth lock: a create and a clone wait for it at most
 `CLI_AUTH_JOIN_WAIT_MS` before the 409 `cli_auth_busy`, and a settings save holds both of its scopes as
 before and refuses, before it writes or seeds, a row whose scope moved between its read and the lock.
-`seedJoinerFromSet` (`api/src/lib/cli-login-secret.ts`) then copies, from the other row that holds the
-token with the newest secret `updated_at` (tie: smallest id), its token ciphertext, `auth_status`,
+`seedJoinerFromSet` (`api/src/lib/cli-login-secret.ts`) considers only other token holders that send
+to every destination the joining row uses. From the one with the newest secret `updated_at` (tie: smallest id)
+it copies the token ciphertext, `auth_status`,
 `auth_message`, check stamp (read through text, so its microseconds survive) and `auth_generation`, and
 records one strict `cli_provider.secret.set` event on the joining row (`source` `join`, `viaProviderId`
 the row it copied from, `setSize`) in the same transaction. The set's login replaces a token
