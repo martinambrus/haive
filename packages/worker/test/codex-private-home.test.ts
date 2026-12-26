@@ -67,6 +67,21 @@ describe('Codex agent home', () => {
     expect(seed.indexOf('ln -s')).toBeGreaterThan(seed.indexOf('cp -a'));
     expect(mounts.find((m) => m.subpath === '.haive-cred')?.readOnly).toBe(false);
   });
+  it('skips the agent-writable credential directory during private copy', () => {
+    const root = fixture();
+    const source = join(root, 'source');
+    const target = join(root, 'home');
+    mkdirSync(source); mkdirSync(target);
+    mkdirSync(join(source, '.haive-cred'));
+    writeFileSync(join(source, '.haive-cred/poison'), 'unreadable', { mode: 0 });
+    writeFileSync(join(source, 'config.toml'), 'settings');
+    const mounts = resolveTaskAuthMounts('codex', 'fixture').map(m => m.privateCopy ? { ...m, target } : m);
+    const seed = expandPrivateCopies(mounts).seed.replaceAll('/haive/private-copy/0/.', source + '/.');
+    const result = spawnSync('sh', ['-c', seed], { encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(join(target, 'config.toml'), 'utf8')).toBe('settings');
+    expect(seed).toContain('! -name .haive-cred');
+  });
   it('seeds only once and preserves mtime', () => {
     const root = fixture();
     writeFileSync(join(root, 'auth.json'), 'first');

@@ -250,9 +250,12 @@ export function expandPrivateCopies(mounts: readonly DockerVolumeMount[]): {
     );
     const source = shellQuote(`${from}/.`);
     const target = shellQuote(`${m.target}/`);
+    const copy = m.codexSharedCredentials
+      ? `find ${source} -mindepth 1 -maxdepth 1 ! -name .haive-cred -exec cp -a -- {} ${target} \\;`
+      : `cp -a ${source} ${target}`;
     seed +=
-      `cp -a ${source} ${target} 2>/dev/null || ` +
-      `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && cp -a ${source} ${target}; } || ` +
+      `${copy} 2>/dev/null || ` +
+      `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
       `{ echo 'haive: could not copy private home' >&2; exit 97; }; `;
     if (m.codexSharedCredentials) {
       seed +=
