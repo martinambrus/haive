@@ -1768,7 +1768,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 
 3. REGRESSION (new Test path in #1756), minor: the gateway Test error shows codex's stderr chatter (a deprecation warning, "Reading additional input from stdin") instead of the gateway's refusal, because it takes stderr before stdout (`packages/worker/src/cli-adapters/auth-probe.ts` ~:149).
 4. PRE-EXISTING, minor: codex 0.180.0 warns that `-c model_reasoning_effort` is deprecated in favour of `--effort` (`packages/worker/src/cli-adapters/codex.ts` ~:213). TASKS_01's T982 (#1763) touches effort resolution and leaves the flag; take this item only after #1763 merges.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+7)
 
 status: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
@@ -1780,6 +1780,16 @@ PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and ta
 4. The MySQL table count reads only the `db` schema (~:1811), so tables elsewhere read as an empty database.
 
 Fix direction: one guard every remover calls before `rm -v` (owed restore, plus tables or an unknown count, means keep and surface Rebuild DDEV), and a table count over every user schema.
+
+Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the runner replacement fence PR 1755 adds:
+
+5. REGRESSION of PR 1755, consequential: after a worker restart during a replacement, a requeued CLI run starts before the owed restore. The fence is in-process. Boot requeues active INVOKE jobs at once (`queues/boot-requeue.ts` ~:18-23, `index.ts` ~:152) but not the access job. `ddevExec` (`sandbox/ddev-runner.ts` ~:1462-1469) has no durable `owedDatabaseRestore` check. The agent then works against an empty or partial database, and app writes stop the automatic restore. The saved snapshot is kept. Fix direction: a durable owed-restore check where a CLI run is admitted, which fails the invocation (never defers it).
+6. REGRESSION of PR 1755, minor: sites that re-dispatch a never-started run do so at once, without the fence, while the restore is still owed. These are the DAG fix coder, advisor, replanner and merge fixers (`dag-executor.ts` ~:1091, :1801, :2634, :3153; `merge-resolver.ts` ~:1835), and the claim revisit. The step stays `waiting_cli`, so the restore retry stays refused.
+7. REGRESSION of PR 1755, minor: the app runner's fence ends before the app is installed and relaunched (`queues/runtime-access-queue.ts` ~:321-338). Do not simply widen it: a step holding the app turn would deadlock with it.
+8. Coverage of PR 1755, minor: nothing fails if `beginRunnerReplacement` is removed on the recovery paths (`ddev-runner.ts` ~:2395, :2406, :2412; `app-runner.ts` ~:429), or the `.catch(runnerWaitFailure)` on `ddevExec`. The failure test fake ignores the `isNull` guards of the unstarted-invocation update (`packages/worker/test/cli-exec-completion.test.ts` ~:166-175).
+9. Minor: the ddev-control API waits (60 s, 140 s, 20 min) are shorter than the one-hour replacement fence, so a call during a replacement times out while the fence holds.
+10. PRE-EXISTING, consequential: a warm start that succeeds after the version repair skips the empty-database check (`ddev-runner.ts` ~:2497).
+11. PRE-EXISTING, minor: an apply-only resume of 07 or 07b still asks for a runtime slot (`queues/task-queue.ts` ~:3732-3737). It may fit T988's area better.
 
 ### T988 · FNF[admission-skip-browser] · 07 and 07b queue for a runtime slot when browser testing is skipped
 
