@@ -1625,6 +1625,19 @@ status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stat
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
 
+### T989 · FNF[codex-test-message] · Codex Test message and URL masking edge cases left by PR 1770
+
+status: open · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4
+
+1. Minor: in `codexProbeMessage` (`packages/worker/src/cli-adapters/auth-probe.ts` ~:185-197) the two tiers apply per stream. A stderr `ERROR` log line beats a plain `Error:` line on stdout.
+2. Minor: an uppercase `ERROR:` line counts as a log line, so `ERROR: model not supported` followed by `failed to shut down` keeps only the second line.
+3. Minor: a long `Warning: failed …` or `warn: failed …` line before `Error: …` still pushes the error past the 300-character cap.
+4. Minor: the URL masking's userinfo group admits quotes and commas, so compact JSON with a later `@` is masked as one URL. It over-masks and does not leak (~:209).
+5. Minor: a quote inside a query or fragment value leaves the tail unmasked (`https://h.test/?a=ab"cd` becomes `[url]"cd`) (~:209).
+6. PRE-EXISTING, minor: an API-key row's failed Test still says "please sign in" (`FRIENDLY_MESSAGES`, ~:115-124, returned by `queues/cli-exec/images.ts`).
+7. PRE-EXISTING, minor: a vendor-address row can lack the exclusion note after a custom-address paste (`packages/api/src/lib/cli-login-secret.ts` ~:54).
+8. PRE-EXISTING, minor: the exclusion check uses `some` across token holders (`cli-login-secret.ts` ~:81-85).
+
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
 status: DONE 2026-12-25 #1675 (`50399f094`, 24 CI pass, Greptile 5/5 after one review fix (a Retry picking another existing branch recomputes the fork point) and three rebases; Codex unreviewed: usage limit), installed 08:41Z (backups first, pull + `pnpm docker libs` applied migration 0267, restart api worker web, 0 errors); live check PASSED 08:50Z: a test workflow task recorded base `main` at the fixture main commit, its worktree HEAD matched, and gate 3 listed only the changed README.md (22 CLI calls, all exit 0) · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-25T00:35Z · last: 2026-12-25T08:41Z · kind: design · found: T811 driver (TASKS_02, PR 1656) · priority: P4
@@ -1754,7 +1767,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:04Z · last: 
 
 ### T985 · FNF[t943-followups] · Provider login copy and Test output left wrong after PR 1756
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 2026-12-26T09:09Z · (driven with /codex-sonnet; item 4 unblocked by #1763) · was: open · filed: 2026-12-26T08:42Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T943 live check (#1756), 2026-12-26 · kind: fix bundle · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 2026-12-26T11:05Z · (in review as PR 1770; minors filed as T989) · was: open · filed: 2026-12-26T08:42Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T943 live check (#1756), 2026-12-26 · kind: fix bundle · priority: P3
 
 1. REGRESSION, minor: `packages/web/src/components/claude-usage-auth.tsx` ~:22 still says a pasted token applies to every row sharing the login; since #1756 it goes only to rows that connect where it was entered.
 2. NEW, minor: a custom-URL row of a claude login set has no token after another row's sign-in, and its form, opened as it is, says nothing about why. The note shows only during an unsaved address change with a token stored or typed. Show the standing note whenever the row is left out of the set's token.
