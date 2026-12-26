@@ -40,7 +40,7 @@
     "bullmq": "^6.7.16",
     "dockerode": "^5.0.1",
     "drizzle-orm": "0.45.2",
-    "hono": "^4.13.28",
+    "hono": "^5.0.5",
     "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.2",
     "nodemailer": "10.6.8",

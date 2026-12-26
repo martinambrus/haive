@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@haive/shared": "workspace:*",
-    "hono": "^4.13.28",
+    "hono": "^5.0.5",
     "postgres": "^4.3.0",
     "zod": "^4.6.6"
   },

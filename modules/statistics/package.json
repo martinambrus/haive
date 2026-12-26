@@ -32,7 +32,7 @@
     "@haive/shared": "workspace:*",
     "@haive/web-kit": "workspace:*",
     "drizzle-orm": "0.45.2",
-    "hono": "^4.13.28",
+    "hono": "^5.0.5",
     "recharts": "^3.11.3",
     "zod": "^4.6.6"
   },
