@@ -68,7 +68,8 @@ app relaunches it (`relaunchAppIfDown`: `ensureAppServing` and the gate 2 panel)
 first runs the install command 01a recorded, unless that runner already ran it (a marker in the
 runner's own filesystem), since an install outside the repository volume goes with its container.
 An app runner takes one operation at a time (`withAppRunnerTurn`), so no replacement lands between
-an install and its launch.
+an install and its launch. Neither the wait for a turn nor the install takes the Stop signal, so
+01a and the relaunch read it when the turn starts and again before the launch.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see

@@ -247,7 +247,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
  *  command. It holds the runner's turn, so callers never install into one tree at once and the
  *  runner is not replaced between the install and the launch. */
 export function relaunchAppIfDown(
-  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress'>,
+  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'>,
   handle: AppRunnerHandle,
   app: RecordedApp,
   probe?: { anyStatus?: boolean },
@@ -261,12 +261,20 @@ interface RecordedApp {
   installCommand?: string | null;
 }
 
+/** Throws TaskCancelledError once the caller was stopped. */
+function throwIfStopped(ctx: Pick<AppRuntimeCtx, 'signal' | 'throwIfCancelled'>): void {
+  ctx.throwIfCancelled?.();
+  if (ctx.signal?.aborted) throw new TaskCancelledError();
+}
+
 async function relaunch(
-  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress'>,
+  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'>,
   handle: AppRunnerHandle,
   { port, bootCommand, installCommand }: RecordedApp,
   probe?: { anyStatus?: boolean },
 ): Promise<void> {
+  // Neither the wait for a turn nor the install takes the signal, so a Stop is read after both.
+  throwIfStopped(ctx);
   if (!port || !bootCommand) return;
   if (await waitForPortInRunner(handle, port, 3000, probe)) return;
   if (installCommand && !(await isInstalledInRunner(handle))) {
@@ -280,6 +288,7 @@ async function relaunch(
     }
   }
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
+  throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
   if (!healthy) {
     ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');

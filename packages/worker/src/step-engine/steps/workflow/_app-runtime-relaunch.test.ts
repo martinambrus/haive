@@ -57,6 +57,7 @@ const ctx = {
   repoPath: '/nonexistent',
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   emitProgress: vi.fn(async () => {}),
+  throwIfCancelled: () => {},
 } as never;
 
 /** Settle a call whose port probes wait on timers, between real reads of the workspace. */

@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ ensureAppRunnerStarted: vi.fn() }));
+const m = vi.hoisted(() => ({
+  ensureAppRunnerStarted: vi.fn(),
+  installInRunner: vi.fn(),
+  launchAppInRunner: vi.fn(),
+}));
 vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/app-runner.js')>()),
   ensureAppRunnerStarted: m.ensureAppRunnerStarted,
+  installInRunner: m.installInRunner,
+  launchAppInRunner: m.launchAppInRunner,
 }));
 
+import { withAppRunnerTurn } from '../../../sandbox/app-runner.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { appBootStep } from './01a-app-boot.js';
@@ -36,6 +43,63 @@ const args = {
 describe('01a-app-boot app-runner launch', () => {
   beforeEach(() => {
     m.ensureAppRunnerStarted.mockReset();
+    m.installInRunner.mockReset();
+    m.launchAppInRunner.mockReset();
+  });
+
+  /** A step context whose Stop is `signal`, and an apply with a dependency install to run. */
+  const stoppable = (signal: AbortSignal) =>
+    ({
+      ...(ctx as object),
+      signal,
+      throwIfCancelled: () => {
+        if (signal.aborted) throw new TaskCancelledError();
+      },
+    }) as never;
+  const installing = {
+    ...(args as object),
+    detected: {
+      ...(args as { detected: object }).detected,
+      suggestedInstallCommand: 'npm ci',
+    },
+  } as never;
+  const outcomeOf = (signal: AbortSignal) =>
+    appBootStep.apply(stoppable(signal), installing).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+  it('launches nothing after a Stop during the install', async () => {
+    const stop = new AbortController();
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c-install', projectDir: '/p' });
+    m.installInRunner.mockImplementation(async () => {
+      stop.abort();
+      return { exitCode: 0, output: '' };
+    });
+
+    expect(await outcomeOf(stop.signal)).toBeInstanceOf(TaskCancelledError);
+    expect(m.installInRunner).toHaveBeenCalledTimes(1);
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
+  });
+
+  it('installs nothing after a Stop while it waited for the runner', async () => {
+    const stop = new AbortController();
+    let release!: () => void;
+    void withAppRunnerTurn('c-turn', () => new Promise<void>((resolve) => (release = resolve)));
+    let asked!: () => void;
+    const asking = new Promise<void>((resolve) => (asked = resolve));
+    m.ensureAppRunnerStarted.mockImplementation(async () => {
+      asked();
+      return { container: 'c-turn', projectDir: '/p' };
+    });
+
+    const outcome = outcomeOf(stop.signal);
+    await asking;
+    stop.abort();
+    release();
+
+    expect(await outcome).toBeInstanceOf(TaskCancelledError);
+    expect(m.installInRunner).not.toHaveBeenCalled();
   });
 
   it('hands the step signal to the runner ensure and lets a Stop out as a cancel', async () => {

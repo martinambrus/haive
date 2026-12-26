@@ -480,6 +480,8 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         let installOut = '';
         // One turn for both, so no replacement of the runner comes between install and launch.
         const { healthy, logTail } = await withAppRunnerTurn(handle.container, async () => {
+          // Neither the wait for a turn nor the install takes the signal: a Stop is read after both.
+          ctx.throwIfCancelled();
           if (installCommand) {
             await ctx.emitProgress('Installing dependencies…');
             const ins = await installInRunner(handle, installCommand);
@@ -493,6 +495,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           }
 
           await ctx.emitProgress('Launching the app…');
+          ctx.throwIfCancelled();
           return launchAppInRunner(handle, bootCommand, port);
         });
         ctx.logger.info(
@@ -515,6 +518,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
             .join('\n\n'),
         };
       } catch (err) {
+        if (err instanceof TaskCancelledError) throw err;
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
         const message = err instanceof Error ? err.message : String(err);
         ctx.logger.warn({ err: message }, 'app-runner launch failed');

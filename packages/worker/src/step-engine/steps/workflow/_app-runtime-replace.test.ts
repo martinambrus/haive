@@ -17,6 +17,7 @@ const h = vi.hoisted(() => {
     hold: null as Promise<void> | null,
     /** Called as an install starts. */
     onInstall: null as (() => void) | null,
+    installFails: false,
   };
   const out = (stdout = '') => ({ stdout, stderr: '' });
   const exit = (code: number) => Object.assign(new Error(`exit ${code}`), { code });
@@ -43,6 +44,7 @@ const h = vi.hoisted(() => {
       state.onInstall?.();
       await state.hold;
       if (state.boxes.get(name) !== target) throw exit(137);
+      if (state.installFails) throw exit(1);
       return out('added 1 package');
     }
     if (command.startsWith('tail')) return out();
@@ -142,9 +144,10 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
 }));
 
 import { RUNNER_SUBPATH_LABEL, appRunnerName } from '@haive/shared';
+import { appRunnerHandleForTask } from '../../../sandbox/app-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from '../../../sandbox/runner-mounts.js';
 import { TaskCancelledError } from '../../step-definition.js';
-import { ensureAppServing } from './_app-runtime.js';
+import { ensureAppServing, relaunchAppIfDown } from './_app-runtime.js';
 
 const TASK = '00000000-0000-4000-8000-0000000000c1';
 const NAME = appRunnerName(TASK);
@@ -170,6 +173,7 @@ beforeEach(() => {
   h.state.access = false;
   h.state.hold = null;
   h.state.onInstall = null;
+  h.state.installFails = false;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 });
 
@@ -246,5 +250,44 @@ describe('a runner replaced while the app is being relaunched in it', () => {
 
     expect(err).toBeInstanceOf(TaskCancelledError);
     expect(h.state.boxes.get(NAME)).toBe(before);
+  });
+
+  it('launches nothing for a caller stopped during the install', async () => {
+    const { before, release, installing } = runnerWithHeldInstalls();
+    const stop = new AbortController();
+    const outcome = ensureAppServing({ ...(ctx as object), signal: stop.signal } as never).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await drive(installing);
+    stop.abort();
+    release();
+
+    expect(await drive(outcome)).toBeInstanceOf(TaskCancelledError);
+    expect(before.ran).toEqual(['install']);
+  });
+
+  it('installs nothing for a caller stopped while it waited for the runner', async () => {
+    const { before, release, installing } = runnerWithHeldInstalls();
+    h.state.installFails = true;
+    const handle = appRunnerHandleForTask(TASK, 'u/r');
+    const app = { port: 3000, bootCommand: 'npm run dev', installCommand: 'npm ci' };
+    const first = relaunchAppIfDown(ctx, handle, app);
+    await drive(installing);
+    const stop = new AbortController();
+    const second = relaunchAppIfDown(
+      { ...(ctx as object), signal: stop.signal } as never,
+      handle,
+      app,
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    stop.abort();
+    release();
+    const [, err] = await drive(Promise.all([first, second]));
+
+    expect(err).toBeInstanceOf(TaskCancelledError);
+    expect(before.ran).toEqual(['install', 'boot']);
   });
 });
