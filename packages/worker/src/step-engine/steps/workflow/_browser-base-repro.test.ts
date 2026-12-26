@@ -183,6 +183,27 @@ describe('browser base reproduction', () => {
     for (const text of ['GET /install', 'GET /.env', 'TARGET /', root + 'install'])
       expect(named(text)).toBe(false);
   });
+  it.each([
+    ['/', '`GET /` returns 500'],
+    ['/', 'GET /.'],
+    ['/', 'HEAD /,'],
+    ['/', 'https://staging.example.com/'],
+    ['/', 'https://staging.example.com'],
+    ['/install', 'https://staging.example.com/install'],
+    ['/install', 'http://127.0.0.1:3000/install'],
+    ['/install', '**/install**'],
+    ['/install', 'HEAD /install)'],
+  ])('recognizes %s in %s', (route, text) => {
+    expect(taskNamesFailure(text, origin + route, failure.identifier)).toBe(true);
+  });
+  it.each([
+    'https://staging.example.com/other/install',
+    'http://127.0.0.1:3000/installer',
+    'GET /install.php',
+    '**/install/more**',
+  ])('rejects a different path in %s', (text) => {
+    expect(taskNamesFailure(text, url, failure.identifier)).toBe(false);
+  });
   it('requires a path boundary and ignores the Haive spec pointer', () => {
     expect(taskNamesFailure('Edit src/install', url, failure.identifier)).toBe(false);
     expect(

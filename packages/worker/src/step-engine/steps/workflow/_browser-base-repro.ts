@@ -160,27 +160,31 @@ export function taskNamesFailure(text: string, url: string, identifier: string, 
   const route = page.pathname.replace(/\/$/, '') || '/';
   // The condensed spec includes a link to the full artifact on disk.
   text = text.replace(/\/haive\/workdir\/[^\s`"'<>)]*/g, ' ');
-  const root = route === '/';
-  if (root && /\b(?:GET|HEAD)[ \t]+\/(?=\s|$)/i.test(text)) return true;
-  const paths = new Set([page.origin + route]);
-  if (!root) {
-    paths.add(route);
-    try {
-      paths.add(decodeURIComponent(route));
-    } catch {
-      // replayUrl independently refuses malformed encodings.
+  const paths = new Set([route]);
+  try {
+    paths.add(decodeURIComponent(route));
+  } catch {
+    // replayUrl independently refuses malformed encodings.
+  }
+  // A period can end a sentence, but it can also start a filename or extension.
+  const endsRoute = (end: number) => {
+    if (route !== '/' && text[end] === '/') end++;
+    return /^\.?(?:$|[\s?#,;:!`*"'’”)\]}>])/.test(text.slice(end));
+  };
+  // Only an explicit request or URL can name the root. A slash in prose cannot.
+  for (const prefix of text.matchAll(/\b(?:GET|HEAD)[ \t]+|\bhttps?:\/\/[^\s/?#`*"'<>]+/gi)) {
+    const start = prefix.index + prefix[0].length;
+    if (route === '/' && prefix[0].includes('://') && endsRoute(start)) return true;
+    for (const candidate of paths) {
+      if (text.startsWith(candidate, start) && endsRoute(start + candidate.length)) return true;
     }
   }
-  for (const candidate of paths) {
-    for (let i = text.indexOf(candidate); i >= 0; i = text.indexOf(candidate, i + 1)) {
-      if (i && !/[\s(`"'\[<:=]/.test(text[i - 1]!)) continue;
-      const after = text.slice(i + candidate.length);
-      if (
-        root
-          ? /^(?:$|[\s?#,;:!`"')\]>]|\.(?:\s|$))/.test(after)
-          : /^\/?(?:$|[\s?#.,;:!`"')\]>])/.test(after)
-      )
-        return true;
+  if (route !== '/') {
+    for (const candidate of paths) {
+      for (let i = text.indexOf(candidate); i >= 0; i = text.indexOf(candidate, i + 1)) {
+        if (i && !/[\s(`*"'\[<:=]/.test(text[i - 1]!)) continue;
+        if (endsRoute(i + candidate.length)) return true;
+      }
     }
   }
   const identifiers = new Set(failureIdentifiers(diagnostics));
