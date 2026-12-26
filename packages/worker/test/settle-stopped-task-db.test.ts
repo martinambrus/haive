@@ -379,6 +379,20 @@ describe.skipIf(!url)('the worker settle job for a task the api Stop failed, on 
     expect(await snapshot(taskId)).toBe(before);
   };
 
+  function shellDocker(taskId: string, remove: () => Promise<void>) {
+    return {
+      getContainer: () => ({
+        inspect: async () => ({
+          Id: 'shell-id',
+          Config: {
+            Labels: { 'haive.task.id': taskId, 'haive.user.id': 'u', 'haive.provider.id': 'p' },
+          },
+        }),
+        remove,
+      }),
+    };
+  }
+
   it('holds the terminal settlement fence against a Retry task write, then preserves the revived shell', async () => {
     const { reapAllSessionsForTask } = await vi.importActual<
       typeof import('../src/sandbox/terminal-session-reaper.js')
@@ -398,11 +412,11 @@ describe.skipIf(!url)('the worker settle job for a task the api Stop failed, on 
     });
     const del = vi.fn(async () => 1);
     const redis = {
-      scan: async () => ['0', ['session']],
+      scan: async () => ['0', [`terminal:session:u:${taskId}:p`]],
       hgetall: async () => ({ containerName: 'shell' }),
       del,
     };
-    const docker = { getContainer: () => ({ remove }) };
+    const docker = shellDocker(taskId, remove);
     const cleanup = reapAllSessionsForTask(redis as never, docker as never, taskId, db);
     await removing;
     try {
@@ -450,13 +464,11 @@ describe.skipIf(!url)('the worker settle job for a task the api Stop failed, on 
         await blocked;
       };
       const redis = {
-        scan: async () => ['0', ['session']],
+        scan: async () => ['0', [`terminal:session:u:${taskId}:p`]],
         hgetall: async () => ({ containerName: 'shell' }),
         del: vi.fn(hang === 'redis' ? stall : async () => 1),
       };
-      const docker = {
-        getContainer: () => ({ remove: hang === 'docker' ? stall : async () => undefined }),
-      };
+      const docker = shellDocker(taskId, hang === 'docker' ? stall : async () => undefined);
       const cleanup = outcomeOf(
         reapAllSessionsForTask(redis as never, docker as never, taskId, db, 100),
       );

@@ -102,6 +102,16 @@ function fakeDocker() {
   const state = { failWritesIn: null as string | null, hangExecsIn: null as string | null };
   const docker = {
     getContainer: (container: string) => ({
+      inspect: async () => ({
+        Id: container,
+        Config: {
+          Labels: {
+            'haive.repository.id': container === CONTAINER ? REPO : 'repo-2',
+            'haive.user.id': USER,
+            'haive.provider.id': PROVIDER,
+          },
+        },
+      }),
       remove: async () => {
         removed.push(container);
       },

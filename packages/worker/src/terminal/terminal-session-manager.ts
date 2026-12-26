@@ -93,7 +93,7 @@ interface SessionState {
   scope: 'task' | 'repo';
   scopeId: string;
   providerId: string;
-  containerName: string;
+  containerId: string;
   shell: 'bash' | 'sh';
   // dockerode exec stream is bidirectional Duplex when Tty=true. Writes send
   // PTY stdin; reads emit PTY stdout/stderr (raw, not multiplexed).
@@ -297,7 +297,7 @@ export class TerminalSessionManager {
       } else if (frame.type === 'probe_workdir') {
         if (session.scope !== 'task') return;
         const expected = await resolveTaskSandboxWorkdir(this.db, session.scopeId);
-        const mismatch = await this.probeWorkdirMismatch(session.containerName, expected);
+        const mismatch = await this.probeWorkdirMismatch(session.containerId, expected);
         await this.redis
           .publish(
             `${TERMINAL_WORKDIR_CHANNEL_PREFIX}${sid}`,
@@ -309,7 +309,7 @@ export class TerminalSessionManager {
           log.warn({ sid, scope: session.scope }, 'restart_shell refused');
           return;
         }
-        const container = session.containerName;
+        const container = session.containerId;
         const endTurn = await this.containerTurn(container);
         const before = this.restartedAt.get(container);
         this.restartedAt.set(container, ++this.turnSeq);
@@ -576,7 +576,7 @@ export class TerminalSessionManager {
     // absolute host path under the repos volume that exists in no container, so git there fails
     // whatever is mounted. Falls back to the repo root when there's no worktree (skipped
     // 01-worktree-setup). Repo-scope shells stay at the repo root.
-    const endTurn = await this.containerTurn(ensured.containerName);
+    const endTurn = await this.containerTurn(ensured.containerId);
     let workdirMismatch: TerminalWorkdirMismatch | undefined;
     let attachedAt: number;
     let ptyHandle: Docker.Exec;
@@ -588,17 +588,17 @@ export class TerminalSessionManager {
         scope === 'task' ? await resolveTaskSandboxWorkdir(this.db, scopeId) : ptyWorkingDir;
       // A reused container, or one seeded for another dir, has never trusted this one.
       if (ensured.cliName && (!ensured.created || workdir !== ptyWorkingDir)) {
-        await seedShellTrust(this.docker, ensured.containerName, ensured.cliName, [workdir]).catch(
+        await seedShellTrust(this.docker, ensured.containerId, ensured.cliName, [workdir]).catch(
           (err) => log.warn({ err, workdir }, 'shell trust seed failed'),
         );
       }
       workdirMismatch =
         scope === 'task'
-          ? await this.probeWorkdirMismatch(ensured.containerName, workdir)
+          ? await this.probeWorkdirMismatch(ensured.containerId, workdir)
           : undefined;
       await checkCheckout();
       attachedAt = ++this.turnSeq;
-      ptyHandle = await this.docker.getContainer(ensured.containerName).exec({
+      ptyHandle = await this.docker.getContainer(ensured.containerId).exec({
         Cmd: tmuxCommand,
         AttachStdin: true,
         AttachStdout: true,
@@ -627,7 +627,7 @@ export class TerminalSessionManager {
       scope,
       scopeId,
       providerId,
-      containerName: ensured.containerName,
+      containerId: ensured.containerId,
       shell: ensured.shell,
       attachedAt,
       ptyHandle,
@@ -646,7 +646,7 @@ export class TerminalSessionManager {
     ptyStream.on('end', () => {
       // Revocation owns its exit reason; a late PTY end must not overwrite it.
       if (session.providerDisabled || session.repositoryRebuilt) return;
-      const restarted = (this.restartedAt.get(session.containerName) ?? -1) > session.attachedAt;
+      const restarted = (this.restartedAt.get(session.containerId) ?? -1) > session.attachedAt;
       const exit = JSON.stringify(
         restarted ? { type: 'exit', reason: 'restart' } : { type: 'exit' },
       );
@@ -784,7 +784,7 @@ export class TerminalSessionManager {
     if (!this.sessions.has(session.sessionId)) return;
     this.sessions.delete(session.sessionId);
     log.info(
-      { sessionId: session.sessionId, containerName: session.containerName, reason },
+      { sessionId: session.sessionId, containerId: session.containerId, reason },
       'tearing down terminal session',
     );
     try {

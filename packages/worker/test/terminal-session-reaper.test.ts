@@ -44,10 +44,20 @@ function fakeRedis(seed: Map<string, FakeRecord>): {
   return { redis, scans, deletes };
 }
 
-function fakeDocker(): { docker: Docker; removed: string[] } {
+function fakeDocker(taskId = 't1'): { docker: Docker; removed: string[] } {
   const removed: string[] = [];
   const docker = {
     getContainer: (name: string) => ({
+      inspect: async () => ({
+        Id: 'id-' + name,
+        Config: {
+          Labels: {
+            'haive.task.id': taskId,
+            'haive.user.id': name.endsWith('idle') ? 'u2' : 'u1',
+            'haive.provider.id': name.endsWith('idle') ? 'p2' : 'p1',
+          },
+        },
+      }),
       remove: async (_opts?: unknown) => {
         removed.push(name);
         return undefined;
@@ -114,7 +124,7 @@ describe('TerminalSessionReaper.sweep', () => {
     const reaper = new TerminalSessionReaper({ redis, docker, graceMs: 1000 });
     const result = await reaper.sweep();
     expect(result.reaped).toBe(1);
-    expect(removed).toEqual([containerName]);
+    expect(removed).toEqual(['id-' + containerName]);
     expect(deletes).toEqual([`${TERMINAL_SESSION_PREFIX}u1:t1:p1`]);
   });
 
@@ -160,7 +170,7 @@ describe('reapAllSessionsForTask', () => {
       ],
     ]);
     const { redis, deletes } = fakeRedis(seed);
-    const { docker, removed } = fakeDocker();
+    const { docker, removed } = fakeDocker(taskId);
     const fake = createFakeDb({ tasks: schema.tasks });
     fake.insert(schema.tasks, { id: taskId, status: 'failed' });
     const killed = await reapAllSessionsForTask(
@@ -170,7 +180,7 @@ describe('reapAllSessionsForTask', () => {
       fake.db as unknown as Database,
     );
     expect(killed).toBe(2);
-    expect(removed.sort()).toEqual(['haive-shell-attached', 'haive-shell-idle']);
+    expect(removed.sort()).toEqual(['id-haive-shell-attached', 'id-haive-shell-idle']);
     expect(deletes).toHaveLength(2);
   });
 
@@ -188,3 +198,27 @@ describe('reapAllSessionsForTask', () => {
     expect(removed).toEqual([]);
   });
 });
+
+it.each(['idle', 'task end'])(
+  'leaves a replacement owned by a colliding task alone at %s',
+  async (when) => {
+    const taskId = '00000000-0000-4000-8000-000000000009';
+    const other = '00000000-0000-4000-8000-000000000010';
+    const { redis } = fakeRedis(
+      new Map([
+        [
+          `${TERMINAL_SESSION_PREFIX}u1:${taskId}:p1`,
+          { refcount: '0', lastSeenAt: '0', containerName: 'haive-shell-00000000-p1-u1' },
+        ],
+      ]),
+    );
+    const { docker, removed } = fakeDocker(other);
+    if (when === 'idle') await new TerminalSessionReaper({ redis, docker }).sweep();
+    else {
+      const fake = createFakeDb({ tasks: schema.tasks });
+      fake.insert(schema.tasks, { id: taskId, status: 'failed' });
+      await reapAllSessionsForTask(redis, docker, taskId, fake.db as unknown as Database);
+    }
+    expect(removed).toEqual([]);
+  },
+);

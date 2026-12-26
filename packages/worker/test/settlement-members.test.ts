@@ -26,6 +26,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const TASK = '00000000-0000-4000-8000-000000000001';
+function shellDocker(remove: () => Promise<void>): Docker {
+  return {
+    getContainer: () => ({
+      inspect: async () => ({
+        Id: 'shell-id',
+        Config: {
+          Labels: { 'haive.task.id': TASK, 'haive.user.id': 'u', 'haive.provider.id': 'p' },
+        },
+      }),
+      remove,
+    }),
+  } as unknown as Docker;
+}
+
 function taskDb() {
   const fake = createFakeDb({ tasks: schema.tasks }, { rowLocks: true });
   fake.insert(schema.tasks, { id: TASK, status: 'failed', orchestrationEpoch: 1 });
@@ -51,14 +65,14 @@ it('terminal cleanup preserves a shell when Retry wins while reading its registr
   const remove = vi.fn(async () => undefined);
   const del = vi.fn();
   const redis = {
-    scan: async () => ['0', ['session']],
+    scan: async () => ['0', [`terminal:session:u:${TASK}:p`]],
     hgetall: async () => {
       revive();
       return { containerName: 'revived-shell' };
     },
     del,
   } as unknown as Redis;
-  const docker = { getContainer: () => ({ remove }) } as unknown as Docker;
+  const docker = shellDocker(remove);
   await reapAllSessionsForTask(redis, docker, TASK, db);
   expect(remove).not.toHaveBeenCalled();
   expect(del).not.toHaveBeenCalled();
@@ -137,11 +151,11 @@ it('terminal cleanup removes ended-task shells while holding the task row', asyn
     held.push(fake.rowLocked(schema.tasks, TASK));
   });
   const redis = {
-    scan: async () => ['0', ['session']],
+    scan: async () => ['0', [`terminal:session:u:${TASK}:p`]],
     hgetall: async () => ({ containerName: 'shell' }),
     del,
   } as unknown as Redis;
-  const docker = { getContainer: () => ({ remove }) } as unknown as Docker;
+  const docker = shellDocker(remove);
   expect(await reapAllSessionsForTask(redis, docker, TASK, db)).toBe(1);
   expect(held).toEqual([true, true]);
   expect(remove).toHaveBeenCalledOnce();
@@ -187,13 +201,11 @@ it.each(['summary', 'terminal', 'ollama'] as const)(
     if (site === 'summary') await cleanupAuthAfterTerminalSummary(db, TASK);
     if (site === 'terminal') {
       const redis = {
-        scan: async () => ['0', ['session']],
+        scan: async () => ['0', [`terminal:session:u:${TASK}:p`]],
         hgetall: async () => ({ containerName: 'shell' }),
         del: async () => 1,
       } as unknown as Redis;
-      const docker = {
-        getContainer: () => ({ remove: async () => undefined }),
-      } as unknown as Docker;
+      const docker = shellDocker(async () => {});
       await reapAllSessionsForTask(redis, docker, TASK, db);
     }
     if (site === 'ollama') {

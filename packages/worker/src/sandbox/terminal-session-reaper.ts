@@ -13,9 +13,27 @@ import {
   logger,
 } from '@haive/shared';
 import type { Redis } from 'ioredis';
-import { refreshGitCredentialToken, removeShellContainer } from '../terminal/terminal-container.js';
+import {
+  inspectOwnedShell,
+  refreshGitCredentialToken,
+  removeShellContainer,
+  type ShellOwner,
+} from '../terminal/terminal-container.js';
 
 const log = logger.child({ module: 'terminal-session-reaper' });
+
+// terminalSessionKey holds the full IDs even for entries written before this guard.
+function sessionOwner(key: string): ShellOwner | null {
+  if (!key.startsWith(TERMINAL_SESSION_PREFIX)) return null;
+  const parts = key.slice(TERMINAL_SESSION_PREFIX.length).split(':');
+  const repo = parts.length === 4 && parts[1] === 'repo';
+  if (!repo && parts.length !== 3) return null;
+  const userId = parts[0];
+  const scopeId = parts.at(-2);
+  const providerId = parts.at(-1);
+  if (!userId || !scopeId || !providerId) return null;
+  return { userId, scope: repo ? 'repo' : 'task', scopeId, providerId };
+}
 
 /** Default sweep interval. Picked so a session that closes right after a
  *  sweep waits at most TERMINAL_IDLE_GRACE_MS + SWEEP_INTERVAL_MS before
@@ -124,7 +142,9 @@ export class TerminalSessionReaper {
       return false;
     }
     if (containerName) {
-      await removeShellContainer(this.docker, containerName).catch((err) => {
+      const owner = sessionOwner(key);
+      if (!owner) return false;
+      await removeShellContainer(this.docker, containerName, owner).catch((err) => {
         log.warn({ err, containerName }, 'remove failed during reap');
       });
     }
@@ -140,10 +160,14 @@ export class TerminalSessionReaper {
     const secret = process.env.CONFIG_ENCRYPTION_KEY;
     if (scope !== 'repo' || !containerName || !scopeId || !userId || !secret) return;
     if (!Number.isFinite(mintedAt) || Date.now() - mintedAt < GIT_CRED_REFRESH_AFTER_MS) return;
+    const owner = sessionOwner(key);
+    if (owner?.scope !== 'repo' || owner.scopeId !== scopeId || owner.userId !== userId) return;
     let timer: NodeJS.Timeout | undefined;
     try {
       const refreshedAt = await Promise.race([
-        refreshGitCredentialToken(this.docker, containerName, scopeId, userId, secret),
+        inspectOwnedShell(this.docker, containerName, owner).then(({ Id }) =>
+          refreshGitCredentialToken(this.docker, Id, scopeId, userId, secret),
+        ),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new Error('git credential token refresh timed out')),
@@ -184,6 +208,8 @@ export async function reapAllSessionsForTask(
     );
     cursor = next;
     for (const key of keys) {
+      const owner = sessionOwner(key);
+      if (owner?.scope !== 'task' || owner.scopeId !== taskId) continue;
       const entry = await redis.hgetall(key);
       await withTaskSettlementTransaction(db, async (tx, signal) => {
         await setTaskSettlementTimeout(tx, transactionTimeoutMs);
@@ -195,7 +221,9 @@ export async function reapAllSessionsForTask(
         if (!task) return;
         if (entry?.containerName) {
           signal.throwIfAborted();
-          await removeShellContainer(docker, entry.containerName).catch(() => undefined);
+          await removeShellContainer(docker, entry.containerName, owner, signal).catch(
+            () => undefined,
+          );
         }
         signal.throwIfAborted();
         await redis.del(key);

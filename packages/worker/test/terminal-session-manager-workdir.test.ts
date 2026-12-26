@@ -25,7 +25,11 @@ vi.mock('../src/queues/cli-exec/worktrees-boundary.js', () => ({
   worktreesBoundary: async () => [],
 }));
 vi.mock('../src/terminal/terminal-container.js', () => ({
-  ensureShellContainer: vi.fn(async () => ({ containerName: 'haive-shell-1', shell: 'bash' })),
+  ensureShellContainer: vi.fn(async () => ({
+    containerName: 'haive-shell-1',
+    containerId: 'haive-shell-1',
+    shell: 'bash',
+  })),
   seedShellTrust: vi.fn(async () => undefined),
 }));
 
@@ -247,6 +251,7 @@ describe('task shell start directory', () => {
   it('trusts the workdir it attaches at in a reused container', async () => {
     vi.mocked(ensureShellContainer).mockResolvedValueOnce({
       containerName: 'haive-shell-1',
+      containerId: 'pinned-shell-id',
       shell: 'bash',
       created: false,
       imageTag: 'img',
@@ -255,9 +260,10 @@ describe('task shell start directory', () => {
     vi.mocked(resolveTaskSandboxWorkdir).mockResolvedValue(WORKTREE);
     const h = harness(null);
     await h.openTask();
+    expect(h.execs.find((e) => e.cmd[1] === 'new-session')?.container).toBe('pinned-shell-id');
     expect(vi.mocked(seedShellTrust)).toHaveBeenCalledWith(
       expect.anything(),
-      'haive-shell-1',
+      'pinned-shell-id',
       'claude-code',
       [WORKTREE],
     );
@@ -592,6 +598,7 @@ describe('provider shell revocation', () => {
       await h.sendRequest({ op: 'close-provider', userId: 'user-1', cliProviderId: 'prov-1' });
       return {
         containerName: 'haive-shell-1',
+        containerId: 'shell-id',
         shell: 'bash',
         created: false,
         imageTag: 'img',
