@@ -22,12 +22,17 @@ regular_or_absent "$cred/auth.lock" || exit 91
       common +
       `
 mkdir -p "$cred"
-chown 1000:1000 "$cred"
+chown -h 1000:1000 "$cred"
 if [ ! -e "$cred/auth.json" ] && [ -f "$root/auth.json" ]; then
-  cp -p "$root/auth.json" "$cred/auth.json"
+  tmp=$(mktemp "$root/.auth-seed-XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  cp -p "$root/auth.json" "$tmp"
+  chown -h 1000:1000 "$tmp"
+  ln "$tmp" "$cred/auth.json" 2>/dev/null || true
+  rm -f -- "$tmp"
 fi
 for file in "$cred/auth.json" "$cred/auth.lock"; do
-  if [ -f "$file" ]; then chown 1000:1000 "$file"; fi
+  if [ -f "$file" ]; then chown -h 1000:1000 "$file"; fi
 done
 `
     );
@@ -39,7 +44,7 @@ if [ -e "$root/auth.json" ] && [ ! "$cred/auth.json" -nt "$root/auth.json" ]; th
 tmp=$(mktemp "$root/.auth-mirror-XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 cp -p "$cred/auth.json" "$tmp"
-chown 1000:1000 "$tmp"
+chown -h 1000:1000 "$tmp"
 chmod 600 "$tmp"
 if [ ! -e "$root/auth.json" ] || [ "$tmp" -nt "$root/auth.json" ]; then
   mv -f -- "$tmp" "$root/auth.json"

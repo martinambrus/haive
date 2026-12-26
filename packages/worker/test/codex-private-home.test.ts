@@ -84,6 +84,16 @@ describe('Codex agent home', () => {
       expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
     }
   });
+  it('seed cannot follow a link planted during the copy', () => {
+    const root = fixture();
+    const victim = join(root, 'config.toml');
+    writeFileSync(victim, 'unchanged');
+    writeFileSync(join(root, 'auth.json'), 'seed');
+    writeFileSync(join(root, 'bin/cp'), `#!/bin/sh\nln -sf '${victim}' '${root}/.haive-cred/auth.json'\nexec /bin/cp "$@"\n`, { mode: 0o755 });
+    script('ensure', root);
+    expect(readFileSync(victim, 'utf8')).toBe('unchanged');
+    expect(codexCredentialScript('ensure')).toContain('chown -h');
+  });
   it.each(['link', 'file'])('refuses a credential directory that is a %s', (kind) => {
     const root = fixture();
     if (kind === 'link') symlinkSync(root, join(root, '.haive-cred'));
