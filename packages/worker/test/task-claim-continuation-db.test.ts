@@ -798,6 +798,65 @@ describe.skipIf(!url)('claim continuation (real PostgreSQL; no provider)', () =>
     expect(issue).toMatchObject({ description: 'New description', estimatedFiles: ['new.ts'] });
     expect(prepare).toHaveBeenCalledTimes(1);
   });
+  it('applies a revisit holding its step before the units, so a Retry holding the step writes them', async () => {
+    await release(0, 'ended_without_landing');
+    await release(1, 'ended_without_landing');
+    await advance();
+    await finish([
+      { unitKey: 'A', action: 'drop', reason: 'Scope removed', disposition: 'undelivered' },
+      { unitKey: 'B', action: 'keep' },
+    ]);
+    await expect(
+      advance({
+        cut: async (stage: string) => {
+          if (stage === 'decision') throw new Error('CRASH_DECISION');
+        },
+      }),
+    ).rejects.toThrow('CRASH_DECISION');
+    const lockWaits = async () => {
+      const [row] = await db.execute<{ n: number }>(
+        sql`select count(*)::int as n from pg_stat_activity
+            where wait_event_type = 'Lock' and datname = current_database()`,
+      );
+      return row!.n;
+    };
+    // Pause the apply inside its unit write, then take the step row as a Retry does.
+    await db.execute(sql`create function claim_unit_pause() returns trigger language plpgsql as
+      $$ begin perform pg_advisory_xact_lock_shared(961961); return new; end $$`);
+    await db.execute(sql`create trigger claim_unit_pause before update on task_dag_issues
+      for each row execute function claim_unit_pause()`);
+    try {
+      let apply!: Promise<unknown>;
+      let retry!: Promise<unknown>;
+      await db.transaction(async (pause) => {
+        await pause.execute(sql`select pg_advisory_xact_lock(961961)`);
+        apply = advance().then(
+          (result) => result.status,
+          (error: unknown) => error,
+        );
+        await pollLockBarrier(async () => (await lockWaits()) >= 1);
+        retry = db
+          .transaction(async (tx) => {
+            await tx.execute(
+              sql`select 1 from task_steps where id = ${ctx.taskStepId} for no key update`,
+            );
+            await tx.execute(
+              sql`update task_dag_issues set provides = 'retry'
+                  where dag_plan_id = ${plan} and issue_key = 'A'`,
+            );
+          })
+          .then(
+            () => 'written',
+            (error: unknown) => error,
+          );
+        await pollLockBarrier(async () => (await lockWaits()) >= 2);
+      });
+      expect([await apply, await retry]).toEqual(['complete', 'written']);
+    } finally {
+      await db.execute(sql`drop trigger claim_unit_pause on task_dag_issues`);
+      await db.execute(sql`drop function claim_unit_pause()`);
+    }
+  });
   describe('paths a revisit adjusts', () => {
     let claimant: string;
     /** The waiter claimed at 11:30; C holds c.ts without any edge, since no unit named it. */

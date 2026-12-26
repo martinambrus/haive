@@ -72,8 +72,9 @@ const isStuckFailed = or(
  * Pass the caller's transaction handle so the whole retry is one atomic unit. Returns the
  * number of issues reset. With partialClaims off the original projection and
  * level selection are retained; the batch journal is neither read nor written.
+ * The caller takes the step rows first (every DAG writer does, a module's guarded write too).
  * A late caller holding step/task rows passes writeBatchJournal=false: it may
- * reopen issues, but only executor adoption can repair the journal in plan-first order.
+ * reopen issues, and executor adoption repairs the journal.
  */
 export async function resetDagCurrentLevelForRetry(
   tx: DbHandle,

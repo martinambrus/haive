@@ -78,8 +78,8 @@ const claimDrop = (issue: Issue) =>
 const admitted = (issue: Issue) => issue.worktreePath !== null || issue.cliInvocationId !== null;
 
 /** Required journal and checkpoint writes share the same ownership transaction.
- * The plan row precedes the ordered step batch, matching Retry, then the task. The level
- * write comes last: a late reset already holds step and task rows when it writes the level. */
+ * The ordered step batch comes before the plan row, as a Retry takes them, then the task. The
+ * level write comes last: a late reset already holds step and task rows when it writes the level. */
 export async function publishClaimBatch(
   db: Database,
   ctx: StepContext,
@@ -90,6 +90,13 @@ export async function publishClaimBatch(
 ): Promise<void> {
   ctx.throwIfCancelled();
   await db.transaction(async (tx) => {
+    await lockStepRows(
+      tx,
+      and(
+        eq(schema.taskSteps.taskId, ctx.taskId),
+        inArray(schema.taskSteps.id, [current.id, batch.plannerStepId]),
+      ),
+    );
     const [written] = await tx
       .update(schema.taskDagPlans)
       .set({ executionBatch: batch, updatedAt: new Date() })
@@ -102,13 +109,6 @@ export async function publishClaimBatch(
       )
       .returning({ id: schema.taskDagPlans.id });
     if (!written) throw new StepSupersededError(current.id);
-    await lockStepRows(
-      tx,
-      and(
-        eq(schema.taskSteps.taskId, ctx.taskId),
-        inArray(schema.taskSteps.id, [current.id, batch.plannerStepId]),
-      ),
-    );
     const rows = await tx
       .select()
       .from(schema.taskSteps)
@@ -216,8 +216,8 @@ export async function selectClaimBatch(
     .select()
     .from(schema.taskDagIssues)
     .where(eq(schema.taskDagIssues.dagPlanId, plan.id));
-  // A late Retry holds step/task rows already and cannot write backwards to the
-  // plan tier. Adopt its reopened rows here, under the usual plan-first fence.
+  // A late Retry holds step/task rows already and leaves the batch journal alone.
+  // Adopt its reopened rows here, under publishClaimBatch's fence.
   const reopened = new Set(
     all
       .filter((issue) => issue.outcome === 'pending' || issue.outcome === 'running')

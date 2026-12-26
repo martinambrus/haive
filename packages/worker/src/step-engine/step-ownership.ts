@@ -1,6 +1,7 @@
-import { and, eq, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import { CLEAR_STEP_USAGE_STAMP, schema, type Database } from '@haive/database';
+import { StepSupersededError, type StepContext } from '@haive/shared/step';
 import { currentBuildStamp } from '../build-stamp.js';
 
 type TaskStepRow = typeof schema.taskSteps.$inferSelect;
@@ -9,6 +10,7 @@ type DbHandle = Parameters<Parameters<Database['transaction']>[0]>[0];
 // Keep the worker import path stable; settlement and shared RAG use the same task fence.
 export { TERMINAL_TASK_STATUSES, taskWriteTarget, type TaskFence } from '@haive/shared';
 import { taskWriteTarget } from '@haive/shared';
+export { StepSupersededError };
 
 const owned = (id: string) =>
   and(
@@ -26,15 +28,6 @@ function stepPatch(patch: PgUpdateSetSource<typeof schema.taskSteps>) {
     ...(finished ? { ...CLEAR_STEP_USAGE_STAMP, integrationWait: null } : {}),
     updatedAt: new Date(),
   };
-}
-
-/** A pass lost its row: a Retry, a Skip or a Stop that arrived meanwhile left it `pending`,
- *  `skipped` or `failed`. */
-export class StepSupersededError extends Error {
-  constructor(id: string) {
-    super(`task step ${id} was reset, skipped or stopped while this pass ran`);
-    this.name = 'StepSupersededError';
-  }
 }
 
 /** Every write a pass makes to its row. It lands only while the row is still the pass's own, not
@@ -140,6 +133,65 @@ export async function insertOwnedRun(
     else await assertOwnsStep(tx, stepRowId);
     return run;
   });
+}
+
+/** `ctx.host.assertStepOwnership`: the task's repository, the step row while it is active at the
+ *  pass's generation, then the task row while it stands on that step at the pass's epoch, all held
+ *  until `tx` ends. The order is the repository delete's, then a Retry's. KEY SHARE on the repository
+ *  waits only for a delete or a FOR UPDATE admission, and NO KEY UPDATE on the step lets a run insert
+ *  keep its KEY SHARE. */
+export async function assertPassOwnsStep(
+  tx: DbHandle,
+  pass: Pick<
+    StepContext,
+    'taskId' | 'taskStepId' | 'userId' | 'round' | 'epoch' | 'rerunGeneration'
+  >,
+): Promise<void> {
+  // Before the step row: a delete holds the repository while it takes its tasks' rows, and a write
+  // under this guard may need the repository (a foreign key, a plan write).
+  await tx
+    .select({ id: schema.repositories.id })
+    .from(schema.repositories)
+    .where(
+      inArray(
+        schema.repositories.id,
+        tx
+          .select({ id: schema.tasks.repositoryId })
+          .from(schema.tasks)
+          .where(eq(schema.tasks.id, pass.taskId)),
+      ),
+    )
+    .for('key share');
+  const [step] = await tx
+    .select({ stepId: schema.taskSteps.stepId })
+    .from(schema.taskSteps)
+    .where(
+      and(
+        eq(schema.taskSteps.id, pass.taskStepId),
+        eq(schema.taskSteps.taskId, pass.taskId),
+        eq(schema.taskSteps.round, pass.round),
+        inArray(schema.taskSteps.status, ['running', 'waiting_cli', 'waiting_form']),
+        pass.rerunGeneration === undefined
+          ? undefined
+          : eq(schema.taskSteps.rerunGeneration, pass.rerunGeneration),
+      ),
+    )
+    .for('no key update');
+  if (!step) throw new StepSupersededError(pass.taskStepId);
+  const task = await tx
+    .select({ id: schema.tasks.id })
+    .from(schema.tasks)
+    .where(
+      and(
+        taskWriteTarget(pass.taskId, pass.epoch == null ? undefined : { epoch: pass.epoch }, true),
+        eq(schema.tasks.userId, pass.userId),
+        isNull(schema.tasks.deadAt),
+        eq(schema.tasks.currentStepId, step.stepId),
+        eq(schema.tasks.currentRound, pass.round),
+      ),
+    )
+    .for('share');
+  if (task.length === 0) throw new StepSupersededError(pass.taskStepId);
 }
 
 class ClaimOvertaken extends Error {}

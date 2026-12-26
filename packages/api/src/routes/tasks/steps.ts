@@ -298,9 +298,10 @@ async function sweepRunsOf(
  *  (`lockStepRows`), not just `rows` in the caller's order: a peer that takes the same rows in
  *  another order (a Stop's bulk update, the worker's reset, a repository delete) would otherwise
  *  deadlock with the loop, and the statements a caller runs after it (re-offering parked rows,
- *  clearing wait notes) update by predicate over rows outside `rows`. It comes after the sweeps and
- *  the DAG reset because a pass holds a run and then wants its step row, so holding the step row
- *  while waiting on that run would deadlock with it. `rowsHeld` skips it for a call made after the
+ *  clearing wait notes) update by predicate over rows outside `rows`. It comes after the sweeps
+ *  because a pass holds a run and then wants its step row, so holding the step row while waiting on
+ *  that run would deadlock with it, and before the DAG reset, since every DAG writer (a module's
+ *  guarded write included) takes its step row first. `rowsHeld` skips it for a call made after the
  *  task row was bumped, where `rowsActivatedMeanwhile` already holds the rows: a pass holding a step
  *  row waits for the task row, so a batch that waited there would deadlock with it. The carried_*
  *  fold reads each row again once it is held: `rows` was read before the transaction, and a fold or
@@ -366,14 +367,14 @@ export async function resetRowsForRerun(
       opts.lateLockWaitMs,
     );
   else await sweepRunsOf(tx, ids, now);
+  const locked = opts.rowsHeld ? rows : await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
   // Re-running 06c-dag-execute (or any step whose set includes it) must also clear the wedged
   // DAG level: resetting task_steps alone leaves task_dag_issues failed_unrecoverable, so
   // resolveDagPhase re-derives the same failure and the step re-halts identically. No-op when
-  // the task has no DAG / no stuck issue.
-  // A late reset already holds step/task rows. The executor adopts reopened
-  // settled issues; it is the next writer that can safely take the plan first.
+  // the task has no DAG / no stuck issue. Step rows first, as every DAG writer takes them.
+  // A late reset already holds step/task rows and leaves the batch journal to the executor,
+  // which adopts reopened settled issues.
   await resetDagCurrentLevelForRetry(tx, taskId, opts.partialClaims ?? false, !opts.rowsHeld);
-  const locked = opts.rowsHeld ? rows : await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
   // The caller's unlocked read can predate a span entry's guard skip; this read is current.
   if (opts.refuseGuardOwnedSkipId) {
     const [current] = await tx
@@ -587,9 +588,10 @@ async function rowsActivatedMeanwhile(tx: DbHandle, taskId: string, kept: readon
 const isLive = (r: { status: string }) => r.status === 'running' || r.status === 'waiting_cli';
 
 /** The id-ordered batch of the task's step rows for an action that resets `leftActive`, taken only
- *  after those rows' runs are swept and the DAG level is cleared: a pass holds a run and then wants
- *  its step row, so a batch held across the sweep `resetRowsForRerun` makes would deadlock with it.
- *  That reset repeats the sweep and finds nothing. */
+ *  after those rows' runs are swept: a pass holds a run and then wants its step row, so a batch held
+ *  across the sweep `resetRowsForRerun` makes would deadlock with it. The DAG level is cleared once
+ *  the batch holds the rows, since DAG writers take their step row first. That reset repeats the sweep
+ *  and finds nothing. */
 async function lockRowsForMove(
   tx: DbHandle,
   taskId: string,
@@ -603,8 +605,8 @@ async function lockRowsForMove(
     leftActive.map((r) => r.id),
     now,
   );
-  await resetDagCurrentLevelForRetry(tx, taskId, partialClaims);
   await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
+  await resetDagCurrentLevelForRetry(tx, taskId, partialClaims);
 }
 
 /** Take the task back to `step` for an action that re-runs it where it stands: reset the rows the

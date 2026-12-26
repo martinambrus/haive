@@ -11,9 +11,10 @@ import type { DbTx } from './task-attachments-lock.js';
  *  all wait in the same order. FOR NO KEY UPDATE is the lock an UPDATE takes anyway: it conflicts
  *  with every other writer but not with a child insert's KEY SHARE, which FOR UPDATE would.
  *
- *  Where it goes: after the transaction's cli_invocations, agent-mining and DAG statements and before
- *  its first step-row write (a pass locks a run and then its step row), and never as a blocking wait
- *  once the task row has been written (a pass holding a step row waits for the task row).
+ *  Where it goes: after the transaction's cli_invocations and agent-mining statements (a pass locks a
+ *  run and then its step row), before any DAG write (every DAG writer takes its step row first) and
+ *  its first step-row write, and never as a blocking wait once the task row has been written (a pass
+ *  holding a step row waits for the task row).
  *
  *  A row created after the batch is not held. A writer that holds the task row across a bulk UPDATE
  *  bounds that UPDATE to the ids answered here (`cancelStillOpen`), or the UPDATE locks the new row

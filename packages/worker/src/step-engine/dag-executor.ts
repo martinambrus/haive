@@ -1135,6 +1135,13 @@ async function runLevelMerge(
       // Written with the status in one transaction, so a pass that halts or dies before it
       // records neither, and the retry that re-enters records this conflict once.
       await db.transaction(async (tx) => {
+        // The event's foreign key takes the step row; take that lock before the issue row, as
+        // every DAG writer takes its step row first.
+        await tx
+          .select({ id: schema.taskSteps.id })
+          .from(schema.taskSteps)
+          .where(eq(schema.taskSteps.id, m.current.id))
+          .for('key share');
         await tx
           .update(schema.taskDagIssues)
           .set({ mergeStatus: 'conflict', updatedAt: new Date() })
@@ -1546,6 +1553,9 @@ async function spawnReviewAgent(
     truncationRetry: afterTruncation,
   });
   await ra.db.transaction(async (tx) => {
+    // Step first, as a Retry takes it before the DAG rows: one that reset the step meanwhile rolls
+    // the claim back.
+    await assertOwnsStep(tx, ra.current.id);
     await tx.insert(schema.dagAgentRuns).values({
       dagIssueId: issue.id,
       taskId: ra.taskId,
@@ -1556,8 +1566,6 @@ async function spawnReviewAgent(
       startedAt: new Date(),
     });
     if (claim) await claim(invId, tx);
-    // Step last, as a Retry takes it: one that reset the step meanwhile rolls the claim back.
-    await assertOwnsStep(tx, ra.current.id);
   });
 
   try {
@@ -2178,6 +2186,7 @@ async function updateAuxiliaryFault(
     if (!auxiliaryStreak(plan.escalationLog ?? [], role, ra.level.level)) return 0;
   }
   return ra.db.transaction(async (tx) => {
+    await assertOwnsStep(tx, ra.current.id);
     const [plan] = await tx
       .select()
       .from(schema.taskDagPlans)
@@ -2207,7 +2216,6 @@ async function updateAuxiliaryFault(
       .update(schema.taskDagPlans)
       .set({ escalationLog: next, updatedAt: new Date() })
       .where(eq(schema.taskDagPlans.id, plan.id));
-    await assertOwnsStep(tx, ra.current.id);
     return count;
   });
 }
@@ -2864,12 +2872,17 @@ async function ingestReplanner(
       }
     }
     return ea.db.transaction(async (tx) => {
+      // The run, then the step, then the DAG rows: the order a Retry takes them.
+      await tx
+        .select({ id: schema.cliInvocations.id })
+        .from(schema.cliInvocations)
+        .where(eq(schema.cliInvocations.id, inv.id))
+        .for('no key update');
+      await assertOwnsStep(tx, ea.current.id);
       const action = await applyReplannerDecision({ ...ea, db: tx }, inv, failed);
-      // All issue/run writes precede the step lock, matching Retry's lock order.
       // A content refusal is not a usable decision and neither counts nor clears a streak.
       if (!isProviderRefusal(inv.errorMessage))
         await updateAuxiliaryFault({ ...ea, db: tx }, 'replanner', inv, false);
-      await assertOwnsStep(tx, ea.current.id);
       return action;
     });
   }
@@ -2937,9 +2950,10 @@ const needsEscalation = (i: DagIssueRow) =>
   i.resolution === 'failed_unrecoverable' && !issueBlocked(i) && !issueFinalFailure(i);
 
 /** Write terminal outcomes before any merge/checkpoint; replay never re-advises them.
- *  Issue rows precede the owned step lock, matching Retry's DAG reset order. */
+ *  The owned step lock precedes the issue rows, matching Retry's lock order. */
 async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: DagIssueRow[]) {
   await db.transaction(async (tx) => {
+    await assertOwnsStep(tx, current.id);
     for (const issue of issues) {
       if (issueBlocked(issue) || issueFinalFailure(issue)) continue;
       await tx
@@ -2952,7 +2966,6 @@ async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: Da
         })
         .where(eq(schema.taskDagIssues.id, issue.id));
     }
-    await assertOwnsStep(tx, current.id);
   });
 }
 
@@ -3026,6 +3039,7 @@ export async function blockUnavailableDependencies(
   }
   if (blocked.length === 0) return;
   await db.transaction(async (tx) => {
+    await assertOwnsStep(tx, current.id);
     for (const { issue, by } of blocked) {
       await tx
         .update(schema.taskDagIssues)
@@ -3044,7 +3058,6 @@ export async function blockUnavailableDependencies(
           ),
         );
     }
-    await assertOwnsStep(tx, current.id);
   });
 }
 
@@ -4030,11 +4043,11 @@ export async function resolveDagPhase(
         if (recordsFailures(stepDef)) {
           const concerns = `${DAG_NO_CHANGE_MARKER}\n${stripDagHostMarkers(issue.concerns ?? '')}`;
           await db.transaction(async (tx) => {
+            await assertOwnsStep(tx, current.id);
             await tx
               .update(schema.taskDagIssues)
               .set({ concerns, updatedAt: new Date() })
               .where(eq(schema.taskDagIssues.id, issue.id));
-            await assertOwnsStep(tx, current.id);
           });
           issue.concerns = concerns;
           continue;

@@ -10,6 +10,7 @@ export {
   StepPrepareParkError,
   StepPrepareDeferredError,
   StepPrepareFormError,
+  StepSupersededError,
 } from '@haive/shared/step';
 export type {
   StepContext,

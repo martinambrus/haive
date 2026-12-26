@@ -161,9 +161,9 @@ export async function recordSprintClaim(
   };
   let persisted = false;
   const persistFenced = async (tx: DbTx) => {
-    await persist(tx as unknown as StepContext['db']);
-    // DAG rows precede the owned step/task fence, matching Retry's lock order.
+    // The owned step/task fence precedes the DAG rows: every DAG writer takes its step row first.
     await guardClaimWrite(ctx, tx);
+    await persist(tx as unknown as StepContext['db']);
   };
   const persistObserved = async (tx: DbTx) => {
     await persistFenced(tx);

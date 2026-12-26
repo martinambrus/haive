@@ -6,7 +6,7 @@ import type { RolePortDeclarations } from '../step-engine/role-port-declarations
 import type { CommittedSnapshotRef } from '../committed-snapshot.js';
 export type { CommittedSnapshotRef } from '../committed-snapshot.js';
 import type { StepOutputContractRef, LegacyStepRoleId } from '../step-engine/output-contracts.js';
-import type { Database } from '@haive/database';
+import type { Database, DbTx } from '@haive/database';
 import type { logger } from '../logger/index.js';
 import type { FormSchema } from '../schemas/form.js';
 import type { FormValues, StepCapability, StepMetadata } from '../step-engine/types.js';
@@ -73,6 +73,15 @@ export class TaskCancelledError extends Error {
   constructor(message = 'task cancelled') {
     super(message);
     this.name = 'TaskCancelledError';
+  }
+}
+
+/** This pass no longer owns its step: a Retry, a Skip, a Stop, a cancel or a recovery took it.
+ *  The runner ends such a pass without writing; let it escape. */
+export class StepSupersededError extends Error {
+  constructor(taskStepId: string) {
+    super(`task step ${taskStepId} was reset, skipped or stopped while this pass ran`);
+    this.name = 'StepSupersededError';
   }
 }
 
@@ -1002,6 +1011,16 @@ export interface StepHostServices {
     worktreePath: string,
   ): Promise<import('./review-types.js').ImplementationFileSet>;
   readReviewDiff(options: ReviewDiffOptions): Promise<ReviewDiff>;
+  /** For a module's own write: call it in the transaction that writes, before the first write,
+   * then write through the same `tx`. It locks the task's repository (KEY SHARE), the step row,
+   * then the task row, until `tx` ends, so a Retry, Skip, Stop, cancel or recovery takeover either
+   * lands first, and this throws StepSupersededError, or waits for the commit. Let that error
+   * escape. Call it from detect onwards, not shouldRun. Take any advisory lock the write needs (a
+   * plan patch's `lockPlanPatch`) before calling it, and no run, step or task row lock. Commit a
+   * write to the module's own database inside the same callback, after this call. While `tx` is
+   * open, an awaited write through `ctx.db` to this task or step (emitProgress included) never
+   * returns, so keep such writes, CLI, network, file and git work out of it. */
+  assertStepOwnership(tx: DbTx): Promise<void>;
 }
 
 /** Durable return to verification after an insight editor; round is the fresh check round. */

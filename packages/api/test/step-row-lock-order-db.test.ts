@@ -97,6 +97,20 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 type TaskStatus = (typeof schema.tasks.$inferSelect)['status'];
 type StepInsert = Partial<typeof schema.taskSteps.$inferInsert>;
 
+// The module guard runs in the worker; loaded at runtime to keep worker source outside the API tsc root.
+const workerSource = (rel: string) => new URL(`../../worker/src/${rel}`, import.meta.url).pathname;
+type AssertPassOwnsStep = (
+  tx: Tx,
+  pass: {
+    taskId: string;
+    taskStepId: string;
+    userId: string;
+    round: number;
+    epoch: number;
+    rerunGeneration: number;
+  },
+) => Promise<void>;
+
 const settle = <T>(run: Promise<T>): Promise<Outcome<T>> =>
   run.then(
     (value): Outcome<T> => ({ ok: true, value }),
@@ -145,8 +159,12 @@ describe.skipIf(!url)(
     let db: Database;
     let repositoryId: string;
     let peer: Database;
+    let assertPassOwnsStep: AssertPassOwnsStep;
 
     beforeAll(async () => {
+      ({ assertPassOwnsStep } = (await import(workerSource('step-engine/step-ownership.ts'))) as {
+        assertPassOwnsStep: AssertPassOwnsStep;
+      });
       db = createDatabase(url as string);
       peer = createDatabase(url as string);
       h.db = db;
@@ -245,6 +263,37 @@ describe.skipIf(!url)(
       }
       throw new Error('test setup: no scan order reached B before A');
     };
+
+    /** An unfinished DAG level with one failed issue, which a Retry resets. */
+    const seedStuckDag = async (taskId: string, taskStepId: string) => {
+      const [plan] = await db
+        .insert(schema.taskDagPlans)
+        .values({ taskId, taskStepId, mode: 'dag' })
+        .returning();
+      await db.insert(schema.taskDagLevels).values({ dagPlanId: plan!.id, level: 0 });
+      const [issue] = await db
+        .insert(schema.taskDagIssues)
+        .values({
+          dagPlanId: plan!.id,
+          taskId,
+          issueKey: 'I1',
+          level: 0,
+          title: 'stuck',
+          outcome: 'failed_unrecoverable',
+          resolution: 'failed_unrecoverable',
+        })
+        .returning();
+      return issue!.id;
+    };
+    const issueOf = async (id: string) =>
+      (await db.query.taskDagIssues.findFirst({ where: eq(schema.taskDagIssues.id, id) }))!;
+    const writeIssue =
+      (id: string): Lock =>
+      (tx) =>
+        tx
+          .update(schema.taskDagIssues)
+          .set({ provides: 'written beside a Retry' })
+          .where(eq(schema.taskDagIssues.id, id));
 
     const rowOf = async (id: string) =>
       (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, id) }))!;
@@ -542,6 +591,65 @@ describe.skipIf(!url)(
         expect((await rowOf(A.id)).status).toBe('pending');
         expect((await runOf(RUN)).supersededAt).not.toBeNull();
         expect((await taskOf(taskId)).status).toBe('running');
+      },
+      TEST_TIMEOUT,
+    );
+
+    it(
+      'K10: resetRowsForRerun resets the DAG only once it holds the step row, so a module write under its guard finishes',
+      async () => {
+        const taskId = await seedTask('running', { currentStepId: B.stepId, currentRound: 0 });
+        const rowB = await seedRow(taskId, B, { status: 'running' });
+        const issueId = await seedStuckDag(taskId, B.id);
+
+        const run = await interleave(
+          () => db.transaction((tx) => resetRowsForRerun(tx, taskId, [rowB], new Date())),
+          {
+            first: (tx) =>
+              assertPassOwnsStep(tx, {
+                taskId,
+                taskStepId: B.id,
+                userId: USER,
+                round: 0,
+                epoch: 3,
+                rerunGeneration: 0,
+              }),
+            second: writeIssue(issueId),
+          },
+          [],
+        );
+
+        expectClean(run);
+        expect((await rowOf(B.id)).status).toBe('pending');
+        expect(await issueOf(issueId)).toMatchObject({
+          provides: 'written beside a Retry',
+          outcome: 'pending',
+          resolution: null,
+        });
+      },
+      TEST_TIMEOUT,
+    );
+
+    it(
+      'K11: the Skip route with A left active resets the DAG only once it holds the step rows, so a writer holding A finishes its DAG write',
+      async () => {
+        const taskId = await seedTask('failed', { currentStepId: SKIPPABLE, currentRound: 0 });
+        await seedSteps(taskId, { stepId: SKIPPABLE, status: 'failed' }, { status: 'running' });
+        const issueId = await seedStuckDag(taskId, A.id);
+
+        const run = await interleave(
+          () => post(`/tasks/${taskId}/steps/${SKIPPABLE}/action`, { action: 'skip' }),
+          { first: lockStepRow(A.id), second: writeIssue(issueId) },
+          [B.id],
+        );
+
+        expectClean(run);
+        expect(run.result).toMatchObject({ status: 200, body: { ok: true, status: 'skipped' } });
+        expect(await issueOf(issueId)).toMatchObject({
+          provides: 'written beside a Retry',
+          outcome: 'pending',
+          resolution: null,
+        });
       },
       TEST_TIMEOUT,
     );

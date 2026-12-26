@@ -4076,6 +4076,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       });
       if (!claimed) return supersededPass(current);
       current = claimed;
+      // A CLI switch on the pending row may have moved its generation since this pass read it.
+      ctx.rerunGeneration = claimed.rerunGeneration;
       opened = true;
     } else if (current.status === 'waiting_cli') {
       // Same fold, for the CLI continuation. The invocation ended, markCliParkBegin stamped the
@@ -5076,9 +5078,16 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           // succeeds on a fresh roll. On a retryable apply throw, re-enqueue a NEW cli
           // invocation (consume the bad one) up to maxAttempts TOTAL, parking the step in
           // waiting_cli; once attempts are exhausted, rethrow so the outer catch fails the
-          // step. Skipped for loop steps (they own their own re-dispatch counting).
+          // step. Skipped for loop steps (they own their own re-dispatch counting), and for a
+          // pass that lost its step or was cancelled, which must not send another run.
           const retry = stepDef.llm?.retry;
-          if (retry && !stepDef.loop && (retry.retryOn?.(applyErr) ?? true)) {
+          if (
+            retry &&
+            !stepDef.loop &&
+            !(applyErr instanceof StepSupersededError) &&
+            !(applyErr instanceof TaskCancelledError) &&
+            (retry.retryOn?.(applyErr) ?? true)
+          ) {
             const attempt = await countLlmAttempts(db, current.id);
             if (attempt < retry.maxAttempts) {
               const reason = applyErr instanceof Error ? applyErr.message : String(applyErr);

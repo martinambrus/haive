@@ -2124,7 +2124,7 @@ for (const role of ['issue_advisor', 'replanner', 'reviewer', 'coder'] as const)
 }
 
 it.each(['CONTINUE', 'ABORT'])(
-  'DAGP-F2 replanner %s writes issues and invocation before locking the step to clear its streak',
+  'DAGP-F2 replanner %s locks its run, then the step, before writing issues',
   async (action) => {
     const h = auxiliaryHarness('replanner');
     await expect(h.fold(auxiliaryFault('first'))).rejects.toThrow(/DAG required/);
@@ -2136,16 +2136,14 @@ it.each(['CONTINUE', 'ABORT'])(
         parsedOutput: { action, reasoning: 'proceed' },
       }),
     );
-    const stepLock = h.operations.findIndex(
-      (o) => o.kind === 'lock' && o.table === schema.taskSteps,
-    );
-    for (const table of [schema.cliInvocations, schema.taskDagIssues]) {
-      const writes = h.operations.flatMap((o, i) =>
-        o.kind === 'write' && o.table === table ? [i] : [],
-      );
-      expect(writes.length).toBeGreaterThan(0);
-      expect(Math.max(...writes)).toBeLessThan(stepLock);
-    }
+    const at = (kind: 'lock' | 'write', table: unknown) =>
+      h.operations.flatMap((o, i) => (o.kind === kind && o.table === table ? [i] : []));
+    // The order a Retry takes them: the run, the step, the DAG rows.
+    const stepLock = at('lock', schema.taskSteps)[0]!;
+    expect(at('lock', schema.cliInvocations)[0]).toBeLessThan(stepLock);
+    const writes = at('write', schema.taskDagIssues);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(Math.min(...writes)).toBeGreaterThan(stepLock);
     expect(h.plan.escalationLog).toEqual([]);
   },
 );

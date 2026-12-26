@@ -160,11 +160,6 @@ export async function resetStepAndDownstream(
           .where(inArray(schema.taskStepAgentMinings.taskStepId, allStepIds));
       };
       await sweepRuns();
-      // When this reset cascades through 06c-dag-execute, task_steps alone leaves the DAG's
-      // task_dag_issues rows failed_unrecoverable, so resolveDagPhase re-derives the wedge and
-      // the step re-halts with the identical error. Reset the current level's stuck issues too.
-      // No-op when the task has no DAG / no stuck issue. Keep in sync with the API retry site.
-      await resetDagCurrentLevelForRetry(tx, taskId, partialClaims);
       // The rows the loop writes, in id order: the loop takes them in the order of an unordered read,
       // while the api's writers (a Stop, a repository delete) take theirs by id. After the sweeps,
       // since a pass holds a run and then wants its step row.
@@ -186,6 +181,12 @@ export async function resetStepAndDownstream(
           ? or(resetScope, inArray(schema.taskSteps.id, [...heldStepIds]))
           : resetScope,
       );
+      // When this reset cascades through 06c-dag-execute, task_steps alone leaves the DAG's
+      // task_dag_issues rows failed_unrecoverable, so resolveDagPhase re-derives the wedge and
+      // the step re-halts with the identical error. Reset the current level's stuck issues too.
+      // No-op when the task has no DAG / no stuck issue. After the batch, since every DAG writer
+      // takes its step row first. Keep in sync with the API retry site.
+      await resetDagCurrentLevelForRetry(tx, taskId, partialClaims);
       // Ordinary tasks use main's id-only reset read. Guarded tasks read their
       // task-scoped held batch; heldStepIds alone do not make a row resettable.
       const loaded = await tx
