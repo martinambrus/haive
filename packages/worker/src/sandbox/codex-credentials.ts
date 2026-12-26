@@ -418,13 +418,16 @@ export function codexCredentialScript(
   claim = '',
   command = 'codex',
   scope?: CodexScope,
+  // Only the owed-publication drain demands a login: its marker says a rotation exists. A
+  // mirror after MCP preparation or at release has nothing to publish for a signed-out login.
+  requireLogin = false,
 ): string {
   if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');
   const lock = lockCredentials(root, scope, mode === 'check' && !!scope);
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
     const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
-    return lock + (scope ? carry(true) + mirrorTask + publish : mirrorTask) + release;
+    return lock + (scope ? carry(requireLogin) + mirrorTask + publish : mirrorTask) + release;
   }
   const decision =
     'exec 2>/dev/null\n' +
@@ -519,7 +522,7 @@ done
           cmd: [
             'sh',
             '-c',
-            codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope),
+            codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope, true),
           ],
         });
         if (result.exitCode !== 91 || result.timedOut) {

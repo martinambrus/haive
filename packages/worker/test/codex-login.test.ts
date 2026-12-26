@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -105,7 +106,7 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
         const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
         if (opts.user === 'node') {
           expect(opts.mounts?.some((m) => m.source === 'permanent')).toBe(false);
-          starts.push(readFileSync(auth(shared), 'utf8') === fresh);
+          starts.push(existsSync(auth(shared)) && readFileSync(auth(shared), 'utf8') === fresh);
           return ok;
         }
         let body = opts.cmd[2]!;
@@ -239,7 +240,18 @@ it.each(['unscoped', 'per-login'])(
     rmSync(join(f.login, 'auth.json'));
     rmSync(join(a.root, '.haive-cred', 'auth.json'), { force: true });
     rmSync(join(a.root, 'auth.json'), { force: true });
+    // A signed-out `codex mcp add` writes no login, so nothing exists to publish afterwards.
+    writeFileSync(
+      join(dirname(f.login), 'codex'),
+      `#!/bin/sh
+set -eu
+flock -n "$ROOT/.auth-mirror.lock" true && exit 81
+echo "$2" >> "$BASE/calls"
+`,
+      { mode: 0o755 },
+    );
     await expect(a.mcp()).resolves.not.toThrow();
+    expect(existsSync(join(a.root, 'auth.json'))).toBe(false);
     logged.warn.mockClear();
     await a.dispatch();
     expect(logged.warn).not.toHaveBeenCalledWith(

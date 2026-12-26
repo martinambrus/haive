@@ -74,7 +74,9 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   If the login is still busy 20 minutes after the first login deferral, the run fails.
   Admission records an invocation marker on the permanent volume under the same locks.
   Sequential steps and synthesis share one claim covering their combined budgets. Release
-  waits up to a minute to publish a rotation. The claim records the task that owes publication
+  waits up to a minute to publish a rotation; a task copy with no login (a signed-out
+  subscription) has nothing to publish, so release and the mirror after MCP preparation succeed
+  without one. The claim records the task that owes publication
   until the mirror succeeds. The next pickup, harvest or release retries before admission.
   It clears the marker only on a verdict about the copy: a missing task copy (with a warning),
   or a refused provider row, history or login file (with an error log). A Docker, disk or
