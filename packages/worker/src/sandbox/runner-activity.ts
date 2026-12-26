@@ -127,9 +127,11 @@ function holdsSession(sockets: string): boolean {
  *  else records a viewer or a debugger: the api pipes VNC straight to the runner. A runner that
  *  cannot be asked counts as connected. */
 export async function runnerSessionOpen(taskId: string): Promise<boolean> {
+  // Promisified on use, so importing this module asks nothing of node:child_process.
+  const exec = promisify(execFile);
   for (const name of runnerNames(taskId)) {
     try {
-      const { stdout } = await promisify(execFile)(
+      const { stdout } = await exec(
         'docker',
         [
           'exec',
