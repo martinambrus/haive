@@ -12,9 +12,17 @@ const GIT_ENV = {
   GIT_COMMITTER_NAME: 'T',
   GIT_COMMITTER_EMAIL: 't@haive.local',
 };
+// Maintenance off: these repositories are copied (docs/architecture/testing.md, "Fixtures are built once").
 const git = async (dir: string, ...args: string[]) =>
   (
-    await exec('git', ['-c', 'protocol.file.allow=always', ...args], { cwd: dir, env: GIT_ENV })
+    await exec(
+      'git',
+      ['-c', 'protocol.file.allow=always', '-c', 'maintenance.auto=false', ...args],
+      {
+        cwd: dir,
+        env: GIT_ENV,
+      },
+    )
   ).stdout
     .toString()
     .trim();

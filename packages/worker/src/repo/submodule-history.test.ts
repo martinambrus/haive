@@ -16,7 +16,9 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: 't@haive.local',
 };
 const git = async (dir: string, ...args: string[]) =>
-  (await exec('git', args, { cwd: dir, env: GIT_ENV })).stdout.toString();
+  (
+    await exec('git', ['-c', 'maintenance.auto=false', ...args], { cwd: dir, env: GIT_ENV })
+  ).stdout.toString();
 
 /** Commits `body` in the submodule and records the new gitlink in the superproject. */
 async function moveSubmodule(repo: string, body: string) {
