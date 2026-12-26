@@ -395,7 +395,7 @@ describe('Antigravity auto-compact window', () => {
 
   it('caps at the policy model passed to the run', () => {
     const spec = antigravity.buildCliInvocation(
-      provider({ model: 'gemini', autoCompactWindow: 700000 }),
+      provider({ model: 'gemini', cliArgs: ['--model', 'gemini'], autoCompactWindow: 700000 }),
       'hello',
       {
         transportPolicy: {
