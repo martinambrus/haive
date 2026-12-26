@@ -45,7 +45,8 @@ const template = gitTemplate(async (root) => {
   const local = path.join(root, checkout);
   await git(root, 'init', '-b', 'main', origin);
   await writeFileNoFollow(origin, 'file', 'base\n');
-  await git(origin, 'add', 'file');
+  await writeFileNoFollow(origin, 'other', 'base\n');
+  await git(origin, 'add', 'file', 'other');
   await git(origin, 'commit', '-m', 'base');
   const before = await git(origin, 'rev-parse', 'HEAD');
   await git(root, 'clone', '--no-hardlinks', origin, local);
@@ -185,4 +186,15 @@ it('bundle pull fast-forwards to the incoming tree despite pull.twohead=ours', a
   await handleResyncGit({ bundleId, userId }, fake.db as unknown as Database, dir);
   expect.soft(fake.rows(schema.customBundles)[0]?.lastSyncCommit).toBe(tip);
   expect.soft(await git(local, 'show', 'HEAD:file')).toBe('incoming');
+});
+
+it('bundle pull fast-forwards past an unrelated unstaged edit with pull.rebase=true', async () => {
+  const { dir, local, origin, tip } = await cleanCheckout();
+  await git(local, 'config', 'pull.rebase', 'true');
+  await writeFileNoFollow(local, 'other', 'user edit\n');
+  const fake = bundleDb(local, origin);
+  await handleResyncGit({ bundleId, userId }, fake.db as unknown as Database, dir);
+  expect(await git(local, 'rev-parse', 'HEAD')).toBe(tip);
+  expect(await readTextNoFollow(local, 'other')).toBe('user edit\n');
+  expect(await git(local, 'diff', '--name-only')).toBe('other');
 });

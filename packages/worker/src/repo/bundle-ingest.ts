@@ -71,7 +71,8 @@ async function gitFetchAndCheckout(
   db: Database,
   bundle: typeof schema.customBundles.$inferSelect,
 ): Promise<void> {
-  // A pull can use rebase.autoStash even with --ff-only when pull.rebase is set.
+  // --no-rebase lets a fast-forward keep unrelated unstaged edits even with pull.rebase set.
+  // --no-autostash makes Git refuse an overlapping edit before moving HEAD.
   const args = ['pull', '--ff-only', '--no-rebase', '--no-autostash', 'origin'];
   if (bundle.gitBranch) args.push(bundle.gitBranch);
   const auth = await bundleGitAuth(db, bundle);
