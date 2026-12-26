@@ -1633,7 +1633,7 @@ The continuation proves a holder's `landed_commit` is an ancestor of the LOCAL `
 
 ### T998 · fix · DDEV runner names use only the first 8 characters of the task id, so two tasks can share one runner
 
-status: open · filed: 2026-12-26T15:40Z by TASKS_02@ACTIVIT21 · found: T986 part B driver (codex), name control saved in `.claude/tmp/TASKS02-1226/T986B/naming-control.txt` · kind: fix · priority: P3 · PRE-EXISTING, consequential
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:32Z · last: 2026-12-26T14:32Z · (driving on branch `fix/t998-runner-names`, stacked on PR 1779) · was: open · filed: 2026-12-26T15:40Z by TASKS_02@ACTIVIT21 · found: T986 part B driver (codex), name control saved in `.claude/tmp/TASKS02-1226/T986B/naming-control.txt` · kind: fix · priority: P3 · PRE-EXISTING, consequential
 
 `ddevRunnerName(taskId)` (`packages/shared/src/constants/index.ts` ~:969) is `containerName(CONTAINER_FAMILY.ddev, taskId.slice(0, 8))`. Two tasks whose ids share their first 8 hex characters (32 bits, so a birthday chance of roughly n²/2³³ over n tasks of one install) resolve to the same runner container. One task's ensure, restore, reaper or Rebuild then acts on the other task's database, and the api dials the same DNS name for both. Check `appRunnerName` and every other per-task container name for the same truncation. Fix direction: name new runners by the full task id, or a longer prefix. Lookups must keep finding a live runner under its old name until it is recreated, since a rename would orphan running runners and their database volumes. Do not add a migration. Add a control that two ids sharing the first 8 characters give two names.
 
