@@ -49,7 +49,7 @@ interface BrowserDirectPanelProps {
 // While the runtime cold-boots the access-urls endpoint returns an empty list (202);
 // retry quietly a bounded number of times before surfacing an error, like the VNC panel.
 // Only quiet retries count: while a running ensure job reports progress the panel keeps
-// waiting, up to MAX_WAIT_MS in all.
+// waiting, and starts no new request once MAX_WAIT_MS has passed.
 const MAX_RETRIES = 8;
 const RETRY_DELAY_MS = 3000;
 const MAX_WAIT_MS = 15 * 60_000;
@@ -270,10 +270,10 @@ export function BrowserDirectPanel({
                 Try again
               </button>
             </div>
-          ) : state === 'in-app-browser' ? (
+          ) : state === 'not-published' ? (
             <p className="text-sm text-neutral-400">
-              This task opens the app in the in-app browser, so there is no address for your own
-              browser.
+              This task was not set up to publish an app to your machine, so there is no address to
+              open in your own browser.
             </p>
           ) : state === 'no-app' ? (
             <div className="flex flex-col items-start gap-1">

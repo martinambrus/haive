@@ -223,12 +223,30 @@ describe('the direct-access panel while it waits', () => {
     await wait(v, 60_000);
     expect(posts).toBe(spent);
 
+    // The budget is whole again: several empty answers after the click still end in the link.
+    answers = [pending, pending, pending];
     fallback = link('http://localhost:1111');
     fire.click(buttons(v.tree(), 'try again')[0]!);
     await advance(v, 0);
-
     expect(posts).toBe(spent + 1);
+    await wait(v, 9000);
+
     expect(text(v)).toContain('http://localhost:1111');
+  });
+
+  it('reads the progress line when the retry is due, not when the answer came', async () => {
+    fallback = pending;
+    const v = await mountFaked();
+    // Nine quiet answers: the budget is spent, and the last one's retry is due in 3 s.
+    await wait(v, 24_000);
+    expect(posts).toBe(9);
+
+    progress = 'Installing...';
+    v.draw();
+    await advance(v, 3000);
+
+    expect(posts).toBe(10);
+    expect(text(v)).not.toContain(TOO_LONG);
   });
 
   it('counts only quiet retries, so a runtime that goes quiet still has the whole budget', async () => {
@@ -289,14 +307,14 @@ describe('the direct-access panel while it waits', () => {
     expect(buttons(v.tree(), 'try again')).toHaveLength(1);
   });
 
-  it('stops for good when the task uses the in-app browser', async () => {
-    fallback = { enabled: true, accessUrls: [], unavailable: 'in-app-browser' };
+  it('stops for good when the task publishes nothing to the machine', async () => {
+    fallback = { enabled: true, accessUrls: [], unavailable: 'not-published' };
     const v = await mountFaked();
 
     await wait(v, 60_000);
 
     expect(posts).toBe(1);
-    expect(text(v)).toContain('opens the app in the in-app browser');
+    expect(text(v)).toContain('was not set up to publish an app to your machine');
     expect(buttons(v.tree(), 'try again')).toHaveLength(0);
   });
 

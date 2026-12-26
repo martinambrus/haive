@@ -51,8 +51,8 @@ async function requireOwnedTask(taskId: string, userId: string) {
  *  from the live runner. Short-circuits when the feature is off so a disabled
  *  install never cold-boots a runtime just to answer. `pending` (202) means the
  *  ensure is still running — the client should retry. `unavailable` means no URL can
- *  come: the task uses the in-app browser (no ensure job is added), or it has no
- *  booted app. */
+ *  come: the task was not set up to publish to the user's machine (no ensure job is
+ *  added), or it has no booted app. */
 browserAccessRoutes.post('/:id/access-urls', async (c) => {
   const userId = c.get('userId');
   const task = await requireOwnedTask(c.req.param('id'), userId);
@@ -62,7 +62,7 @@ browserAccessRoutes.post('/:id/access-urls', async (c) => {
   if (!enabled) return c.json({ enabled: false, accessUrls: [] as TaskAccessEndpoint[] });
   // The runner publishes no port for such a task, so a boot could only answer [].
   if (task.directAccess === false) {
-    const unavailable: TaskAccessUnavailable = 'in-app-browser';
+    const unavailable: TaskAccessUnavailable = 'not-published';
     return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], unavailable });
   }
 

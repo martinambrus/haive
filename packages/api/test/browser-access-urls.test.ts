@@ -39,13 +39,13 @@ beforeEach(() => {
 });
 
 describe('access-urls says why no address can come', () => {
-  it('a VNC task is answered without booting its runtime', async () => {
+  it('a task that publishes nothing is answered without booting its runtime', async () => {
     h.task.mockResolvedValue({ id, directAccess: false });
     h.wait.mockResolvedValue({ ok: true, mode: 'ddev', url: null, accessUrls: [] });
 
     expect(await post('access-urls')).toEqual({
       status: 200,
-      body: { enabled: true, accessUrls: [], unavailable: 'in-app-browser' },
+      body: { enabled: true, accessUrls: [], unavailable: 'not-published' },
     });
     expect(h.add).not.toHaveBeenCalled();
   });
