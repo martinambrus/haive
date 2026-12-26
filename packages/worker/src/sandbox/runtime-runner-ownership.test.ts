@@ -175,6 +175,8 @@ beforeEach(() => {
   h.volumeRemove.mockReset().mockImplementation(async () => ({ ok: true }));
   vi.spyOn(configService, 'getNumber').mockResolvedValue(180);
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  // The browser-access switch is read past the cache.
+  vi.spyOn(configService, 'getFresh').mockResolvedValue('false');
 });
 afterEach(() => {
   vi.restoreAllMocks();

@@ -17,13 +17,15 @@ const POLL_MS = 15_000;
  * on the first subscriber and is cleared when the last one unmounts. */
 let currentPaused = false;
 let currentMaintenance: MaintenanceState = 'normal';
+let currentDirectAccess: boolean | undefined;
 const subscribers = new Set<(paused: boolean) => void>();
 const maintenanceSubscribers = new Set<(state: MaintenanceState) => void>();
+const directAccessSubscribers = new Set<(enabled: boolean | undefined) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 
 /* One request carries BOTH holds. `/system/state` reports the orchestrator pause and the
  * maintenance state together, so adding the second did not add a second poller — and the two
- * can never be read a poll apart from each other.
+ * can never be read a poll apart from each other. The browser-access switch rides along.
  *
  * It keeps answering during full maintenance because `/system/*` is exempt from the api's
  * maintenance gate. That is what lets a locked-out user be TOLD they are locked out instead of
@@ -39,10 +41,27 @@ async function checkState(): Promise<void> {
       currentMaintenance = data.maintenance;
       for (const notify of maintenanceSubscribers) notify(currentMaintenance);
     }
+    if (data.browserDirectAccess !== currentDirectAccess) {
+      currentDirectAccess = data.browserDirectAccess;
+      for (const notify of directAccessSubscribers) notify(currentDirectAccess);
+    }
   } catch {
     // A failed poll must not flip the state: claiming "nothing is paused" because the api
     // hiccuped is worse than showing the last known value.
   }
+}
+
+function startPolling(): void {
+  if (timer !== null) return;
+  void checkState();
+  timer = setInterval(() => void checkState(), POLL_MS);
+}
+
+function stopPollingIfUnused(): void {
+  const listeners = subscribers.size + maintenanceSubscribers.size + directAccessSubscribers.size;
+  if (listeners > 0 || timer === null) return;
+  clearInterval(timer);
+  timer = null;
 }
 
 /** Whether the admin global-pause switch is on. */
@@ -54,16 +73,10 @@ export function useGlobalPause(): boolean {
     // Re-sync on mount: a consumer mounting between polls would otherwise render the value
     // from whenever the last subscriber left.
     setPaused(currentPaused);
-    if (timer === null) {
-      void checkState();
-      timer = setInterval(() => void checkState(), POLL_MS);
-    }
+    startPolling();
     return () => {
       subscribers.delete(setPaused);
-      if (subscribers.size === 0 && maintenanceSubscribers.size === 0 && timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
+      stopPollingIfUnused();
     };
   }, []);
 
@@ -79,18 +92,29 @@ export function useMaintenanceState(watch = true): MaintenanceState {
     if (!watch) return;
     maintenanceSubscribers.add(setState);
     setState(currentMaintenance);
-    if (timer === null) {
-      void checkState();
-      timer = setInterval(() => void checkState(), POLL_MS);
-    }
+    startPolling();
     return () => {
       maintenanceSubscribers.delete(setState);
-      if (subscribers.size === 0 && maintenanceSubscribers.size === 0 && timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
+      stopPollingIfUnused();
     };
   }, [watch]);
 
   return state;
+}
+
+/** Whether the admin browser-access switch is on; undefined until the api has answered. */
+export function useBrowserDirectAccess(): boolean | undefined {
+  const [enabled, setEnabled] = useState(currentDirectAccess);
+
+  useEffect(() => {
+    directAccessSubscribers.add(setEnabled);
+    setEnabled(currentDirectAccess);
+    startPolling();
+    return () => {
+      directAccessSubscribers.delete(setEnabled);
+      stopPollingIfUnused();
+    };
+  }, []);
+
+  return enabled;
 }

@@ -4,7 +4,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { requireRunnerPresence } from './runner-probe.js';
+import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +92,34 @@ async function containerExists(name: string): Promise<boolean> {
 async function isRunning(name: string): Promise<boolean> {
   const presence = await requireRunnerPresence(name);
   return presence.state === 'present' && presence.running;
+}
+
+/** The container ports this runner was created to publish on the host, e.g. `3000/tcp`. */
+async function publishedContainerPorts(name: string): Promise<string[]> {
+  try {
+    const { stdout } = await exec(
+      'docker',
+      ['inspect', '-f', '{{json .HostConfig.PortBindings}}', name],
+      { timeout: 15_000 },
+    );
+    return Object.keys((JSON.parse(stdout) as Record<string, unknown> | null) ?? {});
+  } catch (err) {
+    throw new RunnerProbeError(name, err);
+  }
+}
+
+/** Whether a running runner publishes something else than the task's browser access asks for now:
+ *  any port while access is off, or not the app's port while it is on. Ports are fixed at create, so
+ *  only a new runner can fix either. */
+async function publishesForOtherAccess(
+  taskId: string,
+  name: string,
+  appPort?: number,
+): Promise<boolean> {
+  const directAccess = await resolveTaskDirectAccess(taskId);
+  if (directAccess && !appPort) return false;
+  const published = await publishedContainerPorts(name);
+  return directAccess ? !published.includes(`${appPort}/tcp`) : published.length > 0;
 }
 
 /** Copy the headed-browser desktop launcher + probe scripts into the running
@@ -256,6 +284,19 @@ const inFlightAppRunnerBoots = new Map<
   { subpath: string; boot: Promise<AppRunnerHandle> }
 >();
 
+/** One operation at a time on a task's app runner: checking and replacing it, or installing and
+ *  launching into it. Interleaved, an install dies with the old container and the launch runs in
+ *  its replacement without it. */
+const runnerTurns = new Map<string, Promise<unknown>>();
+
+export function withAppRunnerTurn<T>(container: string, run: () => Promise<T>): Promise<T> {
+  const turn = (runnerTurns.get(container) ?? Promise.resolve()).catch(() => {}).then(run);
+  runnerTurns.set(container, turn);
+  return turn.finally(() => {
+    if (runnerTurns.get(container) === turn) runnerTurns.delete(container);
+  });
+}
+
 export async function ensureAppRunnerStarted(
   taskId: string,
   repoSubpath: string,
@@ -291,9 +332,13 @@ export async function ensureAppRunnerStarted(
       throw err;
     }
   }
-  const boot: Promise<AppRunnerHandle> = withSubpathInteractiveCheckout(repoSubpath, () =>
-    ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, signal),
-  ).finally(() => {
+  const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(appRunnerName(taskId), () => {
+    // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
+    if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
+    return withSubpathInteractiveCheckout(repoSubpath, () =>
+      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, signal),
+    );
+  }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
   });
   inFlightAppRunnerBoots.set(taskId, { subpath: repoSubpath, boot });
@@ -337,14 +382,18 @@ async function ensureAppRunnerStartedInner(
     // Like the subpath label, a mounts label docker could not be asked for keeps the runner.
     const mounts = verdict === 'other' ? null : await readRunnerMountsVersion(name);
     const outdated = mounts !== null && mounts !== RUNNER_MOUNTS_VERSION;
-    if (verdict !== 'other' && !outdated) {
+    const mountsFit = verdict !== 'other' && !outdated;
+    const otherAccess = mountsFit && (await publishesForOtherAccess(taskId, name, appPort));
+    if (mountsFit && !otherAccess) {
       return { container: name, projectDir: `/repos/${repoSubpath}` };
     }
     log.info(
       { taskId, container: name, repoSubpath },
-      outdated
-        ? 'app runner has the previous mounts; recreating'
-        : 'app runner mounts another subpath; recreating',
+      otherAccess
+        ? 'app runner publishes for another browser access setting; recreating'
+        : outdated
+          ? 'app runner has the previous mounts; recreating'
+          : 'app runner mounts another subpath; recreating',
     );
   }
   if (await containerExists(name)) {
@@ -425,19 +474,48 @@ export async function appRunnerExec(
   });
 }
 
-/** Poll the app's port from inside the app-runner until it answers (curl 2xx/3xx),
- *  or the timeout elapses. Used both to launch-and-wait and to cheaply probe
+/** Touched in the runner's own filesystem once the dependencies are installed, so it goes with the
+ *  container: a replaced runner lacks it, a reused one keeps it. */
+const APP_INSTALLED_MARKER = '/var/tmp/haive-app-installed';
+
+/** Run the project's install command in the runner. Only a successful run marks the runner, so a
+ *  failed one is tried again at the next relaunch. */
+export async function installInRunner(
+  handle: AppRunnerHandle,
+  installCommand: string,
+): Promise<{ exitCode: number; output: string }> {
+  const res = await appRunnerExec(handle, `cd ${handle.projectDir} && ${installCommand}`, {
+    timeoutMs: 10 * 60 * 1000,
+  });
+  if (res.exitCode === 0) {
+    await appRunnerExec(handle, `touch ${APP_INSTALLED_MARKER}`, { timeoutMs: 15_000 });
+  }
+  return res;
+}
+
+export async function isInstalledInRunner(handle: AppRunnerHandle): Promise<boolean> {
+  const r = await appRunnerExec(
+    handle,
+    `test -f ${APP_INSTALLED_MARKER} && echo HAIVE_INSTALLED || true`,
+    { timeoutMs: 15_000 },
+  );
+  return r.output.includes('HAIVE_INSTALLED');
+}
+
+/** Poll the app's port from inside the app-runner until it answers (curl 2xx/3xx, or any status
+ *  with `anyStatus`), or the timeout elapses. Used both to launch-and-wait and to cheaply probe
  *  whether an already-running container still serves the app. */
 export async function waitForPortInRunner(
   handle: AppRunnerHandle,
   port: number,
   timeoutMs: number,
+  opts: { anyStatus?: boolean } = {},
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   do {
     const r = await appRunnerExec(
       handle,
-      `curl -fsS -o /dev/null "http://localhost:${port}" && echo HAIVE_UP || true`,
+      `curl ${opts.anyStatus ? '-sS' : '-fsS'} -o /dev/null "http://localhost:${port}" && echo HAIVE_UP || true`,
       { timeoutMs: 10_000 },
     );
     if (r.output.includes('HAIVE_UP')) return true;

@@ -1,0 +1,153 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A fake runner behind `docker exec`: its filesystem (the install marker) and its app port.
+const h = vi.hoisted(() => {
+  const state = { installed: false, up: false, failInstall: false, ran: [] as string[] };
+  const docker = async (_file: string, args: string[]) => {
+    const command = args.at(-1)!;
+    const out = (stdout: string) => ({ stdout, stderr: '' });
+    if (command.startsWith('curl')) return out(state.up ? 'HAIVE_UP\n' : '');
+    if (command.startsWith('test -f')) return out(state.installed ? 'HAIVE_INSTALLED\n' : '');
+    if (command.startsWith('touch ')) {
+      state.installed = true;
+      return out('');
+    }
+    if (command.includes('nohup')) {
+      state.ran.push('boot');
+      state.up = true;
+      return out('');
+    }
+    if (command.endsWith('&& npm ci')) {
+      state.ran.push('install');
+      if (state.failInstall) throw Object.assign(new Error('exit 1'), { code: 1 });
+      return out('added 1 package');
+    }
+    if (command.startsWith('tail')) return out('');
+    throw new Error(`fake runner: unhandled ${command}`);
+  };
+  return { state, docker, boot: vi.fn() };
+});
+vi.mock('node:child_process', async (original) => {
+  const { promisify } = await import('node:util');
+  return {
+    ...(await original<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.docker }),
+  };
+});
+vi.mock('../../../sandbox/app-runner.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
+  ensureAppRunnerStarted: async () => ({ container: 'haive-app-task', projectDir: '/repos/u/r' }),
+}));
+vi.mock('./_task-meta.js', async (original) => ({
+  ...(await original<typeof import('./_task-meta.js')>()),
+  resolveDdevWorkspace: async () => ({ workspace: '/nonexistent', repoSubpath: 'u/r' }),
+  loadAppBootOutput: h.boot,
+}));
+vi.mock('../env-replicate/_shared.js', async (original) => ({
+  ...(await original<typeof import('../env-replicate/_shared.js')>()),
+  getTaskEnvTemplate: async () => ({ status: 'ready', imageTag: 'img:tag' }),
+}));
+
+import { appBootStep } from './01a-app-boot.js';
+import { ensureAppServing } from './_app-runtime.js';
+
+const ctx = {
+  db: {} as never,
+  taskId: 'task-1',
+  repoPath: '/nonexistent',
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  emitProgress: vi.fn(async () => {}),
+  throwIfCancelled: () => {},
+} as never;
+
+/** Settle a call whose port probes wait on timers, between real reads of the workspace. */
+async function settle<T>(call: Promise<T>): Promise<T> {
+  let over = false;
+  const done = call.finally(() => (over = true));
+  while (!over) await vi.advanceTimersByTimeAsync(500);
+  return done;
+}
+
+const serve = (times = 1) =>
+  settle(Promise.all(Array.from({ length: times }, () => ensureAppServing(ctx))));
+
+beforeEach(() => {
+  Object.assign(h.state, { installed: false, up: false, failInstall: false });
+  h.state.ran.length = 0;
+  h.boot.mockResolvedValue({
+    booted: true,
+    skipped: false,
+    containerized: true,
+    runtimeContainer: 'haive-app-task',
+    port: 3000,
+    bootCommand: 'npm run dev',
+    installCommand: 'npm ci',
+    appUrl: 'http://localhost:3000',
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+});
+
+afterEach(() => vi.useRealTimers());
+
+// What a runner installed outside the repository volume goes with its container, and a replaced
+// one (a changed browser access, the reaper, a restart) starts without it.
+describe('the dependencies of a replaced app runner', () => {
+  it('are installed before the app is booted', async () => {
+    await serve();
+
+    expect(h.state.ran).toEqual(['install', 'boot']);
+  });
+
+  it('are left alone in a runner that already installed them', async () => {
+    h.state.installed = true;
+
+    await serve();
+
+    expect(h.state.ran).toEqual(['boot']);
+  });
+
+  it('are left alone while the app answers', async () => {
+    h.state.up = true;
+
+    await serve();
+
+    expect(h.state.ran).toEqual([]);
+  });
+
+  it('are tried again at the next relaunch after a failed install', async () => {
+    h.state.failInstall = true;
+    await serve();
+    h.state.up = false;
+    await serve();
+
+    expect(h.state.ran).toEqual(['install', 'boot', 'install', 'boot']);
+  });
+
+  it('are installed once when two callers find the app down together', async () => {
+    await serve(2);
+
+    expect(h.state.ran).toEqual(['install', 'boot']);
+  });
+
+  it('are recorded by 01a, which marks the runner it installed them in', async () => {
+    const args = {
+      detected: {
+        containerized: true,
+        envImageTag: 'img:tag',
+        repoSubpath: 'u/r',
+        suggestedBootCommand: 'npm run dev',
+        suggestedInstallCommand: 'npm ci',
+        suggestedPort: 3000,
+        skip: false,
+      },
+      formValues: {},
+      llmOutput: null,
+    } as never;
+
+    const output = await settle(appBootStep.apply(ctx, args));
+
+    expect(output).toMatchObject({ booted: true, installCommand: 'npm ci' });
+    expect(h.state.ran).toEqual(['install', 'boot']);
+    expect(h.state.installed).toBe(true);
+  });
+});

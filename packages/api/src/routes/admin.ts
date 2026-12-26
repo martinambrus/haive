@@ -1542,9 +1542,9 @@ adminRoutes.put('/config/gate-signals', async (c) => {
 
 const browserAccessSchema = z.object({ enabled: z.boolean() });
 
-// Global direct-browser-access kill-switch. The worker reads this at runner START
-// (within the ~30s config cache); OFF stops new runners publishing a loopback host
-// port, so a task reverts to VNC-only. A mid-task flip needs a runner restart.
+// Global direct-browser-access kill-switch. The worker reads it past the config cache when it
+// starts a runner and at every later ensure, which replaces a runner publishing for the other
+// setting; OFF reverts a task to VNC-only. A running runner changes only at its next ensure.
 adminRoutes.get('/config/browser-access', async (c) => {
   const enabled = await configService.getBoolean(CONFIG_KEYS.BROWSER_DIRECT_ACCESS, true);
   return c.json({ enabled });

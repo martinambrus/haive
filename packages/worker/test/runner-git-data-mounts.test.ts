@@ -56,6 +56,7 @@ vi.mock('node:child_process', async (original) => {
       if (!labels) throw new Error('No such object');
       const format = rest[1]!;
       if (format === '{{.Id}}') return reply(name);
+      if (format === '{{json .HostConfig.PortBindings}}') return reply('{}\n');
       const single = /^\{\{index \.Config\.Labels "([^"]+)"\}\}$/.exec(format)?.[1];
       if (single && single === h.unreadable) throw new Error('docker inspect timed out');
       return reply(single ? `${labels[single] ?? ''}\n` : '<no value>,<no value>');

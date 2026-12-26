@@ -29,6 +29,22 @@ describe('GET /system/state', () => {
     const res = await app.request('/system/state');
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ globalPause: false, maintenance: 'draining' });
+    expect(await res.json()).toEqual({
+      globalPause: false,
+      maintenance: 'draining',
+      browserDirectAccess: true,
+    });
+  });
+
+  // The direct-access panel loads its links again when this changes.
+  it('answers the browser-access switch', async () => {
+    vi.spyOn(configService, 'get').mockImplementation(async (key) =>
+      key === CONFIG_KEYS.BROWSER_DIRECT_ACCESS ? 'false' : null,
+    );
+    vi.spyOn(configService, 'getFresh').mockImplementation(async () => null);
+
+    const res = await app.request('/system/state');
+
+    expect(await res.json()).toMatchObject({ browserDirectAccess: false });
   });
 });

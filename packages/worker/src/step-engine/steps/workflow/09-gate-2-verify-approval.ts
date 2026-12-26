@@ -80,12 +80,13 @@ import {
   stopBrowserDesktop as stopAppBrowserDesktop,
   restoreAppRunnerBrowserWindow,
 } from '../../../sandbox/app-runner.js';
-import { ensureDdevWithProgress } from './_app-runtime.js';
+import { ensureDdevWithProgress, relaunchAppIfDown } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
 import type { FileCoverage } from './_impl-changes.js';
+import type { BrowserRuntimeInfo } from './_browser-runtime.js';
 import { fenceSafe, fencedAgentBlock } from '../_untrusted-repo.js';
 import { loadTaskSimilarSites, similarSitesRow, type GateSimilarSite } from './_similar-sites.js';
 import {
@@ -524,6 +525,32 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
+/** The page 08a recorded, at the address DDEV serves it on now: the router's port moves with the
+ *  browser access setting, so the recorded one can be stale. Only the router address `published`
+ *  then moves; any other address the user typed stays, a service's own port included. */
+function liveAppUrl(
+  live: string | null,
+  recorded: string | null | undefined,
+  published: string | null | undefined,
+): string | null {
+  if (!live) return recorded || null;
+  if (!recorded) return live;
+  try {
+    const then = new URL(recorded);
+    const now = new URL(live);
+    // The form's placeholder stands for the project too: no address was known when it was offered.
+    const atRouter =
+      (then.hostname === 'localhost' && then.port === '') ||
+      (!!published && then.origin === new URL(published).origin);
+    if (!atRouter) return recorded;
+    const page = `${then.pathname}${then.search}${then.hash}`;
+    // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
+    return page === '/' ? live : new URL(`${now.origin}${page}`).href;
+  } catch {
+    return live;
+  }
+}
+
 function smokeExcerpt(excerpt: string): string {
   const cut = headWithNote(excerpt, 1200, 'response excerpt');
   return cut ? `${cut.head}\n${cut.note}` : excerpt;
@@ -847,16 +874,26 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // MCP surface can put it back (browser-restore-window.js). Restore BEFORE the
           // navigate below so the human's first paint is already the right size.
           await restoreRunnerBrowserWindow(ctx.taskId);
-          // Runtime navigation stays tied to the physical browser/session producer.
+          // The page comes from the browser session that produced it, the address from the
+          // runner as it serves now.
           const browserRuntime = await loadPreviousStepOutput(
             ctx.db,
             ctx.taskId,
             '08a-browser-verify',
           );
+          const browserSetup = await loadPreviousStepOutput(
+            ctx.db,
+            ctx.taskId,
+            '08a-browser-setup',
+          );
+          const recorded = (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
+          // The router address published then is the one the setup offered. With no setup step
+          // nobody could type an address, so the recorded one is it.
+          const published = browserSetup
+            ? (browserSetup.detect as BrowserRuntimeInfo | null)?.appUrl
+            : recorded;
           const appUrl =
-            (browserRuntime?.output as Phase5aOutput | null)?.appUrl ||
-            (await ddevPrimaryUrl(handle)) ||
-            'http://localhost';
+            liveAppUrl(await ddevPrimaryUrl(handle), recorded, published) ?? 'http://localhost';
           // http, not https: this URL is opened in the runner's own Chromium, which keeps a
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
@@ -883,6 +920,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
               boot.port ?? undefined,
               { signal: ctx.signal },
             );
+            // Only a silent port gets the app launched: one answering an error status still
+            // serves, and a second dev server could not bind it.
+            await relaunchAppIfDown(ctx, handle, boot, { anyStatus: true });
             await startAppBrowserDesktop(handle);
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);

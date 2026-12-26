@@ -24,7 +24,10 @@ import {
 import {
   ensureAppRunnerStarted,
   launchAppInRunner,
+  installInRunner,
+  isInstalledInRunner,
   waitForPortInRunner,
+  withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
@@ -82,6 +85,7 @@ interface RuntimeSpec {
   repoSubpath: string | null;
   envImageTag: string | null;
   bootCommand: string | null;
+  installCommand: string | null;
   port: number | null;
   /** URL known WITHOUT booting: config-derived (DDEV) or persisted (app-runner/host). */
   knownUrl: string | null;
@@ -112,6 +116,7 @@ export async function classifyRuntime(ctx: AppRuntimeCtx): Promise<RuntimeSpec> 
     repoSubpath: null,
     envImageTag: null,
     bootCommand: null,
+    installCommand: null,
     port: null,
     knownUrl: null,
     workspace: null,
@@ -145,6 +150,7 @@ export async function classifyRuntime(ctx: AppRuntimeCtx): Promise<RuntimeSpec> 
       repoSubpath: ws?.repoSubpath ?? null,
       envImageTag: envTemplate?.imageTag ?? null,
       bootCommand: boot.bootCommand ?? null,
+      installCommand: boot.installCommand ?? null,
       port: boot.port ?? null,
       knownUrl: boot.appUrl ?? (boot.port ? `http://localhost:${boot.port}` : null),
       workspace: ws?.workspace ?? null,
@@ -222,18 +228,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.port ?? undefined,
       { signal: ctx.signal },
     );
-    // A cold container recreate (worker reload, daemon restart, host reboot)
-    // brings the container back as `sleep infinity` but NOT the dev server — so
-    // probe the port and relaunch the recorded boot command when it's dead.
-    if (spec.port && spec.bootCommand) {
-      const alreadyUp = await waitForPortInRunner(handle, spec.port, 3000);
-      if (!alreadyUp) {
-        await ctx.emitProgress?.('Relaunching the app inside the runner…');
-        const { healthy, logTail } = await launchAppInRunner(handle, spec.bootCommand, spec.port);
-        if (!healthy)
-          ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
-      }
-    }
+    await relaunchAppIfDown(ctx, handle, spec);
     ctx.throwIfCancelled?.(); // see the ddev branch: don't resurrect a Stopped step
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');
     return { mode: 'app-runner', url, handle, port: spec.port };
@@ -244,6 +239,60 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   }
 
   return { mode: 'none', url: null };
+}
+
+/** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
+ *  comes back as `sleep infinity` without the dev server: probe the port and, when it does not
+ *  answer, install the recorded dependencies the runner lacks and relaunch the recorded boot
+ *  command. It holds the runner's turn, so callers never install into one tree at once and the
+ *  runner is not replaced between the install and the launch. */
+export function relaunchAppIfDown(
+  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'>,
+  handle: AppRunnerHandle,
+  app: RecordedApp,
+  probe?: { anyStatus?: boolean },
+): Promise<void> {
+  return withAppRunnerTurn(handle.container, () => relaunch(ctx, handle, app, probe));
+}
+
+interface RecordedApp {
+  port?: number | null;
+  bootCommand: string | null;
+  installCommand?: string | null;
+}
+
+/** Throws TaskCancelledError once the caller was stopped. */
+function throwIfStopped(ctx: Pick<AppRuntimeCtx, 'signal' | 'throwIfCancelled'>): void {
+  ctx.throwIfCancelled?.();
+  if (ctx.signal?.aborted) throw new TaskCancelledError();
+}
+
+async function relaunch(
+  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'>,
+  handle: AppRunnerHandle,
+  { port, bootCommand, installCommand }: RecordedApp,
+  probe?: { anyStatus?: boolean },
+): Promise<void> {
+  // Neither the wait for a turn nor the install takes the signal, so a Stop is read after both.
+  throwIfStopped(ctx);
+  if (!port || !bootCommand) return;
+  if (await waitForPortInRunner(handle, port, 3000, probe)) return;
+  if (installCommand && !(await isInstalledInRunner(handle))) {
+    await ctx.emitProgress?.('Installing dependencies in the runner…');
+    const { exitCode } = await installInRunner(handle, installCommand);
+    if (exitCode !== 0) {
+      ctx.logger.warn(
+        { taskId: ctx.taskId, installCommand, exitCode },
+        'dependency install failed',
+      );
+    }
+  }
+  await ctx.emitProgress?.('Relaunching the app inside the runner…');
+  throwIfStopped(ctx);
+  const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
+  if (!healthy) {
+    ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
+  }
 }
 
 /** Run a long-running DDEV operation while streaming live progress to the step's

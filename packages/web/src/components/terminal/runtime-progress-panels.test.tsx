@@ -48,6 +48,7 @@ vi.mock('@/lib/api-client', () => ({
   API_BASE_URL: '',
   apiWebSocketUrl: (path: string) => `ws://localhost${path}`,
 }));
+vi.mock('@/lib/use-global-pause', () => ({ useBrowserDirectAccess: () => undefined }));
 vi.mock('@/lib/use-persisted-toggle', () => ({
   usePersistedToggle: () => [true, vi.fn(), vi.fn()],
 }));

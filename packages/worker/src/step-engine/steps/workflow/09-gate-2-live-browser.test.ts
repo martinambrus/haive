@@ -24,6 +24,13 @@ const m = vi.hoisted(() => ({
   resolveScreenshotRoot: vi.fn(),
   loadTaskSimilarSites: vi.fn(),
   loadUnactedInsights: vi.fn(),
+  startAppBrowserDesktop: vi.fn(),
+  restoreAppRunnerBrowserWindow: vi.fn(),
+  appRunnerExec: vi.fn(),
+  waitForPortInRunner: vi.fn(),
+  launchAppInRunner: vi.fn(),
+  isInstalledInRunner: vi.fn(),
+  installInRunner: vi.fn(),
 }));
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
@@ -42,6 +49,13 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
 vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/app-runner.js')>()),
   ensureAppRunnerStarted: m.ensureAppRunnerStarted,
+  startBrowserDesktop: m.startAppBrowserDesktop,
+  restoreAppRunnerBrowserWindow: m.restoreAppRunnerBrowserWindow,
+  appRunnerExec: m.appRunnerExec,
+  waitForPortInRunner: m.waitForPortInRunner,
+  launchAppInRunner: m.launchAppInRunner,
+  isInstalledInRunner: m.isInstalledInRunner,
+  installInRunner: m.installInRunner,
 }));
 vi.mock('../../workspace-probe.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../workspace-probe.js')>()),
@@ -190,6 +204,110 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
+  // 08a's records hold the address its runner published then: the one the setup offered, and the
+  // one the test recorded. The browser access may have moved the ports since.
+  const recorded = (appUrl: string, offered: string | null | undefined) =>
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: string) => {
+        if (id === '08a-browser-verify') return { output: { appUrl } };
+        return id === '08a-browser-setup' && offered !== undefined
+          ? { detect: { appUrl: offered } }
+          : null;
+      },
+    );
+
+  it.each([
+    [
+      'the live port, keeping the page 08a recorded',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:51111/admin/reports?x=1#top',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin/reports?x=1#top',
+    ],
+    [
+      'no port once the runner serves on the default one',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site',
+      'https://app.ddev.site',
+    ],
+    [
+      'the live port for a page recorded on the default one',
+      'https://app.ddev.site',
+      'https://app.ddev.site/admin',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin',
+    ],
+    [
+      'the live port for a record with no setup step, which nobody could have typed',
+      undefined,
+      'https://app.ddev.site:51111/x',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/x',
+    ],
+    [
+      'the live URL in place of the localhost placeholder',
+      null,
+      'http://localhost',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222',
+    ],
+    [
+      'the live host, whatever the recorded path holds',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:51111//elsewhere.example/x',
+      'https://app.ddev.site',
+      'https://app.ddev.site//elsewhere.example/x',
+    ],
+    [
+      'a host the user typed, as typed',
+      'https://app.ddev.site:51111',
+      'https://admin.app.ddev.site:51111/x',
+      'https://app.ddev.site:60222',
+      'https://admin.app.ddev.site:51111/x',
+    ],
+    [
+      "a service's own port the user typed, as typed",
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:5173/x',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:5173/x',
+    ],
+    [
+      "a service's high port the user typed, as typed",
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:55000/admin',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:55000/admin',
+    ],
+    [
+      'a plain http URL the user typed, as typed',
+      'https://app.ddev.site',
+      'http://app.ddev.site/x',
+      'https://app.ddev.site:60222',
+      'http://app.ddev.site/x',
+    ],
+    [
+      'the recorded URL when the live one cannot be read',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:51111/x',
+      null,
+      'https://app.ddev.site:51111/x',
+    ],
+  ])('navigates to %s', async (_what, offered, then, live, expected) => {
+    recorded(then, offered);
+    m.ddevPrimaryUrl.mockResolvedValue(live);
+
+    const detected = await detect();
+
+    expect(detected.liveBrowser).toMatchObject({ available: true, appUrl: expected });
+    expect(m.runnerExec).toHaveBeenCalledWith(
+      HANDLE,
+      `node /opt/browser-probe-connect.js ${shellQuote(expected)}`,
+      expect.anything(),
+    );
+  });
+
   it('still turns any other ensure failure into liveBrowser.reason, and the gate renders', async () => {
     const boom = new Error('DDEV cannot start: boom');
     m.ensureDdevWithProgress.mockRejectedValueOnce(boom);
@@ -217,5 +335,91 @@ describe('gate-2 live browser bring-up', () => {
       appUrl: null,
       reason: 'task cancelled',
     });
+  });
+});
+
+// The ensure may replace the runner (a changed browser access, the reaper, a restart), and a new one
+// comes up without the dev server.
+describe('gate-2 live browser on the app-runner', () => {
+  const APP = { container: 'haive-apprunner-task-1', projectDir: '/repos/u/r' };
+
+  beforeEach(() => {
+    for (const fn of Object.values(m)) fn.mockReset();
+    m.loadPreviousStepOutput.mockResolvedValue(null);
+    m.getTaskEnvTemplate.mockResolvedValue({
+      status: 'ready',
+      imageTag: 'img:tag',
+      declaredDeps: { browserTesting: true },
+    });
+    m.resolveTaskDirectAccess.mockResolvedValue(false);
+    m.resolveDdevWorkspace.mockResolvedValue({ workspace: '/repos/u/r', repoSubpath: 'u/r' });
+    m.hasWorkspaceEntry.mockResolvedValue(false);
+    m.resolveScreenshotRoot.mockResolvedValue('/repos/u/r');
+    m.loadTaskSimilarSites.mockResolvedValue({ sites: [], omitted: 0 });
+    m.loadUnactedInsights.mockResolvedValue({ insights: [], omitted: 0 });
+    m.loadAppBootOutput.mockResolvedValue({
+      containerized: true,
+      runtimeContainer: APP.container,
+      port: 3000,
+      bootCommand: 'npm run dev',
+      appUrl: 'http://localhost:3000',
+    });
+    m.ensureAppRunnerStarted.mockResolvedValue(APP);
+    m.appRunnerExec.mockResolvedValue({ exitCode: 0, output: '' });
+    m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
+    warn.mockClear();
+  });
+
+  it('relaunches the app in a runner that no longer serves it, before pointing the browser at it', async () => {
+    m.waitForPortInRunner.mockResolvedValue(false);
+
+    await detect();
+
+    expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000);
+    expect(m.launchAppInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
+      m.appRunnerExec.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('installs the recorded dependencies into a runner that lacks them, before the boot', async () => {
+    m.loadAppBootOutput.mockResolvedValue({
+      containerized: true,
+      runtimeContainer: APP.container,
+      port: 3000,
+      bootCommand: 'npm run dev',
+      installCommand: 'npm ci',
+      appUrl: 'http://localhost:3000',
+    });
+    m.waitForPortInRunner.mockResolvedValue(false);
+    m.isInstalledInRunner.mockResolvedValue(false);
+    m.installInRunner.mockResolvedValue({ exitCode: 0, output: '' });
+
+    await detect();
+
+    expect(m.installInRunner).toHaveBeenCalledWith(APP, 'npm ci');
+    expect(m.installInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
+      m.launchAppInRunner.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('leaves an app that answers with an error status alone', async () => {
+    // What the strict probe calls down, the any-status one calls up.
+    m.waitForPortInRunner.mockImplementation(
+      async (_handle: unknown, _port: number, _ms: number, opts?: { anyStatus?: boolean }) =>
+        opts?.anyStatus === true,
+    );
+
+    await detect();
+
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
+  });
+
+  it('leaves an app that still answers alone', async () => {
+    m.waitForPortInRunner.mockResolvedValue(true);
+
+    const detected = await detect();
+
+    expect(m.launchAppInRunner).not.toHaveBeenCalled();
+    expect(detected.liveBrowser).toMatchObject({ available: true });
   });
 });
