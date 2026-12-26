@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../generated/module-sources.css";
 @source "../../../../modules";
 @source "../../../web-kit/src";
 

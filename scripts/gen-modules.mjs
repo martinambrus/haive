@@ -182,7 +182,8 @@ for (const name of apiRegistryNames) {
   }
 }
 
-for (const entry of Object.values(local.selection())) {
+const selection = local.selection();
+for (const entry of Object.values(selection)) {
   if (!apiModules.some((pkg) => pkg.name === entry.name)) {
     console.error(
       `gen-modules: selected external module ${entry.name} is missing; restore its clone or run pnpm module remove`,
@@ -277,7 +278,7 @@ ${workerEntries.join('\n')}
 `;
 
 const selectedExternal = (pkg) =>
-  pkg.location === 'external-modules' && local.selection()[pkg.dir] !== undefined;
+  pkg.location === 'external-modules' && Object.hasOwn(selection, pkg.dir);
 const webModuleFor = (pkg, part) => {
   if (pkg.exports?.['./manifest'] === undefined) {
     console.error(
@@ -309,8 +310,13 @@ const dashboardModules = packages
   .filter((pkg) => pkg.exports?.['./dashboard'] !== undefined)
   .map((pkg) => webModuleFor(pkg, './dashboard'))
   .filter((mod) => mod !== null);
+const webSources = [];
 for (const pkg of apiModules) {
   const hasWebPart = pkg.exports['./web'] !== undefined || pkg.exports['./dashboard'] !== undefined;
+  // Tailwind skips gitignored clones under a glob, so name each selected source directory.
+  if (hasWebPart && selectedExternal(pkg)) {
+    webSources.push(`@source "../../../../external-modules/${pkg.dir}/src";\n`);
+  }
   if (!hasWebPart && dependsOn(webPackage, pkg)) {
     console.error(
       `gen-modules: ${pkg.name} is a dependency of @haive/web but exports neither ./web nor ./dashboard; ${selectedExternal(pkg) ? `run pnpm module add ${pkg.dir}` : `remove "${pkg.name}" from packages/web/package.json`}`,
@@ -380,6 +386,7 @@ for (const [out, body] of [
   [join(root, 'packages', 'web', 'src', 'generated', 'module-task-tabs.ts'), taskTabsBody],
   [join(root, 'packages', 'web', 'src', 'generated', 'module-dashboard.ts'), dashboardBody],
   [join(root, 'packages', 'web', 'src', 'generated', 'modules.json'), compiledWebBody],
+  [join(root, 'packages', 'web', 'src', 'generated', 'module-sources.css'), webSources.join('')],
 ]) {
   let current = null;
   try {
