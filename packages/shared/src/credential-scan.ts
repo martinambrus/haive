@@ -287,16 +287,29 @@ function continues(line: string): boolean {
   return (line.length - i) % 2 === 1;
 }
 
-// Only exempt complete, single-line maps. The JSON reviver sees values, not host names.
+// Only exempt complete, single-line maps. Walks the text itself rather than a parsed value:
+// JSON.parse keeps only the last of two duplicate keys, so a literal before a placeholder of
+// the same name would never be seen. A string followed by a colon is a key; every other string
+// must be a placeholder, and nothing but strings and punctuation may appear.
 function placeholderAuthMap(json: string, escaped: boolean): boolean {
   try {
-    let clean = true;
-    if (escaped) json = JSON.parse('"' + json + '"');
-    JSON.parse(json, (_key, value: unknown) => {
-      if (typeof value === 'string' && !shellPlaceholder(value, value)) clean = false;
-      return value;
-    });
-    return clean;
+    if (escaped) json = JSON.parse('"' + json + '"') as string;
+    JSON.parse(json);
+    for (let i = 0; i < json.length; i++) {
+      const c = json[i]!;
+      if (c !== '"') {
+        if (!' \t\r\n{}[]:,'.includes(c)) return false;
+        continue;
+      }
+      let end = i + 1;
+      while (end < json.length && json[end] !== '"') end += json[end] === '\\' ? 2 : 1;
+      const value = JSON.parse(json.slice(i, end + 1)) as string;
+      let next = end + 1;
+      while (' \t\r\n'.includes(json[next] ?? '.')) next++;
+      if (json[next] !== ':' && !shellPlaceholder(value, value)) return false;
+      i = end;
+    }
+    return true;
   } catch {
     return false;
   }

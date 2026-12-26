@@ -382,6 +382,23 @@ describe('common secret shapes beyond key=value', () => {
     }
   });
 
+  it('withholds COMPOSER_AUTH whose literal hides behind a duplicate placeholder key', () => {
+    const token = secret();
+    for (const json of [
+      '{"github-oauth": {"github.com": "' + token + '", "github.com": "$GITHUB_TOKEN"}}',
+      '{"github-oauth": {"github.com": "$GITHUB_TOKEN"}, "github-oauth": {"github.com": "' +
+        token +
+        '"}}',
+      '{"gitlab-token": {"gitlab.test": 1234567890123456789}}',
+    ]) {
+      for (const line of ['COMPOSER_AUTH=' + json, "COMPOSER_AUTH='" + json + "'"]) {
+        expect(flagged(line)).toEqual([1]);
+        expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+        expect(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+      }
+    }
+  });
+
   it('recognizes COMPOSER_AUTH as a credential name even for scalar dumps', () => {
     expect(flagged('COMPOSER_AUTH=' + secret())).toEqual([1]);
   });
