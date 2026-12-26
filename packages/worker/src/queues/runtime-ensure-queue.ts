@@ -360,7 +360,13 @@ export async function rebuildDdevForTask(
   }
 }
 
-export function startRuntimeEnsureWorker(): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
+// A cold boot can occupy both panel jobs. Leave room for the same three tasks
+// as before the split. Runner admission still governs memory for each boot.
+const RUNTIME_ENSURE_CONCURRENCY = 6;
+
+export function startRuntimeEnsureWorker(
+  concurrency = RUNTIME_ENSURE_CONCURRENCY,
+): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
   const worker = new Worker<RuntimeEnsurePayload, RuntimeEnsureResult>(
     QUEUE_NAMES.RUNTIME_ENSURE,
     safeProcessor(async (job: Job<RuntimeEnsurePayload>) => {
@@ -404,7 +410,7 @@ export function startRuntimeEnsureWorker(): Worker<RuntimeEnsurePayload, Runtime
         throw error;
       });
     }),
-    { connection: getBullRedis(), concurrency: 3 },
+    { connection: getBullRedis(), concurrency },
   );
   worker.on('failed', (job, err) => {
     log.warn({ jobId: job?.id, taskId: job?.data?.taskId, err }, 'runtime-ensure job failed');
