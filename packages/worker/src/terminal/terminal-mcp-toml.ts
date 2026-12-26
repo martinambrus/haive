@@ -21,6 +21,10 @@ function read(path) {
   }
 }
 
+const path = require('path');
+const marker = path.join(path.dirname(config), '.haive-mcp-managed');
+for (const name of read(marker).split(/\r?\n/)) if (name) managed.add(name);
+
 // Recognise statement boundaries, not lines. A bracket in a string, a comment
 // or a nested array cannot start or finish a server table.
 function* statements(text, separator = '\n') {

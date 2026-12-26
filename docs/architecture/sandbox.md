@@ -1263,6 +1263,8 @@ T994.19 supersedes the native registration above for Codex and Grok. Task and re
 now write the existing TOML renderer's output into `~/.codex/config.toml` or `~/.grok/config.toml`
 as the shell user, by sibling temp and rename. Opening a shell runs neither CLI, so registration
 cannot spend a refresh token alongside an admitted task.
+Each registration replaces the names reserved by `managedMcpServerNames()` and those listed in
+`.haive-mcp-managed`, even with an empty incoming list. Other servers, plugins and settings stay.
 
 ## The task's current worktree
 

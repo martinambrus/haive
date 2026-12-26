@@ -10,6 +10,7 @@ import Docker from 'dockerode';
 import { schema, type Database } from '@haive/database';
 import {
   buildMcpConfigForCli,
+  managedMcpServerNames,
   serversToJsonObject,
   type McpServerSpec,
 } from '../sandbox/mcp-config.js';
@@ -813,8 +814,9 @@ async function writeMcpConfigInto(
   cliName: CliProviderRecord['name'],
   servers: McpServerSpec[],
 ): Promise<void> {
-  const config = buildMcpConfigForCli(cliName, servers, SANDBOX_USER_HOME);
-  // Null for amp, which takes no MCP config, and for no servers.
+  // An empty terminal inventory still retires a previous shell's registrations.
+  const reconcile = cliName === 'codex' || cliName === 'grok';
+  const config = buildMcpConfigForCli(cliName, servers, SANDBOX_USER_HOME, {}, reconcile);
   if (!config) return;
 
   if (getCliProviderMetadata(cliName).defaultExecutable === 'claude') {
@@ -824,8 +826,8 @@ async function writeMcpConfigInto(
   if (config.delivery === 'cli-merge') {
     const script = terminalMcpTomlScript(
       config.path,
-      config.content,
-      servers.map((s) => s.name),
+      servers.length ? config.content : '',
+      managedMcpServerNames(),
     );
     const code = await execDrain(docker, containerName, ['node', '-e', script]);
     if (code !== 0) throw new Error(`Terminal MCP configuration exited ${code}`);

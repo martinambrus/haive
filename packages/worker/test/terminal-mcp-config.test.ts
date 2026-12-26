@@ -233,6 +233,55 @@ describe('MCP servers in the other terminals', () => {
   });
 });
 
+it.each(['codex', 'grok'] as const)(
+  'T994.20 reconciles only reserved and marked %s tables',
+  async (name) => {
+    const { open, files } = harness(name);
+    const home = '/home/node/.' + name;
+    const path = home + '/config.toml';
+    const secret = randomBytes(16).toString('hex');
+    const user =
+      '[mcp_servers."git.tools"]\ncommand = "keep"\nnotes = """\n[mcp_servers.git]\n"""\nargs = [\n  ["nested"],\n]\n';
+    files.set(
+      path,
+      user +
+        '[mcp_servers."git"] # stale\ncommand = "gone"\n[mcp_servers.git.env]\nOLD = "' +
+        secret +
+        '"\n[mcp_servers.legacy]\ncommand = "gone"\n[mcp_servers.haive-rag]\ncommand = "gone"\n[plugins]\nactive=true\n',
+    );
+    files.set(home + '/.haive-mcp-managed', 'legacy\n');
+    await open(
+      'repo',
+      SERVERS.filter((s) => s.name === 'filesystem'),
+    );
+    const result = files.get(path)!;
+    expect(result.includes(secret)).toBe(false);
+    expect(result).toContain(user);
+    expect(result).toContain('[plugins]\nactive=true');
+    expect(result).not.toMatch(/gone|legacy|haive-rag|git.env/);
+    expect(result).toContain('[mcp_servers.filesystem]');
+    await open('task', []);
+    expect(files.get(path)).not.toContain('[mcp_servers.filesystem]');
+    expect(logs.warn).not.toHaveBeenCalled();
+  },
+);
+
+it('T994.20 preserves inline user entries and root keys across repeated opens', async () => {
+  const { open, files } = harness('grok');
+  const key = '/home/node/.grok/config.toml';
+  const user = '"my.git" = {command="mine", args=["a,b", "c"]}';
+  files.set(key, 'mcp_servers = {git={command="gone"}, ' + user + '}\nmodel = "keep"\n');
+  await open('repo');
+  const first = files.get(key)!;
+  expect(first).toContain(user);
+  expect(first).toContain('model = "keep"');
+  expect(first).not.toContain('gone');
+  expect(first).toContain('[mcp_servers.git]');
+  await open('repo');
+  expect(files.get(key)).toBe(first);
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
 it('T994.19 leaves an unterminated TOML string alone and warns', async () => {
   const { open, files } = harness('codex');
   const key = '/home/node/.codex/config.toml';
