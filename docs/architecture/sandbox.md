@@ -373,8 +373,9 @@ of cannot be recovered by a code rollback.
 resolver. `resolveInvocationRepoMount` chooses a snapshot before repository-less scratch,
 read-only host-folder and integration-worktree branches and reports `workspaceKind: 'snapshot'`.
 Only its target tree is mounted at `/haive/workdir`; an optional base tree is mounted separately
-at `/haive/diff-base`. Both are read-only. Neither the scratch parent, inventory body nor object
-repository is mounted. Every object is independently hashed; Git receives a held `.git` descriptor
+at `/haive/diff-base`. Both are read-only and hold regular files only: a symlink or submodule of the
+commit is omitted and listed ([Fan-out dispatch](fan-out-dispatch.md)). Neither the scratch parent,
+inventory body nor object repository is mounted. Every object is independently hashed; Git receives a held `.git` descriptor
 through `runTool` as the unprivileged extraction uid, without ambient credentials or lazy fetch.
 
 Materializers retain `withTaskScratchWorkspace` through their entire use. Dispatch retains

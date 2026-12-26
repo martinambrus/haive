@@ -362,6 +362,7 @@ describe('snapshot template personas', () => {
         workerRoot: root,
         subpath: 'owned/tree',
         tracked: new Set(['.claude/agents/reviewer.md']),
+        omissions: [],
       },
       base: null,
     };
@@ -407,6 +408,7 @@ describe('snapshot agent isolation', () => {
         workerRoot: join(fx.repoRoot, 'pinned'),
         subpath: 'owned/tree',
         tracked: new Set<string>(),
+        omissions: [],
       },
       base: null,
     };

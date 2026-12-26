@@ -21,6 +21,29 @@ export const committedSnapshotRefSchema = z
 
 export type CommittedSnapshotRef = z.infer<typeof committedSnapshotRefSchema>;
 
+/** A tree entry left out of a snapshot. `path` is relative to the repository tree. */
+export interface CommittedSnapshotOmission {
+  path: string;
+  kind: 'symlink' | 'submodule';
+}
+
+/** Why a snapshot was refused. `path` is relative to the repository tree, never a host path. */
+export interface CommittedSnapshotRefusal {
+  code:
+    | 'byte_limit'
+    | 'entry_limit'
+    | 'depth_limit'
+    | 'time_limit'
+    | 'object_limit'
+    | 'inventory_limit'
+    | 'unsupported_entry'
+    | 'invalid_name'
+    | 'invalid_object'
+    | 'tree_changed';
+  path?: string;
+  limit?: number;
+}
+
 export function parseCommittedSnapshotRef(value: unknown): CommittedSnapshotRef {
   const result = committedSnapshotRefSchema.safeParse(value);
   // Stored JSON can contain arbitrary paths or secrets. Never put its values in an error.

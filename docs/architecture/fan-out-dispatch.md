@@ -21,6 +21,9 @@ live index. Version, pairing, ownership, inventory and object failures never use
 Materialization defaults to 256 MiB, 50,000 entries, depth 64 and 300 seconds, all injectable. The time is
 sized so the entry and byte caps bind first: issuing a snapshot of Haive's own tree (6,211 files) took 23-26 s and a
 resolve 12-14 s on the dev host (2026-12-25), so the earlier 30 s refused a repository about a quarter larger.
+A refusal that has something to name puts `refusal` (`CommittedSnapshotRefusal`: a code, plus the
+tree-relative path and/or the limit that tripped) on `CommittedSnapshotError` and says both in the
+message. A file name is quoted, escaped onto one line and capped at 300 characters.
 Serialized inventories are capped at the smaller of 16 MiB and 512 bytes per allowed entry,
 with an injectable byte cap shared by issuance and resolution. Issuance refuses an oversized
 UTF-8 body before publishing any inventory or descriptor.
@@ -34,9 +37,14 @@ ownership/modes, links and files/directories outside the inventory are refused. 
 file must retain its exact issued permission bits: 0444 for a regular blob or 0555 for an
 executable blob; missing read bits, added write bits and special permission bits refuse. Tracked
 file modes are checked before reading their bytes.
-Only regular Git blobs (including executable blobs) are supported; symlinks, gitlinks, traversal,
-Git metadata paths and alternate object stores refuse visibly. A shallow clone is supported
-when its pinned commit, tree and blobs are present; no history traversal is needed.
+Only regular Git blobs (including executable blobs) are materialized. Symlinks and gitlinks are
+left out of the tree and of `tracked`, so no link reaches the mount, and are listed as `omissions`
+(tree-relative path, `symlink` or `submodule`) on the resolved snapshot and in the inventory. Their
+objects are not read, but each counts against the entry limit. The inventory has the key only when
+the list is non-empty, so one issued before omissions existed still matches byte for byte.
+Unsupported modes, traversal, Git metadata paths, a name repeated in one tree, a file or directory
+name over 255 bytes and alternate object stores refuse visibly. A shallow clone is supported when its
+pinned commit, tree and blobs are present; no history traversal is needed.
 
 Every reservation, link, refusal and queue payload carries both refs. Both row-only recovery
 paths, wave recovery, human reruns, timeout rerolls and orphan redelivery preserve the recorded
@@ -47,7 +55,8 @@ new analysis to choose new pins. This avoids retargeting an existing reservation
 second generation counter. A `SNAPSHOT_INVALID:` failed agent fails the step at the barrier,
 instead of becoming a degraded result that apply could pass. No structural failure-class
 column exists: the sentinel recognizes both the direct exec writer and the unsent-release
-prefix. A reservation predating snapshots says so and requires Retry. Fixed snapshot errors
+prefix. Such a message quotes repository file names, so no classifier reads it as a transient
+CLI failure and no fan-out retries it. A reservation predating snapshots says so and requires Retry. Snapshot errors
 retain a cause and log sanitized structured diagnostics; database connection codes, including
 SQLSTATE 57P01 through a Drizzle cause, propagate unchanged for normal retry handling. They are
 classified only at the task and repository lookups (where `CONNECT_TIMEOUT` and SQLSTATE 53300 count too): the same

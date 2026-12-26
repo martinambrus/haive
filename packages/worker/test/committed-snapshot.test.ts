@@ -19,15 +19,18 @@ import {
   stat,
   cp,
   chown,
+  lstat,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  CommittedSnapshotError,
   issueCommittedSnapshot,
   resolveCommittedSnapshots,
   resolveTaskCommittedSnapshots,
+  shownPath,
   SNAPSHOT_LIMITS,
 } from '../src/repo/committed-snapshot.js';
 
@@ -53,6 +56,46 @@ const binary = Buffer.concat([Buffer.from([0, 255]), randomBytes(12)]);
 const git = (...args: string[]) =>
   execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
 const options = () => ({ storageRoot: root, repositoryRoot: repo, scope });
+const failureOf = (work: Promise<unknown>) =>
+  work.then(
+    () => {
+      throw new Error('Expected a snapshot failure');
+    },
+    (error) => error as Error & { refusal?: unknown },
+  );
+/** Raw objects, since git's index refuses the names and modes these tests need. */
+function rawObject(dir: string, type: 'tree' | 'commit', input: Buffer | string): string {
+  return execFileSync(
+    'git',
+    ['-C', dir, 'hash-object', '-t', type, '--literally', '-w', '--stdin'],
+    { input, encoding: 'utf8' },
+  ).trim();
+}
+const rawTree = (dir: string, items: { mode: string; name: string; oid: string }[]) =>
+  rawObject(
+    dir,
+    'tree',
+    Buffer.concat(
+      items.map((i) =>
+        Buffer.concat([Buffer.from(`${i.mode} ${i.name}\0`), Buffer.from(i.oid, 'hex')]),
+      ),
+    ),
+  );
+const rawCommit = (dir: string, treeOid: string) =>
+  rawObject(
+    dir,
+    'commit',
+    `tree ${treeOid}\nauthor Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000\n\nfixture\n`,
+  );
+async function linksUnder(dir: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const name of await readdir(dir)) {
+    const info = await lstat(join(dir, name));
+    if (info.isSymbolicLink()) found.push(join(dir, name));
+    else if (info.isDirectory()) found.push(...(await linksUnder(join(dir, name))));
+  }
+  return found;
+}
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'committed-snapshot-'));
   repo = join(root, 'repo');
@@ -175,15 +218,26 @@ describe('owned committed snapshot', () => {
       ),
     ).rejects.toThrow('SNAPSHOT_INVALID');
   });
-  it.each([
-    ['maxBytes', 1],
-    ['maxEntries', 1],
-    ['maxDepth', 0],
-    ['timeoutMs', 0],
-  ] as const)('fails the injected %s bound', async (key, value) => {
-    await expect(
-      issueCommittedSnapshot(commitOid, { ...options(), limits: { [key]: value } }),
-    ).rejects.toThrow('SNAPSHOT_INVALID');
+  const limitCases = [
+    ['maxBytes', 1, { code: 'byte_limit', path: '.env', limit: 1 }, '".env"', '1 bytes'],
+    ['maxEntries', 4, { code: 'entry_limit', limit: 4 }, '4 tree entries', '4 tree entries'],
+    ['maxDepth', 0, { code: 'depth_limit', path: 'nested', limit: 0 }, '"nested"', '0 levels'],
+    ['timeoutMs', 0, { code: 'time_limit', limit: 0 }, '0 ms', 'time limit'],
+  ] as const;
+  it.each(limitCases)(
+    'names the injected %s bound at issue',
+    async (key, value, refusal, ...named) => {
+      const error = await failureOf(
+        issueCommittedSnapshot(commitOid, { ...options(), limits: { [key]: value } }),
+      );
+      expect(error.refusal).toEqual(refusal);
+      expect(error.message).toMatch(/^SNAPSHOT_INVALID: Committed snapshot refused: .+\.$/);
+      for (const text of named) expect(error.message).toContain(text);
+    },
+  );
+  it('pins the production size limits', () => {
+    expect(SNAPSHOT_LIMITS.maxBytes).toBe(256 * 1024 * 1024);
+    expect(SNAPSHOT_LIMITS.maxEntries).toBe(50_000);
   });
   it('refuses to issue an inventory above the resolver byte cap before publishing it', async () => {
     expect(SNAPSHOT_LIMITS.maxInventoryBytes).toBe(16 * 1024 * 1024);
@@ -197,16 +251,15 @@ describe('owned committed snapshot', () => {
     const accepted = await issueCommittedSnapshot(commitOid, exact);
     expect(await resolveCommittedSnapshots({ snapshotRef: accepted }, exact)).not.toBeNull();
     const before = await readdir(namespace);
-    await expect(
-      issueCommittedSnapshot(commitOid, { ...options(), limits: { maxInventoryBytes: size - 1 } }),
-    ).rejects.toThrow('SNAPSHOT_INVALID');
+    const short = { ...options(), limits: { maxInventoryBytes: size - 1 } };
+    const refusal = { code: 'inventory_limit', limit: size - 1 };
+    const issued = await failureOf(issueCommittedSnapshot(commitOid, short));
+    expect(issued.refusal).toEqual(refusal);
+    expect(issued.message).toContain(`${size - 1} bytes`);
     expect(await readdir(namespace)).toEqual(before);
-    await expect(
-      resolveCommittedSnapshots(
-        { snapshotRef: accepted },
-        { ...options(), limits: { maxInventoryBytes: size - 1 } },
-      ),
-    ).rejects.toThrow('SNAPSHOT_INVALID');
+    const resolved = await failureOf(resolveCommittedSnapshots({ snapshotRef: accepted }, short));
+    expect(resolved.refusal).toEqual(refusal);
+    expect(resolved.message).toContain(`${size - 1} bytes`);
   });
   it("refuses extra files while retaining the masking helper's tracked-secret policy", async () => {
     const ref = await issueCommittedSnapshot(commitOid, options());
@@ -356,55 +409,253 @@ describe('owned committed snapshot', () => {
       clock.mockRestore();
     }
   });
-  it.each([
-    ['maxBytes', 1],
-    ['maxEntries', 1],
-    ['maxDepth', 0],
-    ['timeoutMs', 0],
-  ] as const)('fails the resolve-time %s bound', async (key, value) => {
-    const ref = await issueCommittedSnapshot(commitOid, options());
-    await expect(
-      resolveCommittedSnapshots({ snapshotRef: ref }, { ...options(), limits: { [key]: value } }),
-    ).rejects.toThrow('SNAPSHOT_INVALID');
-  });
-  it.each(['symlink', 'gitlink', '.git', 'alternates', 'http-alternates'])(
-    'refuses a committed or object-store %s',
-    async (kind) => {
-      const copy = join(root, `unsafe-${kind}`);
-      await cp(repo, copy, { recursive: true });
-      const localGit = (...args: string[]) =>
-        execFileSync('git', ['-C', copy, ...args], { encoding: 'utf8' }).trim();
-      let oid = commitOid;
-      if (kind === 'alternates' || kind === 'http-alternates') {
-        await writeFile(join(copy, '.git/objects/info', kind), repo + '/.git/objects');
-      } else {
-        const blob = localGit('rev-parse', `${commitOid}:.env`);
-        const mode = kind === 'symlink' ? '120000' : kind === 'gitlink' ? '160000' : '100644';
-        const childOid = kind === 'gitlink' ? commitOid : blob;
-        // Raw trees allow adversarial metadata names which git's index refuses to write.
-        const raw = Buffer.concat([
-          Buffer.from(`${mode} ${kind === '.git' ? '.git' : 'unsafe'}\0`),
-          Buffer.from(childOid, 'hex'),
-        ]);
-        const treeOid = execFileSync(
-          'git',
-          ['-C', copy, 'hash-object', '-t', 'tree', '--literally', '-w', '--stdin'],
-          { input: raw, encoding: 'utf8' },
-        ).trim();
-        oid = execFileSync(
-          'git',
-          ['-C', copy, 'hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
-          {
-            input: `tree ${treeOid}\nauthor Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000\n\nfixture\n`,
-            encoding: 'utf8',
-          },
-        ).trim();
-      }
-      await expect(
-        issueCommittedSnapshot(oid, { ...options(), repositoryRoot: copy }),
-      ).rejects.toThrow('SNAPSHOT_INVALID');
+  it.each(limitCases)(
+    'names the injected %s bound at resolve',
+    async (key, value, refusal, ...named) => {
+      const ref = await issueCommittedSnapshot(commitOid, options());
+      const error = await failureOf(
+        resolveCommittedSnapshots({ snapshotRef: ref }, { ...options(), limits: { [key]: value } }),
+      );
+      expect(error.refusal).toEqual(refusal);
+      for (const text of named) expect(error.message).toContain(text);
     },
   );
+  it.each(['alternates', 'http-alternates'])('refuses an object-store %s', async (kind) => {
+    const copy = join(root, `unsafe-${kind}`);
+    await cp(repo, copy, { recursive: true });
+    await writeFile(join(copy, '.git/objects/info', kind), repo + '/.git/objects');
+    await expect(
+      issueCommittedSnapshot(commitOid, { ...options(), repositoryRoot: copy }),
+    ).rejects.toThrow('SNAPSHOT_INVALID');
+  });
+  it('omits every symlink and submodule, lists them and never mounts a link', async () => {
+    const linked = join(root, 'linked');
+    await mkdir(linked);
+    const run = (...args: string[]) =>
+      execFileSync('git', ['-C', linked, ...args], { encoding: 'utf8' }).trim();
+    run('init', '-q');
+    run('config', 'user.email', 'test@example.invalid');
+    run('config', 'user.name', 'Test');
+    await mkdir(join(linked, 'nested'));
+    await mkdir(join(linked, 'only'));
+    await writeFile(join(linked, 'kept'), 'kept');
+    await writeFile(join(linked, 'nested', 'kept'), 'nested kept');
+    await symlink('kept', join(linked, 'root-link'));
+    await symlink('/etc/hostname', join(linked, 'nested', 'absolute'));
+    await symlink('../kept', join(linked, 'only', 'link'));
+    run('add', '.');
+    run('update-index', '--add', '--cacheinfo', `160000,${commitOid},vendor/module`);
+    run('commit', '-qm', 'links');
+    const opts = { ...options(), repositoryRoot: linked };
+    const ref = await issueCommittedSnapshot(run('rev-parse', 'HEAD'), opts);
+    const first = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+    expect(first.omissions).toEqual([
+      { path: 'nested/absolute', kind: 'symlink' },
+      { path: 'only/link', kind: 'symlink' },
+      { path: 'root-link', kind: 'symlink' },
+      { path: 'vendor/module', kind: 'submodule' },
+    ]);
+    expect([...first.tracked].sort()).toEqual(['kept', 'nested/kept']);
+    expect(await linksUnder(first.workerRoot)).toEqual([]);
+    expect((await readdir(first.workerRoot)).sort()).toEqual(['kept', 'nested']);
+    const again = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+    expect(again.omissions).toEqual(first.omissions);
+    await rm(first.workerRoot, { recursive: true });
+    const rebuilt = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+    expect(await readFile(join(rebuilt.workerRoot, 'nested/kept'), 'utf8')).toBe('nested kept');
+    expect(await linksUnder(rebuilt.workerRoot)).toEqual([]);
+  });
+  it('keeps the exact inventory body of a tree without links', async () => {
+    // Taken from origin/main's code, before omissions existed. Resolve compares a stored body
+    // byte for byte, so a reference issued then must still produce exactly this.
+    const before =
+      '{"version":1,"userId":"11111111-1111-4111-8111-111111111111",' +
+      '"repositoryId":"22222222-2222-4222-8222-222222222222",' +
+      '"taskId":"33333333-3333-4333-8333-333333333333",' +
+      '"commitOid":"4691c1a4fa5f5a762892d8a9ffe25cf265f1d89b",' +
+      '"treeOid":"d07fe17ca6cab7ddf42aabe11b95e558bc63cc5d","entries":[' +
+      '{"path":"alpha","oid":"87037ea6bfdcee0f85c6b25f58f03b7c0d60d204","mode":"100755","size":13},' +
+      '{"path":"dir/beta","oid":"c8bd85835a9150d1a08f5eaf97a0247da2ff8b2d","mode":"100644","size":12}]}';
+    const golden = join(root, 'golden');
+    execFileSync('git', ['init', '-q', '--object-format=sha1', golden]);
+    const blobOf = (text: string) =>
+      execFileSync('git', ['-C', golden, 'hash-object', '-w', '--stdin'], {
+        input: text,
+        encoding: 'utf8',
+      }).trim();
+    const tree = rawTree(golden, [
+      { mode: '100755', name: 'alpha', oid: blobOf('golden alpha\n') },
+      {
+        mode: '40000',
+        name: 'dir',
+        oid: rawTree(golden, [{ mode: '100644', name: 'beta', oid: blobOf('golden beta\n') }]),
+      },
+    ]);
+    const opts = {
+      ...options(),
+      repositoryRoot: golden,
+      scope: {
+        userId: '11111111-1111-4111-8111-111111111111',
+        repositoryId: '22222222-2222-4222-8222-222222222222',
+        taskId: '33333333-3333-4333-8333-333333333333',
+      },
+    };
+    const ref = await issueCommittedSnapshot(rawCommit(golden, tree), opts);
+    const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+    expect(await readFile(join(dirname(view.workerRoot), 'inventory.json'), 'utf8')).toBe(before);
+    expect(view.omissions).toEqual([]);
+  });
+  describe('a refused tree', () => {
+    let copy: string;
+    let blob: string;
+    beforeAll(async () => {
+      copy = join(root, 'refused');
+      await cp(repo, copy, { recursive: true });
+      blob = execFileSync('git', ['-C', copy, 'rev-parse', `${commitOid}:.env`], {
+        encoding: 'utf8',
+      }).trim();
+    });
+    const refused = (treeOid: string, limits = {}) =>
+      failureOf(
+        issueCommittedSnapshot(rawCommit(copy, treeOid), {
+          ...options(),
+          repositoryRoot: copy,
+          limits,
+        }),
+      );
+    const nestedIn = (items: Parameters<typeof rawTree>[1]) =>
+      rawTree(copy, [{ mode: '40000', name: 'dir', oid: rawTree(copy, items) }]);
+
+    it.each([
+      ['unsupported mode', '100600', 'odd', 'unsupported_entry'],
+      ['.git name', '100644', '.git', 'invalid_name'],
+    ])('names the path of an %s', async (_label, mode, name, code) => {
+      const error = await refused(nestedIn([{ mode, name, oid: blob }]));
+      expect(error.refusal).toEqual({ code, path: `dir/${name}` });
+      expect(error.message).toContain(`"dir/${name}"`);
+    });
+    it('names a missing blob', async () => {
+      const error = await refused(
+        nestedIn([{ mode: '100644', name: 'gone', oid: 'd'.repeat(40) }]),
+      );
+      expect(error.refusal).toEqual({ code: 'invalid_object', path: 'dir/gone' });
+      expect(error.message).toContain('"dir/gone"');
+    });
+    it('refuses a name a tree holds twice, also against an omitted link', async () => {
+      const error = await refused(
+        nestedIn([
+          { mode: '120000', name: 'twice', oid: blob },
+          { mode: '100644', name: 'twice', oid: blob },
+        ]),
+      );
+      expect(error.refusal).toEqual({ code: 'invalid_object', path: 'dir/twice' });
+    });
+    it('names a tree object over its cap', async () => {
+      const error = await refused(
+        nestedIn([{ mode: '100644', name: 'n'.repeat(600), oid: blob }]),
+        { maxEntries: 1 },
+      );
+      expect(error.refusal).toEqual({ code: 'object_limit', path: 'dir', limit: 512 });
+      expect(error.message).toContain('"dir"');
+      const over = await refused(
+        rawTree(copy, [{ mode: '100644', name: 'n'.repeat(600), oid: blob }]),
+        { maxEntries: 1 },
+      );
+      expect(over.refusal).toEqual({ code: 'object_limit', limit: 512 });
+      expect(over.message).toContain('512 bytes');
+    });
+    it('keeps the path in the message on one line', async () => {
+      const name = 'a\nb\u2028c\u202ed\u009be';
+      const logged = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const error = await refused(rawTree(copy, [{ mode: '100600', name, oid: blob }]));
+      const shown = '"a\\nb\\u2028c\\u202ed\\u009be"';
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({ refusal: { code: 'unsupported_entry', path: shown } }),
+        expect.any(String),
+      );
+      logged.mockRestore();
+      expect(error.refusal).toEqual({ code: 'unsupported_entry', path: name });
+      expect(error.message).toContain(shown);
+      expect(error.message).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+    });
+    it.each([
+      ['file', '100644', 'n'.repeat(256)],
+      ['directory', '40000', 'n'.repeat(256)],
+      // 128 characters, 256 bytes.
+      ['multibyte file', '100644', '\u00e9'.repeat(128)],
+    ])('names a %s name no file system holds', async (_kind, mode, name) => {
+      const oid = mode === '40000' ? rawTree(copy, []) : blob;
+      const error = await refused(rawTree(copy, [{ mode, name, oid }]));
+      expect(error.refusal).toEqual({ code: 'invalid_name', path: name });
+    });
+    it('takes a name of exactly 255 bytes', async () => {
+      const name = 'n'.repeat(255);
+      const treeOid = rawTree(copy, [{ mode: '100644', name, oid: blob }]);
+      const opts = { ...options(), repositoryRoot: copy };
+      const ref = await issueCommittedSnapshot(rawCommit(copy, treeOid), opts);
+      const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+      expect([...view.tracked]).toEqual([name]);
+    });
+    it('omits a link whose name no file system holds', async () => {
+      const name = 'n'.repeat(256);
+      const treeOid = rawTree(copy, [{ mode: '120000', name, oid: blob }]);
+      const opts = { ...options(), repositoryRoot: copy };
+      const ref = await issueCommittedSnapshot(rawCommit(copy, treeOid), opts);
+      const view = (await resolveCommittedSnapshots({ snapshotRef: ref }, opts))!.target;
+      expect(view.omissions).toEqual([{ path: name, kind: 'symlink' }]);
+      expect(await readdir(view.workerRoot)).toEqual([]);
+    });
+    it('says that a name is empty', async () => {
+      const error = await refused(rawTree(copy, [{ mode: '100644', name: '', oid: blob }]));
+      expect(error.refusal).toEqual({ code: 'invalid_name' });
+      expect(error.message).toContain('an entry with an empty name');
+    });
+    it('reads no real mode out of a mode with the high bit set', async () => {
+      // "100644" with the high bit on its first byte.
+      const tree = rawObject(
+        copy,
+        'tree',
+        Buffer.concat([Buffer.from([0xb1]), Buffer.from('00644 odd\0'), Buffer.from(blob, 'hex')]),
+      );
+      const error = await refused(tree);
+      expect(error.refusal).toEqual({ code: 'unsupported_entry', path: 'odd' });
+    });
+  });
+  it('names an altered tree file', async () => {
+    const ref = await issueCommittedSnapshot(commitOid, options());
+    const tree = (await resolveCommittedSnapshots({ snapshotRef: ref }, options()))!.target
+      .workerRoot;
+    await chmod(join(tree, 'nested/content'), 0o644);
+    await writeFile(join(tree, 'nested/content'), 'other!');
+    await chmod(join(tree, 'nested/content'), 0o444);
+    const error = await failureOf(resolveCommittedSnapshots({ snapshotRef: ref }, options()));
+    expect(error.refusal).toEqual({ code: 'tree_changed', path: 'nested/content' });
+    expect(error.message).toContain('"nested/content"');
+  });
+  it('reports a git child killed by the deadline as the time limit', async () => {
+    const actual = await vi.importActual<typeof import('../src/repo/tool-spawn.js')>(
+      '../src/repo/tool-spawn.js',
+    );
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    vi.mocked(runTool).mockImplementationOnce((cmd, args, opts) => {
+      const child = actual.runTool(cmd, args, {
+        ...opts,
+        interact: async (_input, output) => {
+          for await (const _chunk of output);
+        },
+      });
+      deadline.abort();
+      return child;
+    });
+    try {
+      const error = await failureOf(issueCommittedSnapshot(commitOid, options()));
+      expect(error.refusal).toEqual({ code: 'time_limit', limit: SNAPSHOT_LIMITS.timeoutMs });
+      expect(error.message).toContain(`${SNAPSHOT_LIMITS.timeoutMs / 1000} s`);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
   it('refuses an unsafe directory mode and an unsafe tracked-file mode', async () => {
     const ref = await issueCommittedSnapshot(commitOid, options());
     const tree = (await resolveCommittedSnapshots({ snapshotRef: ref }, options()))!.target
@@ -604,5 +855,39 @@ describe('owned committed snapshot', () => {
     await expect(resolveCommittedSnapshots({ snapshotRef: ref }, options())).rejects.toThrow(
       'SNAPSHOT_INVALID',
     );
+  });
+});
+
+describe('a refused path as messages and logs show it', () => {
+  it('escapes a name onto one line', () => {
+    expect(shownPath('a\nb\u2028c\u202ed\u009be')).toBe('"a\\nb\\u2028c\\u202ed\\u009be"');
+  });
+
+  it('leaves a short name whole', () => {
+    expect(shownPath('src/app.ts')).toBe('"src/app.ts"');
+  });
+
+  it('caps a long name', () => {
+    const shown = shownPath('n'.repeat(1000));
+    expect(shown.length).toBeLessThanOrEqual(300);
+    expect(shown).toContain('n'.repeat(200));
+    expect(shown.endsWith('..."')).toBe(true);
+  });
+
+  it('never cuts a surrogate pair in half', () => {
+    for (const lead of ['', 'x']) {
+      const shown = shownPath(lead + '\u{1F600}'.repeat(200));
+      expect(shown).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    }
+  });
+
+  it('keeps the whole path in the refusal, out of what a log serializer copies', () => {
+    const path = 'n'.repeat(1000);
+    const error = new CommittedSnapshotError(undefined, 'refused', {
+      code: 'unsupported_entry',
+      path,
+    });
+    expect(Object.keys(error)).not.toContain('refusal');
+    expect(error.refusal).toEqual({ code: 'unsupported_entry', path });
   });
 });
