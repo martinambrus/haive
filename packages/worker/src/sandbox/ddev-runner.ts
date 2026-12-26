@@ -516,35 +516,46 @@ export async function startDdevRunner(params: {
   };
 
   params.bootScope?.throwIfAborted();
-  await exec('docker', ['rm', '-f', '-v', name], { timeout: 90_000 }).catch(() => {});
+  // Check the actual occupant again on a name conflict. Never let a late removal
+  // follow the name to a different runner than the one whose database we checked.
+  async function removeStaleRunner(): Promise<void> {
+    if ((await requireRunnerPresence(name)).state === 'absent') return;
+    const id = await runnerId(name);
+    await assertDdevRemovalSafe(id, params.taskId);
+    params.bootScope?.throwIfAborted();
+    await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 }).catch(() => {});
+  }
+  await removeStaleRunner();
   const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
   let chosenPorts: DdevPublishedPorts | null = null;
   let chosenMailpitPorts: DdevPublishedPorts | null = null;
-  let started = false;
+  let createdId: string | undefined;
   const maxAttempts = directAccess || dbAccess ? 5 : 1;
-  for (let attempt = 0; attempt < maxAttempts && !started; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts && !createdId; attempt++) {
     params.bootScope?.throwIfAborted();
     const { args, ports, mailpitPorts } = buildRunArgs(attempt);
     try {
       const { stdout } = await exec('docker', args, { timeout: 60_000 });
-      params.bootScope?.created(stdout.trim());
+      createdId = stdout.trim();
+      params.bootScope?.created(createdId);
       chosenPorts = ports;
       chosenMailpitPorts = mailpitPorts;
-      started = true;
+      createdId = stdout.trim();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Name conflict: a stale runner survived the rm timeout — force-remove and
       // retry the SAME ports once.
       if (/already in use/i.test(msg)) {
         params.bootScope?.throwIfAborted();
-        await exec('docker', ['rm', '-f', '-v', name], { timeout: 90_000 }).catch(() => {});
+        await removeStaleRunner();
         try {
           params.bootScope?.throwIfAborted();
           const { stdout } = await exec('docker', args, { timeout: 60_000 });
-          params.bootScope?.created(stdout.trim());
+          createdId = stdout.trim();
+          params.bootScope?.created(createdId);
           chosenPorts = ports;
           chosenMailpitPorts = mailpitPorts;
-          started = true;
+          createdId = stdout.trim();
         } catch (err2) {
           const msg2 = err2 instanceof Error ? err2.message : String(err2);
           if ((directAccess || dbAccess) && isHostPortCollision(msg2)) continue; // bump ports, retry
@@ -557,7 +568,7 @@ export async function startDdevRunner(params: {
       throw err;
     }
   }
-  if (!started) {
+  if (!createdId) {
     throw new Error('ddev runner failed to start (host-port allocation exhausted)');
   }
   params.bootScope?.throwIfAborted();
@@ -592,7 +603,8 @@ export async function startDdevRunner(params: {
     }
   }
   if (!up) {
-    await exec('docker', ['rm', '-f', '-v', name], { timeout: 30_000 }).catch(() => {});
+    await assertDdevRemovalSafe(createdId, params.taskId);
+    await exec('docker', ['rm', '-f', '-v', createdId], { timeout: 30_000 }).catch(() => {});
     throw new Error('ddev runner nested dockerd did not start');
   }
   params.bootScope?.throwIfAborted();
@@ -2330,6 +2342,7 @@ export async function ensureDdevStarted(
         withDdevBootCancellation(
           signal,
           async (id) => {
+            await assertDdevRemovalSafe(id, taskId);
             (opts.onPhase ?? opts.onProgress)?.('Removing the incomplete DDEV startup…');
             await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
           },
@@ -2627,12 +2640,10 @@ async function removeDdevRunner(
   scope: DdevBootScope,
   removalGuard?: RemovalGuard,
 ): Promise<boolean> {
-  const { stdout: id } = await exec('docker', ['inspect', '-f', '{{.Id}}', handle.container], {
-    timeout: 8000,
-  });
+  const id = await runnerId(handle.container);
   scope.throwIfAborted();
   const remove = async () => {
-    await exec('docker', ['rm', '-f', '-v', id.trim()], { timeout: 90_000 });
+    await exec('docker', ['rm', '-f', '-v', id], { timeout: 90_000 });
   };
   if (removalGuard) {
     if (!(await removalGuard(remove))) return false;
@@ -2729,12 +2740,12 @@ async function reconcileDdevAccess(
     // one it is owed.
     owed = await owedDatabaseRestore(getDb(), taskId);
     scope.throwIfAborted();
-    // The merged config above did not waive preservation. An unknown count must keep it.
-    if (owed !== undefined && (await countDdevTablesUnknownEngine(handle)) !== 0) {
-      const kept =
-        'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
-      if (outdated) throw new Error(`Cannot recreate the DDEV runner with updated mounts. ${kept}`);
-      log.warn({ taskId }, kept);
+    if (owed !== undefined && (await ddevHoldsUnrestoredWork(handle, taskId))) {
+      if (outdated)
+        throw new Error(
+          `Cannot recreate the DDEV runner with updated mounts. ${KEEP_DDEV_DATABASE}`,
+        );
+      log.warn({ taskId }, KEEP_DDEV_DATABASE);
       return handle;
     }
     scope.throwIfAborted();
@@ -3003,14 +3014,51 @@ async function restoreDatabaseSnapshot(
   );
 }
 
+const KEEP_DDEV_DATABASE =
+  'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
+
+async function runnerId(container: string): Promise<string> {
+  const { stdout } = await exec('docker', ['inspect', '-f', '{{.Id}}', container], {
+    timeout: 8000,
+  });
+  const id = stdout.trim();
+  if (!id) throw new RunnerProbeError(container, new Error('Missing container ID'));
+  return id;
+}
+
+async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
+  if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
+}
+
 /** A database still owed a restore may hold work done since, unless it provably has no tables.
  *  Removing its runner drops it unsaved, which only Rebuild DDEV, a user's choice, may do. */
 export async function ddevHoldsUnrestoredWork(
-  handle: DdevRunnerHandle,
+  runner: DdevRunnerHandle | string,
   taskId: string,
+  db = getDb(),
 ): Promise<boolean> {
-  const db = getDb();
   if ((await owedDatabaseRestore(db, taskId)) === undefined) return false;
+  let handle: DdevRunnerHandle;
+  if (typeof runner === 'string') {
+    // Cleanup has an immutable container ID, sometimes for a different checkout.
+    // Probe its own boot directory. A missing label cannot prove emptiness.
+    const { stdout } = await exec(
+      'docker',
+      [
+        'inspect',
+        '-f',
+        `{{.State.Status}}|{{.State.StartedAt}}|{{index .Config.Labels "${RUNNER_SUBPATH_LABEL}"}}`,
+        runner,
+      ],
+      { timeout: 8000 },
+    );
+    const [status, startedAt, subpath] = stdout.trim().split('|');
+    // Docker can leave a created container after port allocation failed. Only
+    // a never-started one proves no project could have written to its volume.
+    if (status === 'created' && startedAt === '0001-01-01T00:00:00Z') return false;
+    if (status !== 'running' || !subpath || subpath === '<no value>') return true;
+    handle = { container: runner, projectDir: shellQuote(`/repos/${subpath}`) };
+  } else handle = runner;
   const tables = await countDdevTablesUnknownEngine(handle);
   if (tables !== null) return tables !== 0;
   // A cold boot interrupted before restoreLatestSnapshot can leave an obligation even

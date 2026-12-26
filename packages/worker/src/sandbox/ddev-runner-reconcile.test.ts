@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   direct: true,
   /** The router ports the runner's labels record. */
   ports: '<no value>,<no value>',
+  presence: 'running',
   project: 'running',
   dockerd: 'up',
   /** Whether the runner still mounts the checkout it was created on. */
@@ -112,12 +113,18 @@ beforeEach(() => {
   h.spawn.mockClear();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
-  let present = 'running';
+  h.presence = 'running';
   h.exec.mockImplementation(async (_bin: string, args: string[]) => {
     let stdout = '';
-    if (args[0] === 'ps') stdout = present;
+    if (args[0] === 'ps') stdout = h.presence;
     else if (args[0] === 'inspect') {
-      if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) stdout = subpath;
+      if (args.at(-2)?.includes('.State.Status'))
+        stdout = [
+          h.presence,
+          h.presence === 'created' ? '0001-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
+          subpath,
+        ].join('|');
+      else if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) stdout = subpath;
       else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL))
         stdout = h.mounts ?? RUNNER_MOUNTS_VERSION;
       else if (args.at(-2) === '{{.Id}}') stdout = 'runner-id';
@@ -129,7 +136,7 @@ beforeEach(() => {
         stdout = JSON.stringify({
           raw: { status: h.project, primary_url: 'https://fixture.ddev.site' },
         });
-    } else if (args[0] === 'rm') present = '';
+    } else if (args[0] === 'rm') h.presence = '';
     else if (args[0] === 'run') throw reached;
     return { stdout, stderr: '' };
   });
@@ -707,4 +714,36 @@ it('returns a ddevExec failure without running a command after a failed replacem
   });
   await boot;
   expect(h.exec).not.toHaveBeenCalled();
+});
+
+it('keeps a stopped runner with an owed restore without starting it to count', async () => {
+  h.presence = 'exited';
+  h.owed = 'saved';
+  counting('0');
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  expect(verbs()).not.toContain('rm');
+  expect(verbs()).not.toContain('run');
+  expect(h.spawn).not.toHaveBeenCalled();
+});
+
+it('can discard a never-started container left by a port collision', async () => {
+  h.presence = 'created';
+  h.owed = 'saved';
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+  expect(verbs()).toContain('rm');
+});
+
+it('rechecks the container at a cold boot name conflict', async () => {
+  h.presence = '';
+  h.owed = 'saved';
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'run') {
+      h.presence = 'exited';
+      throw new Error('name already in use');
+    }
+    return docker(bin, args);
+  });
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  expect(h.presence).toBe('exited');
 });

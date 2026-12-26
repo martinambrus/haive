@@ -413,3 +413,11 @@ Both checkout-stop and stale runner removal use `-v`: the anonymous nested `/var
 is recreated fresh, while named repository/CA/registry-cache volumes survive. A new DDEV runner
 restores the ordinary saved snapshot and loses newer unsnapshotted database changes. See
 [Repository refresh](repository-refresh.md) for bounded suspension and deployment.
+
+## Protecting an owed restore during removal
+
+Cold boot checks the current container by ID, including on a name conflict. If a restore
+is owed, a stopped runner cannot prove its database empty. Haive keeps it and points to
+**Rebuild DDEV**. Docker's `created` state with a zero `StartedAt` proves that the container
+never ran, so a failed port allocation can still be cleaned up. A settled restore leaves
+no obligation. The same guard takes precedence over cleanup of a failed or aborted boot.

@@ -278,7 +278,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       if (state === 'different workspace') label = 'user/another-repo';
 
       await expect(ensureDdevStarted(task, subpath)).rejects.toBe(coldReached);
-      expect(mutations().map(([, args]) => args[0])).toContain('rm');
+      expect(mutations().some(([, args]) => args[0] === 'rm')).toBe(state !== 'absent');
       expect(mutations().map(([, args]) => args[0])).toContain('run');
       expect(h.release).toHaveBeenCalledTimes(1);
       expect(taskRunnerBusy(task)).toBe(false);
