@@ -1,3 +1,4 @@
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
@@ -490,7 +491,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
       try {
         ctx.logger.info(
           {
-            bootCommand: scrubBootOutput(bootCommand),
+            bootCommand: redactCredentialText(bootCommand),
             port,
             repoSubpath: scrubBootOutput(detected.repoSubpath),
           },
@@ -516,7 +517,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
             installOut = scrubAppOutput(ins.output).slice(-1500);
             if (ins.exitCode !== 0) {
               ctx.logger.warn(
-                { installCommand: scrubBootOutput(installCommand), exitCode: ins.exitCode },
+                { installCommand: redactCredentialText(installCommand), exitCode: ins.exitCode },
                 'dependency install failed',
               );
             }
@@ -567,7 +568,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
 
     // --- Legacy host path (docker-compose, or none without an env image). ----
     ctx.logger.warn(
-      { bootCommand: scrubBootOutput(bootCommand) },
+      { bootCommand: redactCredentialText(bootCommand) },
       'app boot refused: host execution is disabled',
     );
     return {

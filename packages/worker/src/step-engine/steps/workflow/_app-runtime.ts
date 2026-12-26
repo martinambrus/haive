@@ -1,3 +1,4 @@
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import path from 'node:path';
 import { isPathContainmentError, readTextNoFollow } from '@haive/shared/fs-safe';
 import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -30,7 +31,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { scrubAppOutput, scrubBootOutput } from '../../../sandbox/boot-failure.js';
+import { scrubAppOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -311,7 +312,7 @@ async function relaunch(
     const { exitCode } = await installInRunner(handle, installCommand);
     if (exitCode !== 0) {
       ctx.logger.warn(
-        { taskId: ctx.taskId, installCommand: scrubBootOutput(installCommand), exitCode },
+        { taskId: ctx.taskId, installCommand: redactCredentialText(installCommand), exitCode },
         'dependency install failed',
       );
     }
