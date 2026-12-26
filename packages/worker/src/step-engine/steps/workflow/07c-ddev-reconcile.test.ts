@@ -538,7 +538,7 @@ describe('appliedBaselineOf', () => {
 });
 
 describe('07c-ddev-reconcile apply: a database migration that fails', () => {
-  const SNAPSHOT = 'haive-pre-migrate-task-1';
+  const SNAPSHOT = 'haive-pre-migrate-task-1-1798300560000';
   const RESTORE = `restore with: ddev snapshot restore ${SNAPSHOT}`;
   const DDEV_OUTPUT =
     '#27 ERROR: process "/bin/bash -c apt-get install -y x" did not complete successfully: exit code: 100';
@@ -566,7 +566,11 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     });
     m.hashDdevInputs.mockResolvedValue('h1');
     m.ensureDdevWithProgress.mockResolvedValue({ container: 'haive-ddev-x', projectDir: '/r' });
-    m.runnerExec.mockResolvedValue({ exitCode: 0, output: '' });
+    m.runnerExec
+      .mockReset()
+      .mockResolvedValue({ exitCode: 0, output: '' })
+      .mockResolvedValueOnce({ exitCode: 0, output: '' })
+      .mockResolvedValueOnce({ exitCode: 0, output: SNAPSHOT + '\n' });
     m.ddevSnapshot.mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: DDEV_OUTPUT });
     m.ddevFailureMessage.mockImplementation(
@@ -731,11 +735,77 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
+  const migrate = () =>
+    ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
+  const backup = 'haive-pre-migrate-task-1-1798300560000';
+  const absent = { exitCode: 0, output: '' };
+
+  it.each([1, 75, 124])('stops before migration on a failed backup (exit %i)', async (exitCode) => {
+    await writeConfig('10.11');
+    m.ddevSnapshot.mockResolvedValueOnce({ exitCode, output: '/private/runner password=secret' });
+    await expect(migrate()).rejects.toThrow(
+      /^Could not back up the DDEV database .*Retry the step\.$/,
+    );
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { exitCode: 125, output: backup },
+    { exitCode: 0, output: 'haive-pre-migrate-task-1-123; echo bad' },
+    { exitCode: 0, output: 'haive-pre-migrate-other-1798300560000' },
+  ])('stops on an unreadable or invalid backup marker ($output)', async (probe) => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce(absent).mockResolvedValueOnce(probe);
+    await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('stops when the backup marker cannot be written', async () => {
+    await writeConfig('10.11');
+    m.runnerExec
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ exitCode: 1, output: 'full' });
+    await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
+  it('records the successful backup before migrating and reuses it on Retry', async () => {
+    await writeConfig('10.11');
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'migration interrupted' });
+    m.ddevFailureMessage.mockImplementationOnce(async (_handle, prefix) => prefix);
+    await expect(migrate()).rejects.toThrow(AdvisedStepError);
+    const name = m.ddevSnapshot.mock.calls[0]![1];
+    expect(name).toMatch(/^haive-pre-migrate-task-1-\d{13}$/);
+    expect(m.runnerExec.mock.calls[2]![1]).toContain(name);
+    expect(m.runnerExec.mock.invocationCallOrder[2]).toBeGreaterThan(
+      m.ddevSnapshot.mock.invocationCallOrder[0]!,
+    );
+    expect(m.runnerExec.mock.invocationCallOrder[2]).toBeLessThan(
+      m.ddevMigrateDatabase.mock.invocationCallOrder[0]!,
+    );
+
+    m.runnerExec
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ exitCode: 0, output: name + '\n' });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: name });
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(2);
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
   it('only restarts when a successful probe finds the migration marker', async () => {
     await writeConfig('10.11');
     m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: 'HAIVE_MIGRATED\n' });
-    await ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
-    expect(m.runnerExec).toHaveBeenCalledOnce();
+    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
     expect(m.ddevRestart).toHaveBeenCalledOnce();
