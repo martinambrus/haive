@@ -10,6 +10,7 @@ import {
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
   type TaskAccessEndpoint,
+  type TaskAccessUnavailable,
 } from '@haive/shared';
 import { ideTarget, targetBelongsToUser, ensureIde } from '../../lib/ide-target.js';
 import { getDb } from '../../db.js';
@@ -34,28 +35,36 @@ const DDEV_CA_PATH = process.env.DDEV_CA_PATH || '/var/lib/haive/ddev-ca/rootCA.
 const ACCESS_ENSURE_TIMEOUT_MS = 180_000;
 /** Wait only for removal and recovery enqueue, never for the cold boot. */
 const DDEV_REBUILD_WAIT_MS = 30_000;
-// Returns the row's id: the only spelling a queue job id or payload may carry.
-async function requireOwnedTask(taskId: string, userId: string): Promise<string> {
+// The row's id is the only spelling a queue job id or payload may carry.
+async function requireOwnedTask(taskId: string, userId: string) {
   const db = getDb();
   const row = await db.query.tasks.findFirst({
     where: and(eq(schema.tasks.id, taskId), eq(schema.tasks.userId, userId)),
-    columns: { id: true },
+    columns: { id: true, directAccess: true },
   });
   if (!row) throw new HttpError(404, 'Task not found');
-  return row.id;
+  return row;
 }
 
 /** Direct-access URLs for a task: ensures the runtime is up (same coalesced ensure
  *  job as the VNC panel — shared jobId) and returns the URLs the worker computed
  *  from the live runner. Short-circuits when the feature is off so a disabled
  *  install never cold-boots a runtime just to answer. `pending` (202) means the
- *  ensure is still running — the client should retry. */
+ *  ensure is still running — the client should retry. `unavailable` means no URL can
+ *  come: the task uses the in-app browser (no ensure job is added), or it has no
+ *  booted app. */
 browserAccessRoutes.post('/:id/access-urls', async (c) => {
   const userId = c.get('userId');
-  const taskId = await requireOwnedTask(c.req.param('id'), userId);
+  const task = await requireOwnedTask(c.req.param('id'), userId);
+  const taskId = task.id;
 
   const enabled = await configService.getBoolean(CONFIG_KEYS.BROWSER_DIRECT_ACCESS, true);
   if (!enabled) return c.json({ enabled: false, accessUrls: [] as TaskAccessEndpoint[] });
+  // The runner publishes no port for such a task, so a boot could only answer [].
+  if (task.directAccess === false) {
+    const unavailable: TaskAccessUnavailable = 'in-app-browser';
+    return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], unavailable });
+  }
 
   try {
     const job = await boundedAdd(() =>
@@ -69,6 +78,10 @@ browserAccessRoutes.post('/:id/access-urls', async (c) => {
       getRuntimeEnsureQueueEvents(),
       ACCESS_ENSURE_TIMEOUT_MS,
     )) as RuntimeEnsureResult;
+    if (result?.mode === 'none' || result?.mode === 'host') {
+      const unavailable: TaskAccessUnavailable = 'no-app';
+      return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], unavailable });
+    }
     return c.json({ enabled: true, accessUrls: result?.accessUrls ?? [] });
   } catch {
     return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], pending: true }, 202);
@@ -77,7 +90,7 @@ browserAccessRoutes.post('/:id/access-urls', async (c) => {
 
 /** The progress line of the running ensure job, for the panels' "starting" state. Read-only. */
 browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
-  const taskId = await requireOwnedTask(c.req.param('id'), c.get('userId'));
+  const { id: taskId } = await requireOwnedTask(c.req.param('id'), c.get('userId'));
   let message: string | null = null;
   try {
     const job = await boundedAdd(() => getRuntimeEnsureQueue().getJob(`ensure-${taskId}`));
@@ -96,7 +109,7 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
  *  running; the client retries. */
 browserAccessRoutes.post('/:id/db-access', async (c) => {
   const userId = c.get('userId');
-  const taskId = await requireOwnedTask(c.req.param('id'), userId);
+  const { id: taskId } = await requireOwnedTask(c.req.param('id'), userId);
 
   const enabled = await configService.getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true);
   if (!enabled) return c.json({ enabled: false, accessUrls: [] as TaskAccessEndpoint[] });
@@ -132,7 +145,7 @@ browserAccessRoutes.post('/:id/db-access', async (c) => {
  *  none); 202 `pending` means the runtime is still coming up and the client should retry. */
 browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
   const userId = c.get('userId');
-  const taskId = await requireOwnedTask(c.req.param('id'), userId);
+  const { id: taskId } = await requireOwnedTask(c.req.param('id'), userId);
 
   try {
     const job = await boundedAdd(() =>
@@ -157,7 +170,7 @@ browserAccessRoutes.post('/:id/open-mailpit', async (c) => {
  * worker rechecks activity under its runner fence before removing anything. */
 browserAccessRoutes.post('/:id/ddev/rebuild', async (c) => {
   const userId = c.get('userId');
-  const taskId = await requireOwnedTask(c.req.param('id'), userId);
+  const { id: taskId } = await requireOwnedTask(c.req.param('id'), userId);
   const db = getDb();
   const step = await db.query.taskSteps.findFirst({
     where: and(
