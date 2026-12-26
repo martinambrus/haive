@@ -38,6 +38,15 @@ type SnapshotContext = Pick<StepContext, 'db' | 'taskId'> &
   Partial<Pick<StepContext, 'throwIfCancelled'>>;
 
 interface SnapshotOptions {
+  /** Replay already holds this worktree and resolved its exact fork point. */
+  held?: {
+    cwd: string;
+    workspace: string;
+    anchor: string;
+    prefix: string;
+    base: string;
+    signal: AbortSignal;
+  };
   requireComplete?: boolean;
   /** Prefix read of a file that no longer fits the byte budget. */
   maxFileBytes?: number;
@@ -63,18 +72,20 @@ async function readValidationSnapshotOnce(
   options: SnapshotOptions,
 ): Promise<ValidationSnapshot | null> {
   try {
-    const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+    const setup = options.held
+      ? { output: { worktreePath: options.held.workspace } }
+      : await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
     const made = setup?.output as { worktreePath?: string; baseBranch?: string } | null;
     if (!made?.worktreePath) return null;
     const files = await readChangedFiles(
-      made.worktreePath,
+      options.held?.cwd ?? made.worktreePath,
       forkBaseOf(made),
       undefined,
       // A submodule's HEAD move that status is told to ignore is still staged by `git add -A`.
-      { ignoreSubmodules: 'none' },
+      { ignoreSubmodules: 'none', resolvedBase: options.held?.base, signal: options.held?.signal },
     );
-    if (files === null) return null;
-    const { anchor, prefix } = workspaceAnchor(made.worktreePath);
+    if (files === null || (options.held && files.length > FINGERPRINT_LIMITS.maxFiles)) return null;
+    const { anchor, prefix } = options.held ?? workspaceAnchor(made.worktreePath);
     const snapshot: ValidationSnapshot = Object.create(null);
     // Sorted, so the same tree spends the budget on the same files.
     let budget = options.maxHashBytes ?? FINGERPRINT_LIMITS.maxBytes;

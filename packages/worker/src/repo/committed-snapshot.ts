@@ -211,15 +211,22 @@ const validPath = (name: string) =>
   !name.includes('\0') &&
   name.split('/').every((p) => p !== '' && p !== '.' && p !== '..' && p.toLowerCase() !== '.git');
 
-function budget(opts: SnapshotOptions) {
+function budget(opts: SnapshotOptions, signal?: AbortSignal) {
   const limits = { ...SNAPSHOT_LIMITS, ...opts.limits };
   const maxInventoryBytes = Math.min(limits.maxInventoryBytes, limits.maxEntries * 512);
   const deadline = Date.now() + limits.timeoutMs;
   const check = () => {
+    signal?.throwIfAborted();
     if (Date.now() >= deadline) throw refused('time_limit', undefined, limits.timeoutMs);
   };
   check();
-  return { limits, maxInventoryBytes, check, signal: AbortSignal.timeout(limits.timeoutMs) };
+  const timeout = AbortSignal.timeout(limits.timeoutMs);
+  return {
+    limits,
+    maxInventoryBytes,
+    check,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  };
 }
 
 /** No checkout, archive filters, hooks, transport or ambient credentials. Git receives only a held
@@ -398,6 +405,34 @@ async function inventory(
   if (Buffer.byteLength(body) > b.maxInventoryBytes)
     throw refused('inventory_limit', undefined, b.maxInventoryBytes);
   return { treeOid, entries, omissions, body };
+}
+
+export const REPLAY_LIMITS = { maxEntries: 50_000, maxBytes: 512 * 1024 * 1024 };
+
+/** No snapshot publication, checkout or host staging. Refuse omissions before
+ * handing the private runner even the first verified blob. */
+export async function exportReplayTree(
+  commitOid: string,
+  options: SnapshotOptions & { signal?: AbortSignal },
+  write: (entry: Readonly<Entry>, data: Buffer) => Promise<void>,
+): Promise<void> {
+  const opts = { ...options, limits: { ...REPLAY_LIMITS, ...options.limits } };
+  const b = budget(opts, options.signal);
+  await withObjects(
+    opts,
+    async (git) => {
+      const { entries, omissions } = await inventory(commitOid, opts, git, b);
+      if (omissions.length)
+        throw new CommittedSnapshotError(undefined, 'Base contains a symlink or submodule');
+      for (const entry of entries) {
+        const data = await git('blob', entry.oid, entry.size, entry.path);
+        if (data.length !== entry.size) throw refused('invalid_object', entry.path);
+        await write(entry, data);
+      }
+      b.check();
+    },
+    b,
+  );
 }
 
 /** All artifact IO is relative to the held storage owner, never a sandbox-chosen anchor. The
