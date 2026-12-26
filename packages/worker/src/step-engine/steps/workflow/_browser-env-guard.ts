@@ -76,13 +76,15 @@ export function classifyBrowserEnvFailure(
     const { appUrl, failures } = evidence;
     // Only the observed page, errors and logs can implicate the file. The
     // tester can name it as the subject of a test or a screenshot.
-    if (!appUrl) return null;
+    const selected = appUrl && URL.parse(appUrl)?.href;
+    if (!selected) return null;
     failureIndices = [];
     for (const [i, failure] of failures.entries()) {
       if (
         failure.kind === 'navigation_blocked' &&
         failure.status === status &&
-        failure.requested_page === appUrl &&
+        failure.requested_page &&
+        URL.parse(failure.requested_page)?.href === selected &&
         failure.description.trim()
       )
         failureIndices.push(i);

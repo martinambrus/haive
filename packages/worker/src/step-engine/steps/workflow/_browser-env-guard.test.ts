@@ -68,6 +68,23 @@ describe('browser repair on a prose change', () => {
     },
   );
 
+  it.each([
+    ['https://app.ddev.site', 'https://app.ddev.site/', true],
+    ['https://app.ddev.site/', 'https://app.ddev.site', true],
+    ['https://app.ddev.site', 'https://app.ddev.site/other', false],
+    ['invalid', 'invalid', false],
+  ] as const)('compares parsed pages %s and %s', (appUrl, requested_page, matches) => {
+    const verdict = classifyBrowserEnvFailure(docs, {
+      source: 'prepare',
+      observation: measurement,
+      appUrl,
+      failures: [
+        { kind: 'navigation_blocked', status: 503, requested_page, description: 'Unavailable' },
+      ],
+    });
+    expect(verdict !== null).toBe(matches);
+  });
+
   it('refuses evidence of content consumption', () => {
     expect(
       classifyBrowserEnvFailure(docs, {
