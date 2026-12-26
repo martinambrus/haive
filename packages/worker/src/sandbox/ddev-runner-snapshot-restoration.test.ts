@@ -66,6 +66,28 @@ describe('database restoration after no-DB access replacement and later cold rec
     expect(listing).not.toHaveBeenCalled();
   });
 
+  it('settles the cold boot obligation when the merged config explicitly omits db', async () => {
+    restore.owed.mockResolvedValue('haive-import-task');
+    run.mockResolvedValue({ stdout: config('omit_containers: [db]\n'), stderr: '' });
+
+    await restoreLatestSnapshot(handle, 'task');
+
+    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(listing).not.toHaveBeenCalled();
+  });
+
+  it('keeps the obligation when a failed config probe prints an omission', async () => {
+    restore.owed.mockResolvedValue('haive-import-task');
+    database(() => true).mockRejectedValueOnce(
+      Object.assign(new Error('failed'), { code: 1, stdout: config('omit_containers: [db]\n') }),
+    );
+
+    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('could not be restored');
+
+    expect(restore.settle).not.toHaveBeenCalled();
+  });
+
   it('restores a retained snapshot for a configured database', async () => {
     run.mockImplementation(async (_bin: string, args: string[]) => ({
       stdout: args.at(-1)?.includes('configyaml') ? config('omit_containers: []\n') : '',

@@ -2891,9 +2891,14 @@ export async function restoreLatestSnapshot(
   // conversion to SQLite and must not recreate or target an obsolete database.
   if (requested === null) return;
   const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
-  if (config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true) return;
-  const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   const db = getDb();
+  if (config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true) {
+    // A cold boot can record a retained snapshot before start reveals there is no DB to restore.
+    if ((await owedDatabaseRestore(db, taskId)) !== undefined)
+      await settleDatabaseRestore(db, taskId);
+    return;
+  }
+  const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   // An owed restore comes first: a snapshot taken since may hold the empty database it left.
   const wanted = requested ?? (await owedDatabaseRestore(db, taskId));
   let snapshot: string | null;
