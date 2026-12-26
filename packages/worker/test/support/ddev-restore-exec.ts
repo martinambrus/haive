@@ -2,7 +2,10 @@ import { EventEmitter } from 'node:events';
 
 // Model the interactive flock command. The underlying Docker fixture sees
 // a restore only after the worker actually authorizes it on stdin.
-export function withRestoreInput(exec: (...args: unknown[]) => unknown, locked?: () => void) {
+export function withRestoreInput(
+  exec: (...args: unknown[]) => unknown,
+  locked?: () => 'busy' | void,
+) {
   return (bin: string, args: string[], opts: unknown) => {
     const command = args.at(-1) ?? '';
     if (!args.includes('-i') || !command.includes('ddev snapshot restore'))
@@ -23,7 +26,10 @@ export function withRestoreInput(exec: (...args: unknown[]) => unknown, locked?:
       },
     });
     queueMicrotask(() => {
-      locked?.();
+      if (locked?.() === 'busy') {
+        result.reject(Object.assign(new Error('lock busy'), { code: 75 }));
+        return;
+      }
       stdout.emit('data', Buffer.from('R'));
     });
     return Object.assign(result.promise, { child: { stdin, stdout } });

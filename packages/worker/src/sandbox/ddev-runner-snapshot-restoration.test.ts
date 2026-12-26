@@ -53,6 +53,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   listing.mockResolvedValue([{ name: 'haive-import-task-postgres_17.zst' }]);
   stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  restore.owe.mockImplementation(async (_db, _task, snapshot) => {
+    restore.owed.mockResolvedValue(snapshot);
+  });
   restore.owed.mockResolvedValue(undefined);
 });
 

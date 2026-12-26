@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
   locked: vi.fn(),
+  stat: vi.fn(),
   spawn: vi.fn(),
   acquire: vi.fn(),
   down: vi.fn(),
@@ -78,7 +79,7 @@ vi.mock('./runner-mounts.js', async (original) => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
-  lstatNoFollow: vi.fn(async () => null),
+  lstatNoFollow: h.stat,
   readTextNoFollow: async () => 'ddev_version_constraint: v1.24.0\n',
   writeFileNoFollow: vi.fn(),
   readdirNoFollow: async () => [{ name: 'haive-import-progress-fixture-mysql.gz' }],
@@ -162,6 +163,7 @@ beforeEach(() => {
   });
   h.settle.mockClear();
   h.down.mockClear();
+  h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
   h.locked.mockReset();
   h.spawn.mockClear();
@@ -789,6 +791,20 @@ it('refuses to recreate such a runner for updated mounts', async () => {
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
 
   expect(verbs()).not.toContain('rm');
+});
+
+it('keeps a warm start restore owed when the lock is busy before authorization', async () => {
+  h.direct = false;
+  h.project = 'stopped';
+  h.stat.mockResolvedValue({ kind: 'file', stats: { mtimeMs: 1 } });
+  counting('0');
+  h.locked.mockReturnValueOnce('busy');
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({ retryable: true });
+  expect(h.locked).toHaveBeenCalledOnce();
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(h.owed).toBe('haive-import-' + task);
+  expect(h.started).toBe(false);
 });
 
 it.each(['checkout removal', 'warm start', 'serving restore'])(

@@ -3361,11 +3361,15 @@ async function restoreWithReceipt(
   try {
     let result;
     if (empty) {
+      // Warm start can discover a snapshot without an existing obligation.
+      // Keep it owed even if the runner never grants the lock.
+      if (!probeOnly) await oweDatabaseRestore(db, taskId, snapshot);
+      const expected = probeOnly ? empty.owed : snapshot;
       result = await restoreUnderLock(handle, snapshot, async (pinned) => {
         signal?.throwIfAborted();
         const tables = await countDdevTablesUnknownEngine(pinned, signal);
         const owed = await owedDatabaseRestore(db, taskId);
-        if (owed !== empty.owed) {
+        if (owed !== expected) {
           if (owed === undefined) return false;
           throw new DdevSnapshotRestoreError(
             `Restore changed to ${owed ?? 'an unnamed snapshot'} while waiting. Kept ${snapshot}. Retry the step.`,
