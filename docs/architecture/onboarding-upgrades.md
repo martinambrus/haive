@@ -298,13 +298,15 @@ would have added.
 
 09_5 and 09_5b record each skill they write, per destination and also when a later write fails
 (`onboarding.skill_writes`), so 12 also stages the latest recorded files of every skill and what a
-repair removed, and 09_5's README lists an earlier run's skills while their `SKILL.md` is still there.
-A write cut short adds to what earlier records list instead of replacing it.
+repair removed. A write cut short adds to what earlier records list instead of replacing it.
 09_6 checks a recorded skill of a maintained destination as it checks one 09_5's latest output names, so
 one gone from every destination is reported missing, unless it was written before a Regenerate, which
-replaced the library. 09_5b rebuilds the README from the skills on disk that the commit will hold: what
-HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and every one where there is no repository,
-since 12 then commits the whole tree. A skill a person has edited since it was written stays listed,
+replaced the library. 09_5 and 09_5b rebuild the README from the skills on disk that the commit will
+hold: what HEAD tracks and what this task's 09_5 and 09_5b runs wrote, and every one where there is no
+repository, since 12 then commits the whole tree. 09_5 rewrites it only in a run that wrote a skill.
+The CLI session lists the repository's own skills, so 09_5's prompt says they neither cover a
+capability nor count toward the limit; if its passes still run dry with a strictly empty `skills` reply
+while skills are on disk, the step finishes with a note naming the skills kept instead of failing. A skill a person has edited since it was written stays listed,
 while 12 leaves it out and names it. The record also carries the hashes of what was written, by which 12
 checks it and the reset claims it ([Onboarding reset](onboarding-reset.md)).
 A file an agent writes without reporting it stays uncommitted, also when it rewrites one 07 wrote. The commit is built

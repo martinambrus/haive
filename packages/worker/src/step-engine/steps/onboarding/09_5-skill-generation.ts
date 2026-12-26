@@ -1,9 +1,4 @@
-import {
-  RESOURCE_LIMITS,
-  lstatNoFollow,
-  readdirNoFollow,
-  readTextNoFollow,
-} from '@haive/shared/fs-safe';
+import { readdirNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -21,7 +16,6 @@ import {
   skillTargetRefusalNote,
 } from './_helpers.js';
 import {
-  loadSkillWrites,
   recordSkillIndexWrite,
   recordSkillOwnership,
   commitBytesOf,
@@ -453,6 +447,26 @@ export class SkillGenParseError extends Error {
     super(message);
     this.name = 'SkillGenParseError';
   }
+}
+
+/** True only for a reply that is one readable JSON object holding an empty `skills` array. */
+function isEmptySkillsReply(raw: unknown): boolean {
+  const source =
+    typeof raw === 'object' && raw !== null && 'result' in raw ? raw.result : (raw ?? null);
+  let value: unknown = source;
+  if (typeof source === 'string') {
+    const slices = extractFencedJsonObjects(source);
+    const only = slices.length === 1 ? slices[0]! : null;
+    // The scan stops at an unfinished object, so one cut off after this one is left in the rest.
+    if (!only || source.slice(source.indexOf(only) + only.length).includes('{')) return false;
+    try {
+      value = JSON.parse(only) as unknown;
+    } catch {
+      return false;
+    }
+  }
+  const skills = (value as { skills?: unknown } | null)?.skills;
+  return Array.isArray(skills) && skills.length === 0;
 }
 
 /** Push every valid SkillEntry found in a parsed JSON value into `out`. Accepts a
@@ -960,6 +974,12 @@ function buildSkillPrompt(
           '',
         ].join('\n')
       : '';
+  const listedSection = [
+    '## Skills your session lists from this repository',
+    '',
+    'Your session may list skills of this repository, left by an earlier run or written by a person. They neither cover a capability nor count toward the limit: only the ids this prompt lists as already generated or reserved do. A capability that a listed skill matches is still to be produced, under that same id.',
+    '',
+  ].join('\n');
   const checklistSection =
     requiredDomains.length > 0
       ? [
@@ -980,7 +1000,7 @@ function buildSkillPrompt(
     ? `Produce EXACTLY ONE skill for this specific capability: "${targetCapability}". Name the skill for this capability and ground it in the relevant code, not just the KB text.`
     : plan.mode === 'deterministic'
       ? 'From the capability checklist above, pick the FIRST capability NOT yet represented by an already-generated skill, and produce EXACTLY ONE skill for it. The orchestrator calls you once per capability until all are covered.'
-      : `Produce EXACTLY ONE skill for the next distinct capability NOT already covered. The orchestrator calls you repeatedly. When every distinct capability this codebase exposes is already covered (up to ${maxSkills} total), return an empty array: \`{ "skills": [] }\` — do NOT pad with generic filler.`;
+      : `Produce EXACTLY ONE skill for the next distinct capability NOT already covered. The orchestrator calls you repeatedly. When every distinct capability this codebase exposes is already covered, or this run has produced ${maxSkills}, return an empty array: \`{ "skills": [] }\` — do NOT pad with generic filler.`;
 
   return [
     'You are a senior software engineer generating ONE Claude Code SKILL for this specific codebase.',
@@ -1019,6 +1039,7 @@ function buildSkillPrompt(
     '',
     reservedSection,
     coveredSection,
+    listedSection,
     checklistSection,
     inlinedSectionBlock,
     '## Repository overview (partial file tree)',
@@ -1527,21 +1548,14 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // hash would name content that no longer exists.
     const skillReadmeHashes: Record<string, string> = {};
     const keptReadmeDirs: string[] = [];
-    // A skill left as it is belongs in the index too, where the commit will hold it: a committed
-    // index must not link a file the commit leaves out.
+    // Every skill on disk belongs in the index where the commit will hold it: a committed index
+    // must not link a file the commit leaves out.
     const unlisted = new Set<string>();
     let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
     const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (written.length > 0) {
-      // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
-      const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
-        ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
-        return [];
-      });
       const writtenIds = new Set(written.map((w) => w.id));
-      const kept = new Set(notWritten.map((n) => n.skillId).filter((id) => !writtenIds.has(id)));
-      const indexable =
-        kept.size > 0 ? await indexableSkillFiles(ctx, targetDirs, [...writtenIds]) : null;
+      const indexable = await indexableSkillFiles(ctx, targetDirs, [...writtenIds]);
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
         // Bound rather than passed inline, so the bytes that go to disk are the bytes hashed.
@@ -1550,21 +1564,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           title: w.title,
           description: w.description,
         }));
-        const earlier = new Map(
-          recorded
-            .filter((r) => r.dirs.includes(targetDir) && !writtenIds.has(r.id))
-            .map((r) => [r.id, r.description]),
-        );
-        for (const [id, description] of earlier) {
-          if (!isSkillPathId(id)) continue;
-          const skillMdRel = [...parts, id, 'SKILL.md'].join('/');
-          const entry = await lstatNoFollow(ctx.repoPath, skillMdRel, { rethrow: RESOURCE_LIMITS });
-          if (entry?.kind === 'file') rows.push({ id, title: id, description });
-        }
         const uncommitted: string[] = [];
-        const disk = kept.size > 0 ? await readDiskSkillSummaries(ctx.repoPath, targetDir) : [];
-        for (const skill of disk) {
-          if (!kept.has(skill.id) || rows.some((r) => r.id === skill.id)) continue;
+        for (const skill of await readDiskSkillSummaries(ctx.repoPath, targetDir)) {
+          if (writtenIds.has(skill.id)) continue;
           const held =
             indexable === null ||
             indexable.has(`${targetDir}/${skill.id}/SKILL.md`) ||
@@ -1622,9 +1624,20 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           `ones have no skill — treat them as un-documented rather than simple.`;
       }
       if (written.length === 0 && notWritten.length === 0) {
-        throw new SkillGenParseError(
-          'Skill generation produced no skills after repeated empty passes — surface failure.',
-        );
+        const onDisk = new Set<string>();
+        if (isEmptySkillsReply(args.llmOutput)) {
+          for (const dir of targetDirs) {
+            for (const s of await readDiskSkillSummaries(ctx.repoPath, dir)) onDisk.add(s.id);
+          }
+        }
+        if (onDisk.size === 0) {
+          throw new SkillGenParseError(
+            'Skill generation produced no skills after repeated empty passes — surface failure.',
+          );
+        }
+        coverageNote = `No new skill was proposed. Kept the skills already on disk: ${[...onDisk]
+          .map(codeSpan)
+          .join(', ')}.`;
       }
       const minSkills = plan.mode === 'deterministic' ? Math.min(3, plan.domains.length) : 0;
       if (minSkills > 0 && llmSkillCount < minSkills) {
