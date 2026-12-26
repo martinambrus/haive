@@ -246,6 +246,48 @@ it('ignores an untracked embedded checkout whose HEAD cannot be read', async () 
   }
 });
 
+it('retains tracked changes beside an unreadable checked-out submodule', async () => {
+  const dirty = join(root, userId, 'unreadable-submodule');
+  await initRepo(dirty);
+  await writeFile(join(dirty, 'tracked'), 'before');
+  git(dirty, 'add', '.');
+  git(dirty, 'update-index', '--add', '--cacheinfo', `160000,${rootHead},sub`);
+  git(dirty, 'commit', '-qm', 'initial');
+  await writeFile(join(dirty, 'tracked'), 'after');
+  await mkdir(join(dirty, 'sub'));
+  await writeFile(join(dirty, 'sub', '.git'), 'gitdir: missing-git-dir\n');
+  // Validate the explicit flag against the real hardened runner before using the host.
+  await expect(
+    gitExec(['status', '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=all'], {
+      cwd: dirty,
+    }),
+  ).resolves.toMatchObject({ stdout: ' M tracked\0' });
+  const head = await setup({ storagePath: dirty }).host.issueHeadSnapshot();
+  expect(head.changed).toEqual({ files: ['tracked'], truncated: false, scanError: null });
+  expect(head.tracked).not.toContain('sub');
+  expect(head.omissions).toContainEqual({ path: 'sub', kind: 'submodule' });
+});
+
+it('names a snapshot-tracked file replaced by a staged gitlink', async () => {
+  const changed = join(root, userId, 'file-to-gitlink');
+  await initRepo(changed);
+  await writeFile(join(changed, 'replaced'), 'before');
+  git(changed, 'add', '.');
+  git(changed, 'commit', '-qm', 'initial');
+  await rm(join(changed, 'replaced'));
+  await mkdir(join(changed, 'replaced'));
+  await writeFile(join(changed, 'replaced', '.git'), 'gitdir: missing-git-dir\n');
+  git(changed, 'update-index', '--cacheinfo', `160000,${rootHead},replaced`);
+  const status = await gitExec(
+    ['status', '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=all'],
+    { cwd: changed },
+  );
+  expect(status.stdout).toBe('T  replaced\0');
+  const head = await setup({ storagePath: changed }).host.issueHeadSnapshot();
+  expect(head.tracked).toContain('replaced');
+  expect(head.changed).toEqual({ files: ['replaced'], truncated: false, scanError: null });
+});
+
 it('caps changed tracked paths after excluding untracked paths', async () => {
   const capped = join(root, userId, 'capped');
   await initRepo(capped);

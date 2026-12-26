@@ -98,6 +98,7 @@ async function dirtyWorktreeFiles(
         '--porcelain',
         '-z',
         options.trackedOnly ? '--untracked-files=no' : '-uall',
+        ...(options.trackedOnly ? ['--ignore-submodules=all'] : []),
       ],
       { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal, env: options.env },
     );
@@ -154,7 +155,7 @@ async function dirtyWorktreeFiles(
 }
 
 /** Read root status immediately after HEAD, before the snapshot inventory is available.
- *  Untracked content is never enumerated or inspected for this caller. */
+ *  This caller skips untracked enumeration and submodule interior checks. */
 export async function collectSnapshotRootChanges(
   worktreePath: string,
   signal?: AbortSignal,
