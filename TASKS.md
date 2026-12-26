@@ -1801,12 +1801,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T01:40Z · last: 
 
 PRE-EXISTING, next to T963, T964 and T966. In `packages/worker/src/step-engine/dag-executor.ts`: (1) a superseded pass can mark an issue a Retry reopened `failed_unrecoverable` (~:3976), so its re-run skips review; (2) a superseded pass removes worktrees without checking ownership (~:4136), losing a reopened issue's uncommitted edits. (3) Other unfenced writes to triage: ~:1638-1737, ~:1896-2088, ~:2534-2806, ~:3462, ~:3582, ~:3609, ~:3776, ~:3841, ~:3906, ~:4086. Fix (1) and (2) with the pass fence (step row first, then DAG rows, per worker-restarts.md), red first; for (3) fence each whose write a superseded pass can make with a harmful result, and park the rest with the reason. Control: a pass at an old epoch neither marks a reopened issue unrecoverable nor removes its worktree.
 
-### T969 · bug · An npm project with no lockfile fails its environment image build on default settings
-
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T00:42Z · last: 2026-12-26T00:42Z · (base main) · was: open 2026-12-26 · kind: fix · found: T942 live check (TASKS_01) · P3
-
-PRE-EXISTING. `detectNodePackageManager` (`packages/worker/src/step-engine/steps/env-replicate/01-declare-deps.ts` ~:1745-1752) returns `npm` when no lockfile is found, and `renderDepInstallBlock` (`02-generate-dockerfile.ts` ~:1014-1016) then writes `COPY package.json package-lock.json ./` and `RUN npm ci --omit=dev`. With no `package-lock.json` the COPY fails, so the image build fails unless the person turns dependency preinstall off (zz-t942, a small generated npm project). Fix: when npm has no lockfile, copy `package.json` alone and run `npm install --omit=dev` (or leave the bake out and say so); control on the rendered Dockerfile for both cases.
-
 ### T972 · bug · A path the model cites outside the repository fails onboarding's knowledge step
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T01:34Z · last: 2026-12-26T01:34Z · (base main) · was: open 2026-12-26 · kind: fix · found: T939 live check (TASKS_01) · P2
@@ -4756,6 +4750,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T969 — environment images build for projects without a lockfile: the npm block copies `package-lock.json*` and runs `npm ci` or `npm install`; cross-code, composer/bundler/cargo/gomod lockfiles are wildcards and pip copies `requirements.txt* pyproject.toml*` and installs only with requirements.txt — PR #1746 (309dc44fe), 2026-12-26, by TASKS_01; found by the T942 live check; built on BuildKit and the classic builder (Greptile caught the classic builder refusing an only-wildcard COPY, fixed); CI 24/24; head eb0e11079 unreviewed by Codex (10-minute rule). Known, left: a Dockerfile already saved with the old npm lines is reused. Install: worker restart (pending at merge).
 
 T968 — an empty learnings folder no longer fails the knowledge-base commit at the end of a workflow: a present root stays in the scoped commit only when the index holds an entry under it or it has a staged change — PR #1745 (c1b199c0c), 2026-12-26, by TASKS_01; found by the T942 live check; red on main (the pathspec error), 5 controls incl. deleting every learning; Greptile+Codex (fixture built once, fixed), CI 24/24. Install: worker restart (pending at merge).
 
