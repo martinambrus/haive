@@ -41,6 +41,17 @@ it('clears an unmoved pin before a later writer advances the base', async () => 
   expect(f.fetch).toHaveBeenCalledTimes(1);
 });
 
+it('hands back an unmoved pin when another writer advances before the first recovery poll', async () => {
+  const f = await fixture();
+  const handBack = vi.spyOn(merge, 'handBackAfterMove');
+  vi.spyOn(projections, 'setAsideHaiveProjections').mockRejectedValueOnce(new Error('interrupted'));
+  await f.poll();
+  await git(f.repoPath, 'merge', '--ff-only', f.tip);
+  await git(f.repoPath, 'commit', '--allow-empty', '-m', 'another writer');
+  await f.poll();
+  expect(handBack.mock.calls).toEqual([[f.repoPath, f.base, true]]);
+});
+
 it('claims the root and warns only once per recovery cooldown', async () => {
   const f = await fixture();
   const handBack = vi

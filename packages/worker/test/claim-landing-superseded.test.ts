@@ -1,6 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { eq, type SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import * as locks from '../src/step-engine/merge-dir-claim.js';
 import { configService } from '@haive/shared';
 import { schema } from '@haive/database';
 import { supersedeClaimParks } from '@haive/shared/task-claims';
@@ -52,23 +51,6 @@ it.each(['failed', 'cancelled'] as const)(
   async (status) => {
     const f = await superseded(status);
     vi.mocked(configService.getBoolean).mockResolvedValue(false);
-    // Only the JSONB existence operator is outside the fake database's predicate subset.
-    const select = f.fake.db.select;
-    f.fake.db.select = (fields) => ({
-      from: (table) => {
-        const query = select(fields).from(table);
-        if (table === schema.taskClaimParks) {
-          const where = query.where;
-          query.where = (predicate) => {
-            const { sql, params } = new PgDialect().sqlToQuery(predicate as SQL);
-            expect(sql).toContain(`"resume_state" ? 'landingMove'`);
-            expect(params).toEqual(['superseded']);
-            return where(eq(schema.taskClaimParks.state, 'superseded'));
-          };
-        }
-        return query;
-      },
-    });
     const sweep = () => recoverSupersededLandings(f.db, { landingFetchIntervalMs: 0 });
     f.sync.mockResolvedValueOnce(false);
     expect(await sweep()).toMatch(/ownership/);
@@ -86,3 +68,56 @@ it.each(['failed', 'cancelled'] as const)(
     expect(await f.db.query.tasks.findFirst()).toMatchObject({ status, orchestrationEpoch: 1 });
   },
 );
+
+it('re-reads the exact pin under the directory lock before handing back', async () => {
+  const f = await superseded('failed');
+  const lock = locks.inMergeDirLock;
+  const [park] = f.fake.rows(schema.taskClaimParks);
+  vi.spyOn(locks, 'inMergeDirLock').mockImplementationOnce((db, dir, work) =>
+    lock(db, dir, (tx) => {
+      f.fake.patch(schema.taskClaimParks, String(park!.id), { resumeState: null });
+      return work(tx);
+    }),
+  );
+  f.handBack.mockClear();
+  await recoverSupersededLandings(f.db);
+  expect(f.handBack).not.toHaveBeenCalled();
+});
+
+it('keeps a replacement journal written during hand-back', async () => {
+  const f = await superseded('failed');
+  const [park] = f.fake.rows(schema.taskClaimParks);
+  const replacement = {
+    ...(park!.resumeState as object),
+    landingMove: { base: 'main', before: f.landed, tip: f.tip },
+  };
+  f.handBack.mockImplementationOnce(async () => {
+    f.fake.patch(schema.taskClaimParks, String(park!.id), { resumeState: replacement });
+  });
+  await recoverSupersededLandings(f.db);
+  expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).toEqual(replacement);
+});
+
+it('recovers a second repository in the same sweep when the first fails', async () => {
+  const f = await superseded('failed');
+  const other = await fixture();
+  f.handBack.mockRejectedValueOnce(new Error('interrupted'));
+  await other.poll();
+  const [park] = f.fake.rows(schema.taskClaimParks);
+  for (const table of [schema.users, schema.repositories, schema.tasks])
+    for (const row of other.fake.rows(table)) f.fake.insert(table, row);
+  const second = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+  f.fake.insert(schema.taskClaimParks, {
+    ...park,
+    id: second,
+    waiterTaskId: other.ctx.taskId,
+    taskStepId: other.ctx.taskStepId,
+  });
+  f.handBack.mockImplementation(async (dir) => {
+    if (dir === f.repoPath) throw new Error('hand-back failed');
+  });
+  await recoverSupersededLandings(f.db);
+  expect(
+    f.fake.rows(schema.taskClaimParks).find((p) => p.id === second)?.resumeState,
+  ).not.toHaveProperty('landingMove');
+});

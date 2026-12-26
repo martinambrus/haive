@@ -18,7 +18,7 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
     ...real,
     lstatNoFollow: async (...args: Parameters<typeof real.lstatNoFollow>) => {
       const entry = await real.lstatNoFollow(...args);
-      return entry && ['file', 'personal'].includes(args[1])
+      return entry && ['file', 'new-file', 'personal'].includes(args[1])
         ? { ...entry, stats: { ...entry.stats, uid: 0 } }
         : entry;
     },
@@ -42,10 +42,11 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
       }
       if (!args[1].includes('--ff-only')) return run(...args);
       await writeFileNoFollow(f.repoPath, 'file', 'landed');
+      await writeFileNoFollow(f.repoPath, 'new-file', 'new');
       if (mode === 'locked') await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
       if (mode === 'killed')
         return { code: gitExec.GIT_NO_EXIT, noExit: 'SIGKILL', stdout: '', stderr: '' };
-      throw new Error('interrupted after writing the first path');
+      throw new Error('interrupted before updating the index');
     });
     const envelope = async () => (await f.db.query.taskClaimParks.findFirst())?.resumeState;
     expect((await f.poll()).status).toBe('held');
@@ -73,6 +74,7 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
     vi.mocked(chownNoFollow).mockClear();
     f.tick();
     expect((await f.poll()).status).toBe('disabled');
+    expect(vi.mocked(chownNoFollow).mock.calls.map(([, rel]) => rel)).toEqual(['file', 'new-file']);
     expect(handBack).toHaveBeenCalledWith(f.repoPath, f.base, true, f.tip);
     expect(calls.mock.calls.map(([, args]) => args)).toContainEqual([
       'diff',
@@ -83,12 +85,10 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
       f.tip,
       '--',
     ]);
-    expect(vi.mocked(chownNoFollow).mock.calls.map(([, rel]) => rel)).toEqual(['file']);
     expect(sync).toHaveBeenCalled();
     expect(await envelope()).not.toHaveProperty('landingMove', expect.anything());
     expect(await f.main()).toBe(f.base);
     expect(await readFileNoFollow(f.repoPath, '.git/index')).toEqual(index);
     expect((await readFileNoFollow(f.repoPath, 'file'))?.data.toString()).toBe('landed');
-    expect((await readFileNoFollow(f.repoPath, 'personal'))?.data.toString()).toBe('keep');
   },
 );

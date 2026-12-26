@@ -4,11 +4,13 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, vi, type Mock, type MockInstance } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { hardenGitArgs } from '@haive/shared/git-args';
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import { configService } from '@haive/shared';
 import { advanceClaimContinuation } from '../../src/step-engine/task-claim-continuation.js';
 import type { StepContext } from '../../src/step-engine/step-definition.js';
@@ -29,7 +31,7 @@ export async function git(cwd: string, ...args: string[]) {
         'user.name=Fixture',
         '-c',
         'user.email=test@haive.local',
-        ...args,
+        ...hardenGitArgs(args, { allowFileTransport: true }),
       ],
       { cwd },
     )
@@ -41,7 +43,8 @@ const template = gitTemplate(async (root) => {
   await git(root, 'init', '-b', 'main', local);
   await writeFile(path.join(local, '.git/info/exclude'), '/.haive/worktrees/\n');
   await writeFile(path.join(local, 'file'), 'original');
-  await git(local, 'add', 'file');
+  await writeFileNoFollow(local, 'personal', 'original');
+  await git(local, 'add', 'file', 'personal');
   await git(local, 'commit', '-m', 'base');
   const base = await git(local, 'rev-parse', 'HEAD');
   await git(root, 'clone', '--bare', local, bare);
@@ -50,7 +53,9 @@ const template = gitTemplate(async (root) => {
   await writeFile(path.join(seed, 'file'), 'landed');
   await git(seed, 'commit', '-am', 'forge merge');
   const landed = await git(seed, 'rev-parse', 'HEAD');
-  await git(seed, 'commit', '--allow-empty', '-m', 'later');
+  await writeFileNoFollow(seed, 'new-file', 'new');
+  await git(seed, 'add', 'new-file');
+  await git(seed, 'commit', '-m', 'later');
   await git(seed, 'push', 'origin', 'main');
   return { base, landed, tip: await git(seed, 'rev-parse', 'HEAD') };
 }, fixtureBase);
@@ -213,6 +218,66 @@ export async function fixture() {
     };
   }
   supportHolderQuery(fake.db.query.tasks);
+  // Run the sweep's predicate and ordering on the fixture rows, translating
+  // PostgreSQL's JSON existence operator and bind parameters for SQLite.
+
+  const select = fake.db.select;
+  fake.db.select = (fields) => ({
+    from: (table) => {
+      const query = select(fields).from(table);
+      if (table !== schema.taskClaimParks) return query;
+      let predicate: SQL;
+      let order = sql.raw('');
+      let limit = sql.raw('');
+      query.where = (where) => {
+        predicate = where as SQL;
+        return query;
+      };
+      query.orderBy = (...by) => {
+        order = sql`order by ${sql.join(by as SQL[], sql.raw(', '))}`;
+        return query;
+      };
+      query.limit = (n) => {
+        limit = sql`limit ${n}`;
+        return query;
+      };
+      query.then = (ok, bad) =>
+        Promise.resolve()
+          .then(() => {
+            using db = new DatabaseSync(':memory:');
+            db.exec(
+              'create table task_claim_parks (id, waiter_task_id, state, resume_state); create table tasks (id, status)',
+            );
+            const parks = fake.rows(table);
+            for (const p of parks)
+              db.prepare('insert into task_claim_parks values (?, ?, ?, ?)').run(
+                String(p.id),
+                String(p.waiterTaskId),
+                String(p.state),
+                JSON.stringify(p.resumeState ?? null),
+              );
+            for (const task of fake.rows(schema.tasks))
+              db.prepare('insert into tasks values (?, ?)').run(
+                String(task.id),
+                String(task.status),
+              );
+            const q = new PgDialect().sqlToQuery(
+              sql`select id from task_claim_parks where ${predicate} ${order} ${limit}`,
+            );
+            return db
+              .prepare(
+                q.sql
+                  .replace(" ? 'landingMove'", " -> 'landingMove' is not null")
+                  .replace(/\$\d+/g, '?'),
+              )
+              .all(...q.params.map(String))
+              .map(({ id }) => parks.find((p) => p.id === id)!);
+          })
+          .then(ok, bad);
+      return query;
+    },
+  });
+
   const transaction = fake.db.transaction;
   fake.db.transaction = (run) =>
     transaction(async (tx) => {
@@ -230,16 +295,26 @@ export async function fixture() {
           return query;
         },
       });
-      // The real park stamp and JSON compare-and-swap are covered by the Postgres suite.
+      // Only publish uses the explicit ::jsonb cast. Leave recovery's exact
+      // park/state/JSONB predicates intact, including in the final update.
       const update = tx.update;
-      tx.update = (table) =>
-        table !== schema.taskClaimParks
-          ? update(table)
-          : {
-              set: (values) => ({
-                where: () => update(table).set(values).where(eq(schema.taskClaimParks.id, parkId)),
-              }),
-            };
+      tx.update = (table) => ({
+        set: (values) => ({
+          where: (predicate) => {
+            if (table === schema.taskClaimParks) {
+              const query = new PgDialect().sqlToQuery(predicate as SQL);
+              if (query.sql.includes('::jsonb')) {
+                const expected = JSON.parse(String(query.params.at(-1)));
+                predicate = and(
+                  eq(schema.taskClaimParks.id, parkId),
+                  eq(schema.taskClaimParks.resumeState, expected),
+                );
+              }
+            }
+            return update(table).set(values).where(predicate);
+          },
+        }),
+      });
       const execute = tx.execute;
       tx.execute = async (q) =>
         new PgDialect().sqlToQuery(q as SQL).sql.includes('pg_try_advisory_xact_lock')
