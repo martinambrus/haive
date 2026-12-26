@@ -669,8 +669,8 @@ function readMergeState(level: DagLevelRow): LevelMergeState {
 }
 
 /** The level's merge cursor, written only while the pass still owns its step, so a superseded pass
- *  cannot put back what a Retry cleared. The level row is taken first, as a Retry's DAG reset takes
- *  it before the step rows. */
+ *  cannot put back what a Retry cleared. The step row is taken first: every DAG writer, a Retry's
+ *  reset included, takes its step row before DAG rows (worker-restarts.md). */
 async function saveMergeState(
   db: Database,
   stepRowId: string,
@@ -678,11 +678,11 @@ async function saveMergeState(
   ms: LevelMergeState,
 ): Promise<void> {
   await db.transaction(async (tx) => {
+    await assertOwnsStep(tx, stepRowId);
     await tx
       .update(schema.taskDagLevels)
       .set({ mergeState: ms, phase: 'merging', updatedAt: new Date() })
       .where(eq(schema.taskDagLevels.id, levelId));
-    await assertOwnsStep(tx, stepRowId);
   });
 }
 

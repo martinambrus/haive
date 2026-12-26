@@ -653,8 +653,8 @@ Retry takes them). A write that meets a reset in flight holds its row while it w
 that row answers 503. A write made for no pass, or for another task's row, is fenced on the status alone, and a
 transaction that holds the task row exclusively must not await an owned write on another connection.
 The DAG executor's clear of a `retry_ai` request (`clearAiFix`) is an owned write too, and its merge
-cursor (`saveMergeState`, `task_dag_levels.merge_state`) is written in one transaction that takes the
-level row and then calls `assertOwnsStep`, the order a Retry's DAG reset takes them, so a superseded
+cursor (`saveMergeState`, `task_dag_levels.merge_state`) is written in one transaction that calls
+`assertOwnsStep` and then writes the level row, the order a Retry's DAG reset takes them, so a superseded
 pass can neither wipe a new request nor put back what that reset cleared. The executor's other level,
 issue and plan writes carry no fence. The `waiting_cli` hand-off runs outside any pass, so it parks in
 one transaction: the row (`lockOwnedStep`), then the task under the job's epoch, then the row's write,

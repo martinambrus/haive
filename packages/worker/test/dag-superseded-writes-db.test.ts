@@ -360,16 +360,19 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
       expect(events.filter((e) => e.eventType === 'merge.fixer_leftovers')).toHaveLength(1);
     });
 
-    it('waits out a reset in flight without holding the step row, and is refused', async () => {
+    it('waits for the step row a reset in flight holds, and is refused', async () => {
       let reset!: Promise<unknown>;
       h.whileSettlingFixer = async () => {
         let locked!: (pid: number) => void;
         const holder = new Promise<number>((resolve) => {
           locked = resolve;
         });
-        // A Retry's order: the DAG rows, then the step rows, then the task.
+        // A Retry's order: the step rows, then the DAG rows, then the task (worker-restarts.md).
         reset = peer.transaction(async (tx) => {
-          await resetLevel(tx);
+          await tx
+            .update(schema.taskSteps)
+            .set({ updatedAt: new Date() })
+            .where(eq(schema.taskSteps.id, stepRowId));
           const [me] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
           locked(me!.pid);
           await expect
@@ -384,10 +387,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
               { timeout: 5_000, interval: 10 },
             )
             .toBeGreaterThan(0);
-          await tx
-            .update(schema.taskSteps)
-            .set({ updatedAt: new Date() })
-            .where(eq(schema.taskSteps.id, stepRowId));
+          await resetLevel(tx);
           await takeOver(tx);
         });
         reset.catch(() => undefined);
