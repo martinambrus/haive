@@ -4,9 +4,12 @@ import { formSchemaSchema } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import type { StepContext } from '../../step-definition.js';
+import { advanceStep, willSkipBeforeAdmission } from '../../step-runner.js';
 import { ddevEnvStep } from './01c-ddev-env.js';
 import { databaseRestoreForm, restoreDatabaseStep } from './01c1-restore-database.js';
 
+// The pending restore has no park to fold. The fake DB cannot run the timing SQL.
+vi.mock('../../../queues/cli-park-timing.js', () => ({ foldCliParkOnResume: async () => {} }));
 const cleanup = vi.hoisted(() => ({ remove: vi.fn() }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<typeof import('@haive/shared/fs-safe')>()),
@@ -122,8 +125,29 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }))).toBe(true);
   });
 
-  it('skips a dump the import already consumed', async () => {
-    expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }))).toBe(false);
+  it('skips a consumed dump this task already imported', async () => {
+    expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }, true))).toBe(
+      false,
+    );
+  });
+
+  it('refuses a cached detection if another task consumed the upload before apply', async () => {
+    const ctx = failedTask({ status: 'consumed' });
+    const task = await ctx.db.query.tasks.findFirst();
+    await expect(
+      restoreDatabaseStep.apply(ctx, {
+        detected: {
+          ...detected,
+          dbUploadId: task!.dbUploadId,
+          databaseSnapshotId: null,
+          dumpRunnerPath: '/repos/dump.sql',
+        },
+        formValues: {},
+        iteration: 0,
+        llmOutput: null,
+        previousIterations: [],
+      }),
+    ).rejects.toThrow('already used by another task');
   });
 
   it('fails a Retry whose dump the reaper cancelled, saying the dump must be uploaded again', async () => {
@@ -167,7 +191,16 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 
 describe('uploaded dump cleanup after import', () => {
   it.each([false, true])('consumes the upload when cleanup fails: %s', async (fails) => {
-    const fake = createFakeDb({ dbUploads: schema.dbUploads, taskEvents: schema.taskEvents });
+    const fake = createFakeDb({
+      dbUploads: schema.dbUploads,
+      taskEvents: schema.taskEvents,
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskDatabaseStates: schema.taskDatabaseStates,
+    });
+    const repositoryId = randomUUID();
+    const taskId = randomUUID();
+    const taskStepId = randomUUID();
     const userId = randomUUID();
     const dumpId = randomUUID();
     const root = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
@@ -186,10 +219,27 @@ describe('uploaded dump cleanup after import', () => {
       dumpPath: `${root}/${rel}`,
       status: 'complete',
     });
+    fake.insert(schema.tasks, {
+      id: taskId,
+      userId,
+      repositoryId,
+      dbUploadId: dumpId,
+      status: 'running',
+      orchestrationEpoch: 0,
+    });
+    fake.insert(schema.taskSteps, { id: taskStepId, taskId, status: 'running' });
+    fake.insert(schema.taskDatabaseStates, {
+      taskId,
+      repositoryId,
+      baseRevision: 0,
+      importedAt: null,
+    });
     const warn = vi.fn();
     const ctx = {
       db: fake.db,
-      taskId: randomUUID(),
+      taskId,
+      taskStepId,
+      throwIfCancelled() {},
       logger: { warn },
       emitProgress: async () => {},
     } as unknown as StepContext;
@@ -213,6 +263,7 @@ describe('uploaded dump cleanup after import', () => {
     expect(cleanup.remove).toHaveBeenCalledExactlyOnceWith(root, rel);
     expect(fake.rows(schema.dbUploads)).toHaveLength(1);
     expect(fake.rows(schema.dbUploads)[0]?.status).toBe('consumed');
+    expect(fake.rows(schema.taskDatabaseStates)[0]?.importedAt).toBeInstanceOf(Date);
     if (fails) {
       expect(warn).toHaveBeenCalledExactlyOnceWith(
         { err, taskId: ctx.taskId, dbUploadId: dumpId, rel },
@@ -221,5 +272,86 @@ describe('uploaded dump cleanup after import', () => {
     } else {
       expect(warn).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('Shared dump before expiry', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it('does not silently skip an upload consumed by a different task', async () => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskDatabaseStates: schema.taskDatabaseStates,
+      dbUploads: schema.dbUploads,
+      taskSteps: schema.taskSteps,
+    });
+    const repositoryId = randomUUID();
+    const userId = randomUUID();
+    const taskId = randomUUID();
+    const sibling = randomUUID();
+    const dbUploadId = randomUUID();
+    fake.insert(schema.dbUploads, { id: dbUploadId, userId, status: 'consumed' });
+    fake.insert(schema.tasks, {
+      id: sibling,
+      userId,
+      repositoryId,
+      dbUploadId,
+      status: 'completed',
+    });
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: sibling,
+      stepId: '01c1-restore-database',
+      status: 'done',
+      detectOutput: { dbUploadId },
+      output: { imported: true },
+    });
+    fake.insert(schema.tasks, {
+      id: taskId,
+      userId,
+      repositoryId,
+      dbUploadId,
+      status: 'running',
+      orchestrationEpoch: 0,
+    });
+    const row = fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId,
+      stepId: restoreDatabaseStep.metadata.id,
+      status: 'pending',
+      round: 0,
+      waitingStartedAt: null,
+    });
+    fake.insert(schema.taskDatabaseStates, {
+      taskId,
+      repositoryId,
+      baseRevision: 0,
+      sourceSnapshotId: null,
+      importedAt: null,
+    });
+    vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
+    const ctx = { db: fake.db, taskId, userId } as unknown as StepContext;
+    const message =
+      'The uploaded database dump was already used by another task and is no longer stored. Upload it again and start a new task with it.';
+    const params = {
+      db: ctx.db,
+      taskId,
+      userId,
+      stepDef: restoreDatabaseStep,
+      providers: [],
+      cliProviderId: null,
+      repoPath: '/unused',
+      workspacePath: '/unused',
+      epoch: 0,
+      moduleDeactivation: null,
+    };
+    expect(await willSkipBeforeAdmission(params, row as typeof schema.taskSteps.$inferSelect)).toBe(
+      false,
+    );
+    await expect(restoreDatabaseStep.shouldRun!(ctx)).rejects.toThrow(message);
+    await expect(advanceStep(params)).resolves.toMatchObject({
+      status: 'failed',
+      error: message,
+      row: { status: 'failed', errorMessage: message },
+    });
   });
 });

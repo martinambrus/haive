@@ -4,7 +4,11 @@ import { schema } from '@haive/database';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
 import { readTextNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { splitUploadPath, workspaceAnchor } from '../../../repo/worktree-paths.js';
-import { ReopenStepFormError, type StepDefinition } from '../../step-definition.js';
+import {
+  ReopenStepFormError,
+  type StepContext,
+  type StepDefinition,
+} from '../../step-definition.js';
 import { resolveDdevWorkspace } from './_task-meta.js';
 import { ddevEnvStep } from './01c-ddev-env.js';
 import { parseDdevConfig } from '../_ddev-config.js';
@@ -35,6 +39,29 @@ function ddevConfigRef(workspace: string) {
   const { anchor, prefix } = workspaceAnchor(workspace);
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
 }
+
+// Another task can consume the upload between shouldRun, detect and a cached apply.
+async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null) {
+  const upload = await ctx.db.query.dbUploads.findFirst({
+    where: eq(schema.dbUploads.id, id),
+    columns: { id: true, dumpPath: true, status: true },
+  });
+  if (upload?.status === 'consumed') {
+    if (importedAt === undefined) {
+      const state = await ctx.db.query.taskDatabaseStates.findFirst({
+        where: eq(schema.taskDatabaseStates.taskId, ctx.taskId),
+        columns: { importedAt: true },
+      });
+      importedAt = state?.importedAt;
+    }
+    if (!importedAt)
+      throw new Error(
+        'The uploaded database dump was already used by another task and is no longer stored. Upload it again and start a new task with it.',
+      );
+  }
+  return upload;
+}
+
 interface RestoreDetect {
   repoSubpath: string | null;
   workspace: string | null;
@@ -122,9 +149,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       return false;
     }
     if (task.dbUploadId) {
-      const upload = await ctx.db.query.dbUploads.findFirst({
-        where: eq(schema.dbUploads.id, task.dbUploadId),
-      });
+      const upload = await readUpload(ctx, task.dbUploadId, state?.importedAt ?? null);
       if (
         (upload?.status === 'cancelled' ||
           upload?.status === 'reaping' ||
@@ -165,10 +190,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
     let databaseSnapshotId: string | null = null;
     let snapshotEngine: string | null = null;
     if (task?.dbUploadId) {
-      const dump = await ctx.db.query.dbUploads.findFirst({
-        where: eq(schema.dbUploads.id, task.dbUploadId),
-        columns: { id: true, dumpPath: true, status: true },
-      });
+      const dump = await readUpload(ctx, task.dbUploadId);
       if (dump?.dumpPath && dump.status === 'complete') {
         dbUploadId = dump.id;
         dumpWorkerPath = dump.dumpPath;
@@ -216,10 +238,11 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
   form: (_ctx, d) => databaseRestoreForm(d),
   async apply(ctx, args) {
     const d = args.detected;
-    const importEpoch = d.databaseSnapshotId
-      ? (await ctx.db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }))
-          ?.orchestrationEpoch
-      : undefined;
+    const importEpoch =
+      d.databaseSnapshotId || d.dbUploadId
+        ? (await ctx.db.query.tasks.findFirst({ where: eq(schema.tasks.id, ctx.taskId) }))
+            ?.orchestrationEpoch
+        : undefined;
     if (d.databaseSnapshotId && !d.dbUploadId) {
       const state = await ctx.db.query.taskDatabaseStates.findFirst({
         where: eq(schema.taskDatabaseStates.taskId, ctx.taskId),
@@ -249,9 +272,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
     const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
     let imported = false;
     const dumpRunnerPath = d.dumpRunnerPath;
-    const upload = d.dbUploadId
-      ? await ctx.db.query.dbUploads.findFirst({ where: eq(schema.dbUploads.id, d.dbUploadId) })
-      : null;
+    const upload = d.dbUploadId ? await readUpload(ctx, d.dbUploadId) : null;
     const pendingUpload = upload?.status === 'complete';
     const savedState = d.databaseSnapshotId
       ? await ctx.db.query.taskDatabaseStates.findFirst({
@@ -374,32 +395,30 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
           'ddev import snapshot non-zero (continuing)',
         );
       }
-      // Delete the dump immediately + mark the upload consumed (the env now holds it).
-      if (d.dbUploadId) {
-        if (dump)
-          await removeNoFollow(dump.anchor, dump.rel).catch((err: unknown) => {
-            ctx.logger.warn(
-              { err, taskId: ctx.taskId, dbUploadId: d.dbUploadId, rel: dump.rel },
-              'imported database dump was not removed',
-            );
-          });
-        await ctx.db
-          .update(schema.dbUploads)
-          .set({ status: 'consumed', updatedAt: new Date() })
-          .where(eq(schema.dbUploads.id, d.dbUploadId));
-      } else {
-        ctx.throwIfCancelled();
-        if (importEpoch === undefined) throw new Error('The task is unavailable');
-        await withSnapshotStep(ctx, importEpoch, async (tx) => {
+      // Record consumption and this task's import together. A Retry must never see
+      // its own upload as consumed by a sibling, even if cleanup fails.
+      if (importEpoch === undefined) throw new Error('The task is unavailable');
+      await withSnapshotStep(ctx, importEpoch, async (tx) => {
+        await tx
+          .update(schema.taskDatabaseStates)
+          .set({
+            importedAt: new Date(),
+            ...(d.snapshotRevision !== undefined ? { baseRevision: d.snapshotRevision } : {}),
+          })
+          .where(eq(schema.taskDatabaseStates.taskId, ctx.taskId));
+        if (d.dbUploadId)
           await tx
-            .update(schema.taskDatabaseStates)
-            .set({
-              importedAt: new Date(),
-              ...(d.snapshotRevision !== undefined ? { baseRevision: d.snapshotRevision } : {}),
-            })
-            .where(eq(schema.taskDatabaseStates.taskId, ctx.taskId));
+            .update(schema.dbUploads)
+            .set({ status: 'consumed', updatedAt: new Date() })
+            .where(eq(schema.dbUploads.id, d.dbUploadId));
+      });
+      if (d.dbUploadId && dump)
+        await removeNoFollow(dump.anchor, dump.rel).catch((err: unknown) => {
+          ctx.logger.warn(
+            { err, taskId: ctx.taskId, dbUploadId: d.dbUploadId, rel: dump.rel },
+            'imported database dump was not removed',
+          );
         });
-      }
     }
 
     return { imported };
