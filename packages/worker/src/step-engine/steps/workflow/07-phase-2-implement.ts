@@ -48,6 +48,7 @@ import {
   type SameCheckRepeat,
 } from './_fix-loop.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { browserTestingSkipped } from './_browser-runtime.js';
 import { ensureAppServing } from './_app-runtime.js';
 import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
@@ -500,6 +501,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
           : '';
       if (!d.browserTesting || d.round <= 0) return;
       try {
+        if (await browserTestingSkipped(ctx)) return;
         await ctx.emitProgress('Bringing up the app browser so the fix can be verified…');
         const runtime = await ensureAppServing(ctx);
         if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
