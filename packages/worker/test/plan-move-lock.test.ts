@@ -352,11 +352,13 @@ describe('a confirm landing', () => {
 });
 
 it.each([
-  ['Save/Pull', 'partial'],
-  ['confirm', 'partial'],
-  ['Save/Pull', 'moved'],
-  ['confirm', 'locked'],
-])('recovers the pinned %s landing after Git fails (%s)', async (site, mode) => {
+  ['Save/Pull', 'partial', /timed out|interrupted/],
+  ['confirm', 'partial', /timed out|interrupted/],
+  ['Save/Pull', 'moved', /timed out|interrupted/],
+  ['confirm', 'locked', /index\.lock/],
+  ['confirm', 'thrown', /merge threw after writing/],
+  ['Save/Pull', 'third commit', /moved to another commit/],
+] as const)('recovers the pinned %s landing after Git fails (%s)', async (site, mode, reason) => {
   fixture(false);
   const before = git(h.repo, 'rev-parse', 'HEAD');
   const real = gitPush.gitRun;
@@ -365,14 +367,19 @@ it.each([
     if (args[0] !== h.repo || !args[1].includes('--ff-only')) return real(...args);
     tip = args[1].at(-1);
     if (mode === 'moved') await real(...args);
+    else if (mode === 'third commit') git(h.repo, 'commit', '--allow-empty', '-qm', 'third');
     else await writeFileNoFollow(h.repo, 'theirs.txt', 'partial');
+    if (mode === 'thrown') throw new Error('merge threw after writing');
     if (mode === 'locked') await writeFileNoFollow(h.repo, '.git/index.lock', 'pending');
     return { code: 124, stdout: '', stderr: 'git merge timed out' };
   });
   try {
-    await expect(site === 'confirm' ? confirm() : run()).rejects.toThrow(
-      mode === 'locked' ? /index.lock/ : /timed out|interrupted/,
-    );
+    await expect(site === 'confirm' ? confirm() : run()).rejects.toThrow(reason);
+    if (mode === 'third commit') {
+      expect(git(h.repo, 'log', '-1', '--format=%s')).toBe('third');
+      expect(h.handBacks).toEqual([]);
+      return;
+    }
     expect(git(h.repo, 'rev-parse', 'HEAD')).toBe(mode === 'moved' ? tip : before);
     expect(tip).toMatch(/^[a-f0-9]{40,64}$/);
     expect(h.handBacks).toEqual(
