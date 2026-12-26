@@ -144,6 +144,10 @@ the deploy) and, for a task shell, at task end. The providers page is the place 
 container has no memory cap, so the copy costs host memory, as big as the CLI home, while the
 container lives. Codex, grok and amp terminals, task and repository, still mount the permanent login
 volume writable (grok and amp agents also still mount the task volume writable).
+A Codex task shell has no invocation claim or rotation publication at shell removal (T994.6).
+A disposable home alone would lose an interactive `codex login` and any in-shell rotation,
+potentially leaving the permanent login with a spent refresh token. The task agent's writable
+credential subdirectory depends on admission and publication for that reason.
 
 A gemini task volume without the `haive.auth-home=private-copy` label was writable by agents and is
 rebuilt from the login volume, unless a running container still holds it, or it holds a login the
