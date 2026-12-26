@@ -52,6 +52,9 @@ export interface NestedCheckoutOptions {
   /** The `-c` pairs of a caller's command, which beat the checkout's own settings as they would in
    *  plain git. Left out, stat data and file modes are compared in full whatever it says. */
   callerConfig?: string[];
+  /** Pass over skip-worktree and assume-unchanged entries as git does, for a caller that mirrors it.
+   *  Without it such a checkout is "cannot say". */
+  passFlagged?: boolean;
 }
 
 /** Whether the checkout at `<anchor>/<rel>` holds anything `expectedHead` does not: another HEAD, a
@@ -62,10 +65,10 @@ export async function nestedCheckoutDirty(
   anchor: string,
   rel: string,
   expectedHead: string,
-  { run = gitRun, untracked = true, callerConfig }: NestedCheckoutOptions = {},
+  { run = gitRun, untracked = true, ...rest }: NestedCheckoutOptions = {},
 ): Promise<boolean | null> {
   try {
-    return await checkoutDirty(anchor, rel, expectedHead, { run, untracked, callerConfig });
+    return await checkoutDirty(anchor, rel, expectedHead, { ...rest, run, untracked });
   } catch {
     return null;
   }
@@ -148,8 +151,11 @@ async function checkoutDirty(
       const entry = /^(\S) (\d+) ([0-9a-f]+) (\d)\t([\s\S]+)$/.exec(record);
       if (!entry) return null;
       const [, tag, mode, sha, stage, raw] = entry;
-      // Skip-worktree and assume-unchanged entries are not compared, so nothing can be said.
-      if (tag === 'S' || tag !== tag!.toUpperCase()) return null;
+      // Skip-worktree and assume-unchanged entries are not compared.
+      if (tag === 'S' || tag !== tag!.toUpperCase()) {
+        if (options.passFlagged) continue;
+        return null;
+      }
       if (stage !== '0') unmerged = true;
       else if (mode === '160000') gitlinks.push({ sha: sha!, path: raw! });
     }

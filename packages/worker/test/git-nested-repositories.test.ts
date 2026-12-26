@@ -319,6 +319,19 @@ describe('add', () => {
     await sameAsPlain(['add', '-A']);
   });
 
+  it.each([
+    ['--ignore-removal', ['--ignore-removal']],
+    ['--no-all', ['--no-all']],
+    ['-u beside --no-all', ['-u', '--no-all']],
+    ['-A after --no-all', ['--no-all', '-A']],
+    ['no flag', []],
+  ])('treats a removed gitlink as git does with %s', async (_label, flags) => {
+    build({ emb: false });
+    rmSync(join(sup, 'sub'), { recursive: true, force: true });
+    write(join(sup, 'top.txt'), 'changed\n');
+    await sameAsPlain(['add', ...flags, '.']);
+  });
+
   it('leaves a moved ignore=all gitlink unstaged unless forced', async () => {
     build({ ignore: 'all', emb: false });
     commitIn('sub');
@@ -434,6 +447,29 @@ describe('what an ignore=all gitlink shows', () => {
   });
 });
 
+describe('status when a nested checkout cannot be read', () => {
+  const porcelain = ['status', '--porcelain'];
+
+  it('fails when its index is corrupt', async () => {
+    build({ emb: false });
+    write(join(sup, '.git', 'modules', 'sub', 'index'), 'not an index');
+    const res = await gitRun(sup, porcelain);
+    expect(res).toMatchObject({ code: 128, stdout: '' });
+    expect(res.stderr).toContain("nested repository 'sub'");
+    await expect(gitExec(porcelain, { cwd: sup })).rejects.toMatchObject({ code: 128 });
+  });
+
+  it('fails when a query in it gets no answer in time', async () => {
+    build();
+    // git blocks on reading a pipe nothing writes to, so only the nested queries time out.
+    execFileSync('mkfifo', [join(root, 'pipe')]);
+    git(join(sup, 'emb'), 'config', 'include.path', join(root, 'pipe'));
+    const res = await gitRun(sup, porcelain, undefined, { timeout: 2000 });
+    expect(res).toMatchObject({ code: 128, stdout: '' });
+    expect(res.stderr).toContain("nested repository 'emb'");
+  });
+});
+
 describe('readUncommittedChanges', () => {
   it.each([
     ['nothing', () => undefined, []],
@@ -510,6 +546,45 @@ describe('status of a nested checkout with changes of its own', () => {
     write(join(sup, 'top.txt'), 'changed\n');
     write(join(sup, 'new.txt'), 'new\n');
     expect(await sameAsPlain([...porcelain, ...flags])).toContain(' M sub');
+  });
+
+  const stagedMove = () => {
+    commitIn('sub');
+    git(sup, 'add', 'sub');
+    edit();
+  };
+  const added = () => {
+    newRepo(join(sup, 'new'), { 'f.txt': 'x\n' });
+    git(sup, 'add', 'new');
+    edit('new/f.txt');
+  };
+  const renamed =
+    (to = 'moved') =>
+    () => {
+      git(sup, 'mv', 'sub', to);
+      edit(`${to}/f.txt`);
+    };
+  it.each([
+    ['staged', stagedMove, [], 'MM sub\n'],
+    ['added', added, [], 'AM new\n'],
+    ['renamed', renamed(), [], 'RM sub -> moved\n'],
+    ['renamed to a quoted name', renamed('mo ved'), [], 'RM sub -> "mo ved"\n'],
+    ['renamed, with -z,', renamed(), ['-z'], 'RM moved\0sub\0'],
+  ])('fills the work tree column of a %s gitlink', async (_label, change, flags, line) => {
+    build({ emb: false });
+    change();
+    expect(await sameAsPlain([...porcelain, ...flags])).toContain(line);
+  });
+
+  it.each([
+    ['assume-unchanged', false, ''],
+    ['skip-worktree', true, ' M sub\n'],
+  ])('passes over a nested %s entry as git does', async (flag, untracked, expected) => {
+    build({ emb: false });
+    git(join(sup, 'sub'), 'update-index', `--${flag}`, 'f.txt');
+    edit();
+    if (untracked) write(join(sup, 'sub', 'u.txt'), 'u\n');
+    expect(await sameAsPlain(porcelain)).toBe(expected);
   });
 
   it('quotes a path as plain git does', async () => {

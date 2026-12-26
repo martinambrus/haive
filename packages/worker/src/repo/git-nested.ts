@@ -7,7 +7,7 @@ import {
 } from '@haive/shared/fs-safe';
 import { gitSubcommandIndex } from '@haive/shared/git-args';
 import type { gitRun, GitRunResult } from './git-exec.js';
-import { nestedCheckoutDirty } from './nested-repository.js';
+import { nestedCheckoutDirty, type NestedCheckoutOptions } from './nested-repository.js';
 import { workspaceAnchor } from './worktree-paths.js';
 
 /**
@@ -429,6 +429,18 @@ const excludeSpec = (link: string): string => `:(top,exclude,literal)${link}`;
 
 const unchanged = (ctx: Context): NestedPlan => ({ args: ctx.args, env: {}, input: ctx.input });
 
+/** Whether `add` leaves a removed path in the index: the last of `-A`, `--no-all` and
+ *  `--ignore-removal` decides, and `-u` stages removals whatever they say. */
+function keepsRemoved(options: string[]): boolean {
+  const off = ['--no-all', '--ignore-removal'];
+  const last = options
+    .filter((o) => off.includes(o) || hasFlag([o], 'A', '--all', '--no-ignore-removal'))
+    .at(-1);
+  return (
+    last !== undefined && off.includes(last) && !hasFlag(options, 'u', '--update', '--renormalize')
+  );
+}
+
 /** `add` enters every populated gitlink whatever it is configured to ignore, so it runs with all of
  *  them excluded, and `update-index`, which enters none, then records the ones the caller covered. */
 async function planAdd(ctx: Context): Promise<NestedPlan> {
@@ -481,6 +493,7 @@ async function planAdd(ctx: Context): Promise<NestedPlan> {
   if (hasFlag(options, 'n', '--dry-run', '--refresh')) return plan;
 
   const force = hasFlag(options, 'f', '--force');
+  const keep = keepsRemoved(options);
   plan.after = async () => {
     const covered = added ? links : await coveredPaths(ctx, specs, links);
     const top = await requiredToplevel(ctx);
@@ -496,6 +509,7 @@ async function planAdd(ctx: Context): Promise<NestedPlan> {
       const unmerged = own.some((entry) => entry.stage !== '0');
       const hidden = listedIgnore.get(link) === 'all';
       if (!unmerged && hidden && (await lstatInTop(top, fromLatin1(link)))) continue;
+      if (keep && !(await lstatInTop(top, fromLatin1(link)))) continue;
       stage.push(link);
     }
     if (stage.length === 0) return null;
@@ -510,7 +524,7 @@ async function planAdd(ctx: Context): Promise<NestedPlan> {
         top,
         'update-index',
         '--add',
-        '--remove',
+        ...(keep ? [] : ['--remove']),
         '--ignore-skip-worktree-entries',
         '-z',
         '--stdin',
@@ -714,10 +728,10 @@ function statusRecords(stdout: string, z: boolean, encoding: BufferEncoding): St
         record.paths.push(bytes(parts[i]!));
       }
     } else {
-      const names = line.slice(3).match(/"(?:\\[\s\S]|[^"\\])*"|(?:(?! -> )[\s\S])+/g) ?? [];
-      // `from -> to`: the new path, which git sorts by, goes first.
-      record.paths.push(...names.filter((name) => name !== ' -> ').map(unquote));
-      if (renamed) record.paths.reverse();
+      const text = line.slice(3);
+      // `from -> to`, either side quoted: the new path, which git sorts by, goes first.
+      const arrow = renamed ? /^("(?:\\[\s\S]|[^"\\])*"|[\s\S]*?) -> ([\s\S]*)$/.exec(text) : null;
+      record.paths.push(...(arrow ? [arrow[2]!, arrow[1]!] : [text]).map(unquote));
     }
   }
   return records;
@@ -755,8 +769,28 @@ async function untrackedOff(
   return { handedDown: off(mode ?? setting), always: off(commandLine) };
 }
 
-/** git compares a gitlink's commit id only, so the ones holding changes of their own are added to
- *  a porcelain listing here, where plain git would print them. */
+/** `nestedCheckoutDirty` of the gitlink at `link`: false where nothing is checked out, null where it
+ *  cannot be read. */
+async function nestedState(
+  anchor: string,
+  prefix: string,
+  link: string,
+  sha: string,
+  options: NestedCheckoutOptions,
+): Promise<boolean | null> {
+  const file = decodeUtf8Strict(Buffer.from(link, 'latin1'));
+  if (file === null) return null;
+  const rel = `${prefix}${file}`;
+  try {
+    if (!(await lstatNoFollow(anchor, `${rel}/.git`, { strict: true }))) return false;
+  } catch {
+    return null;
+  }
+  return nestedCheckoutDirty(anchor, rel, sha, options);
+}
+
+/** git compares a gitlink's commit id only, so the ones holding changes of their own are marked in
+ *  a porcelain listing here, as plain git would print them. */
 function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
   const stop = ctx.rest.indexOf('--');
   const options = stop === -1 ? ctx.rest : ctx.rest.slice(0, stop);
@@ -776,8 +810,12 @@ function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
     const encoding = ctx.encoding ?? 'utf8';
     const z = hasFlag(options, 'z', '--null');
     const records = statusRecords(result.stdout, z, encoding);
+    // A record with an empty work tree column, a staged change only, still needs the comparison.
+    const staged = new Map(
+      records.flatMap((r) => (r.parts[0]![1] === ' ' ? [[r.paths[0]!, r] as const] : [])),
+    );
     const listed = new Set(records.flatMap((record) => record.paths));
-    covered = covered.filter((link) => !listed.has(link));
+    covered = covered.filter((link) => staged.has(link) || !listed.has(link));
     if (covered.length === 0) return null;
 
     const top = await requiredToplevel(ctx);
@@ -794,18 +832,29 @@ function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
     for (const link of covered.sort()) {
       const stated = asked ?? configured.get(link);
       const inside = insideFor(stated ?? fallback);
-      const file = decodeUtf8Strict(Buffer.from(link, 'latin1'));
-      if (!inside || file === null) continue;
-      const rel = `${prefix}${file}`;
-      if (!(await lstatNoFollow(anchor, `${rel}/.git`))) continue;
+      if (!inside) continue;
       const sha = gitlinks.find((e) => e.path === link)!.sha;
-      const run = ctx.run;
-      const state = await nestedCheckoutDirty(anchor, rel, sha, {
-        run,
+      const state = await nestedState(anchor, prefix, link, sha, {
+        run: ctx.run,
         callerConfig,
+        passFlagged: true,
         untracked: inside.untracked && !off.always && (stated !== undefined || !off.handedDown),
       });
-      if (state !== true) continue;
+      // Left out, one that cannot be read would pass for clean.
+      if (state === null) {
+        throw new NestedQueryFailed({
+          code: 128,
+          stdout: '',
+          stderr: `fatal: could not check the nested repository '${fromLatin1(link)}' for changes\n`,
+        });
+      }
+      if (!state) continue;
+      added = true;
+      const record = staged.get(link);
+      if (record) {
+        record.parts[0] = `${record.parts[0]![0]}M${record.parts[0]!.slice(2)}`;
+        continue;
+      }
       const after = records.findIndex(
         (r) => r.trailing || (r.paths[0] !== undefined && r.paths[0] > link),
       );
@@ -815,7 +864,6 @@ function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
         paths: [link],
         trailing: false,
       });
-      added = true;
     }
     if (!added) return null;
     const separator = z ? '\0' : '\n';
