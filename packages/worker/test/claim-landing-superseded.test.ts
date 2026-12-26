@@ -218,3 +218,19 @@ it('leaves a waiting park to a task revived before the directory lock', async ()
   expect(handBack).toHaveBeenCalledOnce();
   expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).toHaveProperty('landingMove');
 });
+
+it('can retry at the next minute even when the first query took longer', async () => {
+  const f = await superseded('failed');
+  let now = 100;
+  const select = f.fake.db.select;
+  vi.spyOn(f.fake.db, 'select').mockImplementationOnce((fields) => {
+    now += 50;
+    return select(fields);
+  });
+  f.handBack.mockClear().mockRejectedValueOnce(new Error('try again'));
+  const sweep = () => recoverSupersededLandings(f.db, { now: () => now });
+  await sweep();
+  now = 60_100;
+  await sweep();
+  expect(f.handBack).toHaveBeenCalledTimes(2);
+});

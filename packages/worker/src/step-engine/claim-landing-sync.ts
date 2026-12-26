@@ -382,8 +382,8 @@ async function finishLandingRecovery(
 function beginRecovery(
   repositoryId: string,
   { now = Date.now, landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS }: LandingFetchOptions,
+  start = now(),
 ): boolean {
-  const start = now();
   if ((recent.get(repositoryId)?.until ?? 0) > start) return false;
   recent.set(repositoryId, { until: start + landingFetchIntervalMs, reason: RECOVERY_HELD });
   return true;
@@ -398,6 +398,8 @@ export async function recoverSupersededLandings(
 ): Promise<string | null> {
   const parks = schema.taskClaimParks;
   const ended = inArray(schema.tasks.status, ['failed', 'cancelled']);
+  // Measure from the sweep tick so query latency cannot cost the next minute's retry.
+  const start = (options.now ?? Date.now)();
   const batch = options.recoveryBatchSize ?? LANDING_RECOVERY_BATCH;
   // Failure can stop polling without superseding the park. Only the background
   // sweep takes over a waiting pin from an ended task.
@@ -446,7 +448,7 @@ export async function recoverSupersededLandings(
         columns: { repositoryId: true, userId: true },
       });
       const repositoryId = task?.repositoryId;
-      if (!repositoryId || !beginRecovery(repositoryId, options)) {
+      if (!repositoryId || !beginRecovery(repositoryId, options, start)) {
         held = true;
         continue;
       }
@@ -456,7 +458,7 @@ export async function recoverSupersededLandings(
         and(eq(parks.id, park.id), eq(parks.state, park.state), eq(parks.resumeState, journal));
       const attempted = {
         ...rest,
-        landingMove: { ...landingMove, lastAttemptAt: (options.now ?? Date.now)() },
+        landingMove: { ...landingMove, lastAttemptAt: start },
       };
       const [stamped] = await db
         .update(parks)
