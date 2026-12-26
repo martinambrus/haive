@@ -18,17 +18,34 @@
 # on Node 26 with fs.watchFile polling every 100 ms, even chown to the same owner fires
 # the listener (ctime changes), as does rewriting identical bytes. A read does not.
 # Otherwise a web-only restart can restart the polling worker and interrupt CLI work.
+#
+# pnpm orders modules by dependency. No first-party module depends on another,
+# so a module change does not invalidate other modules' stamps.
 
 set -e
 
 CHECK="$(cd "$(dirname "$0")" && pwd)/lib-build-stamp.mjs"
 cd "${APP_DIR:-/app}"
-set -- packages/database packages/shared packages/web-kit modules/* external-modules/*
+set -- packages/database packages/shared packages/web-kit
 
 # Deliberately not `set -e`-fatal: the outputs still need handing back after a FAILED
 # build, or a half-written dist stays root-owned and the next host build cannot repair it.
 rc=0
+# Serialize pwd so each dependency is listed before its dependents. pnpm also
+# prints notices to stdout when a filter matches no projects.
+root=$(pwd -P)
+modules=$(pnpm -r --sort --workspace-concurrency=1 \
+  --filter './modules/*' --filter './external-modules/*' exec /bin/pwd) || rc=$?
+while IFS= read -r dir; do
+  case "$dir" in
+    "$root"/modules/*|"$root"/external-modules/*) set -- "$@" "${dir#"$root"/}" ;;
+  esac
+done <<EOF
+$modules
+EOF
+
 for pkg do
+  [ "$rc" -eq 0 ] || break
   [ -f "$pkg/package.json" ] || continue
   if digest=$(node "$CHECK" "$pkg"); then
     echo "dev-libs: skip $pkg"
@@ -51,7 +68,7 @@ done
 # Constraints), and that is where it matters.
 OWNER="$(stat -c '%u:%g' . 2>/dev/null || true)"
 if [ -n "$OWNER" ]; then
-  for pkg do
+  for pkg in packages/database packages/shared packages/web-kit modules/* external-modules/*; do
     [ -d "$pkg/dist" ] || continue
     find "$pkg/dist" \( ! -user "${OWNER%:*}" -o ! -group "${OWNER#*:}" \) \
       -exec chown -h "$OWNER" {} + 2>/dev/null || true

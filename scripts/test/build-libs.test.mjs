@@ -51,6 +51,15 @@ before(() => {
     join(template, 'pnpm'),
     `#!/bin/sh
 set -e
+if [ "$1" = -r ]; then
+  [ "$*" = "-r --sort --workspace-concurrency=1 --filter ./modules/* --filter ./external-modules/* exec /bin/pwd" ]
+  if [ -f module-order ]; then
+    cat module-order
+  else
+    printf '%s\\n' "$PWD/${local}" "$PWD/${external}"
+  fi
+  exit 0
+fi
 while [ "$1" = --filter ]; do
   case "$2" in
     @haive/*) filter=packages/$(basename "$2") ;;
@@ -139,6 +148,13 @@ for (const file of ['pnpm-lock.yaml', 'package.json']) {
     assert.deepEqual(run(root), packages);
   });
 }
+
+test('pnpm workspace order takes precedence over module directory order', (t) => {
+  const root = fixture(t);
+  writeFileSync(join(root, 'module-order'), `${root}/${external}\n${root}/${local}\n`);
+  for (const pkg of [local, external]) writeFileSync(join(root, pkg, 'src/index.ts'), 'modified');
+  assert.deepEqual(run(root), [external, local]);
+});
 
 test('a source edit rebuilds only that module, including an external clone', (t) => {
   const root = fixture(t);
