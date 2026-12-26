@@ -57,6 +57,14 @@ vi.mock('./_app-runtime.js', async (importOriginal) => ({
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   runnerExec: m.runnerExec,
+  startBrowserDesktop: vi.fn(),
+  ddevMailpitUrls: vi.fn(),
+  ddevContainerFailureLogs: vi.fn(async () => ''),
+}));
+vi.mock('./_claim-changes.js', () => ({ loadClaimChangesBlock: async () => '' }));
+vi.mock('./_app-auth.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./_app-auth.js')>()),
+  loginAppBrowser: async () => ({ attempted: false, ok: false, reason: '' }),
 }));
 vi.mock('../../task-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../task-ledger.js')>()),
@@ -66,6 +74,7 @@ vi.mock('./_screenshots.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_screenshots.js')>()),
   resolveScreenshotRoot: m.resolveScreenshotRoot,
   buildScreenshotManifest: m.buildScreenshotManifest,
+  ensureScreenshotsDir: vi.fn(),
 }));
 
 vi.mock('../env-replicate/_shared.js', async (importOriginal) => ({
@@ -78,6 +87,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
   loadAppBootOutput: m.loadAppBootOutput,
 }));
 
+import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { TaskCancelledError } from '../../step-definition.js';
 import { CHANGE_UNREAD_AFTER_FIX_LEAD } from './_impl-changes.js';
 import {
@@ -370,6 +380,64 @@ describe('08a live browser bring-up in detect', () => {
     warn.mockClear();
   });
 
+  it.each([
+    ['https://app.ddev.site:51111', ''],
+    ['https://app.ddev.site:51111/orders?x=1#latest', '/orders?x=1#latest'],
+    ['https://app.ddev.site:5173/admin', null],
+  ])(
+    'uses one browser address throughout verification after setup chose %s',
+    async (appUrl, page) => {
+      m.loadPreviousStepOutput.mockResolvedValue({
+        detect: { appUrl: 'https://app.ddev.site:51111' },
+        output: { mode: 'mcp', appUrl },
+      });
+      const handle = { container: 'runner' };
+      const serving = (url: string) => ({ mode: 'ddev', handle, url });
+      m.ensureAppServing
+        .mockResolvedValueOnce(serving('https://app.ddev.site'))
+        .mockResolvedValue(serving('https://app.ddev.site:60222'));
+      m.runnerExec.mockReset().mockResolvedValue({
+        exitCode: 0,
+        output: JSON.stringify({ passed: false, httpStatus: 503 }),
+      });
+      m.resolveScreenshotRoot.mockResolvedValue('/repos/u/r');
+      m.buildScreenshotManifest.mockResolvedValue({ artifactPath: null, count: 0 });
+
+      const detected = await detect();
+      const initial = page === null ? appUrl : 'https://app.ddev.site' + page;
+      expect.soft(detected.appUrl).toBe(initial);
+      expect.soft(detected.liveBrowser?.appUrl).toBe(initial);
+
+      // The runner can also be replaced while the form is open.
+      const expected = page === null ? appUrl : 'https://app.ddev.site:60222' + page;
+      const args = { ctx, detected, formValues: {} };
+      await browserVerifyStep.llm!.prepare!(args as never);
+      const first = browserVerifyStep.llm!.buildPrompt(args as never);
+      const repeat = browserVerifyStep.loop!.buildIterationPrompt!({
+        ...args,
+        iteration: 2,
+        previousIterations: [],
+      } as never);
+      for (const prompt of [first, repeat])
+        expect.soft(prompt).toContain(`Application URL: ${expected}`);
+
+      const result = await browserVerifyStep.apply(ctx, {
+        detected,
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+        llmOutput: { passed: true, failures: [] },
+      } as never);
+      expect.soft(result.appUrl).toBe(expected);
+      expect.soft(result.failures[0]?.evidence).toBe(`HTTP 503 at ${expected}`);
+      expect(m.runnerExec.mock.calls.map(([, command]) => command)).toEqual(
+        [initial, expected, expected].map(
+          (url) => `node /opt/browser-probe-connect.js ${shellQuote(url)}`,
+        ),
+      );
+    },
+  );
+
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {
     const cancel = new TaskCancelledError('stopped from the task page');
     m.ensureAppServing.mockRejectedValueOnce(cancel);
@@ -448,6 +516,24 @@ describe('08a app-health probe after a tester pass', () => {
     ).toHaveBeenCalledTimes(1);
     expect(err, 'the cancel was swallowed as a health probe that could not run').not.toBeNull();
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
+  });
+
+  it('checks the live port when applying a tester pass from an older detect', async () => {
+    const appUrl = 'https://app.ddev.site';
+    m.loadPreviousStepOutput.mockResolvedValueOnce({
+      detect: { appUrl },
+      output: { mode: 'mcp', appUrl },
+    });
+    m.ensureAppServing.mockResolvedValue({ mode: 'ddev', handle: {}, url: appUrl + ':60222' });
+    m.runnerExec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({ passed: false, httpStatus: 503 }),
+    });
+
+    const out = await apply();
+
+    expect(out.passed).toBe(false);
+    expect(out.failures[0]?.evidence).toBe('HTTP 503 at https://app.ddev.site:60222');
   });
 
   it('still leaves the tester verdict alone when an ordinary error only says the task was cancelled', async () => {

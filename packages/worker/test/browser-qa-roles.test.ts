@@ -391,7 +391,7 @@ it('digest mines every bound browser/QA round with canonical bytes and excludes 
   ).toBe(0);
 });
 
-it('QA browser URL/login uses its own pinned data input as prompt context', async () => {
+it('QA browser login uses its own pinned data input as prompt context', async () => {
   const { ctx, fake } = setup();
   const ids = ['module.check.browser-verification', '08d-adversarial-qa'];
   const entries = new Map([
@@ -411,7 +411,7 @@ it('QA browser URL/login uses its own pinned data input as prompt context', asyn
   const boolean = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   try {
     const d = await adversarialQaStep.detect!(ctx);
-    expect(d.appUrl).toBe('http://module');
+    expect(d).not.toHaveProperty('appUrl');
     expect(d.appLogin).toEqual({ attempted: true, ok: true, reason: '' });
   } finally {
     number.mockRestore();
