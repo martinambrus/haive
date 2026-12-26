@@ -145,6 +145,44 @@ describe('01a-app-boot app-runner launch', () => {
     expect(res.output).toBe('app-runner launch failed: open src/main.ts:7 from [path]');
   });
 
+  it('keeps multiline launch diagnostics beyond the panel summary up to the step limit', async () => {
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('Command failed: docker run ...'), {
+        cmd: 'docker run ...',
+        bootSummary: 'daemon error',
+        stderr:
+          'daemon error\nopen /host/private\npostgres://admin:secret@db/app\n' + 'x'.repeat(2001),
+      }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe(
+      'app-runner launch failed: daemon error\nopen [path]\ncontent withheld by secret policy.\n'.padEnd(
+        2000,
+        'x',
+      ),
+    );
+  });
+
+  it('keeps the exec diagnosis without stderr and omits the echoed command', async () => {
+    const cmd = 'docker run -e A=b image';
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('spawn docker ETIMEDOUT\ncheck /host/private'), { cmd, stderr: '' }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe('app-runner launch failed: spawn docker ETIMEDOUT\ncheck [path]');
+  });
+
+  it('uses the fallback when the exec error only echoes its command', async () => {
+    const cmd = 'docker run -e A=b image';
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error(`Command failed: ${cmd}\n`), { cmd, stderr: '' }),
+    );
+    const res = await appBootStep.apply(ctx, args);
+    expect(res.output).toBe(
+      'app-runner launch failed: A command failed or timed out without saying why.',
+    );
+  });
+
   it('still records any other launch failure as booted:false', async () => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(new Error('docker unavailable'));
 

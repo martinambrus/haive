@@ -41,6 +41,25 @@ export function serializeBootError(err: unknown) {
   };
 }
 
+const SILENT_COMMAND = 'A command failed or timed out without saying why.';
+
+/** The step has room for multiline diagnostics. A panel summary attached by the runner
+ *  can already have discarded everything after the first line. */
+export function appLaunchFailure(err: unknown, projectDir: string): string {
+  if (boundQueryError(err)) return safeErrorMessage(err);
+  const { stderr, stdout, cmd } = (err ?? {}) as Record<string, unknown>;
+  let message = safeErrorMessage(err);
+  if (typeof cmd === 'string' && cmd) {
+    // Node's exec error can be just the command echo. Preserve independent
+    // diagnostics such as a spawn error without displaying the invocation.
+    message = message.replaceAll(cmd, '').replace(/^Command failed:\s*/, '');
+  }
+  const text = [stderr, message, stdout].find(
+    (value): value is string => typeof value === 'string' && !!value.trim(),
+  );
+  return text ? scrubBootOutput(text, projectDir).trim() : SILENT_COMMAND;
+}
+
 /** The text a failed boot is explained with: what the thrower chose, else the stderr of an exec
  *  error, whose message is its whole command line, else the message. */
 function bootFailureText(err: unknown): string {
@@ -48,7 +67,7 @@ function bootFailureText(err: unknown): string {
   const { bootSummary, stderr, cmd } = (err ?? {}) as Record<string, unknown>;
   if (typeof bootSummary === 'string') return bootSummary;
   if (typeof stderr === 'string' && stderr.trim()) return stderr;
-  if (typeof cmd === 'string') return 'A command failed or timed out without saying why.';
+  if (typeof cmd === 'string') return SILENT_COMMAND;
   return safeErrorMessage(err);
 }
 

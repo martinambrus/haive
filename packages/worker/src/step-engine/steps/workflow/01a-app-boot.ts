@@ -15,7 +15,7 @@ import {
   launchAppInRunner,
   withAppRunnerTurn,
 } from '../../../sandbox/app-runner.js';
-import { bootFailureReason, scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import { appLaunchFailure, scrubAppOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -535,7 +535,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         if (err instanceof TaskCancelledError) throw err;
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
         const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
-        const message = bootFailureReason(err, undefined, projectDir);
+        const message = appLaunchFailure(err, projectDir);
         ctx.logger.warn({ err: message }, 'app-runner launch failed');
         return {
           booted: false,
@@ -546,7 +546,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           containerized: true,
           runtimeContainer: null,
           port,
-          output: `app-runner launch failed: ${message}`,
+          output: `app-runner launch failed: ${message}`.slice(0, 2000),
         };
       }
     }
