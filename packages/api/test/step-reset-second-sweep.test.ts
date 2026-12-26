@@ -66,6 +66,49 @@ describe('resetting rows for a re-run', () => {
     expect(fake.rows(schema.taskDagIssues)[0]!.outcome).toBe('pending');
     expect(fake.rows(schema.taskDagPlans)[0]!.executionBatch).toEqual(batch);
   });
+  // T593: a Retry clears the restore step's output, the only record of an upload import made
+  // before imported_at was stamped; the sibling refusal would then refuse this task's own import.
+  it('copies a legacy upload import into imported_at before it clears the restore output', async () => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskDatabaseStates: schema.taskDatabaseStates,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+      taskDagLevels: schema.taskDagLevels,
+      taskDagIssues: schema.taskDagIssues,
+      dagAgentRuns: schema.dagAgentRuns,
+    });
+    fake.insert(schema.tasks, { id: TASK, dbUploadId: '00000000-0000-4000-8000-0000000000d1' });
+    fake.insert(schema.taskDatabaseStates, {
+      taskId: TASK,
+      repositoryId: '00000000-0000-4000-8000-0000000000b1',
+      baseRevision: 0,
+      importedAt: null,
+    });
+    const step = fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '01c1-restore-database',
+      status: 'failed',
+      output: { imported: true },
+    });
+    const read = vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    try {
+      await fake.db.transaction((tx) =>
+        resetRowsForRerun(tx as never, TASK, [step as never], new Date(), {
+          rowsHeld: true,
+          partialClaims: true,
+          executionContract: null,
+        }),
+      );
+    } finally {
+      read.mockRestore();
+    }
+    expect(fake.rows(schema.taskSteps)[0]!.output).toBeNull();
+    expect(fake.rows(schema.taskDatabaseStates)[0]!.importedAt).toBeInstanceOf(Date);
+  });
+
   it('D3 uses the supplied park switch without reading config inside the reset transaction', async () => {
     const fake = createFakeDb({
       tasks: schema.tasks,
