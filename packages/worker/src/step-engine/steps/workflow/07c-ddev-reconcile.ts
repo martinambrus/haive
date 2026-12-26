@@ -23,6 +23,7 @@ import {
   runnerExec,
   DdevSnapshotRestoreError,
   ddevRestart,
+  ddevCountTables,
   ddevSnapshot,
   ddevSnapshotWritten,
   ddevMigrateDatabase,
@@ -217,6 +218,7 @@ function versionMatches(live: string, configured: string): boolean {
   return live === configured || live.startsWith(configured + '.');
 }
 
+const MIGRATION_EVENT = 'ddev.database.migration';
 const APPLIED_BASELINE_ROUNDS = 100;
 
 /**
@@ -507,8 +509,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
 
       const prefix = `haive-pre-migrate-${ctx.taskId}-`;
       const backupMarker = `/tmp/haive-db-backup-${ctx.taskId}`;
-      // A worker can die after migrate-database succeeds but before any local
-      // receipt. Ask the server itself, even on Retry with a saved backup.
+      // The target server starts before import. Its version alone cannot prove completion.
       const probe = buildDdevVersionProbe(handle.projectDir);
       const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
       if (seen.exitCode === 75)
@@ -550,6 +551,24 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           'Could not read the DDEV backup marker',
         );
         throw new Error('Could not read the database backup marker in DDEV. Retry the step.');
+      }
+      if (migrated && snapshotName) {
+        const { taskEvents } = schema;
+        const latest = await ctx.db.query.taskEvents.findFirst({
+          where: and(eq(taskEvents.taskId, ctx.taskId), eq(taskEvents.eventType, MIGRATION_EVENT)),
+          orderBy: [desc(taskEvents.createdAt)],
+          columns: { payload: true },
+        });
+        const receipt = latest?.payload;
+        if (
+          receipt?.verified !== true ||
+          receipt.snapshot !== snapshotName ||
+          receipt.target !== drift.migrateTarget
+        )
+          throw new Error(
+            `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
+              `Check the database against backup ${snapshotName} before continuing.`,
+          );
       }
       if (!migrated) {
         ctx.throwIfCancelled();
@@ -609,6 +628,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           snapshotName = name;
         }
         ctx.throwIfCancelled();
+        const before = await ddevCountTables(handle, live.type);
+        if (before === null)
+          throw new Error(
+            `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
+          );
+        // Invalidate an earlier success if another attempt reuses this runner's backup.
+        const record = (verified: boolean) =>
+          ctx.db.insert(schema.taskEvents).values({
+            taskId: ctx.taskId,
+            eventType: MIGRATION_EVENT,
+            payload: { snapshot: snapshotName, target: drift.migrateTarget, verified },
+          });
+        await record(false);
+        ctx.throwIfCancelled();
         const mig = await withDdevProgress(
           ctx,
           `Migrating database to ${drift.migrateTarget}…`,
@@ -627,6 +660,22 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           // The message opens with the head it was given: the output and the logs follow it.
           throw new AdvisedStepError(message, `${lead})${message.slice(head.length)}`, restore);
         }
+        const result = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
+        const after = result.exitCode === 0 ? liveDatabase(result.output) : null;
+        const tables = await ddevCountTables(handle, live.type);
+        if (
+          !after ||
+          after.type !== engine ||
+          !versionMatches(after.version, version) ||
+          tables === null ||
+          tables !== before
+        ) {
+          throw new Error(
+            `Could not verify the import. Live database ${after ? after.type + ':' + after.version : 'unknown'} has ${tables ?? 'unknown'} tables, ` +
+              `expected ${drift.migrateTarget} with ${before} tables. Check backup ${snapshotName} before continuing.`,
+          );
+        }
+        await record(true);
       } else {
         ctx.logger.info({ live }, 'DDEV database already runs the requested version');
       }

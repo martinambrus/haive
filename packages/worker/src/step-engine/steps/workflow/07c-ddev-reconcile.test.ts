@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
   hashDdevInputs: vi.fn(),
   runnerExec: vi.fn(),
+  count: vi.fn(),
   ddevSnapshot: vi.fn(),
   ddevSnapshotWritten: vi.fn(),
   ddevMigrateDatabase: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   explicitlyOmitsDatabase: m.explicitlyOmitsDatabase,
   runnerExec: m.runnerExec,
+  ddevCountTables: m.count,
   ddevSnapshot: m.ddevSnapshot,
   ddevSnapshotWritten: m.ddevSnapshotWritten,
   ddevMigrateDatabase: m.ddevMigrateDatabase,
@@ -607,10 +609,12 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     m.ddevFailureMessage.mockImplementation(
       async (_handle: unknown, prefix: string, output: string) => `${prefix}: ${output}\n\n${LOGS}`,
     );
+    m.count.mockResolvedValue(4);
     const ctx = {
       taskId: 'task-1',
       repoPath: '/tmp/r',
       db: {
+        insert: () => ({ values: vi.fn() }),
         select: () => ({
           from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
         }),
@@ -718,11 +722,16 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await rm(workspace, { recursive: true, force: true });
   });
 
+  const record = vi.fn();
+  const latest = vi.fn();
+  const target = { exitCode: 0, output: '10.11.9-MariaDB\tMariaDB Server\n' };
   const warn = vi.fn();
   const ctx = {
     taskId: 'task-1',
     repoPath: '/tmp/r',
     db: {
+      insert: () => ({ values: record }),
+      query: { taskEvents: { findFirst: latest } },
       select: () => ({
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
       }),
@@ -738,13 +747,20 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   beforeEach(() => {
     warn.mockClear();
+    record.mockReset();
+    latest.mockReset().mockImplementation(async () => record.mock.calls.at(-1)?.[0]);
+    m.count.mockReset().mockResolvedValue(4);
     m.ddevRegisteredProjectName.mockReset();
     m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec
       .mockReset()
       .mockImplementation(async (_handle, cmd: string) =>
-        cmd.includes('SELECT VERSION()') ? source : { exitCode: 0, output: '' },
+        cmd.includes('SELECT VERSION()')
+          ? m.ddevMigrateDatabase.mock.calls.length
+            ? target
+            : source
+          : { exitCode: 0, output: '' },
       );
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshotWritten
@@ -994,15 +1010,62 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
-  it('does not repeat migration after a failed restart with no success marker', async () => {
+  it.each([0, 2])(
+    'refuses a target with %i tables and a backup but no success record',
+    async (tables) => {
+      await writeConfig('10.11');
+      m.count.mockResolvedValue(tables);
+      m.runnerExec
+        .mockResolvedValueOnce(target)
+        .mockResolvedValueOnce({ exitCode: 0, output: backup });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(backup);
+      await expect(failure).rejects.toThrow(/mariadb:10\.11\.9.*mariadb:10\.11/);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(m.ddevRestart).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, 2, null])('does not certify a migration from four tables to %s', async (tables) => {
+    await writeConfig('10.11');
+    m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(tables);
+    await expect(migrate()).rejects.toThrow(/tables.*haive-pre-migrate/);
+    expect(record.mock.calls.some(([row]) => row.payload.verified)).toBe(false);
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('rejects a receipt for a different backup', async () => {
+    await writeConfig('10.11');
+    latest.mockResolvedValueOnce({
+      payload: { snapshot: backup + '0', target: 'mariadb:10.11', verified: true },
+    });
+    m.runnerExec
+      .mockResolvedValueOnce(target)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).rejects.toThrow(backup);
+  });
+
+  it('does not repeat a verified migration after a failed restart', async () => {
     await writeConfig('10.11');
     m.ddevRestart.mockResolvedValueOnce({ exitCode: 1, output: 'down' });
     m.ddevFailureMessage.mockResolvedValueOnce('restart failed');
     await expect(migrate()).rejects.toThrow('restart failed');
+    const snapshot = m.ddevSnapshot.mock.calls[0]![1];
+    expect(record).toHaveBeenLastCalledWith({
+      taskId: 'task-1',
+      eventType: 'ddev.database.migration',
+      payload: { snapshot, target: 'mariadb:10.11', verified: true },
+    });
+    expect(record.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      m.count.mock.invocationCallOrder[1]!,
+    );
+    expect(record.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      m.ddevRestart.mock.invocationCallOrder[0]!,
+    );
     m.runnerExec
-      .mockResolvedValueOnce({ exitCode: 0, output: '10.11.9-MariaDB\tMariaDB Server\n' })
-      .mockResolvedValueOnce({ exitCode: 0, output: backup });
-    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+      .mockResolvedValueOnce(target)
+      .mockResolvedValueOnce({ exitCode: 0, output: snapshot });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: snapshot });
     expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
     expect(m.ddevRestart).toHaveBeenCalledTimes(2);
     expect(m.runnerExec.mock.calls[0]![1]).toContain('SELECT VERSION()');
@@ -1046,8 +1109,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       exitCode: 0,
       output: '10.11.12-MariaDB-ubu2204\tMariaDB Server\n',
     });
-    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: backup });
-    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+    m.runnerExec.mockResolvedValueOnce(absent);
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: null });
     expect(m.runnerExec).toHaveBeenCalledTimes(2);
     expect(m.ddevSnapshot).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();

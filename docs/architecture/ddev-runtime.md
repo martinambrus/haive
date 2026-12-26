@@ -191,12 +191,14 @@ before KILL. The host exec timeout includes both budgets and that grace, so a la
 acquisition cannot launch a command with only seconds remaining before its client dies.
 A `utility migrate-database` takes the same lock without waiting. A second attempt exits
 75 and 07c asks for Retry after the active operation finishes. Waiting would let it run
-on a stale migration-marker check. The migration gets 1,800 seconds inside the runner,
+on a stale live version check. The migration gets 1,800 seconds inside the runner,
 ten more before KILL and a 1,815-second host deadline.
-The version probe now replaces the migration success marker and takes the same nonblocking lock.
+The version probe takes the same nonblocking lock. After the command succeeds, 07c verifies the
+target version and matching table counts and records success in task_events (ddev.database.migration).
 `ddev describe -j` supplies project status and URLs. To identify the running database, 07c asks
 `ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. A server already on the requested
-engine and version series (including a patch release) needs only the restart. An unreadable or
+engine and version series needs only the restart unless a backup marker exists without a matching
+verified migration. That case stops for inspection because import may be incomplete. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
 The runner marker for the original backup still names the rollback snapshot.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
