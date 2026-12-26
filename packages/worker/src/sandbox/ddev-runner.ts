@@ -2699,11 +2699,10 @@ async function reconcileDdevAccess(
   // Ask DDEV for its merged configuration, including config.*.yaml overrides. Absence
   // of a reachable DB is not proof that none is configured: only explicit omission
   // can waive the snapshot, including SQLite projects configured with omit_containers.
-  const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
+  const hasDatabase = !(await explicitlyOmitsDatabase(handle));
   scope.throwIfAborted();
   let accessSnapshot: { next: string; previous: string | null } | null = null;
   let owed: string | null | undefined;
-  const hasDatabase = config.exitCode !== 0 || ddevConfigOmitsDatabase(config.output) !== true;
   if (hasDatabase) {
     // Task cleanup prunes an ended task's snapshots, so none may be written for one. Its runner is
     // left as it is, since replacing it without a snapshot would drop the database.
@@ -2714,7 +2713,8 @@ async function reconcileDdevAccess(
     // one it is owed.
     owed = await owedDatabaseRestore(getDb(), taskId);
     scope.throwIfAborted();
-    if (await ddevHoldsUnrestoredWork(handle, taskId)) {
+    // The merged config above did not waive preservation. An unknown count must keep it.
+    if (owed !== undefined && (await countDdevTablesUnknownEngine(handle)) !== 0) {
       const kept =
         'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
       if (outdated) throw new Error(`Cannot recreate the DDEV runner with updated mounts. ${kept}`);
@@ -2779,6 +2779,11 @@ async function reconcileDdevAccess(
     scope.throwIfAborted();
   }
   return replacement;
+}
+
+async function explicitlyOmitsDatabase(handle: DdevRunnerHandle): Promise<boolean> {
+  const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
+  return config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true;
 }
 
 /** DDEV's processed configuration explicitly omits the DB; unknown output never waives
@@ -2896,9 +2901,8 @@ export async function restoreLatestSnapshot(
   // must check the current merged configuration too: old backups may outlive a
   // conversion to SQLite and must not recreate or target an obsolete database.
   if (requested === null) return;
-  const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
   const db = getDb();
-  if (config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true) {
+  if (await explicitlyOmitsDatabase(handle)) {
     // A cold boot can record a retained snapshot before start reveals there is no DB to restore.
     if ((await owedDatabaseRestore(db, taskId)) !== undefined)
       await settleDatabaseRestore(db, taskId);
@@ -2954,10 +2958,15 @@ export async function ddevHoldsUnrestoredWork(
   handle: DdevRunnerHandle,
   taskId: string,
 ): Promise<boolean> {
-  return (
-    (await owedDatabaseRestore(getDb(), taskId)) !== undefined &&
-    (await countDdevTablesUnknownEngine(handle)) !== 0
-  );
+  const db = getDb();
+  if ((await owedDatabaseRestore(db, taskId)) === undefined) return false;
+  const tables = await countDdevTablesUnknownEngine(handle);
+  if (tables !== null) return tables !== 0;
+  // A cold boot interrupted before restoreLatestSnapshot can leave an obligation even
+  // on a project without a DB. Warm start and reuse never see a zero count there.
+  if (!(await explicitlyOmitsDatabase(handle))) return true;
+  await settleDatabaseRestore(db, taskId);
+  return false;
 }
 
 /** Restores into a database that has no tables, as a warm start does. One with tables may hold

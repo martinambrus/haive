@@ -76,7 +76,12 @@ vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
 import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
-import { ddevAccessUrls, ensureDdevStarted, retireDdevRunner } from './ddev-runner.js';
+import {
+  ddevAccessUrls,
+  ddevHoldsUnrestoredWork,
+  ensureDdevStarted,
+  retireDdevRunner,
+} from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
 const task = 'progress-fixture';
@@ -396,6 +401,55 @@ const counting = (tables: string | null) =>
     });
     return child;
   });
+
+// The worker stopped after oweNewDatabase and before restoreLatestSnapshot. Neither a
+// warm start nor reuse sees zero tables when the project has no database container.
+const omitted = '# Complete processed project configuration:\nomit_containers: [db]\n';
+it.each(['stopped', 'running'])(
+  'releases the ports after an interrupted cold boot with db omitted (project %s)',
+  async (project) => {
+    h.ports = '41001,41002';
+    h.project = project;
+    h.owed = `haive-import-${task}`;
+    counting(null);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+    );
+
+    const handle = await ensureDdevStarted(task, subpath);
+    expect(ran('ddev start')).toBe(project === 'stopped');
+    h.direct = false;
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(false);
+    expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
+    await retireDdevRunner(task, subpath, remove);
+
+    expect(verbs()).toContain('rm');
+    expect(saves()).toEqual([]);
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
+it.each([
+  ['the config command failed', omitted, 1, null],
+  ['the omission did not parse', omitted.replace('[db]', 'db'), 0, null],
+  ['db is configured', omitted.replace('[db]', '[]'), 0, null],
+  ['tables exist', omitted, 0, '3'],
+] as const)(
+  'keeps the interrupted cold boot obligation when %s',
+  async (_why, stdout, code, tables) => {
+    h.owed = `haive-import-${task}`;
+    counting(tables);
+    h.exec.mockImplementation(async () => {
+      if (code) throw Object.assign(new Error('config failed'), { code, stdout });
+      return { stdout, stderr: '' };
+    });
+    const handle = { container: ddevRunnerName(task), projectDir: `/repos/${subpath}` };
+
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
 
 // A new snapshot of it would be newer than the data it never got, and restore "successfully".
 it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {

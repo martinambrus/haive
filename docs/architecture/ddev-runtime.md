@@ -119,7 +119,9 @@ takes no RAM; its next use creates one. An app runner's removal takes its turn a
 pass while something else holds it; a replacement waits for the turn. A DDEV runner saves its
 database first either way (a stopped project is started for that; one whose nested engine is down has
 nothing left to save), and the next cold boot restores the save. One whose database is still owed a
-restore is kept, ports and all, while it has tables or they cannot be counted: the sweep leaves it,
+restore is kept, ports and all, while it has tables. An unreadable count also keeps it unless the
+merged configuration explicitly omits the database, in which case the sweep clears the restore
+obligation left by an interrupted boot. While the runner is kept, the sweep leaves its ports alone,
 and an ensure does not replace it for a changed browser choice (for outdated mounts it fails, naming
 **Rebuild DDEV**). Only that rebuild, which the user asks for, discards it.
 
