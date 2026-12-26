@@ -71,7 +71,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   expiry this costs parallelism. A shorter run that can finish before renewal may start
   alongside another agent without waiting to refresh. A busy lock or login delays the job
   for 30 seconds. Neither delay holds a slot, lease or lock.
-  If the login is still busy 20 minutes after the first login deferral, the run fails.
+  If the login is still busy after 20 minutes of accumulated login wait, the run fails.
+  Other gates pause the count, and passing the login gate resets it.
   Admission records an invocation marker on the permanent volume under the same locks.
   Sequential steps and synthesis share one claim covering their combined budgets. Release
   waits up to a minute to publish a rotation; a task copy with no login (a signed-out
@@ -79,8 +80,11 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   without one. The claim records the task that owes publication
   until the mirror succeeds. The next pickup, harvest or release retries before admission.
   It clears the marker only on a verdict about the copy: a missing task copy (with a warning),
-  or a refused provider row, history or login file (with an error log). A Docker, disk or
-  database fault keeps the marker and holds the run, within the 20-minute limit. Redelivery first settles its previous claim.
+  a refused provider row, history or login file, or a destination-coverage mismatch (with an
+  error log). A Docker, disk or database fault keeps the marker and holds the run. The run
+  fails once the 20-minute limit passes. Redelivery first settles its previous claim.
+  The drain discards a refused task login file, including one over 256 KiB or nested more
+  than 64 levels deep, unless a newer rotation has replaced it.
   Ended or superseded runs and lost containers no longer count. The worker covers the gaps
   before create and between steps. A marker expires after the run budget plus one minute
   per launch even when Docker cannot confirm removal.

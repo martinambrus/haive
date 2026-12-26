@@ -121,7 +121,7 @@ import { reserveAgentSlot, type AgentSlot } from './agent-lease.js';
 import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agent-pool-cap.js';
 import { codexLoginWait, CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
 import { enforceRuntimeHolderReserve, markWaiting } from './agent-reserve.js';
-import { deferJob, retryJobWrite } from './defer-job.js';
+import { type CodexLoginWait, codexLoginWaitedMs, deferJob, retryJobWrite } from './defer-job.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
 import { CLI_RUNNER_WAIT_HEADLINE } from './failure-class.js';
 import {
@@ -299,18 +299,18 @@ export async function handleCliExecJob(
 const CODEX_LOGIN_MAX_WAIT_MS = 20 * 60_000;
 const CODEX_LOGIN_RETRY_MS = 30_000;
 
-// Only BullMQ redeliveries carry this stamp. Other admission gates can keep
-// a job queued for longer than the entire login wait allowance.
-type InvocationJobData = CliExecJobPayload & { codexLoginDeferredAt?: number };
+type InvocationJobData = CliExecJobPayload & CodexLoginWait;
 
 async function deferCodexLogin(
   db: Database,
   payload: InvocationJobData,
-  queue?: BudgetJob,
-  reason: 'checking' | 'renewal' = 'checking',
+  queue: BudgetJob | undefined,
+  waitedMs: number,
+  reason: 'checking' | 'renewal',
   retryAfterMs?: number,
 ): Promise<never> {
   if (!queue?.token) throw new CodexLoginBusyError(retryAfterMs, reason);
+  const now = Date.now();
   await markWaiting(
     db,
     payload.invocationId,
@@ -322,16 +322,19 @@ async function deferCodexLogin(
   ).catch((err: unknown) => {
     log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
   });
-  const first = payload.codexLoginDeferredAt ?? Date.now();
   await deferJob(
     queue.job,
     retryAfterMs ?? CODEX_LOGIN_RETRY_MS,
     queue.token,
     async () => {
       if (payload.codexLoginDeferredAt === undefined)
-        await queue.job.updateData?.({ ...payload, codexLoginDeferredAt: first });
+        await queue.job.updateData?.({
+          ...payload,
+          ...(waitedMs > 0 && { codexLoginWaitedMs: waitedMs }),
+          codexLoginDeferredAt: now,
+        });
     },
-    first + (queue.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS),
+    now + (queue.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS) - waitedMs,
   );
   throw new DelayedError();
 }
@@ -543,10 +546,6 @@ async function runCliExecJob(
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
-  const expired = () =>
-    payload.codexLoginDeferredAt !== undefined &&
-    Date.now() - payload.codexLoginDeferredAt >=
-      (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
   const timeout = () => new Error('Timed out waiting for the Codex login.');
   const wait =
     row.cliProvider?.name === 'codex' &&
@@ -557,7 +556,25 @@ async function runCliExecJob(
       undefined,
       codexLoginForRun(db, row.cliProvider, payload.taskId, row.id),
     ));
-  if (wait && !expired()) return deferCodexLogin(db, payload, budgetJob, wait);
+  // Freeze the wait at pickup. If launch loses the login, resume from
+  // this total without charging the time spent preparing the run.
+  const waitedMs = codexLoginWaitedMs(payload);
+  const expired = waitedMs >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+  if (wait && !expired) return deferCodexLogin(db, payload, budgetJob, waitedMs, wait);
+  if (
+    !wait &&
+    row.cliProvider?.name === 'codex' &&
+    (payload.codexLoginDeferredAt !== undefined || payload.codexLoginWaitedMs !== undefined) &&
+    budgetJob?.job.updateData
+  ) {
+    // A redelivery after admission starts a new wait.
+    const data = { ...payload };
+    delete data.codexLoginDeferredAt;
+    delete data.codexLoginWaitedMs;
+    const job = budgetJob.job;
+    await retryJobWrite(job, () => job.updateData!(data));
+    payload = data;
+  }
 
   if (
     needsRuntime(payload, row.task.status) &&
@@ -789,7 +806,7 @@ async function runCliExecJob(
       requestUsage: result.requestUsage ?? unknownRequestUsage(),
     };
   } catch (err) {
-    if (err instanceof CodexLoginBusyError && expired()) err = timeout();
+    if (err instanceof CodexLoginBusyError && expired) err = timeout();
     if (err instanceof CodexLoginBusyError) {
       // A sibling won during preparation, or the token aged into range. Undo
       // only this pickup, never a later delivery, a Stop or a Retry.
@@ -816,7 +833,8 @@ async function runCliExecJob(
         if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
         return true;
       });
-      if (queued) return deferCodexLogin(db, payload, budgetJob, err.reason, err.retryAfterMs);
+      if (queued)
+        return deferCodexLogin(db, payload, budgetJob, waitedMs, err.reason, err.retryAfterMs);
       return;
     }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.

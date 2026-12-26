@@ -10,6 +10,20 @@ export const DEFER_RETRY_WINDOW_MS = 60_000;
  *  enough that the job is deferred soon after the store answers. */
 const DEFER_RETRY_STEP_MS = 1_000;
 
+// Only BullMQ redeliveries carry these fields. A different gate pauses
+// the current interval without spending or resetting the remaining time.
+export interface CodexLoginWait {
+  codexLoginWaitedMs?: number;
+  codexLoginDeferredAt?: number;
+}
+
+export function codexLoginWaitedMs(data: CodexLoginWait): number {
+  const current = data.codexLoginDeferredAt;
+  return (
+    (data.codexLoginWaitedMs ?? 0) + (current === undefined ? 0 : Math.max(0, Date.now() - current))
+  );
+}
+
 /**
  * Move a job this worker holds back to `delayed`, retrying a refusal for DEFER_RETRY_WINDOW_MS.
  * Optional idempotent preparation shares that retry; latestAt bounds the retry's scheduled time.
@@ -26,12 +40,20 @@ const DEFER_RETRY_STEP_MS = 1_000;
  * lock, costs the window and then ends the same way.
  */
 export async function deferJob(
-  job: Pick<Job, 'id' | 'moveToDelayed'>,
+  job: Pick<Job, 'id' | 'moveToDelayed'> & Partial<Pick<Job, 'data' | 'updateData'>>,
   delayMs: number,
   token: string,
   prepare?: () => Promise<void>,
   latestAt?: number,
 ): Promise<void> {
+  // Lane, pause, budget and runtime holds can all precede the login check.
+  // Capture elapsed time once since updateData can replace job.data even
+  // on a failed write and a retry must not count the same interval twice.
+  if (!prepare && job.data?.codexLoginDeferredAt !== undefined && job.updateData) {
+    const data = { ...job.data, codexLoginWaitedMs: codexLoginWaitedMs(job.data) };
+    delete data.codexLoginDeferredAt;
+    prepare = () => job.updateData!(data);
+  }
   await retryJobWrite(job, async () => {
     // Metadata and the move share one refusal budget; repeating preparation is idempotent.
     await prepare?.();

@@ -474,8 +474,8 @@ it('D5 covers sequential steps and synthesis with one full-budget claim', async 
   expect(f.markers()).toEqual([]);
 });
 
-function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = false) {
-  const f = fixture(600);
+function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = false, seconds = 600) {
+  const f = fixture(seconds);
   const provider = {
     id: randomUUID(),
     userId: randomUUID(),
@@ -735,7 +735,7 @@ it('R2.8 runs an unverifiable pre-label copy without syncing it back', async () 
 });
 
 it.each(['unparsable', 'deleted provider', 'invalid login'])(
-  'R3.1 clears the %s copy and publishes the next marker before admission',
+  'T994.10 R3.1 clears the %s copy and publishes the next marker before admission',
   async (reason) => {
     const f = guarded(),
       bad = f.task(),
@@ -763,7 +763,11 @@ it.each(['unparsable', 'deleted provider', 'invalid login'])(
     ).toBe(false);
     expect(f.markers()).toEqual([]);
     expect(f.rotated()).toBe(true);
-    expect(readFileSync(path, 'utf8') === copy).toBe(true);
+    if (reason === 'deleted provider') expect(readFileSync(path, 'utf8') === copy).toBe(true);
+    else {
+      await bad.dispatch();
+      expect(bad.starts).toEqual([true]);
+    }
     expect(logged.error).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ taskId: bad.taskId, reason: expect.any(String) }),
       expect.any(String),
@@ -889,7 +893,7 @@ it('R3.4 leaves an expired pre-label copy for the agent to refresh', async () =>
   expect(f.calls.filter((c) => c.image === 'test-image' && c.user === 'root')).toEqual([]);
 });
 
-it.each(['check', 'mcp', 'release'])('R3.4 Stop cancels the %s login wait', async (phase) => {
+it.each(['check', 'mcp'])('R3.4 Stop cancels the %s login wait', async (phase) => {
   const f = guarded(),
     a = f.task(),
     mount = a.mounts[0]!;
@@ -902,15 +906,383 @@ it.each(['check', 'mcp', 'release'])('R3.4 Stop cancels the %s login wait', asyn
     signal?.throwIfAborted();
     return null;
   });
-  if (phase === 'release') await credentials.releaseCodexClaim(mount, a.docker, a.invocationId);
-  else {
-    const wait =
-      phase === 'check'
-        ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
-        : a.mcp();
-    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
-  }
+  const wait =
+    phase === 'check'
+      ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
+      : a.mcp();
+  await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
   expect(f.acquire.mock.calls[0]?.[3]).toBe(stop.signal);
   expect(watcher.stop).toHaveBeenCalledOnce();
   expect(f.calls).toEqual([]);
+});
+
+it.each(['run', 'refresh'])('T994.9 publishes after Stop during %s', async (phase) => {
+  const f = guarded('subscription', false, phase === 'refresh' ? -1 : 600),
+    a = f.task();
+  const controller = new AbortController();
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (opts) => {
+    const result = await run(opts);
+    if (phase === 'refresh' && result.stdout.startsWith('rotate ')) {
+      a.rotate();
+      controller.abort();
+    }
+    return result;
+  });
+  const result = runInSandbox(
+    {
+      command: 'codex',
+      args: [],
+      signal: controller.signal,
+      beforeRun: async () => {
+        a.rotate();
+        controller.abort();
+        return false;
+      },
+    },
+    { image: 'test-image', extraMounts: a.mounts, docker: a.docker, invocationId: a.invocationId },
+  );
+  if (phase === 'refresh') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+  else await result;
+  expect(f.rotated()).toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(f.acquire.mock.calls.at(-1)?.[3]).toBeInstanceOf(AbortSignal);
+  expect(f.acquire.mock.calls.at(-1)?.[3]).not.toBe(controller.signal);
+  expect(f.calls.at(-1)?.signal).toBeInstanceOf(AbortSignal);
+  expect(f.calls.at(-1)?.signal).not.toBe(controller.signal);
+});
+
+it.each(['exit', 'throw'])(
+  'T994.11 defers a failed clear (%s) after draining later markers',
+  async (failure) => {
+    const f = guarded(),
+      good = f.task(),
+      next = f.task();
+    const ids = [randomUUID(), randomUUID()].sort();
+    const gone = `.haive-codex-run-${ids[0]}-owed-${randomUUID()}-1`;
+    writeFileSync(join(f.login, gone), '');
+    writeFileSync(join(f.login, `.haive-codex-run-${ids[1]}-owed-${good.taskId}-1`), '');
+    good.rotate();
+    const run = next.docker.run;
+    vi.spyOn(next.docker, 'run').mockImplementation(async (opts) => {
+      if (!opts.cmd[2]?.includes(gone)) return run(opts);
+      if (failure === 'throw') throw new Error('docker failed');
+      return { exitCode: 1, timedOut: false, stdout: '', stderr: 'disk error', durationMs: 0 };
+    });
+    logged.warn.mockClear();
+    const mount = next.mounts[0]!;
+    expect(
+      await credentials.codexLoginWait(mount.source, 900000, next.docker, mount.codexLogin),
+    ).toBe('checking');
+    expect(f.markers()).toEqual([gone]);
+    expect(f.rotated()).toBe(true);
+    expect(logged.warn).toHaveBeenCalled();
+  },
+);
+
+it('T994.12 records the cause when listing markers throws', async () => {
+  const f = guarded(),
+    a = f.task();
+  const err = new Error('docker unavailable');
+  vi.spyOn(a.docker, 'run').mockRejectedValueOnce(err);
+  logged.warn.mockClear();
+  const mount = a.mounts[0]!;
+  expect(await credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)).toBe(
+    false,
+  );
+  expect(logged.warn).toHaveBeenCalledWith(expect.objectContaining({ err }), expect.any(String));
+});
+
+it.each([
+  ['node', 137],
+  ['node', 1],
+  ['node', 3],
+  ['flock', 1],
+] as const)('T994.14/15 maps %s exit %i to 92 and keeps publication owed', async (tool, status) => {
+  const f = guarded(),
+    a = f.task();
+  a.rotate();
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+  writeFileSync(
+    join(dirname(f.login), tool),
+    `#!/bin/sh
+if [ "$1" = -e ] || [ "\${6:-$5}" = 9 ]; then exit ${status}; fi
+exec ${tool === 'node' ? JSON.stringify(process.execPath) : '/usr/bin/flock'} "$@"
+`,
+    { mode: 0o755 },
+  );
+  const run = vi.spyOn(a.docker, 'run');
+  const mount = a.mounts[0]!;
+  const wait = await credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin);
+  expect(await run.mock.results[1]!.value).toMatchObject({ exitCode: 92 });
+  expect(wait).toBe('checking');
+  expect(f.markers()).toHaveLength(1);
+  expect(f.rotated()).toBe(false);
+});
+
+it('T994.16 logs helper status and redacts stderr before taking its tail', async () => {
+  const f = guarded(),
+    a = f.task();
+  const secret = randomBytes(410).toString('base64url');
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (opts) => {
+    if (opts.mounts?.length !== 2) return run(opts);
+    return {
+      exitCode: 124,
+      timedOut: true,
+      stdout: '',
+      stderr: `refresh_token="${secret}"\nBearer ${secret}\ndisk error`,
+      durationMs: 0,
+    };
+  });
+  logged.warn.mockClear();
+  const mount = a.mounts[0]!;
+  expect(await credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)).toBe(
+    'checking',
+  );
+  expect(logged.warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      exitCode: 124,
+      timedOut: true,
+      stderr: expect.stringContaining('disk error'),
+    }),
+    expect.stringContaining('marker kept'),
+  );
+  expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(secret.slice(-32));
+});
+
+it.each(['size', 'depth'])(
+  'T994.17 refuses a copy over the %s limit and readmits its owner',
+  async (limit) => {
+    const f = fixture(),
+      a = f.task();
+    const file = join(a.root, '.haive-cred', 'auth.json');
+    const copy = JSON.parse(token(7200));
+    copy.extra = limit === 'size' ? 'x'.repeat(512) : [[[[[0]]]]];
+    writeFileSync(file, JSON.stringify(copy));
+    writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+    const scope = { volume: 'permanent', maxAuthBytes: 512, maxAuthDepth: 4 };
+    logged.error.mockClear();
+    expect(
+      await credentials.drainCodexPublications(
+        scope,
+        a.docker,
+        async () => a.mounts[0]!.source,
+        async () => [],
+      ),
+    ).toBe(true);
+    expect(f.markers()).toEqual([]);
+    expect(logged.error).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'invalid login copy' }),
+      expect.any(String),
+    );
+    await a.dispatch();
+    expect(readFileSync(file, 'utf8') === readFileSync(join(f.login, 'auth.json'), 'utf8')).toBe(
+      true,
+    );
+    expect(readFileSync(file, 'utf8') === JSON.stringify(copy)).toBe(false);
+  },
+);
+
+// Greptile on PR 1795: a size refusal of the live task copy compared the file with itself,
+// so a rotation renamed over it after the stat was deleted and the marker cleared unpublished.
+it('T994a keeps a rotation renamed over an oversized task copy after its size check', async () => {
+  const f = fixture(),
+    a = f.task();
+  const file = join(a.root, '.haive-cred', 'auth.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(token(7200)), extra: 'x'.repeat(512) }));
+  const marker = `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  // The first stat of the task copy measures the oversized file, then a rotation lands.
+  writeFileSync(
+    join(dirname(f.login), 'stat'),
+    `#!/bin/sh
+out=$(PATH="\${PATH#*:}" stat "$@") || exit $?
+case "$*" in *.haive-cred/auth.json*)
+  if [ ! -e "$BASE/stat-rotated" ]; then
+    : > "$BASE/stat-rotated"
+    cp "$BASE/fresh" "$ROOT/.haive-cred/.rotation"
+    mv -f "$ROOT/.haive-cred/.rotation" "$ROOT/.haive-cred/auth.json"
+  fi;;
+esac
+printf '%s\\n' "$out"
+`,
+    { mode: 0o755 },
+  );
+  const scope = { volume: 'permanent', maxAuthBytes: 512, maxAuthDepth: 4 };
+  const drain = () =>
+    credentials.drainCodexPublications(
+      scope,
+      a.docker,
+      async () => a.mounts[0]!.source,
+      async () => [],
+    );
+  await expect(drain()).rejects.toBeInstanceOf(credentials.CodexLoginBusyError);
+  expect(f.markers()).toEqual([marker]);
+  expect(existsSync(file)).toBe(true);
+  await expect(drain()).resolves.toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+});
+
+it('T994.17 bounds Codex login reads and ignores escaped strings at the depth limit', async () => {
+  expect(credentials.CODEX_AUTH_MAX_BYTES).toBe(256 * 1024);
+  expect(credentials.CODEX_AUTH_MAX_DEPTH).toBe(64);
+  const f = fixture(),
+    a = f.task();
+  const raw = JSON.stringify({ ...JSON.parse(token(7200)), extra: '[[["[[[' });
+  writeFileSync(join(a.root, '.haive-cred', 'auth.json'), raw);
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+  const scope = { volume: 'permanent', maxAuthBytes: Buffer.byteLength(raw), maxAuthDepth: 2 };
+  expect(
+    await credentials.drainCodexPublications(
+      scope,
+      a.docker,
+      async () => a.mounts[0]!.source,
+      async () => [],
+    ),
+  ).toBe(true);
+  expect(readFileSync(join(f.login, 'auth.json'), 'utf8') === raw).toBe(true);
+});
+
+it('T994a D1 keeps publication owed when aborted Docker attach returns zero', async () => {
+  const f = fixture(),
+    a = f.task();
+  a.rotate();
+  const marker = `.haive-codex-run-${a.invocationId}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  const run = vi.spyOn(a.docker, 'run').mockImplementation(async () => {
+    deadline.abort();
+    return { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1 };
+  });
+  logged.warn.mockClear();
+  await credentials.releaseCodexClaim(a.mounts[0]!, a.docker, a.invocationId);
+  expect(run.mock.calls[0]?.[0].signal).toBe(deadline.signal);
+  expect(f.markers()).toEqual([marker]);
+  expect(f.rotated()).toBe(false);
+  expect(logged.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ claim: a.invocationId }),
+    expect.stringContaining('publication still owed'),
+  );
+});
+
+it('T994a D2 gives publication a fresh minute after the lock and drain', async () => {
+  const f = guarded(),
+    a = f.task();
+  a.rotate();
+  const deadlines = vi.spyOn(AbortSignal, 'timeout');
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (opts) => {
+    await opts.guardCreate?.(async () => ({
+      exitCode: 0,
+      timedOut: false,
+      stdout: '',
+      stderr: '',
+      durationMs: 1,
+    }));
+    return run(opts);
+  });
+  await credentials.releaseCodexClaim(a.mounts[0]!, a.docker, a.invocationId);
+  const [list, publish] = f.calls;
+  const minute = deadlines.mock.results
+    .filter((_, i) => deadlines.mock.calls[i]![0] === 60_000)
+    .map((result) => result.value);
+  expect(minute).toContain(list!.signal);
+  expect(minute).toContain(publish!.signal);
+  expect(publish!.signal).not.toBe(list!.signal);
+  expect(publish!.timeoutMs).toBe(60_000);
+  expect(f.acquire.mock.calls.at(-1)?.[3]).toBe(publish!.signal);
+  expect(f.rotated()).toBe(true);
+});
+
+it.each(['mirror', 'clear'])(
+  'T994a D2 stops the drain on aborted %s even on exit zero',
+  async (phase) => {
+    const f = fixture(),
+      a = f.task();
+    const marker = `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`;
+    writeFileSync(join(f.login, marker), '');
+    const deadline = new AbortController();
+    const run = a.docker.run;
+    const calls = vi
+      .spyOn(a.docker, 'run')
+      .mockImplementationOnce(run)
+      .mockImplementationOnce(async () => {
+        deadline.abort();
+        return { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 1 };
+      });
+    await expect(
+      credentials.drainCodexPublications(
+        { volume: 'permanent', signal: deadline.signal },
+        a.docker,
+        async () => (phase === 'mirror' ? a.mounts[0]!.source : null),
+        async () => [],
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(calls.mock.calls[1]?.[0].signal).toBe(deadline.signal);
+    expect(f.markers()).toEqual([marker]);
+  },
+);
+
+it.each(['bytes', 'depth'])(
+  'T994a D5 checks the Node %s bound without a shell snapshot',
+  async (limit) => {
+    const f = fixture(),
+      a = f.task();
+    const raw = JSON.stringify({ ...JSON.parse(token(7200)), extra: [[0]] });
+    writeFileSync(join(f.login, 'auth.json'), raw);
+    // Check reads the permanent login directly. The extra byte is whitespace so
+    // even a reader that truncates at the cap would still parse a valid token.
+    const scope = { volume: 'permanent', maxAuthBytes: Buffer.byteLength(raw), maxAuthDepth: 3 };
+    const check = () =>
+      a.docker.run({
+        image: SANDBOX_CORE_IMAGE,
+        mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
+        cmd: [
+          'sh',
+          '-c',
+          credentials.codexCredentialScript('check', '/auth', undefined, '', undefined, scope),
+        ],
+      });
+    expect((await check()).exitCode).toBe(0);
+    if (limit === 'bytes') writeFileSync(join(f.login, 'auth.json'), raw + ' ');
+    else scope.maxAuthDepth = 2;
+    expect((await check()).exitCode).toBe(91);
+  },
+);
+
+it('T994a D5 keeps a rotation newer than the refused publication snapshot', async () => {
+  const f = fixture(),
+    a = f.task();
+  const marker = `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  const file = join(a.root, '.haive-cred', 'auth.json');
+  writeFileSync(file, '{');
+  utimesSync(file, 200, 200);
+  // Rotate after cp -a captured the invalid copy, just before Node reads it.
+  writeFileSync(
+    join(dirname(f.login), 'node'),
+    `#!/bin/sh
+cp "$BASE/fresh" "$ROOT/.haive-cred/auth.json"
+exec ${JSON.stringify(process.execPath)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  const drain = () =>
+    credentials.drainCodexPublications(
+      { volume: 'permanent' },
+      a.docker,
+      async () => a.mounts[0]!.source,
+      async () => [],
+    );
+  await expect(drain()).rejects.toBeInstanceOf(credentials.CodexLoginBusyError);
+  expect(f.markers()).toEqual([marker]);
+  expect(existsSync(file)).toBe(true);
+  expect(f.rotated()).toBe(false);
+  await expect(drain()).resolves.toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
 });

@@ -332,3 +332,93 @@ it.each([0, 93])(
     }
   },
 );
+
+it('T994a D3 pauses the Codex wait when the pause gate takes over', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const job = {
+      ...invokeJob,
+      data: {
+        ...invokeJob.data,
+        codexLoginDeferredAt: Date.now() - 30_000,
+        codexLoginWaitedMs: 60_000,
+      },
+      updateData: vi.fn(),
+    };
+    pauseCheck.mockResolvedValue(true);
+    await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
+    expect(job.updateData).toHaveBeenCalledExactlyOnceWith({
+      ...invokeJob.data,
+      codexLoginWaitedMs: 90_000,
+    });
+    expect(invokeFields()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('T994a D3 clears a wait total left by another gate on admission', async () => {
+  // A job paused by another gate carries only the folded total, with no open stamp.
+  const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
+  const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
+  const data = { ...invokeJob.data, purpose: 'step_summary', spec: {} };
+  const job = {
+    ...invokeJob,
+    data: { ...data, codexLoginWaitedMs: 600_000 },
+    updateData: vi.fn(),
+  };
+  const row = {
+    id: data.invocationId,
+    cliProvider: { name: 'codex', userId: 'owner', authMode: 'subscription', isolateAuth: false },
+    task: { status: 'running', budgetParkedAt: null },
+  };
+  findInvocation.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
+  try {
+    await processor(job, 'tok');
+    expect(job.updateData).toHaveBeenCalledExactlyOnceWith(data);
+  } finally {
+    exists.mockRestore();
+  }
+});
+
+it('T994a D3 clears both parts of the Codex wait on admission', async () => {
+  const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
+  const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
+  const run = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
+    exitCode: 93,
+    stdout: '',
+    stderr: '',
+    durationMs: 1,
+    timedOut: false,
+  });
+  const data = { ...invokeJob.data, purpose: 'step_summary', spec: {} };
+  const job = {
+    ...invokeJob,
+    data: { ...data, codexLoginDeferredAt: Date.now() - 600_000, codexLoginWaitedMs: 600_000 },
+    updateData: vi.fn(),
+  };
+  const row = {
+    id: data.invocationId,
+    cliProvider: { name: 'codex', userId: 'owner', authMode: 'subscription', isolateAuth: false },
+    task: { status: 'running', budgetParkedAt: null },
+  };
+  findInvocation.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
+  try {
+    await processor(job, 'tok');
+    expect(job.updateData).toHaveBeenCalledExactlyOnceWith(data);
+
+    // A new contention gets its own deadline, even after the old one expired.
+    pauseCheck.mockResolvedValue(false);
+    exists.mockResolvedValue(true);
+    findInvocation.mockResolvedValue(row);
+    const retry = { ...job, data: job.updateData.mock.calls[0]![0], moveToDelayed: vi.fn() };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await expect(processor(retry, 'tok')).rejects.toBeInstanceOf(DelayedError);
+    expect(job.updateData).toHaveBeenLastCalledWith({ ...data, codexLoginDeferredAt: Date.now() });
+    expect(retry.moveToDelayed).toHaveBeenCalledWith(Date.now() + 30_000, 'tok');
+  } finally {
+    vi.useRealTimers();
+    run.mockRestore();
+    exists.mockRestore();
+  }
+});
