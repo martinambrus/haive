@@ -433,3 +433,7 @@ runner and reports no capacity if none can be taken. Agent preemption targets on
 invocations. The CLI sweep excludes DDEV on the listing that selects its victims. Cancel
 leaves DDEV to task cleanup, which also guards PR wait, completion and repository cleanup.
 A refused cleanup keeps the runner's access snapshots.
+
+For MySQL and MariaDB the count covers all visible databases except `information_schema`,
+`mysql`, `performance_schema` and `sys`. An import targeting another database with
+`ddev import-db --database=<name>` can leave the default database empty.

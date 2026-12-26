@@ -1840,11 +1840,11 @@ export function buildDdevTableCountCommand(projectDir: string, dbType: string | 
   // it as empty — which the warm-start branch would answer by restoring an older
   // snapshot OVER it. "Provably empty" is the whole basis for that restore being
   // safe, so the probe has to be right about emptiness or it becomes a data-loss
-  // path. MySQL needs no equivalent: there a schema IS the database, so
-  // `database()` already covers everything the project can see.
+  // path. A MySQL schema is a database, but a project can populate another
+  // one on this server with `ddev import-db --database=<name>`.
   return dbType === 'postgres'
     ? `cd ${projectDir} && ddev psql -tAc "${sql}not in ('pg_catalog', 'information_schema')"`
-    : `cd ${projectDir} && ddev mysql -N -B -e "${sql}= database()"`;
+    : `cd ${projectDir} && ddev mysql -N -B -e "${sql}not in ('information_schema', 'mysql', 'performance_schema', 'sys')"`;
 }
 
 /** The table count from a client's stdout, or null when no count can be read.
