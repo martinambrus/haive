@@ -15,6 +15,7 @@ import { getBullRedis, getRedis } from '../redis.js';
 import { owedDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
+import { rethrowRelaunchFailure } from '../sandbox/boot-failure.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
   ensureAppRunnerStarted,
@@ -333,7 +334,7 @@ async function replaceAppRunner(
       port: app.port,
       bootCommand: app.bootCommand,
       installCommand: app.installCommand,
-    });
+    }).catch((err: unknown) => rethrowRelaunchFailure(err, handle.projectDir));
     if (!answered) throw new Error(`The app of task ${taskId} did not answer after its relaunch`);
   }
 }

@@ -31,7 +31,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import { rethrowRelaunchFailure, scrubAppOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -269,7 +269,9 @@ export async function ensureAppRunnerServing(
   handle: AppRunnerHandle,
   app: RecordedApp,
 ): Promise<void> {
-  const answered = await relaunchAppIfDown(ctx, handle, app, { anyStatus: true });
+  const answered = await relaunchAppIfDown(ctx, handle, app, { anyStatus: true }).catch(
+    (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir),
+  );
   throwIfStopped(ctx);
   if (!answered) throw new Error('The app did not answer after relaunch.');
 }

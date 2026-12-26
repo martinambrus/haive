@@ -227,6 +227,21 @@ describe('an app that fails to boot', () => {
       h.launch.mockResolvedValue({ healthy: false, logTail: '' });
     });
 
+    it.each(['install', 'launch'] as const)('keeps project files in %s errors', async (phase) => {
+      h[phase].mockRejectedValueOnce(
+        Object.assign(new Error('exec failed'), {
+          stderr: 'open /repos/u/r/src/main.js:7 from /host/private',
+        }),
+      );
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
+    });
+
+    it('keeps retryable relaunch failures pending', async () => {
+      const error = new RunnerProbeError('app', new Error('no daemon'));
+      h.launch.mockRejectedValueOnce(error);
+      await expect(ensureRuntimeForTask('task')).rejects.toBe(error);
+    });
+
     it.each([true, false])(
       'reports no URL when the app never answers (desktop %s)',
       async (needsDesktop) => {

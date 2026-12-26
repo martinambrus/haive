@@ -68,6 +68,7 @@ const h = vi.hoisted(() => {
     owedAtRemoval: undefined as string | undefined,
     /** The relaunched app never answers. */
     unanswered: false,
+    relaunchFailure: null as Error | null,
   };
   const out = (stdout: string) => ({ stdout, stderr: '' });
   const failed = (stderr: string) => Object.assign(new Error('docker failed'), { stderr });
@@ -248,6 +249,7 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
   ) => {
     h.state.launchStillWanted = ctx.launchStillWanted;
     h.state.calls.push(['relaunchAppIfDown', handle, app]);
+    if (h.state.relaunchFailure) throw h.state.relaunchFailure;
     return !h.state.unanswered;
   },
   ensureDdevWithProgress: async (
@@ -360,6 +362,7 @@ beforeEach(() => {
   h.state.afterBusyCheck.mockReset();
   h.state.owedAtRemoval = undefined;
   h.state.unanswered = false;
+  h.state.relaunchFailure = null;
   h.state.busyStep = undefined;
   h.state.ranSince = undefined;
   h.state.stepStamp = undefined;
@@ -885,6 +888,16 @@ describe('a replacement that did not run', () => {
     await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
     expect(h.state.runners.get(APP)!.bindings).toBe('{}');
     expect(h.state.owed.size).toBe(0);
+  });
+
+  it('keeps project files and hides host paths when a replacement relaunch throws', async () => {
+    appRunner();
+    h.state.relaunchFailure = Object.assign(new Error('exec failed'), {
+      stderr: 'open /repos/' + SUBPATH + '/app.js:7 from /host/private',
+    });
+
+    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('open app.js:7 from [path]');
+    expect(h.state.owed.has(TASK)).toBe(true);
   });
 
   it('keeps its record while the relaunched app does not answer', async () => {
