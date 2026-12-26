@@ -151,8 +151,10 @@ fork point from the latest 01 output and the held task tree, with no fallback to
 Verified Git blobs and executable bits go into a private directory inside the disposable
 runner. The export refuses links, submodules, missing objects and trees over 50,000 entries
 or 512 MiB of file data. The runner uses the task runner's image ID, recorded install and
-launch commands and internal port. It has only loopback networking and no task database
-or checkout mount. An install that needs network access may therefore be inconclusive.
+launch commands and internal port. Installs use the same default bridge as the task runner.
+The replay has no sandbox network, published ports, task database or checkout mount.
+Untracked configuration such as `.env` is absent from the base tree, so apps that need
+it end inconclusive.
 
 Two pairs of responses on the same boots must agree on destination, exact status and a
 digest of specific diagnostic evidence. The failed check and screenshots stay at Gate 2,

@@ -209,8 +209,6 @@ export function replayCreateArgs(input: ReplayCreate) {
     '--init',
     '--name',
     replayName(input.taskId, input.attempt),
-    '--network',
-    'none',
     '--label',
     installLabel(),
     '--label',

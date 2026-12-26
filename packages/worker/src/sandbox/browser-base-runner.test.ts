@@ -17,7 +17,7 @@ const input = {
   expires: 1234,
 };
 const caps = { memoryMb: 3000, cpus: 1, pidsLimit: 200 };
-it('isolates the full task identity, storage, network and desktop', () => {
+it('uses the default bridge without publishing ports or mounting task storage', () => {
   const name = replayName(taskId, attempt);
   expect(name).toBe('haive-replay-' + taskId.replaceAll('-', '') + '-' + attempt);
   expect(name.length).toBeLessThanOrEqual(63);
@@ -33,11 +33,11 @@ it('isolates the full task identity, storage, network and desktop', () => {
       'haive.replay.attempt=' + attempt,
       'haive.runtime.weight.mb=2560',
       input.image,
-      '--network',
-      'none',
     ]),
   );
-  expect(args.join(' ')).not.toMatch(/haive\.(?:ddev|apprunner)|--publish| -p |--mount| -v /);
+  expect(args.join(' ')).not.toMatch(
+    /haive\.(?:ddev|apprunner)|--network|--publish| -p |--mount| -v /,
+  );
 });
 it.each(['reserve', 'create', 'start', 'use', 'close', 'remove', 'success'])(
   'cleans up by immutable id on %s',
