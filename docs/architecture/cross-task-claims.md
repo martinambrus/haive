@@ -167,7 +167,11 @@ NOTHING`), so a later write never changes the outcome.
   managed checkout, a missing, symbolic, unreadable or changed ref, a conflicting local file,
   a failed plan read, a refused projection set-aside or a Git refusal. After a move the waiter
   stays parked until the worker releases its merge claim, restores file ownership, resyncs the
-  project files and verifies every landing again.
+  project files and verifies every landing again. If the recorded base is unavailable, the
+  waiter stays parked. After an interrupted move the worker clears the pin if the base has
+  not moved. Otherwise it retries ownership and project file recovery once per minute per
+  repository, using the original pre-move commit even if the base has advanced again. It
+  clears the pin on success and the waiter resumes once the base contains every landing.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed
