@@ -103,6 +103,15 @@ test('identical inputs skip every build and preserve all dist ctimes', (t) => {
   assert.deepEqual(built, []);
 });
 
+test('a host build that replaced output but left the stamp forces a rebuild', (t) => {
+  const root = fixture(t);
+  const output = join(root, shared, 'dist/js/index.js');
+  writeFileSync(output, 'branch B');
+  assert.deepEqual(run(root), [shared]);
+  assert.equal(readFileSync(output, 'utf8'), 'original');
+  assert.deepEqual(run(root), []);
+});
+
 test('a source edit rebuilds only that module, including an external clone', (t) => {
   const root = fixture(t);
   writeFileSync(join(root, external, 'src/index.ts'), 'modified');

@@ -1,16 +1,18 @@
-// Run from the workspace root. Exit 0 only for a hit. On a miss, give build-libs.sh
+// Run from the workspace root. The check exits 0 only for a hit. On a miss, give build-libs.sh
 // the pre-build digest so edits made while pnpm runs still invalidate the next build.
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-function hashTree(hash, dir) {
+const stampPath = (pkg) => join(pkg, 'dist/.haive-build-inputs');
+
+function hashTree(hash, dir, ignore) {
   for (const name of readdirSync(dir).sort()) {
-    if (name === 'dist' || name === 'node_modules' || name === '.git') continue;
     const path = join(dir, name);
+    if (ignore(path, name)) continue;
     const stat = lstatSync(path);
     if (stat.isDirectory()) {
-      hashTree(hash, path);
+      hashTree(hash, path, ignore);
     } else if (stat.isFile()) {
       const bytes = readFileSync(path);
       hash.update(path).update('\0').update(String(bytes.length)).update('\0').update(bytes);
@@ -22,14 +24,24 @@ function hashTree(hash, dir) {
 }
 
 function readStamp(pkg) {
-  const path = join(pkg, 'dist/.haive-build-inputs');
+  const path = stampPath(pkg);
   if (!lstatSync(path).isFile()) throw new Error(`invalid stamp ${path}`);
-  return readFileSync(path, 'utf8').trim();
+  const stamp = readFileSync(path, 'utf8').trim();
+  if (!/^[a-f0-9]{64} [a-f0-9]{64}$/.test(stamp)) throw new Error(`bad stamp for ${pkg}`);
+  return stamp;
 }
 
-function digest(pkg) {
+// Host builds and Turbo restores can replace dist without removing our stamp.
+function outputDigest(pkg) {
   const hash = createHash('sha256');
-  hashTree(hash, pkg);
+  const stamp = stampPath(pkg);
+  hashTree(hash, join(pkg, 'dist'), (path) => path === stamp);
+  return hash.digest('hex');
+}
+
+function inputDigest(pkg) {
+  const hash = createHash('sha256');
+  hashTree(hash, pkg, (_, name) => ['dist', 'node_modules', '.git'].includes(name));
   const base = 'tsconfig.base.json';
   if (lstatSync(base, { throwIfNoEntry: false })) hash.update(readFileSync(base));
 
@@ -37,26 +49,31 @@ function digest(pkg) {
   const libs = ['packages/database', 'packages/shared', 'packages/web-kit'];
   const dependencies =
     pkg === 'packages/shared' ? ['packages/database'] : libs.includes(pkg) ? [] : libs;
-  for (const dependency of dependencies) {
-    const stamp = readStamp(dependency);
-    if (!/^[a-f0-9]{64}$/.test(stamp)) throw new Error(`bad stamp for ${dependency}`);
-    hash.update(stamp);
-  }
+  for (const dependency of dependencies) hash.update(readStamp(dependency));
   return hash.digest('hex');
 }
 
-const pkg = process.argv[2];
-process.exitCode = 1;
+const [, , pkg, action, inputs] = process.argv;
 try {
-  const current = digest(pkg);
-  let previous;
-  try {
-    previous = readStamp(pkg);
-  } catch {
-    // A missing or unreadable stamp is a cache miss.
+  if (action === '--stamp') {
+    writeFileSync(stampPath(pkg), `${inputs} ${outputDigest(pkg)}\n`, { flag: 'wx' });
+  } else {
+    const current = inputDigest(pkg);
+    let hit = false;
+    try {
+      const [previous, output] = readStamp(pkg).split(' ');
+      hit = previous === current && output === outputDigest(pkg);
+    } catch {
+      // A missing or unreadable stamp is a cache miss.
+    }
+    if (!hit) {
+      process.exitCode = 1;
+      process.stdout.write(current);
+    }
   }
-  if (previous === current) process.exitCode = 0;
-  else process.stdout.write(current);
 } catch (err) {
-  process.stderr.write(`dev-libs: cannot check ${pkg} (${err.message})\n`);
+  process.exitCode = 1;
+  process.stderr.write(
+    `dev-libs: cannot ${action === '--stamp' ? 'stamp' : 'check'} ${pkg} (${err.message})\n`,
+  );
 }

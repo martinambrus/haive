@@ -41,7 +41,7 @@ for pkg do
   echo "dev-libs: build $pkg"
   pnpm --filter "./$pkg" build || { rc=$?; break; }
   if [ -n "$digest" ]; then
-    (set -C; printf '%s\n' "$digest" > "$stamp") || echo "dev-libs: could not stamp $pkg" >&2
+    node "$CHECK" "$pkg" --stamp "$digest" || true
   fi
 done
 
