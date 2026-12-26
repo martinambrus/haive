@@ -81,13 +81,34 @@ const MAX_FRAMES = 8;
 // Matches browser-probe-connect.js. At the cap the last line may be incomplete.
 const BODY_LIMIT = 4000;
 
+// Keep directory and case when comparing citations. A different file with
+// the same basename and line number cannot confirm the tester's failure.
+function frameDigests(text: string) {
+  const frames: string[] = [];
+  const add = (file: string, line: string) =>
+    frames.push(digest(file.replace(/^(?:<root>\/|\/haive\/workdir\/|\.\/)/, '') + ':' + line));
+  for (const match of text.matchAll(
+    /(?<![\w./-])((?:<root>\/)?[\w./-]+\.[a-z\d]+)\s*(?::(\d+)|\((?:line )?(\d+)\)|on line (\d+))/gi,
+  ))
+    add(match[1]!, (match[2] ?? match[3] ?? match[4])!);
+  for (const match of text.matchAll(new RegExp(pythonFrame.source, 'g'))) add(match[1]!, match[2]!);
+  return frames;
+}
+
+export function testerFrame(text: string) {
+  // A named exception must still agree. Only a location used as the
+  // identifier can be confirmed by a later frame.
+  if (exception.test(text) || fatal.test(text)) return undefined;
+  return frameDigests(text)[0];
+}
+
 function diagnosticsFor(probe: Probe, projectDir?: string) {
   const body = probe.bodyText ?? '';
   const lines = [probe.pageTitle, body].join('\n').split(/\r?\n/);
   if (body.length >= BODY_LIMIT) lines.pop();
   const diagnostics: string[] = [];
   let previous = '';
-  let frames = 0;
+  const frames: string[] = [];
   for (const [index, raw] of lines.entries()) {
     const line = (projectDir ? raw.replaceAll(projectDir + '/', '<root>/') : raw)
       .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
@@ -95,21 +116,31 @@ function diagnosticsFor(probe: Probe, projectDir?: string) {
       .replace(/\s+/g, ' ')
       .trim();
     if (!line) continue;
-    const frame = location.test(line) || pythonFrame.test(line);
+    const inBlock = frames.length < MAX_FRAMES;
+    frames.push(...frameDigests(line));
+    // The tester may cite any complete frame. Only the first eight
+    // contribute to the signature.
+    if (!inBlock) continue;
     if (!diagnostics.length) {
       // The first frame can itself contain an error name. Preserve the
       // preceding body message even in that case, never an unrelated title.
-      if (frame && previous) diagnostics.push(previous);
-      if (!frame && !exception.test(line) && !diagnosticStart.test(line)) {
+      if (frames.length && previous) diagnostics.push(previous);
+      if (!frames.length && !exception.test(line) && !diagnosticStart.test(line)) {
         if (index > 0) previous = line;
         continue;
       }
     }
     diagnostics.push(line);
-    if (frame && ++frames === MAX_FRAMES) break;
   }
   // Exclude a trailing page footer, never a line between diagnostics.
-  if (/^footer\b/i.test(diagnostics.at(-1) ?? '')) diagnostics.pop();
+  const last = diagnostics.at(-1) ?? '';
+  if (
+    /^footer\b/i.test(last) &&
+    !frameDigests(last).length &&
+    !diagnosticStart.test(last) &&
+    !exception.test(last)
+  )
+    diagnostics.pop();
   const text = diagnostics.join('\n');
   // A generic HTTP error template or identical empty response proves nothing.
   const python = pythonFrame.exec(text);
@@ -118,7 +149,7 @@ function diagnosticsFor(probe: Probe, projectDir?: string) {
     (fatal.test(text) ? text.match(fatalName)?.[0] : undefined) ??
     text.match(location)?.[0] ??
     (python ? path.basename(python[1]!) + ':' + python[2] : undefined);
-  return { identifier, signature: identifier ? digest(text) : null };
+  return { identifier, signature: identifier ? digest(text) : null, frames };
 }
 
 function digest(text: string) {
@@ -181,9 +212,10 @@ type Sample = {
   identifier: string | null;
   signature: string | null;
   healthy: boolean;
+  frames?: string[];
 };
 type Read = () => Promise<Sample | null>;
-type Request = { url: string; status: number; identifier: string };
+type Request = { url: string; status: number; identifier: string; testerCitation?: string };
 type Decision = { kind: 'reproduced' } | { kind: 'healthy' } | ReturnType<typeof inconclusive>;
 
 export async function comparePairs(
@@ -198,9 +230,14 @@ export async function comparePairs(
     !!s &&
     !s.healthy &&
     s.httpStatus === expected.status &&
+    (!expected.testerCitation || s.frames?.includes(expected.testerCitation)) &&
     !!s.signature &&
     s.signature === first?.signature;
-  if (!matches(first) || !first?.identifier || first.identifier !== expected.identifier)
+  if (
+    !matches(first) ||
+    !first?.identifier ||
+    (!expected.testerCitation && first.identifier !== expected.identifier)
+  )
     return inconclusive('task probe unavailable or original failure not confirmed');
   return boot(async (base) => {
     const a = await base();
@@ -340,11 +377,12 @@ export async function replayFailure(
               page.httpStatus > 599
             )
               return null;
-            const { identifier, signature } = diagnosticsFor(page, handle.projectDir);
+            const { identifier, signature, frames } = diagnosticsFor(page, handle.projectDir);
             return {
               ...page,
               identifier: identifier ? digest(identifier.toLowerCase()) : null,
               signature,
+              frames,
               healthy: page.httpStatus < 300 && !input.isErrorPage(page),
             };
           };

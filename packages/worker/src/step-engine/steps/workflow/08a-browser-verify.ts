@@ -5,6 +5,7 @@ import {
   errorIdentifier,
   replayFailure,
   taskNamesFailure,
+  testerFrame,
   type ReplayOutcome,
 } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
@@ -1393,10 +1394,11 @@ async function applyMcp(
           measured?.observation ?? (url === detected.appUrl ? detected.preparation : undefined);
         // A later tester navigation has no preparation sample. Require a specific
         // identifier in its report and confirm it independently on the task runner.
+        const citation =
+          !original && tester ? [tester.description, tester.evidence].join('\n') : undefined;
         const identifier = original
           ? original.identifier
-          : tester &&
-            errorIdentifier({ bodyText: [tester.description, tester.evidence].join('\n') });
+          : citation && errorIdentifier({ bodyText: citation });
         if (
           detected.appRunnerMode &&
           url &&
@@ -1422,6 +1424,7 @@ async function applyMcp(
                   status,
                   ddevMode: false,
                   identifier,
+                  ...(citation ? { testerCitation: testerFrame(citation) } : {}),
                   isErrorPage: (probe) =>
                     errorPageFailure({ ...probe, pageTitle: probe.pageTitle ?? null }, url) !==
                     null,

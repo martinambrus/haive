@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { TaskCancelledError, StepSupersededError } from '@haive/shared/step';
 import {
   taskNamesFailure,
+  testerFrame,
   resolveBase,
   errorIdentifier,
   errorSignature,
@@ -402,7 +403,12 @@ it('drives the exact installer request on two pinned runners and refuses stale e
             finalUrl: url,
             httpStatus: 503,
             comparison: 1,
-            bodyText: 'DatabaseException: failed in ' + handle.projectDir + '/db.php:5',
+            bodyText:
+              'DatabaseException: failed in ' +
+              handle.projectDir +
+              '/app.php:2\n at ' +
+              handle.projectDir +
+              '/db.php:5',
           }),
       };
     });
@@ -424,13 +430,30 @@ it('drives the exact installer request on two pinned runners and refuses stale e
       fresh: true,
       anyStatus: true,
     });
+    // A later navigation supplied by the tester has no preparation sample.
+    const cite = (file: string) =>
+      replayFailure(
+        ctx,
+        {
+          ...input,
+          identifier: errorIdentifier({ bodyText: file })!,
+          testerCitation: testerFrame(file),
+        },
+        'fedcba98',
+      );
+    expect((await cite('other/db.php:5')).kind).toBe('inconclusive');
+    expect((await cite('db.php:6')).kind).toBe('inconclusive');
+    expect(boot).toHaveBeenCalledOnce();
+    expect((await cite('db.php:5')).kind).toBe('reproduced');
+    expect(boot).toHaveBeenCalledTimes(2);
+    boot.mockClear();
     if (result.kind !== 'reproduced') throw new Error('expected a match');
     expect(await replayFailure(ctx, input, '01234567', result)).toEqual(result);
     snapshot.mockResolvedValue({ 'bootstrap.php': 'two' });
     expect((await replayFailure(ctx, input, '01234567', result)).kind).toBe('inconclusive');
     vi.mocked(fork.resolveForkPoint).mockResolvedValue(null);
     expect((await replayFailure(ctx, input, '01234567')).kind).toBe('inconclusive');
-    expect(boot).toHaveBeenCalledOnce();
+    expect(boot).not.toHaveBeenCalled();
   } finally {
     vi.restoreAllMocks();
     await rm(repoPath, { recursive: true, force: true });

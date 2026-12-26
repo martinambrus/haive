@@ -1224,6 +1224,20 @@ describe('08a automatic repair for a measured environment failure', () => {
     );
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, result);
   });
+  it('passes a later tester navigation citation for confirmation against task frames', async () => {
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    const later = 'http://localhost:3000/later';
+    await apply(eligible(), {
+      ...failed,
+      failures: [{ ...request, requested_page: later, evidence: 'db.php:5' }],
+    });
+    expect(m.replay.mock.calls[0]?.[1]).toMatchObject({
+      url: later,
+      identifier: errorIdentifier({ bodyText: 'db.php:5' }),
+      testerCitation: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
   it('accepts the unmodified read-only navigation fixture', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
