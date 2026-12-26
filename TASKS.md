@@ -1681,7 +1681,7 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 3. Minor, latent: START calls `advanceStep` with no runtime admission precheck (`task-queue.ts` ~:3683). No built-in workflow begins with a `needsRuntime` step, and composer-built run lists were not checked.
 4. Minor: the admission reservation is released when the advance returns (~:4627), before a dispatched agent can call `ddev_restart`. That restart relies on the in-process gate, which proceeds over budget after 8 minutes (`sandbox/runtime-admission.ts` ~:1024-1027).
 
-### T989 · FNF[codex-test-message] · Codex Test message and URL masking edge cases left by PR 1770
+### T989 · FNF[codex-test-message] · Codex Test message and URL masking edge cases left by PR 1770 (+3)
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 after PR 1770 merged (all eight are minor: items 1-5 shape the Test error or URL mask only for output codex and gateways have not been seen to produce, and item 4 over-masks rather than leaks; items 6-8 are PRE-EXISTING wording; owner rule 2026-11-14; resume on a user report of a wrong or unmasked Test message, or a related change in `auth-probe.ts` or `cli-login-secret.ts`) · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4
 
@@ -1693,6 +1693,9 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 6. PRE-EXISTING, minor: an API-key row's failed Test still says "please sign in" (`FRIENDLY_MESSAGES`, ~:115-124, returned by `queues/cli-exec/images.ts`).
 7. PRE-EXISTING, minor: a vendor-address row can lack the exclusion note after a custom-address paste (`packages/api/src/lib/cli-login-secret.ts` ~:54).
 8. PRE-EXISTING, minor: the exclusion check uses `some` across token holders (`cli-login-secret.ts` ~:81-85).
+9. (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIX IN REVIEW as a separate copy PR (TASKS_02), outside the parked bundle.
+10. (TASKS_01 T985 live check) PRE-EXISTING, minor: an API-key row offers "Log in" after a failed Test, beside Test and in the list's Actions menu (`cliLoginOffered`, `packages/web/src/lib/usage-reconnect.ts` ~:104).
+11. (TASKS_01 T985 live check) PRE-EXISTING, minor: a claude API-key row against a gateway that answers 401 reports "auth probe timed out": Claude Code sent 6 requests and ran past the 25 s limit. (TASKS_01's third item, a 401 on an API-key row that says "please sign in", is item 6 above.)
 
 ### T904 · FNF[fork-point-base-commit] · Fork-point readers still depend on refs; custom judging steps read personas from the worktree
 
