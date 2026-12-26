@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   rfbs: [] as EventTarget[],
   post: vi.fn(),
   mailpitUrl: null as string | null,
+  expanded: true,
 }));
 vi.mock('@/components/checkout-session-boundary', () => ({
   CheckoutSessionBoundary: () => null,
@@ -44,9 +45,15 @@ vi.mock('@/lib/api-client', () => ({
   apiWebSocketUrl: (path: string) => `ws://localhost${path}`,
 }));
 vi.mock('@/lib/use-persisted-toggle', () => ({
-  usePersistedToggle: () => [true, vi.fn(), vi.fn()],
+  usePersistedToggle: () => [
+    h.expanded,
+    (next: (open: boolean) => boolean) => {
+      h.expanded = next(h.expanded);
+    },
+    vi.fn(),
+  ],
 }));
-vi.mock('@/lib/use-float-window', () => ({ useFloatWindow: () => ({}) }));
+vi.mock('@/lib/use-float-window', () => ({ useFloatWindow: () => ({ dock: vi.fn() }) }));
 vi.mock('@/lib/use-split-pane', () => ({ useSplitPane: () => ({}) }));
 vi.mock('@/lib/use-keyboard-fullscreen', () => ({
   useKeyboardFullscreen: () => ({ exit: vi.fn() }),
@@ -110,6 +117,7 @@ beforeEach(async () => {
   h.rfbs = [];
   h.post.mockReset();
   h.mailpitUrl = null;
+  h.expanded = true;
   draw();
   for (const effect of h.effects) effect();
   await vi.advanceTimersByTimeAsync(0);
@@ -223,4 +231,48 @@ it('Try again after a failed boot gets a fresh retry budget', async () => {
   const before = h.sockets.length;
   for (let i = 0; i < 10; i += 1) await dropAndWait(1006);
   expect(h.sockets).toHaveLength(before + 10);
+});
+
+const toggleBrowser = async () => {
+  draw();
+  const button = elements(h.tree).find(
+    (el) => Array.isArray(el.props.children) && el.props.children[1] === ' browser',
+  )!;
+  (button.props.onClick as () => void)();
+  draw();
+  for (const effect of h.effects) effect();
+  await vi.advanceTimersByTimeAsync(0);
+};
+
+it('Hide and Show after a failed boot connects once', async () => {
+  await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+
+  await toggleBrowser();
+  expect(h.sockets).toHaveLength(2);
+  await toggleBrowser();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(h.sockets).toHaveLength(3);
+});
+
+it('a failed boot after a failed Open Mailpit says why once', async () => {
+  h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await openMailpit();
+
+  await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+  draw();
+
+  expect(texts().filter((t) => t === 'The app failed to start: web exited')).toHaveLength(1);
+});
+
+it('a new connection drops what an earlier Open Mailpit found', async () => {
+  h.post.mockResolvedValue({ ok: false, unavailable: 'boot-failed', reason: 'web exited' });
+  await openMailpit();
+
+  await dropAndWait(1006);
+  h.rfbs.at(-1)!.dispatchEvent(new Event('connect'));
+  draw();
+
+  expect(texts()).not.toContain('The app failed to start: web exited');
 });

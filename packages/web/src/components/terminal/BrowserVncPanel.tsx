@@ -187,6 +187,7 @@ export function BrowserVncPanelSession({
       rfb.addEventListener('connect', () => {
         connectedRef.current = true;
         retriesRef.current = 0;
+        setMailpitFailure(null);
         setState('connected');
         if (document.fullscreenElement === panelRef.current) rfb.focus({ preventScroll: true });
       });
@@ -198,6 +199,8 @@ export function BrowserVncPanelSession({
           liveDropRef.current = true;
           if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
           retryTimerRef.current = null;
+          // The reason shows once: not under Open Mailpit's line too.
+          setMailpitFailure(null);
           setMessage(closeReason);
           setState('boot-failed');
           return;

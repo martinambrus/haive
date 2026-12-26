@@ -39,7 +39,8 @@ error that says "not now" (a checkout that is not ready, the config store or Red
 still fails the job, which answers `pending`. Any other empty answer means try again. Both panels share one wait (`useTaskAccess`): they give up after 8 retries with no
 progress line, and keep waiting while there is one, starting no new request after 15 minutes. The
 line is read when the retry is due, so a failed job's line has cleared by then. Open Mailpit has no
-wait: the browser panel keeps its reason under the mail catcher line until the next click.
+wait: the browser panel keeps its reason under the mail catcher line until the next click or a new
+connection.
 
 **A desktop that fails to start does not hide the links.** The ensure job logs it and still
 answers the URLs and the database endpoint, with `ok: false`, so the VNC bridge refuses as before.

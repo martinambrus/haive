@@ -7,7 +7,7 @@ import { installBrowserVncWebSocket } from '../src/routes/browser-vnc.js';
 
 const TASK = '11111111-2222-3333-4444-555555555555';
 const REPO = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-const mocks = vi.hoisted(() => ({ wait: vi.fn() }));
+const mocks = vi.hoisted(() => ({ wait: vi.fn(), epoch: null as string | null }));
 
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
@@ -17,7 +17,7 @@ vi.mock('../src/db.js', () => ({
     },
   }),
 }));
-vi.mock('../src/redis.js', () => ({ getRedis: () => ({ get: async () => null }) }));
+vi.mock('../src/redis.js', () => ({ getRedis: () => ({ get: async () => mocks.epoch }) }));
 vi.mock('../src/queues.js', () => ({
   getRuntimeEnsureQueue: () => ({ add: async () => ({ waitUntilFinished: mocks.wait }) }),
   getRuntimeEnsureQueueEvents: () => ({}),
@@ -44,6 +44,7 @@ let server: Server;
 
 beforeEach(async () => {
   mocks.wait.mockReset();
+  mocks.epoch = null;
   server = createServer();
   installBrowserVncWebSocket(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -92,4 +93,12 @@ it('answers 503 when the wait does not finish', async () => {
 it('answers 503 for a result that is not ok and not a failed boot', async () => {
   mocks.wait.mockResolvedValue({ ok: false, mode: 'none', url: null });
   expect(await connect()).toEqual({ status: 503 });
+});
+
+it('refuses a failed boot of a checkout replaced during the wait', async () => {
+  mocks.wait.mockImplementation(async () => {
+    mocks.epoch = 'replaced';
+    return failedBoot('web exited');
+  });
+  expect(await connect()).toEqual({ status: 409 });
 });
