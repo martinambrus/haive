@@ -157,6 +157,7 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
+import { DDEV_RESTORE_OPTIONS } from '../../sandbox/ddev-restore-guidance.js';
 import { owedDatabaseRestore } from '../../repo/database-restore.js';
 import {
   classifyRuntime,
@@ -413,7 +414,7 @@ function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
 }
 
 const RESTORE_RETRY = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, Rebuild DDEV restores the saved database and discards later changes.`;
-const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. Use Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.`;
+const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. ${DDEV_RESTORE_OPTIONS}`;
 
 async function admitCliExecJob(
   db: Database,

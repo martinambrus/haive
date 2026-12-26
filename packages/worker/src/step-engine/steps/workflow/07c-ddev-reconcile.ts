@@ -1,8 +1,9 @@
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { redactCredentialText } from '@haive/shared/credential-scan';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
+import { owedDatabaseRestore } from '../../../repo/database-restore.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { FormSchema } from '@haive/shared';
 import { AdvisedStepError, type StepContext, type StepDefinition } from '../../step-definition.js';
@@ -24,9 +25,11 @@ import {
   ddevMigrateDatabase,
   ddevRegisteredProjectName,
   ddevSafeRename,
+  explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
+import { DDEV_RESTORE_RETRY } from '../../../sandbox/ddev-restore-guidance.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 
 // Reconciles the per-task DDEV runtime with the post-implementation `.ddev/` inputs.
@@ -44,6 +47,10 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 //     so the snapshot is the only rollback), then restart.
 // Gated on 01c having booted + recorded a baseline, so add-ddev tasks (01c skipped,
 // 08/08a fresh-boot the new config) and legacy tasks (no baseline) are left alone.
+
+// The fix-loop predicate receives only the message. Keep this marker ahead of
+// project names, restore output and logs, any of which may look like a hook failure.
+const RENAME_RESTORE_PREFIX = 'Database restore incomplete. ';
 
 type DriftKind = 'none' | 'restart' | 'db-migrate' | 'unsupported';
 
@@ -310,7 +317,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
   //     hook on the `db` service, from `.ddev/scripts/`, hard-failed at round 2 of 5).
   // These are code defects found late, which is exactly what the fix loop is for: hand the log
   // back to the implementer, capped by max_fix_rounds.
-  fixLoopOnError: isDdevAgentFixableFailure,
+  fixLoopOnError: (message) =>
+    !message.startsWith(RENAME_RESTORE_PREFIX) && isDdevAgentFixableFailure(message),
 
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
@@ -422,6 +430,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // on the current .ddev/config.yaml. For the restart path that fresh start already
     // applies the new config, so the `ddevRestart` below becomes an idempotent re-apply.
     const handle = await ensureDdevWithProgress(ctx, repoSubpath);
+    // Retry can find the new name already registered even when ensure could
+    // not restore its database. A restart would hide that failure.
+    const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
+    if (owed !== undefined && !(await explicitlyOmitsDatabase(handle)))
+      throw new Error(
+        'A database restore is still owed. ' +
+          `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +
+          DDEV_RESTORE_RETRY,
+      );
 
     // --- DB migration path (MySQL/MariaDB version or type change) ---
     if (drift.kind === 'db-migrate' && drift.migrateTarget) {
@@ -551,6 +568,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Migrating database to ${drift.migrateTarget}…`,
           (onLine) => ddevMigrateDatabase(handle, drift.migrateTarget!, { onLine }),
         );
+        if (mig.exitCode === 75) {
+          throw new Error('An earlier DDEV operation is still running. Retry after it finishes.');
+        }
         if (mig.exitCode !== 0) {
           const restore = `restore with: ddev snapshot restore ${snapshotName}`;
           const lead =
@@ -600,7 +620,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       : null;
     const configName = configText ? matchYamlField(configText, 'name') : null;
     if (registeredName && configName && registeredName !== configName) {
-      const snapshotName = `haive-pre-rename-${ctx.taskId}`;
+      // Never overwrite the recovery point left by an earlier rename.
+      const snapshotName = `haive-pre-rename-${ctx.taskId}-${randomUUID()}`;
       const renamed = await withDdevProgress(
         ctx,
         `Renaming DDEV project ${registeredName} → ${configName}…`,
@@ -609,13 +630,12 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         { initialLine: 'snapshotting + restarting…' },
       );
       if (renamed.exitCode !== 0) {
-        throw new Error(
-          await ddevFailureMessage(
-            handle,
-            `ddev rename ${registeredName} → ${configName} failed`,
-            renamed.output,
-          ),
+        const message = await ddevFailureMessage(
+          handle,
+          `ddev rename ${registeredName} → ${configName} failed`,
+          renamed.output,
         );
+        throw new Error(renamed.restoreFailed ? RENAME_RESTORE_PREFIX + message : message);
       }
       return {
         action: 'restart',

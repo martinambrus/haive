@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const SECRET = 'sandbox-token-routes-test-secret';
 
-const h = vi.hoisted(() => ({ jobs: [] as unknown[], logged: [] as unknown[] }));
+const h = vi.hoisted(() => ({
+  wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
+  state: vi.fn(),
+  expireWait: false,
+  jobs: [] as unknown[],
+  logged: [] as unknown[],
+}));
 
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
@@ -15,12 +21,22 @@ vi.mock('../src/db.js', () => ({
 }));
 vi.mock('../src/queues.js', () => ({
   getDdevControlQueue: () => ({
-    add: async (_name: string, payload: unknown) => {
+    add: async (name: string, payload: unknown, opts: JobsOptions) => {
+      expect(opts).toEqual({ removeOnComplete: true, removeOnFail: true });
       h.jobs.push(payload);
-      return { waitUntilFinished: async () => ({ ok: true, output: 'ran' }) };
+      const queue = Object.assign(new EventEmitter(), {
+        waitUntilReady: async () => {},
+        toKey: (key: string) => key,
+        backend: { isFinished: async () => [0] },
+      });
+      const job = new Job(queue as never, name, payload, opts, '42');
+      job.getState = h.state;
+      if (!h.expireWait) job.waitUntilFinished = h.wait;
+      return job;
     },
   }),
-  getDdevControlQueueEvents: () => ({}),
+  getDdevControlQueueEvents: () =>
+    Object.assign(new EventEmitter(), { waitUntilReady: async () => {} }),
 }));
 vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/global-kb')>()),
@@ -33,12 +49,15 @@ vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
   resolveGlobalKbEnabled: async () => false,
 }));
 
-import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Job, type JobsOptions } from 'bullmq';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { configService } from '@haive/shared';
 import { signTaskToken, type TaskTokenAudience } from '@haive/shared/task-token';
+import { QUEUE_ADD_WAIT_MS } from '../src/lib/queue-bounded.js';
 import { ragRoutes } from '../src/routes/rag.js';
 import { ddevControlRoutes } from '../src/routes/ddev-control.js';
 import { SANDBOX_BODY_LIMIT_BYTES } from '../src/middleware/sandbox-body-limit.js';
@@ -99,6 +118,8 @@ function bodyOf(bytes: number): string {
 
 beforeEach(() => {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', SECRET);
+  h.state.mockReset();
+  h.expireWait = false;
   h.jobs = [];
   h.logged = [];
   vi.spyOn(configService, 'getBoolean').mockImplementation(
@@ -200,6 +221,88 @@ describe('/rag/search', () => {
 });
 
 describe('/ddev', () => {
+  // Let the installed BullMQ produce the timeout rejection without a Redis server.
+  async function expireWait(action: 'restart' | 'status', state: string) {
+    h.expireWait = true;
+    if (state === 'unreadable') h.state.mockRejectedValueOnce(new Error('state unavailable'));
+    else if (state === 'hung') h.state.mockReturnValueOnce(new Promise<never>(() => {}));
+    else h.state.mockResolvedValueOnce(state);
+    const wait = vi.spyOn(Job.prototype, 'waitUntilFinished');
+    const ttl = action === 'restart' ? 240_000 : 60_000;
+    vi.useFakeTimers();
+    try {
+      const response = post(`/ddev/${action}`, taskToken('ddev'), '{}');
+      await vi.advanceTimersByTimeAsync(ttl);
+      expect(wait).toHaveBeenCalledWith(expect.anything(), ttl);
+      await vi.advanceTimersByTimeAsync(QUEUE_ADD_WAIT_MS);
+      return await response;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it.each(['active', 'waiting', 'delayed'])(
+    'reports a pending restart after the BullMQ wait expires (%s)',
+    async (state) => {
+      const res = await expireWait('restart', state);
+      expect(res.status).toBe(202);
+      expect(await res.json()).toMatchObject({
+        pending: true,
+        output: expect.stringMatching(state === 'active' ? /still running/i : /queued/i),
+      });
+    },
+  );
+
+  it('relays a completed command result with ok false unchanged', async () => {
+    h.wait.mockResolvedValueOnce({ ok: false, output: 'restart refused' });
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: false, output: 'restart refused' });
+  });
+
+  it.each(['unknown', 'completed', 'failed', 'unreadable', 'hung'])(
+    'reports an unknown outcome after the BullMQ wait expires (%s)',
+    async (state) => {
+      const res = await expireWait('restart', state);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/outcome unknown.*check ddev_status/i),
+      });
+    },
+  );
+
+  it('returns the failure reason even when removeOnFail has removed the restart job', async () => {
+    const reason = 'job stalled more than allowable limit';
+    h.wait.mockRejectedValueOnce(new Error(reason));
+    h.state.mockResolvedValueOnce('unknown');
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: reason });
+    expect(h.state).not.toHaveBeenCalled();
+  });
+
+  it('scrubs paths and credentials from a failed restart reason', async () => {
+    const secret = randomBytes(12).toString('hex');
+    const url = new URL('https://example.invalid/repo.git');
+    url.username = 'deploy';
+    url.password = secret;
+    h.wait.mockRejectedValueOnce(
+      new Error(`hook failed in /srv/haive/repos/u/r/.ddev\nclone ${url.href} failed`),
+    );
+    const res = await post('/ddev/restart', taskToken('ddev'), '{}');
+    expect(res.status).toBe(500);
+    const body = JSON.stringify(await res.json());
+    expect(body).not.toContain('/srv/haive/repos');
+    expect(body).not.toContain(secret);
+  });
+
+  it('does not apply the restart fallback to an expired status wait', async () => {
+    const res = await expireWait('status', 'active');
+    expect(h.state).not.toHaveBeenCalled();
+    expect(res.status).toBe(500);
+  });
+
   it.each(DDEV_ACTIONS)(
     'POST /ddev/%s serves a ddev task token for the task it names',
     async (action) => {

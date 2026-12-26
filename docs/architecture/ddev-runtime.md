@@ -187,6 +187,10 @@ orphaned cold boot, then a runner-local `timeout` gives the new command its full
 budget (300 seconds for warm startup, 900 for cold startup/restart), plus ten seconds
 before KILL. The host exec timeout includes both budgets and that grace, so a late lock
 acquisition cannot launch a command with only seconds remaining before its client dies.
+A `utility migrate-database` takes the same lock without waiting. A second attempt exits
+75 and 07c asks for Retry after the active operation finishes. Waiting would let it run
+on a stale migration-marker check. The migration gets 1,800 seconds inside the runner,
+ten more before KILL and a 1,815-second host deadline.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.
@@ -236,8 +240,14 @@ Recovery is the ordinary ENSURE job, with its existing admission and newest snap
 a fresh recovery job ID for each rebuild avoids joining an older ensure that already resolved
 its handle.
 
-**The ddev-control tools answer what happened.** The api relay answers HTTP 200 `{ok, output,
-error?}` for every command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
+**The ddev-control tools answer what happened.** The api waits up to 240 seconds for a restart,
+leaving time for the MCP fetch to receive an answer. A failed restart job answers HTTP 500
+with its reason even after BullMQ removes the job. Only a wait timeout prompts a state check.
+An active restart answers HTTP 202 `{pending: true, output}` saying it is still running, a
+waiting or delayed one says it is queued. Any other state or a failed lookup answers HTTP 200
+with `ok: false`, an unknown outcome and a request to check `ddev_status` before retrying.
+The worker keeps its full lock and execution budgets.
+The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.
 That mapping is `relayResult`, kept as source text (`DDEV_RELAY_RESULT_JS`) that the script embeds and
@@ -362,6 +372,11 @@ document's text alone. A
 quoted value holding ` #` is handed on whole and refused rather than read as the text before it.
 `ddevConfigUnreadable` names what the reader does not model: a first document `yaml` refuses or that is not a map, a key tagged other than `!` or `!!str` (a `!!binary` key decodes to another name in yaml.v3), and a tag other than `!!str`, `!!null` or `!` on `php_version`, `database.type` or `database.version`. When the `.ddev/` hash changed and it gives a reason, 07c plans `unsupported` with that reason instead of a restart.
 
+Before 07c renames a project it verifies a fresh, uniquely named backup in
+`.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
+project creates an empty database. A failed restore fails the step, names the retained
+snapshot and leaves the restore owed. A later rename takes its own backup.
+
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
 MySQL 8.0, the snapshot printed "Failed to snapshot" and exited 0 with no file written, so 07c
@@ -437,13 +452,20 @@ no obligation. The guard covers existing runners. A failed or aborted ensure rem
 the immutable ID it just created, even if a snapshot is owed or the nested daemon
 timed out. The restore remains owed for the next cold boot if it never finished.
 
-On a manual `docker start`, the runner entrypoint removes stale `/run/docker.pid` and
+On `docker start`, the runner entrypoint removes stale `/run/docker.pid` and
 `/run/docker/containerd/containerd.pid` before starting dockerd, keeping a file only while
 `/proc/<pid>/comm` names that daemon. MEASURED on the runner image with the old entrypoint: the
 restarted dockerd got PID 8 again, read 8 from the stale file and refused to start. The name
-check also removes a stale PID that some other process holds at cleanup time. Haive itself
-never runs `docker start` on a runner: ensure refuses an exited runner owed a restore, and
-removes and recreates any other.
+check also removes a stale PID that some other process holds at cleanup time.
+
+Ensure takes runtime admission before resuming an exited runner owed a restore. It checks
+the full task and install ownership, checkout identity, mounts version, workspace label
+and the actual repository volume, target and subpath. It starts only that immutable ID.
+The anonymous Docker volume survives the restart. The same bounded nested `docker info`
+poll as for a new runner precedes ordinary reuse or warm start and empty-database recovery.
+A failed check, cancellation or readiness timeout keeps the runner. Only newly created
+containers belong to startup teardown. An exited runner without an obligation still
+follows cold recovery.
 
 Checkout identity repair and checkout replacement check the database before stopping the
 container, while it can still answer. A refusal keeps the mount in place and blocks the
@@ -495,7 +517,11 @@ or unknown count leaves the attempt pending. With the lock free, zero
 tables allow another restore. A positive count after a recorded start is assumed to mean
 the command finished after the worker died. Haive logs and settles it without replay.
 The count cannot distinguish that success from partial data or application writes after
-a failure whose result was lost. This assumption applies only to a recorded attempt.
+a failure whose result was lost. This assumption applies only to a recorded attempt
+in a surviving runner. Before resuming an exited runner with `docker start`, Haive
+records the restore as owed without `started`, dropping a speculative name. Zero tables
+allow a replay. Any tables keep the restore owed because the runner may have stopped
+mid-restore.
 An access check that settles a restore allows replacement on the same pass. Reconciliation
 reads the obligation after the check so it saves the live database before replacement.
 Automatic removal by ID alone never infers success.

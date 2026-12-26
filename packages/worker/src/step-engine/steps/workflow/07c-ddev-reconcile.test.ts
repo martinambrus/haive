@@ -6,6 +6,8 @@ import path from 'node:path';
 
 const m = vi.hoisted(() => ({
   ensureDdevWithProgress: vi.fn(),
+  owedDatabaseRestore: vi.fn(),
+  explicitlyOmitsDatabase: vi.fn(),
   resolveDdevWorkspace: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
   hashDdevInputs: vi.fn(),
@@ -15,8 +17,13 @@ const m = vi.hoisted(() => ({
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
+  ddevRegisteredProjectName: vi.fn(),
+  ddevSafeRename: vi.fn(),
 }));
 
+vi.mock('../../../repo/database-restore.js', () => ({
+  owedDatabaseRestore: m.owedDatabaseRestore,
+}));
 vi.mock('./_app-runtime.js', () => ({
   ensureDdevWithProgress: m.ensureDdevWithProgress,
   withDdevProgress: (_ctx: unknown, _label: string, run: (onLine: () => void) => unknown) =>
@@ -27,12 +34,15 @@ vi.mock('../onboarding/_helpers.js', () => ({ loadPreviousStepOutput: m.loadPrev
 vi.mock('../_ddev-inputs-hash.js', () => ({ hashDdevInputs: m.hashDdevInputs }));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
+  explicitlyOmitsDatabase: m.explicitlyOmitsDatabase,
   runnerExec: m.runnerExec,
   ddevSnapshot: m.ddevSnapshot,
   ddevSnapshotWritten: m.ddevSnapshotWritten,
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
+  ddevRegisteredProjectName: m.ddevRegisteredProjectName,
+  ddevSafeRename: m.ddevSafeRename,
 }));
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
@@ -709,6 +719,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   beforeEach(() => {
     warn.mockClear();
+    m.ddevRegisteredProjectName.mockReset();
+    m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
@@ -724,6 +736,82 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       },
     });
     m.hashDdevInputs.mockResolvedValue('h1');
+  });
+
+  it.each(['haive-pre-rename-task-1-saved', null])(
+    'refuses Retry after rename while a restore is still owed (%s)',
+    async (snapshot) => {
+      await writeConfig('10.4');
+      m.ddevRegisteredProjectName.mockResolvedValue('app');
+      m.owedDatabaseRestore.mockReset().mockResolvedValueOnce(snapshot);
+
+      const retry = ddevReconcileStep.apply(ctx, {} as never);
+      await expect(retry).rejects.toThrow(/restore is still owed.*\.ddev\/db_snapshots\/.*Retry/i);
+      await expect(retry).rejects.toThrow(
+        /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
+      );
+      if (snapshot) await expect(retry).rejects.toThrow(snapshot);
+      expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.owedDatabaseRestore);
+      expect(m.ddevRestart).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows a restart with a retained obligation when the merged config omits the database', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('app');
+    m.owedDatabaseRestore.mockResolvedValueOnce('saved');
+    m.explicitlyOmitsDatabase.mockResolvedValueOnce(true);
+
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      action: 'restart',
+      reconciled: true,
+    });
+    expect(m.explicitlyOmitsDatabase).toHaveBeenCalledWith({ container: 'c', projectDir: '/r' });
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('shows a rename restore hook failure without routing it back to implementation', async () => {
+    await writeConfig('10.4');
+    const hook = "Task failed: Exec command 'setup' in container/service 'db': exit status 1";
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+    m.ddevSafeRename.mockResolvedValueOnce({
+      exitCode: 1,
+      restoreFailed: true,
+      output: 'Database restore failed (exit 1).\n' + hook,
+    });
+    m.ddevFailureMessage.mockImplementationOnce(
+      async (_handle, head, output) => head + ': ' + output,
+    );
+    const route = ddevReconcileStep.fixLoopOnError as (message: string) => boolean;
+    expect(route(hook)).toBe(true);
+    const error = await ddevReconcileStep.apply(ctx, {} as never).catch((err: Error) => err);
+    if (!(error instanceof Error)) throw new Error('Expected rename to fail');
+    expect(error.message).toContain(hook);
+    expect(route(error.message)).toBe(false);
+  });
+
+  it('reports the restore failure and gives another rename a fresh snapshot name', async () => {
+    await writeConfig('10.4');
+    const names = new Set<string>();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      m.ddevRegisteredProjectName.mockResolvedValueOnce('before');
+      m.ddevSafeRename.mockImplementationOnce(async (_handle, _old, name) => {
+        names.add(name);
+        return {
+          exitCode: 42,
+          restoreFailed: true,
+          output: 'Restore failed. Snapshot in .ddev/db_snapshots/' + name,
+        };
+      });
+      m.ddevFailureMessage.mockImplementationOnce(
+        async (_handle, head, output) => head + ': ' + output,
+      );
+      await expect(ddevReconcileStep.apply(ctx, {} as never)).rejects.toThrow(
+        /rename before → app failed.*Restore failed.*haive-pre-rename-task-1/,
+      );
+    }
+    expect(names.size).toBe(2);
+    expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -825,6 +913,17 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
+  it('reports contention without suggesting a restore over an active migration', async () => {
+    await writeConfig('10.11');
+    m.runnerExec
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
+    await expect(migrate()).rejects.toThrow(/still running.*Retry/);
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
   });
 
   it('records the successful backup before migrating and reuses it on Retry', async () => {

@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   /** The snapshot the database is still owed; undefined when none is. */
   owed: undefined as string | null | undefined,
   started: false,
+  probeOnly: false,
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
@@ -27,13 +28,22 @@ vi.mock('../repo/database-restore.js', () => ({
     h.owed = snapshot;
     h.started = true;
   },
-  recordDatabaseProbeMiss: async () => {},
+  recordDatabaseProbeMiss: async (_db: unknown, taskId: string, snapshot: string) => {
+    expect(taskId).toBe(task);
+    expect(snapshot).toBe(h.owed);
+    h.owed = undefined;
+    h.started = false;
+    h.probeOnly = false;
+  },
   pendingDatabaseRestore: async () =>
-    h.owed === undefined ? undefined : { snapshot: h.owed, started: h.started },
-  owedDatabaseRestore: async () => h.owed,
+    h.owed === undefined
+      ? undefined
+      : { snapshot: h.owed, started: h.started, probeOnly: h.probeOnly },
+  owedDatabaseRestore: async () => (h.probeOnly ? null : h.owed),
   oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
     h.owed = snapshot;
     h.started = false;
+    h.probeOnly = false;
   },
   settleDatabaseRestore: h.settle,
 }));
@@ -42,7 +52,7 @@ vi.mock('./checkout-identity.js', async (original) => {
   return {
     ...actual,
     checkoutIdentity: async () => '1:2',
-    runnerCheckoutMatches: async () => h.checkout,
+    runnerCheckoutMatches: vi.fn(async () => h.checkout),
   };
 });
 vi.mock('node:child_process', async (importOriginal) => {
@@ -89,7 +99,18 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => h.direct }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
+import {
+  configService,
+  ddevRunnerName,
+  INSTALL_LABEL,
+  installId,
+  RUNNER_SUBPATH_LABEL,
+  taskHostPort,
+  SHARED_VOLUME,
+  volumeName,
+} from '@haive/shared';
+import { runnerCheckoutMatches } from './checkout-identity.js';
+import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError } from './ddev-boot-cancellation.js';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
@@ -97,6 +118,7 @@ import {
   ddevExec,
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
+  ddevSafeRename,
   ensureDdevStarted,
   retireDdevRunner,
   restoreExistingDdevDatabase,
@@ -123,6 +145,7 @@ beforeEach(() => {
   h.checkout = true;
   h.owed = undefined;
   h.started = false;
+  h.probeOnly = false;
   h.mounts = undefined;
   h.settle.mockImplementation(async () => {
     h.owed = undefined;
@@ -753,14 +776,227 @@ it('returns a ddevExec failure without running a command after a failed replacem
   expect(h.exec).not.toHaveBeenCalled();
 });
 
-it('keeps a stopped runner with an owed restore without starting it to count', async () => {
+async function renameWithRestoreError(code: number, stderr: string) {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const command = args.at(-1)!;
+    if (command.includes('HAIVE_SNAPSHOT_WRITTEN'))
+      return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+    if (command.includes('ddev snapshot restore saved'))
+      throw Object.assign(new Error('restore failed'), { code, stderr });
+    return docker(bin, args);
+  });
+  const result = await ddevSafeRename(
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'before',
+    'saved',
+    { taskId: task },
+  );
+  expect(ran('ddev start')).toBe(true);
+  expect(ran('ddev snapshot restore saved')).toBe(true);
+  expect(result).toMatchObject({ exitCode: code, restoreFailed: true });
+  expect(result.output).toContain('.ddev/db_snapshots/');
+  expect(result.output).toContain('saved');
+  expect(result.output).toMatch(
+    /Retry restores only into an empty database.*Rebuild DDEV.*discard.*import a database/i,
+  );
+  expect(h.owed).toBe('saved');
+  expect(h.started).toBe(false);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('--cleanup')).toBe(false);
+  return result.output;
+}
+
+it('explains a rename restore failure with a scrubbed tail and keeps the snapshot owed', async () => {
+  const output = await renameWithRestoreError(
+    42,
+    `early output\n${'x'.repeat(1600)}\npassword=privateCredential\nCannot read /private/backup.sql\nDisk full`,
+  );
+  expect(output).toMatch(/restore.*failed.*42/i);
+  expect(output).toContain('Disk full');
+  expect(output).not.toMatch(/early output|privateCredential|\/private/);
+});
+
+it('reports rename restore lock contention separately and keeps the snapshot owed', async () => {
+  const output = await renameWithRestoreError(75, '');
+  expect(output).toMatch(/another DDEV operation is running.*Retry/i);
+  expect(output).not.toMatch(/restore failed/i);
+});
+
+it('keeps the original registration if snapshot exited zero without writing a backup', async () => {
+  const result = await ddevSafeRename(
+    { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'before',
+    'missing',
+    { taskId: task },
+  );
+  expect(result.exitCode).not.toBe(0);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(ran('ddev start')).toBe(false);
+});
+
+function exitedRunner(fault = '') {
+  h.acquire.mockClear();
+  h.checkout = fault !== 'checkout';
   h.presence = 'exited';
+  h.direct = false;
   h.owed = 'saved';
-  counting('0');
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'ps' && fault === 'changed' && h.presence === 'running')
+      return { stdout: `running|replacement-id|${task}` };
+    if (args[0] === 'ps' && fault === 'owner') return { stdout: 'exited|runner-id|progress-other' };
+    if (args[0] === 'inspect' && args.length === 2) {
+      expect(args[1]).toBe('runner-id');
+      return {
+        stdout: JSON.stringify([
+          {
+            Id: 'runner-id',
+            State: { Status: fault === 'dead' ? 'dead' : 'exited' },
+            Config: {
+              Labels: {
+                'haive.task.id': fault === 'task' ? 'progress-other' : task,
+                [INSTALL_LABEL]: fault === 'install' ? installId() + '-other' : installId(),
+                [RUNNER_SUBPATH_LABEL]: fault === 'label' ? 'other' : subpath,
+                [RUNNER_MOUNTS_LABEL]: fault === 'version' ? 'older' : RUNNER_MOUNTS_VERSION,
+              },
+            },
+            HostConfig: {
+              Mounts: [
+                {
+                  Type: 'volume',
+                  Source: volumeName(SHARED_VOLUME.repos),
+                  Target: '/repos/' + subpath,
+                  VolumeOptions: { Subpath: fault === 'mount' ? 'other' : subpath },
+                },
+              ],
+            },
+          },
+        ]),
+      };
+    }
+    if (args[0] === 'start') {
+      if (fault === 'start') throw new Error('docker start failed');
+      h.presence = 'running';
+    }
+    if (args.at(-1) === 'info' && fault === 'timeout') throw new Error('not ready');
+    return docker(bin, args);
+  });
+}
+
+it.each(['0', '4'])(
+  'resumes an exited runner by ID before checking its %s tables',
+  async (tables) => {
+    exitedRunner();
+    counting(tables);
+    await ensureDdevStarted(task, subpath);
+    const calls = h.exec.mock.calls.map(([, args]) => args);
+    expect(calls).toContainEqual(['start', 'runner-id']);
+    expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
+    expect(h.acquire).toHaveBeenCalledWith(task, 'ddev', expect.any(Function), expect.anything());
+    const ready = calls.findIndex((args) => args.at(-1) === 'info');
+    expect(calls[ready]).toEqual(['exec', 'runner-id', 'docker', 'info']);
+    expect(ready).toBeGreaterThan(verbs().indexOf('start'));
+    expect(ready).toBeLessThan(calls.findIndex((args) => args.at(-1).includes('ddev describe')));
+    expect(ran('ddev snapshot restore saved')).toBe(tables === '0');
+    expect(h.owed).toBe(tables === '0' ? undefined : 'saved');
+    expect(verbs()).not.toContain('rm');
+    expect(verbs()).not.toContain('run');
+  },
+);
+
+it.each([false, true])(
+  'keeps only a real restore owed after the runner died with four tables (probeOnly %s)',
+  async (probeOnly) => {
+    exitedRunner();
+    h.started = true;
+    h.probeOnly = probeOnly;
+    counting('4');
+
+    await ensureDdevStarted(task, subpath);
+
+    expect(verbs()).toContain('start');
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(h.started).toBe(false);
+    expect(h.owed).toBe(probeOnly ? undefined : 'saved');
+  },
+);
+
+it('clears the interrupted attempt before starting the runner even if start fails', async () => {
+  exitedRunner('start');
+  h.started = true;
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow();
+  expect(verbs()).toContain('start');
+  expect(h.started).toBe(false);
+  expect(h.owed).toBe('saved');
+});
+
+// The initial listing passes. Each mismatch is in the full inspection by immutable ID.
+it.each(['task', 'install', 'version'])(
+  'refuses a resume with a mismatched %s label',
+  async (fault) => {
+    exitedRunner(fault);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+    expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['inspect', 'runner-id']);
+    expect(verbs()).not.toContain('start');
+    expect(verbs()).not.toContain('rm');
+    expect(h.owed).toBe('saved');
+  },
+);
+
+it.each(['owner', 'label', 'mount', 'checkout', 'dead', 'start', 'timeout', 'changed'])(
+  'keeps an exited runner on %s failure without falling back to replacement',
+  async (fault) => {
+    vi.useFakeTimers();
+    exitedRunner(fault);
+    const failed = expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+      /Rebuild DDEV|collision/,
+    );
+    await vi.runAllTimersAsync();
+    await failed;
+    expect(verbs().includes('start')).toBe(['start', 'timeout', 'changed'].includes(fault));
+    if (fault === 'timeout')
+      expect(h.exec.mock.calls.filter(([, args]) => args.at(-1) === 'info')).toHaveLength(60);
+    expect(verbs()).not.toContain('rm');
+    expect(verbs()).not.toContain('run');
+    expect(h.owed).toBe('saved');
+    expect(h.spawn).not.toHaveBeenCalled();
+  },
+);
+
+it('preserves a retryable probe error during resume', async () => {
+  exitedRunner();
+  const error = new RunnerProbeError('runner-id', new Error('inspect timed out'));
+  vi.mocked(runnerCheckoutMatches).mockRejectedValueOnce(error);
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(error);
+  expect(verbs()).not.toContain('start');
   expect(verbs()).not.toContain('rm');
-  expect(verbs()).not.toContain('run');
-  expect(h.spawn).not.toHaveBeenCalled();
+});
+
+it('explains a start failure and recommends Retry before a destructive rebuild', async () => {
+  exitedRunner('start');
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(
+    /docker start failed.*Retry.*Rebuild DDEV.*later changes/i,
+  );
+});
+
+it('never gives cancellation ownership of the resumed runner', async () => {
+  exitedRunner();
+  const stop = new AbortController();
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    const reply = await docker(bin, args);
+    if (args[0] === 'start') stop.abort();
+    return reply;
+  });
+  await expect(ensureDdevStarted(task, subpath, { signal: stop.signal })).rejects.toBeInstanceOf(
+    DdevBootAbortedError,
+  );
+  expect(verbs()).toContain('start');
+  expect(verbs()).not.toContain('rm');
+  expect(h.owed).toBe('saved');
 });
 
 it('can discard a never-started container left by a port collision', async () => {

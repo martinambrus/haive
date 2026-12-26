@@ -1,4 +1,4 @@
-import { addOrRefuse } from '../lib/queue-bounded.js';
+import { addOrRefuse, boundedAdd } from '../lib/queue-bounded.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
@@ -8,6 +8,8 @@ import {
   type DdevControlPayload,
   type DdevControlResult,
 } from '@haive/shared';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { scrubErrorPaths } from '@haive/shared/logger';
 import { verifyTaskToken } from '@haive/shared/task-token';
 import { HttpError, type AppEnv } from '../context.js';
 import { readOptionalJsonObject } from '../lib/json-object.js';
@@ -25,12 +27,12 @@ export const ddevControlRoutes = new Hono<AppEnv>();
 
 ddevControlRoutes.use('*', sandboxBodyLimit);
 
-/** api-side await budgets. `restart` can trigger a cold-boot recovery in the worker, so
- *  it is generous; status/logs are quick reads. */
+/** Leave room for a pending answer before the MCP fetch's headers deadline
+ *  and abort signal. A restart can spend 1,815s on the exec alone, then recover. */
 const AWAIT_TIMEOUTS: Record<DdevControlPayload['action'], number> = {
   status: 60_000,
   logs: 140_000,
-  restart: 1_200_000,
+  restart: 240_000,
 };
 
 /** Verify the Bearer token (a 'ddev' task token; a RAG token never opens this) and return the
@@ -44,13 +46,15 @@ function taskIdFromBearer(authHeader: string | undefined): string {
   return verified.taskId;
 }
 
+type ControlReply = DdevControlResult | { pending: true; output: string };
+
 /** Enqueue the ddev-control job on the worker and await its result. Gated on the global
  *  kill-switch (defense in depth — the MCP isn't injected when it's off). */
 async function runAction(
   taskId: string,
   action: DdevControlPayload['action'],
   extra: { service?: string; tail?: number } = {},
-): Promise<DdevControlResult> {
+): Promise<ControlReply> {
   const enabled = await configService.getBoolean(CONFIG_KEYS.DDEV_CONTROL_MCP_ENABLED, true);
   if (!enabled) throw new HttpError(403, 'ddev-control is disabled');
   const job = await addOrRefuse(
@@ -62,13 +66,38 @@ async function runAction(
       ),
     'DDEV control',
   );
-  return (await job.waitUntilFinished(
-    getDdevControlQueueEvents(),
-    AWAIT_TIMEOUTS[action],
-  )) as DdevControlResult;
+  try {
+    return (await job.waitUntilFinished(
+      getDdevControlQueueEvents(),
+      AWAIT_TIMEOUTS[action],
+    )) as DdevControlResult;
+  } catch (error) {
+    if (action !== 'restart') throw error;
+    // BullMQ 6 uses a plain Error for both cases. Match its entire wait deadline
+    // for this job. removeOnFail can erase the state before we see a failure.
+    const timeout = `Job wait ${job.name} timed out before finishing, no finish notification arrived after ${AWAIT_TIMEOUTS[action]}ms (id=${job.id})`;
+    if (!(error instanceof Error) || error.message !== timeout)
+      throw new HttpError(500, redactCredentialText(scrubErrorPaths(error)));
+
+    // The api's BullMQ connection waits out a Redis outage, so the lookup needs its own deadline.
+    const state = await boundedAdd(() => job.getState()).catch(() => 'unknown');
+    if (state === 'active' || state === 'waiting' || state === 'delayed') {
+      const status = state === 'active' ? 'still running' : 'queued';
+      return {
+        pending: true,
+        output: `DDEV restart is ${status}. Check ddev_status before retrying.`,
+      };
+    }
+    return {
+      ok: false,
+      error: 'DDEV restart outcome unknown. Check ddev_status before retrying.',
+      output: '',
+    };
+  }
 }
 
-function respond(c: Context<AppEnv>, r: DdevControlResult) {
+function respond(c: Context<AppEnv>, r: ControlReply) {
+  if (!('ok' in r)) return c.json(r, 202);
   return c.json({ ok: r.ok, output: r.output, ...(r.error ? { error: r.error } : {}) });
 }
 
