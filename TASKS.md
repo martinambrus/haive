@@ -1643,7 +1643,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:52Z · last: 
 2. "Plain docker" skips app boot with "Build an environment template" even right after one was built (`packages/worker/src/step-engine/steps/workflow/01a-app-boot.ts` ~:282-302). PRE-EXISTING, minor.
 3. DDEV + MySQL accepts a blank database version on the form, then fails at `01-declare-deps`. PRE-EXISTING, minor. Fix direction: require the version on the form, or default it.
 
-### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+0)
+### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+2)
 
 status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3
 
@@ -1651,14 +1651,18 @@ status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's 
 2. A task editor's user-data volume keeps only 12 hex characters of the task id (`packages/shared/src/constants/index.ts` ~:1036-1040, used at `packages/worker/src/sandbox/ide-runner.ts` ~:199,741), so two tasks can share persisted settings and unsaved buffers. PRE-EXISTING, consequential, lower odds than item 1. Fix direction: verify a label on the volume before mounting it, or name new volumes by the full id (an existing volume must keep working).
 3. The api's prefix check (T998) cannot see a runner whose task row is gone, and it is not atomic with the dial (`packages/api/src/routes/browser-vnc.ts` ~:167,241, `packages/api/src/routes/ide.ts` ~:214,407). PRE-EXISTING, minor (the reaper removes orphans).
 4. The clawker agent name is `task-<8>` (`packages/worker/src/sandbox/container-manager.ts` ~:69). PRE-EXISTING, minor, inert in the shipped image.
+5. (T998 follow-up review, L1) App reach treats a foreign DDEV runner as an error (`packages/worker/src/queues/cli-exec/app-reach.ts` ~:139, strict lookup under one `try` in `resolveAppReach`), so an app-runner task gets no reach while a colliding task holds the DDEV name. Collision only, fails safe. Fix: `discoverTaskRunner` there.
+6. (T998 follow-up review, L2) Editor debug forwards: a collision on the DDEV name throws before the app name is tried (`packages/worker/src/sandbox/ide-runner.ts` ~:604-606). Collision and debug mode only. Fix: `discoverTaskRunner` for both lookups.
 
-### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+0)
+### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+2)
 
 status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
 
 1. `ensureAppServing` discards `relaunchAppIfDown`'s `false` (`packages/worker/src/step-engine/steps/workflow/_app-runtime.ts` ~:251), so an app that never answered still returns a serving URL, and the access ensure (`packages/worker/src/queues/runtime-ensure-queue.ts` ~:138) reports no boot failure. `runtime-access-queue.ts` ~:332-339 does check the same result. PRE-EXISTING, consequential (the panel says the app is up when it is not).
 2. The live DDEV progress line is only ANSI-stripped and cut to 140 characters, with no credential redaction (`_app-runtime.ts` ~:361). PRE-EXISTING; check whether DDEV output can carry a credential there.
 3. Errors from `installInRunner` or the relaunch in `runtime-access-queue.ts` ~:325-339 get no project root, so project files show as `[path]` (the T1004 rewrite covers only the boot summary). PRE-EXISTING, minor.
+4. (T1004 review 2) The app log is cut to 2000 bytes before credential redaction (`packages/worker/src/sandbox/app-runner.ts` ~:607-610), so a cut that removes the key name can leave a secret value unrecognised. PRE-EXISTING (main redacted nothing there), minor.
+5. (T1004 review 2) `redactCredentialText` does not catch `composer config http-basic.<host> <user> <password>` (probed). PRE-EXISTING scanner limit, minor.
 
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
@@ -1668,7 +1672,7 @@ The continuation proves a holder's `landed_commit` is an ancestor of the LOCAL `
 
 ### T998 · fix · DDEV runner names use only the first 8 characters of the task id, so two tasks can share one runner
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:32Z · last: 2026-12-26T14:32Z · (driving on branch `fix/t998-runner-names`, stacked on PR 1779) · was: open · filed: 2026-12-26T15:40Z by TASKS_02@ACTIVIT21 · found: T986 part B driver (codex), name control saved in `.claude/tmp/TASKS02-1226/T986B/naming-control.txt` · kind: fix · priority: P3 · PRE-EXISTING, consequential
+status: review · PR 1786 opened 2026-12-26T15:37Z (one Codex build, one Codex fix round, two Sonnet xhigh reviews) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:32Z · last: 2026-12-26T14:32Z · (driving on branch `fix/t998-runner-names`, stacked on PR 1779) · was: open · filed: 2026-12-26T15:40Z by TASKS_02@ACTIVIT21 · found: T986 part B driver (codex), name control saved in `.claude/tmp/TASKS02-1226/T986B/naming-control.txt` · kind: fix · priority: P3 · PRE-EXISTING, consequential
 
 `ddevRunnerName(taskId)` (`packages/shared/src/constants/index.ts` ~:969) is `containerName(CONTAINER_FAMILY.ddev, taskId.slice(0, 8))`. Two tasks whose ids share their first 8 hex characters (32 bits, so a birthday chance of roughly n²/2³³ over n tasks of one install) resolve to the same runner container. One task's ensure, restore, reaper or Rebuild then acts on the other task's database, and the api dials the same DNS name for both. Check `appRunnerName` and every other per-task container name for the same truncation. Fix direction: name new runners by the full task id, or a longer prefix. Lookups must keep finding a live runner under its old name until it is recreated, since a rename would orphan running runners and their database volumes. Do not add a migration. Add a control that two ids sharing the first 8 characters give two names.
 
