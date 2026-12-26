@@ -221,3 +221,21 @@ it('redacts container logs before cutting a failure message through a credential
   expect(message.includes(secret.slice(-16))).toBe(false);
   expect(message).toContain('boot failed');
 });
+
+it.each(['logs', 'restart', 'container logs'])(
+  'preserves %s diagnostics around a NUL and still redacts credentials',
+  async (command) => {
+    const secret = randomBytes(32).toString('hex');
+    const stdout = 'before\0after\npassword=' + secret + '\nlast line';
+    mock.run.mockResolvedValue({ stdout, stderr: '' });
+    streamExit(0, stdout);
+    const output =
+      command === 'container logs'
+        ? await ddevFailureMessage(handle, 'start failed', 'error')
+        : (await ddevExec(handle, command, command === 'restart' ? { onLine: () => {} } : {}))
+            .output;
+    expect(output).toContain('before[NUL]after');
+    expect(output).toContain('last line');
+    expect(output.includes(secret)).toBe(false);
+  },
+);

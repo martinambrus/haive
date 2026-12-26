@@ -1220,8 +1220,13 @@ export async function ddevDbAccess(taskId: string, engine: string): Promise<Task
   ];
 }
 
+function redactDdevOutput(output: string): string {
+  // A single binary byte would otherwise withhold the entire diagnostic.
+  return redactCredentialText(output.replaceAll('\0', '[NUL]'));
+}
+
 function ddevOutputTail(output: string): string {
-  return redactCredentialText(output).slice(-8000);
+  return redactDdevOutput(output).slice(-8000);
 }
 
 // A password in dbinfo can cause redaction to withhold the entire JSON
@@ -1636,7 +1641,7 @@ export async function ddevContainerFailureLogs(handle: DdevRunnerHandle): Promis
         maxBuffer: 4 * 1024 * 1024,
       }),
     );
-    return budgetContainerLogs(redactCredentialText(stdout + stderr), CONTAINER_LOG_MAX_CHARS);
+    return budgetContainerLogs(redactDdevOutput(stdout + stderr), CONTAINER_LOG_MAX_CHARS);
   } catch {
     return '';
   }
