@@ -1514,7 +1514,7 @@ async function staleHandleNote(handle: DdevRunnerHandle): Promise<string> {
  * describe` answered and ensureDdevStarted started nothing. Any command that reconciles the
  * project can rebuild its images.
  *
- * Applied at the two places a ddev command is actually spawned. `ddevExec` is not the single
+ * Applied wherever a ddev command can rebuild an image. `ddevExec` is not the single
  * funnel it looks like — {@link ddevImportDb} composes its own shell (a pg_restore pipeline)
  * and goes straight to runnerShellStreaming, which is exactly the call site that failed.
  *
@@ -1522,13 +1522,13 @@ async function staleHandleNote(handle: DdevRunnerHandle): Promise<string> {
  * pays a regex that matches nothing. Cannot loop — `run` is the raw spawn, and the repair is
  * idempotent anyway (the second read finds no pin and returns null).
  */
-async function withAptPinRepair(
+async function withAptPinRepair<T extends { exitCode: number; output: string } | null>(
   handle: DdevRunnerHandle,
-  run: () => Promise<{ exitCode: number; output: string }>,
+  run: () => Promise<T>,
   onLine?: (line: string) => void,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<T> {
   const result = await run();
-  if (result.exitCode === 0 || !isDdevAptPinFailure(result.output)) return result;
+  if (!result || result.exitCode === 0 || !isDdevAptPinFailure(result.output)) return result;
   if (!handle.projectDir.startsWith(RUNNER_PROJECT_PREFIX)) return result;
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   const repaired = await repairAptVersionPins(handle.container, repoSubpath, result.output, onLine);
@@ -3387,6 +3387,12 @@ async function restoreWithReceipt(
     started = true;
     signal?.throwIfAborted();
   }
+  async function failedAttempt() {
+    // A speculative miss must never become an obligation on first boot.
+    if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot);
+    else await oweDatabaseRestore(db, taskId, snapshot, renameTables);
+    started = false;
+  }
   let success = false;
   try {
     let result;
@@ -3396,7 +3402,7 @@ async function restoreWithReceipt(
       // A rename already recorded its obligation before starting the new project.
       if (!probeOnly && !rename) await oweDatabaseRestore(db, taskId, snapshot, renameTables);
       const expected = probeOnly ? empty?.owed : snapshot;
-      result = await restoreUnderLock(handle, snapshot, async (pinned) => {
+      const authorize = async (pinned: DdevRunnerHandle) => {
         signal?.throwIfAborted();
         // Only the immediate rename may replace tables created by post-start hooks.
         const tables = rename ? undefined : await countDdevTablesUnknownEngine(pinned, signal);
@@ -3413,6 +3419,13 @@ async function restoreWithReceipt(
           );
         await start();
         return true;
+      };
+      // Each attempt takes a fresh lock and rechecks authorization. Clear the
+      // started receipt before repair so a retry cannot look like a lost success.
+      result = await withAptPinRepair(handle, async () => {
+        const attempt = await restoreUnderLock(handle, snapshot, authorize);
+        if (started && attempt?.exitCode !== 0) await failedAttempt();
+        return attempt;
       });
       if (!result) return null;
     } else {
@@ -3422,12 +3435,7 @@ async function restoreWithReceipt(
     success = result.exitCode === 0;
     return result;
   } finally {
-    if (started && !success) {
-      // Probing a legacy name after a clean, empty listing created no prior
-      // obligation. A miss must not turn a first boot into a failed restore.
-      if (probeOnly) await recordDatabaseProbeMiss(db, taskId, snapshot);
-      else await oweDatabaseRestore(db, taskId, snapshot, renameTables);
-    }
+    if (started && !success) await failedAttempt();
   }
 }
 

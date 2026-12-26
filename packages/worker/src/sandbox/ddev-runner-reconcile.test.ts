@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   locked: vi.fn(),
   stat: vi.fn(),
+  aptPin: false,
   spawn: vi.fn(),
   acquire: vi.fn(),
   down: vi.fn(),
@@ -81,9 +82,12 @@ vi.mock('./runner-mounts.js', async (original) => ({
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
   lstatNoFollow: h.stat,
-  readTextNoFollow: async () => 'ddev_version_constraint: v1.24.0\n',
+  readTextNoFollow: async () =>
+    h.aptPin ? 'RUN apt-get install foo=1.2\n' : 'ddev_version_constraint: v1.24.0\n',
   writeFileNoFollow: vi.fn(),
-  readdirNoFollow: async () => [{ name: 'haive-import-progress-fixture-mysql.gz' }],
+  readdirNoFollow: async () => [
+    { name: h.aptPin ? 'Dockerfile' : 'haive-import-progress-fixture-mysql.gz' },
+  ],
 }));
 vi.mock('../repo/worktree-permissions.js', () => ({
   ensureSandboxWritableTree: vi.fn(async () => {}),
@@ -164,6 +168,7 @@ beforeEach(() => {
   });
   h.settle.mockClear();
   h.down.mockClear();
+  h.aptPin = false;
   h.stat.mockReset().mockResolvedValue(null);
   h.exec.mockClear();
   h.locked.mockReset();
@@ -1377,6 +1382,26 @@ it.each(['settled', 'populated', 'unknown'])(
     expect(h.started).toBe(false);
   },
 );
+
+it('reacquires the lock and authorizes again after apt pin repair', async () => {
+  h.owed = 'saved';
+  h.aptPin = true;
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  let attempts = 0;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore') && ++attempts === 1)
+      throw Object.assign(new Error('build failed'), {
+        code: 1,
+        stderr: "E: Version '1.2' for 'foo' was not found",
+      });
+    return docker(bin, args);
+  });
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(attempts).toBe(2);
+  expect(h.locked).toHaveBeenCalledTimes(2);
+  expect(h.settle).toHaveBeenCalledOnce();
+});
 
 it('holds the real lifecycle flock through authorization and dispatch, refusing EOF', async () => {
   h.owed = 'saved';
