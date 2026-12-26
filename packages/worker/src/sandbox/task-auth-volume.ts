@@ -2057,15 +2057,6 @@ async function retainUnresolvedAuthCopy(
   if (provider === 'codex') {
     const mirrored = await mirrorCodexCredentials(taskVol, runner);
     if (mirrored === false) return true;
-    if (mirrored === 'structural') {
-      warnAuthCopyOnce(
-        taskVol,
-        'non_regular_credential_file',
-        { taskId, provider, retained: false },
-        'auth sync-back refused; structural credential leftover eligible for cleanup',
-      );
-      return false;
-    }
   }
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
@@ -2410,7 +2401,6 @@ export async function syncProviderAuthBack(
     }
     if (provider.name === 'codex') {
       const mirrored = await mirrorCodexCredentials(taskVol, runner);
-      if (mirrored === 'structural') throw new NonRegularVolumeFileError(taskVol, source.relPath);
       if (mirrored === false) {
         if (outcome) outcome.retry = true;
         return false;

@@ -726,7 +726,7 @@ it.each(
     ['root', 'shared'].map((location) => ({ kind, location })),
   ),
 )(
-  'disposes a structural $kind credential at $location when its Codex mirror refuses',
+  'carries root credentials past a structural $kind at $location before disposal',
   async ({ kind, location }) => {
     const f = fixture();
     const dir = f.dirs.get(f.taskVol)!;
@@ -753,10 +753,12 @@ it.each(
     });
     expect(
       logs.warn.mock.calls.filter(([fields]) => fields.reason === 'non_regular_credential_file'),
-    ).toHaveLength(1);
+    ).toHaveLength(location === 'root' ? 1 : 0);
     expect(await f.reap()).toBe(1);
-    expect(f.events).toEqual(['remove']);
-    f.unchanged();
+    expect(f.events).toEqual(location === 'root' ? ['remove'] : ['copy', 'remove']);
+    if (location === 'shared')
+      expect(readFileSync(join(f.dirs.get(f.userVol)!, 'auth.json'), 'utf8')).toContain(f.rotated);
+    else f.unchanged();
   },
 );
 it.each(['docker exit', 'spawn', 'timeout'] as const)(
@@ -919,16 +921,16 @@ it.each(['existence', 'label', 'credential'] as const)(
   },
 );
 
-it('allows disposal of a structurally refused unresolved Codex credential', async () => {
+it('does not treat an unresolved credential link as an empty copy', async () => {
   const f = fixture();
   await deleteLastLedgerProvider(f);
   const path = join(f.dirs.get(f.taskVol)!, 'auth.json');
   rmSync(path);
   symlinkSync(join(f.root, 'absent'), path);
   expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
-    retainTaskCopy: false,
+    retainTaskCopy: true,
   });
-  expect(await f.reap()).toBe(1);
+  expect(await f.reap()).toBe(0);
   f.unchanged();
 });
 
