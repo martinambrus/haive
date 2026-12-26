@@ -136,6 +136,23 @@ describe('common secret shapes beyond key=value', () => {
     expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
   });
 
+  // Greptile on PR 1794: an escaped quote ended the argument, leaving a short prefix.
+  it.each([
+    ['escaped quote', (v: string) => '"ab\\"' + v + '"'],
+    ['joined fragments', (v: string) => "'ab'\"" + v + '"'],
+    ['escaped space', (v: string) => 'ab\\ ' + v],
+  ])('withholds a Composer password written as one shell word with %s', (_, word) => {
+    const line = 'composer config http-basic.repo.test user ' + word(secret());
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it('reads an unterminated quoted Composer argument in linear time', () => {
+    const line = 'composer config http-basic.repo.test user "' + '\\"a'.repeat(50_000);
+    const start = performance.now();
+    redactCredentialText(line);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
   const letters = (bytes: number) => randomBytes(bytes).toString('hex').replace(/\d/g, 'g');
   it.each(['', '; next', ' && next', ' | next', ' \\', ' # comment', ' --global'])(
     'withholds a digit-free Composer password before %j',

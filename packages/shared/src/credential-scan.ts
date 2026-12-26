@@ -87,11 +87,21 @@ function hasComposerHeaderCredential(name: string, value: string): boolean {
   return secretLooking(value);
 }
 
+// One shell word: quoted and bare fragments joined, with backslash escapes. Each alternative
+// starts with a different character, so a word has only one parse.
+const SHELL_WORD = /[ \t]+((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|])+)/y;
+
+function unquoteShellWord(word: string): string {
+  return word.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g, (_, dq, sq, esc) =>
+    dq !== undefined ? dq.replace(/\\([\s\S])/g, '$1') : (sq ?? esc),
+  );
+}
+
 function hasComposerAuth(text: string): boolean {
   for (const match of text.matchAll(COMPOSER_AUTH)) {
     const key = match[1]!.toLowerCase();
     // Consume only consecutive arguments. A quoted user or header may contain spaces.
-    const arg = /[ \t]+(?:"([^"]*)"|'([^']*)'|([^\s"';&|]+))/y;
+    const arg = new RegExp(SHELL_WORD);
     arg.lastIndex = match.index + match[0].length;
     const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
     const headers = key === 'custom-headers';
@@ -100,7 +110,7 @@ function hasComposerAuth(text: string): boolean {
     while (position < limit) {
       const next = arg.exec(text);
       if (!next) break;
-      const word = next[1] ?? next[2] ?? next[3]!;
+      const word = unquoteShellWord(next[1]!);
       if (word.startsWith('-')) continue;
       if (headers) {
         const colon = word.indexOf(':');
