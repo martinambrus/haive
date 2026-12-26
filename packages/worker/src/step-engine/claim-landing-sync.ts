@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { liveClaimHolder } from '@haive/shared';
 import {
   boundedLockWait,
@@ -395,10 +395,18 @@ export async function recoverSupersededLandings(
   taskId?: string,
 ): Promise<string | null> {
   const parks = schema.taskClaimParks;
+  const ended = inArray(schema.tasks.status, ['failed', 'cancelled']);
   const batch = options.recoveryBatchSize ?? LANDING_RECOVERY_BATCH;
+  // Failure can stop polling without superseding the park. Only the background
+  // sweep takes over a waiting pin from an ended task.
+  const eligible = or(
+    eq(parks.state, 'superseded'),
+    taskId ? undefined : and(eq(parks.state, 'waiting'), ended),
+  );
   const rows = await db
     .select({
       id: parks.id,
+      state: parks.state,
       waiterTaskId: parks.waiterTaskId,
       taskStepId: parks.taskStepId,
       resumeState: parks.resumeState,
@@ -406,8 +414,11 @@ export async function recoverSupersededLandings(
     .from(parks)
     .where(
       and(
-        eq(parks.state, 'superseded'),
         sql`${parks.resumeState} ? 'landingMove'`,
+        // A task left behind by repository deletion cannot make progress.
+        sql`exists (select 1 from ${schema.tasks}
+          where ${schema.tasks.id} = ${parks.waiterTaskId}
+            and ${schema.tasks.repositoryId} is not null and ${eligible})`,
         taskId ? eq(parks.waiterTaskId, taskId) : undefined,
       ),
     )
@@ -424,8 +435,12 @@ export async function recoverSupersededLandings(
     try {
       const { landingMove, ...rest } = claimParkEnvelopeSchema.parse(original);
       if (!landingMove) continue;
+      const waiter = and(
+        eq(schema.tasks.id, park.waiterTaskId),
+        park.state === 'waiting' ? ended : undefined,
+      );
       const task = await db.query.tasks.findFirst({
-        where: eq(schema.tasks.id, park.waiterTaskId),
+        where: waiter,
         columns: { repositoryId: true, userId: true },
       });
       const repositoryId = task?.repositoryId;
@@ -436,7 +451,7 @@ export async function recoverSupersededLandings(
       // Record only the park that took the repository cooldown. Commit before
       // recovery so even a failed hand-back moves it behind the other pins.
       const matches = (journal: Record<string, unknown>) =>
-        and(eq(parks.id, park.id), eq(parks.state, 'superseded'), eq(parks.resumeState, journal));
+        and(eq(parks.id, park.id), eq(parks.state, park.state), eq(parks.resumeState, journal));
       const attempted = {
         ...rest,
         landingMove: { ...landingMove, lastAttemptAt: (options.now ?? Date.now)() },
@@ -468,6 +483,15 @@ export async function recoverSupersededLandings(
             // Another poll may have settled this pin since the sweep read it.
             const [owed] = await tx.select({ id: parks.id }).from(parks).where(target);
             if (!owed) return true;
+            // A revival while acquiring the lease gives the waiting park back to its poll.
+            if (
+              park.state === 'waiting' &&
+              !(await tx.query.tasks.findFirst({
+                where: waiter,
+                columns: { id: true },
+              }))
+            )
+              return false;
             await releaseMergeDir(tx, { mergeDir: repoPath, stepId: park.taskStepId });
             const claim = await tx.query.mergeDirClaims.findFirst({
               where: eq(schema.mergeDirClaims.mergeDir, repoPath),
@@ -502,7 +526,7 @@ export async function recoverSupersededLandings(
       held = true;
       logger.warn(
         { parkId: park.id, err: scrubSecret(safeErrorMessage(err), null) },
-        'superseded landing recovery deferred',
+        'claim landing recovery deferred',
       );
     }
   }

@@ -246,7 +246,7 @@ export async function fixture() {
           .then(() => {
             using db = new DatabaseSync(':memory:');
             db.exec(
-              'create table task_claim_parks (id, waiter_task_id, state, resume_state); create table tasks (id, status)',
+              'create table task_claim_parks (id, waiter_task_id, state, resume_state); create table tasks (id, status, repository_id)',
             );
             const parks = fake.rows(table);
             for (const p of parks)
@@ -257,9 +257,10 @@ export async function fixture() {
                 JSON.stringify(p.resumeState ?? null),
               );
             for (const task of fake.rows(schema.tasks))
-              db.prepare('insert into tasks values (?, ?)').run(
+              db.prepare('insert into tasks values (?, ?, ?)').run(
                 String(task.id),
                 String(task.status),
+                task.repositoryId == null ? null : String(task.repositoryId),
               );
             const q = new PgDialect().sqlToQuery(
               sql`select id from task_claim_parks where ${predicate} ${order} ${limit}`,

@@ -159,6 +159,16 @@ it('bounds each sweep and skips journals without pins before taking the batch', 
     id: crypto.randomUUID(),
     taskStepId: crypto.randomUUID(),
   });
+  // Deleting a repository sets tasks.repository_id to null. Such a pin
+  // cannot take a cooldown or get a stamp and would fill every one-row batch.
+  const orphan = crypto.randomUUID();
+  f.fake.insert(schema.tasks, { id: orphan, status: 'failed', repositoryId: null });
+  f.fake.insert(schema.taskClaimParks, {
+    ...park,
+    id: '00000000-0000-0000-0000-000000000000',
+    waiterTaskId: orphan,
+    taskStepId: crypto.randomUUID(),
+  });
   f.handBack.mockClear();
   expect(LANDING_RECOVERY_BATCH).toBe(100);
   const options = { landingFetchIntervalMs: 0, recoveryBatchSize: 1 };
@@ -166,4 +176,45 @@ it('bounds each sweep and skips journals without pins before taking the batch', 
   expect(f.handBack).toHaveBeenCalledOnce();
   await recoverSupersededLandings(f.db, options);
   expect(f.handBack).toHaveBeenCalledTimes(2);
+});
+
+it.each(['failed', 'cancelled'] as const)(
+  'drains a waiting pin only after the task is %s',
+  async (status) => {
+    const f = await fixture();
+    const handBack = vi
+      .spyOn(merge, 'handBackAfterMove')
+      .mockRejectedValueOnce(new Error('interrupted'));
+    await f.poll();
+    const sweep = () => recoverSupersededLandings(f.db, { landingFetchIntervalMs: 0 });
+    await sweep();
+    expect(handBack).toHaveBeenCalledOnce();
+    f.fake.patch(schema.tasks, f.ctx.taskId, { status });
+    await sweep();
+    expect(handBack).toHaveBeenCalledTimes(2);
+    const park = await f.db.query.taskClaimParks.findFirst();
+    expect(park?.state).toBe('waiting');
+    expect(park?.resumeState).not.toHaveProperty('landingMove');
+    expect(await f.db.query.tasks.findFirst()).toMatchObject({ status });
+  },
+);
+
+it('leaves a waiting park to a task revived before the directory lock', async () => {
+  const f = await fixture();
+  const handBack = vi
+    .spyOn(merge, 'handBackAfterMove')
+    .mockRejectedValueOnce(new Error('interrupted'));
+  await f.poll();
+  f.fake.patch(schema.tasks, f.ctx.taskId, { status: 'failed' });
+  const lock = locks.inMergeDirLock;
+  const entered = vi.spyOn(locks, 'inMergeDirLock').mockImplementationOnce((db, dir, work) =>
+    lock(db, dir, (tx) => {
+      f.fake.patch(schema.tasks, f.ctx.taskId, { status: 'running' });
+      return work(tx);
+    }),
+  );
+  await recoverSupersededLandings(f.db);
+  expect(entered).toHaveBeenCalledOnce();
+  expect(handBack).toHaveBeenCalledOnce();
+  expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).toHaveProperty('landingMove');
 });
