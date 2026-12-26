@@ -44,12 +44,10 @@ export function codexHelperLabels(owner?: Owner) {
     : undefined;
 }
 
-// The singleton worker has admitted the run but Docker cannot list it until
-// create returns. A crash clears this bridge, never the durable claim.
-const launching = new Set<string>();
-export function codexCreated(id: string) {
-  launching.delete(id);
-}
+// Docker can report no container both before create and after --rm.
+// Cover the entire interval until publication finishes, including Stop
+// and gaps between sequential steps. A crash leaves the durable claim.
+const heldClaims = new Set<string>();
 
 // A sequential invocation has one billed trace. Admission must happen
 // before its first step or a late defer would replay completed side effects.
@@ -82,7 +80,7 @@ export async function releaseCodexClaim(
   runner: DockerRunner,
   claim: string,
 ) {
-  launching.add(claim);
+  heldClaims.add(claim);
   if (mount.codexLogin?.sequence) return;
   await finishClaim(mount.source, runner, claim, mount.codexLogin);
 }
@@ -102,7 +100,7 @@ async function finishClaim(
   } catch (err) {
     log.warn({ err, volume }, 'failed to inspect Codex volume before mirror');
   } finally {
-    launching.delete(claim);
+    heldClaims.delete(claim);
   }
 }
 
@@ -113,10 +111,10 @@ export async function liveCodexClaims(
   const live = await Promise.all(
     rows.map(async (row) => {
       if (row.endedAt || row.supersededAt) return [];
-      if (launching.has(row.id)) return [row.id];
+      if (heldClaims.has(row.id)) return [row.id];
       // An unavailable daemon is not proof of death. The deadline still applies.
       const containers = await list(row.id);
-      return containers?.length === 0 && !launching.has(row.id) ? [] : [row.id];
+      return containers?.length === 0 && !heldClaims.has(row.id) ? [] : [row.id];
     }),
   );
   return live.flat();
@@ -478,7 +476,8 @@ done
       taskId = match[2]!,
       deadline = match[3]!;
     scope.active ??= await live();
-    if (launching.has(id) || (scope.active.includes(id) && Number(deadline) > Date.now())) continue;
+    if (heldClaims.has(id) || (scope.active.includes(id) && Number(deadline) > Date.now()))
+      continue;
     const volume = await verify(taskId);
     const result = await runner.run({
       image: SANDBOX_CORE_IMAGE,
@@ -645,9 +644,9 @@ export async function withCodexMcpLogin<T>(
   return login.withLock(async (scope) => {
     if (!scope) return execute();
     const claim = login.invocationId;
-    await coreCredentials(runner, volume, scope, login, 'mcp', claim, 0);
-    launching.add(claim);
+    heldClaims.add(claim);
     try {
+      await coreCredentials(runner, volume, scope, login, 'mcp', claim, 0);
       // An add which reports failure can still have consumed the token.
       try {
         return await execute();
@@ -655,7 +654,7 @@ export async function withCodexMcpLogin<T>(
         await coreCredentials(runner, volume, scope, login, 'mirror', claim);
       }
     } finally {
-      launching.delete(claim);
+      heldClaims.delete(claim);
     }
   }, 'mcp');
 }
@@ -678,6 +677,7 @@ export async function refreshCodexCredentials(
     // credential helper. Only the sandbox uid gets the run's environment.
     options.signal?.throwIfAborted();
     attempted = true;
+    if (login) heldClaims.add(claim);
     if (scope && login) {
       const verdict = await coreCredentials(
         runner,
@@ -689,7 +689,6 @@ export async function refreshCodexCredentials(
         timeoutMs,
       );
       reserved = true;
-      launching.add(claim);
       options.signal?.throwIfAborted();
       if (verdict === 'skip' || verdict.startsWith('skip ')) return;
       if (!verdict.startsWith('rotate ')) throw new Error('Codex credential refresh failed');
@@ -719,16 +718,16 @@ export async function refreshCodexCredentials(
     checkCredentialResult(result);
     if (scope && login) await coreCredentials(runner, volume, scope, login, 'mirror', '');
     options.signal?.throwIfAborted();
-    if (login) launching.add(claim);
   };
   if (!login) return refresh();
   try {
     await login.withLock(refresh, 'refresh');
   } catch (error) {
     // Stop can land after the helper rotated or claimed but before Docker
-    // reported success. A deferred attempt never wrote a claim.
+    // reported success. Only a refusal before reservation wrote no claim.
     if (reserved || (attempted && !(error instanceof CodexLoginBusyError)))
       await finishClaim(volume, runner, claim, login);
+    else if (attempted) heldClaims.delete(claim);
     throw error;
   }
 }

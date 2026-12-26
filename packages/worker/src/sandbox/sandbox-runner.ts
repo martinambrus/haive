@@ -1,4 +1,4 @@
-import { codexCreated, releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
+import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
 import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
@@ -598,14 +598,7 @@ export async function runInSandbox(
       stdinInitial: spec.stdinInitial,
       stdinPrompt: spec.stdinPrompt,
       onStdinWritable: spec.onStdinWritable,
-      guardCreate:
-        codexClaim && spec.createFence
-          ? async (create) => {
-              const created = await spec.createFence!(create);
-              if (created?.exitCode === 0) codexCreated(codexClaim!);
-              return created;
-            }
-          : spec.createFence,
+      guardCreate: spec.createFence,
     });
     if (resources && result.cleanup) {
       await runOwnedHook(() => resources.containers.cleaned(result.cleanup!));

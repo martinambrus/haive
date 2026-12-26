@@ -592,3 +592,25 @@ it.each(['refresh', 'mcp'])(
     expect(f.rotated()).toBe(true);
   },
 );
+it('R2.6 keeps a claim live after create when Docker no longer lists the agent', async () => {
+  const f = fixture(),
+    a = f.task();
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    const result = await run(o);
+    if (o.user === 'node') {
+      await o.guardCreate!(async () => result);
+      expect(
+        await credentials.liveCodexClaims(
+          [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+          async () => [],
+        ),
+      ).toEqual([a.invocationId]);
+    }
+    return result;
+  });
+  await runInSandbox(
+    { command: 'codex', args: [], createFence: async (create) => create() },
+    { image: 'test-image', extraMounts: a.mounts, docker: a.docker, invocationId: a.invocationId },
+  );
+});
