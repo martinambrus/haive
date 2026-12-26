@@ -37,7 +37,7 @@ const ctx = {
   taskId: 'task-1',
   logger: {
     info: () => undefined,
-    warn: () => undefined,
+    warn: vi.fn(),
     error: () => undefined,
     debug: () => undefined,
   },
@@ -62,6 +62,38 @@ afterEach(() => {
 });
 
 describe('06a-db-migrate apply', () => {
+  it.each([
+    { exitCode: 1, output: '' },
+    { exitCode: 125, output: '/private/runner password=secret' },
+    { exitCode: 124, output: 'Connected\n' },
+  ])('fails before migration on a Drupal probe fault (exit $exitCode)', async (probe) => {
+    vi.mocked(ddevExec)
+      .mockReset()
+      .mockResolvedValueOnce(probe)
+      .mockResolvedValue({ exitCode: 0, output: '' });
+
+    await expect(
+      dbMigrateStep.apply(ctx, applyArgs(drupalDetect, { runMigration: true })),
+    ).rejects.toThrow(
+      new RegExp(
+        `^Could not check the Drupal database connection in DDEV .*exit ${probe.exitCode}.*Retry.*Skip.*$`,
+      ),
+    );
+    expect(ctx.logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exitCode: probe.exitCode,
+        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
+      }),
+      expect.any(String),
+    );
+    expect(ddevExec).toHaveBeenCalledExactlyOnceWith(
+      ENSURED_HANDLE,
+      DRUSH_PROBE,
+      expect.anything(),
+    );
+    expect(ddevSnapshot).not.toHaveBeenCalled();
+  });
+
   it('skips (not fails) when Drupal has no live DB connection', async () => {
     // Pre-flight probe: uninstalled site -> drush prints an empty db-status.
     vi.mocked(ddevExec).mockReset().mockResolvedValue({ exitCode: 0, output: '' });

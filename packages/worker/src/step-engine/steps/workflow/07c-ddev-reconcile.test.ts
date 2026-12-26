@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   hashDdevInputs: vi.fn(),
   runnerExec: vi.fn(),
   ddevSnapshot: vi.fn(),
+  ddevSnapshotWritten: vi.fn(),
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   runnerExec: m.runnerExec,
   ddevSnapshot: m.ddevSnapshot,
+  ddevSnapshotWritten: m.ddevSnapshotWritten,
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
@@ -538,7 +540,7 @@ describe('appliedBaselineOf', () => {
 });
 
 describe('07c-ddev-reconcile apply: a database migration that fails', () => {
-  const SNAPSHOT = 'haive-pre-migrate-task-1';
+  const SNAPSHOT = 'haive-pre-migrate-task-1-1798300560000';
   const RESTORE = `restore with: ddev snapshot restore ${SNAPSHOT}`;
   const DDEV_OUTPUT =
     '#27 ERROR: process "/bin/bash -c apt-get install -y x" did not complete successfully: exit code: 100';
@@ -566,7 +568,11 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     });
     m.hashDdevInputs.mockResolvedValue('h1');
     m.ensureDdevWithProgress.mockResolvedValue({ container: 'haive-ddev-x', projectDir: '/r' });
-    m.runnerExec.mockResolvedValue({ exitCode: 0, output: '' });
+    m.runnerExec
+      .mockReset()
+      .mockResolvedValue({ exitCode: 0, output: '' })
+      .mockResolvedValueOnce({ exitCode: 0, output: '' })
+      .mockResolvedValueOnce({ exitCode: 0, output: SNAPSHOT + '\n' });
     m.ddevSnapshot.mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: DDEV_OUTPUT });
     m.ddevFailureMessage.mockImplementation(
@@ -683,6 +689,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await rm(workspace, { recursive: true, force: true });
   });
 
+  const warn = vi.fn();
   const ctx = {
     taskId: 'task-1',
     repoPath: '/tmp/r',
@@ -691,7 +698,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
         from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
       }),
     },
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    logger: { info() {}, warn, error() {}, debug() {} },
     throwIfCancelled() {},
   } as never;
   const writeConfig = (version: string) =>
@@ -701,9 +708,13 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     );
 
   beforeEach(() => {
+    warn.mockClear();
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
+    m.ddevSnapshotWritten
+      .mockReset()
+      .mockResolvedValue({ written: true, exitCode: 0, output: 'HAIVE_SNAPSHOT_WRITTEN\n' });
     m.ddevMigrateDatabase.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevRestart.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.resolveDdevWorkspace.mockResolvedValue({ repoSubpath: 'u/r', workspace });
@@ -713,6 +724,142 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       },
     });
     m.hashDdevInputs.mockResolvedValue('h1');
+  });
+
+  it.each([
+    { exitCode: 1, output: '' },
+    { exitCode: 125, output: '/private/runner password=secret' },
+    { exitCode: 124, output: 'HAIVE_MIGRATED\n' },
+  ])('stops on a migration marker probe fault (exit $exitCode)', async (probe) => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce(probe);
+    await expect(
+      ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never),
+    ).rejects.toThrow(/^Could not read the database migration marker in DDEV\. Retry the step\.$/);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exitCode: probe.exitCode,
+        output: probe.exitCode === 125 ? 'content withheld by secret policy.' : probe.output,
+      }),
+      expect.any(String),
+    );
+    expect(m.runnerExec).toHaveBeenCalledOnce();
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  const migrate = () =>
+    ddevReconcileStep.apply(ctx, { formValues: { confirmDbMigration: true } } as never);
+  const backup = 'haive-pre-migrate-task-1-1798300560000';
+  const absent = { exitCode: 0, output: '' };
+
+  it.each([1, 75, 124])('stops before migration on a failed backup (exit %i)', async (exitCode) => {
+    await writeConfig('10.11');
+    m.ddevSnapshot.mockResolvedValueOnce({ exitCode, output: '/private/runner password=secret' });
+    await expect(migrate()).rejects.toThrow(
+      /^Could not back up the DDEV database .*Retry the step\.$/,
+    );
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  // MEASURED on DDEV 1.25.3: a type change (MariaDB running, config naming MySQL) snapshots
+  // with exit 0 and no file.
+  it.each([
+    [false, 0, /^`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated\. Retry/],
+    [null, 125, /^Could not check the DDEV database backup\. Retry the step\.$/],
+  ])(
+    'stops before migration when the snapshot left no file (check %s)',
+    async (written, code, copy) => {
+      await writeConfig('10.11');
+      m.ddevSnapshotWritten.mockResolvedValueOnce({ written, exitCode: code, output: '' });
+      await expect(migrate()).rejects.toThrow(copy);
+      const name = m.ddevSnapshot.mock.calls[0]![1];
+      expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), name);
+      expect(m.runnerExec).toHaveBeenCalledTimes(2);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(m.ddevRestart).not.toHaveBeenCalled();
+      if (written === null) {
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ checkExitCode: 125 }),
+          expect.any(String),
+        );
+      }
+    },
+  );
+
+  it('names the type change when the config switches engines', async () => {
+    await writeFile(
+      path.join(workspace, '.ddev/config.yaml'),
+      'name: app\ndatabase:\n  type: mysql\n  version: "8.0"\n',
+    );
+    m.ddevSnapshotWritten.mockResolvedValueOnce({ written: false, exitCode: 0, output: '' });
+    await expect(migrate()).rejects.toThrow(
+      /names another database type: revert the type change and retry, or skip the step\.$/,
+    );
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(0);
+  });
+
+  it.each([
+    { exitCode: 125, output: backup },
+    { exitCode: 0, output: 'haive-pre-migrate-task-1-123; echo bad' },
+    { exitCode: 0, output: 'haive-pre-migrate-other-1798300560000' },
+  ])('stops on an unreadable or invalid backup marker ($output)', async (probe) => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce(absent).mockResolvedValueOnce(probe);
+    await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('stops when the backup marker cannot be written', async () => {
+    await writeConfig('10.11');
+    m.runnerExec
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ exitCode: 1, output: 'full' });
+    await expect(migrate()).rejects.toThrow(/backup marker.*Retry/);
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
+  it('records the successful backup before migrating and reuses it on Retry', async () => {
+    await writeConfig('10.11');
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'migration interrupted' });
+    m.ddevFailureMessage.mockImplementationOnce(async (_handle, prefix) => prefix);
+    await expect(migrate()).rejects.toThrow(AdvisedStepError);
+    const name = m.ddevSnapshot.mock.calls[0]![1];
+    expect(name).toMatch(/^haive-pre-migrate-task-1-\d{13}$/);
+    expect(m.runnerExec.mock.calls[2]![1]).toContain(name);
+    expect(m.runnerExec.mock.invocationCallOrder[2]).toBeGreaterThan(
+      m.ddevSnapshot.mock.invocationCallOrder[0]!,
+    );
+    expect(m.runnerExec.mock.invocationCallOrder[2]).toBeLessThan(
+      m.ddevMigrateDatabase.mock.invocationCallOrder[0]!,
+    );
+
+    m.runnerExec
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ exitCode: 0, output: name + '\n' });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: name });
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(2);
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('only restarts when a successful probe finds the migration marker', async () => {
+    await writeConfig('10.11');
+    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: 'HAIVE_MIGRATED\n' });
+    m.runnerExec.mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
 
   it.each(["'10.11'", '"10.11"', '10.11 # lts', "'10.11' # lts", '"10.11" # lts'])(

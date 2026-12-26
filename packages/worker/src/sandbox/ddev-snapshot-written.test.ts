@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DDEV_REGISTRY_READ_SCRIPT, ddevSnapshotWrittenScript } from './ddev-runner.js';
+
+// The script runs in the runner's shell. Run it in a real one over the file shapes DDEV leaves.
+describe('ddevSnapshotWrittenScript', () => {
+  let project = '';
+  const name = 'haive-pre-migrate-task-1-1798300560000';
+  const snapshots = () => path.join(project, '.ddev/db_snapshots');
+  const run = () =>
+    execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name)], { encoding: 'utf8' });
+
+  beforeEach(async () => {
+    project = await mkdtemp(path.join(tmpdir(), 'haive snapshot '));
+    await mkdir(snapshots(), { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(project, { recursive: true, force: true });
+  });
+
+  it('finds the file DDEV 1.25.3 writes', async () => {
+    await writeFile(path.join(snapshots(), `${name}-mariadb_11.4.zst`), 'x');
+    expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');
+  });
+
+  it('finds the directory older DDEV wrote', async () => {
+    await mkdir(path.join(snapshots(), name));
+    expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');
+  });
+
+  it.each([
+    ['no snapshot', null, ''],
+    ['an empty file', `${name}-mariadb_11.4.zst`, ''],
+    ['another snapshot only', 'haive-pre-migrate-task-1-1798300569999-mariadb_11.4.zst', 'x'],
+    ['a longer name sharing the prefix', `${name}0-mariadb_11.4.zst`, 'x'],
+  ])('reports nothing for %s', async (_label, file, content) => {
+    if (file) await writeFile(path.join(snapshots(), file), content);
+    expect(run()).toBe('');
+  });
+
+  it('refuses a name the shell would read as syntax', () => {
+    expect(() => ddevSnapshotWrittenScript(project, 'x; id')).toThrow(/Invalid/);
+    expect(() => ddevSnapshotWrittenScript(project, '*')).toThrow(/Invalid/);
+  });
+});
+
+// The registry read runs in the runner's shell too. Only a missing file may read as empty.
+describe('DDEV_REGISTRY_READ_SCRIPT', () => {
+  let home = '';
+  const registry = () => path.join(home, '.ddev/project_list.yaml');
+  const run = () =>
+    spawnSync('sh', ['-c', DDEV_REGISTRY_READ_SCRIPT], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: home },
+    });
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'haive registry '));
+    await mkdir(path.join(home, '.ddev'));
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it('prints the registry', async () => {
+    await writeFile(registry(), 'probe:\n  approot: /var/www/html\n');
+    expect(run()).toMatchObject({ status: 0, stdout: 'probe:\n  approot: /var/www/html\n' });
+  });
+
+  it('reads a missing registry as empty', () => {
+    expect(run()).toMatchObject({ status: 0, stdout: '' });
+  });
+
+  it('fails when the registry exists but cannot be read', async () => {
+    // A directory fails cat for root as well, where a mode bit would not.
+    await mkdir(registry());
+    expect(run().status).not.toBe(0);
+  });
+
+  it('fails on a dangling registry link', async () => {
+    await symlink(path.join(home, 'gone.yaml'), registry());
+    expect(run().status).not.toBe(0);
+  });
+});
