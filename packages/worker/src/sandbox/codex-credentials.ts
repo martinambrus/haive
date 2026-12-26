@@ -1,5 +1,5 @@
 import { logger } from '@haive/shared';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { CLI_AUTH_PROBE_UNKNOWN, CliAuthRetryableError } from './cli-auth-errors.js';
 import {
   DEFAULT_RUN_TIMEOUT_MS,
@@ -527,10 +527,11 @@ done
     // Only a definite verdict on the copy clears the marker. A Docker, disk or database fault
     // keeps it owed: clearing it would admit the next run on the spent refresh token.
     let reason: string;
+    let result: DockerRunResult | undefined;
     try {
       const volume = await verify(taskId);
       if (volume) {
-        const result = await runner.run({
+        result = await runner.run({
           ...helper,
           guardCreate: scope.guard?.(taskId, scope.signal),
           mounts: credentialMounts(volume, '/auth', scope),
@@ -555,7 +556,7 @@ done
       // verify's own refusal: the copy's provider row is gone or changed, or its history is refused.
       if (!(err instanceof CliAuthRetryableError) || err.code !== CLI_AUTH_PROBE_UNKNOWN) {
         log.warn(
-          { taskId, invocationId: id, err: safeErrorMessage(err) },
+          { taskId, invocationId: id, err, ...(result && helperDiagnostics(result)) },
           'Codex login publication failed; marker kept',
         );
         busy = true;
@@ -564,8 +565,9 @@ done
       reason = 'verification refused';
     }
     // Only the verified mirror may repair task bytes. This helper touches the marker alone.
+    result = undefined;
     try {
-      const cleared = await runner.run({
+      result = await runner.run({
         ...helper,
         guardCreate: scope.guard?.(undefined, scope.signal),
         mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
@@ -575,11 +577,14 @@ done
           lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
         ],
       });
-      checkCredentialResult(cleared);
+      checkCredentialResult(result);
     } catch (err) {
       scope.signal?.throwIfAborted();
       if (!(err instanceof CodexLoginBusyError))
-        log.warn({ taskId, invocationId: id, err }, 'Codex marker removal failed; marker kept');
+        log.warn(
+          { taskId, invocationId: id, err, ...(result && helperDiagnostics(result)) },
+          'Codex marker removal failed; marker kept',
+        );
       busy = true;
       continue;
     }
@@ -692,6 +697,18 @@ async function coreCredentials(
   if (mode !== 'mirror') scope.signal?.throwIfAborted();
   checkCredentialResult(result);
   return result.stdout.trim();
+}
+
+function helperDiagnostics(result: DockerRunResult) {
+  return {
+    exitCode: result.exitCode,
+    timedOut: result.timedOut,
+    // Redact before slicing so a long value cannot lose its key. Withhold
+    // bearer values and bare JWTs even outside an authorization header.
+    stderr: redactCredentialText(result.stderr)
+      .replace(/\bBearer[ \t]+\S+|(?<![\w-])[\w-]{8,}\.[\w-]+\.[\w-]+/gi, '[redacted]')
+      .slice(-500),
+  };
 }
 
 function checkCredentialResult(result: DockerRunResult) {
@@ -835,9 +852,7 @@ export async function ensureCodexCredentials(
     log.warn(
       {
         volume,
-        exitCode: result.exitCode,
-        stderr: result.stderr.slice(-500),
-        timedOut: result.timedOut,
+        ...helperDiagnostics(result),
       },
       'failed to prepare Codex credentials',
     );
@@ -875,9 +890,7 @@ export async function mirrorCodexCredentials(
       log.warn(
         {
           volume,
-          exitCode: result.exitCode,
-          stderr: result.stderr.slice(-500),
-          timedOut: result.timedOut,
+          ...helperDiagnostics(result),
         },
         'failed to mirror Codex credentials',
       );

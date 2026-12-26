@@ -1018,3 +1018,35 @@ exec ${tool === 'node' ? JSON.stringify(process.execPath) : '/usr/bin/flock'} "$
   expect(f.markers()).toHaveLength(1);
   expect(f.rotated()).toBe(false);
 });
+
+it('T994.16 logs helper status and redacts stderr before taking its tail', async () => {
+  const f = guarded(),
+    a = f.task();
+  const secret = randomBytes(410).toString('base64url');
+  writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`), '');
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (opts) => {
+    if (opts.mounts?.length !== 2) return run(opts);
+    return {
+      exitCode: 124,
+      timedOut: true,
+      stdout: '',
+      stderr: `refresh_token="${secret}"\nBearer ${secret}\ndisk error`,
+      durationMs: 0,
+    };
+  });
+  logged.warn.mockClear();
+  const mount = a.mounts[0]!;
+  expect(await credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)).toBe(
+    'checking',
+  );
+  expect(logged.warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      exitCode: 124,
+      timedOut: true,
+      stderr: expect.stringContaining('disk error'),
+    }),
+    expect.stringContaining('marker kept'),
+  );
+  expect(JSON.stringify(logged.warn.mock.calls)).not.toContain(secret.slice(-32));
+});
