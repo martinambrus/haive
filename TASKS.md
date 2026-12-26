@@ -4757,7 +4757,7 @@ All low unless marked.
   - Empty report reads "0 of 0 tasks ran a test command · 0 not run · 0 execution not recorded"; show a dash. NIT.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
-### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+26)
+### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+28)
 
 status: open · items 9-18 MERGED 2026-12-26T19:36Z as #1795 (`5060cb21e`; T994a; two Sonnet xhigh reviews, Greptile's identity finding fixed before merge; install: worker restart) · next: items 19 and 6 (terminal logins) after T1005 merges, since both edit `terminal-container.ts`; items 28 and 29 open · last: 2026-12-26T19:36Z · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
 
@@ -4795,6 +4795,8 @@ status: open · items 9-18 MERGED 2026-12-26T19:36Z as #1795 (`5060cb21e`; T994a
 27. (same) Teardown sync-back can bypass the publication size and depth bounds (`task-auth-volume.ts` ~:2706-2737). PRE-EXISTING, minor.
 28. (TASKS_01's T957 U4 review, 2026-12-26) Grok and Gemini step summaries skip MCP resolution and load whatever the task copy holds (`packages/worker/src/queues/cli-exec/exec-core.ts` ~:539-566). PRE-EXISTING, minor.
 29. (same) Grok and Gemini sibling runs share one task-copy MCP config, so a sibling with another tool profile can change a run's servers between that run's preparation and its boot (`packages/worker/src/sandbox/task-auth-volume.ts` ~:1699-1747, ~:1843-1950). PRE-EXISTING, consequential when mixed-profile runs overlap (frequency unmeasured). Fix direction: per-run inventories, as U4 does for Codex.
+30. (TASKS_01's T957 U4 review 3, 2026-12-26) The prompt lists url and sse project MCP servers that Codex and Grok drop when they register their MCP configuration (`packages/worker/src/sandbox/mcp-surface.ts` ~:506-535, `mcp-config.ts` ~:608), so the agent is told about tools it does not have. PRE-EXISTING, minor.
+31. (same) A failed Grok `mcp add` of ANY server makes a custom or integrations run refuse, not only a failed add of the required server (`packages/worker/src/queues/cli-exec/resolvers.ts` ~:669-686, `requireWritten` over every failed name). PRE-EXISTING, minor.
 
 ## Done
 
