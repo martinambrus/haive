@@ -171,6 +171,27 @@ describe('browser base reproduction', () => {
       reason: 'base replay is not available for DDEV projects yet',
     });
   });
+  it('keeps only the error class and a bounded, redacted receiver diagnostic', async () => {
+    const { randomBytes } = await import('node:crypto');
+    const { ReplayTransferError } = await import('../../../sandbox/browser-base-runner.js');
+    const secret = randomBytes(24).toString('hex');
+    const signal = new AbortController().signal;
+    const failure = await withReplayDeadline(signal, async () => {
+      throw new TypeError(secret);
+    });
+    expect(failure).toMatchObject({ kind: 'inconclusive', errorClass: 'TypeError' });
+    expect(JSON.stringify(failure)).not.toContain(secret);
+    const transfer = await withReplayDeadline(signal, async () => {
+      throw new ReplayTransferError('ENOSPC\nPASSWORD=' + secret + '\n' + 'x'.repeat(2048));
+    });
+    expect(transfer).toMatchObject({
+      kind: 'inconclusive',
+      errorClass: 'ReplayTransferError',
+      receiverStderr: expect.stringContaining('ENOSPC'),
+    });
+    expect(JSON.stringify(transfer)).not.toContain(secret);
+    expect(JSON.stringify(transfer).length).toBeLessThan(800);
+  });
   it('bounds a stuck probe and propagates cancellation and supersession', async () => {
     vi.useFakeTimers();
     try {

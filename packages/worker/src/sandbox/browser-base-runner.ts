@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { installLabel, logger, RUNNER_SUBPATH_LABEL, APP_RUNNER_LABEL } from '@haive/shared';
 import { exportReplayTree, type SnapshotOptions } from '../repo/committed-snapshot.js';
+import { scrubBootOutput } from './boot-failure.js';
 import { whileRunnerBusy } from './runner-activity.js';
 import { taskRunnerId } from './runner-probe.js';
 import {
@@ -17,6 +18,13 @@ import { tryReserveReplay } from './runtime-admission.js';
 
 const exec = promisify(execFile);
 export class ReplayUnavailable extends Error {}
+export class ReplayTransferError extends ReplayUnavailable {
+  readonly receiverStderr: string;
+  constructor(stderr: string) {
+    super('base tree transfer failed');
+    this.receiverStderr = scrubBootOutput(stderr).trim().slice(0, 512);
+  }
+}
 type ReplayInput = Omit<Parameters<typeof createReplayApp>[0], 'caps' | 'weightMb'>;
 type Pinned = AppRunnerHandle & { pinnedId: string; signal: AbortSignal };
 
@@ -138,15 +146,24 @@ export function populateReplay(handle: Pinned, sha: string, opts: SnapshotOption
         '/opt/browser/browser-replay-tree.cjs',
         handle.projectDir,
       ],
-      { signal, stdio: ['pipe', 'ignore', 'ignore'] },
+      { signal, stdio: ['pipe', 'ignore', 'pipe'] },
     );
+    // Drain even after the cap. Scrub before the smaller display cut.
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
+    });
     const done = once(child, 'close').then(([code]) => {
-      if (code !== 0) throw new Error('Replay export failed');
+      if (code !== 0) throw new ReplayTransferError(stderr);
     });
     const write = (data: Buffer) =>
       new Promise<void>((resolve, reject) =>
-        child.stdin.write(data, (err) => (err ? reject(err) : resolve())),
+        child.stdin.write(data, (err) =>
+          err ? void done.then(() => reject(err), reject) : resolve(),
+        ),
       );
+    // The receiver may exit before a write completes. Prefer its diagnostic
+    // over a broken pipe from the sender.
     child.stdin.on('error', () => child.kill());
     try {
       await Promise.all([

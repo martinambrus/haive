@@ -36,6 +36,8 @@ async function receive() {
   }
   if (header.length || remaining) throw new Error('Incomplete replay tree');
 }
-receive().catch(() => {
+receive().catch((error) => {
+  // Never echo a file name or the rejected entry.
+  process.stderr.write('Replay receiver failed (' + (error.code || error.name) + ')\n');
   process.exitCode = 1;
 });

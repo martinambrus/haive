@@ -1201,6 +1201,29 @@ describe('08a automatic repair for a measured environment failure', () => {
     });
     expect(repair(out)).not.toBeNull();
   });
+  it('logs the reason, class and scrubbed receiver diagnostic only outside the task event', async () => {
+    const claim = { attempt: 'deadbeef' };
+    const result = { kind: 'inconclusive', reason: 'base unavailable' };
+    const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
+    warn.mockClear();
+    m.claim.mockResolvedValueOnce(claim as never);
+    m.finish.mockClear();
+    m.replay.mockResolvedValueOnce({
+      ...result,
+      errorClass: 'ReplayTransferError',
+      receiverStderr: 'ENOSPC',
+    });
+    await apply(eligible(), { ...failed, failures: [request] });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: result.reason,
+        errorClass: 'ReplayTransferError',
+        receiverStderr: 'ENOSPC',
+      }),
+      expect.any(String),
+    );
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, result);
+  });
   it('accepts the unmodified read-only navigation fixture', async () => {
     m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
     m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });

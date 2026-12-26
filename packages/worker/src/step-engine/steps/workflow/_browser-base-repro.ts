@@ -18,6 +18,7 @@ import {
 import {
   pinPrimary,
   populateReplay,
+  ReplayTransferError,
   ReplayUnavailable,
   withBaseRunner,
 } from '../../../sandbox/browser-base-runner.js';
@@ -180,11 +181,14 @@ export async function comparePairs(
   });
 }
 
+// Diagnostic fields live only until the 08a log boundary.
+export type ReplayOutcome = ReplayResult & { errorClass?: string; receiverStderr?: string };
+
 export async function withReplayDeadline(
   signal: AbortSignal,
   run: (signal: AbortSignal) => Promise<ReplayResult>,
   ms = REPLAY_MS,
-): Promise<ReplayResult> {
+): Promise<ReplayOutcome> {
   const deadline = new AbortController();
   const combined = AbortSignal.any([signal, deadline.signal]);
   const timer = setTimeout(() => deadline.abort(), ms);
@@ -198,14 +202,17 @@ export async function withReplayDeadline(
     if (error instanceof StepSupersededError) throw error;
     if (signal.aborted)
       throw signal.reason instanceof StepSupersededError ? signal.reason : new TaskCancelledError();
-    if (deadline.signal.aborted) return inconclusive('base replay deadline exceeded');
+    const failed = (reason: string) => ({
+      ...inconclusive(reason),
+      errorClass: error instanceof Error ? error.constructor.name : typeof error,
+      ...(error instanceof ReplayTransferError ? { receiverStderr: error.receiverStderr } : {}),
+    });
+    if (deadline.signal.aborted) return failed('base replay deadline exceeded');
     if (error instanceof TaskCancelledError) throw error;
-    if (error instanceof ReplayUnavailable) return inconclusive(error.message);
+    if (error instanceof ReplayUnavailable) return failed(error.message);
     if (error instanceof CommittedSnapshotError)
-      return inconclusive(
-        'base export refused: ' + (error.refusal?.code ?? 'symlink or submodule'),
-      );
-    return inconclusive('base unavailable, boot failed or probe incompatible');
+      return failed('base export refused: ' + (error.refusal?.code ?? 'symlink or submodule'));
+    return failed('base unavailable, boot failed or probe incompatible');
   } finally {
     clearTimeout(timer);
     combined.removeEventListener('abort', stop);
@@ -252,7 +259,7 @@ export async function replayFailure(
   attempt: string,
   previous?: Reproduction,
   timeoutMs = REPLAY_MS,
-): Promise<ReplayResult> {
+): Promise<ReplayOutcome> {
   const ddev = inconclusive('base replay is not available for DDEV projects yet');
   if (input.ddevMode) return ddev;
   const expires = Date.now() + timeoutMs;

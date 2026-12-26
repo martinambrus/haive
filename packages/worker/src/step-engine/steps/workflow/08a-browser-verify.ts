@@ -1,7 +1,12 @@
 import { extractReport, type BrowserReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
-import { claimReplay, finishReplay, type ReplayResult } from './_browser-base-claim.js';
-import { errorIdentifier, replayFailure, taskNamesFailure } from './_browser-base-repro.js';
+import { claimReplay, finishReplay, type ReplayClaim } from './_browser-base-claim.js';
+import {
+  errorIdentifier,
+  replayFailure,
+  taskNamesFailure,
+  type ReplayOutcome,
+} from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
@@ -93,6 +98,17 @@ const claimChanges = new WeakMap<object, string>();
 
 function roleForIteration(iteration: number): string {
   return iteration % 2 === 0 ? ROLE_TESTER : ROLE_FIXER;
+}
+
+async function recordReplay(ctx: StepContext, claim: ReplayClaim, result: ReplayOutcome) {
+  if (result.kind === 'inconclusive') {
+    const { reason, errorClass = null, receiverStderr } = result;
+    ctx.logger.warn(
+      { taskId: ctx.taskId, attempt: claim.attempt, reason, errorClass, receiverStderr },
+      '08a base replay inconclusive',
+    );
+    if (!claim.previous) await finishReplay(ctx, claim, { kind: 'inconclusive', reason });
+  } else if (!claim.previous) await finishReplay(ctx, claim, result);
 }
 
 interface BrowserVerifyDetect {
@@ -1262,7 +1278,7 @@ async function applyMcp(
   if (!verdict) {
     const claim = await claimReplay(ctx, args.iteration);
     if (claim)
-      await finishReplay(ctx, claim, { kind: 'inconclusive', reason: 'unparseable tester report' });
+      await recordReplay(ctx, claim, { kind: 'inconclusive', reason: 'unparseable tester report' });
     ctx.logger.warn('browser tester output unparseable — treating as failed');
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
@@ -1345,7 +1361,7 @@ async function applyMcp(
       .digest('hex');
     const claim = await claimReplay(ctx, args.iteration, evidence);
     if (claim) {
-      let result: ReplayResult = {
+      let result: ReplayOutcome = {
         kind: 'inconclusive',
         reason: 'not eligible',
       };
@@ -1415,7 +1431,7 @@ async function applyMcp(
               );
         }
       }
-      if (!claim.previous) await finishReplay(ctx, claim, result);
+      await recordReplay(ctx, claim, result);
       if (result.kind === 'reproduced')
         environmentFailure = {
           reason: 'base_reproduced',
