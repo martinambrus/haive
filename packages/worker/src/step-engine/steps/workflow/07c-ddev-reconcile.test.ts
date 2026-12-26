@@ -851,6 +851,17 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
 
+  it('reports contention without suggesting a restore over an active migration', async () => {
+    await writeConfig('10.11');
+    m.runnerExec
+      .mockResolvedValueOnce(absent)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
+    await expect(migrate()).rejects.toThrow(/still running.*Retry/);
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+  });
+
   it('records the successful backup before migrating and reuses it on Retry', async () => {
     await writeConfig('10.11');
     m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'migration interrupted' });

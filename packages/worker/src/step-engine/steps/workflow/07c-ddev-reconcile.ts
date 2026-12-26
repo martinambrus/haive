@@ -551,6 +551,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Migrating database to ${drift.migrateTarget}…`,
           (onLine) => ddevMigrateDatabase(handle, drift.migrateTarget!, { onLine }),
         );
+        if (mig.exitCode === 75) {
+          throw new Error('An earlier DDEV operation is still running. Retry after it finishes.');
+        }
         if (mig.exitCode !== 0) {
           const restore = `restore with: ddev snapshot restore ${snapshotName}`;
           const lead =

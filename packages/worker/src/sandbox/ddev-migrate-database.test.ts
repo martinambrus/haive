@@ -28,9 +28,22 @@ describe('ddevMigrateDatabase hands the runner its target as one word', () => {
     await rm(cwd, { recursive: true, force: true });
   });
   /** The words ddev gets when bash reads the runner's command; other output trails as a word. */
-  const ddevWords = (sent: string): string[] => {
-    const script = `cd() { :; }\nddev() { printf '%s\\0' "$@"; }\n${sent}`;
-    const words = execFileSync('bash', ['-c', script], { cwd, encoding: 'utf8' }).split(NUL);
+  const ddevWords = (sent: string, busy = false): string[] => {
+    // Use real flock and timeout on a private lock, with only ddev replaced.
+    const command = sent
+      .replace('/tmp/haive-ddev-lifecycle.lock', 'lifecycle.lock')
+      .replace(' ddev utility ', ` bash -c 'ddev "$@"' ddev utility `);
+    const script = `cd() { :; }
+ddev() { printf '%s\\0' "$@"; }
+export -f ddev
+${busy ? 'exec 9>lifecycle.lock && flock -n 9 || exit 1' : ''}
+${command}
+${busy ? 'echo $?' : ''}`;
+    const words = execFileSync('bash', ['-c', script], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 2000,
+    }).split(NUL);
     return words.at(-1) === '' ? words.slice(0, -1) : words;
   };
   const sentToRunner = (): string => {
@@ -54,11 +67,17 @@ describe('ddevMigrateDatabase hands the runner its target as one word', () => {
     expect(ddevWords(unquoted)).toEqual(['utility', 'migrate-database', 'mariadb:10.11', 'x\n']);
   });
 
-  it('keeps the command for a plain target as it was, with the target quoted', async () => {
+  it('refuses contention and bounds the migration inside the host deadline', async () => {
     await ddevMigrateDatabase(handle, 'mariadb:10.11');
     expect(sentToRunner()).toBe(
-      "cd /repos/user/project && ddev utility migrate-database 'mariadb:10.11'",
+      "cd /repos/user/project && flock --exclusive --conflict-exit-code 75 --nonblock /tmp/haive-ddev-lifecycle.lock timeout --kill-after=10s 1800s ddev utility migrate-database 'mariadb:10.11'",
     );
+    expect(run.mock.calls[0]![2].timeout).toBe(1_815_000);
+  });
+
+  it('refuses a second migration while the lifecycle lock is held', async () => {
+    await ddevMigrateDatabase(handle, 'mariadb:10.11');
+    expect(ddevWords(sentToRunner(), true)).toEqual(['75\n']);
   });
 
   it.each([

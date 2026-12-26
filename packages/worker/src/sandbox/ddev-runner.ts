@@ -1269,6 +1269,10 @@ export function buildDdevCommand(
   ddevArgs: string,
   timeoutMs: number,
 ): { shell: string; hostTimeoutMs: number } {
+  // Retry has already checked the success marker. Never queue another migration
+  // behind one that could finish while we wait and make that check stale.
+  if (/^utility\s+migrate-database(?:\s|$)/.test(ddevArgs))
+    return buildDdevLockedCommand(projectDir, `ddev ${ddevArgs}`, timeoutMs, 0);
   const lifecycle = /^(?:start|restart|snapshot|export-db)(?:\s|$)/.test(ddevArgs);
   if (!lifecycle) {
     return {
@@ -1419,11 +1423,12 @@ function buildDdevLockedCommand(
   projectDir: string,
   command: string,
   timeoutMs: number,
+  waitSeconds = 900,
 ): { shell: string; hostTimeoutMs: number } {
-  const waitSeconds = 900;
+  const wait = waitSeconds === 0 ? '--nonblock' : `--timeout ${waitSeconds}`;
   const runSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
   return {
-    shell: `cd ${projectDir} && flock --exclusive --conflict-exit-code 75 --timeout ${waitSeconds} ${DDEV_LIFECYCLE_LOCK} timeout --kill-after=10s ${runSeconds}s ${command}`,
+    shell: `cd ${projectDir} && flock --exclusive --conflict-exit-code 75 ${wait} ${DDEV_LIFECYCLE_LOCK} timeout --kill-after=10s ${runSeconds}s ${command}`,
     hostTimeoutMs: (waitSeconds + runSeconds + 15) * 1000,
   };
 }

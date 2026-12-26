@@ -184,6 +184,10 @@ orphaned cold boot, then a runner-local `timeout` gives the new command its full
 budget (300 seconds for warm startup, 900 for cold startup/restart), plus ten seconds
 before KILL. The host exec timeout includes both budgets and that grace, so a late lock
 acquisition cannot launch a command with only seconds remaining before its client dies.
+A `utility migrate-database` takes the same lock without waiting. A second attempt exits
+75 and 07c asks for Retry after the active operation finishes. Waiting would let it run
+on a stale migration-marker check. The migration gets 1,800 seconds inside the runner,
+ten more before KILL and a 1,815-second host deadline.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.
