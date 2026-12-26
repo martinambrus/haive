@@ -1,8 +1,17 @@
+import { randomBytes } from 'node:crypto';
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A fake runner behind `docker exec`: its filesystem (the install marker) and its app port.
 const h = vi.hoisted(() => {
-  const state = { installed: false, up: false, failInstall: false, ran: [] as string[] };
+  const state = {
+    log: '',
+    logFailed: false,
+    installed: false,
+    up: false,
+    failInstall: false,
+    ran: [] as string[],
+  };
   const docker = async (_file: string, args: string[]) => {
     const command = args.at(-1)!;
     const out = (stdout: string) => ({ stdout, stderr: '' });
@@ -22,7 +31,14 @@ const h = vi.hoisted(() => {
       if (state.failInstall) throw Object.assign(new Error('exit 1'), { code: 1 });
       return out('added 1 package');
     }
-    if (command.startsWith('tail')) return out('');
+    if (command.includes('/tmp/haive-app.log')) {
+      if (state.logFailed) throw Object.assign(new Error('read failed'), { stdout: state.log });
+      const bytes = Buffer.from(state.log);
+      const count = Number(/-c (\d+)/.exec(command)?.[1] ?? bytes.length);
+      return out(
+        (command.startsWith('tail') ? bytes.subarray(-count) : bytes.subarray(0, count)).toString(),
+      );
+    }
     throw new Error(`fake runner: unhandled ${command}`);
   };
   return { state, docker, boot: vi.fn() };
@@ -48,6 +64,7 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
   getTaskEnvTemplate: async () => ({ status: 'ready', imageTag: 'img:tag' }),
 }));
 
+import { launchAppInRunner } from '../../../sandbox/app-runner.js';
 import { appBootStep } from './01a-app-boot.js';
 import { ensureAppServing } from './_app-runtime.js';
 
@@ -74,7 +91,13 @@ const serve = (times = 1) =>
   settle(Promise.all(Array.from({ length: times }, () => ensureAppServing(ctx))));
 
 beforeEach(() => {
-  Object.assign(h.state, { installed: false, up: false, failInstall: false });
+  Object.assign(h.state, {
+    log: '',
+    logFailed: false,
+    installed: false,
+    up: false,
+    failInstall: false,
+  });
   h.state.ran.length = 0;
   h.boot.mockResolvedValue({
     booted: true,
@@ -90,6 +113,29 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.useRealTimers());
+
+it('redacts the full app log before keeping its tail', async () => {
+  const secret = randomBytes(24).toString('hex');
+  h.state.log = 'TOKEN="' + secret.repeat(43) + '"\nGET /health 200\n';
+  const { logTail } = await launchAppInRunner(
+    { container: 'app', projectDir: '/repos/u/r' },
+    'npm run dev',
+    3000,
+  );
+  expect(logTail.includes(secret)).toBe(false);
+  expect(logTail).toBe(CREDENTIAL_WITHHELD + '\nGET /health 200\n');
+});
+
+it('discards partial app log reads', async () => {
+  h.state.logFailed = true;
+  h.state.log = randomBytes(24).toString('hex');
+  const { logTail } = await launchAppInRunner(
+    { container: 'app', projectDir: '/repos/u/r' },
+    'npm run dev',
+    3000,
+  );
+  expect(logTail).toBe('');
+});
 
 // What a runner installed outside the repository volume goes with its container, and a replaced
 // one (a changed browser access, the reaper, a restart) starts without it.

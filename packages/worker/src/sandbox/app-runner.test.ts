@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { parsePublishedPort } from './app-runner.js';
+import { appLogTail, parsePublishedPort } from './app-runner.js';
+
+it('keeps complete characters under both app log limits', () => {
+  expect(appLogTail('before…ok', 4)).toBe('ok');
+  expect(appLogTail('before…ok', 5)).toBe('…ok');
+  expect(appLogTail('before🚀ok', 20, 3)).toBe('ok');
+  expect(appLogTail('before🚀ok', 20, 4)).toBe('🚀ok');
+});
 
 describe('parsePublishedPort', () => {
   it('parses a single IPv4 mapping', () => {

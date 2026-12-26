@@ -4,7 +4,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
+import { ACCESS_FAILURE_REASON_MAX, bootFailureReason, scrubAppOutput } from './boot-failure.js';
 import { requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -587,6 +587,26 @@ export async function waitForPortInRunner(
   return false;
 }
 
+const APP_LOG_TAIL_BYTES = 2000;
+const APP_LOG_TAIL_CHARS = 1500;
+
+/** Keep the old byte and character budgets, but only after scanning from the start
+ *  of the log. A raw suffix can lose an assignment name or a private key header. */
+export function appLogTail(
+  output: string,
+  maxBytes = APP_LOG_TAIL_BYTES,
+  maxChars = APP_LOG_TAIL_CHARS,
+): string {
+  const clean = scrubAppOutput(output);
+  // Skip a split surrogate pair or a partial UTF-8 character at either cut.
+  let start = Math.max(0, clean.length - maxChars);
+  if (clean.charCodeAt(start) >= 0xdc00 && clean.charCodeAt(start) <= 0xdfff) start++;
+  const bytes = Buffer.from(clean.slice(start));
+  let offset = Math.max(0, bytes.length - maxBytes);
+  while (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) offset++;
+  return bytes.toString('utf8', offset);
+}
+
 /** (Re)launch the app's dev server inside the app-runner: background it (nohup +
  *  disown) so it outlives this exec, through `bash -lc` so env-prefixed commands
  *  like `PORT=3000 npm run dev` parse correctly, then wait for the port. The one
@@ -604,10 +624,12 @@ export async function launchAppInRunner(
     { timeoutMs: 30_000 },
   );
   const healthy = await waitForPortInRunner(handle, port, opts.timeoutMs ?? 60_000, opts);
-  const tail = await appRunnerExec(handle, 'tail -c 2000 /tmp/haive-app.log 2>/dev/null || true', {
+  const log = await appRunnerExec(handle, 'cat /tmp/haive-app.log 2>/dev/null', {
     timeoutMs: 15_000,
   });
-  return { healthy, logTail: tail.output.slice(-1500) };
+  // appRunnerExec bounds the read. A timeout or maxBuffer failure can leave a
+  // partial credential in stdout, so never use partial output.
+  return { healthy, logTail: log.exitCode === 0 ? appLogTail(log.output) : '' };
 }
 
 /** Start (idempotently) the headed-browser desktop inside the app-runner. The
