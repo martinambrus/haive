@@ -290,13 +290,17 @@ const stepRow = () => ({
 
 const liveBrowser = {
   available: true,
-  appUrl: 'http://app.local',
+  appUrl: 'https://app.ddev.site:51234',
   mailpitUrl: 'http://mail.local',
 };
 
 it.each([
   ['run_app', '99-run-app-ready', { mode: 'ddev', liveBrowser }],
-  ['run_app', '99-run-app-ready', { mode: 'app-runner', liveBrowser: null }],
+  [
+    'run_app',
+    '99-run-app-ready',
+    { mode: 'app-runner', appUrl: liveBrowser.appUrl, liveBrowser: null },
+  ],
   ['run_app', '99-run-app-ready', { mode: 'none', liveBrowser: null }],
   ['run_app', '99-run-app-ready', { mode: 'none', runtimeFailed: true, liveBrowser: null }],
   ['workflow', '09-gate-2-verify-approval', { liveBrowser }],
@@ -319,8 +323,8 @@ it.each([
     view.draw();
     expect(textOf(view.tree())).toContain('VNC view');
     expect(textOf(view.tree())).not.toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain(liveBrowser.appUrl);
     if (detected.liveBrowser) {
-      expect(textOf(view.tree())).toContain(liveBrowser.appUrl);
       expect(textOf(view.tree())).toContain(liveBrowser.mailpitUrl);
     }
     net.directAccess = true;
@@ -329,6 +333,20 @@ it.each([
     expect(textOf(view.tree())).not.toContain('VNC view');
   },
 );
+
+it('keeps the caption for a form opened in VNC', async () => {
+  const stepId = '99-run-app-ready';
+  const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
+    {
+      ...stepRow(),
+      stepId,
+      status: 'waiting_form',
+      detectOutput: { mode: 'ddev', directAccess: false, liveBrowser },
+      formSchema: { fields: [], sections: [] },
+    },
+  ]);
+  expect(textOf(view.tree())).toContain(liveBrowser.appUrl);
+});
 
 it('does not request a desktop when detect confirmed there is no app', async () => {
   const stepId = '99-run-app-ready';

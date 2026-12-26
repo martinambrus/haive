@@ -34,8 +34,8 @@ The same barrier RESTORES THE WINDOW, and Gate 2's bring-up does it again before
 `98-choose-view` also needs `resolveTaskDirectAccess`, just as at the workflow gates. If direct
 access is off, the step starts the in-app desktop and opens the app there. If it turns off while
 the direct form is open, `useBrowserDirectAccess` switches Run app and the workflow browser
-panels to VNC. Run app keeps the app and Mailpit addresses for that view without starting a
-desktop. The bridge can retry a failed ensure, start a missing desktop and navigate to the live
+panels to VNC. They omit the direct form's app address because its published port can change.
+Run app keeps Mailpit available. The bridge can retry a failed ensure, start a missing desktop and navigate to the live
 address. The direct panel returns when access resumes.
 
 A repository checkout replacement stops the runtime and its browser transport. The panel's

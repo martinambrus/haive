@@ -297,7 +297,8 @@ function LiveBrowserPanel({
         title={opts.title}
         autoCollapse={opts.autoCollapse}
         persistId={step.id}
-        appUrl={det?.liveBrowser?.appUrl}
+        // A direct form can retain the old published port after switching to VNC.
+        appUrl={det?.directAccess ? null : det?.liveBrowser?.appUrl}
         mailpitUrl={det?.liveBrowser?.mailpitUrl}
         // Split view (browser beside the agent's prose) is offered only where an agent is
         // driving this browser — the browser-testing step. At gate 2 or in run_app the
@@ -423,7 +424,7 @@ function RunAppReadyPanels({
           title="In-app browser (VNC)"
           autoCollapse={autoCollapse}
           persistId={`${step.id}-vnc`}
-          appUrl={det?.liveBrowser?.appUrl ?? det?.appUrl}
+          appUrl={direct ? null : (det?.liveBrowser?.appUrl ?? det?.appUrl)}
           mailpitUrl={det?.liveBrowser?.mailpitUrl}
         />
       )}

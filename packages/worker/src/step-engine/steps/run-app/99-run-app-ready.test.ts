@@ -232,7 +232,10 @@ describe('run-app ready gate app address', () => {
     m.ensureAppServing.mockRejectedValueOnce(new Error('boot failed'));
     const failed = await detect();
     expect(failed).toMatchObject({ mode: 'none', directAccess: true, runtimeFailed: true });
-    expect(runAppReadyStep.form!(ctx, failed)!.description).not.toContain('No runnable runtime');
+    const description = runAppReadyStep.form!(ctx, failed)!.description;
+    expect(description).toContain('The app runtime failed to start.');
+    expect(description).not.toContain('is starting');
+    expect(description).not.toContain('No runnable runtime');
     m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
     const empty = await detect();
     expect(empty).toMatchObject({ mode: 'none', runtimeFailed: false });
