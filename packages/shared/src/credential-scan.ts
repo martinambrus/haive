@@ -33,9 +33,12 @@ const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
-// Each flag has only one possible split, including long flags and the -- separator.
+// Fixed-length command alternatives. Read flags as words, including their values, so
+// neither the option list nor the blanks between options can backtrack.
+const COMPOSER = /\bcomposer(?:\.phar)?(?=[ \t])/gi;
+// Anchored fixed alternatives followed by a dot and at least one host character.
 const COMPOSER_AUTH =
-  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:-[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth|bitbucket-oauth|gitlab-oauth|forgejo-token|custom-headers)\.[^\s"']+["']?(?=[ \t])/gi;
+  /^(http-basic|bearer|gitlab-token|github-oauth|bitbucket-oauth|gitlab-oauth|forgejo-token|custom-headers)\.[^\s"']/i;
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
@@ -123,16 +126,19 @@ function unquoteShellWord(word: string): string {
 }
 
 function hasComposerAuth(text: string): boolean {
-  for (const match of text.matchAll(COMPOSER_AUTH)) {
-    const key = match[1]!.toLowerCase();
-    // Consume only consecutive arguments. A quoted user or header may contain spaces.
-    const arg = new RegExp(SHELL_WORD);
-    let end = match.index + match[0].length;
-    const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
-    const headers = key === 'custom-headers';
-    const limit = headers ? Infinity : pair ? 2 : 1;
+  const command = new RegExp(COMPOSER);
+  const arg = new RegExp(SHELL_WORD);
+  while (command.exec(text)) {
+    let end = command.lastIndex;
+    let config = false;
+    let directory = false;
+    let key: string | undefined;
+    let limit = Infinity;
     let position = 0;
     while (position < limit) {
+      // Resume the command search past consumed arguments. In particular a run
+      // of "-d composer" must not restart the scan at every directory name.
+      command.lastIndex = end;
       let start = end;
       while (text[start] === ' ' || text[start] === '\t') start++;
       if (start === end) break;
@@ -142,8 +148,31 @@ function hasComposerAuth(text: string): boolean {
       end = arg.lastIndex;
       const raw = next[0];
       const word = unquoteShellWord(raw);
-      if (word.startsWith('-')) continue;
-      if (headers) {
+      if (directory) {
+        directory = false;
+        continue;
+      }
+      if (word.startsWith('-')) {
+        // Attached values (--auth=true, -dpath) already belong to this word.
+        directory = word === '--working-dir' || word === '-d';
+        continue;
+      }
+      if (!config) {
+        if (word.toLowerCase() === 'global') continue;
+        if (word.toLowerCase() !== 'config') break;
+        config = true;
+        continue;
+      }
+      if (!key) {
+        key = COMPOSER_AUTH.exec(word)?.[1]?.toLowerCase();
+        if (!key) break;
+        if (key !== 'custom-headers') {
+          limit =
+            key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth' ? 2 : 1;
+        }
+        continue;
+      }
+      if (key === 'custom-headers') {
         const colon = word.indexOf(':');
         if (colon < 0) break;
         if (hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim()))
@@ -156,7 +185,17 @@ function hasComposerAuth(text: string): boolean {
       if (key === 'http-basic' && position === 1) continue;
       if (!word || shellPlaceholder(raw, word)) continue;
       // Short passwords count at a command boundary. Prose continues with more words.
-      if (secretLooking(word) || /^[ \t]*(?:$|[;&|\\#-])/.test(text.slice(end))) return true;
+      // Anchored, disjoint runs of blanks and optional redirect descriptor digits.
+      if (
+        secretLooking(word) ||
+        // In a JSON array the next item's opening quote can pair with the
+        // closing quote here, pulling the comma into the same shell word.
+        raw.includes('",') ||
+        word.includes('>') ||
+        word.includes('<') ||
+        /^[ \t]*(?:$|[;&|\\#"'-]|\d*[<>])/.test(text.slice(end))
+      )
+        return true;
     }
   }
   return false;
@@ -174,6 +213,14 @@ function hasTokenUserinfo(text: string): boolean {
   return false;
 }
 
+// Only an unpaired final backslash escapes the newline. Join a run once, even
+// when a command occupies thousands of lines, and retain physical line numbers.
+function continues(line: string): boolean {
+  let i = line.length;
+  while (i && line[i - 1] === '\\') i--;
+  return (line.length - i) % 2 === 1;
+}
+
 /** Visit matches without accumulating source text, regex matches or candidate objects. */
 export function visitCredentials(
   content: string,
@@ -181,8 +228,19 @@ export function visitCredentials(
 ): void {
   if (content.includes('\0')) return;
   const lines = content.split(/\r?\n/);
+  let continuedThrough = -1;
+  let composerCredential = false;
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]!;
+    if (i > continuedThrough && continues(text)) {
+      continuedThrough = i;
+      const parts: string[] = [];
+      while (continuedThrough + 1 < lines.length && continues(lines[continuedThrough]!)) {
+        parts.push(lines[continuedThrough++]!.slice(0, -1));
+      }
+      composerCredential =
+        parts.length > 0 && hasComposerAuth(parts.join('') + lines[continuedThrough]!);
+    }
     // One location per line keeps accountability unambiguous when multiple patterns match.
     let kind: CredentialCandidate['kind'] | undefined;
     if (PRIVATE_KEY.test(text)) kind = 'private key';
@@ -194,7 +252,12 @@ export function visitCredentials(
       kind = 'credential assignment';
     else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
       kind = 'credential assignment';
-    else if (hasAuthHeader(text) || hasComposerAuth(text)) kind = 'credential assignment';
+    else if (
+      (i <= continuedThrough && composerCredential) ||
+      hasAuthHeader(text) ||
+      hasComposerAuth(text)
+    )
+      kind = 'credential assignment';
     else if (text.includes('://')) {
       const url = CREDENTIAL_URL.exec(text);
       if (url && !placeholder(url[1]!)) kind = 'credential URL';

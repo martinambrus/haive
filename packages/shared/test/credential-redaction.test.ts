@@ -175,6 +175,80 @@ describe('common secret shapes beyond key=value', () => {
   });
 
   const letters = (bytes: number) => randomBytes(bytes).toString('hex').replace(/\d/g, 'g');
+  it.each([
+    'config --auth=true',
+    'config --working-dir "build dir"',
+    'config --working-dir=vendor',
+    'config -d vendor',
+    '-d "build dir" config',
+    '-n config',
+    'global config',
+    '-n global --no-plugins config --auth=true',
+  ])('withholds positional credentials after composer %s', (prefix) => {
+    const line = 'composer ' + prefix + ' http-basic.repo.test user ' + secret();
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each([
+    ' > /tmp/log',
+    ' 2>/dev/null',
+    '>>log',
+    '>log more',
+    ' < input',
+    '"}',
+    '", "next": true}',
+    '", "echo next"]',
+  ])('withholds a short Composer password before %j', (tail) => {
+    const line = 'composer config http-basic.repo.test user ' + letters(2) + tail;
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each(['\n', '\r\n'])(
+    'withholds every physical line of continued Composer input (%j)',
+    (nl) => {
+      const parts = ['composer ', 'config http-basic.repo.test ', 'user ' + secret(), secret()];
+      const command = parts.join('\\' + nl);
+      const text = ['before', command, 'after'].join(nl);
+      expect(flagged(text)).toEqual([2, 3, 4, 5]);
+      expect(redactCredentialText(text)).toBe(
+        ['before', ...parts.map(() => CREDENTIAL_WITHHELD), 'after'].join(nl),
+      );
+      const read = 'composer config bearer.repo.test \\' + nl + ' "$TOKEN"';
+      expect(redactCredentialText(read)).toBe(read);
+    },
+  );
+
+  it('bounds Composer options, continuations and command endings in a child process', () => {
+    const source = new URL('../src/credential-scan.ts', import.meta.url).href;
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+      import { redactCredentialText } from ${JSON.stringify(source)};
+      import { randomBytes } from 'node:crypto';
+      const long = randomBytes(25000).toString('hex');
+      const short = randomBytes(2).toString('hex');
+      for (const text of [
+        'composer config ' + '--auth=true '.repeat(5000),
+        'composer config --working-dir "' + long,
+        'composer ' + '-d . '.repeat(10000) + 'config',
+        'composer ' + '-n '.repeat(17000) + 'global config',
+        'composer global config ' + ' '.repeat(50000),
+        'composer config ' + String.fromCharCode(92, 10).repeat(25000) + 'platform.php',
+        'composer config bearer.repo.test ' + short + ' ' + '2'.repeat(50000) + '>',
+        'composer config bearer.repo.test ' + short + ' '.repeat(50000) + '>',
+        'composer -d '.repeat(5000) + 'vendor config',
+        'composer config bearer.repo.test ' + short + '"' + long,
+        'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
+      ]) redactCredentialText(text);
+    `,
+      ],
+      { timeout: 3000 },
+    );
+  });
+
   it.each(['', '; next', ' && next', ' | next', ' \\', ' # comment', ' --global'])(
     'withholds a digit-free Composer password before %j',
     (end) => {
