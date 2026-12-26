@@ -25,15 +25,30 @@ export function decideDirectAccess(
  *  warm-recover and stays identical across the task's re-ensures. Resolving here, by
  *  taskId, keeps the 10 `ensureDdevStarted` callers param-free. */
 export async function resolveTaskDirectAccess(taskId: string): Promise<boolean> {
-  // Admin kill-switch first: when direct access is globally off, skip the db read. Read past the
-  // config cache: a runner is created or replaced on this answer, while the api shows a saved switch
-  // at once.
-  const stored = await configService.getFresh(CONFIG_KEYS.BROWSER_DIRECT_ACCESS);
-  const globalOn = stored === null || stored === 'true' || stored === '1';
+  // Runners can skip the task lookup when the admin switch is off.
+  const globalOn = await directAccessEnabled();
   if (!globalOn) return false;
+  return decideDirectAccess(globalOn, await readTaskDirectChoice(taskId));
+}
+
+/** A parked workflow gate needs the 01d choice even while publication is disabled. */
+export async function resolveTaskBrowserView(taskId: string) {
+  const directChosen = await readTaskDirectChoice(taskId);
+  const directAccess = decideDirectAccess(await directAccessEnabled(), directChosen);
+  return { directChosen, directAccess };
+}
+
+async function directAccessEnabled(): Promise<boolean> {
+  // Read past the config cache: a runner is created or replaced on this answer, while the api
+  // shows a saved switch at once.
+  const stored = await configService.getFresh(CONFIG_KEYS.BROWSER_DIRECT_ACCESS);
+  return stored === null || stored === 'true' || stored === '1';
+}
+
+async function readTaskDirectChoice(taskId: string): Promise<boolean> {
   const row = await getDb().query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: { directAccess: true },
   });
-  return decideDirectAccess(globalOn, row?.directAccess);
+  return row?.directAccess ?? false;
 }

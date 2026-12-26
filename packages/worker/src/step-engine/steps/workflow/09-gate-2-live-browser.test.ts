@@ -20,7 +20,7 @@ const m = vi.hoisted(() => ({
   runnerExec: vi.fn(),
   ddevPrimaryUrl: vi.fn(),
   ddevMailpitUrls: vi.fn(),
-  resolveTaskDirectAccess: vi.fn(),
+  resolveTaskBrowserView: vi.fn(),
   resolveScreenshotRoot: vi.fn(),
   loadTaskSimilarSites: vi.fn(),
   loadUnactedInsights: vi.fn(),
@@ -75,7 +75,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
 }));
 vi.mock('../../../sandbox/_browser-access.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/_browser-access.js')>()),
-  resolveTaskDirectAccess: m.resolveTaskDirectAccess,
+  resolveTaskBrowserView: m.resolveTaskBrowserView,
 }));
 vi.mock('./_screenshots.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_screenshots.js')>()),
@@ -127,7 +127,9 @@ describe('gate-2 live browser bring-up', () => {
     m.getTaskEnvTemplate
       .mockReset()
       .mockResolvedValue({ status: 'ready', declaredDeps: { browserTesting: true } });
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.resolveDdevWorkspace
       .mockReset()
       .mockResolvedValue({ workspace: '/repos/u/r', repoSubpath: 'u/r' });
@@ -144,6 +146,11 @@ describe('gate-2 live browser bring-up', () => {
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     warn.mockClear();
+  });
+
+  it('retains the 01d choice when direct access is off at detect', async () => {
+    m.resolveTaskBrowserView.mockResolvedValueOnce({ directChosen: true, directAccess: false });
+    expect(await detect()).toMatchObject({ directChosen: true, directAccess: false });
   });
 
   it('lets a cancel from the runner ensure out as that same cancel, whatever its message', async () => {
@@ -412,7 +419,7 @@ describe('gate-2 live browser on the app-runner', () => {
       imageTag: 'img:tag',
       declaredDeps: { browserTesting: true },
     });
-    m.resolveTaskDirectAccess.mockResolvedValue(false);
+    m.resolveTaskBrowserView.mockResolvedValue({ directChosen: false, directAccess: false });
     m.resolveDdevWorkspace.mockResolvedValue({ workspace: '/repos/u/r', repoSubpath: 'u/r' });
     m.hasWorkspaceEntry.mockResolvedValue(false);
     m.resolveScreenshotRoot.mockResolvedValue('/repos/u/r');

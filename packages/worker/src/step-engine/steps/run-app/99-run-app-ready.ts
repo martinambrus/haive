@@ -61,7 +61,9 @@ interface RunAppReadyDetect {
    *  persisted and only rebuilt when null, so a step parked before the field existed
    *  replays a payload without it. Absent/null off DDEV or with no Mailpit reported. */
   liveBrowser: { available: boolean; appUrl: string | null; mailpitUrl?: string | null } | null;
-  /** Drives the own-browser URL panel (BrowserDirectPanel); requires the task opt-in and global switch. */
+  /** The 98 choice survives a temporary loss of permission on an open form. */
+  directChosen?: boolean;
+  /** Effective permission at detect time decides whether to start the desktop. */
   directAccess: boolean;
   /** Drives the DB connection panel (DatabaseAccessPanel) when the task opted into direct
    *  database access and the global switch is on. Independent of the viewing mode. */
@@ -115,9 +117,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     // Keep the VNC default for legacy tasks. A direct choice still needs the same
     // current permission the workflow gates and both runners use.
     const viewChoice = await loadPreviousStepOutput(ctx.db, ctx.taskId, '98-choose-view');
-    const directAccess =
-      (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct' &&
-      (await resolveTaskDirectAccess(ctx.taskId));
+    const directChosen =
+      (viewChoice?.output as { viewMode?: string } | null)?.viewMode === 'direct';
+    const directAccess = directChosen && (await resolveTaskDirectAccess(ctx.taskId));
 
     // The preceding runtime step (01c-ddev-env / 01a-app-boot) brought the app up;
     // re-ensure here so a worker reload between steps can't leave the user staring
@@ -273,6 +275,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         mode !== 'none' && (!directAccess || mode !== 'host')
           ? { available: true, appUrl, mailpitUrl }
           : null,
+      directChosen,
       directAccess,
       dbAccess,
       workspacePath,

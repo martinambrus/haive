@@ -82,7 +82,7 @@ import {
 } from '../../../sandbox/app-runner.js';
 import { ensureDdevWithProgress, relaunchAppIfDown } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
-import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
+import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
 import type { FileCoverage } from './_impl-changes.js';
@@ -284,9 +284,9 @@ interface VerifyGateDetect {
     consoleErrors?: string[];
     networkErrors?: string[];
   } | null;
-  /** True when the user chose `direct` browser testing (test in their own browser):
-   *  this gate runs exactly as interactive, but the web shows the URL info box
-   *  instead of the VNC panel. */
+  /** The 01d opt-in survives a change to the global switch while this gate is open. */
+  directChosen?: boolean;
+  /** Effective permission when the gate was detected. */
   directAccess: boolean;
   /** True when the task opted into direct database access (and the global switch is on):
    *  the web shows the DB connection panel alongside the gate. Independent of directAccess. */
@@ -843,10 +843,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // runner and the non-DDEV app-runner. Best-effort: any failure leaves the
     // gate fully functional, just without the browser panel.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
-    // directAccess (test in your OWN browser vs the in-app VNC) is the per-task 01d
-    // choice; read it from the column (resolveTaskDirectAccess) so the gate's surface
-    // matches how the runner booted. The web shows the URL info box instead of the VNC
-    // panel when this is set.
+    let directChosen = false;
     let directAccess = false;
     try {
       const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
@@ -863,7 +860,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       // These modes skip 08a's test step, so the typed address is only on the setup output.
       const typedUrl =
         setupMode === 'interactive' || setupMode === 'direct' ? setupOut?.appUrl : null;
-      directAccess = await resolveTaskDirectAccess(ctx.taskId);
+      ({ directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId));
       if (browserTesting && !skipBrowser) {
         // Select the runtime the same way 08a does — by `.ddev` presence, not
         // the template's containerTool — so an add-DDEV task (template non-DDEV
@@ -1027,6 +1024,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       codeAudit,
       adversarial,
       liveBrowser,
+      // Preserve the existing gate payload for tasks without an opt-in.
+      ...(directChosen ? { directChosen } : {}),
       directAccess,
       dbAccess,
       screenshotsArtifactPath,

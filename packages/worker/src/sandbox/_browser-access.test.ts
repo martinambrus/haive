@@ -1,6 +1,10 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { configService } from '@haive/shared';
-import { decideDirectAccess, resolveTaskDirectAccess } from './_browser-access.js';
+import {
+  decideDirectAccess,
+  resolveTaskBrowserView,
+  resolveTaskDirectAccess,
+} from './_browser-access.js';
 
 vi.mock('../db.js', () => ({
   getDb: () => ({ query: { tasks: { findFirst: async () => ({ directAccess: true }) } } }),
@@ -27,6 +31,14 @@ describe('decideDirectAccess', () => {
 
 describe('resolveTaskDirectAccess', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('keeps the task opt-in for a parked gate even when publication is disabled', async () => {
+    vi.spyOn(configService, 'getFresh').mockResolvedValue('false');
+    await expect(resolveTaskBrowserView('task')).resolves.toEqual({
+      directChosen: true,
+      directAccess: false,
+    });
+  });
 
   // A runner is created or replaced on this answer, so a cached one would keep a host port under a
   // setting an administrator has already changed.

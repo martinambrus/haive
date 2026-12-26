@@ -35,7 +35,7 @@ const m = vi.hoisted(() => ({
   loadAttemptPreview: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
   getTaskEnvTemplate: vi.fn(),
   hasWorkspaceEntry: vi.fn(),
-  resolveTaskDirectAccess: vi.fn(),
+  resolveTaskBrowserView: vi.fn(),
   resolveScreenshotRoot: vi.fn(),
   loadTaskSimilarSites: vi.fn(),
   loadFixTestRecords: vi.fn(async () => []),
@@ -67,7 +67,7 @@ vi.mock('../../workspace-probe.js', async (importOriginal) => ({
 }));
 vi.mock('../../../sandbox/_browser-access.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/_browser-access.js')>()),
-  resolveTaskDirectAccess: m.resolveTaskDirectAccess,
+  resolveTaskBrowserView: m.resolveTaskBrowserView,
 }));
 vi.mock('./_screenshots.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_screenshots.js')>()),
@@ -1473,7 +1473,9 @@ describe('gate-2 validation row: how much of the change the validator was given'
 
   beforeEach(() => {
     m.getTaskEnvTemplate.mockReset().mockResolvedValue(null);
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.hasWorkspaceEntry.mockReset().mockResolvedValue(false);
     m.resolveScreenshotRoot.mockReset().mockResolvedValue('/repos/u/r');
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
@@ -1706,7 +1708,9 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
 
   beforeEach(() => {
     m.getTaskEnvTemplate.mockReset().mockResolvedValue(null);
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.hasWorkspaceEntry.mockReset().mockResolvedValue(false);
     m.resolveScreenshotRoot.mockReset().mockResolvedValue('/repos/u/r');
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
@@ -1952,7 +1956,9 @@ describe('gate-2 verification results read from 08', () => {
 
   beforeEach(() => {
     m.getTaskEnvTemplate.mockReset().mockResolvedValue(null);
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.hasWorkspaceEntry.mockReset().mockResolvedValue(false);
     m.resolveScreenshotRoot.mockReset().mockResolvedValue('/repos/u/r');
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
@@ -2616,7 +2622,9 @@ describe('gate-2 shows a long validator report from both ends', () => {
 
   beforeEach(() => {
     m.getTaskEnvTemplate.mockReset().mockResolvedValue(null);
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.hasWorkspaceEntry.mockReset().mockResolvedValue(false);
     m.resolveScreenshotRoot.mockReset().mockResolvedValue('/repos/u/r');
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
@@ -2841,7 +2849,9 @@ describe('gate-2 says when it cuts a check output or the smoke excerpt', () => {
 
   beforeEach(() => {
     m.getTaskEnvTemplate.mockReset().mockResolvedValue(null);
-    m.resolveTaskDirectAccess.mockReset().mockResolvedValue(false);
+    m.resolveTaskBrowserView
+      .mockReset()
+      .mockResolvedValue({ directChosen: false, directAccess: false });
     m.hasWorkspaceEntry.mockReset().mockResolvedValue(false);
     m.resolveScreenshotRoot.mockReset().mockResolvedValue('/repos/u/r');
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
@@ -3060,7 +3070,7 @@ describe('check-result role compatibility bytes', () => {
           stored[id] = { status: 'pending', output: null, iterations: [], detect: null };
       }
       m.getTaskEnvTemplate.mockResolvedValue(null);
-      m.resolveTaskDirectAccess.mockResolvedValue(false);
+      m.resolveTaskBrowserView.mockResolvedValue({ directChosen: false, directAccess: false });
       m.hasWorkspaceEntry.mockResolvedValue(false);
       m.resolveScreenshotRoot.mockResolvedValue('/repos/u/r');
       m.loadTaskSimilarSites.mockResolvedValue({ sites: [], omitted: 0 });
@@ -3231,7 +3241,7 @@ describe('browser and QA role compatibility bytes', () => {
       if (name === 'retry browser') stored[browserId] = { status: 'pending', output: null };
       if (name === 'retry QA') stored[qaId] = { status: 'pending', output: null };
       m.getTaskEnvTemplate.mockResolvedValue(null);
-      m.resolveTaskDirectAccess.mockResolvedValue(false);
+      m.resolveTaskBrowserView.mockResolvedValue({ directChosen: false, directAccess: false });
       m.hasWorkspaceEntry.mockResolvedValue(false);
       m.resolveScreenshotRoot.mockResolvedValue('/repos/u/r');
       m.loadTaskSimilarSites.mockResolvedValue({ sites: [], omitted: 0 });

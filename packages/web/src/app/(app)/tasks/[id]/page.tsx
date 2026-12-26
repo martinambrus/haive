@@ -277,12 +277,14 @@ function LiveBrowserPanel({
 }) {
   const det = step.detectOutput as {
     liveBrowser?: { available?: boolean; appUrl?: string | null; mailpitUrl?: string | null };
+    directChosen?: boolean;
     directAccess?: boolean;
     dbAccess?: boolean;
   } | null;
   // The browser surface (own-browser URL box OR in-app VNC) and the DB connection box are
   // independent: a task may want neither, either, or both. Render them as siblings.
-  const view = useBrowserView(!!det?.directAccess, !!det?.liveBrowser?.available);
+  const direct = det?.directChosen ?? det?.directAccess ?? false;
+  const view = useBrowserView(direct, !!det?.liveBrowser?.available);
   const browser =
     view === 'direct' ? (
       <BrowserDirectPanel
@@ -298,8 +300,8 @@ function LiveBrowserPanel({
         autoCollapse={opts.autoCollapse}
         persistId={step.id}
         // A direct form can retain the old published ports after switching to VNC.
-        appUrl={det?.directAccess ? null : det?.liveBrowser?.appUrl}
-        mailpitUrl={det?.directAccess ? null : det?.liveBrowser?.mailpitUrl}
+        appUrl={direct ? null : det?.liveBrowser?.appUrl}
+        mailpitUrl={direct ? null : det?.liveBrowser?.mailpitUrl}
         mailpitAvailable={!!det?.liveBrowser?.mailpitUrl}
         // Split view (browser beside the agent's prose) is offered only where an agent is
         // driving this browser — the browser-testing step. At gate 2 or in run_app the
@@ -392,6 +394,7 @@ function RunAppReadyPanels({
     runtimeFailed?: boolean;
     appUrl?: string | null;
     liveBrowser?: { available?: boolean; appUrl?: string | null; mailpitUrl?: string | null };
+    directChosen?: boolean;
     directAccess?: boolean;
     dbAccess?: boolean;
     diffArtifactPath?: string | null;
@@ -400,7 +403,7 @@ function RunAppReadyPanels({
   // 'none' on failure and omitted liveBrowser even for a running app.
   const failed = det?.runtimeFailed ?? (det?.mode === 'none' && det.directAccess);
   const nothingRunnable = det?.mode === 'none' && !failed;
-  const direct = !!det?.directAccess && !nothingRunnable;
+  const direct = (det?.directChosen ?? det?.directAccess ?? false) && !nothingRunnable;
   const view = useBrowserView(
     direct,
     !!det?.liveBrowser?.available || !!failed || (direct && det?.mode !== 'host'),

@@ -57,7 +57,7 @@ import {
   appRunnerExec,
   startBrowserDesktop as startAppBrowserDesktop,
 } from '../../../sandbox/app-runner.js';
-import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
+import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 
 type BrowserMode = 'headless' | 'interactive' | 'direct' | 'mcp' | 'manual' | 'skip';
 const ROLE_TESTER = 'tester';
@@ -76,11 +76,11 @@ interface BrowserVerifyDetect {
   appUrl: string | null;
   browserTesting: boolean;
   /** Method chosen at 08a-browser-setup, normalized for behavior (mcp | interactive
-   *  | skip); `direct` is folded into `interactive` here and surfaced via the
-   *  `directAccess` flag below. */
+   *  | skip); legacy `direct` is folded into `interactive` here. */
   mode: BrowserMode;
-  /** True when the user chose `direct` (test in their own browser): the gate runs
-   *  exactly like interactive, but the web shows the URL info box, not the VNC panel. */
+  /** The 01d opt-in survives a change to the global switch while this gate is open. */
+  directChosen?: boolean;
+  /** Effective permission when the gate was detected. */
   directAccess: boolean;
   appBooted: boolean;
   /** When true the app runs in the per-task DDEV runner (where <name>.ddev.site resolves). */
@@ -583,12 +583,8 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     const setupOut = (setup?.output as { mode?: string; appUrl?: string } | null) ?? null;
     const rawMode = ((setupOut?.mode as BrowserMode | undefined) ??
       (rt.ddevMode || rt.appRunnerMode ? 'mcp' : 'skip')) as BrowserMode;
-    // directAccess (test in your OWN browser vs the in-app VNC) is the per-task choice
-    // made at 01d-browser-access — read it from the column (resolveTaskDirectAccess),
-    // the single source of truth, so the web surface matches how the runner actually
-    // booted. The legacy `direct` browserMode (removed from the picker) folds to
-    // interactive; the surface is now decided by the column, not the mode.
-    const directAccess = await resolveTaskDirectAccess(ctx.taskId);
+    // The legacy `direct` method folds to interactive. The surface follows the 01d choice.
+    const { directChosen, directAccess } = await resolveTaskBrowserView(ctx.taskId);
     const mode: BrowserMode = rawMode === 'direct' ? 'interactive' : rawMode;
     const baseDetect = {
       browserTesting: rt.browserTesting,
@@ -601,6 +597,7 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       available: rt.available,
       skipReason: rt.skipReason,
       mode,
+      directChosen,
       directAccess,
       promptDefectCapture: await isStepGuidanceEnabled(ctx.db, ctx.taskId),
     };

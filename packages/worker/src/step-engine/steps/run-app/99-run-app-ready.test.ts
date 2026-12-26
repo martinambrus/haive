@@ -250,6 +250,7 @@ describe('run-app ready gate app address', () => {
       m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
 
       expect(await detect()).toMatchObject({
+        directChosen: true,
         directAccess: false,
         liveBrowser: { available: true, appUrl: url },
       });

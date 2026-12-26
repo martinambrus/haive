@@ -344,7 +344,43 @@ it.each([
   },
 );
 
-it('keeps the caption for a form opened in VNC', async () => {
+it.each([
+  ['run_app', '99-run-app-ready'],
+  ['workflow', '09-gate-2-verify-approval'],
+  ['workflow', '08a-browser-verify'],
+] as const)(
+  'restores the direct choice when %s detected with access off (%s)',
+  async (type, stepId) => {
+    net.directAccess = false;
+    const view = await mount({ type, pausedAt: null, currentStepId: stepId }, [
+      {
+        ...stepRow(),
+        stepId,
+        status: 'waiting_form',
+        detectOutput: { mode: 'ddev', directChosen: true, directAccess: false, liveBrowser },
+        formSchema: { fields: [], sections: [] },
+      },
+    ]);
+    expect(textOf(view.tree())).toContain('VNC view');
+    expect(textOf(view.tree())).not.toContain('Direct view');
+    net.directAccess = true;
+    view.draw();
+    expect(textOf(view.tree())).toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain('VNC view');
+    net.directAccess = false;
+    view.draw();
+    expect(textOf(view.tree())).toContain('VNC view');
+    expect(textOf(view.tree())).not.toContain('Direct view');
+    expect(textOf(view.tree())).not.toContain(liveBrowser.appUrl);
+    expect(textOf(view.tree())).not.toContain(liveBrowser.mailpitUrl);
+    expect(textOf(view.tree())).toContain('mailpit-button');
+    net.directAccess = undefined;
+    view.draw();
+    expect(textOf(view.tree())).toContain('Direct view');
+  },
+);
+
+it('keeps the caption and VNC choice on an older form without directChosen', async () => {
   const stepId = '99-run-app-ready';
   const view = await mount({ type: 'run_app', pausedAt: null, currentStepId: stepId }, [
     {
@@ -355,6 +391,10 @@ it('keeps the caption for a form opened in VNC', async () => {
       formSchema: { fields: [], sections: [] },
     },
   ]);
+  net.directAccess = true;
+  view.draw();
+  expect(textOf(view.tree())).toContain('VNC view');
+  expect(textOf(view.tree())).not.toContain('Direct view');
   expect(textOf(view.tree())).toContain(liveBrowser.appUrl);
   expect(textOf(view.tree())).toContain(liveBrowser.mailpitUrl);
 });
