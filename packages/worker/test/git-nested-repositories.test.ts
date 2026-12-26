@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gitExec, gitRun } from '../src/repo/git-exec.js';
 import { stageAllArgs } from '../src/repo/git-stage.js';
 import { readUncommittedChanges } from '../src/repo/worktree-changes.js';
@@ -60,17 +60,20 @@ interface Options {
   crlf?: boolean;
 }
 
-function build(options: Options = {}): void {
-  newRepo(join(root, 'src'), {
+/** `super` and the `src` its submodule was cloned from, made under `base`. */
+function makeRepositories(base: string, options: Options): void {
+  const src = join(base, 'src');
+  const sup = join(base, 'super');
+  newRepo(src, {
     'f.txt': 'sub file\n',
     ...(options.crlf ? { '.gitattributes': 'win.txt text eol=crlf\n', 'win.txt': 'a\nb\n' } : {}),
   });
   if (options.crlf) {
-    rmSync(join(root, 'src', 'win.txt'));
-    git(join(root, 'src'), 'checkout', '--', 'win.txt');
+    rmSync(join(src, 'win.txt'));
+    git(src, 'checkout', '--', 'win.txt');
   }
   newRepo(sup, { 'top.txt': 'top\n' });
-  git(sup, 'submodule', 'add', '-q', join(root, 'src'), 'sub');
+  git(sup, 'submodule', 'add', '-q', src, 'sub');
   if (options.ignore) {
     git(sup, 'config', '--file', '.gitmodules', 'submodule.sub.ignore', options.ignore);
   }
@@ -88,6 +91,24 @@ function build(options: Options = {}): void {
   git(sup, 'add', 'other.txt');
   git(sup, 'commit', '-qm', 'other');
   git(sup, 'checkout', '-q', 'main');
+}
+
+/** Each variant of the fixture is built once and copied per test. */
+let templates: string;
+beforeAll(() => {
+  templates = mkdtempSync(join(tmpdir(), 'git-nested-templates-'));
+});
+afterAll(() => rmSync(templates, { recursive: true, force: true }));
+
+function build(options: Options = {}): void {
+  const { ignore, emb = true, crlf = false } = options;
+  const template = join(templates, `${ignore}-${emb}-${crlf}`);
+  if (!existsSync(template)) makeRepositories(template, options);
+  cpSync(template, root, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  // A copy has new inodes, so plumbing would read every file as changed until refreshed.
+  for (const rel of ['', 'sub', 'emb', 'emb/deep']) {
+    if (existsSync(join(sup, rel, '.git'))) git(join(sup, rel), 'update-index', '-q', '--refresh');
+  }
 }
 
 function commitIn(rel: string): void {
