@@ -1783,7 +1783,7 @@ PRE-EXISTING. The runner's own row writes and run inserts (`packages/worker/src/
 
 ### T964 · FNF[superseded-writes] · Step writes from a superseded pass that still have no pass fence
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:52Z · last: 2026-12-25T23:52Z · (base main; stacked on T963's branch) · was: open 2026-12-26 · kind: fix bundle · found: T963 driver (TASKS_02), code read · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T23:52Z · last: 2026-12-26T00:31Z · (ALL THREE REACHABLE and fixed, commits `cc321ecfb` `4893bf448` `52603c01c`, PR opens after PRs 1740 and T963's: `clearAiFix` is an owned write; the `waiting_cli` hand-off takes the row lock, task write, row write and park stamp in one transaction; `saveMergeState` writes the level under `assertOwnsStep` in one transaction, the fixer-leftovers record first; the DAG level checkpoint and issue merge-status writes filed as T966; [parked: diminishing returns] 2026-12-26, NEW minor: a plain Retry in a narrow window keeps the `retry_ai` request (`api/src/routes/tasks/steps.ts` ~:326) (owner rule 2026-11-14; resume on a user report)) · was: open 2026-12-26 · kind: fix bundle · found: T963 driver (TASKS_02), code read · priority: P3
 
 PRE-EXISTING, connected to T963. (1) `packages/worker/src/step-engine/dag-executor.ts` ~:678 `clearAiFix` writes by row id alone, so a superseded pass can wipe a new `retry_ai` request a person just made. (2) `packages/worker/src/queues/task-queue.ts` ~:2804: the handoff parks the row guarded only on `running`. (3) `dag-executor.ts` ~:671 `saveMergeState` has no pass fence; consequence not traced. Fix: route each through the pass fence T963 gives `updateOwnedStep` (step row, then task FOR SHARE at the pass's epoch), or prove a write unreachable with a test. Control per item: a pass at an old epoch or generation cannot make the write.
 
@@ -1792,6 +1792,12 @@ PRE-EXISTING, connected to T963. (1) `packages/worker/src/step-engine/dag-execut
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T00:01Z · last: 2026-12-26T00:01Z · (base main; stacked on PR 1737) · was: open 2026-12-26 · kind: fix · found: TASKS_01's T946 live check, task 755365c7, not traced · priority: P3
 
 Untraced. The task page's own-browser panel showed "The app environment is taking longer than expected to start." (`packages/web/src/components/terminal/BrowserDirectPanel.tsx` ~:97) while the worker had logged "app runner started" for the same task (2026-12-26 00:54Z). The panel gives up after 8 empty `access-urls` answers 3 s apart (~24 s, `MAX_RETRIES`/`RETRY_DELAY_MS` ~:48) and never polls again. Find why `POST /tasks/:id/access-urls` (`api/src/routes/tasks/browser-access.ts`) answered with no browser URL (slow boot, a runner with no published port, an app with no port, or access read from another source), then make the panel reflect the real state: keep waiting while the runtime reports progress, say so when there is no app to open, and let a person try again. Control: a runner that starts after 24 s still gets its link without a reload.
+
+### T966 · bug · DAG writes a superseded pass still makes: the level checkpoint and issue merge status
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T00:31Z · last: 2026-12-26T00:31Z · (base main; stacked on T964's branch) · was: open 2026-12-26 · kind: fix · found: T964 driver (TASKS_02), code read · priority: P3
+
+PRE-EXISTING, connected to T963 and T964. (1) Most serious: the unfenced level checkpoint (`packages/worker/src/step-engine/dag-executor.ts` ~:4094) can close a level a Retry reopened, so its issues never re-run. (2) Issue merge-status writes (`dag-executor.ts` ~:839, ~:1082, ~:1137) and other level and plan writes are unfenced. (3) A refused save loses the fixer-leftovers record (`merge-resolver.ts` ~:1776). Fix: put each write under the pass fence (`updateOwnedStep` / `assertOwnsStep`, one transaction), or prove it unreachable with a test. Control: a pass at an old epoch or generation cannot close a reopened level or write an issue's merge status.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
