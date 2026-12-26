@@ -175,8 +175,9 @@ NOTHING`), so a later write never changes the outcome.
   `index.lock` to clear. It skips recovery only if the base and HEAD still name the original
   commit and `git status --porcelain` is empty. With the base unchanged, it hands back
   paths in the diff from the original commit to the pinned tip, including newly written
-  files the index missed. It retries ownership and project file recovery once per minute
-  per repository, using the original pre-move commit even if the base has advanced again. It
+  files the index missed. It retries ownership and project file recovery using
+  the original pre-move commit even if the base has advanced again. A 55-second cooldown per
+  repository leaves room for timer jitter between minute sweeps. It
   clears the pin on success and the waiter resumes once the base contains every landing.
   Proceed anyway is refused (`claim_park_recovering`) while the pin is set. Retry, Stop and
   cancel supersede the park and leave its pin in the journal. If a failed or cancelled task

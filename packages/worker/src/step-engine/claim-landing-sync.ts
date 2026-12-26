@@ -39,11 +39,14 @@ import { StepSupersededError, TaskCancelledError, type StepContext } from './ste
 import { taskWriteTarget } from './step-ownership.js';
 
 export const LANDING_FETCH_INTERVAL_MS = 60_000;
+// Leave room for timer jitter between ticks of the 60 s stalled-task sweep.
+export const LANDING_RECOVERY_COOLDOWN_MS = 55_000;
 export const LANDING_RECOVERY_BATCH = 100;
 export interface LandingFetchOptions {
   recoveryBatchSize?: number;
   now?: () => number;
   landingFetchIntervalMs?: number;
+  landingRecoveryCooldownMs?: number;
   landingFetchTimeoutMs?: number;
 }
 
@@ -67,6 +70,7 @@ export async function syncClaimLanding(
   {
     now = Date.now,
     landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS,
+    landingRecoveryCooldownMs = LANDING_RECOVERY_COOLDOWN_MS,
     landingFetchTimeoutMs,
   }: LandingFetchOptions,
 ): Promise<string | null> {
@@ -212,7 +216,7 @@ export async function syncClaimLanding(
       return 'A fetch is already running.';
     }
     if (err instanceof LandingRecoveryError) {
-      recent.set(repositoryId, { until: now() + landingFetchIntervalMs, reason: RECOVERY_HELD });
+      recent.set(repositoryId, { until: now() + landingRecoveryCooldownMs, reason: RECOVERY_HELD });
       ctx.logger.warn(
         { repositoryId, err: err.message },
         'claim landing recovery failed, retaining hold',
@@ -381,11 +385,11 @@ async function finishLandingRecovery(
 
 function beginRecovery(
   repositoryId: string,
-  { now = Date.now, landingFetchIntervalMs = LANDING_FETCH_INTERVAL_MS }: LandingFetchOptions,
+  { now = Date.now, landingRecoveryCooldownMs = LANDING_RECOVERY_COOLDOWN_MS }: LandingFetchOptions,
   start = now(),
 ): boolean {
   if ((recent.get(repositoryId)?.until ?? 0) > start) return false;
-  recent.set(repositoryId, { until: start + landingFetchIntervalMs, reason: RECOVERY_HELD });
+  recent.set(repositoryId, { until: start + landingRecoveryCooldownMs, reason: RECOVERY_HELD });
   return true;
 }
 

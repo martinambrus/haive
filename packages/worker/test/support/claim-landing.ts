@@ -350,6 +350,7 @@ export async function fixture() {
   const seams = {
     resolveMerge: async () => ({ status: 'conflicted' as const }),
     landingFetchIntervalMs: 10,
+    landingRecoveryCooldownMs: 10,
     now: () => now,
   };
   const poll = () =>

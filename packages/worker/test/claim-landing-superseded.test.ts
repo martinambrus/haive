@@ -5,6 +5,7 @@ import { schema } from '@haive/database';
 import * as merge from '../src/step-engine/git-merge.js';
 import {
   LANDING_RECOVERY_BATCH,
+  LANDING_RECOVERY_COOLDOWN_MS,
   recoverClaimLanding,
   recoverSupersededLandings,
 } from '../src/step-engine/claim-landing-sync.js';
@@ -29,7 +30,7 @@ it.each(['failed', 'cancelled'] as const)(
   async (status) => {
     const f = await superseded(status);
     vi.mocked(configService.getBoolean).mockResolvedValue(false);
-    const sweep = () => recoverSupersededLandings(f.db, { landingFetchIntervalMs: 0 });
+    const sweep = () => recoverSupersededLandings(f.db, { landingRecoveryCooldownMs: 0 });
     f.sync.mockResolvedValueOnce(false);
     expect(await sweep()).toMatch(/ownership/);
     const park = () => f.db.query.taskClaimParks.findFirst();
@@ -119,7 +120,7 @@ it('bounds each sweep and skips journals without pins before taking the batch', 
   });
   f.handBack.mockClear();
   expect(LANDING_RECOVERY_BATCH).toBe(100);
-  const options = { landingFetchIntervalMs: 0, recoveryBatchSize: 1 };
+  const options = { landingRecoveryCooldownMs: 0, recoveryBatchSize: 1 };
   await recoverSupersededLandings(f.db, options);
   expect(f.handBack).toHaveBeenCalledOnce();
   await recoverSupersededLandings(f.db, options);
@@ -134,7 +135,7 @@ it.each(['failed', 'cancelled'] as const)(
       .spyOn(merge, 'handBackAfterMove')
       .mockRejectedValueOnce(new Error('interrupted'));
     await f.poll();
-    const sweep = () => recoverSupersededLandings(f.db, { landingFetchIntervalMs: 0 });
+    const sweep = () => recoverSupersededLandings(f.db, { landingRecoveryCooldownMs: 0 });
     await sweep();
     expect(handBack).toHaveBeenCalledOnce();
     f.fake.patch(schema.tasks, f.ctx.taskId, { status });
@@ -167,18 +168,22 @@ it('leaves a waiting park to a task revived before the directory lock', async ()
   expect((await f.db.query.taskClaimParks.findFirst())?.resumeState).toHaveProperty('landingMove');
 });
 
-it('can retry at the next minute even when the first query took longer', async () => {
+it('retries after 59 seconds even when the first query took longer', async () => {
   const f = await superseded('failed');
   let now = 100;
+  expect(LANDING_RECOVERY_COOLDOWN_MS).toBe(55_000);
   const select = f.fake.db.select;
   vi.spyOn(f.fake.db, 'select').mockImplementationOnce((fields) => {
-    now += 50;
+    now += 5_000;
     return select(fields);
   });
   f.handBack.mockClear().mockRejectedValueOnce(new Error('try again'));
   const sweep = () => recoverSupersededLandings(f.db, { now: () => now });
   await sweep();
-  now = 60_100;
+  now = 55_099;
+  await sweep();
+  expect(f.handBack).toHaveBeenCalledOnce();
+  now = 59_100;
   await sweep();
   expect(f.handBack).toHaveBeenCalledTimes(2);
 });
@@ -186,7 +191,7 @@ it('can retry at the next minute even when the first query took longer', async (
 it('excludes only the polling task from both root holder checks', async () => {
   const f = await superseded('running');
   f.fake.patch(schema.tasks, f.ctx.taskId, { worktreePath: null, worktreeBranch: null });
-  const options = { landingFetchIntervalMs: 0 };
+  const options = { landingRecoveryCooldownMs: 0 };
   const poll = () => recoverSupersededLandings(f.db, options, f.ctx.taskId);
   expect(await recoverSupersededLandings(f.db, options)).toMatch(/ownership/);
   const peer = crypto.randomUUID();
