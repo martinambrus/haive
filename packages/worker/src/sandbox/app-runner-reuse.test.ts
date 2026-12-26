@@ -7,7 +7,7 @@ vi.mock('./checkout-identity.js', async (original) => {
       actual.runnerCheckoutMatches(container, subpath, { ...options, identity: '1:2' }),
   };
 });
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUNNER_SUBPATH_LABEL, appRunnerName } from '@haive/shared';
 
 // A stateful fake docker: a runner is running while it is in `containers`, an `rm` is logged only
@@ -70,7 +70,7 @@ const h = vi.hoisted(() => {
     }
     throw new Error(`fake docker: unhandled ${verb}`);
   };
-  return { state, docker };
+  return { state, docker, down: vi.fn() };
 });
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
@@ -97,6 +97,7 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./runtime-admission.js', async () => ({
   ...(await vi.importActual<typeof import('./runtime-admission.js')>('./runtime-admission.js')),
   acquireRuntimeSlot: async () => () => {},
+  markBrowserDesktopDown: h.down,
 }));
 // Fixture subpaths name no tree on disk; the mounts have their own tests.
 vi.mock('./runner-mounts.js', async (original) => ({
@@ -104,7 +105,12 @@ vi.mock('./runner-mounts.js', async (original) => ({
   buildRunnerRepoMounts: async () => [],
 }));
 
-import { ensureAppRunnerStarted, waitForPortInRunner } from './app-runner.js';
+import {
+  ensureAppRunnerStarted,
+  retireAppRunner,
+  waitForPortInRunner,
+  withAppRunnerTurn,
+} from './app-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 import { RunnerProbeError } from './runner-probe.js';
 
@@ -113,6 +119,17 @@ const SUBPATH = '00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-00
 const NAME = appRunnerName(TASK);
 const CURRENT = { [RUNNER_MOUNTS_LABEL]: RUNNER_MOUNTS_VERSION };
 const ensure = () => ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag');
+const releases: (() => void)[] = [];
+/** A promise to hold something up with. A failed test must not leave a turn held for the next. */
+const latch = () => {
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => (release = resolve));
+  releases.push(release);
+  return { done, release };
+};
+afterEach(() => releases.splice(0).forEach((release) => release()));
+/** One turn of the event loop: whatever nothing holds up has run by then. */
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 beforeEach(() => {
   h.state.containers.clear();
@@ -127,6 +144,7 @@ beforeEach(() => {
   h.state.access = false;
   h.state.bindings.clear();
   h.state.unreadableBindings = false;
+  h.down.mockClear();
 });
 
 describe('ensureAppRunnerStarted with a runner already running', () => {
@@ -255,6 +273,8 @@ describe('a running app runner against the browser-access setting', () => {
 
     expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
     expect(published()).toEqual(flags);
+    // The new runner has no desktop yet, so the old one's RAM surcharge goes with it.
+    expect(h.down).toHaveBeenCalledExactlyOnceWith(NAME);
   });
 
   it.each([
@@ -272,6 +292,36 @@ describe('a running app runner against the browser-access setting', () => {
     });
 
     expect(h.state.calls).toEqual([]);
+    expect(h.down).not.toHaveBeenCalled();
+  });
+
+  it('keeps a publishing runner that a removal guard refuses', async () => {
+    running(PUBLISHED);
+    const removalGuard = vi.fn(async () => false);
+
+    await expect(
+      ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, { removalGuard }),
+    ).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
+
+    expect(removalGuard).toHaveBeenCalledTimes(1);
+    expect(h.state.calls).toEqual([]);
+    expect(h.down).not.toHaveBeenCalled();
+  });
+
+  // The access queue's replacement and an install and launch share one turn.
+  it('asks to remove the runner only once an install and launch are done with it', async () => {
+    running(PUBLISHED);
+    const work = latch();
+    const installing = withAppRunnerTurn(NAME, () => work.done);
+    const removalGuard = vi.fn(async () => false);
+    const ensuring = ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, { removalGuard });
+    await tick();
+
+    expect(removalGuard).not.toHaveBeenCalled();
+
+    work.release();
+    await Promise.all([installing, ensuring]);
+    expect(removalGuard).toHaveBeenCalledTimes(1);
   });
 
   it('keeps it and fails the ensure when its published ports cannot be read', async () => {
@@ -282,6 +332,125 @@ describe('a running app runner against the browser-access setting', () => {
 
     expect(h.state.calls).toEqual([]);
     expect(h.state.containers.has(NAME)).toBe(true);
+  });
+});
+
+// A runner no step is about to use is removed rather than replaced: the next ensure creates it.
+describe('retiring an app runner', () => {
+  const PUBLISHED = JSON.stringify({ '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '' }] });
+  const guard = async (remove: () => Promise<void>) => {
+    await remove();
+    return true;
+  };
+  /** A guard that holds the removal until `release`, then removes or fails. */
+  const held = (fail?: Error) => {
+    const { done, release } = latch();
+    const wait = async (remove: () => Promise<void>) => {
+      await done;
+      if (fail) throw fail;
+      await remove();
+      return true;
+    };
+    return { wait, release };
+  };
+  const present = () =>
+    h.state.containers.set(NAME, { ...CURRENT, [RUNNER_SUBPATH_LABEL]: SUBPATH });
+  const settled = (p: Promise<unknown>) => {
+    const seen = { done: false };
+    void p.then(
+      () => (seen.done = true),
+      () => (seen.done = true),
+    );
+    return seen;
+  };
+
+  it('removes it with its desktop surcharge and creates nothing', async () => {
+    present();
+
+    await expect(retireAppRunner(TASK, guard)).resolves.toBe(true);
+
+    expect(h.state.calls).toEqual([`rm ${NAME}`]);
+    expect(h.down).toHaveBeenCalledExactlyOnceWith(NAME);
+  });
+
+  it('keeps it when the guard refuses', async () => {
+    present();
+
+    await expect(retireAppRunner(TASK, async () => false)).resolves.toBe(false);
+
+    expect(h.state.calls).toEqual([]);
+    expect(h.down).not.toHaveBeenCalled();
+  });
+
+  it('keeps it while an ensure is bringing it up', async () => {
+    present();
+    h.state.bindings.set(NAME, PUBLISHED);
+    const replacing = held();
+    const ensuring = ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, {
+      removalGuard: replacing.wait,
+    });
+
+    await expect(retireAppRunner(TASK, guard)).resolves.toBe(false);
+
+    expect(h.state.calls).toEqual([]);
+    replacing.release();
+    await expect(ensuring).rejects.toThrow('cold boot reached');
+  });
+
+  it('keeps it while an install and launch holds its turn', async () => {
+    present();
+    const work = latch();
+    const installing = withAppRunnerTurn(NAME, () => work.done);
+
+    await expect(retireAppRunner(TASK, guard)).resolves.toBe(false);
+
+    expect(h.state.calls).toEqual([]);
+    work.release();
+    await installing;
+  });
+
+  it('lets no install and launch into it while it is being removed', async () => {
+    present();
+    const retiring = held();
+    const retired = retireAppRunner(TASK, retiring.wait);
+    const found: boolean[] = [];
+    const installing = withAppRunnerTurn(NAME, async () => {
+      found.push(h.state.containers.has(NAME));
+    });
+    await tick();
+
+    expect(found).toEqual([]);
+
+    retiring.release();
+    await Promise.all([retired, installing]);
+    expect(found).toEqual([false]);
+  });
+
+  it('makes an ensure that arrives meanwhile create its own', async () => {
+    present();
+    const retiring = held();
+    const retired = retireAppRunner(TASK, retiring.wait);
+    const ensuring = ensure();
+    const seen = settled(ensuring);
+    await tick();
+
+    expect(seen.done).toBe(false);
+
+    retiring.release();
+    await expect(retired).resolves.toBe(true);
+    await expect(ensuring).rejects.toThrow('cold boot reached');
+    expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
+  });
+
+  it('does not fail a waiting ensure when the removal fails', async () => {
+    present();
+    const retiring = held(new Error('daemon busy'));
+    const retired = retireAppRunner(TASK, retiring.wait);
+    const ensuring = ensure();
+    retiring.release();
+
+    await expect(retired).rejects.toThrow('daemon busy');
+    await expect(ensuring).resolves.toEqual({ container: NAME, projectDir: `/repos/${SUBPATH}` });
   });
 });
 

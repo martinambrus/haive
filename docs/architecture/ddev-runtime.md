@@ -94,7 +94,57 @@ first runs the install command 01a recorded, unless that runner already ran it (
 runner's own filesystem), since an install outside the repository volume goes with its container.
 An app runner takes one operation at a time (`withAppRunnerTurn`), so no replacement lands between
 an install and its launch. Neither the wait for a turn nor the install takes the Stop signal, so
-01a and the relaunch read it when the turn starts and again before the launch.
+01a and the relaunch read it when the turn starts and again before the launch. The access worker's
+relaunch has no Stop signal, so it reads the task again before the launch (`launchStillWanted`).
+
+**Switching browser access off also takes down running runners.** A runner nothing is using would
+otherwise publish its ports until its next ensure. A save that switches access off queues a check on
+the `haive-runtime-access` queue, and the runtime reaper makes the same check each pass, so a runner
+that was busy, or a save whose job was lost, is taken later. The worker queues one job per task
+(`access-<task>`) for each running runner that publishes browser ports (`queues/runtime-access-queue.ts`).
+
+The job leaves a runner while a step is `running` or `waiting_cli` (only `running` for a held task,
+none for a dead one), a CLI run is live, an exec is attached, or someone is connected to it: an
+established connection to the browser desktop (5900), Chrome's DevTools (9223), the Node inspector
+(9229) or Xdebug (9003), read from the runner's `/proc/net/tcp`, since the api pipes VNC straight to
+the runner and records nothing. Right before the removal it looks again, behind the runner fence, and
+also counts a step that ran, or a CLI run that started or ended, meanwhile: a runner something took up
+is kept. A failed or kept runner is not queued again for ten minutes.
+
+What happens next depends on whether the runner will be used again. A task between two steps
+(`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
+and workspace and the recorded app booted again, or the DDEV ensure runs. Once removal starts,
+new runner commands wait for the replacement runner and its database restore. A failed boot or
+restore, or an hour waiting at the fence, fails the waiting command without running it.
+If the wait fails before a CLI invocation starts, the worker records the failure on the first
+attempt and resumes the step. The step can stay in `waiting_cli` if it dispatches another run.
+The DDEV runner of a task
+parked at a form or a pull request is replaced too while its database save is undecided, because
+`11g-save-database` exports from the running runner and never boots one; while the save form itself
+is open, the runner is left as it is, ports and all. Any other task (failed, paused, budget-parked,
+dead, or parked with no save left to make) loses the runner and nothing is booted, so an idle app
+takes no RAM; its next use creates one. An app runner's removal takes its turn and is left to a later
+pass while something else holds it; a replacement waits for the turn. A DDEV runner saves its
+database first either way (a stopped project is started for that; one whose nested engine is down has
+nothing left to save), and the next cold boot restores the save. One whose database is still owed a
+restore is kept, ports and all, while it has tables. An unreadable count also keeps it unless the
+merged configuration explicitly omits the database, in which case the sweep clears the restore
+obligation left by an interrupted boot. While the runner is kept, the sweep leaves its ports alone,
+and an ensure does not replace it for a changed browser choice (for outdated mounts it fails, naming
+**Rebuild DDEV**). Only that rebuild, which the user asks for, discards it.
+
+Before the removal, the worker records what boots each replacement (the Redis hash
+`haive:runtime-access:owed`). A DDEV replacement is unfinished while its database is owed a restore.
+The worker keeps the record until the replacement finishes or the task no longer
+wants it. A run cut off by a restart, or one whose boot, restore or app relaunch failed, is taken up
+again from it, by the sweep if nothing else and at most every ten minutes, whether the old runner is
+gone, stopped or still there. It waits, like a first replacement, while anything uses the task's
+runners. A runner that exists is booted by its own labels, the record being for one that is gone, and
+the recorded app is launched again. The job restores no database: the ensure does. A cold boot
+restores into its new database; a warm start, or a serving runner still owed a restore, only into one
+with no tables (see [Project database persistence](database-persistence.md)). A task that no longer
+wants the runner gets nothing until its next ensure. The DDEV database port belongs to the database
+access switch and stays. Switching access on queues nothing: the next ensure publishes again.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see

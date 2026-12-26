@@ -32,6 +32,7 @@ import {
   withSnapshotStep,
   saveGeneration,
 } from '../../../repo/database-snapshots.js';
+import { owedDatabaseRestore } from '../../../repo/database-restore.js';
 
 type Detected = Awaited<ReturnType<typeof loadDatabaseSnapshotState>>;
 
@@ -162,6 +163,12 @@ export const saveDatabaseStep: StepDefinition<Detected, { outcome: string; snaps
             await discardDatabaseSnapshot(ctx, d.epoch);
             return { outcome: 'no database container' };
           }
+          // Its tables, if any, are not the task's database: saving would record them as if they were.
+          const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
+          if (owed !== undefined)
+            throw new Error(
+              `The task database was never restored into this DDEV runner${owed ? ` (snapshot ${owed})` : ''}. Use Rebuild DDEV in the task action menu to restore it, then save again, or finish without saving.`,
+            );
           const fields = parseDdevConfig(
             config.output.slice(
               config.output.indexOf('# Complete processed project configuration:'),

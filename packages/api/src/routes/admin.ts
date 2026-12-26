@@ -24,6 +24,7 @@ import {
   type GateSignal,
   type GateSignalMode,
   REGISTRATION_MODES,
+  RUNTIME_ACCESS_JOB_NAMES,
   SECRET_KEYS,
   MAIL_DEFAULTS,
   mailDestinations,
@@ -55,6 +56,8 @@ import { resolveCustomToolsEnabled } from '@haive/shared/modularity-server';
 import { holderIdleThresholdMinutes } from '@haive/shared/task-claims';
 import { getDb } from '../db.js';
 import { getRedis } from '../redis.js';
+import { getRuntimeAccessQueue } from '../queues.js';
+import { addBestEffort } from '../lib/queue-bounded.js';
 import { hashPassword } from '../auth/password.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { HttpError, type AppEnv } from '../context.js';
@@ -1544,7 +1547,8 @@ const browserAccessSchema = z.object({ enabled: z.boolean() });
 
 // Global direct-browser-access kill-switch. The worker reads it past the config cache when it
 // starts a runner and at every later ensure, which replaces a runner publishing for the other
-// setting; OFF reverts a task to VNC-only. A running runner changes only at its next ensure.
+// setting; OFF reverts a task to VNC-only. Switching it off also has the worker replace a running
+// runner that still publishes once no step uses it; switching it on waits for the next ensure.
 adminRoutes.get('/config/browser-access', async (c) => {
   const enabled = await configService.getBoolean(CONFIG_KEYS.BROWSER_DIRECT_ACCESS, true);
   return c.json({ enabled });
@@ -1556,6 +1560,17 @@ adminRoutes.put('/config/browser-access', async (c) => {
     enabled: [CONFIG_KEYS.BROWSER_DIRECT_ACCESS, enabled, true],
   });
   log.info({ enabled }, 'direct browser access switch updated');
+  if (!enabled) {
+    await addBestEffort(
+      () =>
+        getRuntimeAccessQueue().add(
+          RUNTIME_ACCESS_JOB_NAMES.SWEEP,
+          {},
+          { removeOnComplete: true, removeOnFail: true },
+        ),
+      'runner access check not queued; the runtime reaper makes it on its next pass',
+    );
+  }
   return c.json({ enabled });
 });
 

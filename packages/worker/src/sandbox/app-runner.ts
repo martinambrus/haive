@@ -47,7 +47,12 @@ import {
   markBrowserDesktopUp,
 } from './runtime-admission.js';
 import { shellQuote } from './shell-quote.js';
-import { whileRunnerBusy } from './runner-activity.js';
+import {
+  beginRunnerReplacement,
+  runnerWaitFailure,
+  whileRunnerBusy,
+  type RemovalGuard,
+} from './runner-activity.js';
 import { listOwnedTaskRunnerIds } from './runtime-runner-ownership.js';
 
 // Per-task app-runner: a plain (non-DinD) container built from the repo's
@@ -95,7 +100,7 @@ async function isRunning(name: string): Promise<boolean> {
 }
 
 /** The container ports this runner was created to publish on the host, e.g. `3000/tcp`. */
-async function publishedContainerPorts(name: string): Promise<string[]> {
+export async function publishedContainerPorts(name: string): Promise<string[]> {
   try {
     const { stdout } = await exec(
       'docker',
@@ -106,6 +111,19 @@ async function publishedContainerPorts(name: string): Promise<string[]> {
   } catch (err) {
     throw new RunnerProbeError(name, err);
   }
+}
+
+/** The workspace a runner was created on and the image it runs, for a caller that replaces it. */
+export async function readRunnerSpec(
+  name: string,
+): Promise<{ repoSubpath: string | null; imageTag: string }> {
+  const { stdout } = await exec(
+    'docker',
+    ['inspect', '-f', `{{index .Config.Labels "${RUNNER_SUBPATH_LABEL}"}}|{{.Config.Image}}`, name],
+    { timeout: 15_000 },
+  );
+  const [repoSubpath, imageTag = ''] = stdout.trim().split('|');
+  return { repoSubpath: repoSubpath || null, imageTag };
 }
 
 /** Whether a running runner publishes something else than the task's browser access asks for now:
@@ -284,9 +302,9 @@ const inFlightAppRunnerBoots = new Map<
   { subpath: string; boot: Promise<AppRunnerHandle> }
 >();
 
-/** One operation at a time on a task's app runner: checking and replacing it, or installing and
- *  launching into it. Interleaved, an install dies with the old container and the launch runs in
- *  its replacement without it. */
+/** One operation at a time on a task's app runner: checking and replacing it, installing and
+ *  launching into it, or removing it. Interleaved, an install dies with the old container and the
+ *  launch runs in its replacement without it. */
 const runnerTurns = new Map<string, Promise<unknown>>();
 
 export function withAppRunnerTurn<T>(container: string, run: () => Promise<T>): Promise<T> {
@@ -302,7 +320,7 @@ export async function ensureAppRunnerStarted(
   repoSubpath: string,
   imageTag: string,
   appPort?: number,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; removalGuard?: RemovalGuard } = {},
 ): Promise<AppRunnerHandle> {
   const { signal } = opts;
   if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
@@ -336,7 +354,14 @@ export async function ensureAppRunnerStarted(
     // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
     if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
     return withSubpathInteractiveCheckout(repoSubpath, () =>
-      ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, signal),
+      ensureAppRunnerStartedInner(
+        taskId,
+        repoSubpath,
+        imageTag,
+        appPort,
+        signal,
+        opts.removalGuard,
+      ),
     );
   }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
@@ -365,6 +390,7 @@ async function ensureAppRunnerStartedInner(
   imageTag: string,
   appPort?: number,
   signal?: AbortSignal,
+  removalGuard?: RemovalGuard,
 ): Promise<AppRunnerHandle> {
   const name = appRunnerName(taskId);
   if (await isRunning(name)) {
@@ -396,11 +422,11 @@ async function ensureAppRunnerStartedInner(
           : 'app runner mounts another subpath; recreating',
     );
   }
-  if (await containerExists(name)) {
-    await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
-    if (await containerExists(name)) throw new Error('Old app runner remains');
+  if ((await containerExists(name)) && !(await removeAppRunner(name, removalGuard))) {
+    return { container: name, projectDir: `/repos/${repoSubpath}` };
   }
+  // Recovery of a missing runner has no removal guard call.
+  beginRunnerReplacement(taskId);
   // Read the task's debug flag here (single point) so the container is created with
   // the Node inspector when debug mode is on, without threading the flag through
   // every ensureAppRunnerStarted caller. Best-effort: a lookup failure just means
@@ -414,6 +440,33 @@ async function ensureAppRunnerStartedInner(
   } finally {
     releaseSlot();
   }
+}
+
+/** Stops and removes an existing runner, through the guard where there is one. False when kept. */
+async function removeAppRunner(name: string, removalGuard?: RemovalGuard): Promise<boolean> {
+  const remove = async () => {
+    await exec('docker', ['stop', '--time', '10', name], { timeout: 30_000 });
+    await exec('docker', ['rm', '-v', name], { timeout: 30_000 });
+    if (await containerExists(name)) throw new Error('Old app runner remains');
+  };
+  if (removalGuard) {
+    if (!(await removalGuard(remove))) return false;
+  } else {
+    await remove();
+  }
+  // A successor has the same name and no desktop yet; the surcharge goes with the old one.
+  await markBrowserDesktopDown(name);
+  return true;
+}
+
+/** Removes a runner no step is about to use; the next ensure creates it. False when it was kept:
+ *  something holds its turn, or the guard refused. */
+export function retireAppRunner(taskId: string, removalGuard: RemovalGuard): Promise<boolean> {
+  const name = appRunnerName(taskId);
+  // Whoever holds the turn is preparing the runner for someone, so it is left to a later pass. The
+  // removal then holds it: an install, a launch or an ensure that arrives waits, and finds it gone.
+  if (runnerTurns.has(name)) return Promise.resolve(false);
+  return withAppRunnerTurn(name, () => removeAppRunner(name, removalGuard));
 }
 
 /** Which subpath a runner was created for, read from the label it stamped at boot.
@@ -471,7 +524,7 @@ export async function appRunnerExec(
       const e = err as { stdout?: string; stderr?: string; code?: number };
       return { exitCode: e.code ?? 1, output: `${e.stdout ?? ''}${e.stderr ?? ''}` };
     }
-  });
+  }).catch(runnerWaitFailure);
 }
 
 /** Touched in the runner's own filesystem once the dependencies are installed, so it goes with the

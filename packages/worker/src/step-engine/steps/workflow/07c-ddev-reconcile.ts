@@ -526,7 +526,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const renamed = await withDdevProgress(
         ctx,
         `Renaming DDEV project ${registeredName} → ${configName}…`,
-        (onLine) => ddevSafeRename(handle, registeredName, snapshotName, { onLine }),
+        (onLine) =>
+          ddevSafeRename(handle, registeredName, snapshotName, { taskId: ctx.taskId, onLine }),
         { initialLine: 'snapshotting + restarting…' },
       );
       if (renamed.exitCode !== 0) {

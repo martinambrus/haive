@@ -223,6 +223,11 @@ export function isCliPreemptionFailure(sig: { errorMessage?: string | null }): b
   return !!sig.errorMessage && sig.errorMessage.startsWith(CLI_PREEMPTED_HEADLINE);
 }
 
+/** A run that never started because its runner wait failed. Deliberately NOT transient: a
+ *  never-started run is re-dispatched free of every budget, so a transient class would retry it
+ *  forever while the replacement stays broken. It ends as a genuine failure the user retries. */
+export const CLI_RUNNER_WAIT_HEADLINE = "The task's runtime was being replaced";
+
 /** Worker-authored code prefixes, never matches embedded CLI output. Auth waits
  * spend no agent budget; the step entry gate separately paces/bounds admission. */
 export function isCliAuthWaitFailure(run: { errorMessage?: string | null }): boolean {

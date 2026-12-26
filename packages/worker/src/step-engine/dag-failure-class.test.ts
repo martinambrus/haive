@@ -9,6 +9,12 @@ describe('classifyDagIssueFailure', () => {
     }
   });
 
+  it('keeps a runner wait failure genuine, since a never-started run is re-dispatched free', () => {
+    const errorMessage =
+      "The task's runtime was being replaced and did not become ready. Retry the step when the runtime is ready.";
+    expect(classifyDagIssueFailure({ exitCode: -1, errorMessage })).toBe('genuine');
+  });
+
   it('transient: worker-restart orphan marker even when a 0 exit code was recorded', () => {
     expect(
       classifyDagIssueFailure({

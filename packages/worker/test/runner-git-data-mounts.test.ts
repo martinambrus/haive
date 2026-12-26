@@ -136,7 +136,9 @@ vi.mock('../src/db.js', () => ({
       },
       repositories: { findFirst: async () => ({ status: 'ready', storagePath: '/x' }) },
       taskDatabaseStates: { findFirst: async () => null },
+      taskEvents: { findFirst: async () => undefined },
     },
+    insert: () => ({ values: async () => {} }),
   }),
 }));
 vi.mock('../src/redis.js', () => ({ getBullRedis: () => ({}), getRedis: () => ({}) }));

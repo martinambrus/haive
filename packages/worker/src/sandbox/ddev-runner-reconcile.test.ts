@@ -5,15 +5,32 @@ const h = vi.hoisted(() => ({
   exec: vi.fn(),
   spawn: vi.fn(),
   acquire: vi.fn(),
+  down: vi.fn(),
   task: null as { status: string } | null,
   direct: true,
+  /** The router ports the runner's labels record. */
+  ports: '<no value>,<no value>',
+  project: 'running',
+  dockerd: 'up',
+  /** Whether the runner still mounts the checkout it was created on. */
+  checkout: true,
+  /** The snapshot the database is still owed; undefined when none is. */
+  owed: undefined as string | undefined,
+  settle: vi.fn(),
+  /** The mounts version the runner was created with; undefined for the current one. */
+  mounts: undefined as string | undefined,
+}));
+vi.mock('../repo/database-restore.js', () => ({
+  owedDatabaseRestore: async () => h.owed,
+  oweDatabaseRestore: async () => {},
+  settleDatabaseRestore: h.settle,
 }));
 vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
   return {
     ...actual,
     checkoutIdentity: async () => '1:2',
-    runnerCheckoutMatches: async () => true,
+    runnerCheckoutMatches: async () => h.checkout,
   };
 });
 vi.mock('node:child_process', async (importOriginal) => {
@@ -45,18 +62,26 @@ vi.mock('../db.js', () => ({
     },
   }),
 }));
-vi.mock('./runtime-admission.js', () => ({ acquireRuntimeSlot: h.acquire }));
+vi.mock('./runtime-admission.js', () => ({
+  acquireRuntimeSlot: h.acquire,
+  markBrowserDesktopDown: h.down,
+}));
 vi.mock('./runtime-caps.js', () => ({
   resolveRunnerCaps: async () => null,
   buildResourceLimitArgs: vi.fn(),
 }));
-// The task now asks for direct access the running runner does not have, so it is replaced.
+// By default the task asks for direct access the running runner does not have, so it is replaced.
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => h.direct }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { configService, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
+import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
-import { ddevAccessUrls, ensureDdevStarted } from './ddev-runner.js';
+import {
+  ddevAccessUrls,
+  ddevHoldsUnrestoredWork,
+  ensureDdevStarted,
+  retireDdevRunner,
+} from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
 const task = 'progress-fixture';
@@ -66,6 +91,16 @@ const reached = new Error('replacement creation reached');
 beforeEach(() => {
   h.task = null;
   h.direct = true;
+  h.ports = '<no value>,<no value>';
+  h.project = 'running';
+  h.dockerd = 'up';
+  h.checkout = true;
+  h.owed = undefined;
+  h.mounts = undefined;
+  h.settle.mockClear();
+  h.down.mockClear();
+  h.exec.mockClear();
+  h.spawn.mockClear();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   let present = 'running';
@@ -74,15 +109,16 @@ beforeEach(() => {
     if (args[0] === 'ps') stdout = present;
     else if (args[0] === 'inspect') {
       if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) stdout = subpath;
-      else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL)) stdout = RUNNER_MOUNTS_VERSION;
+      else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL))
+        stdout = h.mounts ?? RUNNER_MOUNTS_VERSION;
       else if (args.at(-2) === '{{.Id}}') stdout = 'runner-id';
-      else stdout = '<no value>,<no value>';
+      else stdout = h.ports;
     } else if (args[0] === 'exec') {
       const command = args.at(-1) ?? '';
-      if (command === 'info' || command.includes('docker info')) stdout = 'up';
+      if (command === 'info' || command.includes('docker info')) stdout = h.dockerd;
       else if (command.includes('ddev describe -j'))
         stdout = JSON.stringify({
-          raw: { status: 'running', primary_url: 'https://fixture.ddev.site' },
+          raw: { status: h.project, primary_url: 'https://fixture.ddev.site' },
         });
     } else if (args[0] === 'rm') present = '';
     else if (args[0] === 'run') throw reached;
@@ -134,6 +170,21 @@ it('keeps the saving and recreating phases in the status while DDEV output arriv
   expect(statuses).toContainEqual(
     expect.stringMatching(/^Recreating DDEV.* \d+s — waiting for a free runtime slot/),
   );
+  // The replacement takes the name with no desktop, so the old one's RAM surcharge goes with it.
+  expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
+});
+
+it('saves the database but keeps the runner a removal guard refuses', async () => {
+  const removalGuard = vi.fn(async () => false);
+
+  await expect(ensureDdevStarted(task, subpath, { removalGuard })).resolves.toMatchObject({
+    projectDir: `/repos/${subpath}`,
+  });
+
+  expect(h.spawn).toHaveBeenCalledTimes(1);
+  expect(removalGuard).toHaveBeenCalledTimes(1);
+  expect(h.exec.mock.calls.map(([, args]) => (args as string[])[0])).not.toContain('rm');
+  expect(h.down).not.toHaveBeenCalled();
 });
 
 // Cleanup prunes an ended task's snapshots, so none may be written for it, and the runner that
@@ -147,6 +198,7 @@ it.each(['completed', 'cancelled'])(
     });
     expect(h.spawn).not.toHaveBeenCalled();
     expect(h.exec.mock.calls.map(([, args]) => (args as string[])[0])).not.toContain('rm');
+    expect(h.down).not.toHaveBeenCalled();
   },
 );
 
@@ -213,4 +265,257 @@ it('serves each replacement runner on the ports it published, and none with acce
   h.direct = true;
   expect(await links()).toEqual(urls);
   expect(published).toEqual(expect.arrayContaining(publishes));
+});
+
+// A runner no step is about to use is removed rather than replaced, once its database is saved.
+const verbs = () => h.exec.mock.calls.map(([, args]) => (args as string[])[0]);
+const ran = (command: string) =>
+  h.exec.mock.calls.some(([, args]) => String((args as string[]).at(-1)).includes(command));
+/** Database saves; a warm start also streams its empty-database check. */
+const saves = () =>
+  h.spawn.mock.calls.filter(([, args]) => String((args as string[]).at(-1)).includes('node -e'));
+const remove = async (run: () => Promise<void>) => {
+  await run();
+  return true;
+};
+const publishing = () => {
+  h.direct = false;
+  h.ports = '41001,41002';
+};
+
+it('saves the database, removes the runner and boots nothing', async () => {
+  publishing();
+
+  await retireDdevRunner(task, subpath, remove);
+
+  expect(saves()).toHaveLength(1);
+  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
+  expect(verbs()).not.toContain('run');
+  expect(ran('ddev start')).toBe(false);
+  expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
+});
+
+it('starts a stopped project first, so that its database can be saved', async () => {
+  publishing();
+  h.project = 'stopped';
+
+  await retireDdevRunner(task, subpath, remove);
+
+  expect(ran('ddev start')).toBe(true);
+  expect(saves()).toHaveLength(1);
+  expect(verbs()).toContain('rm');
+  expect(verbs()).not.toContain('run');
+});
+
+// A cold boot would rebuild this runner, so it has no database left to save.
+it('removes a runner whose nested engine is down without a save', async () => {
+  publishing();
+  h.project = 'stopped';
+  h.dockerd = 'down';
+
+  await retireDdevRunner(task, subpath, remove);
+
+  expect(h.spawn).not.toHaveBeenCalled();
+  expect(verbs()).toContain('rm');
+  expect(verbs()).not.toContain('run');
+  expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
+});
+
+// The ensure drops such a runner too, and would then boot another.
+it('removes a runner whose checkout was rebuilt, and boots nothing', async () => {
+  publishing();
+  h.checkout = false;
+
+  await retireDdevRunner(task, subpath, remove);
+
+  expect(h.spawn).not.toHaveBeenCalled();
+  expect(verbs()).toContain('rm');
+  expect(verbs()).not.toContain('run');
+});
+
+it('keeps the runner and its database when the snapshot fails', async () => {
+  publishing();
+  h.spawn.mockImplementationOnce(() => {
+    const child = new EventEmitter() as EventEmitter & {
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      kill: () => void;
+    };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    setImmediate(() => child.emit('close', 1));
+    return child;
+  });
+
+  await expect(retireDdevRunner(task, subpath, remove)).rejects.toThrow('database snapshot failed');
+
+  expect(verbs()).not.toContain('rm');
+});
+
+it('keeps a runner its removal guard refuses', async () => {
+  publishing();
+
+  await retireDdevRunner(task, subpath, async () => false);
+
+  expect(verbs()).not.toContain('rm');
+  expect(h.down).not.toHaveBeenCalled();
+});
+
+it('makes an ensure that arrives meanwhile boot its own', async () => {
+  publishing();
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let reachedGuard!: () => void;
+  const atGuard = new Promise<void>((resolve) => (reachedGuard = resolve));
+  const retired = retireDdevRunner(task, subpath, async (run) => {
+    reachedGuard();
+    await released;
+    await run();
+    return true;
+  });
+  await atGuard;
+  h.exec.mockClear();
+  const ensuring = ensureDdevStarted(task, subpath);
+  // One turn of the event loop: an ensure nothing held up would be asking docker by then.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(h.exec).not.toHaveBeenCalled();
+
+  release();
+  await retired;
+  await expect(ensuring).rejects.toBe(reached);
+});
+
+/** Every table count answers `tables`, or no client answers one. */
+const counting = (tables: string | null) =>
+  h.spawn.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    setImmediate(() => {
+      if (tables !== null) child.stdout.emit('data', Buffer.from(`${tables}\n`));
+      child.emit('close', tables === null ? 1 : 0);
+    });
+    return child;
+  });
+
+// The worker stopped after oweNewDatabase and before restoreLatestSnapshot. Neither a
+// warm start nor reuse sees zero tables when the project has no database container.
+const omitted = '# Complete processed project configuration:\nomit_containers: [db]\n';
+it.each(['stopped', 'running'])(
+  'releases the ports after an interrupted cold boot with db omitted (project %s)',
+  async (project) => {
+    h.ports = '41001,41002';
+    h.project = project;
+    h.owed = `haive-import-${task}`;
+    counting(null);
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) =>
+      args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+    );
+
+    const handle = await ensureDdevStarted(task, subpath);
+    expect(ran('ddev start')).toBe(project === 'stopped');
+    h.direct = false;
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(false);
+    expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
+    await retireDdevRunner(task, subpath, remove);
+
+    expect(verbs()).toContain('rm');
+    expect(saves()).toEqual([]);
+    expect(ran('ddev snapshot restore')).toBe(false);
+  },
+);
+
+it.each([
+  ['the config command failed', omitted, 1, null],
+  ['the omission did not parse', omitted.replace('[db]', 'db'), 0, null],
+  ['db is configured', omitted.replace('[db]', '[]'), 0, null],
+  ['tables exist', omitted, 0, '3'],
+] as const)(
+  'keeps the interrupted cold boot obligation when %s',
+  async (_why, stdout, code, tables) => {
+    h.owed = `haive-import-${task}`;
+    counting(tables);
+    h.exec.mockImplementation(async () => {
+      if (code) throw Object.assign(new Error('config failed'), { code, stdout });
+      return { stdout, stderr: '' };
+    });
+    const handle = { container: ddevRunnerName(task), projectDir: `/repos/${subpath}` };
+
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
+    expect(h.settle).not.toHaveBeenCalled();
+  },
+);
+
+// A new snapshot of it would be newer than the data it never got, and restore "successfully".
+it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {
+  h.owed = `haive-access-${task}-0`;
+  counting('0');
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+
+  expect(saves()).toEqual([]);
+  expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
+});
+
+// A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
+it.each([
+  ['restores', '0', true],
+  ['leaves', '12', false],
+])('%s a serving database still owed a restore with %s tables', async (_what, tables, restores) => {
+  h.direct = false;
+  h.owed = `haive-access-${task}-0`;
+  h.spawn.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from(`${tables}\n`));
+      child.emit('close', 0);
+    });
+    return child;
+  });
+
+  await ensureDdevStarted(task, subpath);
+
+  const commands = h.exec.mock.calls.map(([, args]) => (args as string[]).at(-1) ?? '');
+  expect(commands.some((c) => c.includes(`ddev snapshot restore haive-access-${task}-0`))).toBe(
+    restores,
+  );
+  expect(h.settle).toHaveBeenCalledTimes(restores ? 1 : 0);
+});
+
+// Removing it would drop what was done since the restore it never got: only a rebuild may.
+it.each([
+  ['it has tables', '12'],
+  ['its tables cannot be counted', null],
+])('keeps a runner whose database is still owed a restore when %s', async (_why, tables) => {
+  publishing();
+  h.owed = `haive-access-${task}-0`;
+  counting(tables);
+
+  await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({
+    projectDir: `/repos/${subpath}`,
+  });
+  await retireDdevRunner(task, subpath, remove);
+
+  expect(verbs()).not.toContain('rm');
+  expect(verbs()).not.toContain('run');
+  expect(saves()).toEqual([]);
+});
+
+it('refuses to recreate such a runner for updated mounts', async () => {
+  h.owed = `haive-access-${task}-0`;
+  h.mounts = 'older';
+  counting('12');
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+
+  expect(verbs()).not.toContain('rm');
 });

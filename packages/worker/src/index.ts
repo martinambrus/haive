@@ -19,6 +19,10 @@ import {
   startGlobalKbSyncWorker,
 } from './queues/global-kb-sync-queue.js';
 import { startRuntimeEnsureWorker } from './queues/runtime-ensure-queue.js';
+import {
+  queueRunnerAccessReconciles,
+  startRuntimeAccessWorker,
+} from './queues/runtime-access-queue.js';
 import { startIdeEnsureWorker } from './queues/ide-ensure-queue.js';
 import { startDdevControlWorker } from './queues/ddev-control-queue.js';
 import { scheduleUsagePollTick, startUsagePollWorker } from './queues/usage-poll-queue.js';
@@ -282,8 +286,15 @@ async function main(): Promise<void> {
   // Reclaim leaked DDEV/app runtime runners: a failed task keeps its runner for retry
   // and the boot reaper preserves runners, so an abandoned/crashed one otherwise lives
   // forever. Keys on task status + container age; never touches a live task's runner.
-  const runtimeRunnerReaper = new RuntimeRunnerReaper({ db: getDb() });
+  // Each pass also looks for runners still publishing ports their browser access no longer allows.
+  const runtimeRunnerReaper = new RuntimeRunnerReaper({
+    db: getDb(),
+    onSwept: (runners) => queueRunnerAccessReconciles(runners),
+  });
   runtimeRunnerReaper.start();
+  const runtimeAccessWorker = startRuntimeAccessWorker(() =>
+    runtimeRunnerReaper.listRunnerContainers(),
+  );
   const stopDatabaseSnapshotCleanup = startDatabaseSnapshotCleanup(getDb());
   const stopUploadReaper = startUploadReaper(getDb());
   // Let the admission gate preempt a dead task's grace-runner for a waiting live task instead
@@ -388,6 +399,7 @@ async function main(): Promise<void> {
       cliExecWorker.close(true),
       globalKbSyncWorker.close(true),
       runtimeEnsureWorker.close(true),
+      runtimeAccessWorker.close(true),
       ideEnsureWorker.close(true),
       ddevControlWorker.close(true),
       usagePollWorker.close(true),

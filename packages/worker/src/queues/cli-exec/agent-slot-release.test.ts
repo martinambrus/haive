@@ -22,6 +22,7 @@ const fakeRedis = {
 
 let processor!: (job: unknown, token?: string) => Promise<unknown>;
 const findInvocation = vi.fn();
+const update = vi.fn();
 const holderReserve = vi.fn();
 
 vi.mock('bullmq', async (importOriginal) => ({
@@ -40,7 +41,10 @@ vi.mock('../../redis.js', async (importOriginal) => ({
 }));
 vi.mock('../../db.js', () => ({
   getDb: () => ({
-    query: { cliInvocations: { findFirst: findInvocation } },
+    query: {
+      cliInvocations: { findFirst: findInvocation },
+    },
+    update,
     select: () => ({ from: () => ({ where: async () => [{ n: 0 }] }) }),
   }),
 }));
@@ -58,6 +62,7 @@ vi.mock('./agent-reserve.js', async (importOriginal) => ({
   enforceRuntimeHolderReserve: holderReserve,
 }));
 
+const runners = await import('../../sandbox/runner-activity.js');
 const { startCliExecWorker } = await import('./handlers.js');
 
 const invokeJob = {
@@ -71,6 +76,7 @@ const invokeFields = () => [...pool.keys()].filter((f) => f.startsWith('invoke:'
 beforeEach(async () => {
   pool.clear();
   findInvocation.mockReset();
+  update.mockReset();
   holderReserve.mockReset();
   pauseCheck.mockReset();
   pauseCheck.mockImplementation(async () => false);
@@ -107,6 +113,74 @@ describe('the INVOKE slot is held for the whole processor run', () => {
     await expect(processor(invokeJob, 'tok')).rejects.toBeInstanceOf(DelayedError);
     expect(findInvocation).not.toHaveBeenCalled();
     expect(invokeFields()).toEqual([]);
+  });
+});
+
+describe('runner replacement at INVOKE pickup', () => {
+  it.each(['endedAt', 'supersededAt'])(
+    'skips a row with %s before waiting or writing',
+    async (field) => {
+      findInvocation.mockResolvedValueOnce({ id: 'inv-7', [field]: new Date() });
+      const wait = vi.spyOn(runners, 'whileTaskRunnersBusy');
+      const job = { ...invokeJob, moveToDelayed: vi.fn() };
+      try {
+        await processor(job, 'tok');
+        expect(findInvocation).toHaveBeenCalledOnce();
+        expect(wait).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect(job.moveToDelayed).not.toHaveBeenCalled();
+        expect(invokeFields()).toEqual([]);
+      } finally {
+        wait.mockRestore();
+      }
+    },
+  );
+
+  it('ignores legacy runner metadata on redelivery and reaches normal budget admission', async () => {
+    const restores = await import('../../repo/database-restore.js');
+    const read = vi.spyOn(restores, 'owedDatabaseRestore').mockResolvedValue(null);
+    findInvocation.mockResolvedValue({
+      id: 'inv-7',
+      task: { status: 'running', budgetParkedAt: new Date() },
+    });
+    const job = {
+      ...invokeJob,
+      data: { ...invokeJob.data, waitedForRunner: true },
+      moveToDelayed: vi.fn(),
+    };
+    try {
+      await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(read).not.toHaveBeenCalled();
+      expect(findInvocation).toHaveBeenCalledTimes(2);
+      expect(job.moveToDelayed).toHaveBeenCalledOnce();
+      expect(invokeFields()).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('propagates a runner error from the invocation read', async () => {
+    const failure = new runners.RunnerWaitError('nested wait failed');
+    findInvocation.mockRejectedValueOnce(failure);
+    const job = { ...invokeJob, moveToDelayed: vi.fn(), updateData: vi.fn() };
+    await expect(processor(job, 'tok')).rejects.toBe(failure);
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(invokeFields()).toEqual([]);
+  });
+
+  it('propagates other wait errors without delaying the job', async () => {
+    findInvocation.mockResolvedValueOnce({ id: 'inv-7', task: { status: 'running' } });
+    const failure = new Error('unexpected wait failure');
+    const wait = vi.spyOn(runners, 'whileTaskRunnersBusy').mockRejectedValueOnce(failure);
+    const job = { ...invokeJob, moveToDelayed: vi.fn() };
+    try {
+      await expect(processor(job, 'tok')).rejects.toBe(failure);
+      expect(job.moveToDelayed).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(invokeFields()).toEqual([]);
+    } finally {
+      wait.mockRestore();
+    }
   });
 });
 

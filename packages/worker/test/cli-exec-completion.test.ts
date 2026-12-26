@@ -72,6 +72,7 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => ({
   recordLedgerEntry: stubs.recordLedgerEntry,
 }));
 
+import * as runners from '../src/sandbox/runner-activity.js';
 import { log } from '../src/queues/cli-exec/_shared.js';
 import { handleCliExecJob } from '../src/queues/cli-exec/handlers.js';
 import { repoGitDataBoundary } from '../src/queues/cli-exec/gitfile-mask.js';
@@ -118,7 +119,8 @@ function fakeDb(opts: {
   /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
   budgetRefusedBeforeStart?: boolean;
   finalized?: boolean;
-  /** The task the job's one read of the run returns with it. */
+  started?: boolean;
+  /** The task returned with each read of the run. */
   task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
@@ -129,17 +131,18 @@ function fakeDb(opts: {
 }) {
   const writes: Write[] = [];
   let txSeq = 0;
-  let invocationReads = 0;
+  let superseded = false;
   let budgetRefused = false;
   const handle = (tx: number | null): unknown => ({
     query: {
       cliInvocations: {
         findFirst: async () => ({
           id: RUN,
+          startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
           tokenUsage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
-          supersededAt: ++invocationReads > 1 && opts.supersededBeforeStart ? new Date() : null,
+          supersededAt: superseded ? new Date() : null,
           task: opts.task ?? { status: 'running', deadAt: null },
         }),
       },
@@ -158,17 +161,19 @@ function fakeDb(opts: {
           if ('errorHint' in set && opts.hintError) throw opts.hintError;
           writes.push({ tx, table: tableNameOf(table), set, where });
           const start = 'startedAt' in set && tableNameOf(table) === 'cli_invocations';
+          if (start && opts.supersededBeforeStart) superseded = true;
           const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
           if (budgetRefusal) budgetRefused = true;
-          const landed = start
-            ? opts.supersededBeforeStart || budgetRefusal
-              ? []
-              : [{ id: RUN }]
-            : tableNameOf(table) === 'task_steps' && opts.stepOwned
-              ? [{ id: STEP }]
-              : 'summary' in set && opts.summaryLands
-                ? [opts.summaryLands]
-                : [];
+          const landed =
+            start || (tableNameOf(table) === 'cli_invocations' && set.exitCode === -1)
+              ? opts.supersededBeforeStart || budgetRefusal
+                ? []
+                : [{ id: RUN }]
+              : tableNameOf(table) === 'task_steps' && opts.stepOwned
+                ? [{ id: STEP }]
+                : 'summary' in set && opts.summaryLands
+                  ? [opts.summaryLands]
+                  : [];
           return {
             then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
               Promise.resolve(undefined).then(res, rej),
@@ -933,6 +938,143 @@ it('logs a successful task budget defer with only task and invocation ids', asyn
   } finally {
     debug.mockRestore();
   }
+});
+
+describe('runner replacement before CLI execution', () => {
+  const message =
+    "The task's runtime was being replaced and did not become ready. Retry the step when the runtime is ready.";
+
+  it('starts no run if the task fails during the runner wait', async () => {
+    const opts = {
+      task: { status: 'running', deadAt: null },
+      lockedRun: { id: RUN, supersededAt: null },
+    };
+    const { db, writes } = fakeDb(opts);
+    stubs.executeByKind.mockResolvedValue(ok);
+    const ready = Promise.withResolvers<boolean>();
+    const boot = runners.withRunnerReplacement(base.taskId, () => {
+      runners.beginRunnerReplacement(base.taskId);
+      return ready.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const waiting = handleCliExecJob(db, base);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runners.taskRunnerBusy(base.taskId)).toBe(true);
+      expect(writes).toEqual([]);
+      opts.task = { status: 'failed', deadAt: null };
+      ready.resolve(true);
+      await boot;
+      await waiting;
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toMatchObject([
+        { set: { exitCode: 137, endedAt: expect.any(Date), supersededAt: expect.any(Date) } },
+      ]);
+    } finally {
+      ready.resolve(true);
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a failed task's run before the runner wait, so it holds no slot through it", async () => {
+    const { db, writes } = fakeDb({
+      task: { status: 'failed', deadAt: null },
+      lockedRun: { id: RUN, supersededAt: null },
+    });
+    const wait = vi.spyOn(runners, 'whileTaskRunnersBusy');
+    await handleCliExecJob(db, base);
+    expect(wait).not.toHaveBeenCalled();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toMatchObject([
+      { set: { exitCode: 137, endedAt: expect.any(Date), supersededAt: expect.any(Date) } },
+    ]);
+  });
+
+  it('fails the unstarted invocation and its mining row on the first attempt and resumes the step', async () => {
+    const { db, writes } = fakeDb({});
+    const job = { id: 'wait', moveToDelayed: vi.fn(), attemptsMade: 0, opts: { attempts: 2 } };
+    const restore = Promise.withResolvers<boolean>();
+    const boot = runners.withRunnerReplacement(base.taskId, () => {
+      runners.beginRunnerReplacement(base.taskId);
+      return restore.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const waiting = handleCliExecJob(db, base, undefined, { job, token: 'tok' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runners.taskRunnerBusy(base.taskId)).toBe(true);
+      expect(writes).toEqual([]);
+      restore.resolve(false);
+      await boot;
+      await waiting;
+      expect(runners.taskRunnerBusy(base.taskId)).toBe(false);
+      expect(job.moveToDelayed).not.toHaveBeenCalled();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes)).toMatchObject([
+        {
+          set: { exitCode: -1, errorMessage: message, durationMs: null, endedAt: expect.any(Date) },
+        },
+      ]);
+      const [run] = runWrites(writes);
+      expect(run!.set).not.toHaveProperty('startedAt');
+      expect(run!.tx).not.toBeNull();
+      expect(miningWrites(writes)).toMatchObject([
+        {
+          tx: run!.tx,
+          set: { status: 'failed', errorMessage: message, endedAt: expect.any(Date) },
+        },
+      ]);
+      expect(stubs.publishCliExit).toHaveBeenCalledExactlyOnceWith(RUN, -1);
+      expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(base, false, message);
+    } finally {
+      restore.resolve(true);
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not resume or fail the mining row if Stop won during the wait', async () => {
+    const { db, writes } = fakeDb({ supersededBeforeStart: true });
+    const wait = vi
+      .spyOn(runners, 'whileTaskRunnersBusy')
+      .mockRejectedValueOnce(new runners.RunnerWaitError());
+    try {
+      await handleCliExecJob(db, base);
+      expect(miningWrites(writes)).toEqual([]);
+      expect(stubs.publishCliExit).not.toHaveBeenCalled();
+      expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
+  it('does not finalize an already started row on a redelivered wait failure', async () => {
+    const { db, writes } = fakeDb({ started: true });
+    const failure = new runners.RunnerWaitError('wait on redelivery');
+    const wait = vi.spyOn(runners, 'whileTaskRunnersBusy').mockRejectedValueOnce(failure);
+    try {
+      await expect(handleCliExecJob(db, base)).rejects.toBe(failure);
+      expect(writes).toEqual([]);
+      expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
+  it('keeps the original runner error from inside a started run', async () => {
+    const { db, writes } = fakeDb({});
+    const failure = new runners.RunnerWaitError('nested wait failed');
+    stubs.executeByKind.mockImplementationOnce(async () => {
+      expect(runners.taskRunnerBusy(base.taskId)).toBe(true);
+      throw failure;
+    });
+    await expect(handleCliExecJob(db, base)).rejects.toBe(failure);
+    expect(runWrites(writes)).toMatchObject([
+      { set: { startedAt: expect.any(Date) } },
+      { set: { exitCode: -1, errorMessage: failure.message, durationMs: expect.any(Number) } },
+    ]);
+    expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(base, false, failure.message);
+  });
 });
 
 describe('a run whose secrets or git identity cannot load', () => {

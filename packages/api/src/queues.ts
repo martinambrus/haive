@@ -12,6 +12,7 @@ let bundleQueue: Queue | null = null;
 let globalKbSyncQueue: Queue | null = null;
 let runtimeEnsureQueue: Queue | null = null;
 let runtimeEnsureQueueEvents: QueueEvents | null = null;
+let runtimeAccessQueue: Queue | null = null;
 let ideEnsureQueue: Queue | null = null;
 let ideEnsureQueueEvents: QueueEvents | null = null;
 let ddevControlQueue: Queue | null = null;
@@ -84,6 +85,15 @@ export function getRuntimeEnsureQueueEvents(): QueueEvents {
     });
   }
   return runtimeEnsureQueueEvents;
+}
+
+/** Fire-and-forget: a save that switches browser access off asks the worker to replace the runners
+ *  that still publish ports. */
+export function getRuntimeAccessQueue(): Queue {
+  if (!runtimeAccessQueue) {
+    runtimeAccessQueue = new Queue(QUEUE_NAMES.RUNTIME_ACCESS, { connection: getBullRedis() });
+  }
+  return runtimeAccessQueue;
 }
 
 /** Queue + QueueEvents for the Editor-tab "ensure IDE" handshake: the api enqueues
@@ -182,6 +192,7 @@ export async function closeQueues(): Promise<void> {
     globalKbSyncQueue?.close(),
     runtimeEnsureQueue?.close(),
     runtimeEnsureQueueEvents?.close(),
+    runtimeAccessQueue?.close(),
     ideEnsureQueue?.close(),
     ideEnsureQueueEvents?.close(),
     ddevControlQueue?.close(),
@@ -201,6 +212,7 @@ export async function closeQueues(): Promise<void> {
   globalKbSyncQueue = null;
   runtimeEnsureQueue = null;
   runtimeEnsureQueueEvents = null;
+  runtimeAccessQueue = null;
   ideEnsureQueue = null;
   ideEnsureQueueEvents = null;
   ddevControlQueue = null;

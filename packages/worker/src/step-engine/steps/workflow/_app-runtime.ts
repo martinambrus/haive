@@ -37,6 +37,7 @@ import { checkDdevBuildInputs, ddevGuardFailure } from '../../../sandbox/ddev-bu
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { checkDdevConfigYaml } from '../../../sandbox/ddev-config-yaml-guard.js';
+import type { RemovalGuard } from '../../../sandbox/runner-activity.js';
 import { TaskCancelledError } from '../../step-definition.js';
 
 // The single "is the app actually serving, and at what URL" primitive. Browser
@@ -245,15 +246,24 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
  *  comes back as `sleep infinity` without the dev server: probe the port and, when it does not
  *  answer, install the recorded dependencies the runner lacks and relaunch the recorded boot
  *  command. It holds the runner's turn, so callers never install into one tree at once and the
- *  runner is not replaced between the install and the launch. */
+ *  runner is not replaced between the install and the launch. False when the app it launched never
+ *  answered. */
 export function relaunchAppIfDown(
-  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'>,
+  ctx: RelaunchCtx,
   handle: AppRunnerHandle,
   app: RecordedApp,
   probe?: { anyStatus?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   return withAppRunnerTurn(handle.container, () => relaunch(ctx, handle, app, probe));
 }
+
+type RelaunchCtx = Pick<
+  AppRuntimeCtx,
+  'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'
+> & {
+  /** For a caller with no Stop signal: asked right before the launch. */
+  launchStillWanted?: () => Promise<boolean>;
+};
 
 interface RecordedApp {
   port?: number | null;
@@ -268,15 +278,15 @@ function throwIfStopped(ctx: Pick<AppRuntimeCtx, 'signal' | 'throwIfCancelled'>)
 }
 
 async function relaunch(
-  ctx: Pick<AppRuntimeCtx, 'taskId' | 'logger' | 'emitProgress' | 'signal' | 'throwIfCancelled'>,
+  ctx: RelaunchCtx,
   handle: AppRunnerHandle,
   { port, bootCommand, installCommand }: RecordedApp,
   probe?: { anyStatus?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   // Neither the wait for a turn nor the install takes the signal, so a Stop is read after both.
   throwIfStopped(ctx);
-  if (!port || !bootCommand) return;
-  if (await waitForPortInRunner(handle, port, 3000, probe)) return;
+  if (!port || !bootCommand) return true;
+  if (await waitForPortInRunner(handle, port, 3000, probe)) return true;
   if (installCommand && !(await isInstalledInRunner(handle))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');
     const { exitCode } = await installInRunner(handle, installCommand);
@@ -288,11 +298,13 @@ async function relaunch(
     }
   }
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
+  if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return true;
   throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
   if (!healthy) {
     ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
   }
+  return healthy;
 }
 
 /** Run a long-running DDEV operation while streaming live progress to the step's
@@ -352,6 +364,7 @@ export async function withDdevProgress<T>(
 export async function ensureDdevWithProgress(
   ctx: Pick<AppRuntimeCtx, 'taskId' | 'emitProgress' | 'db' | 'signal' | 'throwIfCancelled'>,
   repoSubpath: string,
+  opts: { removalGuard?: RemovalGuard } = {},
 ): Promise<DdevRunnerHandle> {
   // Pre-flight, and FIRST of them: the files DDEV parses at start have to be YAML at all.
   // A syntax error there fails `ddev start` before a container exists, and every check
@@ -402,6 +415,7 @@ export async function ensureDdevWithProgress(
         onProgress: onLine,
         onPhase,
         signal: ctx.signal,
+        removalGuard: opts.removalGuard,
         onReady: async (ready) => {
           ctx.throwIfCancelled?.();
           await maybeWireDdevXdebug(ctx, ready, repoSubpath);
