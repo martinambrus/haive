@@ -38,6 +38,7 @@ import {
   imageRepo,
   logger,
   installLabel,
+  stripAnsi,
   taskHostPort,
   type TaskAccessEndpoint,
   type DdevRebuildRefusal,
@@ -1221,8 +1222,20 @@ export async function ddevDbAccess(taskId: string, engine: string): Promise<Task
 }
 
 function redactDdevOutput(output: string): string {
-  // A single binary byte would otherwise withhold the entire diagnostic.
-  return redactCredentialText(output.replaceAll('\0', '[NUL]'));
+  if (!output.includes('\0')) return redactCredentialText(output);
+  // A visible marker can split a credential. Scan the joined text as a whole
+  // so a split private-key header also withholds the following lines.
+  const text = stripAnsi(output);
+  const joined = text.replaceAll('\0', '');
+  const scanned = redactCredentialText(joined);
+  const marked = redactCredentialText(text.replaceAll('\0', '[NUL]'));
+  if (joined === scanned) return marked;
+  const lines = joined.split('\n');
+  const safe = scanned.split('\n');
+  return marked
+    .split('\n')
+    .map((line, i) => (lines[i] === safe[i] ? line : safe[i]))
+    .join('\n');
 }
 
 function ddevOutputTail(output: string): string {
@@ -1295,7 +1308,7 @@ async function ddevExecOnce(
     const e = err as { stdout?: string; stderr?: string; code?: number };
     const raw = (e.stdout ?? '') + (e.stderr ?? '');
     const output = ddevArgs.startsWith('snapshot restore ')
-      ? scrubBootOutput(raw, handle.projectDir).slice(-8000)
+      ? scrubBootOutput(redactDdevOutput(raw), handle.projectDir).slice(-8000)
       : ddevOutputTail(raw);
     return { exitCode: e.code ?? 1, output: `${output}${await staleHandleNote(handle)}` };
   }
@@ -3323,7 +3336,7 @@ async function restoreUnderLock(
       (err: { code?: number; stdout?: string; stderr?: string }) => ({
         exitCode: typeof err.code === 'number' ? err.code : 1,
         output: scrubBootOutput(
-          (err.stdout ?? '').replace(/^R/, '') + (err.stderr ?? ''),
+          redactDdevOutput((err.stdout ?? '').replace(/^R/, '') + (err.stderr ?? '')),
           handle.projectDir,
         ).slice(-8000),
       }),

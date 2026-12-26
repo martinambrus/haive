@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1036,6 +1037,17 @@ it('explains a rename restore failure with a scrubbed tail and keeps the snapsho
   expect(output).toMatch(/restore.*failed.*42/i);
   expect(output).toContain('Disk full');
   expect(output).not.toMatch(/early output|privateCredential|\/private/);
+});
+
+it('withholds NUL-split credentials but keeps nearby restore errors', async () => {
+  const secret = randomBytes(32).toString('hex');
+  const output = await renameWithRestoreError(
+    1,
+    'DB_PASSWORD\0=' + secret + '\nbefore\0after\nDisk full',
+  );
+  expect(output.includes(secret)).toBe(false);
+  expect(output).toContain('before[NUL]after');
+  expect(output).toContain('Disk full');
 });
 
 it('reports rename restore lock contention separately and keeps the snapshot owed', async () => {

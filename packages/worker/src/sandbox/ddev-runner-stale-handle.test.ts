@@ -239,3 +239,18 @@ it.each(['logs', 'restart', 'container logs'])(
     expect(output.includes(secret)).toBe(false);
   },
 );
+
+it.each(['key', 'value', 'UTF-16'])('withholds credentials split by NUL in %s', async (where) => {
+  const secret = randomBytes(32).toString('hex');
+  const line = 'DB_PASSWORD=' + secret;
+  const stdout =
+    where === 'key'
+      ? line.replace('=', '\0=')
+      : where === 'value'
+        ? line.slice(0, 15) + '\0' + line.slice(15)
+        : Buffer.from(line, 'utf16le').toString('utf8');
+  mock.run.mockResolvedValue({ stdout: 'first\n' + stdout + '\nlast', stderr: '' });
+  const { output } = await ddevExec(handle, 'logs');
+  expect(output.replaceAll('[NUL]', '').includes(secret)).toBe(false);
+  expect(output).toBe('first\ncontent withheld by secret policy.\nlast');
+});
