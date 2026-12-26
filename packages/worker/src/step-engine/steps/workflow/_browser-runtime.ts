@@ -55,6 +55,15 @@ export function liveAppUrl(
 ): string | null {
   if (!live) return recorded || null;
   if (!recorded) return live;
+  // The setup field is free text: a bare path names a page on the live app. Joined as text, and
+  // never for `//`, which a URL parser reads as another host.
+  if (recorded.startsWith('/') && !recorded.startsWith('//')) {
+    try {
+      return new URL(`${new URL(live).origin}${recorded}`).href;
+    } catch {
+      return live;
+    }
+  }
   try {
     const then = new URL(recorded);
     const now = new URL(live);
