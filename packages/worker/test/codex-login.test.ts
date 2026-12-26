@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -74,6 +74,8 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
       writeFileSync(auth(dir), initial);
       utimesSync(auth(dir), 100, 100);
     }
+    if (process.getuid?.() === 0)
+      expect(spawnSync('chown', ['-R', '1000:1000', base]).status).toBe(0);
     const gate: credentials.CodexLogin = {
       taskId,
       invocationId,
@@ -148,12 +150,19 @@ it('S serializes different tasks of one login before create and publishes an in-
   const f = fixture(),
     a = f.task(),
     b = f.task();
-  f.active.add(a.invocationId);
+  const live = () =>
+    credentials.liveCodexClaims(
+      [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+      async () => [],
+    );
   await a.dispatch(async () => {
+    expect(await live()).toEqual([a.invocationId]);
+    f.active.add(a.invocationId);
     await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
     a.rotate();
     return true;
   });
+  expect(await live()).toEqual([]);
   expect(f.rotated()).toBe(true);
   await b.dispatch();
   expect(b.starts).toEqual([true]);
@@ -172,6 +181,16 @@ it.each(['refresh', 'mcp'])(
     expect(f.commands()).toBe(mode === 'refresh' ? 'list\n' : 'add\n');
   },
 );
+it('S reseeds a stale task even when a permanent rotation ties its mtime', async () => {
+  const f = fixture(-1),
+    a = f.task(),
+    b = f.task();
+  await a.dispatch();
+  utimesSync(join(f.login, 'auth.json'), 100, 100);
+  await b.dispatch();
+  expect(f.commands()).toBe('list\n');
+  expect(b.starts).toEqual([true]);
+});
 it('S uses only login then task lock order, including MCP and release', async () => {
   const f = fixture(),
     a = f.task();
@@ -295,6 +314,31 @@ it.each(['refused', 'threw'])('D7 drops the actual claim when create was %s', as
   else await result;
   expect(seen).toHaveLength(1);
   expect(f.markers()).toEqual([]);
+});
+it('S carries and releases even when Stop races a successful refresh', async () => {
+  const f = fixture(-1),
+    a = f.task();
+  const controller = new AbortController();
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    const result = await run(o);
+    controller.abort();
+    return result;
+  });
+  await expect(
+    runInSandbox(
+      { command: 'codex', args: [], signal: controller.signal },
+      {
+        image: 'test-image',
+        extraMounts: a.mounts,
+        docker: a.docker,
+        invocationId: a.invocationId,
+      },
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.rotated()).toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(a.starts).toEqual([]);
 });
 it('D3 never blocks a pickup on the login or task flock', async () => {
   const f = fixture(),

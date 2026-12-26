@@ -253,15 +253,17 @@ async function clearVolumeBackedMcp(
       await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true });
       return;
     case 'cli-merge':
-      await mergeCliMcpIntoTaskVolume(
-        taskId,
-        providerName,
-        sandboxImage,
-        [],
-        undefined,
-        undefined,
-        login,
-      );
+      if (login)
+        await mergeCliMcpIntoTaskVolume(
+          taskId,
+          providerName,
+          sandboxImage,
+          [],
+          undefined,
+          undefined,
+          login,
+        );
+      else await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
       return;
     case 'volume-write':
       await writeMcpFileIntoTaskVolume(taskId, providerName, config.path, config.content);

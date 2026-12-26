@@ -79,11 +79,20 @@ export async function releaseCodexClaim(
 ) {
   launching.add(claim);
   if (mount.codexLogin?.sequence) return;
+  await finishClaim(mount.source, runner, claim, mount.codexLogin);
+}
+
+async function finishClaim(
+  volume: string,
+  runner: DockerRunner,
+  claim: string,
+  login?: CodexLogin,
+) {
   try {
-    if (await runner.volumeExists(mount.source, { throwOnFailure: true }))
-      await mirrorCodexCredentials(mount.source, runner, claim, mount.codexLogin);
+    if (await runner.volumeExists(volume, { throwOnFailure: true }))
+      await mirrorCodexCredentials(volume, runner, claim, login);
   } catch (err) {
-    log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
+    log.warn({ err, volume }, 'failed to inspect Codex volume before mirror');
   } finally {
     launching.delete(claim);
   }
@@ -99,7 +108,7 @@ export async function liveCodexClaims(
       if (launching.has(row.id)) return [row.id];
       // An unavailable daemon is not proof of death. The deadline still applies.
       const containers = await list(row.id);
-      return containers?.length === 0 ? [] : [row.id];
+      return containers?.length === 0 && !launching.has(row.id) ? [] : [row.id];
     }),
   );
   return live.flat();
@@ -152,18 +161,25 @@ if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
 }
 
 const seed = `
+# A reconciled task root can have the same timestamp as a spent copy.
+# Ordinary task-only ensure still requires a strictly newer root.
+seed_needed() {
+  [ -L "$cred/auth.json" ] || [ ! -e "$cred/auth.json" ] ||
+    [ "$1" -nt "$cred/auth.json" ] ||
+    { [ "\${prefer_root:-0}" = 1 ] && [ ! "$cred/auth.json" -nt "$1" ]; }
+}
 mkdir -p "$cred"
 for file in "$cred/auth.json" "$cred/auth.lock"; do
   if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then rm -rf -- "$file"; fi
 done
 chown -h 1000:1000 "$cred"
-if [ -f "$root/auth.json" ] && { [ -L "$cred/auth.json" ] || [ ! -e "$cred/auth.json" ] || [ "$root/auth.json" -nt "$cred/auth.json" ]; }; then
+if [ -f "$root/auth.json" ] && seed_needed "$root/auth.json"; then
   tmp=$(mktemp "$root/.auth-seed-XXXXXX")
   trap 'rm -f -- "$tmp"' EXIT
   cp -p "$root/auth.json" "$tmp"
   chown -h 1000:1000 "$tmp"
   if [ -e "$cred/auth.json" ] || [ -L "$cred/auth.json" ]; then
-    if [ -L "$cred/auth.json" ] || [ "$tmp" -nt "$cred/auth.json" ]; then mv -fT -- "$tmp" "$cred/auth.json"; fi
+    if seed_needed "$tmp"; then mv -fT -- "$tmp" "$cred/auth.json"; fi
   else
     ln -T "$tmp" "$cred/auth.json" 2>/dev/null || true
   fi
@@ -223,15 +239,18 @@ carry() (
   fi
 )
 `;
+const mirrorTask = `(
+${mirror}
+)
+`;
 const publish = 'carry "$root" "$login"\n';
 const reconcile =
   carry +
-  `(
-${mirror}
-)
-${publish}
-carry "$login" "$root"
+  mirrorTask +
+  publish +
+  `carry "$login" "$root"
 (
+prefer_root=1
 ${seed}
 )
 `;
@@ -377,18 +396,7 @@ export function codexCredentialScript(
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
     const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
-    return (
-      lock +
-      release +
-      (scope
-        ? carry +
-          `(
-${mirror}
-)
-` +
-          publish
-        : mirror)
-    );
+    return lock + release + (scope ? carry + mirrorTask + publish : mirror);
   }
   const decision =
     'exec 2>/dev/null\n' +
@@ -407,12 +415,7 @@ ${mirror}
   *) exit 91 ;;
 esac
 ` +
-    (scope
-      ? `(
-${mirror}
-)
-` + publish
-      : mirror)
+    (scope ? mirrorTask + publish : mirror)
   );
 }
 
@@ -465,12 +468,7 @@ export function lockedCodexMcpScript(root: string, commands: string, scope?: Cod
     // carry may return that status to the existing MCP diagnostics path.
     "trap 'exit 91' EXIT\n" +
     lockCredentials(root, scope) +
-    (scope
-      ? reconcile
-      : `(
-${mirror}
-)
-`) +
+    (scope ? reconcile : mirrorTask) +
     `
 # Only an active agent can race an MCP add under this lock. The helper's
 # one-minute command budget plus the refresh window bounds this check.
@@ -512,10 +510,12 @@ export async function refreshCodexCredentials(
   claim: string,
   login?: CodexLogin,
 ): Promise<void> {
+  let attempted = false;
   const refresh = async (scope?: CodexScope) => {
     // Never apply provider PATH, loader or Node options to the privileged
     // credential helper. Only the sandbox uid gets the run's environment.
     options.signal?.throwIfAborted();
+    attempted = true;
     const { command, env, mounts, ...runtime } = options;
     const result = await runner
       .run({
@@ -549,7 +549,16 @@ export async function refreshCodexCredentials(
     }
     if (login) launching.add(claim);
   };
-  return login ? login.withLock(refresh, 'refresh') : refresh();
+  if (!login) return refresh();
+  try {
+    await login.withLock(refresh, 'refresh');
+  } catch (error) {
+    // Stop can land after the helper rotated or claimed but before Docker
+    // reported success. A deferred attempt never wrote a claim.
+    if (attempted && !(error instanceof CodexLoginBusyError))
+      await finishClaim(volume, runner, claim, login);
+    throw error;
+  }
 }
 
 export async function ensureCodexCredentials(

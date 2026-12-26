@@ -2201,12 +2201,12 @@ export function codexLoginForRun(
   invocationId: string,
   runner: DockerRunner = defaultDockerRunner,
 ): CodexLogin {
-  const volume = cliAuthScope(provider);
-  const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
   return {
     taskId,
     invocationId,
     async withLock(run, mode) {
+      const volume = cliAuthScope(provider);
+      const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
       const release = await waitForCliAuthLock(db, volume, 0);
       if (!release) throw new CodexLoginBusyError();
       try {
