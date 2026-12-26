@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ddevSnapshotWrittenScript } from './ddev-runner.js';
+import { DDEV_REGISTRY_READ_SCRIPT, ddevSnapshotWrittenScript } from './ddev-runner.js';
 
 // The script runs in the runner's shell. Run it in a real one over the file shapes DDEV leaves.
 describe('ddevSnapshotWrittenScript', () => {
@@ -44,5 +44,44 @@ describe('ddevSnapshotWrittenScript', () => {
   it('refuses a name the shell would read as syntax', () => {
     expect(() => ddevSnapshotWrittenScript(project, 'x; id')).toThrow(/Invalid/);
     expect(() => ddevSnapshotWrittenScript(project, '*')).toThrow(/Invalid/);
+  });
+});
+
+// The registry read runs in the runner's shell too. Only a missing file may read as empty.
+describe('DDEV_REGISTRY_READ_SCRIPT', () => {
+  let home = '';
+  const registry = () => path.join(home, '.ddev/project_list.yaml');
+  const run = () =>
+    spawnSync('sh', ['-c', DDEV_REGISTRY_READ_SCRIPT], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: home },
+    });
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'haive registry '));
+    await mkdir(path.join(home, '.ddev'));
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it('prints the registry', async () => {
+    await writeFile(registry(), 'probe:\n  approot: /var/www/html\n');
+    expect(run()).toMatchObject({ status: 0, stdout: 'probe:\n  approot: /var/www/html\n' });
+  });
+
+  it('reads a missing registry as empty', () => {
+    expect(run()).toMatchObject({ status: 0, stdout: '' });
+  });
+
+  it('fails when the registry exists but cannot be read', async () => {
+    // A directory fails cat for root as well, where a mode bit would not.
+    await mkdir(registry());
+    expect(run().status).not.toBe(0);
+  });
+
+  it('fails on a dangling registry link', async () => {
+    await symlink(path.join(home, 'gone.yaml'), registry());
+    expect(run().status).not.toBe(0);
   });
 });

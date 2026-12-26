@@ -2029,13 +2029,17 @@ export function parseDdevProjectListForApproot(yamlText: string, approot: string
  *  data-safe rename is needed instead. NOTE: read the registry, NOT `ddev list` — list
  *  reports each project's CURRENT config name, so after a rename it already shows the NEW
  *  name and the drift is invisible. */
+/** The runner-side read behind `ddevRegisteredProjectName`. A missing registry prints nothing
+ *  and exits 0 (no project registered yet); a registry that exists but cannot be read exits
+ *  nonzero, so 07c reports the failed probe instead of reading it as "nothing registered". */
+export const DDEV_REGISTRY_READ_SCRIPT =
+  'f="$HOME/.ddev/project_list.yaml"; if [ -e "$f" ] || [ -L "$f" ]; then cat -- "$f"; fi';
+
 export async function ddevRegisteredProjectName(
   handle: DdevRunnerHandle,
   stepLogger: Pick<typeof logger, 'warn'> = log,
 ): Promise<string | null> {
-  const res = await runnerExec(handle, 'cat "$HOME/.ddev/project_list.yaml" 2>/dev/null || true', {
-    timeoutMs: 15_000,
-  });
+  const res = await runnerExec(handle, DDEV_REGISTRY_READ_SCRIPT, { timeoutMs: 15_000 });
   if (res.exitCode !== 0) {
     stepLogger.warn(
       { exitCode: res.exitCode, output: redactCredentialText(res.output).slice(-300) },
