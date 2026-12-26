@@ -115,12 +115,17 @@ dead, or parked with no save left to make) loses the runner and nothing is boote
 takes no RAM; its next use creates one. An app runner's removal takes its turn and is left to a later
 pass while something else holds it; a replacement waits for the turn. A DDEV runner saves its
 database first either way (a stopped project is started for that; one whose nested engine is down has
-nothing left to save), and the next cold boot restores the save. Before the removal, the job records
-what boots each replacement, so a redelivered one (worker restart) boots it again, whether the old
-runner is gone, stopped or still there, relaunches the app and restores a DDEV database that came
-back empty. For a task that no longer wants the runner it only restores the database. The DDEV
-database port belongs to the database access switch and stays. Switching access on queues nothing:
-the next ensure publishes again.
+nothing left to save), and the next cold boot restores the save.
+
+Before the removal, the worker records what boots each replacement (the Redis hash
+`haive:runtime-access:owed`) and keeps the record until the replacement runs or the task no longer
+wants it. A run cut off by a restart, or one whose boot, restore or app relaunch failed, is taken up
+again from it, by the sweep if nothing else and at most every ten minutes, whether the old runner is
+gone, stopped or still there; a runner that exists is booted by its own labels. It relaunches the app
+and restores a DDEV database still owed one (see [Project database
+persistence](database-persistence.md)). For a task that no longer wants the runner it only restores
+the database. The DDEV database port belongs to the database access switch and stays. Switching
+access on queues nothing: the next ensure publishes again.
 
 **A runner created with other repository mounts is replaced like a changed browser choice.** Each
 DDEV runner is stamped with the mounts it was created with (`haive.runner.mounts`, see

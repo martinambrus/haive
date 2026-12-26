@@ -8,11 +8,10 @@ import {
   appRunnerName,
   ddevRunnerName,
   logger,
-  type RunnerReplacement,
   type RuntimeAccessPayload,
 } from '@haive/shared';
 import { getDb } from '../db.js';
-import { getBullRedis } from '../redis.js';
+import { getBullRedis, getRedis } from '../redis.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
@@ -46,10 +45,25 @@ import { safeProcessor } from './safe-processor.js';
 // nothing for a running one until something replaces or removes it. This takes each runner still
 // publishing once nothing uses it, replacing it for a task between two steps (and a DDEV one that a
 // database save still needs) and removing it otherwise: the api asks for a check after a save that
-// switches access off, and the runtime reaper asks again every pass, so a busy runner is taken
-// later.
+// switches access off, and the runtime reaper asks again every pass, so a busy runner, or a
+// replacement that failed, is taken later.
 
 const log = logger.child({ module: 'runtime-access' });
+
+/** Replacements owed, by task id: recorded before a runner is removed, dropped once it runs again or
+ *  the task no longer wants it. Not the job's data, which goes with a failed job. */
+const OWED_KEY = 'haive:runtime-access:owed';
+
+/** What boots a runner again once it is removed. */
+export interface RunnerReplacement {
+  app?: { repoSubpath: string; imageTag: string; port?: number };
+  ddev?: { repoSubpath: string };
+}
+
+async function owedReplacement(taskId: string): Promise<RunnerReplacement | undefined> {
+  const recorded = await getRedis().hget(OWED_KEY, taskId);
+  return recorded ? (JSON.parse(recorded) as RunnerReplacement) : undefined;
+}
 
 /** How long a task is left alone after a replacement failed, or kept a runner something had started
  *  using: a DDEV one dumps the database first. */
@@ -99,18 +113,23 @@ async function publishingRunners(taskId: string): Promise<TaskRunners> {
   };
 }
 
-/** Queues a replacement for each task with a running runner that publishes ports it may not. */
+/** Queues a replacement for each task that is owed one, or has a running runner that publishes
+ *  ports it may not. */
 export async function queueRunnerAccessReconciles(
   runners: RunnerContainer[],
   enqueue: (taskId: string) => Promise<unknown> = enqueueReconcile,
 ): Promise<void> {
-  const taskIds = new Set(runners.flatMap((r) => (r.running && r.taskId ? [r.taskId] : [])));
-  for (const taskId of taskIds) {
+  const owed = new Set(await getRedis().hkeys(OWED_KEY));
+  const running = runners.flatMap((r) => (r.running && r.taskId ? [r.taskId] : []));
+  for (const taskId of new Set([...owed, ...running])) {
     if ((retryAt.get(taskId) ?? 0) > Date.now()) continue;
     try {
-      if (await resolveTaskDirectAccess(taskId)) continue;
-      const published = await publishingRunners(taskId);
-      if (published.app || published.ddev) await enqueue(taskId);
+      if (!owed.has(taskId)) {
+        if (await resolveTaskDirectAccess(taskId)) continue;
+        const published = await publishingRunners(taskId);
+        if (!published.app && !published.ddev) continue;
+      }
+      await enqueue(taskId);
     } catch (err) {
       log.warn({ err, taskId }, 'runner access check failed');
     }
@@ -215,18 +234,16 @@ function whileFree(
   onRemoval: (() => Promise<unknown>) | undefined,
   onRefusal: () => void,
 ): RemovalGuard {
-  return async (remove) => {
-    // Written outside the fence: a mark left on a refused job goes with it.
-    await onRemoval?.();
-    return withRunnersFenced(taskId, async (idle) => {
+  return (remove) =>
+    withRunnersFenced(taskId, async (idle) => {
       if (!(await runnersFree(db, taskId, since)) || !idle()) {
         onRefusal();
         return false;
       }
+      await onRemoval?.();
       await remove();
       return true;
     });
-  };
 }
 
 /** The app 01a booted in a runner of its own, if it did. */
@@ -248,6 +265,18 @@ async function appRunnerSpec(
   return { repoSubpath, imageTag, port };
 }
 
+/** A runner that exists is booted by its own labels, since a step may have booted it again since the
+ *  record was written. */
+async function appSpecFor(
+  db: Database,
+  taskId: string,
+  recorded: RunnerReplacement['app'],
+): Promise<NonNullable<RunnerReplacement['app']>> {
+  const presence = await requireRunnerPresence(appRunnerName(taskId));
+  if (recorded && presence.state === 'absent') return recorded;
+  return appRunnerSpec(db, taskId);
+}
+
 /** The same image on the same workspace, then the app 01a booted started again. */
 async function replaceAppRunner(
   db: Database,
@@ -267,11 +296,12 @@ async function replaceAppRunner(
       const task = await readTaskState(db, taskId);
       return task !== undefined && isAdvancing(task);
     };
-    await relaunchAppIfDown({ taskId, logger: log, launchStillWanted }, handle, {
+    const answered = await relaunchAppIfDown({ taskId, logger: log, launchStillWanted }, handle, {
       port: app.port,
       bootCommand: app.bootCommand,
       installCommand: app.installCommand,
     });
+    if (!answered) throw new Error(`The app of task ${taskId} did not answer after its relaunch`);
   }
 }
 
@@ -309,7 +339,7 @@ export type RunnerAccessOutcome =
   'allowed' | 'nothing' | 'busy' | 'deferred' | 'replaced' | 'removed';
 
 export interface RunnerAccessOptions {
-  /** A redelivered job: boot again what it was replacing, whatever is left of it. */
+  /** What an earlier run was replacing: boot it again, whatever is left of it. */
   replacing?: RunnerReplacement;
   /** Runs right before a runner is removed, with what boots its replacement. */
   onRemoval?: (plan: RunnerReplacement) => Promise<unknown>;
@@ -338,7 +368,7 @@ export async function reconcileRunnerAccess(
     // use creates one.
     const advancing = isAdvancing(task);
     const ddevWanted = await wantsDdevRunner(db, taskId, task);
-    // What an earlier delivery was replacing is booted again, gone or stopped as it may be.
+    // What an earlier run was replacing is booted again, gone or stopped as it may be.
     const resume: RunnerReplacement = {
       app: advancing ? replacing?.app : undefined,
       ddev: ddevWanted ? replacing?.ddev : undefined,
@@ -354,7 +384,7 @@ export async function reconcileRunnerAccess(
     if (!todo.app && !todo.ddev) return 'nothing';
     if (!resuming && !(await runnersFree(db, taskId))) return 'busy';
     const plan: RunnerReplacement = {
-      app: todo.app && advancing ? (resume.app ?? (await appRunnerSpec(db, taskId))) : undefined,
+      app: todo.app && advancing ? await appSpecFor(db, taskId, resume.app) : undefined,
       ddev:
         todo.ddev && ddevWanted
           ? (resume.ddev ?? { repoSubpath: await ddevWorkspace(taskId) })
@@ -363,7 +393,7 @@ export async function reconcileRunnerAccess(
     let kept = false;
     const guard = (mark?: () => Promise<unknown>) =>
       whileFree(db, taskId, since, mark, () => (kept = true));
-    // Only a replacement leaves something to finish after a restart, so only it marks the job.
+    // Only a replacement leaves something to finish, so only it is recorded.
     const mark = onRemoval && (() => onRemoval(plan));
     if (todo.app) {
       if (plan.app) await replaceAppRunner(db, taskId, plan.app, guard(mark), () => kept);
@@ -391,15 +421,19 @@ export async function reconcileRunnerAccess(
   });
 }
 
-/** One job: a failure or a kept runner waits before the next check queues this task again. */
-export async function runRunnerAccessJob(
-  taskId: string,
-  options: RunnerAccessOptions = {},
-): Promise<RunnerAccessOutcome> {
+/** One job: a failure or a kept runner waits before the next check queues this task again. A
+ *  replacement recorded as owed stays so until the runner runs or the task no longer wants it. */
+export async function runRunnerAccessJob(taskId: string): Promise<RunnerAccessOutcome> {
   try {
-    const outcome = await reconcileRunnerAccess(taskId, options);
+    const outcome = await reconcileRunnerAccess(taskId, {
+      replacing: await owedReplacement(taskId),
+      onRemoval: (plan) => getRedis().hset(OWED_KEY, taskId, JSON.stringify(plan)),
+    });
     if (outcome === 'deferred') retryAt.set(taskId, Date.now() + RETRY_AFTER_MS);
-    else retryAt.delete(taskId);
+    else {
+      retryAt.delete(taskId);
+      await getRedis().hdel(OWED_KEY, taskId);
+    }
     return outcome;
   } catch (err) {
     retryAt.set(taskId, Date.now() + RETRY_AFTER_MS);
@@ -415,13 +449,8 @@ export function startRuntimeAccessWorker(
     safeProcessor(async (job: Job<RuntimeAccessPayload>) => {
       if (job.name === RUNTIME_ACCESS_JOB_NAMES.SWEEP)
         return queueRunnerAccessReconciles(await listRunners());
-      if (job.name === RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK && job.data.taskId) {
-        const { taskId, replacing } = job.data;
-        return runRunnerAccessJob(taskId, {
-          replacing,
-          onRemoval: (plan) => job.updateData({ taskId, replacing: plan }),
-        });
-      }
+      if (job.name === RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK && job.data.taskId)
+        return runRunnerAccessJob(job.data.taskId);
       throw new Error(`Unknown runtime-access job: ${job.name}`);
     }),
     // Two at a time: a DDEV replacement is minutes of cold boot, and admission prices each one.

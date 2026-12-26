@@ -26,7 +26,6 @@ const h = vi.hoisted(() => {
     /** What happens while a replacement is under way, before its removal. */
     meanwhile: null as null | (() => unknown),
     /** The job's data writes, each with the app runner's bindings as they stood then. */
-    updates: [] as unknown[][],
     settled: true,
     boot: null as Record<string, unknown> | null,
     /** What the relaunch was given to ask before it launches. */
@@ -44,8 +43,14 @@ const h = vi.hoisted(() => {
     saveForm: undefined as Record<string, unknown> | undefined,
     /** The task's database save decision; with none recorded it is still ahead. */
     saveState: undefined as Record<string, unknown> | undefined,
-    /** The worker dies once the old runner is gone, before the new one exists. */
+    /** The new runner does not come up: the old one is gone by then. */
     dies: null as Error | null,
+    /** The replacements recorded as owed, by task id. */
+    owed: new Map<string, string>(),
+    /** What was recorded when a runner was removed. */
+    owedAtRemoval: undefined as string | undefined,
+    /** The relaunched app never answers. */
+    unanswered: false,
   };
   const out = (stdout: string) => ({ stdout, stderr: '' });
   const failed = (stderr: string) => Object.assign(new Error('docker failed'), { stderr });
@@ -102,6 +107,16 @@ vi.mock('bullmq', async (original) => ({
 vi.mock('../redis.js', async (original) => ({
   ...(await original<typeof import('../redis.js')>()),
   getBullRedis: () => ({}),
+  getRedis: () => ({
+    hget: async (_key: string, field: string) => h.state.owed.get(field) ?? null,
+    hset: async (_key: string, field: string, value: string) => {
+      h.state.owed.set(field, value);
+    },
+    hdel: async (_key: string, field: string) => {
+      h.state.owed.delete(field);
+    },
+    hkeys: async () => [...h.state.owed.keys()],
+  }),
 }));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
@@ -152,6 +167,7 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
     if (old) {
       await h.state.meanwhile?.();
       const removed = await opts.removalGuard!(async () => {
+        h.state.owedAtRemoval = h.state.owed.get(taskId);
         h.state.runners.delete(name);
         h.state.stopped.delete(name);
       });
@@ -194,6 +210,7 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
   ) => {
     h.state.launchStillWanted = ctx.launchStillWanted;
     h.state.calls.push(['relaunchAppIfDown', handle, app]);
+    return !h.state.unanswered;
   },
   ensureDdevWithProgress: async (
     ctx: { taskId: string },
@@ -296,10 +313,12 @@ beforeEach(() => {
   h.state.saveForm = undefined;
   h.state.saveState = undefined;
   h.state.dies = null;
+  h.state.owed.clear();
+  h.state.owedAtRemoval = undefined;
+  h.state.unanswered = false;
   h.state.busyStep = undefined;
   h.state.ranSince = undefined;
   h.state.meanwhile = null;
-  h.state.updates = [];
   h.state.settled = true;
   h.state.boot = BOOT;
   h.state.ensureFails = null;
@@ -525,21 +544,14 @@ describe('a task no step is about to run on', () => {
     await expect(reconcileRunnerAccess(TASK)).rejects.toThrow(/still publishes/);
   });
 
-  // A removal cut off by a restart has nothing to finish, so the job carries no mark for one.
-  it('does not mark the job before it removes a runner', async () => {
+  // A removal cut off by a restart has nothing to finish, so nothing is recorded for one.
+  it('records nothing before it removes a runner', async () => {
     appRunner();
     h.state.task = { repositoryId: null, status: 'failed' };
-    startRuntimeAccessWorker(async () => []);
 
-    await expect(
-      h.bull.processor!({
-        name: RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK,
-        data: { taskId: TASK },
-        updateData: async (next: unknown) => void h.state.updates.push([next]),
-      } as never),
-    ).resolves.toBe('removed');
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('removed');
 
-    expect(h.state.updates).toEqual([]);
+    expect(h.state.owed.size).toBe(0);
   });
 
   it('boots nothing to finish a replacement cut off before the task was held', async () => {
@@ -681,28 +693,21 @@ describe('a database save still ahead', () => {
 
 // The worker dies after the old runner is gone: the redelivered job still has to bring it back.
 describe('a replacement a restart interrupted', () => {
-  const job = (data: unknown) =>
-    h.bull.processor!({
-      name: RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK,
-      data,
-      updateData: async (next: unknown) => void h.state.updates.push([next]),
-    } as never);
-  /** Runs one job to its death, and returns the data a redelivery gets. */
+  const owe = (plan: unknown) => h.state.owed.set(TASK, JSON.stringify(plan));
+  /** Runs one job until the new runner fails to come up, as a restart cuts it off. */
   const interrupted = async () => {
-    startRuntimeAccessWorker(async () => []);
     h.state.dies = new Error('worker restarted');
-    await expect(job({ taskId: TASK })).rejects.toThrow('worker restarted');
+    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('worker restarted');
     h.state.dies = null;
     h.state.calls = [];
-    return h.state.updates.at(-1)![0];
   };
 
-  it('boots the app runner again from what the job recorded, and relaunches the app', async () => {
+  it('boots the app runner again from what was recorded, and relaunches the app', async () => {
     appRunner();
-    const data = await interrupted();
+    await interrupted();
     expect(h.state.runners.has(APP)).toBe(false);
 
-    await expect(job(data)).resolves.toBe('replaced');
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
 
     expect(h.state.calls.map(([name]) => name)).toEqual([
       'ensureAppRunnerStarted',
@@ -710,14 +715,15 @@ describe('a replacement a restart interrupted', () => {
     ]);
     expect(h.state.calls[0]).toEqual(['ensureAppRunnerStarted', TASK, SUBPATH, 'env:1', 3000]);
     expect(h.state.runners.has(APP)).toBe(true);
+    expect(h.state.owed.size).toBe(0);
   });
 
   it('starts again a runner left stopped', async () => {
     appRunner();
     h.state.stopped.add(APP);
-    startRuntimeAccessWorker(async () => []);
+    owe(APP_PLAN);
 
-    await expect(job({ taskId: TASK, replacing: APP_PLAN })).resolves.toBe('replaced');
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
 
     expect(h.state.stopped.has(APP)).toBe(false);
     expect(h.state.runners.get(APP)!.bindings).toBe('{}');
@@ -728,10 +734,10 @@ describe('a replacement a restart interrupted', () => {
     async (status) => {
       ddevRunner();
       h.state.task = { repositoryId: null, status };
-      const data = await interrupted();
+      await interrupted();
       expect(h.state.runners.has(DDEV)).toBe(false);
 
-      await expect(job(data)).resolves.toBe('replaced');
+      await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
 
       expect(h.state.calls).toEqual([
         ['ensureDdevWithProgress', TASK, SUBPATH],
@@ -740,13 +746,74 @@ describe('a replacement a restart interrupted', () => {
     },
   );
 
-  it('boots nothing for a task that no longer wants the runner', async () => {
+  it('boots nothing for a task that no longer wants the runner, and drops the record', async () => {
     h.state.task = { repositoryId: null, status: 'failed' };
-    startRuntimeAccessWorker(async () => []);
+    owe(APP_PLAN);
 
-    await expect(job({ taskId: TASK, replacing: APP_PLAN })).resolves.toBe('nothing');
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('nothing');
 
     expect(h.state.calls).toEqual([]);
+    expect(h.state.owed.size).toBe(0);
+  });
+});
+
+describe('a replacement that did not run', () => {
+  it('keeps its record, and the sweep queues it again though no runner publishes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    appRunner();
+    h.state.dies = new Error('docker run failed');
+    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('docker run failed');
+    expect(h.state.runners.has(APP)).toBe(false);
+    const enqueue = vi.fn(async () => {});
+
+    await queueRunnerAccessReconciles([], enqueue);
+    expect(enqueue).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(10 * 60_000 + 1);
+    await queueRunnerAccessReconciles([], enqueue);
+
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(TASK);
+    h.state.dies = null;
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
+    expect(h.state.runners.get(APP)!.bindings).toBe('{}');
+    expect(h.state.owed.size).toBe(0);
+  });
+
+  it('keeps its record while the relaunched app does not answer', async () => {
+    appRunner();
+    h.state.unanswered = true;
+
+    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('did not answer');
+    expect(h.state.owed.has(TASK)).toBe(true);
+
+    h.state.unanswered = false;
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
+    expect(h.state.owed.size).toBe(0);
+  });
+
+  it('keeps its record when the DDEV runner fails to boot', async () => {
+    ddevRunner();
+    h.state.dies = new Error('ddev start failed');
+    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('ddev start failed');
+    h.state.dies = null;
+    h.state.calls = [];
+
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
+
+    expect(h.state.calls).toEqual([
+      ['ensureDdevWithProgress', TASK, SUBPATH],
+      ['restoreEmptyDdevDatabase', DDEV, TASK],
+    ]);
+    expect(h.state.owed.size).toBe(0);
+  });
+
+  // A step may have booted the runner again meanwhile, on another image.
+  it('boots a runner that exists by its own image, not the recorded one', async () => {
+    appRunner('{}');
+    h.state.owed.set(TASK, JSON.stringify({ app: { ...APP_PLAN.app, imageTag: 'env:0' } }));
+
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
+
+    expect(h.state.calls[0]).toEqual(['ensureAppRunnerStarted', TASK, SUBPATH, 'env:1', 3000]);
   });
 });
 
@@ -768,9 +835,6 @@ describe('the worker side of the queue', () => {
     h.bull.processor!({
       name,
       data,
-      updateData: async (next: unknown) => {
-        h.state.updates.push([next, h.state.runners.get(APP)?.bindings]);
-      },
     } as never);
   const RECONCILE = [
     RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK,
@@ -800,22 +864,36 @@ describe('the worker side of the queue', () => {
     );
   });
 
-  it('marks the job before it removes a runner, so a restart finishes the replacement', async () => {
+  it('records a replacement before it removes the runner', async () => {
     appRunner();
     startRuntimeAccessWorker(async () => []);
 
     await task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK });
 
-    expect(h.state.updates).toEqual([[{ taskId: TASK, replacing: APP_PLAN }, PUBLISHED]]);
+    expect(JSON.parse(h.state.owedAtRemoval!)).toEqual(APP_PLAN);
+    expect(h.state.owed.size).toBe(0);
+  });
+
+  it('records nothing for a runner it was refused', async () => {
+    appRunner();
+    h.state.meanwhile = () => (h.state.busyStep = { id: 's1' });
+    startRuntimeAccessWorker(async () => []);
+
+    await expect(task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK })).resolves.toBe(
+      'deferred',
+    );
+
+    expect(h.state.owed.size).toBe(0);
   });
 
   it('finishes a replacement it began before a restart: the app is booted again', async () => {
     appRunner('{}');
+    h.state.owed.set(TASK, JSON.stringify(APP_PLAN));
     startRuntimeAccessWorker(async () => []);
 
-    await expect(
-      task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK, replacing: APP_PLAN }),
-    ).resolves.toBe('replaced');
+    await expect(task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK })).resolves.toBe(
+      'replaced',
+    );
 
     expect(h.state.calls.map(([name]) => name)).toEqual([
       'ensureAppRunnerStarted',
@@ -826,11 +904,12 @@ describe('the worker side of the queue', () => {
   it('restores a DDEV database that came back empty, even once access is on again', async () => {
     ddevRunner(false);
     h.state.access = true;
+    h.state.owed.set(TASK, JSON.stringify(DDEV_PLAN));
     startRuntimeAccessWorker(async () => []);
 
-    await expect(
-      task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK, replacing: DDEV_PLAN }),
-    ).resolves.toBe('replaced');
+    await expect(task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK })).resolves.toBe(
+      'replaced',
+    );
 
     expect(h.state.calls).toEqual([
       ['ensureDdevWithProgress', TASK, SUBPATH],

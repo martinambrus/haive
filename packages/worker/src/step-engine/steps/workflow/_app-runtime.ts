@@ -246,13 +246,14 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
  *  comes back as `sleep infinity` without the dev server: probe the port and, when it does not
  *  answer, install the recorded dependencies the runner lacks and relaunch the recorded boot
  *  command. It holds the runner's turn, so callers never install into one tree at once and the
- *  runner is not replaced between the install and the launch. */
+ *  runner is not replaced between the install and the launch. False when the app it launched never
+ *  answered. */
 export function relaunchAppIfDown(
   ctx: RelaunchCtx,
   handle: AppRunnerHandle,
   app: RecordedApp,
   probe?: { anyStatus?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   return withAppRunnerTurn(handle.container, () => relaunch(ctx, handle, app, probe));
 }
 
@@ -281,11 +282,11 @@ async function relaunch(
   handle: AppRunnerHandle,
   { port, bootCommand, installCommand }: RecordedApp,
   probe?: { anyStatus?: boolean },
-): Promise<void> {
+): Promise<boolean> {
   // Neither the wait for a turn nor the install takes the signal, so a Stop is read after both.
   throwIfStopped(ctx);
-  if (!port || !bootCommand) return;
-  if (await waitForPortInRunner(handle, port, 3000, probe)) return;
+  if (!port || !bootCommand) return true;
+  if (await waitForPortInRunner(handle, port, 3000, probe)) return true;
   if (installCommand && !(await isInstalledInRunner(handle))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');
     const { exitCode } = await installInRunner(handle, installCommand);
@@ -297,12 +298,13 @@ async function relaunch(
     }
   }
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
-  if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return;
+  if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return true;
   throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
   if (!healthy) {
     ctx.logger.warn({ taskId: ctx.taskId, logTail }, 'app did not respond after relaunch');
   }
+  return healthy;
 }
 
 /** Run a long-running DDEV operation while streaming live progress to the step's

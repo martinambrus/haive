@@ -290,17 +290,9 @@ export const RUNTIME_ACCESS_JOB_NAMES = {
   RECONCILE_TASK: 'reconcile-task-access',
 } as const;
 
-/** What boots again each runner a runtime-access job replaces. */
-export interface RunnerReplacement {
-  app?: { repoSubpath: string; imageTag: string; port?: number };
-  ddev?: { repoSubpath: string };
-}
-
 /** Payload of a `QUEUE_NAMES.RUNTIME_ACCESS` job; a sweep names no task. */
 export interface RuntimeAccessPayload {
   taskId?: string;
-  /** Written just before a runner is removed, so a redelivered job boots it again. */
-  replacing?: RunnerReplacement;
 }
 
 /** Payload for runtime ensure, Mailpit navigation and explicit DDEV rebuild jobs.
