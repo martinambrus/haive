@@ -125,7 +125,8 @@ function unquoteShellWord(word: string): string {
   return out;
 }
 
-function hasComposerAuth(text: string): boolean {
+function hasComposerAuth(text: string, checkNested = true): boolean {
+  let ambiguous = false;
   const command = new RegExp(COMPOSER);
   const arg = new RegExp(SHELL_WORD);
   while (command.exec(text)) {
@@ -149,6 +150,12 @@ function hasComposerAuth(text: string): boolean {
       end = arg.lastIndex;
       const raw = next[0];
       const word = unquoteShellWord(raw);
+      // A closing quote on a Composer mention can look like the start of
+      // a quoted fragment. Resume before a command swallowed by that word.
+      if (checkNested && (!key || word.startsWith('-')) && new RegExp(COMPOSER).test(raw)) {
+        ambiguous = true;
+        break;
+      }
       if (directory) {
         directory = false;
         continue;
@@ -200,7 +207,9 @@ function hasComposerAuth(text: string): boolean {
         return true;
     }
   }
-  return false;
+  // The mention may instead be a legitimate argument like -d "composer dir".
+  // Try that reading once for the whole line, never once per ambiguous word.
+  return ambiguous && hasComposerAuth(text, false);
 }
 
 function hasAuthHeader(text: string): boolean {

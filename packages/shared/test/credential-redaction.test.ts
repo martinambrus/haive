@@ -190,6 +190,26 @@ describe('common secret shapes beyond key=value', () => {
   });
 
   it.each([
+    'echo "composer -n" && composer config bearer.repo.test',
+    'bash -c "composer -V" && composer config --global http-basic.repo.test user',
+    'bash -c "composer config --list" && composer config bearer.repo.test',
+    'echo "using composer --no-ansi" ; composer config bearer.repo.test',
+    'echo "composer config bearer.repo.test" && composer config bearer.repo.test',
+    'bash -c "composer -d /app" && composer config bearer.repo.test',
+    'echo "composer global -n" && composer config bearer.repo.test',
+    'echo "composer config --global" && composer.phar config bearer.host',
+    'echo "composer config http-basic.host" && composer config bearer.host',
+    'echo "composer --working-dir /tmp" && composer config bearer.host',
+    'composer config http-basic.composer.example.org user',
+    'composer -d "composer dir" config bearer.host',
+    'composer --working-dir="composer dir" config bearer.host',
+  ])('finds the real Composer command after %s', (prefix) => {
+    const line = prefix + ' "' + secret() + '"';
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+  });
+
+  it.each([
     ' > /tmp/log',
     ' 2>/dev/null',
     '>>log',
@@ -240,6 +260,10 @@ describe('common secret shapes beyond key=value', () => {
         'composer config bearer.repo.test ' + short + ' ' + '2'.repeat(50000) + '>',
         'composer config bearer.repo.test ' + short + ' '.repeat(50000) + '>',
         'composer config -- bearer.repo.test -' + long,
+        'echo "composer -n" && '.repeat(3000) + 'composer config bearer.host "' + long + '"',
+        'composer config custom-headers.host ' + '"X-Client: app" '.repeat(4000),
+        'composer config bearer.host ' + String.fromCharCode(92).repeat(50000),
+        'composer ' + '-d "composer dir" '.repeat(3000) + 'config',
         'composer -d '.repeat(5000) + 'vendor config',
         'composer config bearer.repo.test ' + short + '"' + long,
         'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
