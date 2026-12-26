@@ -21,7 +21,11 @@ import { checkoutMatches } from '../repo/checkout-head.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError, scrubSecret } from '../repo/git-push.js';
-import { fastForwardOperationHold, fastForwardStatus } from './fast-forward.js';
+import {
+  fastForwardOperationHold,
+  fastForwardPorcelain,
+  fastForwardStatus,
+} from './fast-forward.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
@@ -157,6 +161,9 @@ export async function syncClaimLanding(
         // Commit the recovery pins outside the move's transaction. Git can advance
         // HEAD even if that transaction loses its connection before returning.
         await recordMove(tip);
+        // Compare outside the projection set-aside and put-back on both sides.
+        const expected = { ref, sha: local };
+        const prior = await fastForwardPorcelain(ctx.repoPath, RECOVERY_HELD, expected);
         const result = await withProjectionMove(() =>
           fastForwardBase(ctx, base, {
             kind: 'landing',
@@ -179,14 +186,14 @@ export async function syncClaimLanding(
         );
         // A nonzero exit can still leave files or the index partly written.
         // Keep the journal unless the checkout is provably untouched.
-        if (
-          result.kind !== 'ff' &&
-          (result.kind !== 'git' ||
-            ((await fastForwardStatus(ctx.repoPath, RECOVERY_HELD, { ref, sha: local })) ===
-              'clean' &&
-              (await incomingPathsAbsent(ctx.repoPath, local, tip))))
-        )
-          await recordMove(null);
+        if (result.kind === 'git') {
+          if (
+            typeof prior === 'string' &&
+            (await fastForwardPorcelain(ctx.repoPath, RECOVERY_HELD, expected)) === prior &&
+            (await incomingPathsAbsent(ctx.repoPath, local, tip))
+          )
+            await recordMove(null);
+        } else if (result.kind !== 'ff') await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
         switch (result.kind) {
           case 'ff':

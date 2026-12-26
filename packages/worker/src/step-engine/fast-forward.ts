@@ -43,12 +43,23 @@ export async function fastForwardStatus(
   reason: string,
   expected?: NamedCheckout,
 ): Promise<CheckoutStatus> {
-  const status = await gitRun(repoPath, [
-    '--no-optional-locks',
-    'status',
-    '--porcelain',
-    '--untracked-files=normal',
-  ]);
+  const status = await fastForwardPorcelain(repoPath, reason, expected);
+  if (typeof status === 'object') return status;
+  return status ? 'dirty' : 'clean';
+}
+
+/** Keep the exact porcelain bytes for comparing a landing refusal with its starting state. */
+export async function fastForwardPorcelain(
+  repoPath: string,
+  reason: string,
+  expected?: NamedCheckout,
+): Promise<string | { hold: string }> {
+  const status = await gitRun(
+    repoPath,
+    ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal'],
+    undefined,
+    { encoding: 'latin1' },
+  );
   if (status.code !== 0) return { hold: reason };
   const hold = await fastForwardOperationHold(repoPath, reason);
   if (hold) return { hold };
@@ -56,7 +67,7 @@ export async function fastForwardStatus(
     return {
       hold: 'The checkout branch or commit changed or could not be read. Check file ownership before retrying.',
     };
-  return status.stdout ? 'dirty' : 'clean';
+  return status.stdout;
 }
 
 /** Git can write new files before either the index or HEAD changes. Bound the
