@@ -360,9 +360,9 @@ export async function rebuildDdevForTask(
   }
 }
 
-// A cold boot can occupy both panel jobs. Leave room for the same three tasks
-// as before the split. Runner admission still governs memory for each boot.
-const RUNTIME_ENSURE_CONCURRENCY = 6;
+// Runtime admission lets waiters boot over budget after its timeout. Keep
+// at most three ensures waiting here, even when both panels ask for a boot.
+const RUNTIME_ENSURE_CONCURRENCY = 3;
 
 export function startRuntimeEnsureWorker(
   concurrency = RUNTIME_ENSURE_CONCURRENCY,

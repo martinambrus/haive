@@ -215,9 +215,9 @@ it('forwards desktop demand and treats a legacy ensure as VNC', async () => {
   expect(h.desktop).toHaveBeenCalledOnce();
 });
 
-it('has room for three concurrent pairs of VNC and access jobs', () => {
+it('limits concurrent ensures to three by default', () => {
   startRuntimeEnsureWorker();
-  expect(h.worker.mock.calls[0]![1].concurrency).toBe(6);
+  expect(h.worker.mock.calls[0]![1].concurrency).toBe(3);
   startRuntimeEnsureWorker(2);
   expect(h.worker.mock.calls[1]![1].concurrency).toBe(2);
 });

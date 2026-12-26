@@ -20,8 +20,8 @@ import { addOrRefuse } from '../../lib/queue-bounded.js';
 
 // Direct browser access: the user opens a task's running app in their OWN browser
 // (localhost + *.ddev.site URLs) instead of the VNC pixel stream. The worker
-// publishes the runner's port + computes the URLs. These routes wait for an
-// access-only ensure job that leaves the desktop to the VNC bridge.
+// publishes the runner's port + computes the URLs. These routes can join a
+// VNC ensure but leave requesting a desktop to the bridge.
 // Auth + task ownership come from the parent taskRoutes
 // (requireAuth + userId), mirroring files.ts / steps.ts.
 
@@ -53,16 +53,23 @@ function bootFailed(c: Context<AppEnv>, reason: string) {
 
 // BullMQ keeps the first payload per ID. Links can share a job with DB access,
 // but must never absorb a VNC request for a desktop.
+const vncJobId = (taskId: string) => `ensure-${taskId}`;
 const accessJobId = (taskId: string) => `ensure-access-${taskId}`;
 
 async function ensureAccess(taskId: string, userId: string): Promise<RuntimeEnsureResult> {
-  const job = await boundedAdd(() =>
-    getRuntimeEnsureQueue().add(
+  const job = await boundedAdd(async () => {
+    const queue = getRuntimeEnsureQueue();
+    const vnc = await queue.getJob(vncJobId(taskId));
+    if (vnc) {
+      const state = await vnc.getState();
+      if (state === 'active' || state === 'waiting') return vnc;
+    }
+    return queue.add(
       RUNTIME_ENSURE_JOB_NAMES.ENSURE,
       { taskId, userId, needsDesktop: false } satisfies RuntimeEnsurePayload,
       { jobId: accessJobId(taskId), removeOnComplete: true, removeOnFail: true },
-    ),
-  );
+    );
+  });
   return job.waitUntilFinished(getRuntimeEnsureQueueEvents(), ACCESS_ENSURE_TIMEOUT_MS);
 }
 
@@ -109,7 +116,7 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
     // output and phase lines, so prefer those over either initial heartbeat.
     const jobs = await boundedAdd(() =>
       Promise.all([
-        getRuntimeEnsureQueue().getJob(`ensure-${taskId}`),
+        getRuntimeEnsureQueue().getJob(vncJobId(taskId)),
         getRuntimeEnsureQueue().getJob(accessJobId(taskId)),
       ]),
     );
@@ -161,9 +168,8 @@ browserAccessRoutes.post('/:id/db-access', async (c) => {
  *  read the mail the app just sent without typing a URL into a pixel stream.
  *
  *  Carries no URL: the worker derives it from the live runner, so this cannot be used to
- *  aim the in-app browser somewhere else. A DISTINCT jobId — the ensure routes above all
- *  share `ensure-access-${taskId}`, and BullMQ coalesces on it, so reusing that id would hand back
- *  a running ensure job and the navigate would never happen.
+ *  aim the in-app browser somewhere else. A DISTINCT jobId — reusing either ensure ID would
+ *  hand back a running ensure job and the navigate would never happen.
  *
  *  409 means the task has no Mailpit to open (not a DDEV runtime, or the project reports
  *  none); 202 `pending` means the runtime is still coming up and the client should retry. */

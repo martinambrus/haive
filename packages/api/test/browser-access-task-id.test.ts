@@ -18,7 +18,7 @@ vi.mock('../src/db.js', () => ({
   }),
 }));
 vi.mock('../src/queues.js', () => ({
-  getRuntimeEnsureQueue: () => ({ add: h.add }),
+  getRuntimeEnsureQueue: () => ({ getJob: vi.fn(), add: h.add }),
   getRuntimeEnsureQueueEvents: vi.fn(),
 }));
 import { browserAccessRoutes } from '../src/routes/tasks/browser-access.js';
