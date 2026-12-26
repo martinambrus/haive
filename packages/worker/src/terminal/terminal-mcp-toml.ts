@@ -58,6 +58,13 @@ function* statements(text, separator = '\n') {
   if (start < text.length) yield text.slice(start);
 }
 
+// A TOML basic string is JSON but for \UXXXXXXXX. Walk the escapes in pairs, so an
+// escaped backslash before a U stays literal, and hand JSON the character itself.
+function basic(part) {
+  return JSON.parse(part.replace(/\\(U[0-9A-Fa-f]{8}|.)/g, (all, escape) =>
+    escape.length === 9 ? JSON.stringify(String.fromCodePoint(parseInt(escape.slice(1), 16))).slice(1, -1) : all));
+}
+
 // Read bare and quoted dotted keys without interpreting the values.
 function keys(line) {
   const result = [];
@@ -66,7 +73,7 @@ function keys(line) {
     const match = key.exec(line);
     if (!match) throw Error('Unsupported TOML key');
     const part = match[1];
-    result.push(part[0] === '"' ? JSON.parse(part) : part[0] === "'" ? part.slice(1,-1) : part);
+    result.push(part[0] === '"' ? basic(part) : part[0] === "'" ? part.slice(1,-1) : part);
     if (match[2] !== '.') return result;
   }
 }

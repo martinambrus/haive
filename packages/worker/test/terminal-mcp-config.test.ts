@@ -347,6 +347,18 @@ it('T994.20 preserves inline user entries and root keys across repeated opens', 
   expect(logs.warn).not.toHaveBeenCalled();
 });
 
+it('T994.19 reads a TOML \\U escape in a quoted key', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  const user =
+    '[mcp_servers."\\U0000006Dine"]\ncommand = "keep"\n[mcp_servers."a\\\\U0000006D"]\ncommand = "keep too"\n';
+  files.set(key, user);
+  await open('repo');
+  expect(files.get(key)).toContain(user);
+  expect(files.get(key)).toContain('[mcp_servers.filesystem]');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
 it('T994.19 leaves an unterminated TOML string alone and warns', async () => {
   const { open, files } = harness('codex');
   const key = '/home/node/.codex/config.toml';
