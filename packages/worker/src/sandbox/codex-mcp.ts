@@ -28,8 +28,20 @@ export function codexMcpInventory(
   };
 }
 
-/** Runs only in the private home after login admission and before the model starts. */
-export function codexMcpPrelude(home: string, admitted = false): string {
+/** Production bounds of the whole preparation and of one Codex MCP command. */
+export const CODEX_MCP_PREPARATION_MS = 60_000;
+export const CODEX_MCP_COMMAND_TIMEOUT_MS = 15_000;
+
+/** Runs only in the private home after login admission and before the model starts. `command`
+ *  is the run's resolved Codex executable (configured path or wrapper), as credential refresh uses. */
+export function codexMcpPrelude(
+  home: string,
+  admitted = false,
+  command = 'codex',
+  limits: { preparationMs?: number; commandTimeoutMs?: number } = {},
+): string {
+  const preparationMs = limits.preparationMs ?? CODEX_MCP_PREPARATION_MS;
+  const commandTimeoutMs = limits.commandTimeoutMs ?? CODEX_MCP_COMMAND_TIMEOUT_MS;
   const script = `
 const { readFileSync, existsSync, appendFileSync } = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -42,10 +54,10 @@ function redact(value) {
 }
 const started = Date.now();
 function cli(args, name, requiredCause, optional = false) {
-  const remaining = 60000 - (Date.now() - started);
+  const remaining = ${preparationMs} - (Date.now() - started);
   if (remaining <= 0) throw new Error('Codex MCP preparation deadline exceeded');
-  const result = spawnSync('codex', args, {
-    env, cwd: '/tmp', encoding: 'utf8', timeout: Math.min(15000, remaining),
+  const result = spawnSync(${JSON.stringify(command)}, args, {
+    env, cwd: '/tmp', encoding: 'utf8', timeout: Math.min(${commandTimeoutMs}, remaining),
     stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024,
   });
   if (result.error || result.status !== 0) {

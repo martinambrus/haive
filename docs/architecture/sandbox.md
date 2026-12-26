@@ -102,8 +102,11 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   worker-rendered TOML instead. A failed remove of a reserved name fails the run on both paths, so an
   inherited `git` never survives; so does any failed remove on the admitted path. A failed add, and on
   the unadmitted path a failed remove of a name only the marker or the inventory holds, skips that
-  server; a required one (custom tools, integrations) fails the run with its own cause. A failed copy
-  exits 97 and a failed prelude 98, and neither falls back from the app server to `codex exec`.
+  server; a required one (custom tools, integrations) fails the run with its own cause. The prelude
+  runs the run's resolved command (a configured executable path or wrapper), as credential refresh
+  does, within 60 s overall and 15 s per command (`CODEX_MCP_PREPARATION_MS`,
+  `CODEX_MCP_COMMAND_TIMEOUT_MS`). A failed copy exits 97 and a failed prelude 98, and neither falls
+  back from the app server to `codex exec`.
 - **Mirror.** At the end of every codex run, and before sync-back and the reaper's retention check read
   the root, a newer shared `auth.json` is copied into the root: snapshot without dereferencing, regular
   file only, under the same lock ensure takes, temp file and rename, mtime kept. A failed mirror

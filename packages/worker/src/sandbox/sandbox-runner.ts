@@ -230,6 +230,7 @@ export interface SandboxRunResult extends DockerRunResult {
 export function expandPrivateCopies(
   mounts: readonly DockerVolumeMount[],
   codexAdmitted = false,
+  codexCommand = 'codex',
 ): {
   mounts: DockerVolumeMount[];
   seed: string;
@@ -266,7 +267,7 @@ export function expandPrivateCopies(
         `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +
         `ln -s /haive/codex-cred/auth.json ${shellQuote(`${m.target}/auth.json`)} && ` +
         `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; ` +
-        codexMcpPrelude(m.target, codexAdmitted);
+        codexMcpPrelude(m.target, codexAdmitted, codexCommand);
     }
   }
   return { mounts: out, seed };
@@ -549,7 +550,8 @@ export async function runInSandbox(
     // Build the native reconciliation only after admission has completed. API-key homes
     // carry no subscription login and cannot rotate a shared refresh token.
     codexAdmitted ||= (options.extraMounts ?? []).some((m) => m.codexLogin?.apiKey);
-    const prelude = expandPrivateCopies(mounts, codexAdmitted).seed + (spec.prelude ?? '');
+    const prelude =
+      expandPrivateCopies(mounts, codexAdmitted, resolvedCommand).seed + (spec.prelude ?? '');
     const ownedName = resources ? await resources.containers.reserve('cli') : undefined;
     const result = await runner.run({
       image,

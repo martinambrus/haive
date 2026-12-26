@@ -13,7 +13,9 @@ afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true
 it('D4 prepares nonempty inventory through runInSandbox with an unadmitted login', async () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-admission-'));
   roots.push(root);
-  for (const dir of ['source', 'private', 'wrappers', 'bin']) mkdirSync(join(root, dir));
+  for (const dir of ['source', 'private', 'wrappers', 'bin', 'nodebin']) mkdirSync(join(root, dir));
+  // A bare `codex` finds this decoy first: the prelude must run the configured command instead.
+  writeFileSync(join(root, 'nodebin/codex'), '#!/bin/sh\nexit 77\n', { mode: 0o755 });
   writeFileSync(join(root, 'calls'), '');
   writeFileSync(
     join(root, 'bin/codex'),
@@ -37,9 +39,9 @@ it('D4 prepares nonempty inventory through runInSandbox with an unadmitted login
       const script = opts.cmd[2]!.replaceAll('/haive/private-copy/0', join(root, 'source'))
         .replaceAll('/home/node/.codex', join(root, 'private'))
         .replaceAll('/haive/codex-mcp.json', join(root, 'wrappers', inventory.subpath!));
-      const done = spawnSync('sh', ['-c', script, 'sh', 'true'], {
+      const done = spawnSync('/bin/sh', ['-c', script, 'sh', '/bin/true'], {
         encoding: 'utf8',
-        env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH },
+        env: { PATH: join(root, 'nodebin') + ':/usr/bin:/bin' },
       });
       return {
         exitCode: done.status,
@@ -52,7 +54,7 @@ it('D4 prepares nonempty inventory through runInSandbox with an unadmitted login
   } as unknown as DockerRunner;
   const result = await runInSandbox(
     {
-      command: 'true',
+      command: join(root, 'bin/codex'),
       args: [],
       extraFiles: [
         codexMcpInventory([{ name: 'haive-rag', command: 'node', args: ['/fixture/rag.mjs'] }]),
