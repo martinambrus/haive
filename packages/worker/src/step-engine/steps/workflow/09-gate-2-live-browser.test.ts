@@ -204,15 +204,22 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
-  // 08a's record holds the port its runner published then; the browser access may have moved it since.
-  const recorded = (appUrl: string) =>
-    m.loadPreviousStepOutput.mockImplementation(async (_db: unknown, _task: unknown, id: string) =>
-      id === '08a-browser-verify' ? { output: { appUrl } } : null,
+  // 08a's records hold the address its runner published then: the one the setup offered, and the
+  // one the test recorded. The browser access may have moved the ports since.
+  const recorded = (appUrl: string, offered: string | null | undefined) =>
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: string) => {
+        if (id === '08a-browser-verify') return { output: { appUrl } };
+        return id === '08a-browser-setup' && offered !== undefined
+          ? { detect: { appUrl: offered } }
+          : null;
+      },
     );
 
   it.each([
     [
       'the live port, keeping the page 08a recorded',
+      'https://app.ddev.site:51111',
       'https://app.ddev.site:51111/admin/reports?x=1#top',
       'https://app.ddev.site:60222',
       'https://app.ddev.site:60222/admin/reports?x=1#top',
@@ -220,53 +227,75 @@ describe('gate-2 live browser bring-up', () => {
     [
       'no port once the runner serves on the default one',
       'https://app.ddev.site:51111',
+      'https://app.ddev.site:51111',
       'https://app.ddev.site',
       'https://app.ddev.site',
     ],
     [
       'the live port for a page recorded on the default one',
+      'https://app.ddev.site',
       'https://app.ddev.site/admin',
       'https://app.ddev.site:60222',
       'https://app.ddev.site:60222/admin',
     ],
     [
+      'the live port for a record with no setup step, which nobody could have typed',
+      undefined,
+      'https://app.ddev.site:51111/x',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/x',
+    ],
+    [
       'the live URL in place of the localhost placeholder',
+      null,
       'http://localhost',
       'https://app.ddev.site:60222',
       'https://app.ddev.site:60222',
     ],
     [
       'the live host, whatever the recorded path holds',
+      'https://app.ddev.site:51111',
       'https://app.ddev.site:51111//elsewhere.example/x',
       'https://app.ddev.site',
       'https://app.ddev.site//elsewhere.example/x',
     ],
     [
       'a host the user typed, as typed',
+      'https://app.ddev.site:51111',
       'https://admin.app.ddev.site:51111/x',
       'https://app.ddev.site:60222',
       'https://admin.app.ddev.site:51111/x',
     ],
     [
       "a service's own port the user typed, as typed",
+      'https://app.ddev.site:51111',
       'https://app.ddev.site:5173/x',
       'https://app.ddev.site:60222',
       'https://app.ddev.site:5173/x',
     ],
     [
+      "a service's high port the user typed, as typed",
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:55000/admin',
+      'https://app.ddev.site:51111',
+      'https://app.ddev.site:55000/admin',
+    ],
+    [
       'a plain http URL the user typed, as typed',
+      'https://app.ddev.site',
       'http://app.ddev.site/x',
       'https://app.ddev.site:60222',
       'http://app.ddev.site/x',
     ],
     [
       'the recorded URL when the live one cannot be read',
+      'https://app.ddev.site:51111',
       'https://app.ddev.site:51111/x',
       null,
       'https://app.ddev.site:51111/x',
     ],
-  ])('navigates to %s', async (_what, then, live, expected) => {
-    recorded(then);
+  ])('navigates to %s', async (_what, offered, then, live, expected) => {
+    recorded(then, offered);
     m.ddevPrimaryUrl.mockResolvedValue(live);
 
     const detected = await detect();

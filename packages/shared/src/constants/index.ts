@@ -1078,9 +1078,6 @@ export interface TaskAccessEndpoint {
   database?: string;
 }
 
-/** Where taskHostPort's range starts. A port below it is never one haive assigned. */
-export const TASK_HOST_PORT_MIN = 49152;
-
 /** Deterministic loopback host port for publishing a task's runtime to the user's
  *  browser (direct browser access). Keyed on the taskId so a task's URL stays
  *  stable across runner restarts, drawn from the ephemeral range 49152–65535.
@@ -1089,7 +1086,7 @@ export const TASK_HOST_PORT_MIN = 49152;
  *  collides (the worker retries with the next attempt). Pure (FNV-1a) so the worker
  *  and any caller derive the same value. */
 export function taskHostPort(taskId: string, slot = 0, attempt = 0): number {
-  const RANGE_START = TASK_HOST_PORT_MIN;
+  const RANGE_START = 49152;
   const RANGE_SIZE = 65536 - RANGE_START; // 16384 ephemeral ports
   let h = 2166136261; // FNV-1a offset basis
   const key = `${taskId}:${slot}`;

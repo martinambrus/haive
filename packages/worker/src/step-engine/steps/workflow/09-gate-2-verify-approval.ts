@@ -41,7 +41,6 @@ import {
   configService,
   GATE_REASON_MAX_CHARS,
   GATE_SIGNAL_NAMES,
-  TASK_HOST_PORT_MIN,
   readGateSignalMode,
   type GateSignal,
 } from '@haive/shared';
@@ -87,6 +86,7 @@ import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
 import type { FileCoverage } from './_impl-changes.js';
+import type { BrowserRuntimeInfo } from './_browser-runtime.js';
 import { fenceSafe, fencedAgentBlock } from '../_untrusted-repo.js';
 import { loadTaskSimilarSites, similarSitesRow, type GateSimilarSite } from './_similar-sites.js';
 import {
@@ -526,21 +526,22 @@ function parseProbeErrors(raw: string | undefined): {
 }
 
 /** The page 08a recorded, at the address DDEV serves it on now: the router's port moves with the
- *  browser access setting, so the recorded one can be stale. Any other address the user typed stays:
- *  another host or scheme, or the port of a service of its own (an extra exposed port). */
-function liveAppUrl(live: string | null, recorded: string | null | undefined): string | null {
+ *  browser access setting, so the recorded one can be stale. Only the router address `published`
+ *  then moves; any other address the user typed stays, a service's own port included. */
+function liveAppUrl(
+  live: string | null,
+  recorded: string | null | undefined,
+  published: string | null | undefined,
+): string | null {
   if (!live) return recorded || null;
   if (!recorded) return live;
   try {
     const then = new URL(recorded);
     const now = new URL(live);
-    // The form's placeholder, or the project's own name on the default port or on one of the
-    // range direct access pins the router to.
+    // The form's placeholder stands for the project too: no address was known when it was offered.
     const atRouter =
       (then.hostname === 'localhost' && then.port === '') ||
-      (then.hostname === now.hostname &&
-        then.protocol === now.protocol &&
-        (then.port === '' || Number(then.port) >= TASK_HOST_PORT_MIN));
+      (!!published && then.origin === new URL(published).origin);
     if (!atRouter) return recorded;
     const page = `${then.pathname}${then.search}${then.hash}`;
     // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
@@ -880,11 +881,19 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             ctx.taskId,
             '08a-browser-verify',
           );
+          const browserSetup = await loadPreviousStepOutput(
+            ctx.db,
+            ctx.taskId,
+            '08a-browser-setup',
+          );
+          const recorded = (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
+          // The router address published then is the one the setup offered. With no setup step
+          // nobody could type an address, so the recorded one is it.
+          const published = browserSetup
+            ? (browserSetup.detect as BrowserRuntimeInfo | null)?.appUrl
+            : recorded;
           const appUrl =
-            liveAppUrl(
-              await ddevPrimaryUrl(handle),
-              (browserRuntime?.output as Phase5aOutput | null)?.appUrl,
-            ) ?? 'http://localhost';
+            liveAppUrl(await ddevPrimaryUrl(handle), recorded, published) ?? 'http://localhost';
           // http, not https: this URL is opened in the runner's own Chromium, which keeps a
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
