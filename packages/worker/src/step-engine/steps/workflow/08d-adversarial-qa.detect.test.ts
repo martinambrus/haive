@@ -180,6 +180,29 @@ describe('08d resolves its verification settings in detect', () => {
 describe('08d apply uses the settings carried on the detect output', () => {
   const carried = { ...BASE_DETECT, verifyLensCount: 1, verifyEnabled: true };
 
+  it('restores the desktop before both verifier dispatch and retry', async () => {
+    const detected = { ...carried, browserTesting: true };
+    const handle = { container: 'verifier' };
+    browser.ddev.mockClear();
+    browser.ensure.mockResolvedValue({ mode: 'ddev', handle });
+    const first = await apply(detected, [adversary()]).catch((e: unknown) => e);
+    expect(first).toBeInstanceOf(MiningWaveError);
+    expect(browser.ddev).toHaveBeenCalledExactlyOnceWith(handle);
+
+    browser.ddev.mockClear();
+    const [verifier] = (first as MiningWaveError).dispatches;
+    const dead: AgentMiningResult = {
+      ...adversary(),
+      agentId: verifier!.agentId,
+      status: 'failed',
+      rawOutput: null,
+      errorMessage:
+        'LLM run reported a failure (terminal_reason "api_error"): API Error: Connection lost mid-response.',
+    };
+    await expect(apply(detected, [adversary(), dead])).rejects.toBeInstanceOf(MiningWaveError);
+    expect(browser.ddev).toHaveBeenCalledExactlyOnceWith(handle);
+  });
+
   it('does not read the config on the pass that dispatches the wave', async () => {
     const num = vi.spyOn(configService, 'getNumber').mockResolvedValue(3);
     const bool = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);

@@ -927,6 +927,20 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     .join('\n');
 }
 
+// The runner may have been replaced since 08a or the previous wave.
+// Restore the shared desktop once per wave, leaving existing tabs alone.
+async function restoreQaDesktop(ctx: StepContext, detected: AdversarialDetect): Promise<void> {
+  if (!detected.browserTesting) return;
+  try {
+    const runtime = await ensureAppServing(ctx);
+    if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
+    else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+  } catch (err) {
+    if (err instanceof TaskCancelledError) throw err;
+    ctx.logger.warn({ err }, 'QA browser desktop bring-up failed (non-fatal)');
+  }
+}
+
 export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApply> = {
   needsRuntime: 'if-serving',
   consumesRoles: CHECK_RESULT_INPUTS['08d-adversarial-qa'],
@@ -1052,18 +1066,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       // wave produced, and there are none if this one never ran. See assertReviewableChange.
       assertReviewableChange('08d-adversarial-qa', d.implementationFiles);
       await hydrateNoSpecBrief(ctx, d);
-      // The runner may have been replaced since 08a. Restore the shared
-      // desktop once for the task, leaving any existing tabs alone.
-      if (d.browserTesting) {
-        try {
-          const runtime = await ensureAppServing(ctx);
-          if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
-          else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
-        } catch (err) {
-          if (err instanceof TaskCancelledError) throw err;
-          ctx.logger.warn({ err }, 'QA browser desktop bring-up failed (non-fatal)');
-        }
-      }
+      await restoreQaDesktop(ctx, d);
       // roleKey === agentId: the roster is a fixed catalog, so each adversary's id is
       // already the stable seat STEP_MINING_SEATS enumerates.
       return rosterForLevel(d.level).map((a) => ({
@@ -1216,6 +1219,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
             { retrying: retries.length, agentIds: retries.map((d) => d.agentId) },
             'PoC verifiers died on a transient provider fault; re-running them',
           );
+          await restoreQaDesktop(ctx, detected);
           throw new MiningWaveError(retries);
         }
       }
@@ -1329,6 +1333,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
             },
             'dispatching PoC verifiers: one panel per root cause, full panel for blocking causes',
           );
+          await restoreQaDesktop(ctx, detected);
           throw new MiningWaveError(wave);
         }
       }
