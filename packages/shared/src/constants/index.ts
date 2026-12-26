@@ -274,8 +274,8 @@ export const RUNTIME_ENSURE_JOB_NAMES = {
   /** Explicit, user-confirmed removal followed by the ordinary runtime ensure. */
   REBUILD_DDEV: 'rebuild-ddev',
   /** Point the task's headed-browser desktop at the DDEV project's Mailpit UI. Its own
-   *  job name rather than a field on ENSURE because every ENSURE enqueue shares
-   *  `jobId: ensure-<taskId>`, and BullMQ coalesces on that: a second add returns the
+   *  job name rather than a field on ENSURE because BullMQ coalesces by jobId:
+   *  a second add for the same kind of ensure returns the
    *  running job and DROPS the new payload, so a navigate target riding ENSURE would be
    *  silently ignored whenever an ensure was already in flight. */
   NAVIGATE_MAILPIT: 'navigate-mailpit',
@@ -285,11 +285,13 @@ export const RUNTIME_ENSURE_JOB_NAMES = {
  *  The api enqueues this (e.g. when
  *  the live Browser/VNC panel opens) and the worker ensures the task's app is
  *  serving — boots DDEV / relaunches a restart-killed app-runner dev server — then
- *  starts the headed-browser desktop the VNC bridge attaches to. The api can't do
+ *  starts the headed-browser desktop when the VNC bridge requests it. The api can't do
  *  this itself: spawning task containers is worker-only. */
 export interface RuntimeEnsurePayload {
   taskId: string;
   userId: string;
+  /** ENSURE only. Older jobs may have a VNC waiter, so omission still requests a desktop. */
+  needsDesktop?: boolean;
 }
 
 /** A refusal before rebuild removal; carried as a completed job result for the API. */

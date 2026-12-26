@@ -51,8 +51,23 @@ function bootFailed(c: Context<AppEnv>, reason: string) {
   return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], unavailable, reason });
 }
 
-/** Direct-access URLs for a task: ensures the runtime is up (same coalesced ensure
- *  job as the VNC panel — shared jobId) and returns the URLs the worker computed
+// BullMQ keeps the first payload per ID. Links can share a job with DB access,
+// but must never absorb a VNC request for a desktop.
+const accessJobId = (taskId: string) => `ensure-access-${taskId}`;
+
+async function ensureAccess(taskId: string, userId: string): Promise<RuntimeEnsureResult> {
+  const job = await boundedAdd(() =>
+    getRuntimeEnsureQueue().add(
+      RUNTIME_ENSURE_JOB_NAMES.ENSURE,
+      { taskId, userId, needsDesktop: false } satisfies RuntimeEnsurePayload,
+      { jobId: accessJobId(taskId), removeOnComplete: true, removeOnFail: true },
+    ),
+  );
+  return job.waitUntilFinished(getRuntimeEnsureQueueEvents(), ACCESS_ENSURE_TIMEOUT_MS);
+}
+
+/** Direct-access URLs for a task: ensures the runtime is up
+ *  and returns the URLs the worker computed
  *  from the live runner. Short-circuits when the feature is off so a disabled
  *  install never cold-boots a runtime just to answer. `pending` (202) means the
  *  ensure is still running, or hit a hiccup worth asking again about — the client should
@@ -73,17 +88,7 @@ browserAccessRoutes.post('/:id/access-urls', async (c) => {
   }
 
   try {
-    const job = await boundedAdd(() =>
-      getRuntimeEnsureQueue().add(
-        RUNTIME_ENSURE_JOB_NAMES.ENSURE,
-        { taskId, userId } satisfies RuntimeEnsurePayload,
-        { jobId: `ensure-${taskId}`, removeOnComplete: true, removeOnFail: true },
-      ),
-    );
-    const result = (await job.waitUntilFinished(
-      getRuntimeEnsureQueueEvents(),
-      ACCESS_ENSURE_TIMEOUT_MS,
-    )) as RuntimeEnsureResult;
+    const result = await ensureAccess(taskId, userId);
     if (result?.bootFailure) return bootFailed(c, result.bootFailure.message);
     if (result?.mode === 'none' || result?.mode === 'host') {
       const unavailable: TaskAccessUnavailable = 'no-app';
@@ -100,9 +105,20 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
   const { id: taskId } = await requireOwnedTask(c.req.param('id'), c.get('userId'));
   let message: string | null = null;
   try {
-    const job = await boundedAdd(() => getRuntimeEnsureQueue().getJob(`ensure-${taskId}`));
-    const progress: unknown = job?.progress;
-    if (typeof progress === 'string' && progress) message = progress.slice(0, 200);
+    // When the two jobs share a cold boot only the one that started it gets progress.
+    const jobs = await boundedAdd(() =>
+      Promise.all([
+        getRuntimeEnsureQueue().getJob(`ensure-${taskId}`),
+        getRuntimeEnsureQueue().getJob(accessJobId(taskId)),
+      ]),
+    );
+    for (const job of jobs) {
+      const progress: unknown = job?.progress;
+      if (typeof progress === 'string' && progress) {
+        message = progress.slice(0, 200);
+        break;
+      }
+    }
   } catch {
     // Progress is a hint; an unreachable queue only means there is none to show.
   }
@@ -123,17 +139,7 @@ browserAccessRoutes.post('/:id/db-access', async (c) => {
   if (!enabled) return c.json({ enabled: false, accessUrls: [] as TaskAccessEndpoint[] });
 
   try {
-    const job = await boundedAdd(() =>
-      getRuntimeEnsureQueue().add(
-        RUNTIME_ENSURE_JOB_NAMES.ENSURE,
-        { taskId, userId } satisfies RuntimeEnsurePayload,
-        { jobId: `ensure-${taskId}`, removeOnComplete: true, removeOnFail: true },
-      ),
-    );
-    const result = (await job.waitUntilFinished(
-      getRuntimeEnsureQueueEvents(),
-      ACCESS_ENSURE_TIMEOUT_MS,
-    )) as RuntimeEnsureResult;
+    const result = await ensureAccess(taskId, userId);
     if (result?.bootFailure) return bootFailed(c, result.bootFailure.message);
     const accessUrls = (result?.accessUrls ?? []).filter((e) => e.kind === 'database');
     return c.json({ enabled: true, accessUrls });
@@ -147,7 +153,7 @@ browserAccessRoutes.post('/:id/db-access', async (c) => {
  *
  *  Carries no URL: the worker derives it from the live runner, so this cannot be used to
  *  aim the in-app browser somewhere else. A DISTINCT jobId — the ensure routes above all
- *  share `ensure-${taskId}`, and BullMQ coalesces on it, so reusing that id would hand back
+ *  share `ensure-access-${taskId}`, and BullMQ coalesces on it, so reusing that id would hand back
  *  a running ensure job and the navigate would never happen.
  *
  *  409 means the task has no Mailpit to open (not a DDEV runtime, or the project reports

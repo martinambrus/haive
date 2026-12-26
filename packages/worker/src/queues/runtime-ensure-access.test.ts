@@ -78,6 +78,35 @@ beforeEach(() => {
   h.dbAccess.mockResolvedValue([URL_DB]);
 });
 
+describe('desktop demand', () => {
+  it.each([
+    ['ddev', ddev, h.ddevDesktop, h.ddevExec, [URL_HTTP, URL_DB]],
+    ['app-runner', appRunner, h.appDesktop, h.appExec, [URL_APP]],
+  ] as const)(
+    'serves %s links without a desktop and still handles a VNC request',
+    async (_mode, setup, start, navigate, accessUrls) => {
+      setup();
+      await expect(ensureRuntimeForTask('task', { needsDesktop: false })).resolves.toMatchObject({
+        ok: false,
+        accessUrls,
+      });
+      expect(start).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+
+      await expect(ensureRuntimeForTask('task', { needsDesktop: true })).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(start).toHaveBeenCalledOnce();
+      expect(navigate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('never signals a desktop for a host runtime', async () => {
+    h.ensure.mockResolvedValue({ mode: 'host', url: null });
+    await expect(ensureRuntimeForTask('task')).resolves.toMatchObject({ ok: false });
+  });
+});
+
 describe('a browser desktop that does not come up', () => {
   it('still answers the ddev URLs, and says the desktop is not there', async () => {
     ddev();

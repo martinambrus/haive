@@ -7,7 +7,7 @@ import { useTaskAccess } from '@/lib/use-task-access';
 // The "connect to the database" info box — the DB counterpart to BrowserDirectPanel.
 // Instead of a browser URL it shows the connection parameters + a ready URI for the task's
 // DDEV database, exposed on a loopback host port. Fetched from /tasks/:id/db-access, which
-// runs the same coalesced runtime-ensure handshake the VNC bridge / browser panel use, so
+// shares a runtime-ensure job with the direct browser panel and needs no desktop, so
 // it returns once the app is serving and the db port is forwarded. Credentials are DDEV's
 // well-known defaults (db/db); the port binds 127.0.0.1 on the Haive host.
 

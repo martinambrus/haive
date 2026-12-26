@@ -39,6 +39,14 @@ describe('GET /tasks/:id/runtime-progress', () => {
     expect(h.add).not.toHaveBeenCalled();
   });
 
+  it('reads access progress even when a joining VNC job has no line', async () => {
+    h.getJob.mockImplementation(async (id) => ({
+      progress: id === `ensure-access-${taskId}` ? 'Starting DDEV' : 0,
+    }));
+    expect(await read()).toEqual({ status: 200, body: { message: 'Starting DDEV' } });
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['no job', () => h.getJob.mockResolvedValue(undefined)],
     ['a numeric progress', () => h.getJob.mockResolvedValue({ progress: 0 })],

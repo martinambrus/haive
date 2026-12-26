@@ -79,11 +79,15 @@ it('dispatches the dedicated rebuild job and enqueues ordinary ensure without jo
     removed: true,
   });
   expect(h.rebuild).toHaveBeenCalledWith('task', 'user/repo', 'owner', expect.any(Function));
-  expect(h.add).toHaveBeenCalledWith('ensure-runtime', payload, {
-    jobId: expect.stringMatching(/^ensure-rebuild-task-[0-9a-f-]+$/),
-    removeOnComplete: true,
-    removeOnFail: true,
-  });
+  expect(h.add).toHaveBeenCalledWith(
+    'ensure-runtime',
+    { ...payload, needsDesktop: false },
+    {
+      jobId: expect.stringMatching(/^ensure-rebuild-task-[0-9a-f-]+$/),
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  );
   expect(h.close).toHaveBeenCalledOnce();
   expect(h.info).not.toHaveBeenCalled();
 });

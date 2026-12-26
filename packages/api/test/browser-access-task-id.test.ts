@@ -34,8 +34,8 @@ app.route('/tasks', browserAccessRoutes);
 const canonical = randomUUID();
 const spellings = [canonical.toUpperCase(), canonical.replaceAll('-', '')];
 const routes = [
-  ['access-urls', 'access-urls', `^ensure-${canonical}$`],
-  ['db-access', 'db-access', `^ensure-${canonical}$`],
+  ['access-urls', 'access-urls', `^ensure-access-${canonical}$`],
+  ['db-access', 'db-access', `^ensure-access-${canonical}$`],
   ['ddev/rebuild', 'ddev/rebuild', `^ddev-rebuild-${canonical}$`],
   ['open-mailpit', 'open-mailpit', `^mailpit-${canonical}-\\d+$`],
 ] as const;
@@ -58,6 +58,7 @@ describe('browser access routes use the task row id for queue jobs', () => {
       expect(h.add).toHaveBeenCalledOnce();
       const [, payload, opts] = h.add.mock.calls[0]!;
       expect(payload).toMatchObject({ taskId: canonical });
+      if (path === 'access-urls' || path === 'db-access') expect(payload.needsDesktop).toBe(false);
       expect(opts.jobId).toMatch(new RegExp(pattern));
       ids.push(path === 'open-mailpit' ? opts.jobId.replace(/-\d+$/, '') : opts.jobId);
     }
