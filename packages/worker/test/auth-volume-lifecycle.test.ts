@@ -721,30 +721,42 @@ it('a no-source copy is silent across harvest ticks and needs no sync', async ()
   expect(run).not.toHaveBeenCalled();
   expect(logs.warn).not.toHaveBeenCalled();
 });
-it.each(['directory', 'fifo', 'symlink', 'dangling symlink'] as const)(
-  'retains a structural %s credential when its Codex mirror refuses',
-  async (kind) => {
+it.each(
+  ['directory', 'fifo', 'symlink', 'dangling symlink'].flatMap((kind) =>
+    ['root', 'shared'].map((location) => ({ kind, location })),
+  ),
+)(
+  'disposes a structural $kind credential at $location when its Codex mirror refuses',
+  async ({ kind, location }) => {
     const f = fixture();
-    const path = join(f.dirs.get(f.taskVol)!, 'auth.json');
-    rmSync(path);
+    const dir = f.dirs.get(f.taskVol)!;
+    if (location === 'shared') mkdirSync(join(dir, '.haive-cred'));
+    const path = join(dir, location === 'shared' ? '.haive-cred/auth.json' : 'auth.json');
+    rmSync(path, { force: true });
     if (kind === 'directory') mkdirSync(path);
     if (kind === 'fifo') expect(spawnSync('mkfifo', [path]).status).toBe(0);
     if (kind === 'dangling symlink') symlinkSync(join(f.root, 'absent'), path);
     if (kind === 'symlink') symlinkSync(join(f.dirs.get(f.userVol)!, 'auth.json'), path);
     // Poller callers keep the same best-effort null contract.
-    expect(await readVolumeFile(f.taskVol, 'auth.json', f.runner)).toBeNull();
-    // Refusal is immediate; the shared file may still hold the only new credential.
+    expect(
+      await readVolumeFile(
+        f.taskVol,
+        location === 'shared' ? '.haive-cred/auth.json' : 'auth.json',
+        f.runner,
+      ),
+    ).toBeNull();
     expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
-      retainTaskCopy: true,
+      retainTaskCopy: false,
     });
-    expect(await f.reap()).toBe(0);
-    expect(await f.reap()).toBe(0);
-    expect(f.events).toEqual([]);
+    expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+      retainTaskCopy: false,
+    });
+    expect(
+      logs.warn.mock.calls.filter(([fields]) => fields.reason === 'non_regular_credential_file'),
+    ).toHaveLength(1);
+    expect(await f.reap()).toBe(1);
+    expect(f.events).toEqual(['remove']);
     f.unchanged();
-    expect(logs.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ exitCode: 91 }),
-      'failed to mirror Codex credentials',
-    );
   },
 );
 it.each(['docker exit', 'spawn', 'timeout'] as const)(
@@ -907,16 +919,16 @@ it.each(['existence', 'label', 'credential'] as const)(
   },
 );
 
-it('does not treat an unresolved credential link as an empty copy', async () => {
+it('allows disposal of a structurally refused unresolved Codex credential', async () => {
   const f = fixture();
   await deleteLastLedgerProvider(f);
   const path = join(f.dirs.get(f.taskVol)!, 'auth.json');
   rmSync(path);
   symlinkSync(join(f.root, 'absent'), path);
   expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
-    retainTaskCopy: true,
+    retainTaskCopy: false,
   });
-  expect(await f.reap()).toBe(0);
+  expect(await f.reap()).toBe(1);
   f.unchanged();
 });
 
@@ -950,7 +962,7 @@ it.each(['sync', 'retention'] as const)(
     vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
       if (opts.cmd[2]?.includes('.auth-mirror-'))
         return {
-          exitCode: 91,
+          exitCode: 125,
           stdout: '',
           stderr: 'fixture mirror refusal',
           durationMs: 0,
@@ -982,7 +994,7 @@ it.each(['sync', 'retention'] as const)(
     utimesSync(join(dir, '.haive-cred/auth.json'), 200, 200);
     if (path === 'retention') {
       const run = vi.spyOn(f.runner, 'run').mockResolvedValueOnce({
-        exitCode: 91,
+        exitCode: 125,
         stdout: '',
         stderr: 'transient mirror failure',
         durationMs: 0,

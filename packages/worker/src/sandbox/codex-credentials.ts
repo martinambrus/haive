@@ -16,7 +16,7 @@ if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
 regular_or_absent "$root/auth.json" || exit 91
 ${mode === 'mirror' ? 'regular_or_absent "$cred/auth.json" || exit 91' : 'if [ -e "$cred/auth.json" ] && [ ! -L "$cred/auth.json" ]; then [ -f "$cred/auth.json" ] || exit 91; fi'}
-regular_or_absent "$cred/auth.lock" || exit 91
+${mode === 'ensure' ? 'regular_or_absent "$cred/auth.lock" || exit 91' : ''}
 `;
   if (mode === 'ensure')
     return (
@@ -75,7 +75,7 @@ export async function ensureCodexCredentials(volume: string, runner: DockerRunne
 export async function mirrorCodexCredentials(
   volume: string,
   runner: DockerRunner = defaultDockerRunner,
-): Promise<boolean> {
+): Promise<boolean | 'structural'> {
   try {
     const result = await runner.run({
       image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
@@ -85,6 +85,7 @@ export async function mirrorCodexCredentials(
       mounts: [{ source: volume, target: '/auth', readOnly: false }],
       timeoutMs: 30_000,
     });
+    if (result.exitCode === 91 && !result.timedOut) return 'structural';
     if (result.exitCode !== 0 || result.timedOut) {
       log.warn(
         {

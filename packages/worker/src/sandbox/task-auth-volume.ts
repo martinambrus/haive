@@ -1848,7 +1848,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
-  if (providerName === 'codex' && !(await mirrorCodexCredentials(taskVol, runner))) {
+  if (providerName === 'codex' && (await mirrorCodexCredentials(taskVol, runner)) !== true) {
     throw new Error('Codex credential mirror failed before MCP preparation');
   }
   const result = await runner.run({
@@ -2054,7 +2054,19 @@ async function retainUnresolvedAuthCopy(
 ): Promise<boolean> {
   if (label === NO_SOURCE_SENTINEL && provider !== 'grok') return false;
   const taskVol = cliAuthTaskVolumeName(taskId, provider, idx);
-  if (provider === 'codex' && !(await mirrorCodexCredentials(taskVol, runner))) return true;
+  if (provider === 'codex') {
+    const mirrored = await mirrorCodexCredentials(taskVol, runner);
+    if (mirrored === false) return true;
+    if (mirrored === 'structural') {
+      warnAuthCopyOnce(
+        taskVol,
+        'non_regular_credential_file',
+        { taskId, provider, retained: false },
+        'auth sync-back refused; structural credential leftover eligible for cleanup',
+      );
+      return false;
+    }
+  }
   const relPath = credentialRelPath(provider, idx);
   if (relPath) {
     try {
@@ -2396,9 +2408,13 @@ export async function syncProviderAuthBack(
         return false;
       }
     }
-    if (provider.name === 'codex' && !(await mirrorCodexCredentials(taskVol, runner))) {
-      if (outcome) outcome.retry = true;
-      return false;
+    if (provider.name === 'codex') {
+      const mirrored = await mirrorCodexCredentials(taskVol, runner);
+      if (mirrored === 'structural') throw new NonRegularVolumeFileError(taskVol, source.relPath);
+      if (mirrored === false) {
+        if (outcome) outcome.retry = true;
+        return false;
+      }
     }
     const taskRaw = await readVolumeFile(taskVol, source.relPath, runner, { throwOnFailure: true });
     if (!taskRaw) return false;

@@ -290,12 +290,9 @@ it('mirror refusal warnings carry the helper exit and stderr', async () => {
     timedOut: false,
   });
   expect(await mirrorCodexCredentials('fixture-volume', { run } as unknown as DockerRunner)).toBe(
-    false,
+    'structural',
   );
-  expect(warnings).toHaveBeenCalledWith(
-    expect.objectContaining({ exitCode: 91, stderr: 'fixture refusal', timedOut: false }),
-    'failed to mirror Codex credentials',
-  );
+  expect(warnings).not.toHaveBeenCalled();
 });
 
 it('E1 mirror carries a newer shared token before the MCP helper reads root', async () => {
@@ -332,4 +329,14 @@ it('E1 failed mirror prevents any MCP command', async () => {
   ).rejects.toThrow('credential mirror failed');
   expect(run).toHaveBeenCalledTimes(1);
   expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
+});
+it.each(['link', 'fifo'])('E2 mirror ignores a non-regular auth.lock (%s)', (kind) => {
+  const root = fixture();
+  mkdirSync(join(root, '.haive-cred'));
+  writeFileSync(join(root, '.haive-cred/auth.json'), 'new');
+  const lock = join(root, '.haive-cred/auth.lock');
+  if (kind === 'link') symlinkSync('/dev/null', lock);
+  else expect(spawnSync('mkfifo', [lock]).status).toBe(0);
+  expect(script('mirror', root).status).toBe(0);
+  expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe('new');
 });

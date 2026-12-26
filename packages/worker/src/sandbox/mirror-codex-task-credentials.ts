@@ -24,7 +24,7 @@ export async function mirrorCodexTaskCredentials(
     (volume) => cliAuthVolumeOwner(volume)?.kind === 'task' && volume.endsWith('_codex_0'),
   );
   let failed = false;
-  for (const volume of volumes) if (!(await mirror(volume))) failed = true;
+  for (const volume of volumes) if ((await mirror(volume)) !== true) failed = true;
   logger.info({ count: volumes.length, failed }, 'Codex task credential mirror sweep complete');
   return { count: volumes.length, failed };
 }

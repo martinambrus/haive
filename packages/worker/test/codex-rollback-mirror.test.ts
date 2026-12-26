@@ -23,6 +23,15 @@ describe('release rollback mirror', () => {
       }),
     ).rejects.toThrow('docker unavailable');
   });
+  it('reports a structural refusal as a failed recovery', async () => {
+    const volume = cliAuthTaskVolumeName('structural-fixture', 'codex', 0);
+    expect(
+      await mirrorCodexTaskCredentials(
+        async () => [volume],
+        async () => 'structural',
+      ),
+    ).toEqual({ count: 1, failed: true });
+  });
   it('counts selected volumes and propagates mirror failure', async () => {
     const volume = cliAuthTaskVolumeName('fixture', 'codex', 0);
     const mirror = vi.fn().mockResolvedValue(false);
