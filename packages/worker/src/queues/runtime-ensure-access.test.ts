@@ -1,3 +1,4 @@
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { ConfigUnavailableError } from '@haive/shared';
@@ -263,14 +264,25 @@ describe('an app that fails to boot', () => {
     it.each(['install', 'launch'])(
       'explains a silent app with scrubbed %s output',
       async (phase) => {
-        const output =
-          'open /repos/u/r/src/main.js:7 from /host/private\nTOKEN=' +
-          randomBytes(24).toString('hex');
+        const output = 'open /repos/u/r/src/main.js:7 from /host/private';
         if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
         else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
         const result = await ensureRuntimeForTask('task');
         expect(result.bootFailure?.message).toContain('open src/main.js:7 from [path]');
         expect(h.launch).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(['install', 'launch'])(
+      'withholds credentials in %s output for a silent app',
+      async (phase) => {
+        const secret = randomBytes(24).toString('hex');
+        const output = 'npm error TOKEN=' + secret;
+        if (phase === 'install') h.install.mockResolvedValueOnce({ exitCode: 1, output });
+        else h.launch.mockResolvedValueOnce({ healthy: false, logTail: output });
+        const result = await ensureRuntimeForTask('task');
+        expect(result.bootFailure?.message.includes(secret)).toBe(false);
+        expect(result.bootFailure?.message).toContain(CREDENTIAL_WITHHELD);
       },
     );
 

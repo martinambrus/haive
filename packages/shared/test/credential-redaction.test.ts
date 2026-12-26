@@ -226,6 +226,8 @@ describe('common secret shapes beyond key=value', () => {
     '>>log',
     '>log more',
     ' < input',
+    '<in more',
+    " 'next argument'",
     '"}',
     '", "next": true}',
     '", "echo next"]',
