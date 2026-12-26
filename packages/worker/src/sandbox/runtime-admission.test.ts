@@ -298,7 +298,26 @@ describe('runtime admission over an unreadable config store', () => {
       pending.resolve(false);
       await normal;
     }
-    expect(await tryReserveReplay('u', 'replay', async () => ({}))).toBeNull();
+    const hgetall = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('reservation read failed'))
+      .mockResolvedValueOnce({ t: '|1000' })
+      .mockResolvedValueOnce({});
+    vi.mocked(getRedis).mockReturnValue({
+      zcard: async () => 0,
+      smembers: async () => [],
+      hgetall,
+      hdel: vi.fn(),
+    } as never);
+    const reserve = () => tryReserveReplay('u', 'replay', async () => ({}));
+    expect(await reserve()).toBeNull();
+    expect(hgetall).toHaveBeenCalledWith('haive:runtime-reserve');
+    const malformed = await reserve();
+    malformed?.release();
+    expect(malformed).toBeNull();
+    const available = await reserve();
+    available?.release();
+    expect(available).not.toBeNull();
   });
   describe('runtimeAdmission', () => {
     it('parks, flagged unreadable, and touches no park queue', async () => {

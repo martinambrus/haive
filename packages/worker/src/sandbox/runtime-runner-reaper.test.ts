@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { sweepReplays } from './replay-sweep.js';
+import { activeReplays, sweepReplays } from './replay-sweep.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { ConfigUnavailableError, configService, installId } from '@haive/shared';
@@ -646,27 +646,38 @@ it('sweeps only expired or abandoned attempts by id, including created and stopp
       task,
       attempt,
       expires,
-      'haive-replay-' + task.replaceAll('-', '') + '-12345678',
+      'haive-replay-' + task.replaceAll('-', '') + '-' + (n === 7 ? '12345678' : attempt),
     ].join('|');
   const listing = [
     row(1, 'created'),
     row(2, 'exited'),
     row(3, 'running', 'other'),
     row(4, 'running', installId(), ''),
-    row(5, 'running'),
-    row(6, 'running', installId(), '12345678', NOW - 1),
+    row(5, 'running', installId(), '55555555'),
+    row(6, 'running', installId(), '66666666', NOW - 1),
     row(7, 'running', installId(), 'aaaaaaaa'),
     row(8, 'running'),
   ].join('\n');
   const remove = vi.fn(async () => {});
-  await sweepReplays(
-    {
-      list: async () => listing,
-      owned: (id) => id.startsWith('5') || id.startsWith('6'),
-      busy: async (id) => id.startsWith('8'),
-      remove,
-    },
-    NOW,
-  );
-  expect(remove.mock.calls).toEqual(['1', '2', '6'].map((n) => [n.repeat(64)]));
+  const live = new AbortController(),
+    expired = new AbortController();
+  const prefix = 'haive-replay-' + task.replaceAll('-', '') + '-';
+  activeReplays.set(prefix + '55555555', live);
+  activeReplays.set(prefix + '66666666', expired);
+  try {
+    await sweepReplays(
+      {
+        list: async () => listing,
+        busy: async (id) => id.startsWith('8'),
+        remove,
+      },
+      NOW,
+    );
+    expect(expired.signal.aborted).toBe(true);
+    expect(live.signal.aborted).toBe(false);
+    expect(remove.mock.calls).toEqual(['1', '2'].map((n) => [n.repeat(64)]));
+  } finally {
+    activeReplays.delete(prefix + '55555555');
+    activeReplays.delete(prefix + '66666666');
+  }
 });

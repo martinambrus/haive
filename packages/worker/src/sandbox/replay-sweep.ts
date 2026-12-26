@@ -39,7 +39,6 @@ const docker = {
       )
     ).stdout;
   },
-  owned: (_id: string, name: string) => activeReplays.has(name),
   busy: async (id: string) => !!(await replayExecLive(id)),
   remove: removeReplay,
 };
@@ -65,13 +64,13 @@ export async function sweepReplays(io = docker, now = Date.now()) {
       continue;
     try {
       if (name !== replayName(task, attempt)) continue;
-      if (io.owned(id, name)) {
-        if (Number(expires) > now) continue;
-        activeReplays.get(name)?.abort();
+      const active = activeReplays.get(name);
+      if (active) {
+        if (Number(expires) <= now) active.abort();
+        continue; // An active attempt always tears down in finally.
       }
       if (await io.busy(id)) continue;
-      // Active owners tear down in finally. No new exec can start for an
-      // abandoned ID, since only its creator holds the handle.
+      // Recheck ownership after the asynchronous Docker inspection.
       if (activeReplays.has(name)) continue;
       await io.remove(id);
     } catch {

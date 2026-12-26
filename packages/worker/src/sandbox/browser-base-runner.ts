@@ -1,4 +1,5 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { installLabel, logger, RUNNER_SUBPATH_LABEL, APP_RUNNER_LABEL } from '@haive/shared';
@@ -132,22 +133,29 @@ export async function withBaseRunner<T>(
 
 /** Backpressure runs all the way to cat-file. Only the child inside this
  * container opens project files. A failed transfer never reaches install. */
-export function populateReplay(handle: Pinned, sha: string, opts: SnapshotOptions) {
+export function populateReplay(
+  handle: Pinned,
+  sha: string,
+  opts: SnapshotOptions,
+  receiver?: () => ChildProcessByStdio<Writable, null, Readable>,
+) {
   return whileRunnerBusy(handle.container, async () => {
     const { signal } = handle;
     signal.throwIfAborted();
-    const child = spawn(
-      'docker',
-      [
-        'exec',
-        '-i',
-        handle.pinnedId,
-        'node',
-        '/opt/browser/browser-replay-tree.cjs',
-        handle.projectDir,
-      ],
-      { signal, stdio: ['pipe', 'ignore', 'pipe'] },
-    );
+    const child = receiver
+      ? receiver()
+      : spawn(
+          'docker',
+          [
+            'exec',
+            '-i',
+            handle.pinnedId,
+            'node',
+            '/opt/browser/browser-replay-tree.cjs',
+            handle.projectDir,
+          ],
+          { signal, stdio: ['pipe', 'ignore', 'pipe'] },
+        );
     // Drain even after the cap. Scrub before the smaller display cut.
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => {

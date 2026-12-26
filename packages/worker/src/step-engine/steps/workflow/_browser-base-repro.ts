@@ -222,7 +222,7 @@ export async function withReplayDeadline(
 export type ReplayInput =
   { ddevMode: true } | (Request & { ddevMode: false; isErrorPage: (probe: Probe) => boolean });
 
-async function resolveBase(ctx: StepContext, workspace: string, signal: AbortSignal) {
+export async function resolveBase(ctx: StepContext, workspace: string, signal: AbortSignal) {
   const base = await loadTaskForkBase(ctx.db, ctx.taskId);
   const rel = path.relative(ctx.repoPath, workspace);
   if (!base || !rel || rel.startsWith('..'))

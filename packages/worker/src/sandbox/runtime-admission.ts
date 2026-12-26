@@ -330,7 +330,11 @@ async function reservedWeights(caps: RuntimeCaps, strict = false): Promise<Map<s
       const [expiresAt, weightRaw] = value.split('|');
       if (
         strict &&
-        (!Number.isFinite(Number(expiresAt)) || !weightRaw || !/^[1-9]\d*$/.test(weightRaw))
+        (!expiresAt ||
+          !/^[1-9]\d*$/.test(expiresAt) ||
+          !Number.isSafeInteger(Number(expiresAt)) ||
+          !weightRaw ||
+          !/^[1-9]\d*$/.test(weightRaw))
       )
         throw new Error('Unreadable reservation');
       if (Number(expiresAt) > now) {

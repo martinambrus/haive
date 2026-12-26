@@ -1,6 +1,13 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { git, repoFixture } from '../../../../test/support/nested-repo.js';
+import { populateReplay } from '../../../sandbox/browser-base-runner.js';
 import { describe, it, expect, vi } from 'vitest';
 import { TaskCancelledError, StepSupersededError } from '@haive/shared/step';
 import {
+  resolveBase,
   errorIdentifier,
   errorSignature,
   replayUrl,
@@ -226,7 +233,6 @@ it('drives the exact installer request on two pinned runners and refuses stale e
   const runtime = await import('./_app-runtime.js');
   const fork = await import('../../../orchestrator/fork-point-personas.js');
   const tree = await import('./_validation-snapshot.js');
-  const { randomUUID } = await import('node:crypto');
   const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const repoPath = await mkdtemp(tmpdir() + '/base-');
@@ -329,5 +335,59 @@ it('drives the exact installer request on two pinned runners and refuses stale e
   } finally {
     vi.restoreAllMocks();
     await rm(repoPath, { recursive: true, force: true });
+  }
+});
+
+it('resolves the held Git fork and streams its bytes to the shipped receiver', async () => {
+  const { repo, cleanup } = await repoFixture();
+  try {
+    const baseCommit = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    const workspace = repo + '/tree';
+    await git(repo, ['worktree', 'add', '-qb', 'task', workspace]);
+    await writeFileNoFollow(repo, 'tree/a.txt', 'after\n');
+    await git(workspace, ['commit', '-qam', 'task edit']);
+    const signal = new AbortController().signal;
+    const taskId = randomUUID();
+    const ctx = {
+      repoPath: repo,
+      taskId,
+      throwIfCancelled() {},
+      db: {
+        query: {
+          taskSteps: {
+            findFirst: async () => ({ status: 'done', output: { baseBranch: 'main', baseCommit } }),
+          },
+        },
+      },
+    } as never;
+    const base = await resolveBase(ctx, workspace, signal);
+    expect(base.baseSha).toBe(baseCommit);
+    expect(base.treeDigest).toMatch(/^[a-f0-9]{64}$/);
+    const projectDir = repo + '/received';
+    const receiver = fileURLToPath(
+      new URL('../../../../docker/ddev-runner/browser-replay-tree.cjs', import.meta.url),
+    );
+    const receive = () =>
+      populateReplay(
+        { container: 'test', pinnedId: 'test', taskId, signal, projectDir },
+        base.baseSha,
+        {
+          repositoryRoot: repo,
+          scope: { taskId, userId: randomUUID(), repositoryId: randomUUID() },
+        },
+        () =>
+          spawn(process.execPath, [receiver, projectDir], {
+            signal,
+            stdio: ['pipe', 'ignore', 'pipe'],
+          }),
+      );
+    await receive();
+    expect((await readFileNoFollow(repo, 'received/a.txt'))?.data.toString()).toBe('before\n');
+    expect((await readFileNoFollow(repo, 'tree/a.txt'))?.data.toString()).toBe('after\n');
+    await expect(receive()).rejects.toMatchObject({
+      receiverStderr: expect.stringContaining('EEXIST'),
+    });
+  } finally {
+    await cleanup();
   }
 });
