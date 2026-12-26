@@ -5,7 +5,7 @@ import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { bootFailureReason } from '../sandbox/boot-failure.js';
+import { bootFailureReason, serializeBootError } from '../sandbox/boot-failure.js';
 export { BOOT_FAILURE_REASON_MAX, bootFailureReason } from '../sandbox/boot-failure.js';
 import { boundQueryError } from '@haive/shared/logger';
 import {
@@ -51,6 +51,11 @@ import { shellQuote } from '../sandbox/shell-quote.js';
 // connects to a live desktop instead of silently tearing down a dead one.
 
 const log = logger.child({ module: 'runtime-ensure' });
+
+const bootLog = logger.child(
+  { module: 'runtime-ensure' },
+  { serializers: { err: serializeBootError } },
+);
 
 /** Point the freshly-recovered headed-browser desktop at the app URL — the same
  *  navigate every desktop-start site runs (08a, Gate-2 detect, 99-run-app). The step's
@@ -155,7 +160,7 @@ function isNotABootFailure(err: unknown): boolean {
 function answerFailedBoot(taskId: string, err: unknown): RuntimeEnsureResult {
   if (isNotABootFailure(err)) throw err;
   const bootFailure = { message: bootFailureReason(err) };
-  log.warn({ taskId, reason: bootFailure.message }, 'runtime-ensure: the app failed to boot');
+  bootLog.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
   return { ok: false, url: null, mode: 'none', bootFailure };
 }
 

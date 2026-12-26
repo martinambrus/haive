@@ -1,6 +1,11 @@
 import { stripAnsi } from '@haive/shared';
 import { redactCredentialText } from '@haive/shared/credential-scan';
-import { boundQueryError, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import {
+  boundQueryError,
+  safeErrorDetails,
+  safeErrorMessage,
+  scrubErrorPaths,
+} from '@haive/shared/logger';
 
 /** Scrub before extracting a line so multiline credentials are withheld as a unit. */
 export function scrubBootOutput(text: string, projectDir?: string): string {
@@ -9,6 +14,22 @@ export function scrubBootOutput(text: string, projectDir?: string): string {
   // A `file://` URL and a `:` in front of a path hide it from the scrubber.
   const exposed = redacted.replace(/file:\/\//gi, '').replace(/:(?=\/(?!\/))/g, ': ');
   return scrubErrorPaths(exposed, undefined, projectDir);
+}
+
+// A completed job has no failed-job log. Keep the stack and multiline DDEV
+// diagnosis here, without serializing an exec's raw arguments or credentials.
+export function serializeBootError(err: unknown) {
+  const { name, code } = safeErrorDetails(err);
+  const { stderr, cmd } = (err ?? {}) as Record<string, unknown>;
+  const scrub = (text: string) =>
+    scrubBootOutput(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text);
+  return {
+    type: name,
+    code,
+    message: scrub(safeErrorMessage(err)),
+    stack: err instanceof Error && err.stack ? scrub(err.stack) : undefined,
+    stderr: typeof stderr === 'string' ? scrub(stderr) : undefined,
+  };
 }
 
 /** The text a failed boot is explained with: what the thrower chose, else the stderr of an exec

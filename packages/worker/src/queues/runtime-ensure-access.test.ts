@@ -64,6 +64,7 @@ import {
   startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
 import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
+import { serializeBootError } from '../sandbox/boot-failure.js';
 import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
 import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
 import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
@@ -187,9 +188,21 @@ describe('an app that fails to boot', () => {
       failure('the dev server exited with code 1'),
     );
     expect(h.warn).toHaveBeenCalledWith(
-      { taskId: 'task', reason: 'the dev server exited with code 1' },
+      { taskId: 'task', err },
       'runtime-ensure: the app failed to boot',
     );
+  });
+
+  it('logs the stack and later output without raw command arguments or credentials', () => {
+    const cmd = 'docker run -e A=b image';
+    const err = Object.assign(new Error('Command failed: ' + cmd), {
+      cmd,
+      stderr: 'first\nlater /host/private\npostgres://admin:secret@db/app',
+    });
+    const logged = serializeBootError(err);
+    expect(logged.stack).toContain('Error: Command failed: [command]\n');
+    expect(logged.stderr).toBe('first\nlater [path]\ncontent withheld by secret policy.');
+    expect(JSON.stringify(logged)).not.toContain(cmd);
   });
 
   it('reads stderr rather than the command line, with host paths scrubbed', async () => {
