@@ -36,6 +36,7 @@ import {
 } from '@/components/ui';
 import { ActionMenu } from '@/components/action-menu';
 import { LOGIN_SET_NOTE } from '@/components/claude-usage-auth';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { CliUpgradeAll } from '@/components/cli-upgrade-all';
 import { cliUpgradeLatest, groupUpgradable } from '@/components/cli-upgrade-selection';
 import { IMAGE_BUILD_POLL_MS, anyImageBuilding, cliImageBuild } from '@/lib/cli-image-build';
@@ -591,7 +592,7 @@ export default function CliProvidersPage() {
           <section className="flex flex-col gap-4">
             <h2 className="text-lg font-semibold text-neutral-100">Configured</h2>
             {providers.some((p) => p.name === 'claude-code') && (
-              <p className="text-sm text-neutral-400">{LOGIN_SET_NOTE}</p>
+              <InlineMarkdown className="text-sm text-neutral-400" body={LOGIN_SET_NOTE} />
             )}
             <CliUpgradeAll
               groups={upgradeGroups}

@@ -13,6 +13,7 @@ import { Card, CardDescription, CardHeader, CardTitle, FormError } from '@/compo
 import { CliProviderForm } from '@/components/cli-provider-form';
 import { CliProviderTest } from '@/components/cli-provider-test';
 import { ClaudeUsageAuth, LOGIN_SET_NOTE } from '@/components/claude-usage-auth';
+import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { usePageTitle } from '@/lib/use-page-title';
 import { storedLoginStatus } from '@/lib/usage-reconnect';
 
@@ -133,7 +134,7 @@ export default function EditCliProviderPage() {
 
       {provider.name === 'claude-code' && (
         <>
-          <p className="text-sm text-neutral-400">{LOGIN_SET_NOTE}</p>
+          <InlineMarkdown className="text-sm text-neutral-400" body={LOGIN_SET_NOTE} />
           <ClaudeUsageAuth
             providerId={provider.id}
             authMode={provider.authMode}
