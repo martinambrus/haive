@@ -1720,11 +1720,12 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
   const ids: string[] = [];
   for (const line of list.split('\n')) {
     const [id, install, ddev, app, ide] = line.split('\t');
-    if (!id) continue;
+    // Dedicated DDEV cleanup below checks the database before removing the
+    // runner. A generic rm here would strand its anonymous volume first.
+    if (!id || ddev) continue;
     // The task label is daemon-global. Runners need DB proof for a legacy container;
     // CLI sandboxes retain the default install's existing unlabeled compatibility rule.
-    const owned =
-      ddev || app || ide ? await ownsTaskRunner(id, install, taskId) : ownsLabelValue(install);
+    const owned = app || ide ? await ownsTaskRunner(id, install, taskId) : ownsLabelValue(install);
     if (owned) ids.push(id);
   }
   if (ids.length === 0) return 0;

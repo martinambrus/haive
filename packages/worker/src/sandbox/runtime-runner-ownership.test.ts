@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
   repository: undefined as Record<string, unknown> | undefined,
   dockerFails: null as string | null,
   findTask: vi.fn(),
+  restore: vi.fn(),
   volumeRemove: vi.fn(),
   info: vi.fn(),
 }));
@@ -80,6 +81,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       if (args[1] !== '-f') return out('[{}]');
       return out(
         args[2]!
+          .replaceAll('{{.State.Status}}', c.running ? 'running' : 'exited')
           .replaceAll('{{.State.Running}}', String(c.running))
           .replaceAll('{{.State.StartedAt}}', '2026-01-01T00:00:00Z')
           .replace(
@@ -111,6 +113,7 @@ vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
       tasks: { findFirst: h.findTask },
+      taskEvents: { findFirst: h.restore },
       repositories: { findFirst: async () => h.repository },
       taskDatabaseStates: { findFirst: async () => undefined },
     },
@@ -159,7 +162,9 @@ function container(label: string | undefined, running = true, kind = 'haive.ddev
 }
 function reaper() {
   return new RuntimeRunnerReaper({
-    db: { query: { tasks: { findFirst: h.findTask } } } as unknown as Database,
+    db: {
+      query: { tasks: { findFirst: h.findTask }, taskEvents: { findFirst: h.restore } },
+    } as unknown as Database,
   });
 }
 
@@ -167,6 +172,7 @@ beforeEach(() => {
   vi.stubEnv('HAIVE_INSTALL_ID', 'rio');
   h.containers.clear();
   h.calls.length = 0;
+  h.restore.mockReset();
   h.dockerFails = null;
   h.info.mockClear();
   h.task = undefined;
@@ -354,4 +360,27 @@ it('repository deletion stops a named legacy editor before removing its user-dat
   expect(h.calls).toContainEqual(['stop', '--time', '10', name]);
   expect(h.calls).toContainEqual(['rm', '-f', '-v', name]);
   expect(h.volumeRemove).toHaveBeenCalledWith(ideUserDataVolumeName(session));
+});
+
+it.each(['sweep', 'preempt', 'cleanup'])(
+  'keeps DDEV with unreadable tables and an owed restore during %s',
+  async (mode) => {
+    h.task = terminal;
+    h.restore.mockResolvedValue({ payload: { restored: false, snapshot: null } });
+    h.containers.set('protected', container(installId(), mode !== 'sweep'));
+    const instance = reaper();
+    if (mode === 'sweep') await expect(instance.sweep()).resolves.toMatchObject({ reaped: 0 });
+    if (mode === 'preempt') await expect(instance.reclaimOnePreemptible()).resolves.toBe(false);
+    if (mode === 'cleanup') await expect(killTaskDdevRunners(TASK)).rejects.toThrow(/Rebuild DDEV/);
+    expect(h.containers.has('protected')).toBe(true);
+  },
+);
+
+it('can preempt an app runner even when the DDEV database is owed a restore', async () => {
+  h.task = terminal;
+  h.restore.mockResolvedValue({ payload: { restored: false, snapshot: 'saved' } });
+  h.containers.set('protected', container(installId()));
+  h.containers.set('app', container(installId(), true, APP_RUNNER_LABEL));
+  await expect(reaper().reclaimOnePreemptible()).resolves.toBe(true);
+  expect([...h.containers.keys()]).toEqual(['protected']);
 });

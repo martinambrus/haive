@@ -123,7 +123,7 @@ describe('task-queue killSandboxContainersByTaskLabel', () => {
 });
 
 describe.each(['haive', 'rio'])('cancel container ownership for install %s', (install) => {
-  const kinds = ['sandbox', 'haive.ddev', APP_RUNNER_LABEL, IDE_RUNNER_LABEL];
+  const kinds = ['sandbox', APP_RUNNER_LABEL, IDE_RUNNER_LABEL];
   const fixture = (id: string, kind: string, label?: string) => ({
     id,
     labels: {
@@ -149,6 +149,12 @@ describe.each(['haive', 'rio'])('cancel container ownership for install %s', (in
     };
   };
   beforeEach(() => vi.stubEnv('HAIVE_INSTALL_ID', install));
+
+  it('leaves DDEV to the dedicated guarded cancellation cleanup', async () => {
+    list([fixture('runner', 'haive.ddev', install)]);
+    await expect(killSandboxContainersByTaskLabel(TASK)).resolves.toBe(0);
+    expect(verbs('rm')).toEqual([]);
+  });
 
   it('removes this install’s containers and keeps foreign containers with the same task id', async () => {
     list(

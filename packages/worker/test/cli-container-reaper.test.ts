@@ -280,3 +280,13 @@ it('production reaper excludes a nondefault benchmark install while retaining it
   await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(2);
   expect(verbs('rm').map((call) => call.args)).toEqual([['rm', '-f', '-v', 'live', 'legacy']]);
 });
+
+it('keeps DDEV on the task listing even if the separate runner listing fails', async () => {
+  h.fake.route = (verb, filter) => ({
+    stdout: verb === 'ps' && filter === 'label=haive.task.id' ? 'runner\thaive\t1\n' : '',
+    error: filter === 'label=haive.ddev',
+    hang: false,
+  });
+  await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(0);
+  expect(verbs('rm')).toEqual([]);
+});

@@ -426,3 +426,10 @@ Checkout identity repair and checkout replacement check the database before stop
 container, while it can still answer. A refusal keeps the mount in place and blocks the
 checkout move. Retirement also checks the actual runner ID, even when its workspace or
 nested daemon prevented a snapshot.
+
+The runtime reaper checks DDEV runners inside the activity fence, including exited
+containers. A refusal or a failed check logs a warning. Preemption tries the next eligible
+runner and reports no capacity if none can be taken. Agent preemption targets only CLI
+invocations. The CLI sweep excludes DDEV on the listing that selects its victims. Cancel
+leaves DDEV to task cleanup, which also guards PR wait, completion and repository cleanup.
+A refused cleanup keeps the runner's access snapshots.

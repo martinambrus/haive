@@ -3706,6 +3706,8 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
   const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId);
   let failure: unknown;
   if (ids.length > 0) {
+    // A refusal must reject so task cleanup retains the access snapshots too.
+    for (const id of ids) await assertDdevRemovalSafe(id, taskId);
     // `rm -f` of a container that is already gone succeeds, so a rejection means one may remain.
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch((err: unknown) => {
       failure = err;
