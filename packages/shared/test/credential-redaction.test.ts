@@ -42,27 +42,43 @@ describe('committed-secret rules at evidence sinks', () => {
       `before\n${CREDENTIAL_WITHHELD}\n${CREDENTIAL_WITHHELD}`,
     );
   });
-  it('resumes progress after an unterminated private key without showing its body', () => {
+  it.each([
+    'web-1  | %s',
+    '[12:34:56] %s',
+    '%s"',
+    '%s\\n\\',
+    '"%s" +',
+    '# comment',
+    'Version: 1',
+    '%s %s',
+    'warning from stderr',
+  ])('withholds private key progress through END despite %s', (format) => {
     const redact = createCredentialLineRedactor();
-    const begin = 'found -----BEGIN ' + ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
-    const body = randomBytes(47).toString('base64');
+    const label = ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const body = randomBytes(46).toString('base64');
     for (const line of [
-      begin,
+      '-----BEGIN ' + label,
       'Proc-Type: 4,ENCRYPTED',
       'DEK-Info: AES-256-CBC,' + randomBytes(16).toString('hex'),
       '',
       body,
+      format.replaceAll('%s', body),
+      body,
+      '-----END ' + label,
     ]) {
       expect(redact(line) === CREDENTIAL_WITHHELD).toBe(true);
     }
-    expect(redact('Starting web server')).toBe('Starting web server');
     expect(redact('ready')).toBe('ready');
-    redact(begin);
-    expect(redact('TOKEN=' + randomBytes(24).toString('hex')) === CREDENTIAL_WITHHELD).toBe(true);
-    expect(redact('Running migrations')).toBe('Running migrations');
+  });
+
+  it('resumes progress after 200 lines including a lone BEGIN mention', () => {
+    const begin = 'found -----BEGIN ' + ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const lines = [begin, ...Array<string>(199).fill('Starting web server'), 'ready'];
+    const withheld = Array<string>(200).fill(CREDENTIAL_WITHHELD);
+    expect(lines.map(createCredentialLineRedactor())).toEqual([...withheld, 'ready']);
     // Stored evidence still withholds an unfinished block through EOF.
-    expect(redactCredentialText(begin + '\nStarting web server')).toBe(
-      CREDENTIAL_WITHHELD + '\n' + CREDENTIAL_WITHHELD,
+    expect(redactCredentialText(lines.join('\n'))).toBe(
+      [...withheld, CREDENTIAL_WITHHELD].join('\n'),
     );
   });
 
@@ -408,6 +424,8 @@ describe('common secret shapes beyond key=value', () => {
       stream('DEK-Info: ' + long);
       stream(long);
       stream(long + '!');
+      stream('web-1  | ' + long + slash.repeat(50000));
+      stream('-----END '.repeat(10000) + 'PRIVATE KEY-----');
     `,
       ],
       { timeout: 3000 },
