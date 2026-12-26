@@ -19,6 +19,15 @@ const ZAI_EFFORT_SCALE: EffortScale = {
 
 const ZAI_DEFAULT_BASE_URL = 'https://api.z.ai/api/anthropic';
 
+/** The endpoint a run or a terminal talks to. A blank value is absent: an empty ANTHROPIC_BASE_URL
+ *  reads as unset to the claude binary, which would then send the z.ai key to its own default host. */
+function zaiBaseUrl(env: Record<string, string | undefined>): string {
+  return (
+    [env.Z_AI_API_URL, env.ANTHROPIC_BASE_URL].map((v) => v?.trim()).find(Boolean) ??
+    ZAI_DEFAULT_BASE_URL
+  );
+}
+
 export class ZaiAdapter extends BaseCliAdapter {
   readonly providerName = 'zai' as const;
   readonly defaultExecutable = 'claude';
@@ -63,7 +72,7 @@ export class ZaiAdapter extends BaseCliAdapter {
       ...this.autoCompactEnv(provider),
       ...this.mergedEnv(provider, opts),
     };
-    const baseUrl = env.Z_AI_API_URL ?? env.ANTHROPIC_BASE_URL ?? ZAI_DEFAULT_BASE_URL;
+    const baseUrl = zaiBaseUrl(env);
     env.ANTHROPIC_BASE_URL = baseUrl;
     const token = env.Z_AI_API_KEY ?? env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY;
     if (token) {
@@ -108,7 +117,7 @@ export class ZaiAdapter extends BaseCliAdapter {
     extraEnv: Record<string, string> = {},
   ): Record<string, string> {
     const env = super.buildShellEnv(provider, secrets, extraEnv);
-    const baseUrl = env.Z_AI_API_URL ?? env.ANTHROPIC_BASE_URL ?? ZAI_DEFAULT_BASE_URL;
+    const baseUrl = zaiBaseUrl(env);
     env.ANTHROPIC_BASE_URL = baseUrl;
     // Interactive `claude` warns when both ANTHROPIC_AUTH_TOKEN and
     // ANTHROPIC_API_KEY are present. Set only AUTH_TOKEN here; the
