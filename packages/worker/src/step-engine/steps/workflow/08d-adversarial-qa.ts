@@ -50,9 +50,13 @@ import {
 } from './_impl-changes.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { browserTestingSkipped } from './_browser-runtime.js';
-import { ensureAppServing } from './_app-runtime.js';
-import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
-import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
+import { classifyRuntime } from './_app-runtime.js';
+import { probeRunner } from '../../../sandbox/runner-probe.js';
+import { runnerHandleForTask, startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
+import {
+  appRunnerHandleForTask,
+  startBrowserDesktop as startAppBrowserDesktop,
+} from '../../../sandbox/app-runner.js';
 import { loadAppBootOutput } from './_task-meta.js';
 import { resolveAppReach } from '../../../queues/cli-exec/app-reach.js';
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
@@ -934,9 +938,28 @@ async function restoreQaDesktop(ctx: StepContext, detected: AdversarialDetect): 
   if (!detected.browserTesting) return;
   try {
     if (await browserTestingSkipped(ctx)) return;
-    const runtime = await ensureAppServing(ctx);
-    if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
-    else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+    // QA takes no runtime slot. Only use a runner that is already up.
+    ctx.throwIfCancelled();
+    const { mode, repoSubpath } = await classifyRuntime(ctx);
+    if (!repoSubpath || (mode !== 'ddev' && mode !== 'app-runner')) {
+      ctx.logger.debug({ mode }, 'Skipping QA desktop without a task runner');
+      return;
+    }
+    const handle =
+      mode === 'ddev'
+        ? runnerHandleForTask(ctx.taskId, repoSubpath)
+        : appRunnerHandleForTask(ctx.taskId, repoSubpath);
+    const presence = await probeRunner(handle.container);
+    ctx.throwIfCancelled();
+    if (presence.state !== 'present' || !presence.running) {
+      ctx.logger.debug(
+        { container: handle.container, state: presence.state },
+        'Skipping QA desktop because the runner is unavailable',
+      );
+      return;
+    }
+    if (mode === 'ddev') await startBrowserDesktop(handle);
+    else await startAppBrowserDesktop(handle);
   } catch (err) {
     if (err instanceof TaskCancelledError) throw err;
     ctx.logger.warn({ err }, 'QA browser desktop bring-up failed (non-fatal)');
@@ -944,7 +967,6 @@ async function restoreQaDesktop(ctx: StepContext, detected: AdversarialDetect): 
 }
 
 export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApply> = {
-  needsRuntime: 'if-serving',
   consumesRoles: CHECK_RESULT_INPUTS['08d-adversarial-qa'],
   providesRoles: [
     {

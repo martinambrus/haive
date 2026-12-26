@@ -1,9 +1,12 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 const browser = vi.hoisted(() => ({
   template: vi.fn(),
   setup: vi.fn(),
+  classify: vi.fn(),
+  probe: vi.fn(),
   ensure: vi.fn(),
+  startRunner: vi.fn(),
   ddev: vi.fn(),
   app: vi.fn(),
 }));
@@ -13,14 +16,23 @@ vi.mock('../env-replicate/_shared.js', async (original) => ({
 }));
 vi.mock('./_app-runtime.js', async (original) => ({
   ...(await original<typeof import('./_app-runtime.js')>()),
+  classifyRuntime: browser.classify,
   ensureAppServing: browser.ensure,
+}));
+vi.mock('../../../sandbox/runner-probe.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/runner-probe.js')>()),
+  probeRunner: browser.probe,
 }));
 vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
+  ensureDdevStarted: browser.startRunner,
+  startDdevRunner: browser.startRunner,
   startBrowserDesktop: browser.ddev,
 }));
 vi.mock('../../../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
+  ensureAppRunnerStarted: browser.startRunner,
+  startAppRunner: browser.startRunner,
   startBrowserDesktop: browser.app,
 }));
 
@@ -52,7 +64,13 @@ vi.mock('../../guidance-context.js', async (importOriginal) => ({
   isStepGuidanceEnabled: vi.fn(async () => false),
 }));
 
-import { ConfigUnavailableError, CONFIG_KEYS, configService } from '@haive/shared';
+import {
+  appRunnerName,
+  ddevRunnerName,
+  ConfigUnavailableError,
+  CONFIG_KEYS,
+  configService,
+} from '@haive/shared';
 import { MiningWaveError, TaskCancelledError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import { adversarialQaStep } from './08d-adversarial-qa.js';
@@ -66,6 +84,7 @@ const ctx = {
     },
     insert: () => ({ values: () => ({ onConflictDoNothing: () => Promise.resolve() }) }),
   },
+  throwIfCancelled: vi.fn(),
   taskId: 't',
   taskStepId: 's',
   round: 0,
@@ -95,6 +114,13 @@ const apply = (detected: Record<string, unknown>, results: AgentMiningResult[]) 
     isFinalMiningAttempt: true,
   } as unknown as Parameters<typeof adversarialQaStep.apply>[1]);
 
+beforeEach(() => {
+  for (const mock of Object.values(browser)) mock.mockReset();
+  vi.mocked(ctx.throwIfCancelled).mockReset();
+  browser.classify.mockResolvedValue({ mode: 'ddev', repoSubpath: 'wt' });
+  browser.probe.mockResolvedValue({ state: 'present', running: true });
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -106,60 +132,82 @@ describe('08d shared browser', () => {
     const detected = await adversarialQaStep.detect!(ctx);
     return adversarialQaStep.agentMining!.selectAgents({ ctx, detected } as never);
   };
-  const enabled = { status: 'ready', declaredDeps: { browserTesting: true } };
-  it.each([
-    ['ddev', browser.ddev],
-    ['app-runner', browser.app],
-  ] as const)('restores a missing %s desktop before dispatch', async (mode, start) => {
-    browser.template.mockResolvedValueOnce(enabled);
-    const handle = { container: 'runner' };
-    browser.ensure.mockResolvedValueOnce({ mode, handle });
+  const expectNoDesktop = async (browserTesting: boolean) => {
     await prepare();
-    expect(start).toHaveBeenCalledWith(handle);
-    expect(adversarialQaStep.needsRuntime).toBe('if-serving');
-  });
-
-  it('honours the 08a skip for adversaries and verifiers', async () => {
-    browser.ensure.mockClear();
-    browser.template.mockResolvedValueOnce(enabled);
-    browser.setup.mockResolvedValue({ output: { mode: 'skip' } });
-    try {
-      await prepare();
-      expect(browser.ensure).not.toHaveBeenCalled();
-      const detected = {
-        ...BASE_DETECT,
-        browserTesting: true,
-        verifyLensCount: 1,
-        verifyEnabled: true,
-      };
-      await expect(apply(detected, [adversary()])).rejects.toBeInstanceOf(MiningWaveError);
-      expect(browser.ensure).not.toHaveBeenCalled();
-    } finally {
-      browser.setup.mockReset();
-    }
-  });
-
-  it('skips browser bring-up without browser testing', async () => {
-    browser.ensure.mockClear();
-    browser.template.mockResolvedValueOnce({
-      status: 'ready',
-      declaredDeps: { browserTesting: false },
-    });
-    await prepare();
+    const detected = {
+      ...BASE_DETECT,
+      browserTesting,
+      verifyLensCount: 1,
+      verifyEnabled: true,
+    };
+    await expect(apply(detected, [adversary()])).rejects.toBeInstanceOf(MiningWaveError);
     expect(browser.ensure).not.toHaveBeenCalled();
+    expect(browser.startRunner).not.toHaveBeenCalled();
+    expect(browser.ddev).not.toHaveBeenCalled();
+    expect(browser.app).not.toHaveBeenCalled();
+  };
+  const enabled = { status: 'ready', declaredDeps: { browserTesting: true } };
+  it('does not request runtime admission on any pass', () => {
+    expect(adversarialQaStep.needsRuntime).toBeUndefined();
   });
+
+  it.each([
+    ['ddev', ddevRunnerName, browser.ddev],
+    ['app-runner', appRunnerName, browser.app],
+  ] as const)('restores the desktop on a running %s before dispatch', async (mode, name, start) => {
+    browser.template.mockResolvedValueOnce(enabled);
+    browser.classify.mockResolvedValueOnce({ mode, repoSubpath: 'wt' });
+    await prepare();
+    const container = name(ctx.taskId);
+    expect(browser.probe).toHaveBeenCalledExactlyOnceWith(container);
+    expect(start).toHaveBeenCalledExactlyOnceWith({ container, projectDir: '/repos/wt' });
+    expect(browser.ensure).not.toHaveBeenCalled();
+    expect(browser.startRunner).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ddev', { state: 'absent' }],
+    ['app-runner', { state: 'present', running: false }],
+    ['ddev', { state: 'unknown', error: new Error('probe failed') }],
+  ] as const)('boots nothing when the %s probe returns %o', async (mode, presence) => {
+    const debug = vi.spyOn(ctx.logger, 'debug');
+    browser.template.mockResolvedValueOnce(enabled);
+    browser.classify.mockResolvedValue({ mode, repoSubpath: 'wt' });
+    browser.probe.mockResolvedValue(presence);
+    await expectNoDesktop(true);
+    expect(browser.probe).toHaveBeenCalledTimes(2);
+    expect(debug).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['disabled', false, undefined],
+    ['skipped', true, { output: { mode: 'skip' } }],
+  ] as const)(
+    'leaves the browser alone for adversaries and verifiers when %s',
+    async (_, browserTesting, setup) => {
+      browser.template.mockResolvedValueOnce({ status: 'ready', declaredDeps: { browserTesting } });
+      browser.setup.mockResolvedValue(setup);
+      await expectNoDesktop(browserTesting);
+      expect(browser.classify).not.toHaveBeenCalled();
+      expect(browser.probe).not.toHaveBeenCalled();
+    },
+  );
 
   it('can continue without a browser when startup fails', async () => {
     browser.template.mockResolvedValueOnce(enabled);
-    browser.ensure.mockRejectedValueOnce(new Error('runner unavailable'));
+    browser.ddev.mockRejectedValueOnce(new Error('desktop unavailable'));
     await expect(prepare()).resolves.toBeDefined();
+    expect(browser.ddev).toHaveBeenCalledOnce();
   });
 
   it('keeps cancellation distinct from a missing browser', async () => {
     const cancel = new TaskCancelledError();
     browser.template.mockResolvedValueOnce(enabled);
-    browser.ensure.mockRejectedValueOnce(cancel);
+    vi.mocked(ctx.throwIfCancelled).mockImplementationOnce(() => {
+      throw cancel;
+    });
     await expect(prepare()).rejects.toBe(cancel);
+    expect(browser.ddev).not.toHaveBeenCalled();
   });
 });
 
@@ -205,9 +253,7 @@ describe('08d apply uses the settings carried on the detect output', () => {
 
   it('restores the desktop before both verifier dispatch and retry', async () => {
     const detected = { ...carried, browserTesting: true };
-    const handle = { container: 'verifier' };
-    browser.ddev.mockClear();
-    browser.ensure.mockResolvedValue({ mode: 'ddev', handle });
+    const handle = { container: ddevRunnerName(ctx.taskId), projectDir: '/repos/wt' };
     const first = await apply(detected, [adversary()]).catch((e: unknown) => e);
     expect(first).toBeInstanceOf(MiningWaveError);
     expect(browser.ddev).toHaveBeenCalledExactlyOnceWith(handle);
@@ -224,6 +270,9 @@ describe('08d apply uses the settings carried on the detect output', () => {
     };
     await expect(apply(detected, [adversary(), dead])).rejects.toBeInstanceOf(MiningWaveError);
     expect(browser.ddev).toHaveBeenCalledExactlyOnceWith(handle);
+    expect(browser.probe).toHaveBeenCalledTimes(2);
+    expect(browser.ensure).not.toHaveBeenCalled();
+    expect(browser.startRunner).not.toHaveBeenCalled();
   });
 
   it('does not read the config on the pass that dispatches the wave', async () => {
