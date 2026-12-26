@@ -1,3 +1,4 @@
+import * as gitMerge from '../../git-merge.js';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { pendingMetadataControl } from '../../../../test/support/pending-metadata-control.js';
 import { fixtureBase, networkGitArgs, httpOrigin } from '../../../../test/support/git-http.js';
@@ -1988,4 +1989,39 @@ describe('fast-forward metadata recovery', () => {
       }
     },
   );
+});
+
+it('recovers an interrupted checkout inside the claimed section and puts projections back', async () => {
+  const { bare, seed } = await seedOrigin();
+  const local = await cloneLocal(bare);
+  await advanceOrigin(seed, 'partial');
+  const ctx = mkCtx(local, '00000000-0000-4000-8000-000000000001');
+  const detected = await syncBaseStep.detect!(ctx);
+  const before = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const tip = (await git(local, ['rev-parse', 'origin/main'])).trim();
+  projections.setAside.mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
+  let activeSections = 0;
+  const restore = vi.spyOn(gitMerge, 'handBackAfterMove').mockImplementation(async () => {
+    activeSections = claimFake.activeSections;
+    trace.order.push('hand-back');
+  });
+  const real = gitPush.gitRun;
+  const run = vi.spyOn(gitPush, 'gitRun').mockImplementation(async (...args) => {
+    if (!args[1].includes('--ff-only')) return real(...args);
+    await writeFileNoFollow(local, 'partial', 'incoming');
+    return { code: 124, stdout: '', stderr: 'git merge timed out' };
+  });
+  try {
+    expect(await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'main' }))).toMatchObject({
+      synced: false,
+    });
+    expect(restore).toHaveBeenCalledWith(local, before, true, tip);
+    expect(activeSections).toBe(1);
+    expect(trace.order).toEqual(['lock', 'restore', 'fence', 'hand-back']);
+    expect(projections.putBack).toHaveBeenCalledOnce();
+    expect(claimFake.claims.has(local)).toBe(false);
+  } finally {
+    run.mockRestore();
+    restore.mockRestore();
+  }
 });

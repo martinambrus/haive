@@ -39,9 +39,9 @@ const db = {
 
 for (const site of ['00a', 'refresh']) {
   it.each([
-    'killed',
+    'terminated',
     'thrown',
-    'locked',
+    'SIGKILL',
     'operation',
     'ownership',
     'switched',
@@ -65,12 +65,18 @@ for (const site of ['00a', 'refresh']) {
         return { code: 128, stdout: '', stderr: 'status failed' };
       if (!args[1].includes('--ff-only')) return run(...args);
       if (mode !== 'clean') await writeFileNoFollow(dir, 'new-file', 'incoming');
-      if (mode === 'locked') await writeFileNoFollow(dir, '.git/index.lock', 'pending');
+      if (mode === 'SIGKILL') await writeFileNoFollow(dir, '.git/index.lock', 'pending');
       if (mode === 'operation') await writeFileNoFollow(dir, '.git/CHERRY_PICK_HEAD', before);
       if (mode === 'switched') await git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
       await git(dir, ['update-ref', 'refs/remotes/origin/main', before]);
       if (mode === 'thrown') throw new Error('interrupted merge');
-      return { code: gitExec.GIT_NO_EXIT, noExit: 'SIGKILL', stdout: '', stderr: '' };
+      const noExit = mode === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM';
+      return {
+        code: gitExec.GIT_NO_EXIT,
+        noExit,
+        stdout: '',
+        stderr: 'git ended without an exit status (' + noExit + ')',
+      };
     });
     const attempt = async () =>
       site === '00a'
@@ -97,10 +103,10 @@ for (const site of ['00a', 'refresh']) {
     }
     const reason = await attempt();
     expect(reason).toBeTruthy();
-    if (mode === 'killed' || mode === 'ownership')
+    if (mode === 'terminated' || mode === 'ownership')
       expect(handBack).toHaveBeenCalledWith(dir, before, true, tip);
     else expect(handBack).not.toHaveBeenCalled();
-    if (mode === 'locked') {
+    if (mode === 'SIGKILL') {
       expect(reason).toContain('index.lock');
       expect(await readTextNoFollow(dir, '.git/index.lock')).toBe('pending');
     }
