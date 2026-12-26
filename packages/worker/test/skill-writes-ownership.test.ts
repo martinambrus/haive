@@ -1124,3 +1124,24 @@ describe('09_5 on a repository that already has skills (T971)', () => {
     expect(iterationPrompt()).toContain('neither cover a capability nor count toward the limit');
   });
 });
+
+describe('09_5 indexes every skill on disk (T971)', () => {
+  it('lists a person’s skill and an earlier onboarding’s beside this run’s', async () => {
+    await put('.claude/skills/mine/SKILL.md', '---\nname: mine\ndescription: ours\n---\n\n# m\n');
+    await recorded('gen', '# Old generated\n');
+    await generate(['one']);
+    const readme = await read(README);
+    expect(readme).toContain('| [mine](./mine/SKILL.md) | ours |');
+    expect(readme).toContain('./gen/SKILL.md');
+    expect(readme).toContain('| [one](./one/SKILL.md) | A generated one skill. |');
+    expect(await read('.gemini/skills/README.md')).not.toContain('./mine/');
+  });
+
+  it('leaves an edited README alone beside those skills', async () => {
+    await put('.claude/skills/mine/SKILL.md', MINE);
+    await put(README, MY_README);
+    const out = await generate(['one']);
+    expect(await read(README)).toBe(MY_README);
+    expect(out.keptReadmeDirs).toEqual(['.claude/skills']);
+  });
+});

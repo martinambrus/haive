@@ -1,9 +1,4 @@
-import {
-  RESOURCE_LIMITS,
-  lstatNoFollow,
-  readdirNoFollow,
-  readTextNoFollow,
-} from '@haive/shared/fs-safe';
+import { readdirNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -21,7 +16,6 @@ import {
   skillTargetRefusalNote,
 } from './_helpers.js';
 import {
-  loadSkillWrites,
   recordSkillIndexWrite,
   recordSkillOwnership,
   commitBytesOf,
@@ -1554,21 +1548,14 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
     // hash would name content that no longer exists.
     const skillReadmeHashes: Record<string, string> = {};
     const keptReadmeDirs: string[] = [];
-    // A skill left as it is belongs in the index too, where the commit will hold it: a committed
-    // index must not link a file the commit leaves out.
+    // Every skill on disk belongs in the index where the commit will hold it: a committed index
+    // must not link a file the commit leaves out.
     const unlisted = new Set<string>();
     let readmeRecords: ReturnType<typeof loadHaiveReadmeHashes> | undefined;
     const knownReadmes = () => (readmeRecords ??= loadHaiveReadmeHashes(ctx.db, ctx.taskId));
     if (written.length > 0) {
-      // A Retry nulls the output, so the skills an earlier run wrote are known only by record.
-      const recorded = await loadSkillWrites(ctx.db, ctx.taskId).catch((err) => {
-        ctx.logger.warn({ err }, 'earlier skill writes could not be read for the index');
-        return [];
-      });
       const writtenIds = new Set(written.map((w) => w.id));
-      const kept = new Set(notWritten.map((n) => n.skillId).filter((id) => !writtenIds.has(id)));
-      const indexable =
-        kept.size > 0 ? await indexableSkillFiles(ctx, targetDirs, [...writtenIds]) : null;
+      const indexable = await indexableSkillFiles(ctx, targetDirs, [...writtenIds]);
       for (const targetDir of targetDirs) {
         const parts = targetDir.split('/').filter((p) => p.length > 0);
         // Bound rather than passed inline, so the bytes that go to disk are the bytes hashed.
@@ -1577,21 +1564,9 @@ export const skillGenerationStep: StepDefinition<SkillGenDetect, SkillGenApply> 
           title: w.title,
           description: w.description,
         }));
-        const earlier = new Map(
-          recorded
-            .filter((r) => r.dirs.includes(targetDir) && !writtenIds.has(r.id))
-            .map((r) => [r.id, r.description]),
-        );
-        for (const [id, description] of earlier) {
-          if (!isSkillPathId(id)) continue;
-          const skillMdRel = [...parts, id, 'SKILL.md'].join('/');
-          const entry = await lstatNoFollow(ctx.repoPath, skillMdRel, { rethrow: RESOURCE_LIMITS });
-          if (entry?.kind === 'file') rows.push({ id, title: id, description });
-        }
         const uncommitted: string[] = [];
-        const disk = kept.size > 0 ? await readDiskSkillSummaries(ctx.repoPath, targetDir) : [];
-        for (const skill of disk) {
-          if (!kept.has(skill.id) || rows.some((r) => r.id === skill.id)) continue;
+        for (const skill of await readDiskSkillSummaries(ctx.repoPath, targetDir)) {
+          if (writtenIds.has(skill.id)) continue;
           const held =
             indexable === null ||
             indexable.has(`${targetDir}/${skill.id}/SKILL.md`) ||
