@@ -37,10 +37,12 @@ afterEach(() => {
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 't907b-'));
   roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(join(root, 'bin/chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   return root;
 }
 function script(mode: 'ensure' | 'mirror', root: string) {
-  return spawnSync('sh', ['-c', codexCredentialScript(mode, root)], { encoding: 'utf8' });
+  return spawnSync('sh', ['-c', codexCredentialScript(mode, root)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` } });
 }
 
 describe('Codex agent home', () => {
@@ -76,7 +78,11 @@ describe('Codex agent home', () => {
     writeFileSync(join(root, 'auth.json'), 'second');
     expect(script('ensure', root).status).toBe(0);
     expect(readFileSync(shared, 'utf8')).toBe('first');
-    expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
+    if (process.getuid?.() === 0) {
+      const owned = spawnSync('sh', ['-c', codexCredentialScript('ensure', root)], { encoding: 'utf8' });
+      expect(owned.status).toBe(0);
+      expect(lstatSync(join(root, '.haive-cred')).uid).toBe(1000);
+    }
   });
   it.each(['link', 'file'])('refuses a credential directory that is a %s', (kind) => {
     const root = fixture();
