@@ -267,6 +267,22 @@ describe('a runner replaced while the app is being relaunched in it', () => {
     expect(before.ran).toEqual(['install']);
   });
 
+  it('launches nothing for a caller that no longer wants it after the install', async () => {
+    const { before, release, installing } = runnerWithHeldInstalls();
+    let wanted = true;
+    const relaunched = relaunchAppIfDown(
+      { ...(ctx as object), launchStillWanted: async () => wanted } as never,
+      appRunnerHandleForTask(TASK, 'u/r'),
+      { port: 3000, bootCommand: 'npm run dev', installCommand: 'npm ci' },
+    );
+    await drive(installing);
+    wanted = false;
+    release();
+    await drive(relaunched);
+
+    expect(before.ran).toEqual(['install']);
+  });
+
   it('installs nothing for a caller stopped while it waited for the runner', async () => {
     const { before, release, installing } = runnerWithHeldInstalls();
     h.state.installFails = true;

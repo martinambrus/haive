@@ -29,6 +29,8 @@ const h = vi.hoisted(() => {
     updates: [] as unknown[][],
     settled: true,
     boot: null as Record<string, unknown> | null,
+    /** What the relaunch was given to ask before it launches. */
+    launchStillWanted: undefined as undefined | (() => Promise<boolean>),
     ensureFails: null as Error | null,
     keepsPort: false,
     calls: [] as unknown[][],
@@ -155,7 +157,12 @@ vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   },
 }));
 vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
-  relaunchAppIfDown: async (_ctx: unknown, handle: unknown, app: unknown) => {
+  relaunchAppIfDown: async (
+    ctx: { launchStillWanted?: () => Promise<boolean> },
+    handle: unknown,
+    app: unknown,
+  ) => {
+    h.state.launchStillWanted = ctx.launchStillWanted;
     h.state.calls.push(['relaunchAppIfDown', handle, app]);
   },
   ensureDdevWithProgress: async (
@@ -321,6 +328,24 @@ describe('reconcileRunnerAccess', () => {
       ],
     ]);
   });
+
+  // The install takes minutes, and a Stop meanwhile must not be followed by a launch.
+  it.each([
+    ['runs on', { status: 'running' }, true],
+    ['was stopped', { status: 'failed' }, false],
+    ['was paused', { status: 'running', pausedAt: new Date(0) }, false],
+    ['is gone', undefined, false],
+  ])(
+    'asks before the launch whether a task that %s still wants it',
+    async (_name, task, wanted) => {
+      appRunner();
+      await reconcileRunnerAccess(TASK);
+
+      h.state.task = task && { repositoryId: null, ...task };
+
+      await expect(h.state.launchStillWanted!()).resolves.toBe(wanted);
+    },
+  );
 
   it('replaces the runner of a queued task, whose next step is about to start', async () => {
     appRunner();

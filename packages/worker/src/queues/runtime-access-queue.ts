@@ -141,13 +141,17 @@ function isAdvancing(task: {
   return task.status === 'running' || task.status === 'queued';
 }
 
-/** Whether the task still lives and nothing uses its runners. `since` also counts a CLI run started
- *  after it: one that came and went meanwhile may have written to a database already saved. */
-async function runnersFree(db: Database, taskId: string, since?: Date): Promise<boolean> {
-  const task = await db.query.tasks.findFirst({
+function readTaskState(db: Database, taskId: string) {
+  return db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: { status: true, pausedAt: true, budgetParkedAt: true, deadAt: true },
   });
+}
+
+/** Whether the task still lives and nothing uses its runners. `since` also counts a CLI run started
+ *  after it: one that came and went meanwhile may have written to a database already saved. */
+async function runnersFree(db: Database, taskId: string, since?: Date): Promise<boolean> {
+  const task = await readTaskState(db, taskId);
   if (!task || isEnded(task.status)) return false;
   const statuses = busyStepStatuses(task);
   if (statuses.length > 0) {
@@ -214,7 +218,12 @@ async function replaceAppRunner(
   });
   // A kept runner still runs its app, or whatever took it is starting one.
   if (app && !kept()) {
-    await relaunchAppIfDown({ taskId, logger: log }, handle, {
+    // No step's Stop signal reaches here, and the install takes minutes.
+    const launchStillWanted = async () => {
+      const task = await readTaskState(db, taskId);
+      return task !== undefined && isAdvancing(task);
+    };
+    await relaunchAppIfDown({ taskId, logger: log, launchStillWanted }, handle, {
       port: app.port,
       bootCommand: app.bootCommand,
       installCommand: app.installCommand,
