@@ -120,6 +120,7 @@ import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agen
 import { enforceRuntimeHolderReserve } from './agent-reserve.js';
 import { deferJob, retryJobWrite } from './defer-job.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
+import { CLI_RUNNER_WAIT_HEADLINE } from './failure-class.js';
 import {
   resolveProviderNameForPayload,
   resumeStepIfLinked,
@@ -337,7 +338,7 @@ async function admitCliExecJob(
       db,
       payload,
       err,
-      "The task's runtime was being replaced and its database restore did not finish. Retry the step when the runtime is ready.",
+      `${CLI_RUNNER_WAIT_HEADLINE} and its database restore did not finish. Retry the step when the runtime is ready.`,
     );
   }
 }

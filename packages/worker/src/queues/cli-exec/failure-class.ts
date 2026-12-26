@@ -192,6 +192,7 @@ export function isTransientCliFailure(sig: {
   return (
     killedByExit ||
     isCliAuthWaitFailure(sig) ||
+    isCliRunnerWaitFailure(sig) ||
     (!!sig.errorMessage &&
       !isCommittedSnapshotFailure(sig.errorMessage) &&
       TRANSIENT_CLI_FAILURE_RE.test(sig.errorMessage))
@@ -221,6 +222,13 @@ export function isCliTimeoutFailure(sig: { errorMessage?: string | null }): bool
  *  across every transient kind, so the headline is the only thing that separates them. */
 export function isCliPreemptionFailure(sig: { errorMessage?: string | null }): boolean {
   return !!sig.errorMessage && sig.errorMessage.startsWith(CLI_PREEMPTED_HEADLINE);
+}
+
+/** Shared with rows recorded before the runner wait message stopped naming a restore. */
+export const CLI_RUNNER_WAIT_HEADLINE = "The task's runtime was being replaced";
+
+export function isCliRunnerWaitFailure(run: { errorMessage?: string | null }): boolean {
+  return run.errorMessage?.startsWith(CLI_RUNNER_WAIT_HEADLINE) === true;
 }
 
 /** Worker-authored code prefixes, never matches embedded CLI output. Auth waits
