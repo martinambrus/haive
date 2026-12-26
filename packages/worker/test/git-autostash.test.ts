@@ -46,11 +46,14 @@ const template = gitTemplate(async (root) => {
   await git(root, 'init', '-b', 'main', origin);
   await writeFileNoFollow(origin, 'file', 'base\n');
   await writeFileNoFollow(origin, 'other', 'base\n');
-  await git(origin, 'add', 'file', 'other');
+  await writeFileNoFollow(origin, 'earlier', 'base\n');
+  await git(origin, 'add', 'file', 'other', 'earlier');
   await git(origin, 'commit', '-m', 'base');
   const before = await git(origin, 'rev-parse', 'HEAD');
   await git(root, 'clone', '--no-hardlinks', origin, local);
   await writeFileNoFollow(origin, 'file', 'incoming\n');
+  await writeFileNoFollow(origin, 'new-file', 'incoming\n');
+  await git(origin, 'add', 'new-file');
   await git(origin, 'commit', '-am', 'incoming');
   await git(local, 'fetch', 'origin');
   await git(local, 'config', 'merge.autoStash', 'true');
@@ -96,14 +99,39 @@ it('refresh reports a refused fast-forward and preserves the edit', async () => 
     repositoryId: 'repo',
     userId,
   };
-  expect.soft(await fastForward(db, payload, local)).toMatch(/^Not refreshed: git refused/);
+  const notice = await fastForward(db, payload, local);
+  expect.soft(notice).toMatch(/^Not refreshed: git refused/);
+  expect.soft(notice).toMatch(/\bfile\b/);
+  expect.soft(notice).not.toContain('user edit');
   await unchanged();
+});
+
+it('formats Markdown-sensitive plan landing blockers as literal code', async () => {
+  const { local } = await cleanCheckout();
+  await git(local, 'switch', '-c', 'markup');
+  await writeFileNoFollow(local, '__init__.py', 'incoming');
+  await git(local, 'add', '__init__.py');
+  await git(local, 'commit', '-m', 'markup');
+  const tip = await git(local, 'rev-parse', 'HEAD');
+  await git(local, 'switch', 'main');
+  await writeFileNoFollow(local, '__init__.py', 'mine');
+  await expect(landPlanMerge(local, tip)).rejects.toThrow('`__init__.py`');
 });
 
 it('plan landing names the local edit and leaves it in place', async () => {
   const { local, tip, unchanged } = await dirtyCheckout();
-  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
+  await writeFileNoFollow(local, 'earlier', 'unrelated edit');
+  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (`file`)');
   await unchanged();
+});
+
+it('plan landing names an untracked blocker without calling it a moved checkout', async () => {
+  const { local, tip } = await cleanCheckout();
+  await writeFileNoFollow(local, 'new-file', 'mine');
+  await expect(landPlanMerge(local, tip)).rejects.toThrow(
+    /untracked file would be overwritten \(`new-file`\)/,
+  );
+  expect(await readTextNoFollow(local, 'new-file')).toBe('mine');
 });
 
 it('openMerge reports a refusal without opening or committing a merge', async () => {
@@ -149,7 +177,7 @@ it('plan landing also refuses when the branch requests --autostash through merge
   const { local, tip, unchanged } = await dirtyCheckout();
   await git(local, 'config', 'merge.autoStash', 'false');
   await git(local, 'config', 'branch.main.mergeOptions', '--autostash');
-  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
+  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (`file`)');
   await unchanged();
 });
 
@@ -210,4 +238,22 @@ it('bundle pull fast-forwards past an unrelated unstaged edit with pull.rebase=t
   expect(await git(local, 'rev-parse', 'HEAD')).toBe(tip);
   expect(await readTextNoFollow(local, 'other')).toBe('user edit\n');
   expect(await git(local, 'diff', '--name-only')).toBe('other');
+});
+
+it('plan landing names and preserves an ignored .env at an incoming path', async () => {
+  const { local, before, tip } = await cleanCheckout();
+  await git(local, 'switch', '--detach', tip);
+  await writeFileNoFollow(local, '.env', 'incoming');
+  await git(local, 'add', '-f', '.env');
+  await git(local, 'commit', '-m', 'add .env');
+  const incoming = await git(local, 'rev-parse', 'HEAD');
+  await git(local, 'switch', 'main');
+  await writeFileNoFollow(local, '.git/info/exclude', '.env\n');
+  await writeFileNoFollow(local, '.env', 'mine');
+  expect(await git(local, 'check-ignore', '.env')).toBe('.env');
+  await expect
+    .soft(landPlanMerge(local, incoming))
+    .rejects.toThrow('untracked file would be overwritten (`.env`)');
+  expect.soft(await readTextNoFollow(local, '.env')).toBe('mine');
+  expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
 });

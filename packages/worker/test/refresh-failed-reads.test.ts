@@ -1,3 +1,4 @@
+import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -210,4 +211,20 @@ it('refresh preserves hand-back failure when resync fails too', async () => {
   } finally {
     warning.mockRestore();
   }
+});
+
+it('renders each refresh blocker as literal inline code', async () => {
+  const { dest, payload } = await fixture();
+  const names = ['pkg/__init__.py', 'src/*a*.ts', '[x](http:/e)', '`file`'];
+  for (const dir of [root, dest]) {
+    for (const name of names) {
+      if (name.includes('/')) await ensureDirNoFollow(dir, path.dirname(name));
+      await writeFileNoFollow(dir, name, dir === root ? 'incoming' : 'mine');
+    }
+  }
+  await git(root, ['add', '--', ...names]);
+  await git(root, ['commit', '-m', 'incoming Markdown paths']);
+  expect(await fastForward(db, payload, dest)).toContain(
+    '`[x](http:/e)`, `` `file` ``, `pkg/__init__.py`, `src/*a*.ts`',
+  );
 });

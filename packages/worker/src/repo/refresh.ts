@@ -48,10 +48,16 @@ import {
   setAsideHaiveProjections,
   type KeptFiles,
 } from '../project-state/set-aside.js';
-import { headCommit } from '../plan/merge.js';
+import { mergeBlockers } from './merge-blockers.js';
+import { code } from '../step-engine/markdown-literal.js';
+import {
+  fastForwardCheckout,
+  fastForwardDiagnostic,
+  interruptionNotice,
+} from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
-import { handBackAfterMove } from '../step-engine/git-merge.js';
+import { handBackAfterMove, mergeBlockerPaths } from '../step-engine/git-merge.js';
 import { GitOperationUnreadableError } from './git-operation.js';
 import { GIT_TIMED_OUT, gitGaveNoAnswer, type GitRunResult } from './git-exec.js';
 import { provesUnbornHead } from './unborn-head.js';
@@ -510,9 +516,12 @@ async function fastForwardInMove(
         if ((await checkoutHoldingTasks(tx, payload.repositoryId)) > 0) {
           return { again: check, merge: null, after: null };
         }
-        const merge = await gitRun(dest, ['merge', '--ff-only', '--no-autostash', target]);
-        // A failed process may still have moved HEAD; only this read decides recovery.
-        return { again: check, merge, after: await headCommit(dest) };
+        const merge = await fastForwardCheckout(
+          dest,
+          { ref: `refs/heads/${branch}`, sha: before },
+          target,
+        );
+        return { again: check, merge, after: merge.after };
       });
     } catch (err) {
       if (asided) await recoverAfterMoveFailure(db, payload.repositoryId, dest, kept, before, err);
@@ -557,9 +566,33 @@ async function fastForwardInMove(
     }
     if (merged === null) return 'Not refreshed: a task started using this repository meanwhile.';
     if (merged.code !== 0) {
-      return after === before
-        ? `Not refreshed: git refused the fast-forward (${firstLine(merged.stderr || merged.stdout)}).`
-        : `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
+      if (after !== before)
+        return `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
+      const blockers = mergeBlockers(merged.stderr, {
+        paths: await mergeBlockerPaths(dest, before, target),
+        formatPath: code,
+      });
+      if (typeof merged.recovery === 'object') {
+        logger.warn(
+          {
+            repositoryId: payload.repositoryId,
+            stderr: fastForwardDiagnostic(merged.stderr || merged.stdout),
+          },
+          'refresh fast-forward recovery is on hold',
+        );
+        const detail = blockers ? ` Git refused the merge because ${blockers}.` : '';
+        return `Not refreshed: ${merged.recovery.hold}${detail}`;
+      }
+      const interrupted = interruptionNotice(merged);
+      if (interrupted) {
+        logger.warn(
+          { repositoryId: payload.repositoryId, stderr: fastForwardDiagnostic(merged.stderr) },
+          'refresh interrupted',
+        );
+        return `Not refreshed: ${interrupted}`;
+      }
+      if (blockers) return `Not refreshed: git refused the fast-forward because ${blockers}.`;
+      return `Not refreshed: git refused the fast-forward (${firstLine(merged.stderr || merged.stdout)}).`;
     }
     break;
   }

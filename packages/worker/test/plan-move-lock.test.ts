@@ -1,3 +1,5 @@
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import * as gitPush from '../src/repo/git-push.js';
 import { fixtureBase, httpOrigin } from './support/git-http.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,8 +12,16 @@ const h = vi.hoisted(() => ({
   repo: '',
   locked: false,
   lockRequests: [] as string[],
-  handBacks: [] as { locked: boolean; dir: string; before: string }[],
+  handBacks: [] as {
+    locked: boolean;
+    dir: string;
+    before: string;
+    strict?: boolean;
+    tip?: string;
+  }[],
   removes: 0,
+  switchUnderLock: false,
+  setAside: vi.fn(),
   restore: 'clean' as 'clean' | 'retry' | 'refused' | 'throw',
   holding: 0,
   leftoverHandles: [] as unknown[],
@@ -81,8 +91,9 @@ vi.mock('../src/plan/snapshot-git.js', () => ({
 }));
 vi.mock('../src/project-state/set-aside.js', () => ({
   MOVE_ATTEMPTS: 3,
-  setAsideHaiveProjections: async () => ({ outcome: 'set-aside', kept: new Map() }),
+  setAsideHaiveProjections: h.setAside,
   restoreProjectionsInTx: async () => {
+    if (h.switchUnderLock) git(h.repo, 'switch', '-qc', 'dev');
     if (h.restore === 'throw') throw new Error('restore blew up');
     return h.restore === 'refused'
       ? { outcome: 'refused', reason: 'files in the way' }
@@ -110,9 +121,9 @@ vi.mock('../src/step-engine/git-merge.js', async (original) => {
   const real = await original<typeof import('../src/step-engine/git-merge.js')>();
   return {
     ...real,
-    handBackAfterMove: async (dir: string, before: string, strict?: boolean) => {
-      h.handBacks.push({ locked: h.locked, dir, before });
-      await real.handBackAfterMove(dir, before, strict);
+    handBackAfterMove: async (dir: string, before: string, strict?: boolean, tip?: string) => {
+      h.handBacks.push({ locked: h.locked, dir, before, strict, tip });
+      await real.handBackAfterMove(dir, before, strict, tip);
     },
   };
 });
@@ -185,6 +196,8 @@ beforeEach(() => {
   h.lockRequests = [];
   h.handBacks = [];
   h.removes = 0;
+  h.switchUnderLock = false;
+  h.setAside.mockReset().mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
   h.restore = 'clean';
   h.holding = 0;
   h.leftoverHandles = [];
@@ -300,43 +313,100 @@ describe('a leftovers failure at the report boundary', () => {
   );
 });
 
+async function confirm(switchBeforeApply = false) {
+  const wt = await ensurePlanMergeWorktree(h.repo);
+  await mergeOriginInto(wt, 'main', (await divergence(h.repo, 'main')).unrelated, COMMIT_ENV);
+  await commitMerge(wt, 'Merge origin/main', COMMIT_ENV);
+  const ctx = {
+    db: h.db,
+    repoPath: h.repo,
+    taskId: 't1',
+    taskStepId: 's1',
+    userId: 'u1',
+  } as StepContext;
+  const detected = {
+    repositoryId: 'r1',
+    branch: 'main',
+    worktreePath: wt,
+    worktreeRelPath: 'merge',
+    unrelated: false,
+    conflicts: [],
+    undecodable: 0,
+    attempts: 0,
+    transcript: [],
+    pendingGuidance: null,
+    mergeOpen: false,
+  } as Parameters<typeof planMergeStep.apply>[1]['detected'];
+  if (switchBeforeApply) git(h.repo, 'switch', '-qc', 'dev');
+  return planMergeStep.apply(ctx, {
+    detected,
+    formValues: { decision: 'confirm' },
+    iteration: 0,
+    previousIterations: [],
+    llmOutput: undefined,
+  });
+}
+
 describe('a confirm landing', () => {
+  it.each(['form wait', 'locked recheck'])(
+    'refuses a switch during the %s before landing the plan',
+    async (when) => {
+      fixture(false);
+      const before = git(h.repo, 'rev-parse', 'main');
+      h.switchUnderLock = when === 'locked recheck';
+      await expect.soft(confirm(when === 'form wait')).rejects.toThrow(/main.*dev/);
+      expect(git(h.repo, 'branch', '--show-current')).toBe('dev');
+      expect(git(h.repo, 'rev-parse', 'main')).toBe(before);
+      expect(git(h.repo, 'rev-parse', 'dev')).toBe(before);
+      expect(h.handBacks).toEqual([]);
+      if (when === 'form wait') expect(h.setAside).not.toHaveBeenCalled();
+    },
+  );
+
   it('hands back once, after the transaction has let go of the creation lock', async () => {
     fixture(false);
     const before = git(h.repo, 'rev-parse', 'HEAD');
-    const wt = await ensurePlanMergeWorktree(h.repo);
-    await mergeOriginInto(wt, 'main', (await divergence(h.repo, 'main')).unrelated, COMMIT_ENV);
-    await commitMerge(wt, 'Merge origin/main', COMMIT_ENV);
-    const ctx = {
-      db: h.db,
-      repoPath: h.repo,
-      taskId: 't1',
-      taskStepId: 's1',
-      userId: 'u1',
-    } as StepContext;
-    const detected = {
-      repositoryId: 'r1',
-      branch: 'main',
-      worktreePath: wt,
-      worktreeRelPath: 'merge',
-      unrelated: false,
-      conflicts: [],
-      undecodable: 0,
-      attempts: 0,
-      transcript: [],
-      pendingGuidance: null,
-      mergeOpen: false,
-    } as Parameters<typeof planMergeStep.apply>[1]['detected'];
-    await expect(
-      planMergeStep.apply(ctx, {
-        detected,
-        formValues: { decision: 'confirm' },
-        iteration: 0,
-        previousIterations: [],
-        llmOutput: undefined,
-      }),
-    ).rejects.toThrow('stop after the move');
+    await expect(confirm()).rejects.toThrow('stop after the move');
     expect(h.lockRequests).toHaveLength(1);
     expect(h.handBacks).toEqual([{ locked: false, dir: h.repo, before }]);
   });
+});
+
+it.each([
+  ['Save/Pull', 'partial', /timed out|interrupted/],
+  ['confirm', 'partial', /timed out|interrupted/],
+  ['Save/Pull', 'moved', /timed out|interrupted/],
+  ['confirm', 'locked', /index\.lock/],
+  ['confirm', 'thrown', /merge threw after writing/],
+  ['Save/Pull', 'third commit', /moved to another commit/],
+] as const)('recovers the pinned %s landing after Git fails (%s)', async (site, mode, reason) => {
+  fixture(false);
+  const before = git(h.repo, 'rev-parse', 'HEAD');
+  const real = gitPush.gitRun;
+  let tip: string | undefined;
+  const spy = vi.spyOn(gitPush, 'gitRun').mockImplementation(async (...args) => {
+    if (args[0] !== h.repo || !args[1].includes('--ff-only')) return real(...args);
+    tip = args[1].at(-1);
+    if (mode === 'moved') await real(...args);
+    else if (mode === 'third commit') git(h.repo, 'commit', '--allow-empty', '-qm', 'third');
+    else await writeFileNoFollow(h.repo, 'theirs.txt', 'partial');
+    if (mode === 'thrown') throw new Error('merge threw after writing');
+    if (mode === 'locked') await writeFileNoFollow(h.repo, '.git/index.lock', 'pending');
+    return { code: 124, stdout: '', stderr: 'git merge timed out' };
+  });
+  try {
+    await expect(site === 'confirm' ? confirm() : run()).rejects.toThrow(reason);
+    if (mode === 'third commit') {
+      expect(git(h.repo, 'log', '-1', '--format=%s')).toBe('third');
+      expect(h.handBacks).toEqual([]);
+      return;
+    }
+    expect(git(h.repo, 'rev-parse', 'HEAD')).toBe(mode === 'moved' ? tip : before);
+    expect(tip).toMatch(/^[a-f0-9]{40,64}$/);
+    expect(h.handBacks).toEqual(
+      mode === 'locked' ? [] : [{ locked: true, dir: h.repo, before, strict: true, tip }],
+    );
+  } finally {
+    spy.mockRestore();
+  }
 });

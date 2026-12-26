@@ -11,7 +11,14 @@ import {
 } from '../repo/git-push.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
-import { handBackAfterMove } from './git-merge.js';
+import { mergeBlockers } from '../repo/merge-blockers.js';
+import {
+  fastForwardCheckout,
+  fastForwardDiagnostic,
+  interruptionNotice,
+  type CheckoutStatus,
+} from './fast-forward.js';
+import { handBackAfterMove, mergeBlockerPaths, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
 import {
@@ -153,6 +160,14 @@ type BaseMoveResult =
   | { kind: 'ff'; reason: null }
   | { kind: 'seed' | 'projection' | 'held' | 'changed' | 'git' | 'origin'; reason: string };
 
+// A shallow boundary can hide the common ancestor. A refusal alone (including
+// exit 128 for a genuinely divergent branch) says nothing about missing history.
+async function missingHistory(dir: string, local: string, incoming: string): Promise<boolean> {
+  const shallow = await gitRun(dir, ['rev-parse', '--is-shallow-repository']);
+  if (shallow.code !== 0 || shallow.stdout.trim() !== 'true') return false;
+  return (await gitRun(dir, ['merge-base', local, incoming])).code === 1;
+}
+
 /** Fast-forward the checked-out base with its index and projections. Only 00a can
  *  request a different branch by ref or deepen a shallow clone before retrying. */
 export async function fastForwardBase(
@@ -164,20 +179,27 @@ export async function fastForwardBase(
   const onCurrent = target.kind !== 'ref';
   const repositoryId = onCurrent ? target.repositoryId : null;
   const landing = target.kind === 'landing' ? target : null;
-  const ff = (): Promise<{ code: number; stderr: string; stdout: string }> =>
-    onCurrent
-      ? gitRun(ctx.repoPath, [
-          'merge',
-          '--ff-only',
-          // A conflicting stash reapply can leave unmerged edits even when git exits zero.
-          '--no-autostash',
-          ...(landing ? ['--no-overwrite-ignore', landing.tip] : [`origin/${base}`]),
-        ])
-      : originGitRun(
-          ctx.repoPath,
-          ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
-          { db, userId: ctx.userId },
-        );
+  // 00a chose its target while detecting. Refuse a switch before touching
+  // projections, then check again inside the move section on every attempt.
+  const branchRefusal = async () => {
+    // A landing has its own verify(). Git itself refuses a fetch into a checked-out ref.
+    if (target.kind !== 'checkout') return null;
+    const branch = await gitRun(ctx.repoPath, ['symbolic-ref', '-q', 'HEAD']);
+    if (branch.code === 0 && branch.stdout.trim() === `refs/heads/${base}`) return null;
+    return branch.code === 0 || branch.code === 1
+      ? `The checkout branch changed since detection. Switch back to ${base} and retry this step.`
+      : 'The checkout branch could not be verified. Check the checkout and retry this step.';
+  };
+  const changed = await branchRefusal();
+  if (changed) return { kind: 'changed', reason: changed };
+
+  // Pin the pair before the merge. A concurrent fetch can change origin/<base> even on failure.
+  const tip =
+    target.kind === 'checkout'
+      ? fullCommitSha(await revParse(ctx.repoPath, `refs/remotes/origin/${base}^{commit}`))
+      : undefined;
+  if (target.kind === 'checkout' && !tip)
+    return { kind: 'git', reason: `Could not read the fetched tip of origin/${base}.` };
 
   // Another task working in the checkout itself (no worktree of its own) holds the base where it is.
   const fence = (conn: DbHandle) => baseCheckoutHolders(conn, ctx, repositoryId!);
@@ -241,6 +263,8 @@ export async function fastForwardBase(
     }
 
     const runFF = async () => {
+      const refusal = await branchRefusal();
+      if (refusal) return { code: 1, stderr: refusal, stdout: '', unmoved: 'changed' as const };
       if (landing && !(await landing.verify()))
         return {
           code: 1,
@@ -248,7 +272,21 @@ export async function fastForwardBase(
           stdout: '',
           unmoved: 'changed' as const,
         };
-      const res = await ff();
+      if (tip)
+        return fastForwardCheckout(ctx.repoPath, { ref: `refs/heads/${base}`, sha: before }, tip);
+      const res = landing
+        ? await gitRun(ctx.repoPath, [
+            'merge',
+            '--ff-only',
+            '--no-autostash',
+            '--no-overwrite-ignore',
+            landing.tip,
+          ])
+        : await originGitRun(
+            ctx.repoPath,
+            ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
+            { db, userId: ctx.userId },
+          );
       return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
     };
 
@@ -260,6 +298,7 @@ export async function fastForwardBase(
       stdout: string;
       unmoved?: 'held' | 'projection' | 'changed';
       after?: string;
+      recovery?: CheckoutStatus;
     }> => {
       if (!repositoryId) return runFF();
       for (let attempt = 1; ; attempt++) {
@@ -315,19 +354,29 @@ export async function fastForwardBase(
       res = await ffLocked();
       // A shallow clone may need one bounded deepen first, never --unshallow.
       // A landing already proved ancestry and spent this poll's one fetch.
-      if (!landing && res.code !== 0 && !res.unmoved && res.after === before) {
+      if (
+        !landing &&
+        !res.unmoved &&
+        res.after === before &&
+        (tip
+          ? res.code === 128 &&
+            typeof res.recovery !== 'object' &&
+            (await missingHistory(ctx.repoPath, before, tip))
+          : res.code === 1 &&
+            (await missingHistory(ctx.repoPath, `refs/heads/${base}`, 'FETCH_HEAD')))
+      ) {
         // The deepen is a network fetch: Haive's files go back first, and the retry sets them aside again.
         if (repositoryId && asided) {
           await putBackProjections(db, repositoryId, ctx.repoPath, kept, putBackSection);
           kept.clear();
           asided = false;
         }
-        await originGitRun(
+        const deepen = await originGitRun(
           ctx.repoPath,
           ['fetch', '--deepen=50', '--end-of-options', 'origin', `refs/heads/${base}`],
           { db, userId: ctx.userId },
         );
-        res = await ffLocked();
+        if (deepen.code === 0) res = await ffLocked();
       }
     } catch (err) {
       if (repositoryId && asided) {
@@ -362,6 +411,21 @@ export async function fastForwardBase(
         throw new Error(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
+      if (typeof res.recovery === 'object') {
+        ctx.logger.warn(
+          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
+          'base fast-forward recovery is on hold',
+        );
+        const blockers = tip
+          ? mergeBlockers(res.stderr, { paths: await mergeBlockerPaths(ctx.repoPath, before, tip) })
+          : null;
+        return {
+          kind: 'changed',
+          reason: blockers
+            ? `${res.recovery.hold} Git refused the merge because ${blockers}.`
+            : res.recovery.hold,
+        };
+      }
       if (landing && !res.unmoved)
         ctx.logger.warn(
           {
@@ -374,12 +438,12 @@ export async function fastForwardBase(
         );
       if (!landing)
         ctx.logger.warn(
-          { base, stderr: res.stderr },
+          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
           'sync base: fast-forward failed; continuing with local base',
         );
       return {
         kind: res.unmoved ?? 'git',
-        reason: `fast-forward failed: ${res.stderr || res.stdout}`,
+        reason: interruptionNotice(res) ?? `fast-forward failed: ${res.stderr || res.stdout}`,
       };
     }
     return { kind: 'ff', reason: null };

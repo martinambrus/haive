@@ -1,3 +1,4 @@
+import * as gitMerge from '../../git-merge.js';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { pendingMetadataControl } from '../../../../test/support/pending-metadata-control.js';
 import { fixtureBase, networkGitArgs, httpOrigin } from '../../../../test/support/git-http.js';
@@ -6,6 +7,7 @@ import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { FormSchema } from '@haive/shared';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
@@ -1676,13 +1678,55 @@ it.each(['detect', 'fetch'])(
   },
 );
 
+it.each(['local edit', 'missing history', 'unrelated untracked', 'direct branch'])(
+  'deepens a shallow checkout only for missing history (%s)',
+  async (mode) => {
+    const { bare, seed } = await seedOrigin();
+    const local = await cloneLocal(bare);
+    await advanceOrigin(seed, 'a.txt');
+    const direct = mode === 'direct branch';
+    if (direct) {
+      await git(seed, ['push', 'origin', 'HEAD:refs/heads/other']);
+      await git(local, ['switch', '-c', 'other']);
+    }
+    const ctx = mkCtx(local);
+    const detected = await syncBaseStep.detect!(ctx);
+    if (mode === 'unrelated untracked') await writeFileNoFollow(local, 'notes', 'keep');
+    const boundary = mode === 'local edit' ? 'HEAD' : direct ? 'origin/other' : 'origin/main';
+    await writeFileNoFollow(local, '.git/shallow', await git(local, ['rev-parse', boundary]));
+    if (mode === 'local edit') await writeFileNoFollow(local, 'a.txt', 'local edit');
+    const fetch = vi.spyOn(gitPush, 'originGitRun');
+    const run = vi.spyOn(gitPush, 'gitRun');
+    try {
+      const result = await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'main' }));
+      const merges = run.mock.calls.filter(([, args]) => args.includes('--ff-only'));
+      if (mode === 'local edit') {
+        expect(result).toMatchObject({ synced: false, reason: expect.stringContaining('a.txt') });
+        expect.soft(fetch).not.toHaveBeenCalled();
+        expect(merges).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ synced: true, strategy: 'ff' });
+        expect(await git(local, ['rev-parse', 'main'])).toBe(
+          await git(seed, ['rev-parse', 'HEAD']),
+        );
+        expect(fetch).toHaveBeenCalledTimes(direct ? 3 : 1);
+        expect(fetch.mock.calls[direct ? 1 : 0]![1]).toContain('--deepen=50');
+        expect(merges).toHaveLength(direct ? 0 : 2);
+        if (direct) expect(await git(local, ['branch', '--show-current'])).toBe('other\n');
+      }
+    } finally {
+      fetch.mockRestore();
+      run.mockRestore();
+    }
+  },
+);
+
 it.each(['fast-forward', 'deepen', 'put-back-fails'])(
   'an origin refused after detect is handled during apply (%s)',
   async (mode) => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
     let originSpy: ReturnType<typeof vi.spyOn> | undefined;
-    let runSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await advanceOrigin(seed, 'after-detect.txt');
       // The direct fetch moves a branch not checked out; the deepen runs after a
@@ -1705,14 +1749,9 @@ it.each(['fast-forward', 'deepen', 'put-back-fails'])(
           paths: [],
           kept: new Map(),
         });
-        const realRun = gitPush.gitRun;
-        runSpy = vi
-          .spyOn(gitPush, 'gitRun')
-          .mockImplementation(async (...args) =>
-            args[1][0] === 'merge'
-              ? { code: 1, stdout: '', stderr: 'fast-forward unavailable' }
-              : realRun(...args),
-          );
+        // Cut the incoming commit off from its parent to force a real missing-history refusal.
+        const tip = (await git(local, ['rev-parse', 'origin/main'])).trim();
+        await writeFileNoFollow(local, '.git/shallow', tip + '\n');
       }
       const putBackFailure = new Error('put-back unavailable');
       if (mode === 'put-back-fails') projections.putBack.mockRejectedValue(putBackFailure);
@@ -1740,7 +1779,6 @@ it.each(['fast-forward', 'deepen', 'put-back-fails'])(
       expect((await git(local, ['rev-parse', 'main'])).trim()).toBe(before);
     } finally {
       originSpy?.mockRestore();
-      runSpy?.mockRestore();
       for (const dir of [bare, seed, local]) await rm(dir, { recursive: true, force: true });
     }
   },
@@ -1951,4 +1989,88 @@ describe('fast-forward metadata recovery', () => {
       }
     },
   );
+});
+
+it('recovers an interrupted checkout inside the claimed section and puts projections back', async () => {
+  const { bare, seed } = await seedOrigin();
+  const local = await cloneLocal(bare);
+  await advanceOrigin(seed, 'partial');
+  const ctx = mkCtx(local, '00000000-0000-4000-8000-000000000001');
+  const detected = await syncBaseStep.detect!(ctx);
+  const before = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const tip = (await git(local, ['rev-parse', 'origin/main'])).trim();
+  projections.setAside.mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
+  let activeSections = 0;
+  const restore = vi.spyOn(gitMerge, 'handBackAfterMove').mockImplementation(async () => {
+    activeSections = claimFake.activeSections;
+    trace.order.push('hand-back');
+  });
+  const real = gitPush.gitRun;
+  const run = vi.spyOn(gitPush, 'gitRun').mockImplementation(async (...args) => {
+    if (!args[1].includes('--ff-only')) return real(...args);
+    await writeFileNoFollow(local, 'partial', 'incoming');
+    return { code: 124, stdout: '', stderr: 'git merge timed out' };
+  });
+  try {
+    expect(await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'main' }))).toMatchObject({
+      synced: false,
+    });
+    expect(restore).toHaveBeenCalledWith(local, before, true, tip);
+    expect(activeSections).toBe(1);
+    expect(trace.order).toEqual(['lock', 'restore', 'fence', 'hand-back']);
+    expect(projections.putBack).toHaveBeenCalledOnce();
+    expect(claimFake.claims.has(local)).toBe(false);
+  } finally {
+    run.mockRestore();
+    restore.mockRestore();
+  }
+});
+
+it.each(['form wait', 'locked recheck'])(
+  'refuses a branch switch during the %s without moving either branch',
+  async (when) => {
+    const { bare, seed } = await seedOrigin();
+    const local = await cloneLocal(bare);
+    await advanceOrigin(seed, 'incoming');
+    const ctx = mkCtx(local, 'repo-1');
+    const detected = await syncBaseStep.detect!(ctx);
+    const before = await git(local, ['rev-parse', 'main']);
+    const change = () => git(local, ['switch', '-c', 'other']);
+    projections.setAside.mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
+    if (when === 'form wait') await change();
+    else
+      projections.restore.mockImplementationOnce(async () => {
+        await change();
+        return { outcome: 'clean' };
+      });
+    const result = await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'main' }));
+    expect.soft(result).toMatchObject({
+      synced: false,
+      strategy: 'skipped',
+      reason: expect.stringMatching(/branch.*changed/i),
+    });
+    expect.soft(await git(local, ['rev-parse', 'main'])).toBe(before);
+    expect(await git(local, ['rev-parse', 'other'])).toBe(before);
+    if (when === 'form wait') expect(projections.setAside).not.toHaveBeenCalled();
+    else expect(projections.putBack).toHaveBeenCalledOnce();
+  },
+);
+
+it('fast-forwards a non-current base by ref after a switch during the form wait', async () => {
+  const { bare, seed } = await seedOrigin();
+  const local = await cloneLocal(bare);
+  await git(local, ['branch', 'release']);
+  const before = await git(local, ['rev-parse', 'main']);
+  await advanceOrigin(seed, 'incoming');
+  await git(seed, ['push', 'origin', 'HEAD:refs/heads/release']);
+  const ctx = mkCtx(local, 'repo-1');
+  const detected = await syncBaseStep.detect!(ctx);
+  await git(local, ['switch', '-c', 'dev']);
+  const result = await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'release' }));
+  expect.soft(result).toMatchObject({ synced: true, strategy: 'ff', base: 'release' });
+  expect(await git(local, ['rev-parse', 'release'])).toBe(await git(seed, ['rev-parse', 'HEAD']));
+  expect(await git(local, ['branch', '--show-current'])).toBe('dev\n');
+  expect(await git(local, ['rev-parse', 'dev'])).toBe(before);
+  expect(await git(local, ['rev-parse', 'main'])).toBe(before);
+  expect(projections.setAside).not.toHaveBeenCalled();
 });
