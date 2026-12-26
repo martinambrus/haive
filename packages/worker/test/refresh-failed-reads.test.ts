@@ -1,3 +1,4 @@
+import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -210,4 +211,24 @@ it('refresh preserves hand-back failure when resync fails too', async () => {
   } finally {
     warning.mockRestore();
   }
+});
+
+it('renders each refresh blocker as literal inline code', async () => {
+  const { dest, payload } = await fixture();
+  const names = ['pkg/__init__.py', 'src/*a*.ts', '[x](http://e)', '`file`'];
+  for (const name of names) {
+    if (name.includes('/')) await ensureDirNoFollow(dest, path.dirname(name));
+    await writeFileNoFollow(dest, name, 'mine');
+  }
+  shim = await failGit(['merge', '--ff-only'], {
+    exit: 1,
+    stderr: [
+      'error: The following untracked working tree files would be overwritten by merge:',
+      ...names.map((name) => '\t' + name),
+      'Please move or remove them before you merge.',
+    ].join('\n'),
+  });
+  expect(await fastForward(db, payload, dest)).toContain(
+    '`pkg/__init__.py`, `src/*a*.ts`, `[x](http://e)`, `` `file` ``',
+  );
 });

@@ -3,7 +3,13 @@ export const MERGE_BLOCKER_LIMIT = 5;
 /** Display only. Git prints a tab-indented path list immediately after each
  * overwrite diagnostic. Never include the rest of stderr or infer a blocker
  * from the checkout's other changes. */
-export function mergeBlockers(stderr: string, limit = MERGE_BLOCKER_LIMIT): string | null {
+export function mergeBlockers(
+  stderr: string,
+  {
+    limit = MERGE_BLOCKER_LIMIT,
+    formatPath = (name: string) => name,
+  }: { limit?: number; formatPath?: (name: string) => string } = {},
+): string | null {
   const tracked: string[] = [];
   const untracked: string[] = [];
   const lost: string[] = [];
@@ -24,7 +30,8 @@ export function mergeBlockers(stderr: string, limit = MERGE_BLOCKER_LIMIT): stri
     ) {
       list = lost;
     } else if (list && line.startsWith('\t') && line.length > 1) {
-      if (tracked.length + untracked.length + lost.length < limit) list.push(line.slice(1));
+      if (tracked.length + untracked.length + lost.length < limit)
+        list.push(formatPath(line.slice(1)));
       else omitted++;
     } else {
       list = undefined;
