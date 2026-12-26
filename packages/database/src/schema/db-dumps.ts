@@ -14,8 +14,8 @@ import { users } from './auth.js';
 /** Chunked-upload session for a database dump. Mirrors repo_uploads, but the
  *  finished dump is imported into a task's ephemeral DB (then deleted) instead
  *  of extracted into a repository. status: uploading | completing | complete | reaping |
- *  cancelled | consumed (set once the import step has loaded it and removed the
- *  file); reaping is a session or completed dump whose files a cancel or the upload reaper
+ *  cancelled | consumed (set once the import step has loaded it, in the transaction that records
+ *  the task's imported_at; the file is removed after that commit and may outlive a failed removal); reaping is a session or completed dump whose files a cancel or the upload reaper
  *  is still removing; reap_failed is a reaping row whose removal kept failing for a day. */
 export const dbUploads = pgTable(
   'db_uploads',

@@ -65,6 +65,7 @@ import {
   type ToolUsageStepRow,
 } from '@haive/shared/stats';
 import { logAuditEvent } from '../../lib/audit.js';
+import { keepLegacyUploadImport } from '@haive/shared/legacy-upload-import';
 import { getDb } from '../../db.js';
 import { rollupToolUsage } from '@haive/shared/stats-server';
 import { parseInvocationHistoryQuery } from './_invocation-history.js';
@@ -430,6 +431,7 @@ export async function resetRowsForRerun(
     ids.push(...extraIds);
   }
   await supersedeClaimParks(tx, taskId, held);
+  await keepLegacyUploadImport(tx, taskId, held);
   for (const r of held) {
     const contrib = computeFoldContribution(r, now.getTime());
     await tx
