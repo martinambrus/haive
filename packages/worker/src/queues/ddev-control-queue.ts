@@ -1,5 +1,6 @@
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { safeProcessor } from './safe-processor.js';
 import { Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
@@ -31,8 +32,15 @@ import { runnerFenced } from '../sandbox/runner-activity.js';
 
 const log = logger.child({ module: 'ddev-control' });
 
-function runnerBusy(): DdevControlResult {
+function runnerBusy(restart?: { exitCode: number; output: string }): DdevControlResult {
   const message = 'A runtime replacement or removal check is in progress. Retry in a few minutes.';
+  if (restart) {
+    return {
+      ok: false,
+      error: `ddev restart failed (exit ${restart.exitCode}). ${message}`,
+      output: scrubErrorPaths(redactCredentialText(restart.output)).slice(-8000),
+    };
+  }
   return { ok: false, output: message, error: message };
 }
 
@@ -126,7 +134,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         if (r.exitCode === 0) return { ok: true, output: r.output };
         // The failure may be the rebuild having removed the runner: do not boot a new one onto it.
         await check();
-        if (runnerFenced(handle.container)) return runnerBusy();
+        if (runnerFenced(handle.container)) return runnerBusy(r);
         // Ask the probe ensureDdevStarted itself decides on, never ddev's wording, and act on its
         // answer. `reuse`: the project is serving, there is nothing to recover, so report the
         // failure. `warm-start` (project down, runner and dockerd alive) and `cold-boot` (runner or
@@ -144,7 +152,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
             error: `ddev restart failed (exit ${r.exitCode}); the project is still serving, so nothing was recovered.`,
           };
         }
-        if (runnerFenced(handle.container)) return runnerBusy();
+        if (runnerFenced(handle.container)) return runnerBusy(r);
         log.info(
           { taskId: payload.taskId, exitCode: r.exitCode, recovery },
           'ddev restart failed; recovering',
