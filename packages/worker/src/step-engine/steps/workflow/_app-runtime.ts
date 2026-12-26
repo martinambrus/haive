@@ -328,10 +328,24 @@ async function relaunch(
   throwIfStopped(ctx);
   if (!port || !bootCommand) return true;
   if (await waitForPortInRunner(handle, port, 3000, probe)) return true;
-  if (installCommand && !(await isInstalledInRunner(handle))) {
+  return launchRecordedApp(ctx, handle, { port, bootCommand, installCommand }, probe);
+}
+
+/** A fresh base must run the recorded install, even if the image carries a
+ * marker. A failed install cannot establish a matching application failure. */
+export async function launchRecordedApp(
+  ctx: RelaunchCtx,
+  handle: AppRunnerHandle,
+  { port, bootCommand, installCommand }: RecordedApp,
+  probe?: { anyStatus?: boolean; fresh?: boolean },
+) {
+  throwIfStopped(ctx);
+  if (!port || !bootCommand) return false;
+  if (installCommand && (probe?.fresh || !(await isInstalledInRunner(handle)))) {
     await ctx.emitProgress?.('Installing dependencies in the runner…');
     const { exitCode } = await installInRunner(handle, installCommand);
     if (exitCode !== 0) {
+      if (probe?.fresh) return false;
       ctx.logger.warn(
         { taskId: ctx.taskId, installCommand: redactCredentialText(installCommand), exitCode },
         'dependency install failed',
@@ -342,7 +356,7 @@ async function relaunch(
   if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return true;
   throwIfStopped(ctx);
   const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port, probe);
-  if (!healthy) {
+  if (!healthy && !probe?.fresh) {
     ctx.logger.warn(
       { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
       'app did not respond after relaunch',

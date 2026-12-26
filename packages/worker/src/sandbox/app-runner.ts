@@ -1,3 +1,5 @@
+import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
+export { replayName };
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -43,6 +45,7 @@ import {
   removeRunnerMaskFiles,
 } from './runner-mounts.js';
 import {
+  type EffectiveRuntimeCaps,
   RUNTIME_WEIGHT_LABEL,
   buildResourceLimitArgs,
   resolveRunnerCaps,
@@ -78,6 +81,8 @@ export interface AppRunnerHandle {
   taskId: string;
   /** The app-runner container name. */
   container: string;
+  pinnedId?: string;
+  signal?: AbortSignal;
   /** Project dir inside the runner (the worktree under the mounted repo volume). */
   projectDir: string;
 }
@@ -145,10 +150,14 @@ async function publishesForOtherAccess(
  *  x11vnc, socat) + puppeteer-core under /opt/browser; this just delivers the
  *  scripts the env-image build couldn't COPY. Best-effort — a failure leaves the
  *  app running but without the browser desktop. */
-async function injectBrowserAssets(name: string, container: string): Promise<void> {
+async function injectBrowserAssets(
+  name: string,
+  container: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const dir = browserAssetsDir();
   await whileRunnerBusy(name, () =>
-    exec('docker', ['exec', container, 'mkdir', '-p', '/opt/browser'], { timeout: 15_000 }),
+    exec('docker', ['exec', container, 'mkdir', '-p', '/opt/browser'], { signal, timeout: 15_000 }),
   );
   for (const f of [
     'browser-check.js',
@@ -159,6 +168,7 @@ async function injectBrowserAssets(name: string, container: string): Promise<voi
     'browser-human-tab.js',
   ]) {
     await exec('docker', ['cp', path.join(dir, f), `${container}:/opt/browser/${f}`], {
+      signal,
       timeout: 30_000,
     });
   }
@@ -169,12 +179,83 @@ async function injectBrowserAssets(name: string, container: string): Promise<voi
       path.join(dir, 'start-browser-desktop.sh'),
       `${container}:/usr/local/bin/start-browser-desktop.sh`,
     ],
-    { timeout: 30_000 },
+    { signal, timeout: 30_000 },
   );
   await whileRunnerBusy(name, () =>
     exec('docker', ['exec', container, 'chmod', '+x', '/usr/local/bin/start-browser-desktop.sh'], {
+      signal,
       timeout: 15_000,
     }),
+  );
+}
+
+interface ReplayCreate {
+  taskId: string;
+  attempt: string;
+  expires: number;
+  image: string;
+  signal: AbortSignal;
+  caps: EffectiveRuntimeCaps;
+  weightMb: number;
+}
+
+/** Never replace a collision. Docker create is exclusive, and every later
+ * operation uses its returned ID. The private project lives in that layer. */
+export function replayCreateArgs(input: ReplayCreate) {
+  if (!/^sha256:[a-f0-9]{64}$/.test(input.image)) throw new Error('Missing pinned app image');
+  return [
+    'create',
+    '--pull=never',
+    '--init',
+    '--name',
+    replayName(input.taskId, input.attempt),
+    '--network',
+    'none',
+    '--label',
+    installLabel(),
+    '--label',
+    'haive.task.id=' + input.taskId,
+    '--label',
+    REPLAY_LABEL + '=' + input.attempt,
+    '--label',
+    EXPIRES_LABEL + '=' + input.expires,
+    '--label',
+    RUNTIME_WEIGHT_LABEL + '=' + input.weightMb,
+    ...buildResourceLimitArgs(input.caps),
+    input.image,
+    'sleep',
+    'infinity',
+  ];
+}
+
+export async function createReplayApp(input: ReplayCreate) {
+  const { stdout } = await exec('docker', replayCreateArgs(input), {
+    signal: input.signal,
+    timeout: 30000,
+  });
+  const id = stdout.trim();
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid replay container id');
+  return id;
+}
+
+export async function startReplayApp(handle: AppRunnerHandle & { pinnedId: string }) {
+  const { container, pinnedId, signal } = handle;
+  await exec('docker', ['start', pinnedId], { signal, timeout: 30000 });
+  await injectBrowserAssets(container, pinnedId, signal);
+  await exec(
+    'docker',
+    [
+      'cp',
+      path.join(browserAssetsDir(), 'browser-replay-tree.cjs'),
+      pinnedId + ':/opt/browser/browser-replay-tree.cjs',
+    ],
+    { signal, timeout: 30000 },
+  );
+}
+
+export async function closeReplayDesktop(id: string) {
+  await whileRunnerBusy(id, () =>
+    exec('docker', ['exec', id, 'bash', '-lc', BROWSER_DESKTOP_STOP_CMD], { timeout: 5000 }),
   );
 }
 
@@ -523,14 +604,16 @@ export async function appRunnerExec(
   const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
   return whileRunnerBusy(handle.container, async () => {
     const id = await taskRunnerId(handle);
+    handle.signal?.throwIfAborted();
     try {
       const { stdout, stderr } = await exec(
         'docker',
         ['exec', ...envArgs, id, 'bash', '-lc', command],
-        { timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
+        { signal: handle.signal, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
       );
       return { exitCode: 0, output: `${stdout}${stderr}` };
     } catch (err) {
+      handle.signal?.throwIfAborted();
       const e = err as { stdout?: string; stderr?: string; code?: number };
       return { exitCode: e.code ?? 1, output: `${e.stdout ?? ''}${e.stderr ?? ''}` };
     }
