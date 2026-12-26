@@ -276,6 +276,13 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     ...FORM,
     recorded: [],
   };
+  const WAITING_CLI_ROW: Site = {
+    name: 'waiting_cli_row',
+    readsRow: true,
+    parks: false,
+    ...CLI,
+    recorded: [],
+  };
   const WAITING_CLI_TASK: Site = {
     name: 'waiting_cli_task',
     readsRow: false,
@@ -322,7 +329,13 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     recorded: [],
   };
 
-  const ROW_SITES = [WAITING_FORM_ROW, OSCILLATION_ROW, ROUND_CAP_ROW, FIX_TARGET_SITE];
+  const ROW_SITES = [
+    WAITING_FORM_ROW,
+    WAITING_CLI_ROW,
+    OSCILLATION_ROW,
+    ROUND_CAP_ROW,
+    FIX_TARGET_SITE,
+  ];
   const TASK_SITES = [
     WAITING_FORM_TASK,
     WAITING_CLI_TASK,
@@ -333,6 +346,7 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
   const SITES = [
     WAITING_FORM_ROW,
     WAITING_FORM_TASK,
+    WAITING_CLI_ROW,
     WAITING_CLI_TASK,
     OSCILLATION_ROW,
     OSCILLATION_TASK,
@@ -528,11 +542,49 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
   };
   /** A write to `table` that finds no row, whatever state the row is in. */
   const refuseWrites = (table: unknown) => {
-    const update = db.update.bind(db);
-    vi.spyOn(db, 'update').mockImplementation(((target: unknown) =>
-      target === table
-        ? { set: () => ({ where: () => ({ returning: async () => [] }) }) }
-        : update(target as never)) as never);
+    const refuseOn = (handle: Pick<Database, 'update'>) => {
+      const update = handle.update.bind(handle);
+      vi.spyOn(handle, 'update').mockImplementation(((target: unknown) =>
+        target === table
+          ? { set: () => ({ where: () => ({ returning: async () => [] }) }) }
+          : update(target as never)) as never);
+    };
+    refuseOn(db);
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(((section: (tx: Database) => unknown) =>
+      transaction(async (tx) => {
+        refuseOn(tx as unknown as Database);
+        return section(tx as unknown as Database);
+      })) as never);
+  };
+
+  /** Runs `landed` before the first write of a step row, held until it resolves, then makes it. */
+  const beforeFirstRowWrite = (landed: () => Promise<unknown>) => {
+    let fired = false;
+    const hookOn = (handle: Pick<Database, 'update'>) => {
+      const update = handle.update.bind(handle);
+      vi.spyOn(handle, 'update').mockImplementation(((target: unknown) => {
+        if (target !== schema.taskSteps || fired) return update(target as never);
+        fired = true;
+        return {
+          set: (values: never) => ({
+            where: (condition: never) =>
+              landed().then(() =>
+                update(target as never)
+                  .set(values)
+                  .where(condition),
+              ),
+          }),
+        };
+      }) as never);
+    };
+    hookOn(db);
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementation(((section: (tx: Database) => unknown) =>
+      transaction(async (tx) => {
+        hookOn(tx as unknown as Database);
+        return section(tx as unknown as Database);
+      })) as never);
   };
 
   interface Seen {
@@ -1709,11 +1761,11 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
       expect(h.adds).toEqual([]);
     });
 
-    it('waiting_cli_task -> task_gone: the task was deleted after the epoch check', async () => {
-      const c = await open(WAITING_CLI_TASK);
+    it('waiting_cli_row -> task_gone: the task was deleted after the epoch check, its row with it', async () => {
+      const c = await open(WAITING_CLI_ROW);
       afterEpochCheck(() => deleteTask(c));
-      await hand(WAITING_CLI_TASK, c);
-      expectLost(WAITING_CLI_TASK, c, { level: 'warn', reason: 'task_gone' });
+      await hand(WAITING_CLI_ROW, c);
+      expectLost(WAITING_CLI_ROW, c, { level: 'warn', reason: 'task_gone' });
       expect(h.adds).toEqual([]);
     });
 
@@ -1926,6 +1978,121 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
       expect(loudLines()).toEqual([]);
       expect(await eventTypes(c.taskId)).toEqual([...c.before, ...events].sort());
       expect(h.adds).toHaveLength(queued);
+    });
+  });
+
+  describe('a waiting_cli park and a reopen that lands while it is written', () => {
+    it('parks the row and stamps its wait when nothing overtook it', async () => {
+      const c = await open(WAITING_CLI_TASK);
+      await hand(WAITING_CLI_TASK, c);
+      expect(await rowOf(c.row.id)).toMatchObject({ status: 'waiting_cli' });
+      expect(await parkedAt(c)).not.toBeNull();
+    });
+
+    it('leaves the reopened row running: a Stop, then a Resume at a new epoch', async () => {
+      const c = await open(WAITING_CLI_TASK);
+      const peer = createDatabase(url as string);
+      try {
+        let go!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          go = resolve;
+        });
+        let locked!: (pid: number) => void;
+        const holder = new Promise<number>((resolve) => {
+          locked = resolve;
+        });
+        // A reopen takes the row first and then the task, as a Resume does.
+        const reopen = peer.transaction(async (tx) => {
+          await tx
+            .update(schema.taskSteps)
+            .set({ status: 'running' })
+            .where(eq(schema.taskSteps.id, c.row.id));
+          const [me] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+          locked(me!.pid);
+          await gate;
+          await tx
+            .update(schema.tasks)
+            .set({ orchestrationEpoch: E + 1 })
+            .where(eq(schema.tasks.id, c.taskId));
+        });
+        const pid = await holder;
+        const handed = hand(WAITING_CLI_TASK, c);
+        try {
+          await expect
+            .poll(
+              async () => {
+                const [waiting] = await db.execute<{ n: number }>(
+                  sql`select count(*)::int as n from pg_stat_activity
+                      where ${pid} = any(pg_blocking_pids(pid))`,
+                );
+                return waiting!.n;
+              },
+              { timeout: 5_000, interval: 10 },
+            )
+            .toBeGreaterThan(0);
+        } finally {
+          go();
+          await reopen;
+        }
+        await handed;
+        expect(await rowOf(c.row.id)).toMatchObject({ status: 'running', waitingStartedAt: null });
+        await expectReturned(WAITING_CLI_TASK, c);
+        expectLost(WAITING_CLI_TASK, c, {
+          level: 'info',
+          reason: 'epoch_moved',
+          taskStatus: 'running',
+          taskEpoch: E + 1,
+        });
+      } finally {
+        await peer.$client.end({ timeout: 5 });
+      }
+    });
+
+    it('holds the row while it parks, so a reopen that arrives meanwhile lands after it', async () => {
+      const c = await open(WAITING_CLI_TASK);
+      const peer = createDatabase(url as string);
+      let reopen: Promise<unknown> | undefined;
+      try {
+        // Just before the hand-off writes the row: a reopen, which either lands now or has to wait.
+        beforeFirstRowWrite(async () => {
+          let pid = 0;
+          let landed = false;
+          reopen = peer.transaction(async (tx) => {
+            const [me] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+            pid = me!.pid;
+            await tx
+              .update(schema.taskSteps)
+              .set({ status: 'running' })
+              .where(eq(schema.taskSteps.id, c.row.id));
+            await tx
+              .update(schema.tasks)
+              .set({ orchestrationEpoch: E + 1 })
+              .where(eq(schema.tasks.id, c.taskId));
+          });
+          reopen.then(
+            () => (landed = true),
+            () => (landed = true),
+          );
+          await expect
+            .poll(
+              async () => {
+                if (landed) return true;
+                const [blocked] = await peer.execute<{ n: number }>(
+                  sql`select cardinality(pg_blocking_pids(${pid}::int)) as n`,
+                );
+                return blocked!.n > 0;
+              },
+              { timeout: 5_000, interval: 10 },
+            )
+            .toBe(true);
+        });
+        await hand(WAITING_CLI_TASK, c);
+        await reopen;
+        expect(reopen).toBeDefined();
+        expect(await rowOf(c.row.id)).toMatchObject({ status: 'running' });
+      } finally {
+        await peer.$client.end({ timeout: 5 });
+      }
     });
   });
 });

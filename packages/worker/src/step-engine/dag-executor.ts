@@ -668,18 +668,27 @@ function readMergeState(level: DagLevelRow): LevelMergeState {
   };
 }
 
-async function saveMergeState(db: Database, levelId: string, ms: LevelMergeState): Promise<void> {
-  await db
-    .update(schema.taskDagLevels)
-    .set({ mergeState: ms, phase: 'merging', updatedAt: new Date() })
-    .where(eq(schema.taskDagLevels.id, levelId));
+/** The level's merge cursor, written only while the pass still owns its step, so a superseded pass
+ *  cannot put back what a Retry cleared. The step row is taken first: every DAG writer, a Retry's
+ *  reset included, takes its step row before DAG rows (worker-restarts.md). */
+async function saveMergeState(
+  db: Database,
+  stepRowId: string,
+  levelId: string,
+  ms: LevelMergeState,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await assertOwnsStep(tx, stepRowId);
+    await tx
+      .update(schema.taskDagLevels)
+      .set({ mergeState: ms, phase: 'merging', updatedAt: new Date() })
+      .where(eq(schema.taskDagLevels.id, levelId));
+  });
 }
 
+/** An owned write: a superseded pass must not wipe the request of a later `retry_ai`. */
 async function clearAiFix(db: Database, stepRowId: string): Promise<void> {
-  await db
-    .update(schema.taskSteps)
-    .set({ aiFixContext: null, updatedAt: new Date() })
-    .where(eq(schema.taskSteps.id, stepRowId));
+  await updateOwnedStep(db, stepRowId, { aiFixContext: null });
 }
 
 // mergeCommitted / buildMergeFixPrompt / completeMergeHostSide moved to ./git-merge.js
@@ -852,7 +861,7 @@ async function startConflictFix(
       state.conflictRetries[target.issueKey] = (state.conflictRetries[target.issueKey] ?? 0) + 1;
       state.fixBaseline = fixBaseline;
       state.lastFixerCut = false;
-      await saveMergeState(m.db, m.level.id, state);
+      await saveMergeState(m.db, m.current.id, m.level.id, state);
     },
     withNotice,
   );
@@ -1021,14 +1030,17 @@ async function runLevelMerge(
       { taskId: m.params.taskId, runId: inv.id },
       () => taskSecretMaskPolicy(db, m.params.taskId),
     );
+    // Recorded first: a superseded pass is refused at the next write, and the files already moved.
+    if (leftovers) {
+      await recordFixerLeftovers(db, m.params.taskId, m.current.id, branch, leftovers);
+    }
     // Spent once used: a later pass comparing it with a tree the merge has since left would put
     // the merge's files back. Kept while the index still holds what the fixer staged, for the retry.
     if (state.fixBaseline && !leftovers?.indexHeld) {
       state.fixBaseline = null;
-      await saveMergeState(db, level.id, state);
+      await saveMergeState(db, m.current.id, level.id, state);
     }
     if (leftovers) {
-      await recordFixerLeftovers(db, m.params.taskId, m.current.id, branch, leftovers);
       m.current = await appendStepWarning(
         db,
         m.current.id,
@@ -1078,7 +1090,7 @@ async function runLevelMerge(
     }
     state.activeConflict = null;
     state.fixInvocationId = null;
-    await saveMergeState(db, level.id, state);
+    await saveMergeState(db, m.current.id, level.id, state);
     await clearAiFix(db, m.current.id);
     if (unaborted) return haltUnaborted(m, branch, unaborted);
     if (target && isProviderRefusal(inv.errorMessage)) {
