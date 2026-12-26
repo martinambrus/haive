@@ -193,4 +193,20 @@ describe('01a-app-boot app-runner launch', () => {
       output: 'app-runner launch failed: docker unavailable',
     });
   });
+
+  it('logs the launch recipe and failed install for operators', async () => {
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c', projectDir: '/repos/u/r' });
+    m.installInRunner.mockResolvedValue({ exitCode: 1, output: '' });
+    m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
+    await appBootStep.apply({ ...(stoppable(stop.signal) as object), logger } as never, installing);
+    expect(logger.info).toHaveBeenCalledWith(
+      { bootCommand: 'npm run dev', port: 3000, repoSubpath: 'u/r' },
+      'launching app in per-task app-runner',
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      { installCommand: 'npm ci', exitCode: 1 },
+      'dependency install failed',
+    );
+  });
 });

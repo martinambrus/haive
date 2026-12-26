@@ -15,7 +15,11 @@ import {
   launchAppInRunner,
   withAppRunnerTurn,
 } from '../../../sandbox/app-runner.js';
-import { appLaunchFailure, scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import {
+  appLaunchFailure,
+  scrubAppOutput,
+  scrubBootOutput,
+} from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -484,7 +488,14 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
       // The app-runner launch is best-effort, like the legacy host boot: a
       // failure records booted:false rather than failing the whole task.
       try {
-        ctx.logger.info({ port }, 'launching app in per-task app-runner');
+        ctx.logger.info(
+          {
+            bootCommand: scrubBootOutput(bootCommand),
+            port,
+            repoSubpath: scrubBootOutput(detected.repoSubpath),
+          },
+          'launching app in per-task app-runner',
+        );
         await ctx.emitProgress('Starting the app-runner container…');
         const handle = await ensureAppRunnerStarted(
           ctx.taskId,
@@ -504,7 +515,10 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
             const ins = await installInRunner(handle, installCommand);
             installOut = scrubAppOutput(ins.output).slice(-1500);
             if (ins.exitCode !== 0) {
-              ctx.logger.warn({ exitCode: ins.exitCode }, 'dependency install failed');
+              ctx.logger.warn(
+                { installCommand: scrubBootOutput(installCommand), exitCode: ins.exitCode },
+                'dependency install failed',
+              );
             }
           }
 
@@ -552,7 +566,10 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
     }
 
     // --- Legacy host path (docker-compose, or none without an env image). ----
-    ctx.logger.warn('app boot refused: host execution is disabled');
+    ctx.logger.warn(
+      { bootCommand: scrubBootOutput(bootCommand) },
+      'app boot refused: host execution is disabled',
+    );
     return {
       booted: false,
       skipped: false,
