@@ -89,6 +89,10 @@ vi.mock('./_gate-insights.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_gate-insights.js')>()),
   loadUnactedInsights: m.loadUnactedInsights,
 }));
+vi.mock('./_verification-stamps.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./_verification-stamps.js')>()),
+  recordGate2Tree: vi.fn(),
+}));
 vi.mock('./_fix-test-store.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_fix-test-store.js')>()),
   loadFixTestRecords: vi.fn(async () => []),
@@ -404,6 +408,24 @@ describe('gate-2 live browser bring-up', () => {
     );
   });
 
+  it('preserves the DDEV cause beyond the VNC limit in the form and Reject diagnosis', async () => {
+    const reason = 'DDEV could not load ' + 'project-'.repeat(14) + 'config.yaml: missing webroot';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new Error(reason));
+    const detected = await detect();
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    expect.soft(form.infoSections).toContainEqual(
+      expect.objectContaining({
+        title: 'Live browser unavailable',
+        body: expect.stringContaining(reason),
+      }),
+    );
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
+  });
+
   it('still turns any other ensure failure into liveBrowser.reason, and the gate renders', async () => {
     const boom = new Error('DDEV cannot start: boom');
     m.ensureDdevWithProgress.mockRejectedValueOnce(boom);
@@ -471,7 +493,7 @@ describe('gate-2 live browser on the app-runner', () => {
 
     await detect();
 
-    expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000);
+    expect(m.launchAppInRunner).toHaveBeenCalledWith(APP, 'npm run dev', 3000, { anyStatus: true });
     expect(m.launchAppInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
       m.appRunnerExec.mock.invocationCallOrder[0]!,
     );
@@ -496,6 +518,28 @@ describe('gate-2 live browser on the app-runner', () => {
     expect(m.installInRunner.mock.invocationCallOrder[0]!).toBeLessThan(
       m.launchAppInRunner.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('does not advertise a live browser when the relaunched app never answers', async () => {
+    m.waitForPortInRunner.mockResolvedValue(false);
+    m.launchAppInRunner.mockResolvedValue({ healthy: false, logTail: '' });
+
+    const detected = await detect();
+    expect(detected.liveBrowser).toEqual({
+      available: false,
+      appUrl: null,
+      reason: expect.stringContaining('did not answer'),
+    });
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    expect(form.infoSections).toContainEqual(
+      expect.objectContaining({
+        title: 'Live browser unavailable',
+        body: expect.stringContaining('did not answer'),
+        defaultOpen: true,
+      }),
+    );
+    expect(m.startAppBrowserDesktop).not.toHaveBeenCalled();
+    expect(m.appRunnerExec).not.toHaveBeenCalled();
   });
 
   it('leaves an app that answers with an error status alone', async () => {

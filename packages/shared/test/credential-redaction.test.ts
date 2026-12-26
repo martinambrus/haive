@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -81,6 +82,145 @@ describe('common secret shapes beyond key=value', () => {
   const flagged = (line: string) => scanTextForCredentials('f', line).map((h) => h.line);
   // Built, not literal: secret scanners read `--flag word` in source as a CLI credential.
   const FLAG = '--';
+  it('bounds Composer scanning on a long run of flags without a key', () => {
+    // Isolate synchronous backtracking so a regression cannot hang the test runner.
+    const source = new URL('../src/credential-scan.ts', import.meta.url).href;
+    const cpuMs = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+        import { scanTextForCredentials } from ${JSON.stringify(source)};
+        const line = 'composer config ' + '--aa '.repeat(200) + 'x';
+        const start = process.cpuUsage();
+        const hits = scanTextForCredentials('f', line);
+        const spent = process.cpuUsage(start);
+        if (hits.length) throw new Error('Flags alone are not credentials');
+        process.stdout.write(String((spent.user + spent.system) / 1000));
+      `,
+      ],
+      { timeout: 3000, encoding: 'utf8' },
+    );
+    expect(Number(cpuMs)).toBeLessThan(100);
+  });
+
+  it.each([
+    ['http-basic', ''],
+    ['http-basic', '--global '],
+    ['http-basic', '--global --auth -- '],
+    ['bearer', '-g -a '],
+    ['bearer', ''],
+    ['gitlab-token', '--global '],
+    ['github-oauth', ''],
+  ])('withholds composer config %s credentials (%s)', (key, flags) => {
+    const user = key === 'http-basic' ? (flags ? '"build user" ' : 'user ') : '';
+    const line = 'RUN composer config ' + flags + key + '.repo.test ' + user + secret();
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it.each([
+    ['http-basic', '"build user" "quoted password ', '"'],
+    ['gitlab-token', 'build ', ''],
+    ['bitbucket-oauth', 'build ', ''],
+    ['bitbucket-oauth', '', ' "$SECRET"'],
+    ['gitlab-oauth', '', ''],
+    ['forgejo-token', '', ''],
+    ['custom-headers', '"X-Api-Key: ', '"'],
+    ['custom-headers', '"X-Client: app" "X-Secret: ', '"'],
+    ['custom-headers', '"X-Client: app" "X-Site: shop" "X-Secret: ', '"'],
+  ])('withholds positional %s credentials (%s)', (key, prefix, suffix) => {
+    const line = 'composer config --global ' + key + '.repo.test ' + prefix + secret() + suffix;
+    expect(flagged(line)).toEqual([1]);
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  // Greptile on PR 1794: an escaped quote ended the argument, leaving a short prefix.
+  it.each([
+    ['escaped quote', (v: string) => '"ab\\"' + v + '"'],
+    ['joined fragments', (v: string) => "'ab'\"" + v + '"'],
+    ['escaped space', (v: string) => 'ab\\ ' + v],
+  ])('withholds a Composer password written as one shell word with %s', (_, word) => {
+    const line = 'composer config http-basic.repo.test user ' + word(secret());
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  // Greptile on PR 1794: unquoting must not turn an escaped dollar sign into a variable.
+  it.each([
+    ['an escaped', (v: string) => '\\$' + v],
+    ['a single-quoted', (v: string) => "'$" + v + "'"],
+  ])('withholds a Composer password that starts with %s dollar sign', (_, word) => {
+    const line = 'composer config http-basic.repo.test user ' + word(secret());
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it('reads an unterminated quoted Composer argument without backtracking', () => {
+    // A child process with a deadline, so a regression fails instead of hanging the runner.
+    const source = new URL('../src/credential-scan.ts', import.meta.url).href;
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+        import { redactCredentialText } from ${JSON.stringify(source)};
+        const tail = '\\\\"a'.repeat(50000) + '\\t'.repeat(50000);
+        process.stdout.write(redactCredentialText('composer config http-basic.repo.test user "' + tail).slice(0, 15));
+      `,
+      ],
+      { timeout: 3000, encoding: 'utf8' },
+    );
+    expect(out).toBe('composer config');
+  });
+
+  const letters = (bytes: number) => randomBytes(bytes).toString('hex').replace(/\d/g, 'g');
+  it.each(['', '; next', ' && next', ' | next', ' \\', ' # comment', ' --global'])(
+    'withholds a digit-free Composer password before %j',
+    (end) => {
+      const line = 'composer config http-basic.repo.test user ' + letters(3) + end;
+      expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+    },
+  );
+
+  it.each([
+    'bearer.repo.test --global ',
+    'http-basic.repo.test --global user ',
+    'http-basic.repo.test user -g ',
+  ])('skips Composer options after the key in %s', (args) => {
+    const line = 'composer config ' + args + secret();
+    expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+  });
+
+  it.each(['Authorization: Bearer ', 'Authorization: Basic ', 'X-Api-Key: ', 'Private-Token: '])(
+    'withholds a short Composer custom header credential in %s',
+    (header) => {
+      const line =
+        'composer config custom-headers.repo.test "X-Client: app" "' + header + letters(2) + '"';
+      expect(redactCredentialText(line)).toBe(CREDENTIAL_WITHHELD);
+    },
+  );
+
+  it.each([
+    'composer config http-basic.repo.test --global user',
+    'composer config http-basic.repo.test user --global',
+    'composer config bearer.repo.test --global',
+    'composer config custom-headers.repo.test "Accept: application/vnd.github.v3+json"',
+    'composer config custom-headers.repo.test "User-Agent: Composer/2.7"',
+    'composer config custom-headers.repo.test "Authorization: Bearer ${TOKEN_V2}"',
+    'composer config custom-headers.repo.test "X-Api-Key: ${API_KEY_V2}"',
+    'Run composer config http-basic.repo.example.org to set the login',
+    'composer config github-oauth.github.com and then install',
+    'composer config --global http-basic.repo.test',
+    'composer config bearer.repo.test "$TOKEN"',
+    'composer config --global github-oauth.github.com ' + '<token>',
+    'composer config custom-headers.repo.test "X-Client: app" "X-Token: $TOKEN"',
+    'composer config bitbucket-oauth.repo.test "$KEY" "$SECRET"',
+    'composer config platform.php 8.3',
+  ])('leaves Composer reads, placeholders and unrelated settings alone: %s', (line) => {
+    expect(redactCredentialText(line)).toBe(line);
+  });
+
   it.each([
     ['token-like URL userinfo', (v: string) => `https://${v}@example.com/mcp`, 'credential URL'],
     [

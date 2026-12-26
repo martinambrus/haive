@@ -41,7 +41,8 @@ import {
 import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
-import { ensureAppServing, type ServingRuntime } from './_app-runtime.js';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
   ensureDdevPlaywrightBrowsers,
   killStalePlaywrightRuns,
@@ -750,7 +751,7 @@ export function parseRuntimeSmokeOutput(raw: string): {
   errorExcerpt: string;
 } {
   const text = raw ?? '';
-  const marked = text.match(new RegExp(`${SMOKE_STATUS_MARKER}(\\d{3})`));
+  const marked = text.match(new RegExp(`${SMOKE_STATUS_MARKER}(\\d{3}|0\\b)`));
   const lineCodes = [...text.matchAll(/HTTP\/\d(?:\.\d)?\s+(\d{3})/g)].map((m) => Number(m[1]));
   const httpStatus = marked
     ? Number(marked[1])
@@ -758,8 +759,10 @@ export function parseRuntimeSmokeOutput(raw: string): {
       ? lineCodes[lineCodes.length - 1]!
       : null;
   // Drop the sentinel from the human-facing excerpt so it shows the page, not our marker.
-  const cleaned = text.replace(new RegExp(`\\s*${SMOKE_STATUS_MARKER}\\d{3}\\s*$`), '');
+  const cleaned = text.replace(new RegExp(`\\s*${SMOKE_STATUS_MARKER}(?:\\d{3}|0)\\s*$`), '');
   const errorExcerpt = cleaned.trim().slice(-1500);
+  // curl writes 000 when no HTTP response arrived, even on a connection failure.
+  if (httpStatus === 0) return { ran: true, passed: false, httpStatus: null, errorExcerpt };
   if (
     httpStatus === null &&
     /command not found|executable file not found|not installed|:\s*not found/i.test(text)
@@ -805,9 +808,18 @@ export async function runRuntimeSmoke(
     rt = await ensureAppServing(ctx);
   } catch (err) {
     if (err instanceof TaskCancelledError) throw err;
+    if (err instanceof AppDidNotAnswerError) {
+      return {
+        ran: true,
+        passed: false,
+        httpStatus: null,
+        url: null,
+        errorExcerpt: safeErrorMessage(err),
+      };
+    }
     if (opts.failOnDdevBootError) throw ddevBootError(err);
     ctx.logger.warn({ err }, 'runtime smoke could not start the app — recording as not probed');
-    return notProbed(null, `Runtime smoke could not run: ${(err as Error).message}`);
+    return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
   }
 
   try {
@@ -834,7 +846,7 @@ export async function runRuntimeSmoke(
     return { ...parsed, url: rt.url };
   } catch (err) {
     ctx.logger.warn({ err }, 'runtime smoke could not run — recording as not probed');
-    return notProbed(null, `Runtime smoke could not run: ${(err as Error).message}`);
+    return notProbed(null, `Runtime smoke could not run: ${safeErrorMessage(err)}`);
   }
 }
 
@@ -1138,7 +1150,9 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
         ...(phpLint ? [slotFact('php lint', phpLint)] : []),
         slotFact('typecheck', typecheck, 'typecheck'),
         runtimeSmoke.ran
-          ? `runtime smoke: ${runtimeSmoke.url} answered ${runtimeSmoke.httpStatus ?? 'nothing'}`
+          ? runtimeSmoke.httpStatus === null
+            ? 'runtime smoke: the app did not answer'
+            : `runtime smoke: ${runtimeSmoke.url} answered ${runtimeSmoke.httpStatus}`
           : 'runtime smoke: no servable runtime',
       ].join('; '),
     });

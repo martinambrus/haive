@@ -50,11 +50,9 @@ import {
 import {
   agentRuntimeForAdmission,
   browserChoice,
+  ensureAgentDesktop,
   prepareAgentBrowser,
 } from './_browser-runtime.js';
-import { ensureAppServing } from './_app-runtime.js';
-import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
-import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
 
 interface ImplementDetect {
   implCheckLines?: string[];
@@ -508,9 +506,7 @@ export const phase2ImplementStep: StepDefinition<ImplementDetect, ImplementApply
       try {
         if (!(await prepareAgentBrowser(ctx, d))) return;
         await ctx.emitProgress('Bringing up the app browser so the fix can be verified…');
-        const runtime = await ensureAppServing(ctx);
-        if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
-        else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+        await ensureAgentDesktop(ctx);
       } catch (err) {
         if (err instanceof TaskCancelledError) throw err;
         ctx.logger.warn({ err }, 'fix-round browser desktop bring-up failed (non-fatal)');

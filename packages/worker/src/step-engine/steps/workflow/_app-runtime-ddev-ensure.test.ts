@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -34,7 +36,7 @@ import { checkDdevBuildInputs } from '../../../sandbox/ddev-build-guard.js';
 import { checkDdevNginxIncludes } from '../../../sandbox/ddev-nginx-include-guard.js';
 import { checkDdevWebEntrypoints } from '../../../sandbox/ddev-entrypoint-guard.js';
 import { AdvisedStepError, TaskCancelledError } from '../../step-definition.js';
-import { ensureAppServing, ensureDdevWithProgress } from './_app-runtime.js';
+import { ensureAppServing, ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
 
 const SUBPATH = 'haive-test-user/haive-test-repo';
 const HANDLE = { container: 'haive-ddev-ensured', projectDir: `/repos/${SUBPATH}` };
@@ -149,6 +151,42 @@ describe('ensureDdevWithProgress', () => {
       expect.objectContaining({ signal: stop.signal }),
     );
   });
+
+  it('keeps DDEV progress live after a huge cursor-forward count', async () => {
+    vi.useFakeTimers();
+    try {
+      const emitProgress = vi.fn(async () => {});
+      await withDdevProgress({ emitProgress }, 'Starting', async (onLine) => {
+        onLine('\x1b[999999999C ready');
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(emitProgress.mock.calls).toEqual([['Starting 3s — ready']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['\u001b[33m', '\u001b[2K'])(
+    'redacts DDEV output and command labels after stripping %j',
+    async (escape) => {
+      vi.useFakeTimers();
+      try {
+        const emitProgress = vi.fn(async () => {});
+        const secret = randomBytes(24).toString('hex');
+        // Cutting the quoted assignment first loses the closing quote.
+        const line = 'x'.repeat(114) + ' ' + escape + 'TOKEN\u001b[0m="' + secret + '"';
+        await withDdevProgress({ emitProgress }, line, async (onLine) => {
+          onLine(line);
+          await vi.advanceTimersByTimeAsync(2500);
+        });
+        expect(emitProgress.mock.calls).toEqual([
+          [CREDENTIAL_WITHHELD + ' 3s — ' + CREDENTIAL_WITHHELD],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   // Haive's own phase lines travel on a sink of their own, so DDEV's output cannot overwrite them.
   it('writes a phase line at once and keeps it ahead of the DDEV output', async () => {

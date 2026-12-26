@@ -33,6 +33,9 @@ const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
+// Each flag has only one possible split, including long flags and the -- separator.
+const COMPOSER_AUTH =
+  /\bcomposer(?:\.phar)?[ \t]+config[ \t]+(?:-[\w-]+[ \t]+)*["']?(http-basic|bearer|gitlab-token|github-oauth|bitbucket-oauth|gitlab-oauth|forgejo-token|custom-headers)\.[^\s"']+["']?(?=[ \t])/gi;
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
@@ -74,6 +77,91 @@ function hasLiteralAssignment(
   return false;
 }
 
+function hasComposerHeaderCredential(name: string, value: string): boolean {
+  const authorization = /^authorization$/i.test(name);
+  if (authorization) value = value.replace(/^(?:bearer|basic|token)[ \t]+/i, '');
+  if (!value || placeholder(value)) return false;
+  if (authorization || /-(?:token|key)$/i.test(name)) return true;
+  // A media type or product/version can pass the length and digit heuristic.
+  if (/^(?:accept|user-agent)$/i.test(name) && /^[\w.+*-]+\/[\w.+*-]+$/.test(value)) return false;
+  return secretLooking(value);
+}
+
+// One shell word: quoted and bare fragments joined, with backslash escapes. Each alternative
+// starts with a different character, so a word has only one parse. The blanks before it are
+// skipped by hand, so the pattern is only ever tried at the word's first character.
+const SHELL_WORD = /(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|])+/y;
+
+// `$NAME` names a variable only where the shell expands it: bare or inside double quotes.
+// An escaped or single-quoted dollar sign is part of a literal value.
+function shellPlaceholder(raw: string, word: string): boolean {
+  if (word.startsWith('$') && !/^"?\$/.test(raw)) return false;
+  return placeholder(word);
+}
+
+// A single pass by hand: a pattern tried at every position reads as polynomial to CodeQL.
+// A backslash keeps the next character, inside double quotes as well as outside.
+function unquoteShellWord(word: string): string {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < word.length; i++) {
+    const c = word[i]!;
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      else out += c;
+    } else if (c === '\\') {
+      out += word[++i] ?? '';
+    } else if (c === quote) {
+      quote = '';
+    } else if (!quote && (c === '"' || c === "'")) {
+      quote = c;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+function hasComposerAuth(text: string): boolean {
+  for (const match of text.matchAll(COMPOSER_AUTH)) {
+    const key = match[1]!.toLowerCase();
+    // Consume only consecutive arguments. A quoted user or header may contain spaces.
+    const arg = new RegExp(SHELL_WORD);
+    let end = match.index + match[0].length;
+    const pair = key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth';
+    const headers = key === 'custom-headers';
+    const limit = headers ? Infinity : pair ? 2 : 1;
+    let position = 0;
+    while (position < limit) {
+      let start = end;
+      while (text[start] === ' ' || text[start] === '\t') start++;
+      if (start === end) break;
+      arg.lastIndex = start;
+      const next = arg.exec(text);
+      if (!next) break;
+      end = arg.lastIndex;
+      const raw = next[0];
+      const word = unquoteShellWord(raw);
+      if (word.startsWith('-')) continue;
+      if (headers) {
+        const colon = word.indexOf(':');
+        if (colon < 0) break;
+        if (hasComposerHeaderCredential(word.slice(0, colon).trim(), word.slice(colon + 1).trim()))
+          return true;
+        continue;
+      }
+      // HTTP basic's first argument is just a username. Bitbucket takes a key and
+      // secret, and GitLab accepts either a token alone or a user and token.
+      position++;
+      if (key === 'http-basic' && position === 1) continue;
+      if (!word || shellPlaceholder(raw, word)) continue;
+      // Short passwords count at a command boundary. Prose continues with more words.
+      if (secretLooking(word) || /^[ \t]*(?:$|[;&|\\#-])/.test(text.slice(end))) return true;
+    }
+  }
+  return false;
+}
+
 function hasAuthHeader(text: string): boolean {
   for (const match of text.matchAll(AUTH_HEADER))
     if (!placeholder(match[1]!) && secretLooking(match[1]!)) return true;
@@ -106,7 +194,7 @@ export function visitCredentials(
       kind = 'credential assignment';
     else if (hasLiteralAssignment(text, ENV_PREFIX, 2, CREDENTIAL_NAME, secretLooking))
       kind = 'credential assignment';
-    else if (hasAuthHeader(text)) kind = 'credential assignment';
+    else if (hasAuthHeader(text) || hasComposerAuth(text)) kind = 'credential assignment';
     else if (text.includes('://')) {
       const url = CREDENTIAL_URL.exec(text);
       if (url && !placeholder(url[1]!)) kind = 'credential URL';

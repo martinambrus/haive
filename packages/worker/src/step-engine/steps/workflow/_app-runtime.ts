@@ -5,6 +5,7 @@ import { splitRepoSubpath, workspaceAnchor } from '../../../repo/worktree-paths.
 import { eq } from 'drizzle-orm';
 import {
   logger,
+  stripAnsi,
   ideRunnerName,
   CONFIG_KEYS,
   configService,
@@ -31,7 +32,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import { rethrowRelaunchFailure, scrubAppOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
 import { checkDdevHealthcheckConfig } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -98,10 +99,8 @@ interface RuntimeSpec {
   workspace: string | null;
 }
 
-// ESC-built (not a literal control char) so it doesn't trip no-control-regex.
-const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, '');
+function progressText(s: string): string {
+  return redactCredentialText(stripAnsi(s).trim());
 }
 
 /** The project's `.ddev/config.yaml`, split for the anchored walk. The workspace is a WORKTREE — the
@@ -208,7 +207,9 @@ export function admissionKindFromRuntimeMode(mode: RuntimeMode): 'ddev' | 'app' 
  *  worker job. DDEV: boots the runner (ensureDdevStarted throws on failure) and
  *  resolves the live primary_url. app-runner: brings the container back AND
  *  relaunches the dev server when a cold restart killed it (the container alone
- *  does not restart the process). host: best-effort URL only (no relaunch). */
+ *  does not restart the process). A silent relaunch is a boot failure, so callers
+ *  cannot fall back to a recorded URL. An HTTP error still answers and must reach
+ *  the runtime smoke for its own verdict. host: best-effort URL only (no relaunch). */
 export async function ensureAppServing(ctx: AppRuntimeCtx): Promise<ServingRuntime> {
   try {
     const runtime = await ensureAppServingInner(ctx);
@@ -249,8 +250,7 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
       spec.port ?? undefined,
       { signal: ctx.signal },
     );
-    await relaunchAppIfDown(ctx, handle, spec);
-    ctx.throwIfCancelled?.(); // see the ddev branch: don't resurrect a Stopped step
+    await ensureAppRunnerServing(ctx, handle, spec);
     const url = spec.knownUrl ?? (spec.port ? `http://localhost:${spec.port}` : 'http://localhost');
     return { mode: 'app-runner', url, handle, port: spec.port };
   }
@@ -260,6 +260,27 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   }
 
   return { mode: 'none', url: null };
+}
+
+// The runner can still host the agent's desktop when its app is broken.
+export class AppDidNotAnswerError extends Error {
+  constructor(readonly handle: AppRunnerHandle) {
+    super('The app did not answer after relaunch.');
+    this.name = 'AppDidNotAnswerError';
+  }
+}
+
+/** The access panels and Gate 2 need a responding app, even for an HTTP error page. */
+export async function ensureAppRunnerServing(
+  ctx: RelaunchCtx,
+  handle: AppRunnerHandle,
+  app: RecordedApp,
+): Promise<void> {
+  const answered = await relaunchAppIfDown(ctx, handle, app, { anyStatus: true }).catch(
+    (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir),
+  );
+  throwIfStopped(ctx);
+  if (!answered) throw new AppDidNotAnswerError(handle);
 }
 
 /** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)
@@ -320,7 +341,7 @@ async function relaunch(
   await ctx.emitProgress?.('Relaunching the app inside the runner…');
   if (ctx.launchStillWanted && !(await ctx.launchStillWanted())) return true;
   throwIfStopped(ctx);
-  const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port);
+  const { healthy, logTail } = await launchAppInRunner(handle, bootCommand, port, probe);
   if (!healthy) {
     ctx.logger.warn(
       { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
@@ -345,8 +366,9 @@ export async function withDdevProgress<T>(
   opts: { initialLine?: string } = {},
 ): Promise<T> {
   const startedAt = Date.now();
-  let lastLine = opts.initialLine ?? '';
-  let headline = label;
+  let lastLine = progressText(opts.initialLine ?? '');
+  // A migration label can include the command itself.
+  let headline = progressText(label);
   let hasOutput = false;
   const write = () => {
     const secs = Math.round((Date.now() - startedAt) / 1000);
@@ -359,7 +381,7 @@ export async function withDdevProgress<T>(
   try {
     return await run(
       (line) => {
-        const clean = stripAnsi(line).trim();
+        const clean = progressText(line);
         if (clean) {
           hasOutput = true;
           lastLine = clean.slice(0, 140);
@@ -368,7 +390,7 @@ export async function withDdevProgress<T>(
       // A phase line becomes the headline, so later output cannot overwrite it.
       (line) => {
         hasOutput = true;
-        headline = stripAnsi(line).trim();
+        headline = progressText(line);
         lastLine = '';
         write();
       },

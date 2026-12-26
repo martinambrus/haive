@@ -1,4 +1,6 @@
-import { stripAnsi } from '@haive/shared';
+import { ConfigUnavailableError, stripAnsi } from '@haive/shared';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import {
   boundQueryError,
@@ -95,6 +97,25 @@ function bytePrefix(text: string, bytes: number): string {
     end += char.length;
   }
   return text.slice(0, end);
+}
+
+/** Errors that say "not now" instead of "the app does not boot": the job fails and the panels
+ *  keep asking. */
+export function isNotABootFailure(err: unknown): boolean {
+  return (
+    err instanceof CheckoutUnavailableError ||
+    err instanceof ConfigUnavailableError ||
+    err instanceof TaskCancelledError ||
+    (err as { retryable?: unknown } | null)?.retryable === true ||
+    boundQueryError(err) !== undefined
+  );
+}
+
+// A replacement job persists the thrown message itself. Keep typed deferrals intact,
+// but never send a command echo or raw stderr to its logs or the waiting panels.
+export function rethrowRelaunchFailure(err: unknown, projectDir: string): never {
+  if (isNotABootFailure(err)) throw err;
+  throw new Error(bootFailureReason(err, ACCESS_FAILURE_REASON_MAX, projectDir));
 }
 
 /** One line for the access panels, with no credential or host path in it. */

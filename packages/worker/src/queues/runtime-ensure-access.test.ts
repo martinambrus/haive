@@ -7,6 +7,8 @@ import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 // part of the bring-up fails. Docker, the database and the runners are stubbed.
 const h = vi.hoisted(() => ({
   ensure: vi.fn(),
+  install: vi.fn(),
+  launch: vi.fn(),
   warn: vi.fn(),
   children: [] as unknown[][],
   bootWarn: vi.fn(),
@@ -67,9 +69,30 @@ vi.mock('../sandbox/ddev-runner.js', async (original) => ({
 }));
 vi.mock('../sandbox/app-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/app-runner.js')>()),
+  ensureAppRunnerStarted: async () => ({ container: 'app', projectDir: '/repos/u/r' }),
+  isInstalledInRunner: async () => false,
+  waitForPortInRunner: async () => false,
+  installInRunner: h.install,
+  launchAppInRunner: h.launch,
   startBrowserDesktop: h.appDesktop,
   appRunnerAccessUrls: h.appUrls,
   appRunnerExec: h.appExec,
+}));
+vi.mock('../step-engine/steps/workflow/_task-meta.js', async (original) => ({
+  ...(await original<typeof import('../step-engine/steps/workflow/_task-meta.js')>()),
+  resolveDdevWorkspace: async () => ({ workspace: '/nonexistent', repoSubpath: 'u/r' }),
+  loadAppBootOutput: async () => ({
+    booted: true,
+    containerized: true,
+    runtimeContainer: 'app',
+    port: 3000,
+    installCommand: 'npm ci',
+    bootCommand: 'npm run dev',
+  }),
+}));
+vi.mock('../step-engine/steps/env-replicate/_shared.js', async (original) => ({
+  ...(await original<typeof import('../step-engine/steps/env-replicate/_shared.js')>()),
+  getTaskEnvTemplate: async () => ({ imageTag: 'img:tag' }),
 }));
 import {
   BOOT_FAILURE_REASON_MAX,
@@ -193,6 +216,43 @@ describe('an app that fails to boot', () => {
     h.ensure.mockRejectedValue(err);
     return (await ensureRuntimeForTask('task', { needsDesktop })).bootFailure!.message;
   };
+
+  describe('a recorded app in a replacement runner', () => {
+    beforeEach(async () => {
+      const runtime = await vi.importActual<
+        typeof import('../step-engine/steps/workflow/_app-runtime.js')
+      >('../step-engine/steps/workflow/_app-runtime.js');
+      h.ensure.mockImplementationOnce(runtime.ensureAppServing);
+      h.install.mockResolvedValue({ exitCode: 0, output: '' });
+      h.launch.mockResolvedValue({ healthy: false, logTail: '' });
+    });
+
+    it.each(['install', 'launch'] as const)('keeps project files in %s errors', async (phase) => {
+      h[phase].mockRejectedValueOnce(
+        Object.assign(new Error('exec failed'), {
+          stderr: 'open /repos/u/r/src/main.js:7 from /host/private',
+        }),
+      );
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
+    });
+
+    it('keeps retryable relaunch failures pending', async () => {
+      const error = new RunnerProbeError('app', new Error('no daemon'));
+      h.launch.mockRejectedValueOnce(error);
+      await expect(ensureRuntimeForTask('task')).rejects.toBe(error);
+    });
+
+    it.each([true, false])(
+      'reports no URL when the app never answers (desktop %s)',
+      async (needsDesktop) => {
+        const result = await ensureRuntimeForTask('task', { needsDesktop });
+        expect(h.launch).toHaveBeenCalledOnce();
+        expect(result).toEqual(failure(expect.stringContaining('did not answer')));
+        expect(h.appDesktop).not.toHaveBeenCalled();
+        expect(h.appUrls).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   it('is a finished result with the reason, and is logged', async () => {
     const err = new Error('the dev server exited with code 1\nsecond line');

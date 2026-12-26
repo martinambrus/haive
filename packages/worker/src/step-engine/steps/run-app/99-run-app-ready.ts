@@ -107,9 +107,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     id: '99-run-app-ready',
     workflowType: 'run_app',
     index: 1,
-    title: 'App is running',
+    title: 'App session',
     description:
-      'The app is up. Browse or test it via the in-app VNC or your own browser, edit it from the Terminal tab, then finish to optionally commit your edits and tear everything down.',
+      'Check the app in the browser or edit it from the Terminal tab. Finish to optionally commit your edits and tear down the environment.',
     requiresCli: false,
   },
 
@@ -378,7 +378,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       });
     }
     return {
-      title: 'App is running',
+      title: 'App session',
       description: lines.join('\n'),
       fields,
       submitLabel: 'Finish and tear down',

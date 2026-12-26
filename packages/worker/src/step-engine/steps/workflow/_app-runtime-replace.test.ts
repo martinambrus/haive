@@ -47,7 +47,7 @@ const h = vi.hoisted(() => {
       if (state.installFails) throw exit(1);
       return out('added 1 package');
     }
-    if (command.startsWith('tail')) return out();
+    if (command.startsWith('cat /tmp/haive-app.log')) return out();
     throw new Error(`fake docker: unhandled ${command}`);
   };
   const docker = async (_file: string, args: string[]) => {

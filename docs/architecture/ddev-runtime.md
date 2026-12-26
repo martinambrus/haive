@@ -90,7 +90,10 @@ ports docker was asked to publish (`HostConfig.PortBindings`): any port while ac
 the app port while it is on, replaces the runner, and unreadable bindings are a retryable probe
 error that changes nothing. A replaced runner has no dev server, so a caller that expects a running
 app relaunches it (`relaunchAppIfDown`: `ensureAppServing` and the gate 2 panel). The relaunch
-first runs the install command 01a recorded, unless that runner already ran it (a marker in the
+treats any HTTP status as an answer for those callers, so a smoke can still report an error page.
+If the port stays silent, the ensure throws before returning a URL. The panels get `bootFailure`
+and Gate 2 marks the browser unavailable. A Stop still takes precedence.
+The relaunch first runs the install command 01a recorded, unless that runner already ran it (a marker in the
 runner's own filesystem), since an install outside the repository volume goes with its container.
 An app runner takes one operation at a time (`withAppRunnerTurn`), so no replacement lands between
 an install and its launch. Neither the wait for a turn nor the install takes the Stop signal, so

@@ -6,6 +6,18 @@ const ANSI_OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_NF = /\x1b[\x20-\x2f]+[\x30-\x7e]/g;
 const ANSI_SHORT = /\x1b[^[\]]/g;
 const ANSI_CUF = /\x1b\[(\d*)C/g;
+const MAX_CURSOR_SPACES = 1000;
+
+// Cursor counts come from untrusted process output. Bound both a single move
+// and the extra space a run of moves can add to one string.
+function expandCursorMoves(str: string, limit = MAX_CURSOR_SPACES): string {
+  let remaining = limit;
+  return str.replace(ANSI_CUF, (escape, n) => {
+    const count = Math.min(Number(n || 1), limit, escape.length + remaining);
+    remaining -= Math.max(0, count - escape.length);
+    return ' '.repeat(count);
+  });
+}
 
 /** An escape sequence the text ends in the middle of: a bare ESC, a CSI without its final byte,
  *  an OSC without its terminator or a charset designation cut before its final byte (`ESC (` of
@@ -13,8 +25,7 @@ const ANSI_CUF = /\x1b\[(\d*)C/g;
 export const INCOMPLETE_ANSI_ESCAPE = /\x1b(?:\[[\x20-\x3f]*|\][^\x07\x1b]*\x1b?|[\x20-\x2f]+)?$/;
 
 export function stripAnsi(str: string): string {
-  return str
-    .replace(ANSI_CUF, (_, n) => ' '.repeat(parseInt(n || '1', 10)))
+  return expandCursorMoves(str)
     .replace(ANSI_CSI, '')
     .replace(ANSI_OSC, '')
     .replace(ANSI_NF, '')
@@ -23,8 +34,7 @@ export function stripAnsi(str: string): string {
 }
 
 export function ansiToSpaces(str: string): string {
-  return str
-    .replace(ANSI_CUF, (_, n) => ' '.repeat(parseInt(n || '1', 10)))
+  return expandCursorMoves(str, 1)
     .replace(ANSI_CSI, ' ')
     .replace(ANSI_OSC, ' ')
     .replace(ANSI_NF, ' ')

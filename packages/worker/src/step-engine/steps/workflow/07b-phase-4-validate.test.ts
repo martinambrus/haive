@@ -1,3 +1,5 @@
+import { silentAppFailure, silentHandle } from '../../../../test/support/silent-app.js';
+import * as appRunner from '../../../sandbox/app-runner.js';
 import * as previous from '../onboarding/_helpers.js';
 import { noEvents } from '../../../../test/support/empty-select.js';
 import { preReportGate } from '../_pre-report-gate.js';
@@ -749,6 +751,17 @@ describe('phase4ValidateStep browser bring-up', () => {
     }
     expect(m.ensureAppServing).not.toHaveBeenCalled();
     expect(detected.browserTesting).toBe(false);
+  });
+
+  it('starts the desktop for the agent even when the app is silent', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
+    const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
+    try {
+      await prepare();
+      expect(desktop).toHaveBeenCalledWith(silentHandle);
+    } finally {
+      desktop.mockRestore();
+    }
   });
 
   it('lets a cancel from the app ensure out as that same cancel, whatever its message', async () => {

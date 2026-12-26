@@ -9,12 +9,11 @@ import {
   ACCESS_FAILURE_REASON_MAX,
   BOOT_FAILURE_REASON_MAX,
   bootFailureReason,
+  isNotABootFailure,
   serializeBootError,
 } from '../sandbox/boot-failure.js';
 export { BOOT_FAILURE_REASON_MAX, bootFailureReason } from '../sandbox/boot-failure.js';
-import { boundQueryError } from '@haive/shared/logger';
 import {
-  ConfigUnavailableError,
   QUEUE_NAMES,
   RUNTIME_ENSURE_JOB_NAMES,
   logger,
@@ -46,7 +45,6 @@ import {
   appRunnerExec,
 } from '../sandbox/app-runner.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
-import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
 // Access panels and rebuilds only need the app. For VNC the api enqueues a job
@@ -146,18 +144,6 @@ async function resolveServingRuntime(
 ): Promise<ServingRuntime | null> {
   const ctx = await runtimeContext(taskId, emitProgress);
   return ctx ? ensureAppServing(ctx) : null;
-}
-
-/** Errors that say "not now" instead of "the app does not boot": the job fails and the panels
- *  keep asking. */
-function isNotABootFailure(err: unknown): boolean {
-  return (
-    err instanceof CheckoutUnavailableError ||
-    err instanceof ConfigUnavailableError ||
-    err instanceof TaskCancelledError ||
-    (err as { retryable?: unknown } | null)?.retryable === true ||
-    boundQueryError(err) !== undefined
-  );
 }
 
 /** A boot that threw is answered, not failed: BullMQ would hand the api only a message string.

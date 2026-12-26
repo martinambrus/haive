@@ -6,7 +6,13 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { loadAppBootOutput, resolveDdevWorkspace } from './_task-meta.js';
 import { ddevUrlFromConfigText } from '../_ddev-config.js';
-import { ddevPrimaryUrl, runnerHandleForTask } from '../../../sandbox/ddev-runner.js';
+import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
+import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
+import {
+  ddevPrimaryUrl,
+  runnerHandleForTask,
+  startBrowserDesktop,
+} from '../../../sandbox/ddev-runner.js';
 
 /** Per-task browser-test runtime resolved WITHOUT bringing anything up: whether
  *  browser testing is available, whether the app runs in the per-task DDEV runner
@@ -61,6 +67,22 @@ export async function agentRuntimeForAdmission(ctx: BrowserContext, browserPass 
 export async function prepareAgentBrowser(ctx: StepContext, detected: { browserTesting: boolean }) {
   detected.browserTesting &&= (await browserChoice(ctx)).browserTesting;
   return detected.browserTesting && ctx.runtimeAdmitted !== false;
+}
+
+// The tester and fixer need the runner's desktop even when the app is broken.
+// Only return a serving runtime when navigation and login can actually run.
+export async function ensureAgentDesktop(ctx: StepContext) {
+  let runtime: ServingRuntime;
+  try {
+    runtime = await ensureAppServing(ctx);
+  } catch (err) {
+    if (!(err instanceof AppDidNotAnswerError)) throw err;
+    await startAppBrowserDesktop(err.handle);
+    return null;
+  }
+  if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
+  else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+  return runtime;
 }
 
 export interface BrowserSetupUrls {
