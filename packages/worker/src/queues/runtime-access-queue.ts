@@ -8,10 +8,12 @@ import {
   appRunnerName,
   ddevRunnerName,
   logger,
+  type RunnerReplacement,
   type RuntimeAccessPayload,
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
+import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
@@ -42,9 +44,10 @@ import { safeProcessor } from './safe-processor.js';
 
 // A runner's published ports are fixed when it is created, so switching browser access off changes
 // nothing for a running one until something replaces or removes it. This takes each runner still
-// publishing once nothing uses it, replacing it for a task between two steps and removing it
-// otherwise: the api asks for a check after a save that switches access off, and the runtime reaper
-// asks again every pass, so a busy runner is taken later.
+// publishing once nothing uses it, replacing it for a task between two steps (and a DDEV one that a
+// database save still needs) and removing it otherwise: the api asks for a check after a save that
+// switches access off, and the runtime reaper asks again every pass, so a busy runner is taken
+// later.
 
 const log = logger.child({ module: 'runtime-access' });
 
@@ -141,6 +144,23 @@ function isAdvancing(task: {
   return task.status === 'running' || task.status === 'queued';
 }
 
+/** Whether the task still needs a DDEV runner. Its database save, at the end, exports from the
+ *  running runner and never boots one, so a task parked for a person with that save ahead does. */
+async function wantsDdevRunner(
+  db: Database,
+  taskId: string,
+  task: Parameters<typeof isAdvancing>[0],
+): Promise<boolean> {
+  if (isAdvancing(task)) return true;
+  if (task.pausedAt || task.budgetParkedAt || task.deadAt) return false;
+  if (task.status !== 'waiting_user' && task.status !== 'waiting_pr') return false;
+  const save = await db.query.taskDatabaseStates.findFirst({
+    where: eq(schema.taskDatabaseStates.taskId, taskId),
+    columns: { outcome: true },
+  });
+  return !save || save.outcome === 'pending';
+}
+
 function readTaskState(db: Database, taskId: string) {
   return db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
@@ -161,6 +181,16 @@ async function runnersFree(db: Database, taskId: string, since?: Date): Promise<
     });
     if (step) return false;
   }
+  // 11g exports from the running runner, so nothing takes it from under the save form.
+  const saving = await db.query.taskSteps.findFirst({
+    where: and(
+      eq(schema.taskSteps.taskId, taskId),
+      eq(schema.taskSteps.stepId, DATABASE_SAVE_STEP_ID),
+      eq(schema.taskSteps.status, 'waiting_form'),
+    ),
+    columns: { id: true },
+  });
+  if (saving) return false;
   if (since) {
     const ran = await db.query.cliInvocations.findFirst({
       where: and(
@@ -199,23 +229,37 @@ function whileFree(
   };
 }
 
+/** The app 01a booted in a runner of its own, if it did. */
+async function bootedApp(db: Database, taskId: string) {
+  const boot = await loadAppBootOutput(db, taskId);
+  return boot?.booted && boot.containerized ? boot : null;
+}
+
+/** What boots an app runner again, read while it still exists. */
+async function appRunnerSpec(
+  db: Database,
+  taskId: string,
+): Promise<NonNullable<RunnerReplacement['app']>> {
+  const name = appRunnerName(taskId);
+  const { repoSubpath, imageTag } = await readRunnerSpec(name);
+  if (!repoSubpath) throw new Error(`App runner ${name} records no workspace`);
+  const published = (await publishedContainerPorts(name))[0]?.split('/')[0];
+  const port = (await bootedApp(db, taskId))?.port ?? (Number(published) || undefined);
+  return { repoSubpath, imageTag, port };
+}
+
 /** The same image on the same workspace, then the app 01a booted started again. */
 async function replaceAppRunner(
   db: Database,
   taskId: string,
+  { repoSubpath, imageTag, port }: NonNullable<RunnerReplacement['app']>,
   removalGuard: RemovalGuard,
   kept: () => boolean,
 ): Promise<void> {
-  const name = appRunnerName(taskId);
-  const { repoSubpath, imageTag } = await readRunnerSpec(name);
-  if (!repoSubpath) throw new Error(`App runner ${name} records no workspace`);
-  const boot = await loadAppBootOutput(db, taskId);
-  const app = boot?.booted && boot.containerized ? boot : null;
-  const published = (await publishedContainerPorts(name))[0]?.split('/')[0];
-  const port = app?.port ?? (Number(published) || undefined);
   const handle = await ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, {
     removalGuard,
   });
+  const app = await bootedApp(db, taskId);
   // A kept runner still runs its app, or whatever took it is starting one.
   if (app && !kept()) {
     // No step's Stop signal reaches here, and the install takes minutes.
@@ -243,10 +287,10 @@ async function ddevWorkspace(taskId: string): Promise<string> {
 async function replaceDdevRunner(
   db: Database,
   taskId: string,
+  repoSubpath: string,
   removalGuard: RemovalGuard,
   finishing: boolean,
 ): Promise<void> {
-  const repoSubpath = await ddevWorkspace(taskId);
   const handle = await ensureDdevWithProgress({ taskId, db }, repoSubpath, { removalGuard });
   if (finishing) await restoreEmptyDdevDatabase(handle, taskId);
 }
@@ -265,54 +309,71 @@ export type RunnerAccessOutcome =
   'allowed' | 'nothing' | 'busy' | 'deferred' | 'replaced' | 'removed';
 
 export interface RunnerAccessOptions {
-  /** A redelivered job: finish the replacement it had begun, whatever is published now. */
-  replacing?: boolean;
-  /** Runs right before a runner is removed. */
-  onRemoval?: () => Promise<unknown>;
+  /** A redelivered job: boot again what it was replacing, whatever is left of it. */
+  replacing?: RunnerReplacement;
+  /** Runs right before a runner is removed, with what boots its replacement. */
+  onRemoval?: (plan: RunnerReplacement) => Promise<unknown>;
 }
 
 export async function reconcileRunnerAccess(
   taskId: string,
-  { replacing = false, onRemoval }: RunnerAccessOptions = {},
+  { replacing, onRemoval }: RunnerAccessOptions = {},
 ): Promise<RunnerAccessOutcome> {
   const allowed = await resolveTaskDirectAccess(taskId);
   if (!replacing && allowed) return 'allowed';
   const db = getDb();
-  const task = await db.query.tasks.findFirst({
+  const owner = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: {
-      repositoryId: true,
-      status: true,
-      pausedAt: true,
-      budgetParkedAt: true,
-      deadAt: true,
-    },
+    columns: { repositoryId: true, status: true },
   });
   // The reaper removes an ended task's runners, and a snapshot saved for one outlives its cleanup.
-  if (!task || isEnded(task.status)) return 'nothing';
-  return withInteractiveCheckout(db, task.repositoryId, async (check) => {
+  if (!owner || isEnded(owner.status)) return 'nothing';
+  return withInteractiveCheckout(db, owner.repositoryId, async (check) => {
     await check();
     const since = new Date();
-    // A new runner is booted only for a task a step is about to run on. Any other loses the runner,
-    // and its next use creates one.
+    // Read here, since the checkout can have been waited for.
+    const task = await readTaskState(db, taskId);
+    if (!task || isEnded(task.status)) return 'nothing';
+    // A runner is booted only for a task that will use it. Any other loses the runner, and its next
+    // use creates one.
     const advancing = isAdvancing(task);
-    const finishing = replacing && advancing;
-    if (replacing && !advancing) await fillEmptyDdevDatabase(taskId);
-    if (allowed && !finishing) return 'nothing';
-    const todo = finishing ? await runningRunners(taskId) : await publishingRunners(taskId);
+    const ddevWanted = await wantsDdevRunner(db, taskId, task);
+    // What an earlier delivery was replacing is booted again, gone or stopped as it may be.
+    const resume: RunnerReplacement = {
+      app: advancing ? replacing?.app : undefined,
+      ddev: ddevWanted ? replacing?.ddev : undefined,
+    };
+    const resuming = Boolean(resume.app || resume.ddev);
+    if (replacing && !advancing && !resume.ddev) await fillEmptyDdevDatabase(taskId);
+    if (allowed && !resuming) return 'nothing';
+    const publishing = allowed ? { app: false, ddev: false } : await publishingRunners(taskId);
+    const todo = {
+      app: publishing.app || Boolean(resume.app),
+      ddev: publishing.ddev || Boolean(resume.ddev),
+    };
     if (!todo.app && !todo.ddev) return 'nothing';
-    if (!finishing && !(await runnersFree(db, taskId))) return 'busy';
+    if (!resuming && !(await runnersFree(db, taskId))) return 'busy';
+    const plan: RunnerReplacement = {
+      app: todo.app && advancing ? (resume.app ?? (await appRunnerSpec(db, taskId))) : undefined,
+      ddev:
+        todo.ddev && ddevWanted
+          ? (resume.ddev ?? { repoSubpath: await ddevWorkspace(taskId) })
+          : undefined,
+    };
     let kept = false;
+    const guard = (mark?: () => Promise<unknown>) =>
+      whileFree(db, taskId, since, mark, () => (kept = true));
     // Only a replacement leaves something to finish after a restart, so only it marks the job.
-    const mark = advancing ? onRemoval : undefined;
-    const guard = whileFree(db, taskId, since, mark, () => (kept = true));
+    const mark = onRemoval && (() => onRemoval(plan));
     if (todo.app) {
-      if (advancing) await replaceAppRunner(db, taskId, guard, () => kept);
-      else if (!(await retireAppRunner(taskId, guard))) kept = true;
+      if (plan.app) await replaceAppRunner(db, taskId, plan.app, guard(mark), () => kept);
+      else if (!(await retireAppRunner(taskId, guard()))) kept = true;
     }
     if (todo.ddev) {
-      if (advancing) await replaceDdevRunner(db, taskId, guard, finishing);
-      else await retireDdevRunner(taskId, await ddevWorkspace(taskId), guard);
+      if (plan.ddev) {
+        const { repoSubpath } = plan.ddev;
+        await replaceDdevRunner(db, taskId, repoSubpath, guard(mark), Boolean(resume.ddev));
+      } else await retireDdevRunner(taskId, await ddevWorkspace(taskId), guard());
     }
     if (kept) return 'deferred';
     if (!(await resolveTaskDirectAccess(taskId))) {
@@ -321,7 +382,7 @@ export async function reconcileRunnerAccess(
         throw new Error(`A runner of task ${taskId} still publishes ports`);
     }
     await check();
-    const outcome = advancing ? 'replaced' : 'removed';
+    const outcome = plan.app || plan.ddev ? 'replaced' : 'removed';
     log.info(
       { taskId, outcome },
       'took down a runner that published ports its browser access no longer allows',
@@ -358,7 +419,7 @@ export function startRuntimeAccessWorker(
         const { taskId, replacing } = job.data;
         return runRunnerAccessJob(taskId, {
           replacing,
-          onRemoval: () => job.updateData({ taskId, replacing: true }),
+          onRemoval: (plan) => job.updateData({ taskId, replacing: plan }),
         });
       }
       throw new Error(`Unknown runtime-access job: ${job.name}`);

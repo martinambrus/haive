@@ -38,6 +38,14 @@ const h = vi.hoisted(() => {
     /** Each runner's /proc/net/tcp; a runner not listed only listens. */
     sockets: new Map<string, string>(),
     execError: null as string | null,
+    /** Runners that exist but are not running. */
+    stopped: new Set<string>(),
+    /** The task's step parked at the database save form. */
+    saveForm: undefined as Record<string, unknown> | undefined,
+    /** The task's database save decision; with none recorded it is still ahead. */
+    saveState: undefined as Record<string, unknown> | undefined,
+    /** The worker dies once the old runner is gone, before the new one exists. */
+    dies: null as Error | null,
   };
   const out = (stdout: string) => ({ stdout, stderr: '' });
   const failed = (stderr: string) => Object.assign(new Error('docker failed'), { stderr });
@@ -47,11 +55,13 @@ const h = vi.hoisted(() => {
       const name = rest[0]!;
       if (!state.runners.has(name)) throw failed(`Error: No such container: ${name}`);
       if (state.execError) throw failed(state.execError);
+      if (state.stopped.has(name)) throw failed(`container ${name} is not running`);
       return out(state.sockets.get(name) ?? '  sl  local_address rem_address   st\n');
     }
     if (verb === 'ps') {
       const name = rest[rest.indexOf('--filter') + 1]!.slice('name=^/'.length, -1);
-      return out(state.runners.has(name) ? 'running\n' : '');
+      if (!state.runners.has(name)) return out('');
+      return out(state.stopped.has(name) ? 'exited\n' : 'running\n');
     }
     if (verb === 'inspect') {
       state.inspects += 1;
@@ -105,7 +115,15 @@ vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
       tasks: { findFirst: async () => h.state.task },
-      taskSteps: { findFirst: async () => h.state.busyStep },
+      taskSteps: {
+        findFirst: async ({ where }: { where: SQL }) => {
+          const { params } = new PgDialect().sqlToQuery(where);
+          return params.includes('11g-save-database') && params.includes('waiting_form')
+            ? h.state.saveForm
+            : h.state.busyStep;
+        },
+      },
+      taskDatabaseStates: { findFirst: async () => h.state.saveState },
       cliInvocations: { findFirst: async () => h.state.ranSince },
     },
   }),
@@ -125,15 +143,27 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
   ) => {
     h.state.calls.push(['ensureAppRunnerStarted', taskId, subpath, imageTag, port]);
     if (h.state.ensureFails) throw h.state.ensureFails;
-    const runner = h.state.runners.get(appRunnerName(taskId))!;
-    // As the real ensure: a runner publishing for the other setting is removed, then recreated.
-    if (runner.bindings !== '{}') {
+    const name = appRunnerName(taskId);
+    const handle = { container: name, projectDir: `/repos/${subpath}` };
+    const old = h.state.runners.get(name);
+    // As the real ensure: a running runner that publishes what it may is kept. One that is stopped,
+    // or publishes for the other setting, is removed first, and a missing one is created.
+    if (old && old.bindings === '{}' && !h.state.stopped.has(name)) return handle;
+    if (old) {
       await h.state.meanwhile?.();
-      await opts.removalGuard!(async () => {
-        if (!h.state.keepsPort) runner.bindings = '{}';
+      const removed = await opts.removalGuard!(async () => {
+        h.state.runners.delete(name);
+        h.state.stopped.delete(name);
       });
+      if (!removed) return handle;
     }
-    return { container: appRunnerName(taskId), projectDir: `/repos/${subpath}` };
+    if (h.state.dies) throw h.state.dies;
+    h.state.runners.set(name, {
+      labels: { [RUNNER_SUBPATH_LABEL]: subpath },
+      image: imageTag,
+      bindings: old && h.state.keepsPort ? old.bindings : '{}',
+    });
+    return handle;
   },
   retireAppRunner: async (taskId: string, removalGuard: Guard) => {
     h.state.calls.push(['retireAppRunner', taskId]);
@@ -172,22 +202,33 @@ vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
   ) => {
     h.state.calls.push(['ensureDdevWithProgress', ctx.taskId, subpath]);
     if (h.state.ensureFails) throw h.state.ensureFails;
-    const runner = h.state.runners.get(ddevRunnerName(ctx.taskId))!;
-    if (runner.labels['haive.ddev.httpsport']) {
+    const name = ddevRunnerName(ctx.taskId);
+    const handle = { container: name, projectDir: `/repos/${subpath}` };
+    const old = h.state.runners.get(name);
+    if (old && !old.labels['haive.ddev.httpsport'] && !h.state.stopped.has(name)) return handle;
+    if (old) {
       await h.state.meanwhile?.();
-      await opts.removalGuard!(async () => {
-        if (h.state.keepsPort) return;
-        delete runner.labels['haive.ddev.httpsport'];
-        delete runner.labels['haive.ddev.httpport'];
+      const removed = await opts.removalGuard!(async () => {
+        h.state.runners.delete(name);
+        h.state.stopped.delete(name);
       });
+      if (!removed) return handle;
     }
-    return { container: ddevRunnerName(ctx.taskId), projectDir: `/repos/${subpath}` };
+    if (h.state.dies) throw h.state.dies;
+    h.state.runners.set(name, {
+      labels: old && h.state.keepsPort ? old.labels : { [RUNNER_SUBPATH_LABEL]: subpath },
+      image: 'ddev:1',
+      bindings: DB_ONLY,
+    });
+    return handle;
   },
 }));
 vi.mock('../step-engine/steps/workflow/_task-meta.js', () => ({
   loadAppBootOutput: async () => h.state.boot,
 }));
 
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   busyStepStatuses,
   queueRunnerAccessReconciles,
@@ -204,6 +245,9 @@ const APP = appRunnerName(TASK);
 const DDEV = ddevRunnerName(TASK);
 const PUBLISHED = JSON.stringify({ '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '' }] });
 const DB_ONLY = JSON.stringify({ '42001/tcp': [{ HostIp: '127.0.0.1', HostPort: '42001' }] });
+/** What a job records about the runner it is about to remove. */
+const APP_PLAN = { app: { repoSubpath: SUBPATH, imageTag: 'env:1', port: 3000 } };
+const DDEV_PLAN = { ddev: { repoSubpath: SUBPATH } };
 /** One /proc/net/tcp row. The local address is the runner's side; 0A listens, 01 is established. */
 const socket = (port: number, state = '01', address = '0200A8C0') =>
   `   1: ${address}:${port.toString(16).toUpperCase().padStart(4, '0')} 0300A8C0:D2F0 ${state} 0\n`;
@@ -248,6 +292,10 @@ beforeEach(() => {
   h.state.task = { repositoryId: null, status: 'running' };
   h.state.sockets.clear();
   h.state.execError = null;
+  h.state.stopped.clear();
+  h.state.saveForm = undefined;
+  h.state.saveState = undefined;
+  h.state.dies = null;
   h.state.busyStep = undefined;
   h.state.ranSince = undefined;
   h.state.meanwhile = null;
@@ -498,7 +546,7 @@ describe('a task no step is about to run on', () => {
     appRunner('{}');
     h.state.task = { repositoryId: null, status: 'failed' };
 
-    await expect(reconcileRunnerAccess(TASK, { replacing: true })).resolves.toBe('nothing');
+    await expect(reconcileRunnerAccess(TASK, { replacing: APP_PLAN })).resolves.toBe('nothing');
 
     expect(h.state.calls).toEqual([]);
     expect(h.state.runners.has(APP)).toBe(true);
@@ -508,7 +556,7 @@ describe('a task no step is about to run on', () => {
     ddevRunner(false);
     h.state.task = { repositoryId: null, status: 'failed' };
 
-    await expect(reconcileRunnerAccess(TASK, { replacing: true })).resolves.toBe('nothing');
+    await expect(reconcileRunnerAccess(TASK, { replacing: DDEV_PLAN })).resolves.toBe('nothing');
 
     expect(h.state.calls).toEqual([['restoreEmptyDdevDatabase', DDEV, TASK]]);
   });
@@ -517,7 +565,7 @@ describe('a task no step is about to run on', () => {
     appRunner();
     h.state.task = { repositoryId: null, status: 'failed' };
 
-    await expect(reconcileRunnerAccess(TASK, { replacing: true })).resolves.toBe('removed');
+    await expect(reconcileRunnerAccess(TASK, { replacing: APP_PLAN })).resolves.toBe('removed');
 
     expect(h.state.calls).toEqual([['retireAppRunner', TASK]]);
   });
@@ -584,6 +632,124 @@ describe('a runner someone is watching or debugging', () => {
   });
 });
 
+// 11g exports from the running runner and never boots one, so a parked task keeps a DDEV runner.
+describe('a database save still ahead', () => {
+  const parked = (status = 'waiting_user') => {
+    ddevRunner();
+    h.state.task = { repositoryId: null, status };
+  };
+
+  it('keeps the DDEV runner while the save form is open', async () => {
+    parked();
+    h.state.saveForm = { id: 'save-step' };
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('busy');
+
+    expect(h.state.calls).toEqual([]);
+  });
+
+  it.each(['waiting_user', 'waiting_pr'])(
+    'replaces rather than removes the DDEV runner of a %s task',
+    async (status) => {
+      parked(status);
+
+      await expect(reconcileRunnerAccess(TASK)).resolves.toBe('replaced');
+
+      expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
+      expect(h.state.runners.has(DDEV)).toBe(true);
+    },
+  );
+
+  it('keeps it when the task reaches the save form while it is being replaced', async () => {
+    parked();
+    h.state.meanwhile = () => (h.state.saveForm = { id: 'save-step' });
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('deferred');
+
+    expect(h.state.runners.get(DDEV)!.labels['haive.ddev.httpsport']).toBe('41001');
+  });
+
+  it.each(['saved', 'discarded'])('removes it once the database was %s', async (outcome) => {
+    parked();
+    h.state.saveState = { outcome };
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('removed');
+
+    expect(h.state.calls).toEqual([['retireDdevRunner', TASK, SUBPATH]]);
+  });
+});
+
+// The worker dies after the old runner is gone: the redelivered job still has to bring it back.
+describe('a replacement a restart interrupted', () => {
+  const job = (data: unknown) =>
+    h.bull.processor!({
+      name: RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK,
+      data,
+      updateData: async (next: unknown) => void h.state.updates.push([next]),
+    } as never);
+  /** Runs one job to its death, and returns the data a redelivery gets. */
+  const interrupted = async () => {
+    startRuntimeAccessWorker(async () => []);
+    h.state.dies = new Error('worker restarted');
+    await expect(job({ taskId: TASK })).rejects.toThrow('worker restarted');
+    h.state.dies = null;
+    h.state.calls = [];
+    return h.state.updates.at(-1)![0];
+  };
+
+  it('boots the app runner again from what the job recorded, and relaunches the app', async () => {
+    appRunner();
+    const data = await interrupted();
+    expect(h.state.runners.has(APP)).toBe(false);
+
+    await expect(job(data)).resolves.toBe('replaced');
+
+    expect(h.state.calls.map(([name]) => name)).toEqual([
+      'ensureAppRunnerStarted',
+      'relaunchAppIfDown',
+    ]);
+    expect(h.state.calls[0]).toEqual(['ensureAppRunnerStarted', TASK, SUBPATH, 'env:1', 3000]);
+    expect(h.state.runners.has(APP)).toBe(true);
+  });
+
+  it('starts again a runner left stopped', async () => {
+    appRunner();
+    h.state.stopped.add(APP);
+    startRuntimeAccessWorker(async () => []);
+
+    await expect(job({ taskId: TASK, replacing: APP_PLAN })).resolves.toBe('replaced');
+
+    expect(h.state.stopped.has(APP)).toBe(false);
+    expect(h.state.runners.get(APP)!.bindings).toBe('{}');
+  });
+
+  it.each(['running', 'waiting_user'])(
+    'boots the DDEV runner of a %s task again and restores its database',
+    async (status) => {
+      ddevRunner();
+      h.state.task = { repositoryId: null, status };
+      const data = await interrupted();
+      expect(h.state.runners.has(DDEV)).toBe(false);
+
+      await expect(job(data)).resolves.toBe('replaced');
+
+      expect(h.state.calls).toEqual([
+        ['ensureDdevWithProgress', TASK, SUBPATH],
+        ['restoreEmptyDdevDatabase', DDEV, TASK],
+      ]);
+    },
+  );
+
+  it('boots nothing for a task that no longer wants the runner', async () => {
+    h.state.task = { repositoryId: null, status: 'failed' };
+    startRuntimeAccessWorker(async () => []);
+
+    await expect(job({ taskId: TASK, replacing: APP_PLAN })).resolves.toBe('nothing');
+
+    expect(h.state.calls).toEqual([]);
+  });
+});
+
 describe('the step statuses that mean a task is using its runners', () => {
   it.each([
     ['live', {}, ['running', 'waiting_cli']],
@@ -640,7 +806,7 @@ describe('the worker side of the queue', () => {
 
     await task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK });
 
-    expect(h.state.updates).toEqual([[{ taskId: TASK, replacing: true }, PUBLISHED]]);
+    expect(h.state.updates).toEqual([[{ taskId: TASK, replacing: APP_PLAN }, PUBLISHED]]);
   });
 
   it('finishes a replacement it began before a restart: the app is booted again', async () => {
@@ -648,7 +814,7 @@ describe('the worker side of the queue', () => {
     startRuntimeAccessWorker(async () => []);
 
     await expect(
-      task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK, replacing: true }),
+      task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK, replacing: APP_PLAN }),
     ).resolves.toBe('replaced');
 
     expect(h.state.calls.map(([name]) => name)).toEqual([
@@ -663,7 +829,7 @@ describe('the worker side of the queue', () => {
     startRuntimeAccessWorker(async () => []);
 
     await expect(
-      task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK, replacing: true }),
+      task(RUNTIME_ACCESS_JOB_NAMES.RECONCILE_TASK, { taskId: TASK, replacing: DDEV_PLAN }),
     ).resolves.toBe('replaced');
 
     expect(h.state.calls).toEqual([

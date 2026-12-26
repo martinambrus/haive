@@ -3301,8 +3301,8 @@ function AdminPageInner() {
               their OWN browser (localhost + *.ddev.site URLs) instead of the in-app VNC stream.
               Ports bind 127.0.0.1 only. Global kill-switch across every repo; OFF reverts to
               VNC-only, and once nothing is using a running environment that still publishes its
-              app, it is replaced, or removed when its task is not running. Switching it on takes
-              effect when a task next needs the app.
+              app, it is replaced, or removed when its task will not use it again. Switching it on
+              takes effect when a task next needs the app.
             </CardDescription>
           </CardHeader>
           <label className="flex items-center gap-2 text-sm text-neutral-200">

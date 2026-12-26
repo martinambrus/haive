@@ -105,17 +105,20 @@ the runner and records nothing. Right before the removal it looks again, behind 
 also counts a CLI run started meanwhile: a runner something took up is kept. A failed or kept runner
 is not queued again for ten minutes.
 
-What happens next depends on whether a step is about to run on the runner. A task between two steps
+What happens next depends on whether the runner will be used again. A task between two steps
 (`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
-and workspace and the recorded app booted again, or the DDEV ensure runs. Any other task (failed,
-paused, budget-parked, dead, parked at a form or a pull request) loses the runner and nothing is
-booted, so an idle app takes no RAM; its next use creates one. An app runner's removal takes its
-turn and is left to a later pass while something else holds it; a replacement waits for the turn.
-A DDEV runner saves its database
-first either way (a stopped project is started for that; one whose nested engine is down has nothing
-left to save), and the next cold boot restores the save. The job of a replacement is marked before
-the removal, so a redelivered one (worker restart) boots the app again and restores a DDEV database
-that came back empty; for a task no longer between steps it only restores the database. The DDEV
+and workspace and the recorded app booted again, or the DDEV ensure runs. The DDEV runner of a task
+parked at a form or a pull request is replaced too while its database save is undecided, because
+`11g-save-database` exports from the running runner and never boots one; while the save form itself
+is open, the runner is left as it is, ports and all. Any other task (failed, paused, budget-parked,
+dead, or parked with no save left to make) loses the runner and nothing is booted, so an idle app
+takes no RAM; its next use creates one. An app runner's removal takes its turn and is left to a later
+pass while something else holds it; a replacement waits for the turn. A DDEV runner saves its
+database first either way (a stopped project is started for that; one whose nested engine is down has
+nothing left to save), and the next cold boot restores the save. Before the removal, the job records
+what boots each replacement, so a redelivered one (worker restart) boots it again, whether the old
+runner is gone, stopped or still there, relaunches the app and restores a DDEV database that came
+back empty. For a task that no longer wants the runner it only restores the database. The DDEV
 database port belongs to the database access switch and stays. Switching access on queues nothing:
 the next ensure publishes again.
 
