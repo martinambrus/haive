@@ -100,8 +100,8 @@ interface RuntimeSpec {
 
 // ESC-built (not a literal control char) so it doesn't trip no-control-regex.
 const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, '');
+function progressText(s: string): string {
+  return redactCredentialText(s.replace(ANSI_RE, '').trim());
 }
 
 /** The project's `.ddev/config.yaml`, split for the anchored walk. The workspace is a WORKTREE — the
@@ -357,8 +357,9 @@ export async function withDdevProgress<T>(
   opts: { initialLine?: string } = {},
 ): Promise<T> {
   const startedAt = Date.now();
-  let lastLine = opts.initialLine ?? '';
-  let headline = label;
+  let lastLine = progressText(opts.initialLine ?? '');
+  // A migration label can include the command itself.
+  let headline = progressText(label);
   let hasOutput = false;
   const write = () => {
     const secs = Math.round((Date.now() - startedAt) / 1000);
@@ -371,7 +372,7 @@ export async function withDdevProgress<T>(
   try {
     return await run(
       (line) => {
-        const clean = stripAnsi(line).trim();
+        const clean = progressText(line);
         if (clean) {
           hasOutput = true;
           lastLine = clean.slice(0, 140);
@@ -380,7 +381,7 @@ export async function withDdevProgress<T>(
       // A phase line becomes the headline, so later output cannot overwrite it.
       (line) => {
         hasOutput = true;
-        headline = stripAnsi(line).trim();
+        headline = progressText(line);
         lastLine = '';
         write();
       },
