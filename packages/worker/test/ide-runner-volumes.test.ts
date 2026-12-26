@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { ideUserDataVolumeName, volumeName } from '@haive/shared';
+import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
 
 const h = vi.hoisted(() => ({
@@ -123,6 +124,8 @@ it('never seeds the legacy volume on an unreadable owner', async () => {
 it.each([
   [task, [task, other], true],
   [null, [task], true],
+  [null, [], false],
+  [task, [], true],
   [other, [task], false],
   [null, [task, other], false],
 ] as const)('task-end cleanup with legacy owner %s and task rows %j', async (owner, ids, owned) => {
@@ -166,4 +169,11 @@ it('sheds every owned editor for PR wait without removing either user-data volum
     expect.anything(),
   );
   expect(h.docker.mock.calls[0]).toContainEqual(['stop', '--time', '10', 'one', 'two']);
+});
+
+it('keeps task editor data and signals a retry when the container listing fails', async () => {
+  h.volumes.set(legacy, task);
+  h.list.mockRejectedValueOnce(new Error('listing timed out'));
+  await expect(killTaskIdeContainers(task, db)).rejects.toBeInstanceOf(RunnerProbeError);
+  expect(h.remove).not.toHaveBeenCalled();
 });

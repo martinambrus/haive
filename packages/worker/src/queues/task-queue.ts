@@ -5462,30 +5462,28 @@ async function handleCleanupRepoResources(
   db: Database,
   payload: RepoResourceCleanupPayload,
 ): Promise<void> {
-  try {
-    await killRepoIdeRunner(payload.repositoryId);
-  } catch (err) {
-    logger.warn(
-      { err, repositoryId: payload.repositoryId },
-      'repo-cleanup: editor teardown failed',
-    );
-    if (err instanceof RunnerProbeError) {
-      // An unreadable runner is not gone. Keep its session and durable cleanup row,
-      // and spend no sweep attempt while Docker cannot establish its state.
-      await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
-      throw err;
+  async function cleanupEditor(taskId?: string): Promise<void> {
+    const { repositoryId } = payload;
+    try {
+      if (taskId !== undefined) await killTaskIdeContainers(taskId, db);
+      else await killRepoIdeRunner(repositoryId);
+    } catch (err) {
+      logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor teardown failed');
+      if (err instanceof RunnerProbeError) {
+        // Keep the session and durable row until Docker can establish the editor's state.
+        await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+        throw err;
+      }
     }
+    await getRedis()
+      .del(ideSessionKey(taskId ?? repoIdeSessionId(repositoryId)))
+      .catch((err) =>
+        logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor session cleanup failed'),
+      );
   }
-  await getRedis()
-    .del(ideSessionKey(repoIdeSessionId(payload.repositoryId)))
-    .catch((err) =>
-      logger.warn(
-        { err, repositoryId: payload.repositoryId },
-        'repo-cleanup: editor session cleanup failed',
-      ),
-    );
-  // Per-task runners — incl. failed tasks whose DDEV/app runners were kept for
-  // recovery and are otherwise never torn down.
+
+  await cleanupEditor();
+  // Include failed tasks whose runners and editor were kept for recovery.
   for (const taskId of payload.taskIds) {
     await killTaskDdevRunners(taskId).catch((err) =>
       logger.warn({ err, taskId }, 'repo-cleanup: ddev runner teardown failed'),
@@ -5493,6 +5491,7 @@ async function handleCleanupRepoResources(
     await killTaskAppRunners(taskId).catch((err) =>
       logger.warn({ err, taskId }, 'repo-cleanup: app runner teardown failed'),
     );
+    await cleanupEditor(taskId);
   }
 
   // Env images no longer referenced by any task OUTSIDE this repo's captured set

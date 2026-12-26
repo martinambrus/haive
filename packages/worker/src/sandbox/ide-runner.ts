@@ -767,11 +767,13 @@ export async function killTaskIdeContainers(
   db: Database,
   { keepUserData = false }: { keepUserData?: boolean } = {},
 ): Promise<number> {
-  let ids: string[] = [];
+  // As for repository editors, a boot already in progress could outlive the sweep.
+  await inFlightIdeBoots.get(taskId)?.catch(() => undefined);
+  let ids: string[];
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
-  } catch {
-    ids = [];
+  } catch (cause) {
+    throw new RunnerProbeError(ideRunnerName(taskId), cause);
   }
   if (ids.length > 0) {
     // Give code-server the same chance to flush hot-exit backups as the idle reaper.

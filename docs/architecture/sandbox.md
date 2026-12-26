@@ -831,6 +831,11 @@ legacy name even if the full name exists and removes it under the same ownership
 is uncertain, the worker keeps the volume and logs a warning. PR wait stops and removes the editor
 containers but keeps both named volumes so reopening can restore unsaved edits.
 
+Repository deletion tears down each captured task editor, including those kept after failure.
+The task rows survive with a null repository id, so the same prefix check still applies. If the
+task row itself is gone, an unlabelled legacy volume stays. An unreadable editor listing keeps
+the session and repository cleanup row and refunds the sweep attempt for retry.
+
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor
 launched with another spec, or with none, keeps it while the session registry shows it in use and

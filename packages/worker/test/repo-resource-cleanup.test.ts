@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown,
   removed: [] as string[],
   killRepoIde: vi.fn(),
+  killTaskIde: vi.fn(),
   del: vi.fn(),
 }));
 
@@ -26,6 +27,7 @@ vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/sandbox/ide-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/ide-runner.js')>()),
   killRepoIdeRunner: h.killRepoIde,
+  killTaskIdeContainers: h.killTaskIde,
 }));
 vi.mock('../src/redis.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/redis.js')>()),
@@ -74,6 +76,7 @@ afterAll(() => {
 beforeEach(() => {
   h.removed.length = 0;
   h.killRepoIde.mockReset().mockResolvedValue(undefined);
+  h.killTaskIde.mockReset().mockResolvedValue(0);
   h.del.mockReset().mockResolvedValue(1);
 });
 
@@ -83,6 +86,21 @@ describe('repository resource cleanup', () => {
     await cleanup({ taskIds: [], envTemplateIds: [] });
     expect(h.killRepoIde).toHaveBeenCalledWith('00000000-0000-4000-8000-0000000000b1');
     expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
+  });
+
+  it('tears down every captured task editor despite an ordinary failure on the first', async () => {
+    const fake = createFakeDb({ tasks: schema.tasks });
+    h.db = fake.db;
+    const taskIds = [
+      '00000000-0000-4000-8000-0000000000d1',
+      '00000000-0000-4000-8000-0000000000d2',
+    ];
+    for (const id of taskIds)
+      fake.insert(schema.tasks, { id, status: 'failed', repositoryId: null });
+    h.killTaskIde.mockRejectedValueOnce(new Error('other teardown error'));
+    await cleanup({ taskIds, envTemplateIds: [] });
+    expect(h.killTaskIde.mock.calls).toEqual(taskIds.map((id) => [id, h.db]));
+    for (const id of taskIds) expect(h.del).toHaveBeenCalledWith(`ide:session:${id}`);
   });
 
   it('removes the image of a template whose row went with its user', async () => {
@@ -142,36 +160,42 @@ describe('repository resource cleanup', () => {
       expect(fake.rows(schema.repoCleanups).map((r) => r.id)).toEqual([OTHER]);
     });
 
-    it('keeps the editor session and refunds the claim on unknown teardown, then finishes on Retry', async () => {
-      const fake = withRows();
-      const claim = new Date('2026-11-13T08:00:00.000Z');
-      await fake.db
-        .update(schema.repoCleanups)
-        .set({ attempts: 3, lastEnqueuedAt: claim })
-        .where(eq(schema.repoCleanups.id, ROW));
-      const error = new RunnerProbeError('fixture-editor', new Error('daemon unavailable'));
-      h.killRepoIde.mockRejectedValueOnce(error);
-      const payload = {
-        taskIds: [],
-        envTemplateIds: [],
-        cleanupId: ROW,
-        claimStamp: claim.toISOString(),
-      };
+    it.each(['repository', 'task'])(
+      'keeps the %s editor session and refunds an unreadable probe until retry',
+      async (kind) => {
+        const taskId = '00000000-0000-4000-8000-0000000000d1';
+        const isTask = kind === 'task';
+        const session = isTask ? taskId : 'repo-00000000-0000-4000-8000-0000000000b1';
+        const fake = withRows();
+        const claim = new Date('2026-11-13T08:00:00.000Z');
+        await fake.db
+          .update(schema.repoCleanups)
+          .set({ attempts: 3, lastEnqueuedAt: claim })
+          .where(eq(schema.repoCleanups.id, ROW));
+        const error = new RunnerProbeError('fixture-editor', new Error('daemon unavailable'));
+        (isTask ? h.killTaskIde : h.killRepoIde).mockRejectedValueOnce(error);
+        const payload = {
+          taskIds: isTask ? [taskId] : [],
+          envTemplateIds: [],
+          cleanupId: ROW,
+          claimStamp: claim.toISOString(),
+        };
 
-      await expect(cleanup(payload)).rejects.toBe(error);
+        await expect(cleanup(payload)).rejects.toBe(error);
 
-      expect(h.del).not.toHaveBeenCalled();
-      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
-      const [kept] = fake.rows(schema.repoCleanups);
-      expect(new PgDialect().sqlToQuery(kept!.attempts as SQL).sql).toBe(
-        'greatest("repo_cleanups"."attempts" - 1, 0)',
-      );
-      expect(kept!.lastEnqueuedAt).toEqual(new Date(claim.getTime() + 1));
+        expect(h.del).not.toHaveBeenCalledWith(`ide:session:${session}`);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+        const [kept] = fake.rows(schema.repoCleanups);
+        expect(new PgDialect().sqlToQuery(kept!.attempts as SQL).sql).toBe(
+          'greatest("repo_cleanups"."attempts" - 1, 0)',
+        );
+        expect(kept!.lastEnqueuedAt).toEqual(new Date(claim.getTime() + 1));
 
-      await cleanup(payload);
-      expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
-      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
-    });
+        await cleanup(payload);
+        expect(h.del).toHaveBeenCalledWith(`ide:session:${session}`);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+      },
+    );
 
     it('keeps the session and row on unknown teardown without a sweep claim', async () => {
       const fake = withRows();
