@@ -43,7 +43,85 @@ over silently: ask the user, then set `owner:` to yourself with a note naming th
 and write where the work stands (branch, PR, evidence path) in its body.
 
 **Finish**: when the PR is merged and main CI is green, delete the task's block and add one line to
-`### T593 · consumed DB-dump upload rows expire 90 days after their task ended
+`## Done` (`T323 — <title> — PR #N (<merge sha>), <date>`).
+
+**Found something outside your task?** Search the board first (`grep -n "<file>\|<symbol>\|<slug>"`).
+
+- It shares files or a rule with an open task: append it to that task's body as a numbered item
+  (what, file:line, PRE-EXISTING or REGRESSION, fix direction) and bump the `(+N)` in its title.
+  If that task is `taken`, append anyway; its owner reads the board before shipping.
+- Nothing fits: add a new task with the next free number (highest `T` on the board or in `## Done`,
+  plus one). If your push is rejected and the rebase shows the number taken, renumber and retry.
+- A design item (needs a decision or a new mechanism) is its own task, `kind: design`, never folded
+  into a fix bundle.
+
+**Areas owned by one session.** Before claiming, check `## Areas`. Work touching another session's
+area needs a heads-up to that session first.
+
+**Keep the session's task list in sync.** The board is the shared sync point, not a replacement for
+the Claude Code task tool: the user watches progress in each session's CLI task list. Every board
+change you make (claim, progress, release, new task, new item, done) is mirrored in your session's
+TaskCreate/TaskUpdate the same turn, and every task you create or finish in the session goes onto the
+board. At session start, load the board's tasks you own or will work on into the session task list.
+
+**Status values**: `open` · `taken` · `parked` (waits on the user or on data; the reason says which) ·
+`blocked` (waits on another task; `blocked-by:` names it).
+
+## Areas
+
+- Session **modular-haive-plan** PAUSED 2026-10-24 and holds no files: merge-resolver.ts is free, and its
+  "heads-up to modular-haive-plan" notes need no heads-up until that session says it is back.
+
+## Decisions and prerequisites
+
+Owner allowance policy 2026-11-02 (codex-queue, latest): monitor actual weekly allowance. At60% remaining, stop admitting new tasks, finish all tasks already in progress, save handoff and pause. This latest explicit owner instruction supersedes the40% and earlier near-zero checkpoints, reserving allowance for other projects. Do not reset or purchase automatically; preserve evidence and parked-task fences.
+
+Execution PAUSED 2026-11-02T22:24:51.792316+00:00 after the owner's60% weekly allowance checkpoint. T330 and T336 finished all required delivery gates and owned cleanup; reconciled queue132 completed,0in progress,124open (parked/blocked included). No new task admissions until the owner resumes. Remaining allowance at pause: 49%. Handoff and receipts: .claude/tmp/codex-run/queue-exec-20261101/. No automatic reset or purchase; historical receipts retained.
+
+Owner resource update 2026-11-02: the C-drive test reserve is5GiB by explicit owner instruction, superseding the inherited20GiB. Keep4GiB RAM reserve and serialize heavy checks. Saved runner policy: `.claude/tmp/codex-run/queue-exec-20261101/resource-policy.json`. Do not prune project volumes or unknown/user data.
+
+Owner review-gate update 2026-11-01: Greptile will not run until November9. Skip Greptile requests and waits before2026-11-09; Codex review and CI remain required.
+
+Owner triage 2026-11-10 (AskUserQuestion, 8 rounds; register `.claude/tmp/codex-run/triage-20261110/answers.md`). Recorded on the blocks: T300, T541, T552, the parks (T144, T147, T560, T585 and the diminishing-returns set) and T326 closed.
+
+- Activate (ready, owner-approved): T373, T570, T523, T505, T386, T443, T492, T504, T460, T286, T318, T484, T271, T291, T310, T329, T270, T497, T334, T317, T440, T512, T487, T435, T323, T554, T343, T532, T145, T199, T446, plus T541 and T552 per their decisions.
+- Bounded check first (one pass, at most 3 cases, about 30 min; nothing confirmed means park): T308, T450, T451, T490, T508, T562, T543, T510, T482, T483, T516, T309, T499, T500, T501, T515, T495, T526, T486, T472, T518, T519, T345, T369, T312, T316, T319, T511, T528, T563, T566 (T566 also covers T575).
+- Kept open over a park recommendation (owner): T557 (items 2-4, 10, 11, 13-15), T540, T542, T533, T538, T550, T569, T571, T572, T551, T553, T582, T577, T545, T576, T561, T392.
+
+T524's 2026-11-01 owner round answered 42 questions. Decisions are recorded on the affected task blocks; the durable local answer register is `.claude/tmp/codex-run/backlog-decisions-20261101/decisions.json`. No unanswered owner-policy question remains from this round.
+
+- T334 — 07c reconciles the runtime before 07b validates (migration 0226 reorders stored types), a later code or test edit before gate 3 hands off a bounded revalidation round, and custom task types can include 06-run-config ordered before the steps that read its answers — PR #1069 (1bfa2871b), 2026-11-11; dev 0226 changed 0 of 12 rows (pre-deploy export kept). Follow-ups T601.
+- T145 — lexical RAG search is accent-insensitive through a store-local unaccent text search configuration (with a recorded verbatim fallback when the extension is unavailable) and a backfill of existing vectors — PR #1071 (34dbd0bb4), 2026-11-11; dev global KB live-checked. Follow-ups T600.
+- T271 + T286 — a DAG level merge settles Haive's project files from the integration branch; root starts, Retry, Resume and revival refuse during another task's open same-branch merge; run-app Finish commits only the reviewed, pinned tree with a parent compare-and-swap and branch checks, and a Retry after a failed put-back pushes its landed commit — PR #1066 (73b7c672b), 2026-11-11. Follow-ups T595.
+- T443 + T386 + T317 — a rules-override import is deferred during a live upgrade and the task-end import (onboarding and onboarding_upgrade) re-renders the AGENTS.md region through `project_state_outbox.rules_reconcile_intent` (migration 0227), retried on transient refusals and dropped with one warning on permanent ones; the updater keeps its hold when an upgrade died before recording its found state; a stamped RTK choice wins against the first record import — PR #1064 (0106f9edd), 2026-11-11. Follow-ups T599.
+- T402: operator script with dry run, before-image and undo. The owner subsequently requested indefinite development-record retention: transcripts changed from 90 to 0/forever through the audited admin API; prompts were already 0. Historical expiry estimates no longer govern this install. Missing old logs remain unrecoverable.
+- T300: one owned validation attempt before feature work; stop at 90 minutes or $50 notional usage, whichever comes first, or on an unexpected failure. No automatic retry loops.
+- T331: live Google OAuth intentionally remains parked; prepare setup instructions when its turn comes. T358 stays deferred until its first real provider-pinning consumer.
+- T299 needs T300 evidence; T293's code fix shipped in PR986 without a paid validation retry; T298 additionally needs graded evaluation data. T332 needs T359; T275's Track B dependency is complete (PR988); the broad audit remains parked under the bounded-work rule.
+- Routine diminishing-return work remains parked. Risk-bearing exceptions are verification candidates, not confirmed production bugs or permission for broad audits.
+- T487: ask at each Replace ZIP whether to preserve the old bundle until success or remove it first to free disk. Explain rollback loss for remove-first. This supersedes the initial keep-old-only answer.
+- T376's shipped strict sign-in audit behavior remains in force; no new break-glass or best-effort policy change was requested.
+
+---
+
+# Open tasks
+
+The prior seven-task delivery is complete. The following is the reconciled queue; member-level execution fences, prerequisites and owner decisions govern each future batch.
+
+## Execution priorities — owner decisions reconciled 2026-11-01
+
+The owner chose new functionality first, with demonstrated operational bugs alongside it, after concrete security/data-loss issues. A verification candidate is not a confirmed defect. Decisions dated2026-11-01 supersede older alternatives and needs-decision wording preserved in historical task evidence. Do not expand an executing task to its parked members or assume a new queue entry authorizes implementation now.
+
+1. **P0 — protect time-limited evidence and trust boundaries.** T402 targeted dry-run inventory/script first (owner requested keep-forever retention, before-image/undo). Then T387's measured unsafe imported Git configuration. Other trust-boundary candidates (including T308/T347/T399/T450/T451/T508/T511) remain bounded P2 verification; escalate a confirmed security/data-loss consequence immediately. Completing every unconfirmed investigation is NOT a prerequisite for the functionality lane.
+2. **P1 — explicit prerequisites and a short enabling change.** T300's single 90-minute/$50-capped validation attempt BEFORE new feature implementation. T488's bounded CI-job split then shortens the repeated PR/main feedback cycle. T338 route removal and T467 endpoint retirement/body limit are bounded named security work.
+3. **P1 — next after owner resumes.** T121/T122 shipped in PR988 and T456 in PR987. Resume with T521 member 5 (empty-origin push), then T434 (preserve working credentials), T362 (readiness after failed reset) and T496 (vendor-call deadlines), alongside the next approved functionality slice. Preserve each member-level scope fence and obtain its current failing control before implementation.
+4. **P2 — next product slices and bounded correctness work.** Integration reasons/create gate/picker/reconnect and visibility: T359/T356/T357/T332/T333/T339/T360/T361. Module/channel delivery: T330/T336/T337, then T351 build → T353 boot gate → T352 publish → T335 install/upgrade. Other open operational/UX/audit tasks follow their recorded policies; verification bundles are not blanket repairs. T319 batching rises only if its current measured gain is material.
+5. **P3 — evaluated retrieval and small polish.** T144/T145/T147 retain retrieval-evaluation gates; T298 needs graded data. T199 favicon and T446 documentation are ready but do not displace a feature slice. T275's broad review remains parked; completing its dependencies does not activate a full audit.
+6. **P4 — intentionally parked work.** Resume only on the task's stated evidence/consumer trigger or a fresh explicit request. Do not reopen cosmetic, coverage-only, unused parser forms or generic helper consolidation merely because a neighboring task finished.
+
+Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
+
+### T593 · consumed DB-dump upload rows expire 90 days after their task ended
 
 status: open · kind: fix · found: D1 (#1063) owner decision 2026-11-11 · priority: P3
 
@@ -302,84 +380,6 @@ All editors share one editor origin, so script in one editor can request another
 status: done 2026-11-13 #1121 (5db613230): `merge.left_committed_resynced` records a finished re-sync; owed reports show a Retry (`POST /tasks/:id/merges/resync`) that re-syncs only, after a strict hand-back; lows in T637 · kind: design · found: T614 item 5, #1099 drive 2026-11-12 · priority: P4
 Owner decision 2026-11-12: build the durable re-sync-owed marker with a visible Retry; P4 queue.
 An `undone` settlement whose projection re-sync then fails cannot be re-driven by the person, nor can a recovery still blocked after the queue's retry window (`worker/src/step-engine/undo-left-merge.ts`). The smallest fix needs new state: a durable "re-sync owed" marker on the settled report that the plan-mirror sweep or a person-visible Retry can drain. Needs an owner decision before any build.
-
-## Done` (`T323 — <title> — PR #N (<merge sha>), <date>`).
-
-**Found something outside your task?** Search the board first (`grep -n "<file>\|<symbol>\|<slug>"`).
-
-- It shares files or a rule with an open task: append it to that task's body as a numbered item
-  (what, file:line, PRE-EXISTING or REGRESSION, fix direction) and bump the `(+N)` in its title.
-  If that task is `taken`, append anyway; its owner reads the board before shipping.
-- Nothing fits: add a new task with the next free number (highest `T` on the board or in `## Done`,
-  plus one). If your push is rejected and the rebase shows the number taken, renumber and retry.
-- A design item (needs a decision or a new mechanism) is its own task, `kind: design`, never folded
-  into a fix bundle.
-
-**Areas owned by one session.** Before claiming, check `## Areas`. Work touching another session's
-area needs a heads-up to that session first.
-
-**Keep the session's task list in sync.** The board is the shared sync point, not a replacement for
-the Claude Code task tool: the user watches progress in each session's CLI task list. Every board
-change you make (claim, progress, release, new task, new item, done) is mirrored in your session's
-TaskCreate/TaskUpdate the same turn, and every task you create or finish in the session goes onto the
-board. At session start, load the board's tasks you own or will work on into the session task list.
-
-**Status values**: `open` · `taken` · `parked` (waits on the user or on data; the reason says which) ·
-`blocked` (waits on another task; `blocked-by:` names it).
-
-## Areas
-
-- Session **modular-haive-plan** PAUSED 2026-10-24 and holds no files: merge-resolver.ts is free, and its
-  "heads-up to modular-haive-plan" notes need no heads-up until that session says it is back.
-
-## Decisions and prerequisites
-
-Owner allowance policy 2026-11-02 (codex-queue, latest): monitor actual weekly allowance. At60% remaining, stop admitting new tasks, finish all tasks already in progress, save handoff and pause. This latest explicit owner instruction supersedes the40% and earlier near-zero checkpoints, reserving allowance for other projects. Do not reset or purchase automatically; preserve evidence and parked-task fences.
-
-Execution PAUSED 2026-11-02T22:24:51.792316+00:00 after the owner's60% weekly allowance checkpoint. T330 and T336 finished all required delivery gates and owned cleanup; reconciled queue132 completed,0in progress,124open (parked/blocked included). No new task admissions until the owner resumes. Remaining allowance at pause: 49%. Handoff and receipts: .claude/tmp/codex-run/queue-exec-20261101/. No automatic reset or purchase; historical receipts retained.
-
-Owner resource update 2026-11-02: the C-drive test reserve is5GiB by explicit owner instruction, superseding the inherited20GiB. Keep4GiB RAM reserve and serialize heavy checks. Saved runner policy: `.claude/tmp/codex-run/queue-exec-20261101/resource-policy.json`. Do not prune project volumes or unknown/user data.
-
-Owner review-gate update 2026-11-01: Greptile will not run until November9. Skip Greptile requests and waits before2026-11-09; Codex review and CI remain required.
-
-Owner triage 2026-11-10 (AskUserQuestion, 8 rounds; register `.claude/tmp/codex-run/triage-20261110/answers.md`). Recorded on the blocks: T300, T541, T552, the parks (T144, T147, T560, T585 and the diminishing-returns set) and T326 closed.
-
-- Activate (ready, owner-approved): T373, T570, T523, T505, T386, T443, T492, T504, T460, T286, T318, T484, T271, T291, T310, T329, T270, T497, T334, T317, T440, T512, T487, T435, T323, T554, T343, T532, T145, T199, T446, plus T541 and T552 per their decisions.
-- Bounded check first (one pass, at most 3 cases, about 30 min; nothing confirmed means park): T308, T450, T451, T490, T508, T562, T543, T510, T482, T483, T516, T309, T499, T500, T501, T515, T495, T526, T486, T472, T518, T519, T345, T369, T312, T316, T319, T511, T528, T563, T566 (T566 also covers T575).
-- Kept open over a park recommendation (owner): T557 (items 2-4, 10, 11, 13-15), T540, T542, T533, T538, T550, T569, T571, T572, T551, T553, T582, T577, T545, T576, T561, T392.
-
-T524's 2026-11-01 owner round answered 42 questions. Decisions are recorded on the affected task blocks; the durable local answer register is `.claude/tmp/codex-run/backlog-decisions-20261101/decisions.json`. No unanswered owner-policy question remains from this round.
-
-- T334 — 07c reconciles the runtime before 07b validates (migration 0226 reorders stored types), a later code or test edit before gate 3 hands off a bounded revalidation round, and custom task types can include 06-run-config ordered before the steps that read its answers — PR #1069 (1bfa2871b), 2026-11-11; dev 0226 changed 0 of 12 rows (pre-deploy export kept). Follow-ups T601.
-- T145 — lexical RAG search is accent-insensitive through a store-local unaccent text search configuration (with a recorded verbatim fallback when the extension is unavailable) and a backfill of existing vectors — PR #1071 (34dbd0bb4), 2026-11-11; dev global KB live-checked. Follow-ups T600.
-- T271 + T286 — a DAG level merge settles Haive's project files from the integration branch; root starts, Retry, Resume and revival refuse during another task's open same-branch merge; run-app Finish commits only the reviewed, pinned tree with a parent compare-and-swap and branch checks, and a Retry after a failed put-back pushes its landed commit — PR #1066 (73b7c672b), 2026-11-11. Follow-ups T595.
-- T443 + T386 + T317 — a rules-override import is deferred during a live upgrade and the task-end import (onboarding and onboarding_upgrade) re-renders the AGENTS.md region through `project_state_outbox.rules_reconcile_intent` (migration 0227), retried on transient refusals and dropped with one warning on permanent ones; the updater keeps its hold when an upgrade died before recording its found state; a stamped RTK choice wins against the first record import — PR #1064 (0106f9edd), 2026-11-11. Follow-ups T599.
-- T402: operator script with dry run, before-image and undo. The owner subsequently requested indefinite development-record retention: transcripts changed from 90 to 0/forever through the audited admin API; prompts were already 0. Historical expiry estimates no longer govern this install. Missing old logs remain unrecoverable.
-- T300: one owned validation attempt before feature work; stop at 90 minutes or $50 notional usage, whichever comes first, or on an unexpected failure. No automatic retry loops.
-- T331: live Google OAuth intentionally remains parked; prepare setup instructions when its turn comes. T358 stays deferred until its first real provider-pinning consumer.
-- T299 needs T300 evidence; T293's code fix shipped in PR986 without a paid validation retry; T298 additionally needs graded evaluation data. T332 needs T359; T275's Track B dependency is complete (PR988); the broad audit remains parked under the bounded-work rule.
-- Routine diminishing-return work remains parked. Risk-bearing exceptions are verification candidates, not confirmed production bugs or permission for broad audits.
-- T487: ask at each Replace ZIP whether to preserve the old bundle until success or remove it first to free disk. Explain rollback loss for remove-first. This supersedes the initial keep-old-only answer.
-- T376's shipped strict sign-in audit behavior remains in force; no new break-glass or best-effort policy change was requested.
-
----
-
-# Open tasks
-
-The prior seven-task delivery is complete. The following is the reconciled queue; member-level execution fences, prerequisites and owner decisions govern each future batch.
-
-## Execution priorities — owner decisions reconciled 2026-11-01
-
-The owner chose new functionality first, with demonstrated operational bugs alongside it, after concrete security/data-loss issues. A verification candidate is not a confirmed defect. Decisions dated2026-11-01 supersede older alternatives and needs-decision wording preserved in historical task evidence. Do not expand an executing task to its parked members or assume a new queue entry authorizes implementation now.
-
-1. **P0 — protect time-limited evidence and trust boundaries.** T402 targeted dry-run inventory/script first (owner requested keep-forever retention, before-image/undo). Then T387's measured unsafe imported Git configuration. Other trust-boundary candidates (including T308/T347/T399/T450/T451/T508/T511) remain bounded P2 verification; escalate a confirmed security/data-loss consequence immediately. Completing every unconfirmed investigation is NOT a prerequisite for the functionality lane.
-2. **P1 — explicit prerequisites and a short enabling change.** T300's single 90-minute/$50-capped validation attempt BEFORE new feature implementation. T488's bounded CI-job split then shortens the repeated PR/main feedback cycle. T338 route removal and T467 endpoint retirement/body limit are bounded named security work.
-3. **P1 — next after owner resumes.** T121/T122 shipped in PR988 and T456 in PR987. Resume with T521 member 5 (empty-origin push), then T434 (preserve working credentials), T362 (readiness after failed reset) and T496 (vendor-call deadlines), alongside the next approved functionality slice. Preserve each member-level scope fence and obtain its current failing control before implementation.
-4. **P2 — next product slices and bounded correctness work.** Integration reasons/create gate/picker/reconnect and visibility: T359/T356/T357/T332/T333/T339/T360/T361. Module/channel delivery: T330/T336/T337, then T351 build → T353 boot gate → T352 publish → T335 install/upgrade. Other open operational/UX/audit tasks follow their recorded policies; verification bundles are not blanket repairs. T319 batching rises only if its current measured gain is material.
-5. **P3 — evaluated retrieval and small polish.** T144/T145/T147 retain retrieval-evaluation gates; T298 needs graded data. T199 favicon and T446 documentation are ready but do not displace a feature slice. T275's broad review remains parked; completing its dependencies does not activate a full audit.
-6. **P4 — intentionally parked work.** Resume only on the task's stated evidence/consumer trigger or a fresh explicit request. Do not reopen cosmetic, coverage-only, unused parser forms or generic helper consolidation merely because a neighboring task finished.
-
-Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
 ### T323 · FNF[uploads-3] · finished upload rows are never deleted; the reaper's removal is not identity-checked (+1)
 
