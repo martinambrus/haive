@@ -519,10 +519,7 @@ export function ensureTaskAuthVolumes(
         }
         if (!db) throw new Error('Grok auth preparation requires the authentication lock database');
         // No task/step/run row or transaction may be held while waiting for this lock.
-        const release = await waitForCliAuthLock(db, scope, 30_000).catch(() => {
-          throw new CliAuthRetryableError('cli_auth_probe_unknown');
-        });
-        if (!release) throw new CliAuthRetryableError('cli_auth_busy');
+        const release = await lockSourceLogin(db, scope);
         try {
           const current = await db.query.cliProviders.findFirst({
             where: eq(schema.cliProviders.id, ctx.providerId),
@@ -606,6 +603,15 @@ export function ensureTaskAuthVolumes(
     if (authAdmissionGroups.get(key) === cohort && !ensureVolumeRuns.has(key))
       authAdmissionGroups.delete(key);
   });
+}
+
+/** The lock a login or sign-out holds while it rewrites the volumes of `scope`. */
+async function lockSourceLogin(db: Database, scope: string): Promise<CliAuthLock> {
+  const release = await waitForCliAuthLock(db, scope, 30_000).catch(() => {
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  });
+  if (!release) throw new CliAuthRetryableError('cli_auth_busy');
+  return release;
 }
 
 function holdCopy(
@@ -811,21 +817,25 @@ async function ensureTaskAuthVolumesUnlocked(
     // Resolved BEFORE the probe, because a source that no longer exists must not be compared
     // against: it would fingerprint as empty, read as "moved on", and the recreate below would
     // then populate an EMPTY volume — destroying the only credentials the task still had.
-    const sourceExists = await runner.volumeExists(userVol, { throwOnFailure: preserveGrokCopy });
-    // An api_key row is not handed a login made for elsewhere: its copy starts empty.
-    const withheld =
-      sourceExists &&
-      ctx.destinations !== undefined &&
-      (await withholdsLogin(
-        { name: ctx.providerName, authMode: ctx.authMode },
-        ctx.destinations,
-        userVol,
-        idx,
-        runner,
-      ));
-    const userHasData = sourceExists && !withheld;
+    const readSource = async () => {
+      const exists = await runner.volumeExists(userVol, { throwOnFailure: preserveGrokCopy });
+      // An api_key row is not handed a login made for elsewhere: its copy starts empty.
+      const withheld =
+        exists &&
+        ctx.destinations !== undefined &&
+        (await withholdsLogin(
+          { name: ctx.providerName, authMode: ctx.authMode },
+          ctx.destinations,
+          userVol,
+          idx,
+          runner,
+        ));
+      return { withheld, userHasData: exists && !withheld };
+    };
+    const source = await readSource();
+    let { userHasData } = source;
     // Such a copy never held the volume's login, so what its runs write in it is not one to keep.
-    const grokLineage = preserveGrokCopy && !withheld;
+    const grokLineage = preserveGrokCopy && !source.withheld;
     const credRelPath = credentialRelPath(ctx.providerName, idx);
 
     if (await runner.volumeExists(taskVol, { throwOnFailure: preserveGrokCopy })) {
@@ -1009,99 +1019,125 @@ async function ensureTaskAuthVolumesUnlocked(
       }
     }
 
-    // What the copy holds a login for: its source's, else (no login of the row's own to copy, as
-    // in API-key mode) what the row itself may receive.
-    const madeFor =
-      ctx.destinations === undefined
-        ? undefined
-        : ctx.authMode === 'subscription' && userHasData
-          ? labelledDestinations(
-              ctx.providerName,
-              await runner.volumeLabel?.(userVol, LOGIN_DESTINATIONS_LABEL),
-            )
-          : loginDestinations(ctx.providerName, ctx.destinations);
-    // A login made since admission may be for elsewhere; the retry refuses it in words.
-    if (madeFor && !coversDestinations(madeFor, ctx.destinations!)) {
-      throw new CliAuthRetryableError('cli_auth_busy');
+    // A login through a sibling row can replace the source, so its lock is held from the read the
+    // copy is made from until the copy is made. Grok's caller holds it already.
+    const release =
+      ctx.destinations !== undefined && db && !preserveGrokCopy
+        ? await lockSourceLogin(
+            db,
+            cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId }),
+          )
+        : undefined;
+    try {
+      if (release) ({ userHasData } = await readSource());
+      await makeTaskCopy(ctx, taskId, runner, idx, userHasData);
+    } finally {
+      await release?.();
     }
-
-    const created = await runner.volumeCreate(taskVol, {
-      ...(madeFor ? { [LOGIN_DESTINATIONS_LABEL]: JSON.stringify(madeFor) } : {}),
-      [AUTH_SOURCE_LABEL]: userHasData ? authSourceIdentity(ctx, idx) : NO_SOURCE_SENTINEL,
-      ...(usesPrivateAuthCopy(ctx.providerName)
-        ? { [AUTH_HOME_LABEL]: AUTH_HOME_PRIVATE_COPY }
-        : {}),
-    });
-    if (!created.ok) {
-      throw new Error(
-        `Failed to create task auth volume ${taskVol}: ${created.stderr || 'unknown error'}`,
-      );
-    }
-    warnedAuthCopies.delete(taskVol);
-    // The volume this task's rtk seed and MCP config were written into is gone. Their applied
-    // identities are in-process and would otherwise make every writer skip, leaving the fresh
-    // volume without the tooling the next agent expects — for codex that is the whole
-    // `config.toml` MCP surface. Always reached on a recreate, whether it was a half-built
-    // volume or refreshed credentials.
-    clearTaskAuthPreparationState(taskId, ctx.providerName);
-
-    const mounts: DockerVolumeMount[] = [{ source: taskVol, target: '/dst', readOnly: false }];
-    if (userHasData) {
-      mounts.push({ source: userVol, target: '/src', readOnly: true });
-    }
-
-    // Docker creates the named-volume mountpoint owned by root. The CLI sandbox
-    // runs as node (uid 1000), so we must chown the volume root (and any copied
-    // contents) to 1000:1000 before the CLI can write into the mount.
-    // The fingerprint is recorded LAST and from the source, so a copy that died half way
-    // leaves no record and the next probe reads the volume as not ready rather than as fresh.
-    // One rule, decided INSIDE the helper where the mount actually happens: an EMPTY source is
-    // no source. Both ways of arriving there want the same thing, and neither wants a failure.
-    //
-    // A declared auth path can be legitimately empty — gemini declares `~/.config/gemini` and
-    // `~/.gemini`, keeps its credential in the second, and the login flow creates volumes for
-    // both — so refusing on an empty mount would leave that volume unready on every retry and
-    // break the provider outright. And a volume that VANISHED mid-run (handleSignOutJob runs
-    // in the same worker, and a `-v` mount recreates a missing name) lands in exactly the same
-    // state. Recording the sentinel is what makes both self-healing: it can never equal a
-    // fingerprint, so the copy is redone the moment a credential is there to copy.
-    const emptyCopy =
-      `chown 1000:1000 /dst; printf '%s' ${NO_SOURCE_SENTINEL} > /dst/${SOURCE_MARKER}; ` +
-      `touch /dst/${READY_MARKER}`;
-    const copyScript = userHasData
-      ? `if [ -z "$(ls -A /src 2>/dev/null)" ]; then ${emptyCopy}; else ` +
-        // Fingerprint BEFORE the copy. Hashing afterwards records what the source is NOW
-        // against bytes that may already be older — a concurrent harvest or re-login landing
-        // between the two would make every later probe see marker == source and accept the
-        // stale copy forever. Taken first, the same race records a fingerprint that no longer
-        // matches, so the next probe retries: one wasted recopy instead of a permanent miss.
-        `fp=$(${sourceFingerprintSh('/src', credRelPath)}); ` +
-        `cp -a /src/. /dst/ 2>/dev/null || true; ` +
-        `printf '%s' "$fp" > /dst/${SOURCE_MARKER}; ` +
-        `chown -R 1000:1000 /dst; touch /dst/${READY_MARKER}; fi`
-      : emptyCopy;
-
-    const result = await runner.run({
-      image: HELPER_IMAGE,
-      cmd: ['bash', '-c', copyScript],
-      mounts,
-      entrypoint: '',
-      user: 'root',
-      timeoutMs: HELPER_TIMEOUT_MS,
-    });
-
-    if (result.exitCode !== 0 || result.timedOut) {
-      log.warn(
-        { taskVol, userVol, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
-        'task auth volume copy helper exited non-zero',
-      );
-      throw new Error(
-        `Task auth volume copy failed for ${taskVol} (exit ${result.exitCode ?? 'unknown'})`,
-      );
-    }
-
-    log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
   }
+}
+
+/** Creates a task's copy of the login volume at `idx` and fills it from the source. */
+async function makeTaskCopy(
+  ctx: ProviderAuthCtx,
+  taskId: string,
+  runner: DockerRunner,
+  idx: number,
+  userHasData: boolean,
+): Promise<void> {
+  const userVol = userVolumeForCtx(ctx, idx);
+  const taskVol = cliAuthTaskVolumeName(taskId, ctx.providerName, idx);
+  const credRelPath = credentialRelPath(ctx.providerName, idx);
+  // What the copy holds a login for: its source's, else (no login of the row's own to copy, as
+  // in API-key mode) what the row itself may receive.
+  const madeFor =
+    ctx.destinations === undefined
+      ? undefined
+      : ctx.authMode === 'subscription' && userHasData
+        ? labelledDestinations(
+            ctx.providerName,
+            await runner.volumeLabel?.(userVol, LOGIN_DESTINATIONS_LABEL),
+          )
+        : loginDestinations(ctx.providerName, ctx.destinations);
+  // A login made since admission may be for elsewhere; the retry refuses it in words.
+  if (madeFor && !coversDestinations(madeFor, ctx.destinations!)) {
+    throw new CliAuthRetryableError('cli_auth_busy');
+  }
+
+  const created = await runner.volumeCreate(taskVol, {
+    ...(madeFor ? { [LOGIN_DESTINATIONS_LABEL]: JSON.stringify(madeFor) } : {}),
+    [AUTH_SOURCE_LABEL]: userHasData ? authSourceIdentity(ctx, idx) : NO_SOURCE_SENTINEL,
+    ...(usesPrivateAuthCopy(ctx.providerName) ? { [AUTH_HOME_LABEL]: AUTH_HOME_PRIVATE_COPY } : {}),
+  });
+  if (!created.ok) {
+    throw new Error(
+      `Failed to create task auth volume ${taskVol}: ${created.stderr || 'unknown error'}`,
+    );
+  }
+  warnedAuthCopies.delete(taskVol);
+  // The volume this task's rtk seed and MCP config were written into is gone. Their applied
+  // identities are in-process and would otherwise make every writer skip, leaving the fresh
+  // volume without the tooling the next agent expects — for codex that is the whole
+  // `config.toml` MCP surface. Always reached on a recreate, whether it was a half-built
+  // volume or refreshed credentials.
+  clearTaskAuthPreparationState(taskId, ctx.providerName);
+
+  const mounts: DockerVolumeMount[] = [{ source: taskVol, target: '/dst', readOnly: false }];
+  if (userHasData) {
+    mounts.push({ source: userVol, target: '/src', readOnly: true });
+  }
+
+  // Docker creates the named-volume mountpoint owned by root. The CLI sandbox
+  // runs as node (uid 1000), so we must chown the volume root (and any copied
+  // contents) to 1000:1000 before the CLI can write into the mount.
+  // The fingerprint is recorded LAST and from the source, so a copy that died half way
+  // leaves no record and the next probe reads the volume as not ready rather than as fresh.
+  // One rule, decided INSIDE the helper where the mount actually happens: an EMPTY source is
+  // no source. Both ways of arriving there want the same thing, and neither wants a failure.
+  //
+  // A declared auth path can be legitimately empty — gemini declares `~/.config/gemini` and
+  // `~/.gemini`, keeps its credential in the second, and the login flow creates volumes for
+  // both — so refusing on an empty mount would leave that volume unready on every retry and
+  // break the provider outright. And a volume that VANISHED mid-run (handleSignOutJob runs
+  // in the same worker, and a `-v` mount recreates a missing name) lands in exactly the same
+  // state. Recording the sentinel is what makes both self-healing: it can never equal a
+  // fingerprint, so the copy is redone the moment a credential is there to copy.
+  const emptyCopy =
+    `chown 1000:1000 /dst; printf '%s' ${NO_SOURCE_SENTINEL} > /dst/${SOURCE_MARKER}; ` +
+    `touch /dst/${READY_MARKER}`;
+  const copyScript = userHasData
+    ? `if [ -z "$(ls -A /src 2>/dev/null)" ]; then ${emptyCopy}; else ` +
+      // Fingerprint BEFORE the copy. Hashing afterwards records what the source is NOW
+      // against bytes that may already be older — a concurrent harvest or re-login landing
+      // between the two would make every later probe see marker == source and accept the
+      // stale copy forever. Taken first, the same race records a fingerprint that no longer
+      // matches, so the next probe retries: one wasted recopy instead of a permanent miss.
+      `fp=$(${sourceFingerprintSh('/src', credRelPath)}); ` +
+      `cp -a /src/. /dst/ 2>/dev/null || true; ` +
+      `printf '%s' "$fp" > /dst/${SOURCE_MARKER}; ` +
+      `chown -R 1000:1000 /dst; touch /dst/${READY_MARKER}; fi`
+    : emptyCopy;
+
+  const result = await runner.run({
+    image: HELPER_IMAGE,
+    cmd: ['bash', '-c', copyScript],
+    mounts,
+    entrypoint: '',
+    user: 'root',
+    timeoutMs: HELPER_TIMEOUT_MS,
+  });
+
+  if (result.exitCode !== 0 || result.timedOut) {
+    log.warn(
+      { taskVol, userVol, exitCode: result.exitCode, stderr: result.stderr.slice(-500) },
+      'task auth volume copy helper exited non-zero',
+    );
+    throw new Error(
+      `Task auth volume copy failed for ${taskVol} (exit ${result.exitCode ?? 'unknown'})`,
+    );
+  }
+
+  log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
 }
 
 /** True when a gemini task volume holds a login its login volume cannot replace. Only a clean

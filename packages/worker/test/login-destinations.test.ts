@@ -73,6 +73,12 @@ vi.mock('../src/sandbox/image-cache.js', async (original) => ({
   resolveImageTag: () => ({ tag: 'probe-test' }),
 }));
 
+// A task copy is made under the login volume's lock, which needs a real connection.
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<typeof import('@haive/database')>()),
+  tryCliAuthLock: async () => Object.assign(async () => {}, { assertHeld: async () => {} }),
+}));
+
 const { handleLoginCreateJob } = await import('../src/queues/cli-exec/handlers.js');
 const { resolveAuthMounts } = await import('../src/queues/cli-exec/resolvers.js');
 const { probeCliPath } = await import('../src/queues/cli-exec/images.js');

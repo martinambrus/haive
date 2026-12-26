@@ -26,6 +26,22 @@ import {
   type CliMcpMergeDiagnostics,
 } from '../src/sandbox/task-auth-volume.js';
 
+/** The login volumes' advisory locks; `granting` runs as one is about to be given out. */
+const locks = vi.hoisted(() => ({
+  held: new Set<string>(),
+  granting: undefined as (() => void) | undefined,
+}));
+vi.mock('@haive/database', async (original) => ({
+  ...(await original<typeof import('@haive/database')>()),
+  tryCliAuthLock: async (_db: unknown, scope: string) => {
+    if (locks.held.has(scope)) return null;
+    locks.granting?.();
+    locks.held.add(scope);
+    return Object.assign(async () => void locks.held.delete(scope), {
+      assertHeld: async () => {},
+    });
+  },
+}));
 const logged = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),
@@ -37,6 +53,7 @@ vi.mock('@haive/shared', async (original) => {
   return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => logged }) };
 });
 import type { Database } from '@haive/database';
+import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import type { McpServerSpec } from '../src/sandbox/mcp-config.js';
 import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { CliProviderName } from '@haive/shared';
@@ -1884,5 +1901,64 @@ describe('a task copy and the addresses its login was made for', () => {
       prepare(runner, 'task-h3', 'run-a', connecting(vendor, 'subscription')),
     ).rejects.toThrow(/cli_auth_busy/);
     expect(runner.removeCalls).toEqual([]);
+  });
+
+  // A login through a sibling row replaces the shared volume, holding its lock, while a task
+  // copy is being made from it.
+  const made = [...vendor, ...gateway];
+  const lockOf = (row: ProviderAuthCtx) =>
+    cliAuthScope({ ...row, id: row.providerId, name: row.providerName });
+  afterEach(() => {
+    locks.held.clear();
+    locks.granting = undefined;
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['subscription', userVol],
+    ['api_key', keyVol],
+  ] as const)(
+    'copies what was read for the %s row, not a login made since',
+    async (authMode, volume) => {
+      const { runner, stored } = labelledRunner({ [volume]: made });
+      const row = connecting(gateway, authMode);
+      const create = runner.volumeCreate.bind(runner);
+      runner.volumeCreate = async (name, given) => {
+        // The source's label has been read and nothing is copied yet.
+        if (!locks.held.has(lockOf(row))) stored.set(volume, { [LABEL]: JSON.stringify(vendor) });
+        return create(name, given);
+      };
+      let copied: string | undefined;
+      const run = runner.run.bind(runner);
+      runner.run = async (opts) => {
+        if (opts.cmd[0] === 'bash') copied = stored.get(volume)![LABEL];
+        return run(opts);
+      };
+      await prepare(runner, `task-r-${authMode}`, 'run-a', row);
+      expect(JSON.parse(copied!)).toEqual(made);
+      expect(locks.held.size).toBe(0);
+    },
+  );
+
+  it('reads the source again once it holds the lock', async () => {
+    const { runner, stored } = labelledRunner({ [keyVol]: made });
+    holdingLogin(runner, keyVol);
+    // A login through a vendor row finished between the first read and the lock.
+    locks.granting = () => stored.set(keyVol, { [LABEL]: JSON.stringify(vendor) });
+    await prepare(runner, 'task-r2', 'run-a', connecting(gateway, 'api_key'));
+    expect(copyMounts(runner)).toEqual([cliAuthTaskVolumeName('task-r2', 'codex', 0)]);
+  });
+
+  it('copies nothing while a login holds the source', async () => {
+    vi.useFakeTimers();
+    const { runner } = labelledRunner({ [userVol]: made });
+    const row = connecting(gateway, 'subscription');
+    locks.held.add(lockOf(row));
+    const refused = expect(prepare(runner, 'task-r3', 'run-a', row)).rejects.toThrow(
+      /cli_auth_busy/,
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await refused;
+    expect(copyMounts(runner)).toEqual([]);
   });
 });

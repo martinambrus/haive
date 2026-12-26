@@ -90,8 +90,11 @@ to the volume it came from, so a token the CLI rotated is not lost: `cli_auth_bu
 locked, and on any other failure a bounded number of retries (`cli_auth_probe_unknown`) before the run
 fails with the copy kept. A Grok copy is kept as the scope's recovery copy instead. Every row of one CLI
 shares a task's copy, and a run mounts it only after preparation, so a run handed a copy holds it: a row
-connecting elsewhere waits (`cli_auth_busy`) until that run ends. To undo, revert and restart the
-worker; older code ignores the label.
+connecting elsewhere waits (`cli_auth_busy`) until that run ends. A copy is made under the login
+volume's auth lock, from the source as it is once the lock is held, so no login replaces the source
+between the label read and the copy; while a login or sign-out holds it, preparation waits 30 s and
+then is retried (`cli_auth_busy`). To undo, revert and restart the worker; older code ignores the
+label.
 
 Every newly prepared task auth volume has a Docker-owned `haive.auth-source` label recording
 version 1, its source user-volume name, auth mode and isolation; a copy with no source records
