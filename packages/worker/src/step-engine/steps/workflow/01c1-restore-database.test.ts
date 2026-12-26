@@ -86,12 +86,13 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
   function failedTask(
     dump: { status: string },
     imported = false,
-    siblingImported = false,
+    siblingImported: false | 'state' | 'step' | 'none' = false,
   ): StepContext {
     const fake = createFakeDb({
       tasks: schema.tasks,
       dbUploads: schema.dbUploads,
       taskDatabaseStates: schema.taskDatabaseStates,
+      taskSteps: schema.taskSteps,
     });
     const userId = randomUUID();
     const dumpId = randomUUID();
@@ -124,11 +125,20 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     if (siblingImported) {
       const sibling = randomUUID();
       fake.insert(schema.tasks, { id: sibling, userId, dbUploadId: dumpId, status: 'completed' });
-      fake.insert(schema.taskDatabaseStates, {
+      if (siblingImported === 'state')
+        fake.insert(schema.taskDatabaseStates, {
+          taskId: sibling,
+          repositoryId: randomUUID(),
+          baseRevision: 0,
+          importedAt: new Date(),
+        });
+      // An import before T593: no importedAt, only the step row's output says so.
+      fake.insert(schema.taskSteps, {
+        id: randomUUID(),
         taskId: sibling,
-        repositoryId: randomUUID(),
-        baseRevision: 0,
-        importedAt: new Date(),
+        stepId: '01c1-restore-database',
+        status: 'done',
+        output: { imported: siblingImported !== 'none' },
       });
     }
     vi.spyOn(ddevEnvStep, 'shouldRun').mockResolvedValue(true);
@@ -139,6 +149,27 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
     // Imports before T593 stamped no importedAt: this may be the task that consumed it.
     expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }))).toBe(false);
   });
+
+  it('skips when a sibling names the dump but never imported it', async () => {
+    expect(
+      await restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }, false, 'none')),
+    ).toBe(false);
+  });
+
+  it('skips a dump this task imported, even when a sibling also recorded an import', async () => {
+    expect(
+      await restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }, true, 'state')),
+    ).toBe(false);
+  });
+
+  it.each(['state', 'step'] as const)(
+    'refuses a dump a sibling imported, recorded by its %s',
+    async (evidence) => {
+      await expect(
+        restoreDatabaseStep.shouldRun!(failedTask({ status: 'consumed' }, false, evidence)),
+      ).rejects.toThrow('already used by another task');
+    },
+  );
 
   it('runs for a complete dump', async () => {
     expect(await restoreDatabaseStep.shouldRun!(failedTask({ status: 'complete' }))).toBe(true);
@@ -151,7 +182,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
   });
 
   it('refuses a cached detection if another task consumed the upload before apply', async () => {
-    const ctx = failedTask({ status: 'consumed' }, false, true);
+    const ctx = failedTask({ status: 'consumed' }, false, 'state');
     const task = await ctx.db.query.tasks.findFirst();
     await expect(
       restoreDatabaseStep.apply(ctx, {

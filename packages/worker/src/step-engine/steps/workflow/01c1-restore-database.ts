@@ -40,6 +40,8 @@ function ddevConfigRef(workspace: string) {
   return { anchor, rel: `${prefix}.ddev/config.yaml` };
 }
 
+const restoreDatabaseStepId = '01c1-restore-database';
+
 // Another task can consume the upload between shouldRun, detect and a cached apply.
 async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null) {
   const upload = await ctx.db.query.dbUploads.findFirst({
@@ -56,7 +58,8 @@ async function readUpload(ctx: StepContext, id: string, importedAt?: Date | null
     }
     // Refuse only on positive evidence that ANOTHER task imported it. Imports before T593 did
     // not stamp `importedAt`, so a task that consumed its own upload back then has none, and
-    // refusing on its absence alone would turn that task's Retry into this refusal.
+    // refusing on its absence alone would turn that task's Retry into this refusal. A Retry
+    // clears this task's own step output, so a sibling's surviving output cannot be our own.
     if (!importedAt && (await siblingImported(ctx, id)))
       throw new Error(
         'The uploaded database dump was already used by another task and is no longer stored. Upload it again and start a new task with it.',
@@ -71,17 +74,25 @@ async function siblingImported(ctx: StepContext, uploadId: string): Promise<bool
     columns: { id: true },
   });
   if (siblings.length === 0) return false;
+  const ids = siblings.map((task) => task.id);
   const imported = await ctx.db.query.taskDatabaseStates.findFirst({
     where: and(
-      inArray(
-        schema.taskDatabaseStates.taskId,
-        siblings.map((task) => task.id),
-      ),
+      inArray(schema.taskDatabaseStates.taskId, ids),
       isNotNull(schema.taskDatabaseStates.importedAt),
     ),
     columns: { taskId: true },
   });
-  return imported !== undefined;
+  if (imported) return true;
+  // Imports before T593 left no `importedAt`, and a deleted repository cascades the state row
+  // away while the task keeps its link. The sibling's restore step row still says it imported.
+  const steps = await ctx.db.query.taskSteps.findMany({
+    where: and(
+      inArray(schema.taskSteps.taskId, ids),
+      eq(schema.taskSteps.stepId, restoreDatabaseStepId),
+    ),
+    columns: { output: true },
+  });
+  return steps.some((step) => (step.output as { imported?: unknown } | null)?.imported === true);
 }
 
 interface RestoreDetect {
@@ -146,7 +157,7 @@ export function databaseRestoreForm(d: RestoreDetect): FormSchema | null {
 export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: boolean }> = {
   needsRuntime: 'ddev',
   metadata: {
-    id: '01c1-restore-database',
+    id: restoreDatabaseStepId,
     workflowType: 'workflow',
     index: 1.65,
     title: 'Restore project database',
