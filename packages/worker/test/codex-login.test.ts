@@ -741,6 +741,44 @@ it.each(['unparsable', 'deleted provider', 'invalid login'])(
   },
 );
 
+// A fault that says nothing about the copy must never clear its marker: the next run would be
+// admitted on the spent refresh token while the rotation sits unpublished in the task copy.
+it.each(['database fault', 'mirror timeout', 'killed parse'])(
+  'R3.5 keeps the owed marker on a %s and holds the next run',
+  async (fault) => {
+    const f = guarded(),
+      owing = f.task(),
+      next = f.task();
+    writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${owing.taskId}-1`), '');
+    owing.rotate();
+    if (fault === 'database fault')
+      vi.spyOn(f.db.query.cliProviders, 'findFirst').mockRejectedValueOnce(new Error('db down'));
+    else {
+      const run = next.docker.run.bind(next.docker);
+      let calls = 0;
+      vi.spyOn(next.docker, 'run').mockImplementation(async (spec) => {
+        // The first helper lists the markers; the second publishes the owed copy.
+        if (++calls !== 2) return run(spec);
+        return fault === 'mirror timeout'
+          ? { exitCode: 124, timedOut: true, stdout: '', stderr: '', durationMs: 0 }
+          : { exitCode: 92, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
+      });
+    }
+    logged.error.mockClear();
+    expect(
+      await credentials.codexLoginWait(
+        next.mounts[0]!.source,
+        900000,
+        next.docker,
+        next.mounts[0]!.codexLogin,
+      ),
+    ).not.toBe(false);
+    expect(f.markers()).toHaveLength(1);
+    expect(f.rotated()).toBe(false);
+    expect(logged.error).not.toHaveBeenCalled();
+  },
+);
+
 it('R3.3 admits pickup with one warning when the drain list fails', async () => {
   const f = guarded(),
     a = f.task();

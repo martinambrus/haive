@@ -1,5 +1,6 @@
 import { logger } from '@haive/shared';
-import { CliAuthRetryableError } from './cli-auth-errors.js';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { CLI_AUTH_PROBE_UNKNOWN, CliAuthRetryableError } from './cli-auth-errors.js';
 import {
   DEFAULT_RUN_TIMEOUT_MS,
   defaultDockerRunner,
@@ -238,7 +239,7 @@ carry() (
         const token = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))?.tokens?.access_token;
         if (typeof token !== "string" || !token) process.exit(${requireLogin ? 1 : 3});
       } catch { process.exit(1); }
-    ' "$tmp" || { [ "$?" = 3 ] && exit 0; exit 91; }
+    ' "$tmp" || { s=$?; [ "$s" = 3 ] && exit 0; [ "$s" = 1 ] && exit 91; exit 92; }
   fi
   chown -h 1000:1000 "$tmp"
   chmod 600 "$tmp"
@@ -502,7 +503,9 @@ done
       labels: codexHelperLabels({ taskId, invocationId: id }),
       timeoutMs: HELPER_TIMEOUT_MS,
     } as const;
-    let reason = 'verification failed';
+    // Only a definite verdict on the copy clears the marker. A Docker, disk or database fault
+    // keeps it owed: clearing it would admit the next run on the spent refresh token.
+    let reason: string;
     try {
       const volume = await verify(taskId);
       if (volume) {
@@ -516,9 +519,11 @@ done
             codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope),
           ],
         });
-        reason = result.exitCode === 91 ? 'invalid login copy' : 'publication failed';
-        checkCredentialResult(result);
-        continue;
+        if (result.exitCode !== 91 || result.timedOut) {
+          checkCredentialResult(result);
+          continue;
+        }
+        reason = 'invalid login copy';
       } else reason = 'volume gone';
     } catch (err) {
       scope.signal?.throwIfAborted();
@@ -526,6 +531,16 @@ done
         busy = true;
         continue;
       }
+      // verify's own refusal: the copy's provider row is gone or changed, or its history is refused.
+      if (!(err instanceof CliAuthRetryableError) || err.code !== CLI_AUTH_PROBE_UNKNOWN) {
+        log.warn(
+          { taskId, invocationId: id, err: safeErrorMessage(err) },
+          'Codex login publication failed; marker kept',
+        );
+        busy = true;
+        continue;
+      }
+      reason = 'verification refused';
     }
     // Leave the refused bytes on the task. Only the permanent marker goes.
     const cleared = await runner.run({
