@@ -13,6 +13,7 @@ import {
   ensureCodexCredentials,
   mirrorCodexCredentials,
 } from './codex-credentials.js';
+import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { locks } from 'node:worker_threads';
@@ -2385,6 +2386,10 @@ export function codexLoginForRun(
           cancel?.throwIfAborted();
           return create();
         }, cancel);
+      // Pickup and MCP precede the sandbox watcher. A sequence can also
+      // release after its last sandbox watcher has stopped.
+      const watch = !signal && mode !== 'refresh' ? watchSupersededRun(invocationId) : undefined;
+      signal ??= watch?.signal;
       let entered = false;
       try {
         return await locks.request(
@@ -2415,6 +2420,8 @@ export function codexLoginForRun(
         signal?.throwIfAborted();
         if (!entered && timeout.aborted) throw new CodexLoginBusyError();
         throw err;
+      } finally {
+        watch?.stop();
       }
     },
   };

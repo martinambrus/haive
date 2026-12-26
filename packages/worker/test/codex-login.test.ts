@@ -756,3 +756,39 @@ it('R3.3 counts a busy drain flock as a busy sync retry', async () => {
   await syncProviderAuthBack(a.taskId, f.provider, f.db, a.docker, 0, outcome, true);
   expect(outcome).toEqual({ retry: true, busy: true });
 });
+
+it('R3.4 leaves an expired pre-label copy for the agent to refresh', async () => {
+  const f = guarded('subscription', true),
+    a = f.task();
+  writeFileSync(join(a.root, '.haive-cred', 'auth.json'), token(-1));
+  await a.dispatch();
+  expect(a.starts).toEqual([false]);
+  expect(f.commands()).toBe('');
+  expect(f.calls.filter((c) => c.image === 'test-image' && c.user === 'root')).toEqual([]);
+});
+
+it.each(['check', 'mcp', 'release'])('R3.4 Stop cancels the %s login wait', async (phase) => {
+  const f = guarded(),
+    a = f.task(),
+    mount = a.mounts[0]!;
+  const stop = new AbortController();
+  const watcher = { signal: stop.signal, poll: vi.fn(), stop: vi.fn() };
+  const superseded = await import('../src/queues/cli-exec/run-superseded.js');
+  vi.spyOn(superseded, 'watchSupersededRun').mockReturnValue(watcher);
+  f.acquire.mockImplementationOnce(async (_db, _volume, _ms, signal) => {
+    stop.abort();
+    signal?.throwIfAborted();
+    return null;
+  });
+  if (phase === 'release') await credentials.releaseCodexClaim(mount, a.docker, a.invocationId);
+  else {
+    const wait =
+      phase === 'check'
+        ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
+        : a.mcp();
+    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
+  }
+  expect(f.acquire.mock.calls[0]?.[3]).toBe(stop.signal);
+  expect(watcher.stop).toHaveBeenCalledOnce();
+  expect(f.calls).toEqual([]);
+});

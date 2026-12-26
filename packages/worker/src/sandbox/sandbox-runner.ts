@@ -616,7 +616,7 @@ export async function runInSandbox(
   } finally {
     for (const mount of options.extraMounts ?? []) {
       if (codexClaim && mount.codexSharedCredentials && mount.privateCopy) {
-        await releaseCodexClaim(mount, runner, codexClaim);
+        await releaseCodexClaim(mount, runner, codexClaim, spec.signal);
       }
     }
     if (wrapperWorkerPath) {

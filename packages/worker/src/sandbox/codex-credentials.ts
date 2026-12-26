@@ -84,10 +84,11 @@ export async function releaseCodexClaim(
   mount: DockerVolumeMount,
   runner: DockerRunner,
   claim: string,
+  signal?: AbortSignal,
 ) {
   heldClaims.add(claim);
   if (mount.codexLogin?.sequence) return;
-  await finishClaim(mount.source, runner, claim, mount.codexLogin);
+  await finishClaim(mount.source, runner, claim, mount.codexLogin, signal);
 }
 
 async function finishClaim(
@@ -95,10 +96,11 @@ async function finishClaim(
   runner: DockerRunner,
   claim: string,
   login?: CodexLogin,
+  signal?: AbortSignal,
 ) {
   try {
     if (await runner.volumeExists(volume, { throwOnFailure: true })) {
-      const published = await mirrorCodexCredentials(volume, runner, claim, login);
+      const published = await mirrorCodexCredentials(volume, runner, claim, login, signal);
       if (login && published !== true)
         log.warn({ volume, claim }, 'Codex publication still owed on the next login check');
     }
@@ -506,7 +508,7 @@ done
       if (volume) {
         const result = await runner.run({
           ...helper,
-          guardCreate: scope.guard?.(taskId),
+          guardCreate: scope.guard?.(taskId, scope.signal),
           mounts: credentialMounts(volume, '/auth', scope),
           cmd: [
             'sh',
@@ -528,7 +530,7 @@ done
     // Leave the refused bytes on the task. Only the permanent marker goes.
     const cleared = await runner.run({
       ...helper,
-      guardCreate: scope.guard?.(),
+      guardCreate: scope.guard?.(undefined, scope.signal),
       mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
       cmd: [
         'sh',
@@ -572,7 +574,8 @@ export async function codexLoginWait(
       user: 'root',
       network: 'none',
       pull: 'never',
-      guardCreate: scope?.guard?.(),
+      signal: scope?.signal,
+      guardCreate: scope?.guard?.(undefined, scope.signal),
       labels: codexHelperLabels(login),
       cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs, '', undefined, scope)],
       mounts: [{ source, target: '/auth', readOnly: false }],
@@ -651,13 +654,13 @@ async function coreCredentials(
     entrypoint: '',
     user: 'root',
     labels: codexHelperLabels(owner),
-    signal: mode === 'reserve' ? scope.signal : undefined,
-    guardCreate: scope.guard?.(scope.taskId, mode === 'reserve' ? scope.signal : undefined),
+    signal: mode !== 'mirror' ? scope.signal : undefined,
+    guardCreate: scope.guard?.(scope.taskId, mode !== 'mirror' ? scope.signal : undefined),
     mounts: credentialMounts(volume, '/auth', scope),
     cmd: ['sh', '-c', codexCredentialScript(mode, '/auth', timeoutMs, claim, undefined, scope)],
     timeoutMs: HELPER_TIMEOUT_MS,
   });
-  if (mode === 'reserve') scope.signal?.throwIfAborted();
+  if (mode !== 'mirror') scope.signal?.throwIfAborted();
   checkCredentialResult(result);
   return result.stdout.trim();
 }
@@ -723,6 +726,8 @@ export async function refreshCodexCredentials(
     // Never apply provider PATH, loader or Node options to the privileged
     // credential helper. Only the sandbox uid gets the run's environment.
     options.signal?.throwIfAborted();
+    // A pre-label copy without a verified scope cannot publish a rotation.
+    if (login && !scope) return;
     attempted = true;
     if (login) heldClaims.add(claim);
     if (scope && login) {
@@ -776,7 +781,7 @@ export async function refreshCodexCredentials(
     // Stop can land after the helper rotated or claimed but before Docker
     // reported success. Only a refusal before reservation wrote no claim.
     if (reserved || (attempted && !(error instanceof CodexLoginBusyError)))
-      await finishClaim(volume, runner, claim, login);
+      await finishClaim(volume, runner, claim, login, options.signal);
     else if (attempted) heldClaims.delete(claim);
     throw error;
   }
@@ -816,13 +821,14 @@ export async function mirrorCodexCredentials(
   runner: DockerRunner = defaultDockerRunner,
   claim?: string,
   login?: CodexLogin,
+  signal?: AbortSignal,
 ): Promise<boolean | 'structural'> {
   try {
     const run = (scope?: CodexScope) =>
       runner.run({
         image: SANDBOX_CORE_IMAGE,
         network: 'none',
-        guardCreate: scope?.guard?.(scope.taskId),
+        guardCreate: scope?.guard?.(scope.taskId, scope.signal),
         labels: codexHelperLabels(login),
         entrypoint: '',
         user: 'root',
@@ -834,7 +840,7 @@ export async function mirrorCodexCredentials(
         mounts: credentialMounts(volume, '/auth', scope),
         timeoutMs: HELPER_TIMEOUT_MS,
       });
-    const result = await (login ? login.withLock(run, 'mirror') : run());
+    const result = await (login ? login.withLock(run, 'mirror', signal) : run());
     if (result.exitCode !== 0 || result.timedOut) {
       log.warn(
         {
