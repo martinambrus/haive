@@ -1,4 +1,4 @@
-import { getCliProviderMetadata } from '@haive/shared';
+import { ANTIGRAVITY_AUTO_COMPACT, getCliProviderMetadata } from '@haive/shared';
 import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
 import { BaseCliAdapter } from './base-adapter.js';
 import type { CliCommandSpec, CliProviderRecord, InvokeOpts } from './types.js';
@@ -47,12 +47,11 @@ export function antigravityStdinPrompt(prompt: string): string {
 export class AntigravityAdapter extends BaseCliAdapter {
   readonly providerName = 'antigravity' as const;
   readonly defaultExecutable = 'agy';
-  // autoCompactWindow stays inherited null: checked installer image's agy 1.4.0.
-  // AGY_CLI_AUTO_COMPACT_OVERRIDE appears in the binary, but static inspection of
-  // AutoCompactOverride shows an empty input spec; no working per-run lever was
-  // verified. The 1.5.15 changelog summary says it "adds customizable auto-compaction
-  // thresholds"; its env name and units were not verified. The automatic trigger's
-  // default is unknown.
+  // agy 1.6.3's embedded changelog confirms AGY_CLI_AUTO_COMPACT_OVERRIDE accepts
+  // tokens, K/M shorthand or a percentage against the active model's window.
+  // The installer image's 1.4.0 ignores it (AutoCompactOverride has an empty input
+  // spec). The automatic trigger's default is unknown.
+  override readonly autoCompactWindow = ANTIGRAVITY_AUTO_COMPACT;
   // agy is a full agentic CLI with native subagents, so Haive dispatches a
   // single native invocation (one `agy -p` call with an assembled multi-subagent
   // prompt) rather than sequential emulation. The splitter keeps a sequential

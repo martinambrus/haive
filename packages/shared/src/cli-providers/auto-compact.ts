@@ -17,6 +17,11 @@ export function isBelowGrokAutoCompactVerified(version: string): boolean {
   return isCliVersionBelow(version, GROK_AUTO_COMPACT_VERIFIED_VERSION);
 }
 
+export const ANTIGRAVITY_AUTO_COMPACT = {
+  kind: 'env',
+  name: 'AGY_CLI_AUTO_COMPACT_OVERRIDE',
+} satisfies AutoCompactLever;
+
 export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
   kind: 'env',
   name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',

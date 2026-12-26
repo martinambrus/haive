@@ -37,14 +37,21 @@ const family = [
   new MuseAdapter(),
   new OpenRouterAdapter(),
 ];
-const unsupported = [new GeminiAdapter(), new AmpAdapter(), new AntigravityAdapter()];
+const antigravity = new AntigravityAdapter();
+const unsupported = [new GeminiAdapter(), new AmpAdapter()];
 beforeEach(() => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe('auto-compact adapter contract', () => {
-  for (const adapter of [...family, new CodexAdapter(), new GrokAdapter(), ...unsupported]) {
+  for (const adapter of [
+    ...family,
+    new CodexAdapter(),
+    new GrokAdapter(),
+    antigravity,
+    ...unsupported,
+  ]) {
     it(`${adapter.providerName} matches the API catalog capability`, () => {
       expect(adapter.autoCompactWindow).toEqual(
         CLI_PROVIDER_CATALOG[adapter.providerName].autoCompactWindow,
@@ -220,7 +227,7 @@ describe('exec-core records the window actually passed', () => {
 });
 
 describe('recording respects the adapter lever', () => {
-  it.each(unsupported)(
+  it.each([...unsupported, antigravity])(
     '$providerName does not claim a Claude env setting it cannot apply',
     (adapter) => {
       const spec = adapter.buildCliInvocation(
