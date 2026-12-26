@@ -5,7 +5,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { findTaskRunner, RunnerProbeError } from './runner-probe.js';
+import { discoverTaskRunner, findTaskRunner, RunnerProbeError } from './runner-probe.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
@@ -632,9 +632,9 @@ async function installXdebugExtension(taskId: string, name: string): Promise<voi
 async function setupIdeDebugForwards(taskId: string, name: string): Promise<void> {
   const ddevRunner = ddevRunnerName(taskId);
   const appRunner = appRunnerName(taskId);
-  const target = (await findTaskRunner(ddevRunner, taskId))
+  const target = (await discoverTaskRunner(ddevRunner, taskId))
     ? ddevRunner
-    : (await findTaskRunner(appRunner, taskId))
+    : (await discoverTaskRunner(appRunner, taskId))
       ? appRunner
       : null;
   if (!target) {
