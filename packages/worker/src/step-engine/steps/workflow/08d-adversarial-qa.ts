@@ -15,7 +15,7 @@ import {
   verifierSeatRuns,
 } from '@haive/shared';
 import { readTolerant } from './_read-tolerant.js';
-import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
+import { MiningRetryError, MiningWaveError, TaskCancelledError } from '../../step-definition.js';
 import type {
   StepContext,
   StepDefinition,
@@ -48,7 +48,15 @@ import {
   type FileCoverage,
   type ImplementationFileSet,
 } from './_impl-changes.js';
+import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { browserTestingSkipped } from './_browser-runtime.js';
 import { classifyRuntime } from './_app-runtime.js';
+import { probeRunner } from '../../../sandbox/runner-probe.js';
+import { runnerHandleForTask, startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
+import {
+  appRunnerHandleForTask,
+  startBrowserDesktop as startAppBrowserDesktop,
+} from '../../../sandbox/app-runner.js';
 import { resolveAppReach } from '../../../queues/cli-exec/app-reach.js';
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
@@ -135,6 +143,7 @@ interface AdversarialDetect {
   implementationFiles: ImplementationFileSet;
   /** Absent on older detects, which always included the session lines. */
   hasRuntime?: boolean;
+  browserTesting?: boolean;
   /** The session 08a left the shared browser in. 08d drives the SAME browser, so this
    *  is inherited rather than established — it only has to be stated. */
   appLogin: AppLoginOutcome | null;
@@ -923,6 +932,40 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
     .join('\n');
 }
 
+// The runner may have been replaced since 08a or the previous wave.
+// Restore the shared desktop once per wave, leaving existing tabs alone.
+async function restoreQaDesktop(ctx: StepContext, detected: AdversarialDetect): Promise<void> {
+  if (!detected.browserTesting) return;
+  try {
+    if (await browserTestingSkipped(ctx)) return;
+    // QA takes no runtime slot. Only use a runner that is already up.
+    ctx.throwIfCancelled();
+    const { mode, repoSubpath } = await classifyRuntime(ctx);
+    if (!repoSubpath || (mode !== 'ddev' && mode !== 'app-runner')) {
+      ctx.logger.debug({ mode }, 'Skipping QA desktop without a task runner');
+      return;
+    }
+    const handle =
+      mode === 'ddev'
+        ? runnerHandleForTask(ctx.taskId, repoSubpath)
+        : appRunnerHandleForTask(ctx.taskId, repoSubpath);
+    const presence = await probeRunner(handle.container);
+    ctx.throwIfCancelled();
+    if (presence.state !== 'present' || !presence.running) {
+      ctx.logger.debug(
+        { container: handle.container, state: presence.state },
+        'Skipping QA desktop because the runner is unavailable',
+      );
+      return;
+    }
+    if (mode === 'ddev') await startBrowserDesktop(handle);
+    else await startAppBrowserDesktop(handle);
+  } catch (err) {
+    if (err instanceof TaskCancelledError) throw err;
+    ctx.logger.warn({ err }, 'QA browser desktop bring-up failed (non-fatal)');
+  }
+}
+
 export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApply> = {
   consumesRoles: CHECK_RESULT_INPUTS['08d-adversarial-qa'],
   providesRoles: [
@@ -966,6 +1009,10 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     // must deliver, and can Read any section it needs in full.
     const spec = (await resolveSpecView(ctx)).text;
 
+    const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
+    const browserTesting =
+      envTemplate?.status === 'ready' &&
+      !!(envTemplate.declaredDeps as Record<string, unknown> | null)?.browserTesting;
     const browserOut = checkResultOutput(await readRole(ctx, CHECK_RESULT_ROLES.browser));
     // Absent on rows written before app login existed, and on the probe/manual paths
     // that never attempt one — both mean "not logged in", which is what the adversaries
@@ -1007,6 +1054,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       spec,
       implementationFiles: await collectImplementationFiles(ctx, workspace),
       hasRuntime: (await classifyRuntime(ctx)).mode !== 'none',
+      browserTesting,
       appLogin,
       debtBlock,
       promptDefectCapture: await isStepGuidanceEnabled(ctx.db, ctx.taskId),
@@ -1040,6 +1088,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       // wave produced, and there are none if this one never ran. See assertReviewableChange.
       assertReviewableChange('08d-adversarial-qa', d.implementationFiles);
       await hydrateNoSpecBrief(ctx, d);
+      await restoreQaDesktop(ctx, d);
       // roleKey === agentId: the roster is a fixed catalog, so each adversary's id is
       // already the stable seat STEP_MINING_SEATS enumerates.
       return rosterForLevel(d.level).map((a) => ({
@@ -1192,6 +1241,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
             { retrying: retries.length, agentIds: retries.map((d) => d.agentId) },
             'PoC verifiers died on a transient provider fault; re-running them',
           );
+          await restoreQaDesktop(ctx, detected);
           throw new MiningWaveError(retries);
         }
       }
@@ -1305,6 +1355,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
             },
             'dispatching PoC verifiers: one panel per root cause, full panel for blocking causes',
           );
+          await restoreQaDesktop(ctx, detected);
           throw new MiningWaveError(wave);
         }
       }

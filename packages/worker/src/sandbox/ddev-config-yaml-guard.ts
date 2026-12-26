@@ -103,6 +103,12 @@ export function findDdevYamlBreakage(files: DdevYamlFile[]): DdevGuardFinding | 
         `DDEV loads that file before it creates a single container, so \`ddev start\` fails ` +
         `on every attempt until it is fixed.`,
       advice: SCALAR_QUOTING_ADVICE,
+      bootSummary: {
+        file: `.ddev/${file.name}`,
+        at,
+        cause: reason,
+        hint: 'Command contains “: ”? Wrap the whole command in double quotes.',
+      },
     };
   }
   return null;

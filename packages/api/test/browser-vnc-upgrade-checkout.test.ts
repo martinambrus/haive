@@ -86,7 +86,7 @@ it.each([
   expect(mocks.add).toHaveBeenCalledOnce();
   expect(mocks.add).toHaveBeenCalledWith(
     expect.any(String),
-    { taskId: TASK, userId: 'owner' },
+    { taskId: TASK, userId: 'owner', needsDesktop: true },
     expect.objectContaining({ jobId: `ensure-${TASK}` }),
   );
   expect(mocks.reject).not.toHaveBeenCalled();

@@ -12,7 +12,7 @@ export interface BrowserModeOption {
  *
  *  Whether the MANUAL (`interactive`) gate is shown in-app (VNC) or as a URL for the
  *  user's OWN browser is a SEPARATE, earlier choice — the 01d-browser-access step's
- *  tasks.direct_access flag (resolveTaskDirectAccess), read at the gate — not a mode
+ *  tasks.direct_access flag (resolveTaskBrowserView), read at the gate — not a mode
  *  here. The agent's in-container browser (the fix-loop MCP checks) is unaffected. */
 export function buildBrowserModeOptions(args: {
   ddevMode: boolean;

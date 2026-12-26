@@ -74,6 +74,7 @@ import {
   type RuleConflict,
 } from './_gate-house-rules.js';
 import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { browserTestingSkipped } from './_browser-runtime.js';
 import { ensureAppServing } from './_app-runtime.js';
 import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
 import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
@@ -825,6 +826,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       claimChanges.set(d, await loadClaimChangesBlock(ctx.db, ctx.taskId));
       if (!d.browserTesting) return;
       try {
+        if (await browserTestingSkipped(ctx)) return;
         const runtime = await ensureAppServing(ctx);
         if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
         else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);

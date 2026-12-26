@@ -274,7 +274,7 @@ async function ensureRuntimeUp(
     const job = await boundedAdd(() =>
       getRuntimeEnsureQueue().add(
         RUNTIME_ENSURE_JOB_NAMES.ENSURE,
-        { taskId, userId } satisfies RuntimeEnsurePayload,
+        { taskId, userId, needsDesktop: true } satisfies RuntimeEnsurePayload,
         { jobId: `ensure-${taskId}`, removeOnComplete: true, removeOnFail: true },
       ),
     );

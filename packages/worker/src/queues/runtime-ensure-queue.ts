@@ -44,7 +44,7 @@ import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
-// The worker side of the VNC "ensure runtime" handshake. The api enqueues a job
+// Access panels and rebuilds only need the app. For VNC the api enqueues a job
 // here when the live Browser panel opens; the worker brings the task's app +
 // headed-browser desktop up (the api cannot — spawning task containers is
 // worker-only) and returns once the desktop is reachable, so the api's VNC bridge
@@ -59,7 +59,7 @@ const log = logger.child({ module: 'runtime-ensure' });
  *  is the only thing that brings the desktop back — and without the navigate the VNC
  *  panel bridges to a blank Chrome, leaving the user with no app to test. Best-effort:
  *  runnerExec/appRunnerExec never throw and a non-zero/failed navigate must not fail the
- *  ensure job (it also feeds /access-urls + /db-access); the panel still bridges. */
+ *  ensure job; the panel still bridges. */
 async function navigateDesktopTo(
   runtime: ServingRuntime,
   taskId: string,
@@ -175,7 +175,31 @@ export function bootFailureReason(err: unknown, max = BOOT_FAILURE_REASON_MAX): 
     .map((l) => l.trim())
     .find(Boolean);
   if (!line) return 'The app did not start.';
-  return line.length > max ? `${line.slice(0, max - 1)}\u2026` : line;
+  if (line.length <= max) return line;
+  // Shorten the scrubbed cause first. Only trim the file name if it crowds
+  // out the location and cause. Never splice raw text back into the panel.
+  const { bootLocation, bootHint } = (err ?? {}) as Record<string, unknown>;
+  if (typeof bootHint === 'string' && line.endsWith(bootHint)) {
+    const hint = line.slice(-(bootHint.length + 1));
+    const room = max - hint.length - 1;
+    if (typeof bootLocation === 'string' && bootLocation) {
+      const location = line.indexOf(bootLocation);
+      const cause = location + bootLocation.length + ': '.length;
+      if (location > 0 && cause >= room) {
+        // Both parts may be oversized. Share what remains after reserving
+        // the location, hint and ellipses, giving the file any unused space.
+        const available = room - (cause - location) - 1;
+        const fileRoom = Math.max(Math.floor(available / 2), max - (line.length - location) - 1);
+        if (fileRoom > 0) {
+          const shortened = `${line.slice(0, fileRoom)}…${line.slice(location)}`;
+          if (shortened.length <= max) return shortened;
+          return `${shortened.slice(0, room)}…${hint}`;
+        }
+      }
+    }
+    if (room > 0) return `${line.slice(0, room)}…${hint}`;
+  }
+  return `${line.slice(0, max - 1)}\u2026`;
 }
 
 /** A boot that threw is answered, not failed: BullMQ would hand the api only a message string.
@@ -187,7 +211,7 @@ function answerFailedBoot(taskId: string, err: unknown): RuntimeEnsureResult {
   return { ok: false, url: null, mode: 'none', bootFailure };
 }
 
-/** Ensure the task's app is serving and its headed-browser desktop is up. Idempotent.
+/** Ensure the task's app is serving and, for VNC, its desktop is up. Idempotent.
  *
  *  Every caller is USER-INITIATED (the browser-vnc bridge, direct-browser-access,
  *  db-access) — someone is actively viewing the task and waiting on the runtime — so a
@@ -198,7 +222,13 @@ function answerFailedBoot(taskId: string, err: unknown): RuntimeEnsureResult {
  *  task's runner is reclaimed on the next sweep, so it cannot squat a slot. */
 export async function ensureRuntimeForTask(
   taskId: string,
-  emitProgress?: AppRuntimeCtx['emitProgress'],
+  {
+    needsDesktop = true,
+    emitProgress,
+  }: {
+    needsDesktop?: boolean;
+    emitProgress?: AppRuntimeCtx['emitProgress'];
+  } = {},
 ): Promise<RuntimeEnsureResult> {
   const db = getDb();
   let runtime: ServingRuntime | null;
@@ -208,24 +238,22 @@ export async function ensureRuntimeForTask(
     return answerFailedBoot(taskId, err);
   }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
-  // Bring up the headed-browser desktop the VNC bridge attaches to (mirrors 08a),
-  // and collect the direct-browser-access URLs from the live runner so the user can
-  // open the app in their own browser — a fast alternative to the VNC pixel stream.
+  // Only VNC needs a desktop. A request for links must also leave a live browser on its page.
+  const ok =
+    needsDesktop &&
+    (runtime.mode === 'ddev' || runtime.mode === 'app-runner') &&
+    (await bringUpDesktop(runtime, taskId));
   let accessUrls: TaskAccessEndpoint[] = [];
-  let desktopUp = true;
   if (runtime.mode === 'ddev') {
-    desktopUp = await bringUpDesktop(runtime, taskId);
     accessUrls = await ddevAccessUrls(runtime.handle, taskId);
     // Append the database endpoint when the task opted into db access (gated inside
     // resolveDdevDbAccess on the global DB switch + the per-task flag). Independent of the
     // browser flag, so the /db-access route surfaces it even when browser access is off.
     accessUrls = accessUrls.concat(await resolveDdevDbAccess(db, taskId, runtime.handle));
   } else if (runtime.mode === 'app-runner') {
-    desktopUp = await bringUpDesktop(runtime, taskId);
     accessUrls = await appRunnerAccessUrls(taskId, runtime.port);
   }
   // `ok` says there is a desktop to bridge to; the URLs are answered either way.
-  const ok = desktopUp && runtime.mode !== 'none';
   return { ok, url: runtime.url, mode: runtime.mode, accessUrls };
 }
 
@@ -314,11 +342,15 @@ export async function rebuildDdevForTask(
           connection: getBullRedis(),
         });
         try {
-          await queue.add(RUNTIME_ENSURE_JOB_NAMES.ENSURE, payload, {
-            jobId: `ensure-rebuild-${payload.taskId}-${randomUUID()}`,
-            removeOnComplete: true,
-            removeOnFail: true,
-          });
+          await queue.add(
+            RUNTIME_ENSURE_JOB_NAMES.ENSURE,
+            { ...payload, needsDesktop: false },
+            {
+              jobId: `ensure-rebuild-${payload.taskId}-${randomUUID()}`,
+              removeOnComplete: true,
+              removeOnFail: true,
+            },
+          );
         } finally {
           await queue.close();
         }
@@ -348,7 +380,13 @@ export async function rebuildDdevForTask(
   }
 }
 
-export function startRuntimeEnsureWorker(): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
+// Runtime admission lets waiters boot over budget after its timeout. Keep
+// at most three ensures waiting here, even when both panels ask for a boot.
+const RUNTIME_ENSURE_CONCURRENCY = 3;
+
+export function startRuntimeEnsureWorker(
+  concurrency = RUNTIME_ENSURE_CONCURRENCY,
+): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
   const worker = new Worker<RuntimeEnsurePayload, RuntimeEnsureResult>(
     QUEUE_NAMES.RUNTIME_ENSURE,
     safeProcessor(async (job: Job<RuntimeEnsurePayload>) => {
@@ -367,13 +405,16 @@ export function startRuntimeEnsureWorker(): Worker<RuntimeEnsurePayload, Runtime
         if (job.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE) {
           throw new Error(`Unknown runtime-ensure job: ${job.name}`);
         }
-        const result = await ensureRuntimeForTask(job.data.taskId, async (message) => {
-          // Callers discard the promise, so a refused write must not surface as a rejection.
-          try {
-            await job.updateProgress(message);
-          } catch (err) {
-            log.debug({ taskId: job.data.taskId, err }, 'runtime-ensure progress not written');
-          }
+        const result = await ensureRuntimeForTask(job.data.taskId, {
+          needsDesktop: job.data.needsDesktop,
+          emitProgress: async (message, kind) => {
+            // Callers discard the promise, so a refused write must not surface as a rejection.
+            try {
+              await job.updateProgress(kind === 'heartbeat' ? { heartbeat: message } : message);
+            } catch (err) {
+              log.debug({ taskId: job.data.taskId, err }, 'runtime-ensure progress not written');
+            }
+          },
         });
         await check();
         return result;
@@ -389,7 +430,7 @@ export function startRuntimeEnsureWorker(): Worker<RuntimeEnsurePayload, Runtime
         throw error;
       });
     }),
-    { connection: getBullRedis(), concurrency: 3 },
+    { connection: getBullRedis(), concurrency },
   );
   worker.on('failed', (job, err) => {
     log.warn({ jobId: job?.id, taskId: job?.data?.taskId, err }, 'runtime-ensure job failed');

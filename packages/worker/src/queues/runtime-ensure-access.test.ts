@@ -63,6 +63,11 @@ import {
   ensureRuntimeForTask,
   startRuntimeEnsureWorker,
 } from './runtime-ensure-queue.js';
+import { findDdevHealthcheckBreakage } from '../sandbox/ddev-healthcheck-guard.js';
+import { findDdevNginxIncludeCollisions } from '../sandbox/ddev-nginx-include-guard.js';
+import { findDdevEntrypointBreakage } from '../sandbox/ddev-entrypoint-guard.js';
+import { ddevGuardFailure, findDdevBuildBreakage } from '../sandbox/ddev-build-guard.js';
+import { findDdevYamlBreakage } from '../sandbox/ddev-config-yaml-guard.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
 
@@ -89,6 +94,35 @@ beforeEach(() => {
   h.ddevUrls.mockResolvedValue([URL_HTTP]);
   h.appUrls.mockResolvedValue([URL_APP]);
   h.dbAccess.mockResolvedValue([URL_DB]);
+});
+
+describe('desktop demand', () => {
+  it.each([
+    ['ddev', ddev, h.ddevDesktop, h.ddevExec, [URL_HTTP, URL_DB]],
+    ['app-runner', appRunner, h.appDesktop, h.appExec, [URL_APP]],
+  ] as const)(
+    'serves %s links without a desktop and still handles a VNC request',
+    async (_mode, setup, start, navigate, accessUrls) => {
+      setup();
+      await expect(ensureRuntimeForTask('task', { needsDesktop: false })).resolves.toMatchObject({
+        ok: false,
+        accessUrls,
+      });
+      expect(start).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+
+      await expect(ensureRuntimeForTask('task', { needsDesktop: true })).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(start).toHaveBeenCalledOnce();
+      expect(navigate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('never signals a desktop for a host runtime', async () => {
+    h.ensure.mockResolvedValue({ mode: 'host', url: null });
+    await expect(ensureRuntimeForTask('task')).resolves.toMatchObject({ ok: false });
+  });
 });
 
 describe('a browser desktop that does not come up', () => {
@@ -219,6 +253,124 @@ describe('an app that fails to boot', () => {
     const message = await reason(new Error(`connect postgres://admin:${password}@db.local/app`));
 
     expect(message).toBe('content withheld by secret policy.');
+  });
+
+  it.each(['config.yaml', 'docker-compose.redis.yaml'])(
+    'keeps the YAML file, parser cause and fix together for %s',
+    async (name) => {
+      const content = '\n'.repeat(13) + 'exec: '.padEnd(142) + "echo 'WARN: failed'";
+      const finding = findDdevYamlBreakage([{ name, content }])!;
+      const message = await reason(ddevGuardFailure(finding));
+
+      expect(message).toContain(`.ddev/${name} at line 14, column 143`);
+      expect(message).toContain('Nested mappings are not allowed in compact mappings');
+      expect(message).toContain('Wrap the whole command in double quotes.');
+      expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+    },
+  );
+
+  it.each([
+    [
+      'a: |\n    \n  x',
+      'Block scalars with more-indented leading empty lines must use an explicit indentation indicator',
+    ],
+    [`a: |${'r'.repeat(60)}\n  x`, 'Block scalar header includes extra characters'],
+  ])('shortens the parser cause before a normal file name for %s', (content, cause) => {
+    const name = 'docker-compose.redis.yaml';
+    const finding = findDdevYamlBreakage([{ name, content }])!;
+    expect(finding.problem).toContain(cause);
+    const message = bootFailureReason(ddevGuardFailure(finding));
+    expect(message).toContain(`.ddev/${name} at line`);
+    expect(message).toContain(cause.slice(0, 30));
+    expect(message).toContain('Wrap the whole command in double quotes.');
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it('keeps the location and fix when both file and cause are oversized', () => {
+    const name = `config.${'long-'.repeat(30)}local.yaml`;
+    const content = `a: |${'r'.repeat(160)}\n  x`;
+    const finding = findDdevYamlBreakage([{ name, content }])!;
+    const message = bootFailureReason(ddevGuardFailure(finding));
+    expect(message).toContain('.ddev/config.');
+    expect(message).toContain(' at line 1, column 5: Block scalar');
+    expect(message).toContain('Wrap the whole command in double quotes.');
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it('still keeps the fix when a YAML file name alone would crowd it out', async () => {
+    const name = `config.${'long-'.repeat(30)}local.yaml`;
+    const finding = findDdevYamlBreakage([{ name, content: "exec: echo 'WARN: failed'" }])!;
+    const message = await reason(ddevGuardFailure(finding));
+    expect(message).toContain('.ddev/config.');
+    expect(message).toContain('line 1');
+    expect(message).toContain('Wrap the whole command in double quotes.');
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it.each([
+    ['apt-get install curl', 'apt-get needs root', 'webimage_extra_packages.'],
+    ['exit 1', 'exit', 'Let the script finish successfully.'],
+    ['touch /x\nsudo chown www-data /x', 'touch', 'Only create the path if it is missing.'],
+  ])('keeps the script, line, cause and fix for %s', async (command, cause, hint) => {
+    const name = 'install-dependencies.sh';
+    const finding = findDdevEntrypointBreakage([{ name, content: `#!/bin/bash\n${command}` }])!;
+    const message = await reason(ddevGuardFailure(finding));
+    expect(message).toContain(`.ddev/web-entrypoint.d/${name} at line 2`);
+    expect(message).toContain(cause);
+    expect(message).toContain(hint);
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it.each([
+    ['nginx', 'nginx_full'],
+    ['apache', 'apache'],
+  ])('explains how to restore the %s health check', (family, dir) => {
+    const name = `${family}-site.conf`;
+    const finding = findDdevHealthcheckBreakage({
+      webserverType: `${family}-fpm`,
+      confs: [{ name, content: 'custom' }],
+    })!;
+    const message = bootFailureReason(ddevGuardFailure(finding));
+    expect(message).toContain(`Move custom rules to .ddev/${family}/<project>.conf`);
+    expect(message).toContain(`Delete .ddev/${dir}/${name} so DDEV regenerates it.`);
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it.each([
+    [
+      findDdevBuildBreakage([{ name: 'Dockerfile', content: 'RUN apk add curl' }]),
+      'Use apt-get to install Debian packages.',
+    ],
+    [
+      findDdevNginxIncludeCollisions({
+        siteConfs: [
+          {
+            name: 'site.conf',
+            content: 'server {\nlocation / {\n}\ninclude /mnt/ddev_config/nginx/*.conf;\n}',
+          },
+        ],
+        snippets: [{ name: 'shared.conf', content: 'location / {\n}' }],
+      }),
+      'Declare each nginx location only once.',
+    ],
+  ] as const)('keeps the other DDEV guard hints whole: %s', (finding, hint) => {
+    const message = bootFailureReason(ddevGuardFailure(finding!));
+    expect(message).toContain(hint);
+    expect(message.length).toBeLessThanOrEqual(BOOT_FAILURE_REASON_MAX);
+  });
+
+  it('keeps the fix when shortening a long parser cause after scrubbing', () => {
+    const err = ddevGuardFailure({
+      problem: 'invalid YAML',
+      advice: 'Quote it.',
+      bootSummary: {
+        file: 'x.yaml',
+        at: ' at line 2',
+        cause: 'bad /root/file followed by more detail',
+        hint: 'Quote it.',
+      },
+    });
+    expect(bootFailureReason(err, 39)).toBe('x.yaml at line 2: bad [path]… Quote it.');
   });
 
   it('caps a very long line at its limit, the ellipsis included', () => {

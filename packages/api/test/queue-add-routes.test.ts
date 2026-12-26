@@ -13,7 +13,7 @@ vi.mock('../src/middleware/auth.js', () => ({
   requireAdmin: async (_c: unknown, next: () => Promise<void>) => next(),
 }));
 vi.mock('../src/queues.js', () => ({
-  getRuntimeEnsureQueue: () => ({ add: h.add }),
+  getRuntimeEnsureQueue: () => ({ getJob: vi.fn(), add: h.add }),
   getRuntimeEnsureQueueEvents: vi.fn(),
   getModuleSourceQueue: () => ({ add: h.add }),
   getDdevControlQueue: () => ({ add: h.add }),
