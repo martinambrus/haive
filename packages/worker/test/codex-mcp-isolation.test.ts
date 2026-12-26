@@ -34,29 +34,33 @@ afterEach(() => {
 });
 
 it.each([
-  ['snapshot', 'full', false],
-  ['snapshot', 'none', false],
-  ['repository', 'full', true],
-] as const)('gives a %s/%s Codex run its own exact MCP inventory', async (kind, profile, git) => {
-  vi.spyOn(configService, 'getNumber').mockImplementation(async (_key, value) => value!);
-  const result = await resolveMcpExtraFiles(
-    null as never,
-    'task',
-    'codex',
-    '/haive/workdir',
-    'fixture-image',
-    profile,
-    false,
-    true,
-    undefined,
-    kind,
-  );
-  const file = result.files.find((f) => f.containerPath === '/haive/codex-mcp.json');
-  expect(file).toBeDefined();
-  const argv = JSON.parse(file!.content) as string[][];
-  expect(argv.some((args) => args.includes('git'))).toBe(git);
-  expect(mergeCliMcpIntoTaskVolume).not.toHaveBeenCalled();
-});
+  ['scratch', 'full', false, false],
+  ['snapshot', 'full', false, true],
+  ['snapshot', 'none', false, true],
+  ['repository', 'full', true, true],
+] as const)(
+  'gives a %s/%s Codex run its own exact MCP inventory',
+  async (kind, profile, git, hasRepo) => {
+    vi.spyOn(configService, 'getNumber').mockImplementation(async (_key, value) => value!);
+    const result = await resolveMcpExtraFiles(
+      null as never,
+      'task',
+      'codex',
+      '/haive/workdir',
+      'fixture-image',
+      profile,
+      false,
+      hasRepo,
+      undefined,
+      kind,
+    );
+    const file = result.files.find((f) => f.containerPath === '/haive/codex-mcp.json');
+    expect(file).toBeDefined();
+    const argv = JSON.parse(file!.content) as string[][];
+    expect(argv.some((args) => args.includes('git'))).toBe(git);
+    expect(mergeCliMcpIntoTaskVolume).not.toHaveBeenCalled();
+  },
+);
 
 it('reconciles an unmarked terminal server only in each private home, including concurrent inventories', async () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-mcp-isolation-'));
