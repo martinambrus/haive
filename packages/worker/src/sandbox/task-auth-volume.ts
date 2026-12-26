@@ -1,6 +1,9 @@
 import {
   drainCodexPublications,
   CODEX_ACCOUNT_CHANGED,
+  CODEX_INVALID_LOGIN,
+  CODEX_LOGIN_REQUIRED,
+  invalidPermanentLogin,
   CODEX_AUTH_MAX_BYTES,
   CODEX_AUTH_MAX_DEPTH,
   withinCodexAuthDepth,
@@ -2734,7 +2737,7 @@ export async function syncProviderAuthBack(
         taskVol,
         'codex_auth_limit',
         { taskId, providerId: provider.id, volume: err.volume, retained },
-        'Codex auth sync-back exceeded size or depth limit',
+        retained ? CODEX_LOGIN_REQUIRED : 'Codex auth sync-back exceeded size or depth limit',
       );
       return false;
     }
@@ -2887,6 +2890,15 @@ async function copyAuthFileBack(
       'Codex publication refused',
     );
     return 'refused';
+  }
+  if (codex && invalidPermanentLogin(result)) {
+    warnAuthCopyOnce(
+      taskVol,
+      CODEX_INVALID_LOGIN,
+      { userVol, exitCode: result.exitCode },
+      CODEX_LOGIN_REQUIRED,
+    );
+    return false;
   }
   if (result.exitCode === SYNC_SKIPPED_NOT_NEWER_EXIT) {
     log.info(

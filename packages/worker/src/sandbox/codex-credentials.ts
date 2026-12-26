@@ -157,19 +157,23 @@ flock -x ${scope?.waitMs ? '-w ' + scope.waitMs / 1000 : '-n'} -E ${CODEX_LOGIN_
   exit 92
 }
 regular_or_absent "$${dir}/auth.json" || exit 91
+for orphan in "$${dir}"/.auth-mirror-*; do
+  [ ! -L "$orphan" ] && [ -f "$orphan" ] || continue
+  rm -f -- "$orphan"
+done
 `;
   const start =
     `set -eu
 root=${shellQuote(root)}
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
 login=${scope && !checkLogin ? shellQuote(LOGIN) : '"$root"'}
-` + (scope ? acquire('login', 8) + 'rm -f -- "$login"/.auth-mirror-*\n' : '');
+` + (scope ? acquire('login', 8) : '');
   if (checkLogin) return start + 'cred="$login"\n';
   return (
     start +
     acquire('root', 9) +
     `
-rm -f -- "$root"/.auth-seed-* "$root"/.auth-mirror-*
+rm -f -- "$root"/.auth-seed-*
 cred="$root/.haive-cred"
 [ ! -L "$cred" ] || exit 91
 if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
@@ -260,10 +264,23 @@ export function withinCodexAuthDepth(raw: string, limit: number): boolean {
   return true;
 }
 
+// Exit 92 also covers transient I/O failures. Only a verdict on the permanent
+// bytes calls for a new login. The reserve helper suppresses stderr.
+export const CODEX_INVALID_LOGIN = 'codex_invalid_permanent_login';
+export const CODEX_LOGIN_REQUIRED =
+  'The permanent Codex auth.json is invalid. This account needs a new login.';
+export function invalidPermanentLogin(result: DockerRunResult): boolean {
+  return !result.timedOut && result.exitCode === 92 && result.stdout === CODEX_INVALID_LOGIN;
+}
+
 // Bound the read itself too: an agent may grow its file after the size check.
 function authReader(scope?: CodexAuthLimits) {
   return String.raw`
 const withinDepth = (raw) => (${withinCodexAuthDepth.toString()})(raw, ${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH});
+function invalidAuth(code) {
+  if (code === 92) fs.writeSync(1, "${CODEX_INVALID_LOGIN}");
+  process.exit(code);
+}
 function readAuth(fd, invalid = 91) {
   const bytes = Buffer.alloc(${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} + 1);
   let length = 0;
@@ -272,9 +289,9 @@ function readAuth(fd, invalid = 91) {
     if (!n) break;
     length += n;
   }
-  if (length === bytes.length) process.exit(invalid);
+  if (length === bytes.length) invalidAuth(invalid);
   const raw = bytes.toString("utf8", 0, length);
-  if (!withinDepth(raw)) process.exit(invalid);
+  if (!withinDepth(raw)) invalidAuth(invalid);
   return raw;
 }
 `;
@@ -298,7 +315,8 @@ export function codexPublicationCheck(requireLogin: boolean, scope?: CodexAuthLi
         return JSON.parse(readAuth(fd, destination ? 92 : 91))?.tokens;
       } catch (error) {
         if (destination && error.code === "ENOENT") return;
-        process.exit(!destination && error instanceof SyntaxError ? 91 : 92);
+        if (error instanceof SyntaxError) invalidAuth(destination ? 92 : 91);
+        process.exit(92);
       }
     }
     // Same nonempty tokens.account_id as CODEX_CREDENTIAL_FILE.extract.
@@ -310,28 +328,28 @@ export function codexPublicationCheck(requireLogin: boolean, scope?: CodexAuthLi
       if (jwt === undefined) return null;
       try {
         const parts = jwt.split(".");
-        if (parts.length !== 3) process.exit(invalid);
+        if (parts.length !== 3) invalidAuth(invalid);
         const bytes = parts.map(part => {
           const decoded = Buffer.from(part, "base64url");
-          if (!part || decoded.toString("base64url") !== part) process.exit(invalid);
+          if (!part || decoded.toString("base64url") !== part) invalidAuth(invalid);
           return decoded;
         });
         const decoder = new TextDecoder("utf-8", { fatal: true });
         function object(data) {
           const raw = decoder.decode(data);
-          if (!withinDepth(raw)) process.exit(invalid);
+          if (!withinDepth(raw)) invalidAuth(invalid);
           const value = JSON.parse(raw);
-          if (!value || typeof value !== "object" || Array.isArray(value)) process.exit(invalid);
+          if (!value || typeof value !== "object" || Array.isArray(value)) invalidAuth(invalid);
           return value;
         }
         object(bytes[0]);
         const id = object(bytes[1])["https://api.openai.com/auth"]?.chatgpt_account_id;
         if (id === undefined) return null;
-        if (typeof id !== "string" || !id) process.exit(invalid);
+        if (typeof id !== "string" || !id) invalidAuth(invalid);
         return id;
       } catch {
         // Never allow a decoder or parser diagnostic to include credential bytes.
-        process.exit(invalid);
+        invalidAuth(invalid);
       }
     }
     const copy = tokens(process.argv[1], false);
@@ -815,6 +833,7 @@ function helperDiagnostics(result: DockerRunResult) {
 
 function checkCredentialResult(result: DockerRunResult) {
   if (result.timedOut) throw new Error('Codex credential refresh failed');
+  if (invalidPermanentLogin(result)) log.warn({ exitCode: result.exitCode }, CODEX_LOGIN_REQUIRED);
   if (result.exitCode === CODEX_ACCOUNT_CHANGED)
     log.warn({ reason: 'codex_account_changed' }, 'Codex publication refused');
   if (
@@ -982,7 +1001,7 @@ export async function mirrorCodexCredentials(
           volume,
           ...helperDiagnostics(result),
         },
-        'failed to mirror Codex credentials',
+        invalidPermanentLogin(result) ? CODEX_LOGIN_REQUIRED : 'failed to mirror Codex credentials',
       );
       return (result.exitCode === 91 || result.exitCode === CODEX_ACCOUNT_CHANGED) &&
         !result.timedOut
