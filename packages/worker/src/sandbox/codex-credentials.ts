@@ -293,13 +293,14 @@ export async function refreshCodexCredentials(
   runner: DockerRunner,
   options: Pick<
     DockerRunOpts,
-    'image' | 'network' | 'env' | 'mounts' | 'addHosts' | 'connectNetworks'
+    'image' | 'network' | 'env' | 'mounts' | 'addHosts' | 'connectNetworks' | 'signal'
   > & { command: string },
   timeoutMs: number | undefined,
   claim: string,
 ): Promise<void> {
   // Never apply provider PATH, loader or Node options to the privileged
   // credential helper. Only the sandbox uid gets the run's environment.
+  options.signal?.throwIfAborted();
   const { command, env, mounts, ...runtime } = options;
   const result = await runner
     .run({
@@ -313,6 +314,7 @@ export async function refreshCodexCredentials(
       timeoutMs: CODEX_LOCK_WAIT_MS,
     })
     .catch(() => null);
+  options.signal?.throwIfAborted();
   if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
   if (!result || result.exitCode !== 0 || result.timedOut) {
     log.warn(

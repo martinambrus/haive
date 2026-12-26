@@ -539,3 +539,21 @@ it('refreshes with the run wrapper and private provider environment', async () =
   expect(JSON.parse(helper!.env!.HAIVE_CODEX_ENV!)).toMatchObject(env);
   expect(helper!.env!.PATH).toBeUndefined();
 });
+it('cancels the renewal helper before an agent can start', async () => {
+  const stop = new AbortController();
+  const calls: DockerRunOpts[] = [];
+  const docker = recording((opts) => {
+    calls.push(opts);
+    stop.abort();
+  });
+  docker.volumeExists = async () => true;
+  await expect(
+    run(
+      { command: 'codex', args: [], signal: stop.signal },
+      docker,
+      resolveTaskAuthMounts('codex', 'stop'),
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls[0]!.signal).toBe(stop.signal);
+  expect(calls.some((o) => o.user === 'node')).toBe(false);
+});

@@ -504,6 +504,7 @@ export async function runInSandbox(
             network,
             env,
             command: resolvedCommand,
+            signal: spec.signal,
             mounts: wrapperId
               ? mounts.filter((m) => m.source === volumeName && m.target === resolvedCommand)
               : [],
