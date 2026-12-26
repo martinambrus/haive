@@ -82,7 +82,10 @@ async function recoverFailedMove(
   } catch {
     return { hold: reason };
   }
-  if (status === 'dirty' || (status === 'clean' && moved)) {
+  // A clean status does not prove nothing was written: git may have written an
+  // incoming file the checkout's .gitignore hides. The hand-back is bounded to
+  // the commit pair and only returns entries the worker owns, so always run it.
+  if (status === 'dirty' || status === 'clean') {
     try {
       await handBackAfterMove(repoPath, before.sha, true, tip);
     } catch (err) {

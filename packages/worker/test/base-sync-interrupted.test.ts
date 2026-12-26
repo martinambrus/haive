@@ -116,7 +116,8 @@ for (const site of ['00a', 'refresh']) {
     }
     const reason = await attempt();
     expect(reason).toBeTruthy();
-    if (mode === 'terminated' || mode === 'ownership')
+    // A clean status still hands back: git may have written an ignored incoming file.
+    if (mode === 'terminated' || mode === 'ownership' || mode === 'clean')
       expect(handBack).toHaveBeenCalledWith(dir, before, true, tip);
     else expect(handBack).not.toHaveBeenCalled();
     if (mode === 'SIGKILL') {
