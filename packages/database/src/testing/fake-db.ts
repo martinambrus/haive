@@ -379,13 +379,23 @@ export function createFakeDb<const T extends Record<string, PgTable>>(
       const omit = /^ #- '\{(\w+),(\w+)\}' = $/.exec(text(op) ?? '');
       if (ch.length === 3 && key !== undefined && is(col, PgJsonb) && omit && is(val, Param)) {
         const expected = canonicalJson(val.value);
+        const [, parentKey, member] = omit;
+        const plain = (v: unknown): v is Record<string, unknown> =>
+          typeof v === 'object' && v !== null && !Array.isArray(v);
+        // Build a filtered copy rather than deleting a key named by the query text.
         return (row) => {
-          if (row[key] == null || val.value == null) return false;
-          const doc = structuredClone(row[key]) as Record<string, unknown>;
-          const parent = Object.hasOwn(doc, omit[1]!) && doc[omit[1]!];
-          if (parent && typeof parent === 'object' && !Array.isArray(parent))
-            delete (parent as Record<string, unknown>)[omit[2]!];
-          return canonicalJson(doc) === expected;
+          const doc = row[key];
+          if (doc == null || val.value == null) return false;
+          if (!plain(doc)) return canonicalJson(doc) === expected;
+          const trimmed = Object.fromEntries(
+            Object.entries(doc).map(([k, v]) => [
+              k,
+              k === parentKey && plain(v)
+                ? Object.fromEntries(Object.entries(v).filter(([m]) => m !== member))
+                : v,
+            ]),
+          );
+          return canonicalJson(trimmed) === expected;
         };
       }
       const textMember = /^ ->> '([^']+)' = $/.exec(text(op) ?? '');
