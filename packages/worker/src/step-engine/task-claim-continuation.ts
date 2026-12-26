@@ -898,7 +898,8 @@ export async function advanceClaimContinuation(
       }
     }
     let hotspots: string[] | null = null;
-    const apply = async (tx: DbTx) => {
+    // The claims key comes before any row, and the fence's step rows before the units.
+    const lockClaims = async (tx: DbTx) => {
       if (admit) {
         hotspots = await lockTaskClaimRepository(
           tx,
@@ -910,6 +911,8 @@ export async function advanceClaimContinuation(
         // rolls the publish back and the next poll applies the journalled decision again.
         await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${LATE_LOCK_WAIT_MS}ms'`));
       }
+    };
+    const apply = async (tx: DbTx) => {
       const dagPlan = await tx.query.taskDagPlans.findFirst({
         where: and(
           eq(schema.taskDagPlans.taskId, ctx.taskId),
@@ -976,20 +979,19 @@ export async function advanceClaimContinuation(
                 eq(schema.taskClaimDependencies.state, 'unresolved'),
               ),
             );
+      if (admit && hotspots)
+        await admitAdjustedClaimUnits(
+          tx,
+          ctx.taskId,
+          admit.repositoryId,
+          (source.output as { claimAdmission: SprintClaimAdmission }).claimAdmission,
+          adjusted,
+          hotspots,
+          admit.parking,
+        );
     };
     try {
-      await persist({ ...state, applied: true }, apply, async (tx) => {
-        if (admit && hotspots)
-          await admitAdjustedClaimUnits(
-            tx,
-            ctx.taskId,
-            admit.repositoryId,
-            (source.output as { claimAdmission: SprintClaimAdmission }).claimAdmission,
-            adjusted,
-            hotspots,
-            admit.parking,
-          );
-      });
+      await persist({ ...state, applied: true }, lockClaims, apply);
     } catch (err) {
       // The decision is journalled, so the next poll applies it again.
       if (admit && isLockNotAvailable(err)) return { status: 'retry' };

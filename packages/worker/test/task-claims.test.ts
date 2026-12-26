@@ -94,6 +94,11 @@ it.each([new TaskCancelledError(), new StepSupersededError(randomUUID())])(
     const ctx = context();
     h.write.mockRejectedValueOnce(new Error('observation unavailable'));
     ctx.db.transaction = vi.fn(async (work) => work(ctx.db)) as never;
+    // The owned step/task fence comes before the plan write.
+    const owned = [{ id: 'owned', status: 'running', stepId: '06b-sprint-planning' }];
+    ctx.db.select = vi.fn(() => ({
+      from: () => ({ where: () => ({ for: async () => owned }) }),
+    })) as never;
     const persist = vi.fn().mockRejectedValue(err);
     await expect(
       recordSprintClaim(

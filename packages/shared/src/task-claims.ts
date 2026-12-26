@@ -331,7 +331,7 @@ async function mutateClaim(
   await db.transaction(async (tx) => {
     const hotspots = await lockTaskClaimRepository(tx, repositoryId, limits.repositoryLockMs);
     if (!hotspots || !(await claimsEnabled())) return;
-    // The planning callback writes DAG rows before the step/task fence; bound each late wait
+    // The planning callback takes the step/task fence and writes DAG rows; bound each wait
     // so a concurrent task delete or Retry cannot pin the repository observation transaction.
     if (beforeWrite) await boundedLockWait(tx, () => beforeWrite(tx), limits.lateLockMs);
     const current = await tx.query.tasks.findFirst({

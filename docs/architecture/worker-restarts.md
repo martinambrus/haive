@@ -811,7 +811,7 @@ leave no `auth_volumes.destroyed` audit row (the next probe finds the volume abs
 **A module's own rows are fenced by `ctx.host.assertStepOwnership`** (`assertPassOwnsStep`,
 `step-ownership.ts`), called inside the transaction that writes them: the repository (KEY SHARE), the
 step row, then the task row, in the order a repository delete and a Retry take them
-([Modules](modules.md#step-sdk)).
+([Modules](modules.md#step-sdk)). A module's DAG rows are written after that call.
 
 Resource-section failures are logged and normally allow the Stop or Cancel finish marker,
 except for the Cancel safety failures below, including terminal reap exhaustion.
@@ -954,11 +954,11 @@ statement scans them, each hold one row and want the other's (40P01). `lockStepR
 every other writer but not with the KEY SHARE a pass's run insert holds on the row (a FOR UPDATE would). The takers are
 `resetRowsForRerun` (the whole task), `retryTaskAtStep`, a Stop (`supersedeLiveRuns`), `settleActiveSteps`,
 `reofferParkedSteps` (its parked rows), the loop Resume, `retry_ai`, Skip and a CLI switch when a row is left
-active (`lockRowsForMove`: the sweep and the DAG reset, then the batch, before the clicked row is written), the cancel core below, and on the worker `resetStepAndDownstream` (its reset rows) and `foldOtherTaskParks` (its
+active (`lockRowsForMove`: the sweep, the batch, then the DAG reset, before the clicked row is written), the cancel core below, and on the worker `resetStepAndDownstream` (its reset rows) and `foldOtherTaskParks` (its
 parked rows, in a transaction opened only when a plain read finds one). The CANCEL job's step sweep takes its
 open rows through `lockStepRows` in a short transaction of its own, then runs the same UPDATE; no task row is
 held there, since `markTaskCancelled` committed before it. The batch goes behind the transaction's sweeps of
-runs and agent rows and its DAG reset, since a pass holds a run and then wants its step row, and before its
+runs and agent rows, since a pass holds a run and then wants its step row, and before its DAG reset and its
 first step write. The rows stay held until the action commits, so a pass that goes to flip or lock one of them
 waits for the action, and a claim then finds the epoch moved past it, instead of activating the row between the
 batch and the bump. The batch never waits indefinitely once the task row has been written, since a pass
@@ -968,6 +968,13 @@ takes `rowsHeld` there) and sweep those rows' runs and agent rows with that same
 `lockFirst`: runs FOR NO KEY UPDATE, agent rows FOR UPDATE), since a pass holds a run and then wants its step row
 (`writeLoginHint`) and a Stop holds the runs it ended and then wants the step rows, and a FOR UPDATE on a row
 held FOR NO KEY UPDATE is an upgrade that conflicts with that run insert.
+
+**A DAG writer takes its step row before any DAG row** (`task_dag_plans`, `task_dag_levels`,
+`task_dag_issues`, `dag_agent_runs`): the resets, the DAG executor's transactions, the sprint plan's
+claim write, claim batch publication, claim continuation and a module's guarded write. A reset holds
+every step row of the task while it writes the DAG, so a writer that held a DAG row while it waited
+for its step row would deadlock it (40P01). An insert that references a step takes that row through
+the foreign key, so the merge-conflict write takes its KEY SHARE before the issue row.
 
 Plan folds also bound their repository KEY SHARE by `LATE_LOCK_WAIT_MS`: they already
 hold a mining claim, while onboarding/upgrade Retry and revival hold the repository FOR UPDATE

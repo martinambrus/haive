@@ -10,6 +10,12 @@ import {
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 import { RevivalBusy } from '../src/queues/_revive-check.js';
 import { foldOtherTaskParks } from '../src/queues/cli-park-timing.js';
+import { publishClaimBatch, type DagClaimBatch } from '../src/step-engine/dag-claim-batches.js';
+import {
+  blockUnavailableDependencies,
+  resolveEscalationPhase,
+} from '../src/step-engine/dag-executor.js';
+import type { StepContext } from '@haive/shared/step';
 
 const url = process.env.WORKER_STEP_ROW_LOCK_ORDER_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/worker_step_row_lock_order_test'))
@@ -149,6 +155,43 @@ describe.skipIf(!url)(
       }
       throw new Error('test setup: no scan order reached B before A');
     };
+
+    /** An unfinished DAG level with one failed issue, which a Retry resets, and a dependent of it. */
+    const seedDag = async (taskId: string, taskStepId: string) => {
+      const [plan] = await db
+        .insert(schema.taskDagPlans)
+        .values({ taskId, taskStepId, mode: 'dag' })
+        .returning();
+      const [level] = await db
+        .insert(schema.taskDagLevels)
+        .values({ dagPlanId: plan!.id, level: 0 })
+        .returning();
+      const issueRow = async (
+        issueKey: string,
+        over: Partial<typeof schema.taskDagIssues.$inferInsert>,
+      ) =>
+        (
+          await db
+            .insert(schema.taskDagIssues)
+            .values({ dagPlanId: plan!.id, taskId, issueKey, level: 0, title: issueKey, ...over })
+            .returning()
+        )[0]!;
+      const stuck = await issueRow('I1', {
+        outcome: 'failed_unrecoverable',
+        resolution: 'failed_unrecoverable',
+      });
+      const dependent = await issueRow('I2', { level: 1, dependsOn: ['I1'] });
+      return { plan: plan!, level: level!, stuck, dependent };
+    };
+    const issueOf = async (id: string) =>
+      (await db.query.taskDagIssues.findFirst({ where: eq(schema.taskDagIssues.id, id) }))!;
+    const writeIssue =
+      (id: string): Lock =>
+      (tx) =>
+        tx
+          .update(schema.taskDagIssues)
+          .set({ provides: 'written beside a Retry' })
+          .where(eq(schema.taskDagIssues.id, id));
 
     const rowOf = async (id: string) =>
       (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, id) }))!;
@@ -416,6 +459,166 @@ describe.skipIf(!url)(
         } finally {
           hook.mockRestore();
         }
+      },
+      TEST_TIMEOUT,
+    );
+
+    // Every writer of DAG rows takes its step row first, so a Retry, which takes the step rows
+    // and then writes the DAG, never meets one the other way round (40P01).
+    it(
+      'W3: resetStepAndDownstream resets the DAG only once it holds the step rows, so a writer holding A finishes its DAG write',
+      async () => {
+        const taskId = await seedTask('running');
+        await seedSteps(
+          taskId,
+          { status: 'failed', runSeq: 1, stepIndex: 1 },
+          { status: 'running', runSeq: 2, stepIndex: 2 },
+        );
+        const { stuck } = await seedDag(taskId, B.id);
+
+        const run = await interleave(
+          () => resetStepAndDownstream(db, taskId, B.stepId, 0),
+          { first: lockStepRow(A.id), second: writeIssue(stuck.id) },
+          [B.id],
+        );
+
+        expectClean(run);
+        expect(await issueOf(stuck.id)).toMatchObject({
+          provides: 'written beside a Retry',
+          outcome: 'pending',
+          resolution: null,
+        });
+      },
+      TEST_TIMEOUT,
+    );
+
+    it(
+      'W4: blocking a dependent holds its step row before the DAG rows, so a Retry holding the row finishes its DAG write',
+      async () => {
+        const taskId = await seedTask('running', { currentStepId: A.stepId });
+        await seedRow(taskId, A, { status: 'running' });
+        const { plan, stuck, dependent } = await seedDag(taskId, A.id);
+        await db
+          .update(schema.taskDagIssues)
+          .set({ resolution: 'skipped' })
+          .where(eq(schema.taskDagIssues.id, stuck.id));
+        const current = await rowOf(A.id);
+
+        const run = await interleave(
+          () => blockUnavailableDependencies(db, current, plan.id, 1),
+          { first: lockStepRow(A.id), second: writeIssue(dependent.id) },
+          [],
+        );
+
+        expectClean(run);
+        expect(await issueOf(dependent.id)).toMatchObject({
+          provides: 'written beside a Retry',
+          resolution: 'failed_unrecoverable',
+        });
+      },
+      TEST_TIMEOUT,
+    );
+
+    it(
+      'W5: publishing a claim batch holds its step rows before the plan, so a Retry holding one finishes its plan write',
+      async () => {
+        const taskId = await seedTask('running', { currentStepId: A.stepId, currentRound: 0 });
+        await seedSteps(taskId, { status: 'done' }, { status: 'running' });
+        const { plan } = await seedDag(taskId, B.id);
+        const batch: DagClaimBatch = {
+          version: 1,
+          stepRowId: A.id,
+          plannerStepId: B.id,
+          plannerGeneration: 0,
+          planningGeneration: 'generation-1',
+          levelId: null,
+          issueIds: [],
+          settledIssueIds: [],
+        };
+        const ctx = {
+          taskId,
+          taskStepId: A.id,
+          userId,
+          round: 0,
+          epoch: 3,
+          rerunGeneration: 0,
+          throwIfCancelled: () => {},
+        } as StepContext;
+        const current = await rowOf(A.id);
+
+        const run = await interleave(
+          () => publishClaimBatch(db, ctx, current, { ...plan, executionBatch: batch }, batch),
+          {
+            first: lockStepRow(A.id),
+            second: (tx) =>
+              tx
+                .update(schema.taskDagPlans)
+                .set({ replannerInvocations: 1 })
+                .where(eq(schema.taskDagPlans.id, plan.id)),
+          },
+          [B.id],
+        );
+
+        expectClean(run);
+        expect(
+          await db.query.taskDagPlans.findFirst({ where: eq(schema.taskDagPlans.id, plan.id) }),
+        ).toMatchObject({ replannerInvocations: 1, executionBatch: batch });
+      },
+      TEST_TIMEOUT,
+    );
+
+    it(
+      'W6: folding a replanner holds its step row before the DAG rows, so a Retry holding the row finishes its DAG write',
+      async () => {
+        const taskId = await seedTask('running', { currentStepId: A.stepId });
+        await seedRow(taskId, A, { status: 'running' });
+        const { plan, level, stuck } = await seedDag(taskId, A.id);
+        const [replan] = await db
+          .insert(schema.cliInvocations)
+          .values({
+            taskId,
+            taskStepId: A.id,
+            mode: 'cli',
+            prompt: 'replan',
+            startedAt: new Date(),
+            endedAt: new Date(),
+            exitCode: 0,
+            parsedOutput: {
+              action: 'CONTINUE',
+              reasoning: 'skip the failed issue',
+              skip_downstream: [],
+              new_levels: [],
+            },
+          })
+          .returning();
+        const current = await rowOf(A.id);
+        const ea = {
+          db,
+          taskId,
+          current,
+          plan: { ...plan, replannerInvocationId: replan!.id },
+          level,
+          issues: [stuck],
+          stepDef: {
+            metadata: { id: '06c-dag-execute' },
+            dagExecute: { failurePolicy: 'record-and-continue' },
+          },
+          params: {},
+          providers: [],
+          deps: {},
+        } as unknown as Parameters<typeof resolveEscalationPhase>[0];
+
+        const run = await interleave(
+          () => resolveEscalationPhase(ea),
+          { first: lockStepRow(A.id), second: writeIssue(stuck.id) },
+          [],
+        );
+
+        expectClean(run);
+        expect(await issueOf(stuck.id)).toMatchObject({
+          provides: 'written beside a Retry',
+          resolution: 'skipped',
+        });
       },
       TEST_TIMEOUT,
     );

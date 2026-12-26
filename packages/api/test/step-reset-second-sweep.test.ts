@@ -228,16 +228,11 @@ it.each([null, { version: 1, guardedSpans: [] }])(
       table: 'task_step_agent_minings',
       where: { sql: '"task_step_agent_minings"."task_step_id" in ($1)', params: [target.id] },
     };
-    // Literal statement list from 4e0cc0da4; do not derive it from current reset code.
+    // Literal statement list from 4e0cc0da4, with the DAG read behind the step batch; do not derive
+    // it from current reset code.
     expect(statements).toEqual([
       runSweep,
       miningSweep,
-      {
-        kind: 'findFirst',
-        table: 'taskDagPlans',
-        columns: { id: true },
-        where: { sql: '"task_dag_plans"."task_id" = $1', params: [TASK] },
-      },
       {
         kind: 'select',
         table: 'task_steps',
@@ -245,6 +240,13 @@ it.each([null, { version: 1, guardedSpans: [] }])(
         where: { sql: '"task_steps"."task_id" = $1', params: [TASK] },
         order: [{ sql: '"task_steps"."id"', params: [] }],
         lock: ['no key update'],
+      },
+      // The DAG reset reads after the batch: every DAG writer takes its step row first.
+      {
+        kind: 'findFirst',
+        table: 'taskDagPlans',
+        columns: { id: true },
+        where: { sql: '"task_dag_plans"."task_id" = $1', params: [TASK] },
       },
       {
         kind: 'select',
