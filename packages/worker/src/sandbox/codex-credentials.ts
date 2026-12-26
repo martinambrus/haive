@@ -215,13 +215,13 @@ fi
 // Both endpoints are volume roots. Snapshot the task file without following
 // links and apply the harvest's parse and mtime guards inside the container.
 // On equal mtimes the permanent copy wins, including a coarse-clock recopy.
-const carry = `
+const carry = (requireLogin = false) => `
 carry() (
   set -eu
   from=$1
   to=$2
   regular_or_absent "$from/auth.json" && regular_or_absent "$to/auth.json" || exit 91
-  [ -f "$from/auth.json" ] || exit 0
+  [ -f "$from/auth.json" ] || exit ${requireLogin ? 91 : 0}
   if [ -e "$to/auth.json" ] && [ ! "$from/auth.json" -nt "$to/auth.json" ]; then
     [ "$from" = "$login" ] && [ ! "$to/auth.json" -nt "$from/auth.json" ] || exit 0
     cmp -s "$from/auth.json" "$to/auth.json" && exit 0
@@ -234,7 +234,7 @@ carry() (
     node -e '
       try {
         const token = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))?.tokens?.access_token;
-        if (typeof token !== "string" || !token) process.exit(3);
+        if (typeof token !== "string" || !token) process.exit(${requireLogin ? 1 : 3});
       } catch { process.exit(1); }
     ' "$tmp" || { [ "$?" = 3 ] && exit 0; exit 91; }
   fi
@@ -252,7 +252,7 @@ ${mirror}
 `;
 const publish = 'carry "$root" "$login"\n';
 const reconcile =
-  carry +
+  carry() +
   mirrorTask +
   publish +
   `carry "$login" "$root"
@@ -325,7 +325,7 @@ function hasActiveRun() {
     if (!entry.isFile()) continue;
     const name = entry.name;
     // A publish obligation outlives both the invocation row and its deadline.
-    // Only the core mirror or confirmed volume removal may retire it.
+    // The core drain retires it after publication or a refused copy.
     if (/^[.]haive-codex-run-[a-f0-9-]{36}-owed-/.test(name)) {
       active = true;
       continue;
@@ -418,7 +418,7 @@ export function codexCredentialScript(
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
     const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
-    return lock + (scope ? carry + mirrorTask + publish : mirrorTask) + release;
+    return lock + (scope ? carry(true) + mirrorTask + publish : mirrorTask) + release;
   }
   const decision =
     'exec 2>/dev/null\n' +
@@ -476,6 +476,7 @@ done
   });
   scope.signal?.throwIfAborted();
   if (list.exitCode !== 0 || list.timedOut) throw new CodexLoginBusyError();
+  let busy = false;
   for (const name of list.stdout.trim().split('\n')) {
     const match = /^[.]haive-codex-run-([a-f0-9-]{36})-owed-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
     if (!match) continue;
@@ -485,30 +486,60 @@ done
     scope.active ??= await live();
     if (heldClaims.has(id) || (scope.active.includes(id) && Number(deadline) > Date.now()))
       continue;
-    const volume = await verify(taskId);
-    const result = await runner.run({
+    const helper = {
       image: SANDBOX_CORE_IMAGE,
       entrypoint: '',
       user: 'root',
       network: 'none',
       labels: codexHelperLabels({ taskId, invocationId: id }),
-      guardCreate: scope.guard?.(volume ? taskId : undefined),
-      mounts: volume
-        ? credentialMounts(volume, '/auth', scope)
-        : [{ source: scope.volume, target: '/auth', readOnly: false }],
+      timeoutMs: HELPER_TIMEOUT_MS,
+    } as const;
+    let reason = 'verification failed';
+    try {
+      const volume = await verify(taskId);
+      if (volume) {
+        const result = await runner.run({
+          ...helper,
+          guardCreate: scope.guard?.(taskId),
+          mounts: credentialMounts(volume, '/auth', scope),
+          cmd: [
+            'sh',
+            '-c',
+            codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope),
+          ],
+        });
+        reason = result.exitCode === 91 ? 'invalid login copy' : 'publication failed';
+        checkCredentialResult(result);
+        continue;
+      } else reason = 'volume gone';
+    } catch (err) {
+      scope.signal?.throwIfAborted();
+      if (err instanceof CodexLoginBusyError) {
+        busy = true;
+        continue;
+      }
+    }
+    // Leave the refused bytes on the task. Only the permanent marker goes.
+    const cleared = await runner.run({
+      ...helper,
+      guardCreate: scope.guard?.(),
+      mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
       cmd: [
         'sh',
         '-c',
-        volume
-          ? codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope)
-          : lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
+        lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
       ],
-      timeoutMs: HELPER_TIMEOUT_MS,
     });
-    if (result.exitCode !== 0 || result.timedOut) throw new CodexLoginBusyError();
-    if (!volume)
+    if (cleared.exitCode === CODEX_LOGIN_BUSY) {
+      busy = true;
+      continue;
+    }
+    checkCredentialResult(cleared);
+    if (reason === 'volume gone')
       log.warn({ taskId, invocationId: id }, 'Codex task volume gone before publication');
+    else log.error({ taskId, reason }, 'Cleared unpublished Codex login marker');
   }
+  if (busy) throw new CodexLoginBusyError();
 }
 
 export async function codexLoginBusy(...args: Parameters<typeof codexLoginWait>): Promise<boolean> {

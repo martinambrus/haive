@@ -27,6 +27,12 @@ import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { codexLoginForRun, syncProviderAuthBack } from '../src/sandbox/task-auth-volume.js';
 import * as locks from '../src/sandbox/cli-auth-lock.js';
 
+const logged = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }));
+vi.mock('@haive/shared', async (original) => {
+  const real = await original<typeof import('@haive/shared')>();
+  return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => logged }) };
+});
+
 const dirs: string[] = [];
 afterEach(() => {
   vi.restoreAllMocks();
@@ -674,3 +680,42 @@ it('R2.8 runs an unverifiable pre-label copy without syncing it back', async () 
     ),
   ).toBe(false);
 });
+
+it.each(['unparsable', 'deleted provider', 'invalid login'])(
+  'R3.1 clears the %s copy and publishes the next marker before admission',
+  async (reason) => {
+    const f = guarded(),
+      bad = f.task(),
+      good = f.task(),
+      next = f.task();
+    const ids = [randomUUID(), randomUUID()].sort();
+    for (const [i, task] of [bad, good].entries()) {
+      writeFileSync(join(f.login, `.haive-codex-run-${ids[i]}-owed-${task.taskId}-1`), '');
+    }
+    good.rotate();
+    const path = join(bad.root, '.haive-cred', 'auth.json');
+    const copy = reason === 'unparsable' ? '{' : reason === 'invalid login' ? '{}' : token(3000);
+    writeFileSync(path, copy);
+    utimesSync(path, 2_000_000_000, 2_000_000_000);
+    if (reason === 'deleted provider')
+      vi.spyOn(f.db.query.cliProviders, 'findFirst').mockResolvedValueOnce(undefined);
+    logged.error.mockClear();
+    expect(
+      await credentials.codexLoginWait(
+        next.mounts[0]!.source,
+        900000,
+        next.docker,
+        next.mounts[0]!.codexLogin,
+      ),
+    ).toBe(false);
+    expect(f.markers()).toEqual([]);
+    expect(f.rotated()).toBe(true);
+    expect(readFileSync(path, 'utf8') === copy).toBe(true);
+    expect(logged.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: bad.taskId, reason: expect.any(String) }),
+      expect.any(String),
+    );
+    await next.dispatch();
+    expect(next.starts).toEqual([true]);
+  },
+);
