@@ -1678,15 +1678,6 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (lat
 
 A registry module (`@haive-module/<id>`) with a web part installs under `node_modules` and ships only `dist` (`files: ["dist"]`, docs/architecture/modules.md "Packaging a registry module"). `packages/web/src/app/globals.css` names only `modules/` and `web-kit/src`, and PR 1777's generated `module-sources.css` adds only selected external folders. Tailwind skips `node_modules` by default, so a class only such a module uses would render unstyled, including in channel builds with registry entitlements. Fix direction: gen-modules adds one concrete `@source` per registry web module's `dist` folder, which Tailwind still scans when the path is explicit (verify on a fixture first).
 
-### T996 · FNF[runner-admission-leftovers] · Runner admission refusals: leftovers outside the DDEV restore
-
-status: review · PR 1783 opened 2026-12-26T14:44Z (two Codex rounds, two Sonnet reviews) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:21Z · last: 2026-12-26T14:44Z · (driving on branch `fix/t996-admission-leftovers`) · was: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 part A driver and reviews (PR 1775) · kind: fix bundle · priority: P3 · PRE-EXISTING
-
-1. Consequential: a mining fan-out whose agents were ALL refused at runner admission can finish as an incomplete review rather than failing the step (`packages/worker/src/step-engine/step-runner.ts` ~:2031-2044). Fix direction: when no mining agent started because admission refused every one, fail the step, or park it with the admission reason, instead of finishing with zero results.
-2. Minor: boot clears browser RAM surcharges, although the durable runners they belong to survive the restart (`packages/worker/src/index.ts` ~:143-149, `sandbox/cli-container-reaper.ts` ~:74-84). The capacity accounting then under-counts until the runners are retired.
-3. Minor: when claim revisits run out after runner admission refused them, the message still advises restoring the provider (`step-engine/task-claim-continuation.ts` ~:760). It should name the runtime.
-4. Minor: the older coder infrastructure-exhaustion path repeats its diagnosis in the halt text (`step-engine/dag-executor.ts` ~:3920-3925, `step-engine/dag-failure-class.ts` ~:85). PR 1775 fixed the same doubling on the admission path.
-
 ### T990 · FNF[runtime-admission] · Runtime admission leftovers from PR 1771
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 after PR 1771 merged (all four are minor and PRE-EXISTING, and three need a careful runtime-admission review: item 3 is latent, since no built-in workflow starts with a `needsRuntime` step; item 4 needs a design for an agent-held reservation; items 1 and 2 cost a wait or a later relaunch, nothing lost; owner rule 2026-11-14; resume on a user report, a measured wait or a related change in runtime admission) · filed: 2026-12-26T11:20Z by TASKS_02@ACTIVIT21 · found: T988 reviews (PR 1771) · kind: fix bundle · priority: P4 · PRE-EXISTING
@@ -4761,6 +4752,7 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 ## Done
 
+- **T996** Runner admission refusals: leftovers outside the DDEV restore — merged #1783 (0a2b38ec4), 2026-12-26 by TASKS_02@ACTIVIT21. A mining fan-out whose agents were all refused at runner admission fails the step instead of finishing as an incomplete review (an 08e Resume is the exception); boot keeps the browser RAM surcharges of runners that survive a restart; the claim-revisit message names the runtime; the coder exhaustion halt states its diagnosis once. Install: worker restart.
 - **T593** consumed DB-dump upload rows expire 90 days after their task ended — merged #1778 (4dee9047a), 2026-12-26 by TASKS_02@ACTIVIT21. A consumed upload row is kept 90 days after its task completed or was cancelled; a sibling refusal acts only on positive evidence; a legacy import creates the task's missing database state row. Install: `pnpm docker libs`, then api + worker restart.
 - **T986** (parts A and B) A DDEV database can still be lost before its restore · DONE 2026-12-26 PR #1775 (`ccba70428`) and PR #1779 (`2f56db47d`), by TASKS_02; items 7 and 9 stay open in the T986 block.
 - **T995** Tailwind never scans external modules' web parts, so a class only a module uses renders unstyled · DONE 2026-12-26 PR #1777 (`99c248901`, by TASKS_02; Greptile 5/5, CI all green). gen-modules writes the gitignored `packages/web/src/generated/module-sources.css` with one `@source` per selected external module that has a web or dashboard part, and `globals.css` imports it. Registry modules' `dist` is not scanned (T997, parked). Install: `pnpm docker restart web`.
