@@ -464,6 +464,7 @@ export async function probeCliPath(
         timedOut: authResult.timedOut,
       },
       {
+        providerName: provider.name,
         secrets: [
           ...Object.values(secrets),
           ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),

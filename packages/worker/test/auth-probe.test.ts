@@ -127,6 +127,60 @@ describe('classifyAuthProbeOutput', () => {
     expect(result.status).toBe('timeout');
   });
 
+  it('keeps the Node crash above frames and port numbers on Codex', () => {
+    const stderr =
+      "TypeError: Cannot read properties of undefined (reading 'model')\n    at run (/dist/index.js:453:11)\n    at connect (localhost:443)";
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(stderr);
+  });
+
+  it('reads nested Codex errors without copying other event fields', () => {
+    const stdout = JSON.stringify({
+      type: 'error',
+      error: { message: 'model not found' },
+      detail: 'ignored',
+    });
+    expect(
+      classifyAuthProbeOutput({ stderr: 'startup', stdout, exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe('model not found');
+  });
+
+  it.each(['HTTP 502', 'status 502', '502 Bad Gateway'])(
+    'keeps the refusal and following lines for %s',
+    (status) => {
+      const refusal = `${status}\n  Try another model on port 443`;
+      const stderr = `Warning: startup failed\n${refusal}`;
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+          .message,
+      ).toBe(refusal);
+    },
+  );
+
+  it('keeps the original trimmed stderr or stdout for other providers', () => {
+    const text =
+      'Reading additional input from stdin...\n  Failure\nSee https://help.example/guide';
+    const stdout = '{"type":"error","error":{"message":"model not found"}}';
+    for (const stderr of [`  ${text}\n`, ' ']) {
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 }, { providerName: 'gemini' })
+          .message,
+      ).toBe(stderr.trim() || stdout);
+    }
+  });
+
+  it('keeps help links and masks URL credentials and known secrets before clipping', () => {
+    const key = randomBytes(16).toString('hex');
+    const stderr = `See https://example.test/help https://user:${key}@example.test https://example.test/?key=${key} https://example.test/${key}`;
+    const result = classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { secrets: [key] });
+    expect(result.message).toBe(
+      'See https://example.test/help [url] https://example.test/?key=[redacted] https://example.test/[redacted]',
+    );
+  });
+
   it('prefers the gateway refusal to codex startup chatter on either stream', () => {
     const chatter = 'Warning: -c is deprecated\nReading additional input from stdin...';
     const message = 'unexpected status 502 Bad Gateway';
@@ -135,7 +189,9 @@ describe('classifyAuthProbeOutput', () => {
       [chatter + '\n' + message, ''],
       [chatter, message],
     ] as const) {
-      expect(classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 })).toEqual({
+      expect(
+        classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 }, { providerName: 'codex' }),
+      ).toEqual({
         status: 'unknown_error',
         message,
       });
@@ -144,7 +200,10 @@ describe('classifyAuthProbeOutput', () => {
 
   it('keeps a refusal about a deprecated model', () => {
     const stderr = 'HTTP 400: model deprecated';
-    expect(classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }).message).toBe(stderr);
+    expect(
+      classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }, { providerName: 'codex' })
+        .message,
+    ).toBe(stderr);
   });
 
   it('keeps bearer credentials, URLs and non-error JSONL fields out of the message', () => {
@@ -153,11 +212,14 @@ describe('classifyAuthProbeOutput', () => {
       JSON.stringify({ type: 'item.completed', item: { text: key } }),
       JSON.stringify({
         type: 'error',
-        message: `HTTP 400 Bearer ${key} https://example.test/${key}`,
+        message: `HTTP 400 Bearer ${key} https://example.test/?token=${key}`,
         detail: key,
       }),
     ].join('\n');
-    const result = classifyAuthProbeOutput({ stderr: '', stdout, exitCode: 1 });
+    const result = classifyAuthProbeOutput(
+      { stderr: '', stdout, exitCode: 1 },
+      { providerName: 'codex' },
+    );
     expect(result.message).toBe('HTTP 400 Bearer [redacted] [url]');
   });
 
@@ -170,7 +232,7 @@ describe('classifyAuthProbeOutput', () => {
           stdout: 'Error: model unavailable',
           exitCode: 1,
         },
-        { messageLimit: 12 },
+        { providerName: 'codex', messageLimit: 12 },
       ).message,
     ).toBe('Error: model');
   });

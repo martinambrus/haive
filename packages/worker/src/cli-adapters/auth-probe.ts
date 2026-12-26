@@ -1,3 +1,4 @@
+import { STATUS_CODES } from 'node:http';
 import type { CliAuthStatus } from '@haive/shared';
 import type { CliCommandSpec, CliProviderName, CliProviderRecord } from './types.js';
 import { providerPlainEnv } from '../secrets/provider-secrets.js';
@@ -127,53 +128,84 @@ const FRIENDLY_MESSAGES: Record<CliAuthStatus, string> = {
 
 export const AUTH_PROBE_MESSAGE_LIMIT = 300;
 
-// Codex writes startup warnings to stderr and its refusal as a JSONL event on stdout.
-// Read only the diagnostic field, never an item payload or the whole event.
-function probeDiagnostic(line: string): string {
-  const text = line.trim();
-  if (!text.startsWith('{')) return text;
-  try {
-    const event = JSON.parse(text) as {
-      type?: string;
-      error?: { message?: unknown };
-      message?: unknown;
-    };
-    const message = event?.type === 'turn.failed' ? event.error?.message : event?.message;
-    return typeof message === 'string' ? message.trim() : '';
-  } catch {
-    return '';
+// A bare number can be a stack frame or port. Require a status prefix or a reason phrase.
+function hasHttpFailure(text: string): boolean {
+  if (/\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?)[: ]+[45]\d\d\b/i.test(text)) return true;
+  for (const match of text.matchAll(/\b([45]\d\d) /g)) {
+    const phrase = STATUS_CODES[Number(match[1])];
+    const start = match.index + match[0].length;
+    if (phrase && text.slice(start, start + phrase.length).toLowerCase() === phrase.toLowerCase()) {
+      return true;
+    }
   }
+  return false;
 }
 
-function unknownProbeMessage(result: AuthProbeExecResult, secrets: readonly string[]): string {
-  const lines = [result.stderr, result.stdout]
-    .flatMap((stream) => stream.split('\n').map(probeDiagnostic))
-    .filter(
-      (line) =>
-        line &&
-        !/^Reading additional input from stdin/i.test(line) &&
-        !(/deprecated/i.test(line) && /-c\b|--config|model_reasoning_effort/i.test(line)),
-    );
-  let message =
-    lines.findLast((line) => /\b[45]\d\d\b/.test(line)) ??
-    lines.findLast((line) => /\b(error|failed|refused|rejected)\b/i.test(line)) ??
-    lines[0] ??
-    `exit ${result.exitCode}`;
+// Codex writes startup warnings to stderr and its refusal as a JSONL event on stdout.
+// Read only the diagnostic field, never an item payload or the whole event.
+function codexProbeMessage(result: AuthProbeExecResult): string {
+  let fallback = '';
+  let error = '';
+  for (const stream of [result.stderr, result.stdout]) {
+    const lines: string[] = [];
+    let failure = -1;
+    let status = -1;
+    for (const line of stream.split(/\r?\n/)) {
+      let text = line.trim();
+      const structured = text.startsWith('{');
+      if (structured) {
+        try {
+          const event = JSON.parse(text) as { error?: { message?: unknown }; message?: unknown };
+          const message = event.error?.message ?? event.message;
+          if (typeof message !== 'string') continue;
+          text = message.trim();
+        } catch {
+          continue;
+        }
+      }
+      if (
+        /^Reading additional input from stdin/i.test(text) ||
+        (/deprecated/i.test(text) && /-c\b|--config|model_reasoning_effort/i.test(text))
+      )
+        continue;
+      if (hasHttpFailure(text)) status = lines.length;
+      if (failure < 0 && (structured || /error\b|\b(failed|refused|rejected)\b/i.test(text))) {
+        failure = lines.length;
+      }
+      lines.push(structured ? text : line);
+    }
+    if (status >= 0) return lines.slice(status).join('\n').trim();
+    if (failure >= 0) error ||= lines.slice(failure).join('\n').trim();
+    fallback ||= lines.join('\n').trim();
+  }
+  return error || fallback || `exit ${result.exitCode}`;
+}
+
+function redactProbeMessage(message: string, secrets: readonly string[]): string {
   // The Test result also becomes persisted provider health. Scrub before clipping.
   for (const secret of secrets) {
     if (secret) message = message.replaceAll(secret, '[redacted]');
   }
   return message
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/https?:\/\/\S+/gi, '[url]');
+    .replace(/https?:\/\/[^\s"<>]+/gi, (link) => {
+      const url = URL.parse(link);
+      if (!url || url.username || url.password) return '[url]';
+      for (const value of url.searchParams.values()) {
+        if (value && value !== '[redacted]') return '[url]';
+      }
+      return link;
+    });
 }
 
 export function classifyAuthProbeOutput(
   result: AuthProbeExecResult,
   {
+    providerName,
     messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
     secrets = [],
   }: {
+    providerName?: CliProviderName;
     messageLimit?: number;
     secrets?: readonly string[];
   } = {},
@@ -198,9 +230,13 @@ export function classifyAuthProbeOutput(
     return { status: 'ok', message: FRIENDLY_MESSAGES.ok };
   }
 
+  const message =
+    providerName === 'codex'
+      ? codexProbeMessage(result)
+      : result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
   return {
     status: 'unknown_error',
-    message: unknownProbeMessage(result, secrets).slice(0, messageLimit),
+    message: redactProbeMessage(message, secrets).slice(0, messageLimit),
   };
 }
 
