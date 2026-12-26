@@ -123,7 +123,7 @@ Verification fence: one short pass, at most three supported cases per candidate,
 
 ### T593 · consumed DB-dump upload rows expire 90 days after their task ended
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (driving with /codex-sonnet) · was: open · kind: fix · found: D1 (#1063) owner decision 2026-11-11 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:41Z · last: 2026-12-26T12:41Z · (in review as PR 1778: the 90-day pin, completed or cancelled only, plus the sibling refusal on positive evidence) · was: open · kind: fix · found: D1 (#1063) owner decision 2026-11-11 · priority: P3
 
 Owner decision: a consumed `db_uploads` row is deleted once 90 days have passed and every task that names it is completed or cancelled. Today the consumed-row expiry in `worker/src/repo/upload-reaper.ts` (`pin` ~:326-334) keeps the row while ANY task row names it, ended tasks included, so in practice it goes only with its repository.
 
