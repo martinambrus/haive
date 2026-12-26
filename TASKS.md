@@ -1811,12 +1811,6 @@ All PRE-EXISTING.
 2. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:857: gate 2 navigates to 08a's recorded `appUrl`, not the live `primary_url`, so after an access change the recorded port is wrong. Fix: read the live URL.
 3. `packages/web/src/components/terminal/BrowserDirectPanel.tsx` ~:107: the panel loads its links once per mount, so an access change without a Retry or reload keeps the old links. Fix: refresh them when the runtime changes. Low.
 
-### T951 · security · Host git hardening for nested repositories
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-25T20:17Z · last: 2026-12-25T23:17Z · (IN REVIEW as PR #1743: host git keeps to a nested repository's commit id (`repo/git-nested.ts`), a checkout's own changes are read separately so status lists them and cleanup holds them; details kept off the public board; [parked: diminishing returns] 2026-12-26, NEW lows: `M ` shown where git shows `MM` (`git-nested.ts` ~:667), an unreadable or non-UTF-8 submodule missing from status though cleanup still refuses (~:686), an `ignore=all` submodule behind a symlink shown deleted (~:573), diff listings omit content-only submodule changes (`review-diff.ts` ~:313), clean submodules checked twice (`worktree-changes.ts` ~:65) (owner rule 2026-11-14; resume on a user report)) · kind: security · found: T946 driver (TASKS_02, PR 1730), measured on git 2.43 and 2.56 · priority: P1
-
-PRE-EXISTING. Host-side git hardening (`packages/shared/src/git-args.ts`) does not yet cover repositories that contain nested repositories or submodules. Details are kept off the public board.
-
 ### T925 · design · Own files and the KB have no RAG chunk cap
 
 status: open 2026-12-25 [parked: diminishing returns] 2026-12-25 (the 332,501-chunk case needs a 2 MB own file of ~6-byte declarations; a real generated file in own code gives thousands, slow but bounded by MAX_OWN_FILE_BYTES; the better fix, coalescing tiny adjacent sections in own files instead of a cap that drops code, re-chunks every repository's own code and changes its retrieval; owner rule 2026-11-14; resume on a user report of a slow onboarding embed or a measured generated file) · kind: design · found: T919 driver (TASKS_02, PR 1684) · priority: P4
@@ -4709,6 +4703,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T951 — host git hardening for nested repositories (follow-up of T903/T946): the host's git runs on nested repositories and submodules as it does on the root, with three review rounds making its status, add and rm match plain git and fail closed when a nested checkout cannot be read — PR #1743 (`8e52c5a53`), 2026-12-26, by TASKS_02; Greptile 5/5, CI 24/24; worker, shared and docs; no migration. Install: worker and api restart. [parked: diminishing returns] 2026-12-26: the remaining git-emulation differences listed in the PR (a nested checkout's own `core.excludesFile` is not read, by design; `add -N`, `add -A --no-all` with no paths and abbreviated long options differ but no host caller uses them; a non-UTF-8 path or a partial clone missing objects fails status, the cost of failing closed) (owner rule 2026-11-14; resume on a user report).
 
 T971 — skill generation works on a repository that already has skills: the CLI session lists the repository's skills and the 09_5 prompt never said they do not count, so the model answered `{"skills": []}` twice and the step threw; the prompt now says listed skills neither cover a capability nor count toward the limit, and a dry run whose reply is one complete empty `skills` object finishes with a note naming the kept skills when skills are on disk (other replies, or none on disk, fail as before); 09_5's skills README is rebuilt from the skills on disk the commit will hold, as 09_5b's is — PR #1748 (`7cd407835`), 2026-12-26, by TASKS_01; found by the T939 live check (5 failures in 3 re-onboardings of zz-t942, every pass an explicit empty reply); red on main per commit, Greptile P2 (an empty object before a cut-off one) fixed; CI 24/24; docs onboarding-upgrades.md. Install: worker restart. Live check owed: a re-onboarding of zz-t942 with a blank hint finishes 09_5 with no Retry.
 
