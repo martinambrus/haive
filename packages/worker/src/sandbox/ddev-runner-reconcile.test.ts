@@ -17,11 +17,16 @@ const h = vi.hoisted(() => ({
   checkout: true,
   /** The snapshot the database is still owed; undefined when none is. */
   owed: undefined as string | undefined,
+  started: false,
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
 }));
 vi.mock('../repo/database-restore.js', () => ({
+  startDatabaseRestore: async () => {},
+  recordDatabaseProbeMiss: async () => {},
+  pendingDatabaseRestore: async () =>
+    h.owed === undefined ? undefined : { snapshot: h.owed, started: h.started },
   owedDatabaseRestore: async () => h.owed,
   oweDatabaseRestore: async () => {},
   settleDatabaseRestore: h.settle,
@@ -109,6 +114,7 @@ beforeEach(() => {
   h.dockerd = 'up';
   h.checkout = true;
   h.owed = undefined;
+  h.started = false;
   h.mounts = undefined;
   h.settle.mockClear();
   h.down.mockClear();
@@ -782,3 +788,20 @@ it('restores and verifies an empty database after repairing a warm version const
   expect(ran('ddev snapshot restore saved')).toBe(true);
   expect(h.spawn).toHaveBeenCalledTimes(2);
 });
+
+it.each(['CLI', 'serving', 'warm'])(
+  'settles an interrupted restore at %s pickup without replaying it',
+  async (mode) => {
+    h.direct = false;
+    h.project = mode === 'warm' ? 'stopped' : 'running';
+    h.owed = 'saved';
+    h.started = true;
+    counting('3');
+    if (mode === 'CLI')
+      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    else await ensureDdevStarted(task, subpath);
+    expect(h.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), task);
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(verbs()).not.toContain('rm');
+  },
+);
