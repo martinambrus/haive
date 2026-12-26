@@ -110,7 +110,8 @@ export function createStepHostServices(
       const result = await gitRun(
         held ? `/proc/self/fd/${held.fd}` : resolved,
         ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
-        STORED_OBJECTS_GIT_ENV,
+        // A tree whose .git is gone must not resolve to the repository around it.
+        { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
         { signal: ctx.signal },
       );
       if (gitGaveNoAnswer(result))

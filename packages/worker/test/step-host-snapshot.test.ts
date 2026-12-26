@@ -164,6 +164,15 @@ it('issues the root HEAD without a worktree and the worktree HEAD with one', asy
   expect(rootHead).not.toBe(treeHead);
 });
 
+it('refuses a worktree whose .git is gone instead of reading the repository around it', async () => {
+  const orphan = join(repo, '.haive', 'worktrees', 'orphan');
+  await mkdir(orphan, { recursive: true });
+  await writeFile(join(orphan, 'stray'), 'x');
+  await expect(setup({ worktreePath: orphan }).host.issueHeadSnapshot()).rejects.toThrow(
+    'Reading HEAD failed',
+  );
+});
+
 it('returns every tracked path sorted, with no omissions', async () => {
   const head = await setup().host.issueHeadSnapshot();
   expect(head.tracked).toEqual(['A', 'b/inner', 'z.txt']);
