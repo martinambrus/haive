@@ -12,7 +12,6 @@ import {
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
 import { fastForwardCheckout, type CheckoutStatus } from './fast-forward.js';
-import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import { handBackAfterMove, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
@@ -154,6 +153,14 @@ type BaseMoveTarget =
 type BaseMoveResult =
   | { kind: 'ff'; reason: null }
   | { kind: 'seed' | 'projection' | 'held' | 'changed' | 'git' | 'origin'; reason: string };
+
+// A shallow boundary can hide the common ancestor. A refusal alone (including
+// exit 128 for a genuinely divergent branch) says nothing about missing history.
+async function missingHistory(dir: string, local: string, incoming: string): Promise<boolean> {
+  const shallow = await gitRun(dir, ['rev-parse', '--is-shallow-repository']);
+  if (shallow.code !== 0 || shallow.stdout.trim() !== 'true') return false;
+  return (await gitRun(dir, ['merge-base', local, incoming])).code === 1;
+}
 
 /** Fast-forward the checked-out base with its index and projections. Only 00a can
  *  request a different branch by ref or deepen a shallow clone before retrying. */
@@ -327,11 +334,14 @@ export async function fastForwardBase(
       // A landing already proved ancestry and spent this poll's one fetch.
       if (
         !landing &&
-        res.code !== 0 &&
-        !gitGaveNoAnswer(res) &&
         !res.unmoved &&
         res.after === before &&
-        (!onCurrent || res.recovery === 'clean')
+        (tip
+          ? res.code === 128 &&
+            res.recovery === 'clean' &&
+            (await missingHistory(ctx.repoPath, before, tip))
+          : res.code === 1 &&
+            (await missingHistory(ctx.repoPath, `refs/heads/${base}`, 'FETCH_HEAD')))
       ) {
         // The deepen is a network fetch: Haive's files go back first, and the retry sets them aside again.
         if (repositoryId && asided) {
@@ -339,12 +349,12 @@ export async function fastForwardBase(
           kept.clear();
           asided = false;
         }
-        await originGitRun(
+        const deepen = await originGitRun(
           ctx.repoPath,
           ['fetch', '--deepen=50', '--end-of-options', 'origin', `refs/heads/${base}`],
           { db, userId: ctx.userId },
         );
-        res = await ffLocked();
+        if (deepen.code === 0) res = await ffLocked();
       }
     } catch (err) {
       if (repositoryId && asided) {

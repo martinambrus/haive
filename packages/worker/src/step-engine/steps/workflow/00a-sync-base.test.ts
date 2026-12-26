@@ -6,6 +6,7 @@ import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { FormSchema } from '@haive/shared';
 import * as gitPush from '../../../repo/git-push.js';
 import * as gitExec from '../../../repo/git-exec.js';
@@ -1676,13 +1677,45 @@ it.each(['detect', 'fetch'])(
   },
 );
 
+it.each(['local edit', 'missing history'])(
+  'deepens a shallow checkout only for missing history (%s)',
+  async (mode) => {
+    const { bare, seed } = await seedOrigin();
+    const local = await cloneLocal(bare);
+    await advanceOrigin(seed, 'a.txt');
+    const ctx = mkCtx(local);
+    const detected = await syncBaseStep.detect!(ctx);
+    const boundary = mode === 'local edit' ? 'HEAD' : 'origin/main';
+    await writeFileNoFollow(local, '.git/shallow', await git(local, ['rev-parse', boundary]));
+    if (mode === 'local edit') await writeFileNoFollow(local, 'a.txt', 'local edit');
+    const fetch = vi.spyOn(gitPush, 'originGitRun');
+    const run = vi.spyOn(gitPush, 'gitRun');
+    try {
+      const result = await syncBaseStep.apply(ctx, applyArgs(detected, { base: 'main' }));
+      const merges = run.mock.calls.filter(([, args]) => args.includes('--ff-only'));
+      if (mode === 'local edit') {
+        expect(result).toMatchObject({ synced: false, reason: expect.stringContaining('a.txt') });
+        expect.soft(fetch).not.toHaveBeenCalled();
+        expect(merges).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ synced: true, strategy: 'ff' });
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(fetch.mock.calls[0]![1]).toContain('--deepen=50');
+        expect(merges).toHaveLength(2);
+      }
+    } finally {
+      fetch.mockRestore();
+      run.mockRestore();
+    }
+  },
+);
+
 it.each(['fast-forward', 'deepen', 'put-back-fails'])(
   'an origin refused after detect is handled during apply (%s)',
   async (mode) => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
     let originSpy: ReturnType<typeof vi.spyOn> | undefined;
-    let runSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await advanceOrigin(seed, 'after-detect.txt');
       // The direct fetch moves a branch not checked out; the deepen runs after a
@@ -1705,14 +1738,9 @@ it.each(['fast-forward', 'deepen', 'put-back-fails'])(
           paths: [],
           kept: new Map(),
         });
-        const realRun = gitPush.gitRun;
-        runSpy = vi
-          .spyOn(gitPush, 'gitRun')
-          .mockImplementation(async (...args) =>
-            args[1][0] === 'merge'
-              ? { code: 1, stdout: '', stderr: 'fast-forward unavailable' }
-              : realRun(...args),
-          );
+        // Cut the incoming commit off from its parent to force a real missing-history refusal.
+        const tip = (await git(local, ['rev-parse', 'origin/main'])).trim();
+        await writeFileNoFollow(local, '.git/shallow', tip + '\n');
       }
       const putBackFailure = new Error('put-back unavailable');
       if (mode === 'put-back-fails') projections.putBack.mockRejectedValue(putBackFailure);
@@ -1740,7 +1768,6 @@ it.each(['fast-forward', 'deepen', 'put-back-fails'])(
       expect((await git(local, ['rev-parse', 'main'])).trim()).toBe(before);
     } finally {
       originSpy?.mockRestore();
-      runSpy?.mockRestore();
       for (const dir of [bare, seed, local]) await rm(dir, { recursive: true, force: true });
     }
   },
