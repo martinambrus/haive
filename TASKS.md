@@ -1672,7 +1672,7 @@ status: taken items 6-10 and 11 (except its `ddev-runner.ts` lines, after #1801)
 
 ### T1007 · design · 08a sends an app failure no code change can repair back to implementation, up to the round cap
 
-status: open, owner decided 2026-12-26: BOTH · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B (main 3404ad665) · kind: design · priority: P3 · PRE-EXISTING, consequential
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T21:03Z · (analysis, then PR 1 classifier and PR 2 base reproduction, on branch `feat/t1007-08a-environment-failures`) · owner decided 2026-12-26: BOTH · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B (main 3404ad665) · kind: design · priority: P3 · PRE-EXISTING, consequential
 
 A one-line README workflow task went through fix rounds up to round 5, until the cap was accepted: 08a (`packages/worker/src/step-engine/steps/workflow/08a-browser-verify.ts`, `fixLoopOnError: isDdevAgentFixableFailure` ~:540) kept failing because the test app's installer returned HTTP 500, which no change to the task's code could repair. `docs/architecture/fix-loop.md` ~:115 ("A round must not be spent on a failure no agent can repair") sets the rule; 08b and 08's lint follow it, 08a does not for an app-side failure. Design question: how 08a tells an environment failure from one the change caused. One option is to reproduce the failing request on the task's starting state (the base before the change) and classify as environment when it fails there too; another is a classifier on the failure class (installer/bootstrap 5xx before any changed route is reached). Needs a decision on cost (a second boot) versus precision.
 
