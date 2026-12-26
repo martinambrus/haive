@@ -258,7 +258,7 @@ export async function handleCliExecJob(
   db: Database,
   payload: InvocationPayload,
   deps: CliExecDeps = defaultDeps,
-  pickup?: BudgetJob & { deferForRunner?: () => Promise<never> },
+  pickup?: BudgetJob,
 ): Promise<ExecutionOutcome | void> {
   const house: { scoring?: Promise<void> } = {};
   try {
@@ -283,7 +283,7 @@ async function admitCliExecJob(
   payload: InvocationPayload,
   deps: CliExecDeps,
   house: { scoring?: Promise<void> },
-  pickup?: BudgetJob & { deferForRunner?: () => Promise<never> },
+  pickup?: BudgetJob,
 ): Promise<ExecutionOutcome | void> {
   const row = await db.query.cliInvocations.findFirst({
     where: eq(schema.cliInvocations.id, payload.invocationId),
@@ -339,9 +339,14 @@ async function admitCliExecJob(
       return runCliExecJob(db, payload, row, deps, house, pickup);
     });
   } catch (err) {
-    // A failure from inside the run must never requeue an invocation that already started.
-    if (entered || !(err instanceof RunnerWaitError) || !pickup?.deferForRunner) throw err;
-    return await pickup.deferForRunner();
+    // A delayed invocation would keep the step in waiting_cli and block the restore retry.
+    if (entered || row.startedAt || !(err instanceof RunnerWaitError)) throw err;
+    return recordCliFailure(
+      db,
+      payload,
+      err,
+      "The task's runtime was being replaced and its database restore did not finish. Retry the step when the runtime is ready.",
+    );
   }
 }
 
@@ -557,56 +562,7 @@ async function runCliExecJob(
     const message = inputsLoaded
       ? safeMessage
       : `Could not load the secrets or git identity for this run: ${safeMessage}`;
-    log.error({ err, invocationId: payload.invocationId }, 'cli exec failed');
-    await publishCliExit(payload.invocationId, -1);
-    await db.transaction(async (tx) => {
-      await tx
-        .update(schema.cliInvocations)
-        .set({
-          exitCode: -1,
-          errorMessage: message,
-          durationMs,
-          // No transcript reaches this path, so this is exactly the record the boot backfill
-          // would have written from a null stream_log — plus the assignment, which only the
-          // dispatch knows and the backfill never could.
-          toolUsage: withAssignedAgents(unobservedToolUsage('stream'), assignedAgentIds),
-          endedAt: new Date(),
-        })
-        .where(eq(schema.cliInvocations.id, row.id));
-      if (payload.agentMiningId) {
-        await tx
-          .update(schema.taskStepAgentMinings)
-          .set({
-            status: 'failed',
-            errorMessage: message,
-            endedAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(ownMiningRow(payload.agentMiningId, row.id));
-      }
-    });
-    await reconcileCompletedTaskBudget(db, payload.taskId, row.id);
-    // Summarizer is best-effort: on failure leave summary null and do not resume or
-    // retry (taskStepId is null so resumeStepIfLinked is a no-op anyway).
-    if (payload.purpose === 'step_summary') {
-      await cleanupAuthAfterTerminalSummary(db, payload.taskId);
-      return;
-    }
-    if (err instanceof CliLoginRequiredError && payload.taskStepId) {
-      try {
-        await writeLoginHint(db, row.id, payload.taskStepId, err.hint);
-      } catch (hintError) {
-        // The run's failure is already durable. A display hint must not replace that
-        // error or prevent idle accounting and the step's continuation.
-        log.warn({ err: hintError, invocationId: row.id }, 'failed to record CLI login hint');
-      }
-    }
-    // Park-begin candidate (mirror of the success path): a failed invocation — including a
-    // rate-limit/allowance fatal — that leaves the step in waiting_cli should have the ensuing
-    // wait billed as idle, not work.
-    if (payload.taskStepId) await markCliParkBegin(db, payload.taskStepId);
-    await resumeStepIfLinked(payload, false, message);
-    throw err;
+    return recordCliFailure(db, payload, err, message, { durationMs, assignedAgentIds });
   }
 
   await reconcileCompletedTaskBudget(db, payload.taskId, row.id);
@@ -684,6 +640,83 @@ async function runCliExecJob(
   // The BullMQ processor awaits and discards this value; request data never becomes
   // a Redis job returnvalue or a database column.
   return outcome;
+}
+
+async function recordCliFailure(
+  db: Database,
+  payload: CliExecJobPayload,
+  err: unknown,
+  message: string,
+  run?: { durationMs: number; assignedAgentIds: string[] },
+): Promise<void> {
+  const { invocationId } = payload;
+  log.error({ err, invocationId }, 'cli exec failed');
+  if (run) await publishCliExit(invocationId, -1);
+  const recorded = await db.transaction(async (tx) => {
+    const failure = tx.update(schema.cliInvocations).set({
+      exitCode: -1,
+      errorMessage: message,
+      durationMs: run?.durationMs ?? 0,
+      // No transcript reaches this path, so this is exactly the record the boot backfill
+      // would have written from a null stream_log — plus the assignment, which only the
+      // dispatch knows and the backfill never could.
+      toolUsage: withAssignedAgents(unobservedToolUsage('stream'), run?.assignedAgentIds ?? []),
+      endedAt: new Date(),
+    });
+    const byId = eq(schema.cliInvocations.id, invocationId);
+    if (run) await failure.where(byId);
+    else {
+      // Stop, Retry or another pickup may have won while we waited. Only the winner
+      // may close the stream, fail the mining row and resume the step.
+      const [ended] = await failure
+        .where(
+          and(
+            byId,
+            isNull(schema.cliInvocations.startedAt),
+            isNull(schema.cliInvocations.endedAt),
+            isNull(schema.cliInvocations.supersededAt),
+          ),
+        )
+        .returning({ id: schema.cliInvocations.id });
+      if (!ended) return false;
+    }
+    if (payload.agentMiningId) {
+      await tx
+        .update(schema.taskStepAgentMinings)
+        .set({
+          status: 'failed',
+          errorMessage: message,
+          endedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(ownMiningRow(payload.agentMiningId, invocationId));
+    }
+    return true;
+  });
+  if (!recorded) return;
+  if (!run) await publishCliExit(invocationId, -1);
+  await reconcileCompletedTaskBudget(db, payload.taskId, invocationId);
+  // Summarizer is best-effort: on failure leave summary null and do not resume or
+  // retry (taskStepId is null so resumeStepIfLinked is a no-op anyway).
+  if (payload.purpose === 'step_summary') {
+    await cleanupAuthAfterTerminalSummary(db, payload.taskId);
+    return;
+  }
+  if (err instanceof CliLoginRequiredError && payload.taskStepId) {
+    try {
+      await writeLoginHint(db, invocationId, payload.taskStepId, err.hint);
+    } catch (hintError) {
+      // The run's failure is already durable. A display hint must not replace that
+      // error or prevent idle accounting and the step's continuation.
+      log.warn({ err: hintError, invocationId }, 'failed to record CLI login hint');
+    }
+  }
+  // Park-begin candidate (mirror of the success path): a failed invocation — including a
+  // rate-limit/allowance fatal — that leaves the step in waiting_cli should have the ensuing
+  // wait billed as idle, not work.
+  if (payload.taskStepId) await markCliParkBegin(db, payload.taskStepId);
+  await resumeStepIfLinked(payload, false, message);
+  if (run) throw err;
 }
 
 /** Task completion deliberately does not wait for its best-effort summary invocation. That
@@ -1845,22 +1878,6 @@ export function compareJobIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-async function deferRunnerInvocation(
-  job: Job<CliExecQueuePayload>,
-  payload: InvocationPayload,
-  token: string,
-): Promise<never> {
-  // Persist the marker before the first move. A refused write must not admit the CLI.
-  const marked = { ...payload, waitedForRunner: true };
-  await deferJob(
-    job,
-    PAUSE_DEFER_MS,
-    token,
-    payload.waitedForRunner ? undefined : () => job.updateData(marked),
-  );
-  throw new DelayedError();
-}
-
 async function enforcePauseGate(
   db: Database,
   payload: CliExecJobPayload,
@@ -2026,11 +2043,7 @@ export async function startCliExecWorker(
           // release by finishing. Last of the three because it is the only one that reads docker.
           // Throws DelayedError on defer; no-op when this task holds a runner or none does.
           await enforceRuntimeHolderReserve(db, payload, job, token);
-          await handleCliExecJob(db, payload, deps, {
-            job,
-            token,
-            deferForRunner: token ? () => deferRunnerInvocation(job, payload, token) : undefined,
-          });
+          await handleCliExecJob(db, payload, deps, { job, token });
         } finally {
           await slot?.release();
         }

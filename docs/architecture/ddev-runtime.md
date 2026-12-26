@@ -110,8 +110,8 @@ What happens next depends on whether the runner will be used again. A task betwe
 and workspace and the recorded app booted again, or the DDEV ensure runs. Once removal starts,
 new runner commands wait for the replacement runner and its database restore. A failed boot or
 restore, or an hour waiting at the fence, fails the waiting command without running it.
-A CLI job still waiting to start goes back to delayed without spending an attempt. On redelivery
-it waits at the fence again and stays delayed while the database is still owed a restore.
+If the wait fails before a CLI invocation starts, the worker records the failure on the first
+attempt and resumes the step so that `waiting_cli` no longer blocks the restore retry.
 The DDEV runner of a task
 parked at a form or a pull request is replaced too while its database save is undecided, because
 `11g-save-database` exports from the running runner and never boots one; while the save form itself
