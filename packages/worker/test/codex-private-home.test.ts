@@ -238,11 +238,11 @@ describe('Codex agent home', () => {
       [{ name: 'fixture', command: 'node', args: [] }],
       { volumeExists: async () => true, run } as unknown as DockerRunner,
     );
-    expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
+    expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
     const command = run.mock.calls[1]![0].cmd[2] as string;
     expect(command).toContain("'mcp' 'add'");
     expect(run).toHaveBeenCalledTimes(3);
-    expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-');
+    expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-XXXXXX');
   });
   it('mirror failures only warn', async () => {
     const runner = {
@@ -282,7 +282,7 @@ it('MCP reseed failures prevent preparation even after a failed add', async () =
     } as unknown as DockerRunner),
   ).rejects.toThrow('credential directory preparation failed');
   expect(run.mock.calls[1]![0].cmd[2]).toContain('mcp remove');
-  expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-');
+  expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-XXXXXX');
 });
 it('structural mirror refusal is distinct from a transient failure', async () => {
   warnings.mockClear();
@@ -336,7 +336,7 @@ it('E1 failed mirror prevents any MCP command', async () => {
     } as unknown as DockerRunner),
   ).rejects.toThrow('credential mirror failed');
   expect(run).toHaveBeenCalledTimes(1);
-  expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-');
+  expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
 });
 it.each(['link', 'fifo'])('E2 mirror ignores a non-regular auth.lock (%s)', (kind) => {
   const root = fixture();

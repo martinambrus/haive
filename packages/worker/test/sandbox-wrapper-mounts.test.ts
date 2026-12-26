@@ -486,7 +486,7 @@ describe('Codex credential teardown', () => {
     if (fail) await expect(result).rejects.toThrow('spawn failed');
     else await expect(result).resolves.toMatchObject({ exitCode: 0 });
     expect(calls).toHaveLength(2);
-    expect(calls[1]?.cmd[2]).toContain('.auth-mirror-');
+    expect(calls[1]?.cmd[2]).toContain('.auth-mirror-XXXXXX');
     expect(calls[1]?.mounts?.[0]?.source).toBe(
       resolveTaskAuthMounts('codex', 'task-teardown')[0]?.source,
     );
