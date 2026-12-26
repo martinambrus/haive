@@ -25,6 +25,7 @@ import { gitRun } from '../../../repo/git-exec.js';
 import { gitOperationMarker } from '../../../repo/git-operation.js';
 import { isWorktreeLocked, worktreesHoldingBranch } from '../../../repo/git-workspace.js';
 import { NESTED_ENV, nestedCheckoutDirty } from '../../../repo/nested-repository.js';
+import { unretainedSubmoduleHistory } from '../../../repo/submodule-history.js';
 import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
 import { findWorktreePathClaimant } from '../../../repo/worktree-claims.js';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
@@ -287,54 +288,6 @@ async function checkTreeChanges(
   await checkNestedCheckouts(ctx, dir, entries);
 }
 
-/** Pruning a worktree also drops its submodule admin dirs, including every ref, stash
- *  and object. Prove those commits survive outside those dirs before authorizing deletion.
- *  Remote-tracking refs are the local evidence; no network or persistent config writes.
- *  A base gitlink is no evidence: it records a commit id, not the objects, and the only
- *  copy of that commit can be the object store this prune deletes. */
-async function checkSubmoduleHistory(
-  ctx: StepContext,
-  dir: string,
-  env?: Record<string, string>,
-): Promise<void> {
-  const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
-  const entries = await command(
-    dir,
-    [...prefix, 'ls-files', '--stage', '-z'],
-    'the submodule index is unreadable',
-    env,
-  );
-  if (!entries.split('\0').some((entry) => entry.startsWith('160000 '))) return;
-  for (const entry of entries.split('\0')) {
-    const link = /^160000 ([a-f0-9]{40,64}) 0\t([\s\S]+)$/.exec(entry);
-    if (!link) continue;
-    const child = resolve(dir, link[2]!);
-    const gitfile = await lstatNoFollow(ctx.repoPath, relative(ctx.repoPath, `${child}/.git`), {
-      strict: true,
-    });
-    if (!gitfile) continue;
-    if (gitfile.kind !== 'file' && gitfile.kind !== 'directory')
-      refuse('the submodule gitfile is unreadable');
-    const childPrefix = ['--no-optional-locks', `--work-tree=${child}`];
-    const remotes = await command(
-      child,
-      [...childPrefix, 'remote'],
-      'the submodule remotes are unreadable',
-      NESTED_ENV,
-    );
-    if (!remotes) refuse('the submodule has no remote to retain its commits');
-    const unretained = await command(
-      child,
-      [...childPrefix, 'rev-list', '--max-count=1', '--all', 'HEAD', '--not', '--remotes'],
-      'the submodule history is unreadable',
-      NESTED_ENV,
-    );
-    if (unretained)
-      refuse('the submodule holds commits not reachable from its remote-tracking refs');
-    await checkSubmoduleHistory(ctx, child, NESTED_ENV);
-  }
-}
-
 async function checkTree(
   ctx: StepContext,
   setup: Setup,
@@ -343,7 +296,10 @@ async function checkTree(
   relocated = false,
 ): Promise<void> {
   await checkTreeChanges(ctx, setup, head, branchAbsent, relocated);
-  await checkSubmoduleHistory(ctx, setup.worktreePath);
+  const unretained = await unretainedSubmoduleHistory(ctx.repoPath, setup.worktreePath, {
+    tagsRetain: false,
+  });
+  if (unretained) refuse(unretained);
 }
 
 /** Explicit-composition only: the built-in workflow still finishes through step 12. */

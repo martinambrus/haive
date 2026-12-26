@@ -1,0 +1,56 @@
+import { relative, resolve } from 'node:path';
+import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { gitRun } from './git-exec.js';
+import { NESTED_ENV } from './nested-repository.js';
+
+/** Removing a worktree also drops its submodule admin dirs, including every ref, stash
+ *  and object. Answers why some submodule commit is not proven to survive outside those
+ *  dirs, or null when all are. Remote-tracking refs are the local evidence, plus tags with
+ *  `tagsRetain`; no network or persistent config writes.
+ *  A base gitlink is no evidence: it records a commit id, not the objects, and the only
+ *  copy of that commit can be the object store the removal deletes. */
+export async function unretainedSubmoduleHistory(
+  anchor: string,
+  dir: string,
+  opts: { tagsRetain: boolean },
+  env?: Record<string, string>,
+): Promise<string | null> {
+  const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
+  const index = await gitRun(dir, [...prefix, 'ls-files', '--stage', '-z'], env);
+  if (index.code !== 0) return 'the submodule index is unreadable';
+  for (const entry of index.stdout.trim().split('\0')) {
+    const link = /^160000 ([a-f0-9]{40,64}) 0\t([\s\S]+)$/.exec(entry);
+    if (!link) continue;
+    const child = resolve(dir, link[2]!);
+    const gitfile = await lstatNoFollow(anchor, relative(anchor, `${child}/.git`), {
+      strict: true,
+    });
+    if (!gitfile) continue;
+    if (gitfile.kind !== 'file' && gitfile.kind !== 'directory')
+      return 'the submodule gitfile is unreadable';
+    const childPrefix = ['--no-optional-locks', `--work-tree=${child}`];
+    const remotes = await gitRun(child, [...childPrefix, 'remote'], NESTED_ENV);
+    if (remotes.code !== 0) return 'the submodule remotes are unreadable';
+    if (!remotes.stdout.trim()) return 'the submodule has no remote to retain its commits';
+    const unretained = await gitRun(
+      child,
+      [
+        ...childPrefix,
+        'rev-list',
+        '--max-count=1',
+        '--all',
+        'HEAD',
+        '--not',
+        '--remotes',
+        ...(opts.tagsRetain ? ['--tags'] : []),
+      ],
+      NESTED_ENV,
+    );
+    if (unretained.code !== 0) return 'the submodule history is unreadable';
+    if (unretained.stdout.trim())
+      return 'the submodule holds commits not reachable from its remote-tracking refs';
+    const nested = await unretainedSubmoduleHistory(anchor, child, opts, NESTED_ENV);
+    if (nested) return nested;
+  }
+  return null;
+}
