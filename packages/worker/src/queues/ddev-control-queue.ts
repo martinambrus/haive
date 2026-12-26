@@ -191,8 +191,8 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
       // refusal text goes there too (the current shim dedupes it against `error`).
       return { ok: false, output: err.message, error: err.message };
     }
-    const message = safeErrorMessage(err);
-    log.warn({ taskId: payload.taskId, action: payload.action, err }, 'ddev-control failed');
+    const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
+    log.warn({ taskId: payload.taskId, action: payload.action, message }, 'ddev-control failed');
     return { ok: false, output: '', error: message };
   } finally {
     if (restart) activeRestarts--;

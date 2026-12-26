@@ -447,3 +447,12 @@ describe('ungated actions', () => {
     });
   });
 });
+
+it('scrubs paths and credentials from lookup failures', async () => {
+  const secret = randomBytes(16).toString('hex');
+  h.workspace.mockRejectedValueOnce(new Error('Cannot open /private/project\npassword=' + secret));
+  const result = await restart();
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain('Cannot open [path]');
+  expect(result.error?.includes(secret)).toBe(false);
+});
