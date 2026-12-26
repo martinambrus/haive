@@ -1765,6 +1765,15 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:28Z · last: 
 1. CONSEQUENTIAL. Hiding (or auto-collapsing) a live in-app browser session can leave an endless "Starting the browser environment" spinner on the next Show (`packages/web/src/components/terminal/BrowserVncPanel.tsx` ~:145-161 with ~:201-262). noVNC 1.7.0 still fires `disconnect` after a client `disconnect()`; the handler does not check that its `rfb` is stale, takes the retry path, sets `connecting` and arms a 3 s timer; with the panel hidden `connect()` returns early (~:164); on Show more than 3 s later the effect at ~:369 connects only from `idle`, so nothing connects and no Retry shows. A second Hide and Show recovers. The test mock's `disconnect()` is a no-op, so the tests cannot see it. Fix direction: ignore events from a replaced or deliberately closed `rfb`, and make the mock fire `disconnect` as noVNC does.
 2. MINOR. The 4 s Open Mailpit note timer is never cancelled, so an earlier click's timer can clear a later click's note early (~:317).
 
+### T985 · FNF[t943-followups] · Provider login copy and Test output left wrong after PR 1756
+
+status: open · filed: 2026-12-26T08:42Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T943 live check (#1756), 2026-12-26 · kind: fix bundle · priority: P3
+
+1. REGRESSION, minor: `packages/web/src/components/claude-usage-auth.tsx` ~:22 still says a pasted token applies to every row sharing the login; since #1756 it goes only to rows that connect where it was entered.
+2. NEW, minor: a custom-URL row of a claude login set has no token after another row's sign-in, and its form, opened as it is, says nothing about why. The note shows only during an unsaved address change with a token stored or typed. Show the standing note whenever the row is left out of the set's token.
+3. REGRESSION (new Test path in #1756), minor: the gateway Test error shows codex's stderr chatter (a deprecation warning, "Reading additional input from stdin") instead of the gateway's refusal, because it takes stderr before stdout (`packages/worker/src/cli-adapters/auth-probe.ts` ~:149).
+4. PRE-EXISTING, minor: codex 0.180.0 warns that `-c model_reasoning_effort` is deprecated in favour of `--effort` (`packages/worker/src/cli-adapters/codex.ts` ~:213). TASKS_01's T982 (#1763) touches effort resolution and leaves the flag; take this item only after #1763 merges.
+
 ### T976 · FNF[gate2-browser-address] · Two more places that use the wrong app address for the browser
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:07Z · last: 2026-12-26T08:07Z · (scoping; driven with /codex-sonnet; P4 taken under the owner's 2026-12-26 widening) · was: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T975 builder (PR #1753), checked by the session · kind: fix bundle · P4 · PRE-EXISTING
