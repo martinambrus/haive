@@ -41,6 +41,7 @@ const legacy = volumeName('ide_udata', '123456789abc');
 const full = volumeName('ide_udata', task.replaceAll('-', ''));
 const fake = createFakeDb({ tasks: schema.tasks });
 fake.insert(schema.tasks, { id: task });
+fake.insert(schema.tasks, { id: 'abcdef01-2345-4000-8000-000000000003' });
 const db = fake.db as unknown as Database;
 const ensure = (id: string) => ensureIdeVolumes(id, 'user', '{}', db);
 beforeEach(() => {
