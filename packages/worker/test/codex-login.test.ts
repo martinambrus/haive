@@ -229,6 +229,26 @@ it.each(['unreadable', 'due'])(
   },
 );
 
+// A signed-out subscription must reach the run, whose login-required failure offers the login,
+// and its release must not report a publication it never owed.
+it.each(['unscoped', 'per-login'])(
+  'prepares MCP and releases a %s subscription whose login holds no auth.json yet',
+  async (kind) => {
+    const f = kind === 'per-login' ? guarded() : fixture(),
+      a = f.task();
+    rmSync(join(f.login, 'auth.json'));
+    rmSync(join(a.root, '.haive-cred', 'auth.json'), { force: true });
+    rmSync(join(a.root, 'auth.json'), { force: true });
+    await expect(a.mcp()).resolves.not.toThrow();
+    logged.warn.mockClear();
+    await a.dispatch();
+    expect(logged.warn).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringMatching(/publication still owed/i),
+    );
+  },
+);
+
 it('S uses only login then task lock order, including MCP and release', async () => {
   const f = fixture(),
     a = f.task();
