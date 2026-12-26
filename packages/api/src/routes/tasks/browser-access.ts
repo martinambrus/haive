@@ -1,6 +1,6 @@
 import { boundedAdd } from '../../lib/queue-bounded.js';
 import { readFile } from 'node:fs/promises';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
@@ -46,13 +46,19 @@ async function requireOwnedTask(taskId: string, userId: string) {
   return row;
 }
 
+function bootFailed(c: Context<AppEnv>, reason: string) {
+  const unavailable: TaskAccessUnavailable = 'boot-failed';
+  return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], unavailable, reason });
+}
+
 /** Direct-access URLs for a task: ensures the runtime is up (same coalesced ensure
  *  job as the VNC panel — shared jobId) and returns the URLs the worker computed
  *  from the live runner. Short-circuits when the feature is off so a disabled
  *  install never cold-boots a runtime just to answer. `pending` (202) means the
- *  ensure is still running — the client should retry. `unavailable` means no URL can
- *  come: the task was not set up to publish to the user's machine (no ensure job is
- *  added), or it has no booted app. */
+ *  ensure is still running, or hit a hiccup worth asking again about — the client should
+ *  retry. `unavailable` means no URL can come: the task was not set up to publish to the
+ *  user's machine (no ensure job is added), it has no booted app, or the boot threw
+ *  (`boot-failed`, with a `reason`). */
 browserAccessRoutes.post('/:id/access-urls', async (c) => {
   const userId = c.get('userId');
   const task = await requireOwnedTask(c.req.param('id'), userId);
@@ -78,6 +84,7 @@ browserAccessRoutes.post('/:id/access-urls', async (c) => {
       getRuntimeEnsureQueueEvents(),
       ACCESS_ENSURE_TIMEOUT_MS,
     )) as RuntimeEnsureResult;
+    if (result?.bootFailure) return bootFailed(c, result.bootFailure.message);
     if (result?.mode === 'none' || result?.mode === 'host') {
       const unavailable: TaskAccessUnavailable = 'no-app';
       return c.json({ enabled: true, accessUrls: [] as TaskAccessEndpoint[], unavailable });
@@ -106,7 +113,8 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
  *  browser /access-urls route (shared jobId), but gated on the DB kill-switch — NOT the
  *  browser one — and returns only the `database`-kind endpoints. Decoupled so db access
  *  works even when an admin turned browser access off. `pending` (202) = ensure still
- *  running; the client retries. */
+ *  running, or a hiccup worth asking again about; the client retries. `boot-failed` = the
+ *  boot threw, with a `reason`. */
 browserAccessRoutes.post('/:id/db-access', async (c) => {
   const userId = c.get('userId');
   const { id: taskId } = await requireOwnedTask(c.req.param('id'), userId);
@@ -126,6 +134,7 @@ browserAccessRoutes.post('/:id/db-access', async (c) => {
       getRuntimeEnsureQueueEvents(),
       ACCESS_ENSURE_TIMEOUT_MS,
     )) as RuntimeEnsureResult;
+    if (result?.bootFailure) return bootFailed(c, result.bootFailure.message);
     const accessUrls = (result?.accessUrls ?? []).filter((e) => e.kind === 'database');
     return c.json({ enabled: true, accessUrls });
   } catch {

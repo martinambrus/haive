@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { ConfigUnavailableError } from '@haive/shared';
+import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 
 // The ensure job behind the browser and database panels and the VNC bridge: what it answers when a
 // part of the bring-up fails. Docker, the database and the runners are stubbed.
@@ -43,6 +46,8 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
   appRunnerExec: h.appExec,
 }));
 import { ensureRuntimeForTask } from './runtime-ensure-queue.js';
+import { RunnerProbeError } from '../sandbox/runner-probe.js';
+import { TaskCancelledError } from '../step-engine/step-definition.js';
 
 const URL_HTTP = { kind: 'ddev-http', label: 'HTTP', url: 'http://p.ddev.site' };
 const URL_DB = { kind: 'database', label: 'Database', url: 'mysql://db:db@127.0.0.1:1/db' };
@@ -108,5 +113,83 @@ describe('a browser desktop that does not come up', () => {
       ok: true,
       accessUrls: [URL_APP],
     });
+  });
+});
+
+describe('an app that fails to boot', () => {
+  const failure = (message: string) => ({
+    ok: false,
+    url: null,
+    mode: 'none',
+    bootFailure: { message },
+  });
+  const reason = async (err: unknown) => {
+    h.ensure.mockRejectedValue(err);
+    return (await ensureRuntimeForTask('task')).bootFailure!.message;
+  };
+
+  it('is a finished result with the reason, and is logged', async () => {
+    const err = new Error('the dev server exited with code 1\nsecond line');
+    h.ensure.mockRejectedValue(err);
+
+    await expect(ensureRuntimeForTask('task')).resolves.toEqual(
+      failure('the dev server exited with code 1'),
+    );
+    expect(h.warn).toHaveBeenCalledWith(
+      { taskId: 'task', err },
+      'runtime-ensure: the app failed to boot',
+    );
+  });
+
+  it('reads stderr rather than the command line, with host paths scrubbed', async () => {
+    const err = Object.assign(new Error('Command failed: docker run ...'), {
+      stderr:
+        '\n\u001b[31mdocker: Error response from daemon: x /var/lib/haive/repos/u/r\u001b[0m\n',
+    });
+
+    expect(await reason(err)).toBe('docker: Error response from daemon: x [path]');
+  });
+
+  it('keeps the message when stderr is only blank lines', async () => {
+    const err = Object.assign(new Error('docker daemon not reachable'), { stderr: '\n \n' });
+
+    expect(await reason(err)).toBe('docker daemon not reachable');
+  });
+
+  it('scrubs a path that a colour code touches', async () => {
+    const err = new Error('cannot read \u001b[31m/var/lib/haive/repos/u/r\u001b[0m');
+
+    expect(await reason(err)).toBe('cannot read [path]');
+  });
+
+  it('withholds a line that holds a credential', async () => {
+    const password = randomBytes(12).toString('hex');
+
+    const message = await reason(new Error(`connect postgres://admin:${password}@db.local/app`));
+
+    expect(message).toBe('content withheld by secret policy.');
+  });
+
+  it('caps a very long line at 200 characters', async () => {
+    const message = await reason(new Error('boot '.repeat(100)));
+
+    expect(message).toHaveLength(200);
+    expect(message.endsWith('\u2026')).toBe(true);
+  });
+
+  it('has a reason even when the error says nothing', async () => {
+    expect(await reason(new Error(''))).toBe('The app did not start.');
+  });
+
+  it.each([
+    ['a checkout that is not open', new CheckoutUnavailableError()],
+    ['a runner that cannot be probed', new RunnerProbeError('runner', new Error('no daemon'))],
+    ['a configuration store that is down', new ConfigUnavailableError('get')],
+    ['a cancelled task', new TaskCancelledError()],
+    ['a bound query error', Object.assign(new Error('query failed'), { params: ['x'] })],
+  ])('still rejects for %s', async (_name, err) => {
+    h.ensure.mockRejectedValue(err);
+
+    await expect(ensureRuntimeForTask('task')).rejects.toBe(err);
   });
 });

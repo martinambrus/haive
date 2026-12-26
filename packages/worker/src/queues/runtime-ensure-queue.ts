@@ -5,10 +5,14 @@ import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { boundQueryError, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import {
+  ConfigUnavailableError,
   QUEUE_NAMES,
   RUNTIME_ENSURE_JOB_NAMES,
   logger,
+  stripAnsi,
   type DdevRebuildRefusal,
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
@@ -37,6 +41,7 @@ import {
   appRunnerExec,
 } from '../sandbox/app-runner.js';
 import { RunnerProbeError } from '../sandbox/runner-probe.js';
+import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 
 // The worker side of the VNC "ensure runtime" handshake. The api enqueues a job
@@ -133,6 +138,33 @@ async function resolveServingRuntime(
   return ctx ? ensureAppServing(ctx) : null;
 }
 
+/** Errors that say "not now" instead of "the app does not boot": the job fails and the panels
+ *  keep asking. */
+function isNotABootFailure(err: unknown): boolean {
+  return (
+    err instanceof CheckoutUnavailableError ||
+    err instanceof ConfigUnavailableError ||
+    err instanceof TaskCancelledError ||
+    (err as { retryable?: unknown } | null)?.retryable === true ||
+    boundQueryError(err) !== undefined
+  );
+}
+
+/** One line for the access panels, with no credential or host path in it. */
+function bootFailureReason(err: unknown): string {
+  // An exec error's message names its whole command line; its stderr says what went wrong.
+  const stderr = (err as { stderr?: unknown } | null)?.stderr;
+  const raw = typeof stderr === 'string' && stderr.trim() ? stderr : safeErrorMessage(err);
+  // Colour codes go first: one touching a path or a credential would hide it from both filters.
+  const clean = scrubErrorPaths(redactCredentialText(stripAnsi(raw)));
+  const line = clean
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!line) return 'The app did not start.';
+  return line.length > 200 ? `${line.slice(0, 199)}\u2026` : line;
+}
+
 /** Ensure the task's app is serving and its headed-browser desktop is up. Idempotent.
  *
  *  Every caller is USER-INITIATED (the browser-vnc bridge, direct-browser-access,
@@ -147,7 +179,16 @@ export async function ensureRuntimeForTask(
   emitProgress?: AppRuntimeCtx['emitProgress'],
 ): Promise<RuntimeEnsureResult> {
   const db = getDb();
-  const runtime = await resolveServingRuntime(taskId, emitProgress);
+  let runtime: ServingRuntime | null;
+  try {
+    runtime = await resolveServingRuntime(taskId, emitProgress);
+  } catch (err) {
+    if (isNotABootFailure(err)) throw err;
+    // Completed, not failed: BullMQ would hand the api only a message string.
+    log.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
+    const bootFailure = { message: bootFailureReason(err) };
+    return { ok: false, url: null, mode: 'none', bootFailure };
+  }
   if (!runtime) return { ok: false, url: null, mode: 'none' };
   // Bring up the headed-browser desktop the VNC bridge attaches to (mirrors 08a),
   // and collect the direct-browser-access URLs from the live runner so the user can

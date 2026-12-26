@@ -78,3 +78,30 @@ describe('access-urls says why no address can come', () => {
     expect(h.add).toHaveBeenCalledOnce();
   });
 });
+
+describe('an app that failed to boot', () => {
+  const reason = 'the dev server exited with code 1';
+
+  it.each(['access-urls', 'db-access'])('%s says so, with the reason', async (path) => {
+    h.wait.mockResolvedValue({
+      ok: false,
+      mode: 'none',
+      url: null,
+      bootFailure: { message: reason },
+    });
+
+    expect(await post(path)).toEqual({
+      status: 200,
+      body: { enabled: true, accessUrls: [], unavailable: 'boot-failed', reason },
+    });
+  });
+
+  it.each(['access-urls', 'db-access'])('%s stays pending when the wait rejects', async (path) => {
+    h.wait.mockRejectedValue(new Error('timed out before finishing'));
+
+    expect(await post(path)).toEqual({
+      status: 202,
+      body: { enabled: true, accessUrls: [], pending: true },
+    });
+  });
+});
