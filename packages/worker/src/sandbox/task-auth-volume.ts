@@ -1932,7 +1932,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
       image,
       cmd: ['sh', '-c', codex && !login?.apiKey ? lockedCodexMcpScript(home, script) : script],
       mounts: [{ source: taskVol, target: home, readOnly: false }],
-      labels: codexHelperLabels(login),
+      labels: codex ? codexHelperLabels(login) : undefined,
       entrypoint: '',
       user: 'root',
       timeoutMs: HELPER_TIMEOUT_MS,
@@ -2262,6 +2262,7 @@ async function codexScope(
   owner?: Pick<CodexLogin, 'taskId' | 'invocationId'>,
   waitMs = 0,
   guard?: CodexScope['guard'],
+  signal?: AbortSignal,
 ) {
   const live = async () =>
     liveCodexClaims(
@@ -2286,6 +2287,7 @@ async function codexScope(
     volume: cliAuthScope(provider),
     active: owner ? await live() : undefined,
     guard,
+    signal,
     taskId: owner?.taskId,
     waitMs,
   };
@@ -2320,7 +2322,7 @@ export function codexLoginForRun(
     taskId,
     invocationId,
     apiKey: provider.authMode === 'api_key',
-    async withLock(run, mode) {
+    async withLock(run, mode, signal) {
       // The settings volume of a key-only gateway may have no destinations
       // label. There is no OAuth login to reconcile, reserve or publish.
       if (provider.authMode === 'api_key') return run();
@@ -2330,10 +2332,14 @@ export function codexLoginForRun(
       // Sign-out and settings edits share the advisory lock only until create
       // pins the checked volumes. No Docker helper runs under that lock.
       const timeout = AbortSignal.timeout(waitMs);
-      const underLock = async <T>(work: (release: CliAuthLock) => Promise<T>) => {
-        const release = await waitForCliAuthLock(db, volume, waitMs);
+      const underLock = async <T>(
+        work: (release: CliAuthLock) => Promise<T>,
+        cancel?: AbortSignal,
+      ) => {
+        const release = await waitForCliAuthLock(db, volume, waitMs, ...(cancel ? [cancel] : []));
         if (!release) throw new CodexLoginBusyError();
         try {
+          cancel?.throwIfAborted();
           return await work(release);
         } finally {
           await release();
@@ -2353,33 +2359,40 @@ export function codexLoginForRun(
           throw new CliAuthRetryableError('cli_auth_probe_unknown');
         return verifyCodexCopy(db, provider, copy, runner, copy !== taskId);
       };
-      const guard: CodexScope['guard'] = (copy) => (create) =>
+      const guard: CodexScope['guard'] = (copy, cancel) => (create) =>
         underLock(async (release) => {
           if (!(await verify(copy))) return null;
           await release.assertHeld();
+          cancel?.throwIfAborted();
           return create();
-        });
+        }, cancel);
       let entered = false;
       try {
-        return await locks.request('codex:' + volume, { signal: timeout }, async () => {
-          entered = true;
-          const allowed = await underLock(async (release) => {
-            const verified = await verify(mode === 'check' ? undefined : taskId);
-            await release.assertHeld();
-            return verified;
-          });
-          if (!allowed) return run();
-          const scope = await codexScope(
-            db,
-            provider,
-            runner,
-            { taskId, invocationId },
-            waitMs,
-            guard,
-          );
-          return run(scope);
-        });
+        return await locks.request(
+          'codex:' + volume,
+          { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+          async () => {
+            entered = true;
+            const allowed = await underLock(async (release) => {
+              const verified = await verify(mode === 'check' ? undefined : taskId);
+              await release.assertHeld();
+              return verified;
+            }, signal);
+            if (!allowed) return run();
+            const scope = await codexScope(
+              db,
+              provider,
+              runner,
+              { taskId, invocationId },
+              waitMs,
+              guard,
+              signal,
+            );
+            return run(scope);
+          },
+        );
       } catch (err) {
+        signal?.throwIfAborted();
         if (!entered && timeout.aborted) throw new CodexLoginBusyError();
         throw err;
       }

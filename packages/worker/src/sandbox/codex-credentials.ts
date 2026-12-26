@@ -24,7 +24,8 @@ export interface CodexScope {
   active?: readonly string[];
   taskId?: string;
   waitMs?: number;
-  guard?: (taskId?: string) => DockerRunOpts['guardCreate'];
+  guard?: (taskId?: string, signal?: AbortSignal) => DockerRunOpts['guardCreate'];
+  signal?: AbortSignal;
 }
 export interface CodexLogin {
   apiKey?: boolean;
@@ -34,14 +35,18 @@ export interface CodexLogin {
   withLock<T>(
     run: (scope?: CodexScope) => Promise<T>,
     mode: 'check' | 'refresh' | 'mirror' | 'mcp',
+    signal?: AbortSignal,
   ): Promise<T>;
 }
 
 type Owner = Pick<CodexLogin, 'taskId' | 'invocationId'>;
 export function codexHelperLabels(owner?: Owner) {
-  return owner
-    ? { 'haive.task.id': owner.taskId, 'haive.invocation.id': owner.invocationId }
-    : undefined;
+  // Stop, DAG cancellation and RAM accounting select haive.task.id or
+  // haive.invocation.id. Only the boot reaper selects these labels.
+  return {
+    'haive.credential-helper': owner?.taskId ?? 'maintenance',
+    ...(owner ? { 'haive.credential-invocation': owner.invocationId } : {}),
+  };
 }
 
 // Docker can report no container both before create and after --rm.
@@ -453,7 +458,8 @@ export async function drainCodexPublications(
     user: 'root',
     network: 'none',
     labels: codexHelperLabels(owner),
-    guardCreate: scope.guard?.(),
+    signal: scope.signal,
+    guardCreate: scope.guard?.(undefined, scope.signal),
     mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
     cmd: [
       'sh',
@@ -468,6 +474,7 @@ done
     ],
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  scope.signal?.throwIfAborted();
   if (list.exitCode !== 0 || list.timedOut) throw new CodexLoginBusyError();
   for (const name of list.stdout.trim().split('\n')) {
     const match = /^[.]haive-codex-run-([a-f0-9-]{36})-owed-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
@@ -606,11 +613,13 @@ async function coreCredentials(
     entrypoint: '',
     user: 'root',
     labels: codexHelperLabels(owner),
-    guardCreate: scope.guard?.(scope.taskId),
+    signal: mode === 'reserve' ? scope.signal : undefined,
+    guardCreate: scope.guard?.(scope.taskId, mode === 'reserve' ? scope.signal : undefined),
     mounts: credentialMounts(volume, '/auth', scope),
     cmd: ['sh', '-c', codexCredentialScript(mode, '/auth', timeoutMs, claim, undefined, scope)],
     timeoutMs: HELPER_TIMEOUT_MS,
   });
+  if (mode === 'reserve') scope.signal?.throwIfAborted();
   checkCredentialResult(result);
   return result.stdout.trim();
 }
@@ -693,7 +702,10 @@ export async function refreshCodexCredentials(
       if (verdict === 'skip' || verdict.startsWith('skip ')) return;
       if (!verdict.startsWith('rotate ')) throw new Error('Codex credential refresh failed');
     }
-    const { command, env, mounts, ...runtime } = options;
+    // From here through publication the refresh token may be spent.
+    // Stop prevents launch, but only the helper timeout may interrupt I/O.
+    const { command, env, mounts, signal, ...runtime } = options;
+    signal?.throwIfAborted();
     const result = await runner
       .run({
         ...runtime,
@@ -721,7 +733,7 @@ export async function refreshCodexCredentials(
   };
   if (!login) return refresh();
   try {
-    await login.withLock(refresh, 'refresh');
+    await login.withLock(refresh, 'refresh', options.signal);
   } catch (error) {
     // Stop can land after the helper rotated or claimed but before Docker
     // reported success. Only a refusal before reservation wrote no claim.

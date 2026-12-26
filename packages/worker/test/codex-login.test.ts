@@ -286,8 +286,8 @@ it('D2 replaces its own orphan and labels every helper', async () => {
   expect(f.markers()).toEqual([]);
   for (const c of f.calls.filter((c) => c.user === 'root'))
     expect(c.labels).toMatchObject({
-      'haive.task.id': a.taskId,
-      'haive.invocation.id': a.invocationId,
+      'haive.credential-helper': a.taskId,
+      'haive.credential-invocation': a.invocationId,
     });
 });
 it.each(['ended', 'superseded', 'gone', 'unknown'] as const)(
@@ -338,7 +338,10 @@ it('S carries and releases even when Stop races a successful refresh', async () 
   const run = a.docker.run;
   vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
     const result = await run(o);
-    if (o.image === 'test-image') controller.abort();
+    if (o.image === 'test-image') {
+      expect(o.signal).toBeUndefined();
+      controller.abort();
+    }
     return result;
   });
   await expect(
@@ -406,7 +409,7 @@ it('D5 covers sequential steps and synthesis with one full-budget claim', async 
   expect(a.starts).toHaveLength(3);
   expect(
     f.calls.filter(
-      (c) => c.user === 'root' && c.labels?.['haive.invocation.id'] === a.invocationId,
+      (c) => c.user === 'root' && c.labels?.['haive.credential-invocation'] === a.invocationId,
     ),
   ).toHaveLength(2);
   expect(f.markers()).toEqual([]);
@@ -613,4 +616,45 @@ it('R2.6 keeps a claim live after create when Docker no longer lists the agent',
     { command: 'codex', args: [], createFence: async (create) => create() },
     { image: 'test-image', extraMounts: a.mounts, docker: a.docker, invocationId: a.invocationId },
   );
+});
+it('R2.7 keeps credential helpers out of agent and task sweeps', async () => {
+  const f = fixture(-1),
+    a = f.task();
+  await a.dispatch();
+  await a.mcp();
+  for (const c of f.calls.filter((c) => c.user === 'root')) {
+    expect(c.labels?.['haive.credential-helper']).toBe(a.taskId);
+    expect(c.labels?.['haive.task.id']).toBeUndefined();
+    expect(c.labels?.['haive.invocation.id']).toBeUndefined();
+  }
+});
+
+it('R2.7 aborts a pending login wait before any helper starts', async () => {
+  const f = guarded(),
+    a = f.task(),
+    b = f.task();
+  const started = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>();
+  const first = a.mounts[0]!.codexLogin!.withLock(async () => {
+    started.resolve();
+    await finish.promise;
+  }, 'check');
+  try {
+    await started.promise;
+    const stop = new AbortController();
+    const before = f.calls.length;
+    const second = b.mounts[0]!.codexLogin!.withLock(
+      async () => {
+        throw Error('entered');
+      },
+      'refresh',
+      stop.signal,
+    );
+    stop.abort();
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+    expect(f.calls).toHaveLength(before);
+  } finally {
+    finish.resolve();
+    await first;
+  }
 });
