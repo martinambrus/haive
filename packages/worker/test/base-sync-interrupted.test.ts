@@ -125,7 +125,8 @@ for (const site of ['00a', 'refresh']) {
       expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
       expect(await readTextNoFollow(dir, '.git/index.lock')).toBe('pending');
     }
-    if (mode === 'operation') expect(reason).toMatch(/Git operation/);
+    if (mode === 'operation') expect(reason).toMatch(/cherry-pick.*open/i);
+    if (mode === 'terminated') expect(reason).toMatch(/partial files may remain in the checkout/i);
     if (mode === 'ownership') {
       expect(reason).toMatch(/ownership/);
       expect(reason).toContain(site === 'refresh' ? '`new-file`' : 'new-file');

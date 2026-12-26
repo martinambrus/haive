@@ -50,7 +50,11 @@ import {
 } from '../project-state/set-aside.js';
 import { mergeBlockers } from './merge-blockers.js';
 import { code } from '../step-engine/markdown-literal.js';
-import { fastForwardCheckout, fastForwardDiagnostic } from '../step-engine/fast-forward.js';
+import {
+  fastForwardCheckout,
+  fastForwardDiagnostic,
+  interruptionNotice,
+} from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
@@ -575,6 +579,14 @@ async function fastForwardInMove(
         );
         const detail = blockers ? ` Git refused the merge because ${blockers}.` : '';
         return `Not refreshed: ${merged.recovery.hold}${detail}`;
+      }
+      const interrupted = interruptionNotice(merged);
+      if (interrupted) {
+        logger.warn(
+          { repositoryId: payload.repositoryId, stderr: fastForwardDiagnostic(merged.stderr) },
+          'refresh interrupted',
+        );
+        return `Not refreshed: ${interrupted}`;
       }
       return `Not refreshed: git refused the fast-forward (${blockers ?? firstLine(merged.stderr || merged.stdout)}).`;
     }

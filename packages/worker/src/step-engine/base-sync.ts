@@ -12,7 +12,12 @@ import {
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
-import { fastForwardCheckout, fastForwardDiagnostic, type CheckoutStatus } from './fast-forward.js';
+import {
+  fastForwardCheckout,
+  fastForwardDiagnostic,
+  interruptionNotice,
+  type CheckoutStatus,
+} from './fast-forward.js';
 import { handBackAfterMove, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
@@ -420,7 +425,7 @@ export async function fastForwardBase(
         );
       return {
         kind: res.unmoved ?? 'git',
-        reason: `fast-forward failed: ${res.stderr || res.stdout}`,
+        reason: interruptionNotice(res) ?? `fast-forward failed: ${res.stderr || res.stdout}`,
       };
     }
     return { kind: 'ff', reason: null };

@@ -2,7 +2,8 @@ import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { headCommit } from '../plan/merge.js';
 import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
-import { gitOperationMarker } from '../repo/git-operation.js';
+import { gitGaveNoAnswer } from '../repo/git-exec.js';
+import { gitOperationMarker, gitOperationWord } from '../repo/git-operation.js';
 import { gitRun, scrubSecret, type GitRunResult } from '../repo/git-push.js';
 import { handBackAfterMove } from './git-merge.js';
 
@@ -21,10 +22,21 @@ export async function fastForwardOperationHold(
   ]);
   if (marker === 'index.lock')
     return `${reason} If this persists, check for a stale Git index.lock.`;
-  return marker ? reason : null;
+  return marker
+    ? `A Git operation (${gitOperationWord(marker)}) is open. Finish or abort it before retrying.`
+    : null;
 }
 
 export type CheckoutStatus = 'clean' | 'dirty' | { hold: string };
+
+export function interruptionNotice(result: {
+  code: number;
+  recovery?: CheckoutStatus;
+}): string | null {
+  return result.recovery === 'dirty' && gitGaveNoAnswer(result)
+    ? 'Git was interrupted. File ownership was restored, but partial files may remain in the checkout.'
+    : null;
+}
 
 export async function fastForwardStatus(
   repoPath: string,
