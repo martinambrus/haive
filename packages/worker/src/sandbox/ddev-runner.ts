@@ -3239,6 +3239,14 @@ async function restoreWithReceipt(
   try {
     signal?.throwIfAborted();
     const result = await ddevSnapshotRestore(handle, snapshot);
+    if (result.exitCode === 0 && isRenameBackup(taskId, snapshot)) {
+      const tables = await countDdevTablesUnknownEngine(handle);
+      if (tables === null || tables === 0)
+        return {
+          exitCode: 1,
+          output: `Rename restore exited successfully but found ${tables ?? 'an unknown number of'} tables. The backup was kept.`,
+        };
+    }
     success = result.exitCode === 0;
     return result;
   } finally {
@@ -3367,7 +3375,7 @@ export async function ddevHoldsUnrestoredWork(
     // recovery check in the task's workspace may infer completion.
     const tables = await countAfterRestore(handle);
     if (tables !== null && tables > 0 && typeof runner !== 'string') {
-      await settleInterruptedRestore(handle, taskId, pending.snapshot, tables, db);
+      await settleInterruptedRestore(taskId, pending.snapshot, tables, db);
       return false;
     }
     return tables !== 0;
@@ -3501,13 +3509,13 @@ async function settleRestoredSnapshot(
 }
 
 async function settleInterruptedRestore(
-  handle: DdevRunnerHandle,
   taskId: string,
   snapshot: string | null,
   tables: number,
   db: Database,
 ) {
-  await settleRestoredSnapshot(handle, taskId, snapshot, db);
+  // A post-start hook alone may explain the tables. Never delete the dump on inference.
+  await settleDatabaseRestore(db, taskId);
   log.info(
     { taskId, snapshot, tables },
     'settled a DDEV snapshot restore that outlived its worker',
@@ -3524,7 +3532,7 @@ async function recoveryTableCount(
   if (!pending?.started) return countDdevTablesUnknownEngine(handle, signal);
   const tables = await countAfterRestore(handle, signal);
   if (tables !== null && tables > 0)
-    await settleInterruptedRestore(handle, taskId, pending.snapshot, tables, db);
+    await settleInterruptedRestore(taskId, pending.snapshot, tables, db);
   return tables;
 }
 

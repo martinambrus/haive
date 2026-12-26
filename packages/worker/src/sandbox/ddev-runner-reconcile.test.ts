@@ -798,9 +798,41 @@ it('returns a ddevExec failure without running a command after a failed replacem
   expect(h.exec).not.toHaveBeenCalled();
 });
 
+const renameDump = `haive-pre-rename-${task}-12345678-1234-4123-8123-123456789abc`;
+function countAfterDispatch(tables: string | null) {
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) counting(tables);
+    return docker(bin, args);
+  });
+}
+
+it.each(['0', null])('keeps a rename dump owed after exit zero with %s tables', async (tables) => {
+  h.owed = renameDump;
+  countAfterDispatch(tables);
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).rejects.toThrow(/tables/);
+  expect(h.owed).toBe(renameDump);
+  expect(h.started).toBe(false);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it('keeps the rename dump when another restore is owed after settlement', async () => {
+  h.owed = renameDump;
+  countAfterDispatch('3');
+  h.settle.mockImplementationOnce(async () => {
+    h.owed = 'newer';
+  });
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(ran('--cleanup')).toBe(false);
+});
+
 it('keeps the rename dump if restore settlement fails', async () => {
   h.owed = `haive-pre-rename-${task}-12345678-1234-4123-8123-123456789abc`;
-  counting('0');
+  countAfterDispatch('3');
   h.settle.mockRejectedValueOnce(new Error('could not settle'));
   await expect(
     restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
@@ -809,39 +841,44 @@ it('keeps the rename dump if restore settlement fails', async () => {
   expect(ran('--cleanup')).toBe(false);
 });
 
-it.each(['rename', 'pickup', 'interrupted'])(
-  'cleans only a settled rename snapshot after %s',
-  async (mode) => {
-    const name = 'haive-pre-rename-' + task + '-12345678-1234-4123-8123-123456789abc';
-    const docker = h.exec.getMockImplementation()!;
-    h.exec.mockImplementation(async (bin: string, args: string[]) => {
-      if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
-        return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
-      return docker(bin, args);
-    });
-    if (mode === 'rename') {
-      await ddevSafeRename(
-        { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
-        'before',
-        name,
-        { taskId: task },
-      );
-    } else {
-      h.owed = name;
-      h.started = mode === 'interrupted';
-      counting(h.started ? '2' : '0');
-      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
-    }
-    const i = h.exec.mock.calls.findIndex(([, args]) =>
-      args.at(-1)?.includes(`snapshot --cleanup --name='${name}' --yes`),
+it('keeps an interrupted rename dump when a post-start hook created a table', async () => {
+  h.owed = renameDump;
+  h.started = true;
+  counting('1');
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(ran('ddev snapshot restore')).toBe(false);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it.each(['rename', 'pickup'])('cleans only a settled rename snapshot after %s', async (mode) => {
+  const name = renameDump;
+  countAfterDispatch('2');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
+      return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+    return docker(bin, args);
+  });
+  if (mode === 'rename') {
+    await ddevSafeRename(
+      { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+      'before',
+      name,
+      { taskId: task },
     );
-    expect(h.settle).toHaveBeenCalledOnce();
-    expect(i).toBeGreaterThanOrEqual(0);
-    expect(h.exec.mock.invocationCallOrder[i]).toBeGreaterThan(
-      h.settle.mock.invocationCallOrder[0]!,
-    );
-  },
-);
+  } else {
+    h.owed = name;
+
+    await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+  }
+  const i = h.exec.mock.calls.findIndex(([, args]) =>
+    args.at(-1)?.includes(`snapshot --cleanup --name='${name}' --yes`),
+  );
+  expect(h.settle).toHaveBeenCalledOnce();
+  expect(i).toBeGreaterThanOrEqual(0);
+  expect(h.exec.mock.invocationCallOrder[i]).toBeGreaterThan(h.settle.mock.invocationCallOrder[0]!);
+});
 
 async function renameWithRestoreError(code: number, stderr: string) {
   const docker = h.exec.getMockImplementation()!;
