@@ -91,7 +91,7 @@ afterEach(async () => {
 async function installShim(failArg: string | null): Promise<void> {
   const script = [
     '#!/bin/sh',
-    `echo "$*" >> '${logFile}'`,
+    `printf '%s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> '${logFile}'`,
     failArg === null
       ? ''
       : `for a in "$@"; do if [ "$a" = '${failArg}' ]; then echo "fatal: simulated failure" >&2; exit 128; fi; done`,

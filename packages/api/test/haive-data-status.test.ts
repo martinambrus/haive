@@ -127,7 +127,10 @@ afterEach(async () => {
 /** A git ahead of the real one on PATH: it logs its argv, and answers an argument it is told to
  *  fail with exit 128, or to flood with more output than the reader accepts. */
 async function installShim(opts: { failArg?: string; floodArg?: string }): Promise<void> {
-  const lines = ['#!/bin/sh', `echo "$*" >> '${logFile}'`];
+  const lines = [
+    '#!/bin/sh',
+    `printf '%s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> '${logFile}'`,
+  ];
   if (opts.failArg !== undefined || opts.floodArg !== undefined) {
     lines.push('for a in "$@"; do');
     if (opts.failArg !== undefined) {

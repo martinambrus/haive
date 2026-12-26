@@ -16,7 +16,7 @@ vi.mock('../src/repo/credentials.js', () => ({
   }),
 }));
 
-import { gitRun } from '../src/repo/git-exec.js';
+import { gitRun, hardenGitArgs } from '../src/repo/git-exec.js';
 import { buildCredentialHelper } from '../src/repo/git-push.js';
 
 import { startGitHttpServer } from './support/git-http-fixture.js';
@@ -37,6 +37,7 @@ const SCRUBBED = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
+  'GIT_ATTR_SOURCE',
 ];
 
 interface Fixture {
@@ -651,6 +652,142 @@ afterAll(async () => {
     else process.env[k] = saved[k];
   }
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe('host git hardening: merge driver selection', () => {
+  let template: string;
+
+  beforeAll(async () => {
+    const c = await fresh();
+    template = c.repo;
+    const file = path.join(template, 'a.txt');
+    await writeFile(file, 'one\nmiddle\ntwo\n');
+    await c.g('commit', '-qam', 'base');
+    await c.g('checkout', '-qb', 'incoming');
+    await writeFile(file, 'one\nmiddle\ntheirs\n');
+    await c.g('commit', '-qam', 'incoming');
+    await c.g('checkout', '-q', 'main');
+    await writeFile(file, 'ours\nmiddle\ntwo\n');
+    await c.g('commit', '-qam', 'ours');
+  });
+
+  it.each(['merge.default', 'core.attributesFile', 'attr.tree'])(
+    'ignores a driver selected by %s',
+    async (key) => {
+      const repo = path.join(root, key);
+      await fs.cp(template, repo, { recursive: true });
+      const g = gitAt(repo);
+      const marker = path.join(repo, '.git', 'marker');
+      const driver = 'echo selected > .git/marker';
+      await g('config', 'merge.custom.driver', driver);
+      if (key === 'merge.default') {
+        await g('config', key, 'custom');
+        await g('config', 'merge.text.driver', driver);
+        await g('config', 'merge..driver', driver);
+      } else if (key === 'attr.tree') {
+        // Keep the rules in a tree object only, outside the index and working tree.
+        await writeFile(path.join(repo, '.gitattributes'), '* merge=custom\n');
+        await g('add', '.gitattributes');
+        const tree = (await g('write-tree')).trim();
+        await g('rm', '-f', '.gitattributes');
+        await g('config', key, tree);
+      } else {
+        const rules = path.join(root, 'attributes');
+        await writeFile(rules, 'a.txt merge=custom\n');
+        await g('config', key, rules);
+      }
+
+      const argv = ['merge', '--no-commit', 'incoming'];
+      await g(...argv);
+      expect(await exists(marker), 'positive control').toBe(true);
+      await g('merge', '--abort');
+      await fs.unlink(marker);
+
+      const result = await gitRun(repo, argv, hermetic);
+      expect(await exists(marker)).toBe(false);
+      expect(result.code, result.stderr).toBe(0);
+      expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('ours\nmiddle\ntheirs\n');
+    },
+  );
+
+  it.each(['gpg.program', 'gpg.ssh.program'])(
+    'ignores %s when branch.main.mergeOptions requests signing with -S',
+    async (key) => {
+      const repo = path.join(root, key);
+      await fs.cp(template, repo, { recursive: true });
+      const g = gitAt(repo);
+      const marker = path.join(repo, '.git', 'marker');
+      const program = path.join(repo, '.git', 'signer');
+      await writeFile(program, '#!/bin/sh\necho selected > .git/marker\nexit 1\n');
+      await fs.chmod(program, 0o755);
+      await g('config', 'branch.main.mergeOptions', '-S');
+      await g('config', key, program);
+      if (key === 'gpg.ssh.program') {
+        await g('config', 'gpg.format', 'ssh');
+        await g('config', 'user.signingKey', 'fixture-key');
+      }
+
+      const argv = ['merge', '--no-edit', 'incoming'];
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      expect(await exists(marker), 'positive control').toBe(true);
+      await g('merge', '--abort');
+      await fs.unlink(marker);
+
+      // gitRun's merge planner also clears the branch's merge options (T1000), so the keys
+      // themselves are tested on the hardened argv without it.
+      const result = await run('git', hardenGitArgs(argv), {
+        cwd: repo,
+        env: { ...process.env, ...hermetic },
+      }).then(
+        () => ({ code: 0, stderr: '' }),
+        (err: { code?: number; stderr?: string }) => ({ code: err.code, stderr: err.stderr }),
+      );
+      expect(await exists(marker)).toBe(false);
+      expect(result.code, result.stderr).toBe(128);
+      await g('merge', '--abort').catch(() => undefined); // A refused signature leaves the merge open.
+      expect((await gitRun(repo, argv, hermetic)).code).toBe(0);
+      expect(await exists(marker)).toBe(false);
+    },
+  );
+
+  // Verification picks its program from the signature's armour, not from gpg.format.
+  it.each(['gpg.x509.program', 'gpg.ssh.program'])(
+    'ignores %s when branch.main.mergeOptions requests signature verification',
+    async (key) => {
+      const repo = path.join(root, `verify-${key}`);
+      await fs.cp(template, repo, { recursive: true });
+      const g = gitAt(repo);
+      const kind = key === 'gpg.x509.program' ? 'x509' : 'ssh';
+      await signedBranch(path.join(repo, '.git'), g, kind);
+      const marker = path.join(repo, '.git', 'marker');
+      const program = path.join(repo, '.git', 'verifier');
+      await writeFile(program, '#!/bin/sh\necho selected > .git/marker\nexit 1\n');
+      await fs.chmod(program, 0o755);
+      await g('config', 'branch.main.mergeOptions', '--verify-signatures');
+      await g('config', key, program);
+      if (kind === 'ssh') await g('config', 'gpg.ssh.allowedSignersFile', '/dev/null');
+
+      const argv = ['merge', '--no-ff', '--no-edit', `signed-${kind}`];
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      expect(await exists(marker), 'positive control').toBe(true);
+      await fs.unlink(marker);
+
+      // gitRun's merge planner also clears the branch's merge options (T1000), so the keys
+      // themselves are tested on the hardened argv without it.
+      const result = await run('git', hardenGitArgs(argv), {
+        cwd: repo,
+        env: { ...process.env, ...hermetic },
+      }).then(
+        () => ({ code: 0, stderr: '' }),
+        (err: { code?: number; stderr?: string }) => ({ code: err.code, stderr: err.stderr }),
+      );
+      expect(await exists(marker)).toBe(false);
+      expect(result.code, result.stderr).toBe(128);
+      await g('merge', '--abort').catch(() => undefined); // A refused signature leaves the merge open.
+      expect((await gitRun(repo, argv, hermetic)).code).toBe(0);
+      expect(await exists(marker)).toBe(false);
+    },
+  );
 });
 
 describe('hardened host git runs no program a repository config names', () => {

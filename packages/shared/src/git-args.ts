@@ -1,8 +1,8 @@
 /**
  * Host-side git runs as root over trees a repository, a person or a sandboxed agent can write, and
  * git executes what its own configuration names — hooks, a filesystem monitor, a diff helper, a
- * transport command. These overrides stop that. Every one was MEASURED on git 2.54.0, the version
- * both images ship, against a repository whose own config named a command for each key:
+ * transport command. These overrides stop that. The original overrides below were MEASURED on git
+ * 2.54.0 against a repository whose own config named a command for each key:
  *
  * - `core.hooksPath=/dev/null` — no hook of any kind is found, and a hook that exits non-zero no
  *   longer fails the commit. A nonexistent path and an empty directory behave identically, so
@@ -30,9 +30,30 @@
  *   on every patch diff. `--no-ext-diff` is the lever, and a `diff.<driver>.textconv` has no config
  *   lever either, so both ride the diff subcommands.
  *
- * A `filter` or `merge` driver named by `.git/info/attributes` has no lever at all —
- * `GIT_ATTR_SOURCE` reaches in-tree `.gitattributes` only — so that one rests on nothing being
- * able to write `.git`.
+ * Host git hardening: merge driver selection
+ * (MEASURED on git 2.43.0 (host) and 2.56.1 (worker image)). For paths without a
+ * merge attribute, `merge.default` can select a command from the repository config alone. Even
+ * `text` and the empty name can have a driver. A literal LF is valid in a value but forbidden in
+ * a config subsection name, so git finds no such driver and falls back to its built-in text merge.
+ * The LF breaks every host git argv and its `execFile` error text after `merge.default=`, so
+ * logs and test shims that record one line per call must join the lines.
+ * `core.attributesFile=/dev/null` stops a repository pointing git at a file that selects a driver
+ * even with that default in place. Neither host image configures a global attributes file.
+ *
+ * - `attr.tree=` — ignores a tree named by the repository config while preserving working-tree
+ *   attributes and an explicit `GIT_ATTR_SOURCE`.
+ * - `gpg.format=openpgp` — keeps a repository from selecting its SSH or X.509 signing program.
+ * - `gpg.program=false` — fails signing if `branch.<name>.mergeOptions=-S` requests it despite
+ *   `commit.gpgsign=false`. Haive never signs.
+ * - `gpg.x509.program=false` / `gpg.ssh.program=false` — verification picks its program from the
+ *   signature's armour, not from `gpg.format`, so `branch.<name>.mergeOptions=--verify-signatures`
+ *   (which beats `merge.verifySignatures=false`) still ran a repository's X.509 or SSH program.
+ *   MEASURED on git 2.43.0 and 2.56.1: both ran without these, neither ran with them, and the
+ *   merge exits 128 either way. Haive never verifies signatures.
+ *
+ * A `filter` or `merge` driver selected by `.gitattributes` or `.git/info/attributes` has no
+ * blanket override. Driver names are open-ended, so the config defining them still needs the
+ * import checks and the read-only git-data mounts.
  */
 export const GIT_CONFIG_SAFETY_ARGS: readonly string[] = [
   '-c',
@@ -61,6 +82,20 @@ export const GIT_CONFIG_SAFETY_ARGS: readonly string[] = [
   'log.showSignature=false',
   '-c',
   'merge.verifySignatures=false',
+  '-c',
+  'merge.default=\n',
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'attr.tree=',
+  '-c',
+  'gpg.format=openpgp',
+  '-c',
+  'gpg.program=false',
+  '-c',
+  'gpg.x509.program=false',
+  '-c',
+  'gpg.ssh.program=false',
   '-c',
   'push.gpgSign=false',
   '-c',
