@@ -29,11 +29,17 @@ let root: string;
 let sup: string;
 let mark: string;
 
+// No detached maintenance: git 2.47 and later leave one running after a commit, holding a lock file
+// in `.git/objects` that a copy of the repository then fails on (testing.md).
 const git = (cwd: string, ...args: string[]): string =>
-  execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], {
-    cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).toString();
+  execFileSync(
+    'git',
+    ['-c', 'protocol.file.allow=always', '-c', 'maintenance.auto=false', ...args],
+    {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  ).toString();
 
 function write(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });

@@ -39,6 +39,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Git 2.47+ leaves a detached maintenance run after a commit, holding a lock file in
+      # .git/objects that a test copying its fixture repository fails on (docs/architecture/testing.md).
+      - name: Git fixture settings
+        run: git config --global maintenance.auto false && git config --global gc.auto 0
+
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -232,6 +237,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Git 2.47+ leaves a detached maintenance run after a commit, holding a lock file in
+      # .git/objects that a test copying its fixture repository fails on (docs/architecture/testing.md).
+      - name: Git fixture settings
+        run: git config --global maintenance.auto false && git config --global gc.auto 0
+
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -338,6 +348,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
+
+      # Git 2.47+ leaves a detached maintenance run after a commit, holding a lock file in
+      # .git/objects that a test copying its fixture repository fails on (docs/architecture/testing.md).
+      - name: Git fixture settings
+        timeout-minutes: 2
+        run: git config --global maintenance.auto false && git config --global gc.auto 0
 
       - name: Setup pnpm
         timeout-minutes: 2
@@ -537,6 +553,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
+
+      # Git 2.47+ leaves a detached maintenance run after a commit, holding a lock file in
+      # .git/objects that a test copying its fixture repository fails on (docs/architecture/testing.md).
+      - name: Git fixture settings
+        timeout-minutes: 2
+        run: git config --global maintenance.auto false && git config --global gc.auto 0
 
       - name: Setup pnpm
         timeout-minutes: 2
