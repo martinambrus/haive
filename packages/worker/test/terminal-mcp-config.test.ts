@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import * as path from 'node:path';
 import type Docker from 'dockerode';
@@ -38,13 +39,24 @@ function runNodeScript(script: string, files: Map<string, string>): void {
   const fs = {
     readFileSync: (p: string) => {
       const value = files.get(p);
-      if (value === undefined) throw new Error(`ENOENT: ${p}`);
+      if (value === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
       return value;
     },
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 1, O_NONBLOCK: 2 },
+    openSync: (p: string) => p,
+    fstatSync: () => ({ isFile: () => true }),
+    closeSync: () => undefined,
+    renameSync: (from: string, to: string) => {
+      files.set(to, files.get(from)!);
+      files.delete(from);
+    },
+    rmSync: (p: string) => files.delete(p),
     writeFileSync: (p: string, data: string) => void files.set(p, data),
     mkdirSync: () => undefined,
   };
-  new Function('require', script)((name: string) => (name === 'fs' ? fs : path));
+  new Function('require', script)((name: string) =>
+    name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path,
+  );
 }
 
 function harness(providerName: CliProviderName, failing: (cmd: string) => boolean = () => false) {
@@ -102,7 +114,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
-  const open = (scope: 'task' | 'repo') =>
+  const open = (scope: 'task' | 'repo', servers = SERVERS) =>
     ensureShellContainer({
       db,
       docker,
@@ -111,7 +123,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       scopeId: SCOPE,
       providerId: PROVIDER,
       repoMount: null,
-      mcpServers: SERVERS,
+      mcpServers: servers,
     });
   return { open, files, execs };
 }
@@ -190,13 +202,24 @@ describe('MCP servers in the other terminals', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
-  it.each(['codex', 'grok'] as const)('%s still registers each server itself', async (name) => {
-    const { open, execs } = harness(name);
-    await open('task');
-
-    const added = execs.filter((e) => e.cmd[1] === 'mcp' && e.cmd[2] === 'add');
-    expect(added.map((e) => e.cmd[0])).toEqual(SERVERS.map(() => name));
-  });
+  it.each(['codex', 'grok'] as const)(
+    'T994.19 registers %s without launching the CLI',
+    async (name) => {
+      const { open, execs, files } = harness(name);
+      const config = '/home/node/.' + name + '/config.toml';
+      const user =
+        '[[marketplace.sources]]\nurl = "local"\n[plugins]\nactive = true\n[mcp_servers.mine]\ncommand = "mine"\n';
+      files.set(config, user);
+      await open('task');
+      await open('repo');
+      expect(execs.some((e) => e.cmd[0] === name)).toBe(false);
+      const result = files.get(config)!;
+      expect(result).toContain(user);
+      for (const server of SERVERS)
+        expect(result.split('[mcp_servers.' + server.name + ']')).toHaveLength(2);
+      expect(logs.warn).not.toHaveBeenCalled();
+    },
+  );
 
   it('gemini still merges into its settings file', async () => {
     const { open, files } = harness('gemini');
@@ -208,4 +231,17 @@ describe('MCP servers in the other terminals', () => {
     expect(Object.keys(settings.mcpServers)).toEqual(SERVERS.map((s) => s.name));
     expect(JSON.parse(files.get(CLAUDE_JSON)!)).not.toHaveProperty('mcpServers');
   });
+});
+
+it('T994.19 leaves an unterminated TOML string alone and warns', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  const incomplete = 'message = """\n[mcp_servers.git]\n';
+  files.set(key, incomplete);
+  await open('repo');
+  expect(files.get(key)).toBe(incomplete);
+  expect(logs.warn).toHaveBeenCalledWith(
+    expect.anything(),
+    'failed to write mcp config into shell container',
+  );
 });

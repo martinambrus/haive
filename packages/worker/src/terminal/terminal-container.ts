@@ -9,9 +9,7 @@ import { eq } from 'drizzle-orm';
 import Docker from 'dockerode';
 import { schema, type Database } from '@haive/database';
 import {
-  buildMcpAddArgv,
   buildMcpConfigForCli,
-  resolveStdioMcpServers,
   serversToJsonObject,
   type McpServerSpec,
 } from '../sandbox/mcp-config.js';
@@ -46,6 +44,7 @@ import {
 } from '@haive/shared';
 import type { CliProviderRecord } from '../cli-adapters/types.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
+import { terminalMcpTomlScript } from './terminal-mcp-toml.js';
 import { TerminalProviderDisabledError } from './provider-disabled-error.js';
 
 const log = logger.child({ module: 'terminal-container' });
@@ -807,11 +806,6 @@ async function seedClaudeInteractiveState(
  * rule instead of re-deriving it. The claude binary is the exception: the sandbox hands it a file
  * through `--mcp-config`, which nothing passes to a CLI a person types, so here it is merged into
  * its user-scope config.
- *
- * Deliberately does NOT reconcile like the per-task merge does: removing servers here would fight
- * the user's own config. Where the home is the user volume, Haive's entries therefore persist there
- * (pointing at task tokens that are already dead) until the next terminal refreshes them. That is
- * the accepted cost of not touching anything we did not write.
  */
 async function writeMcpConfigInto(
   docker: Docker,
@@ -828,7 +822,13 @@ async function writeMcpConfigInto(
     return;
   }
   if (config.delivery === 'cli-merge') {
-    await addMcpServersViaCli(docker, containerName, cliName, servers);
+    const script = terminalMcpTomlScript(
+      config.path,
+      config.content,
+      servers.map((s) => s.name),
+    );
+    const code = await execDrain(docker, containerName, ['node', '-e', script]);
+    if (code !== 0) throw new Error(`Terminal MCP configuration exited ${code}`);
     return;
   }
   if (config.delivery === 'volume-merge') {
@@ -837,30 +837,6 @@ async function writeMcpConfigInto(
   }
 
   await writeFileInto(docker, containerName, config.path, config.content);
-}
-
-/** Register each server with the CLI's own `mcp add`, which merges into its config file instead
- *  of replacing it. Add-or-update, never remove — see writeMcpConfigInto. Runs as the container's
- *  user (node), so the files stay owned by the uid the CLI runs as. */
-async function addMcpServersViaCli(
-  docker: Docker,
-  containerName: string,
-  cliName: CliProviderRecord['name'],
-  servers: McpServerSpec[],
-): Promise<void> {
-  const executable = getCliProviderMetadata(cliName).defaultExecutable;
-  for (const server of resolveStdioMcpServers(servers)) {
-    const code = await execDrain(docker, containerName, [
-      executable,
-      ...buildMcpAddArgv(cliName, server),
-    ]);
-    if (code !== 0) {
-      log.warn(
-        { containerName, cli: cliName, server: server.name, code },
-        'mcp add exited non-zero',
-      );
-    }
-  }
 }
 
 /** Deep-merge `mcpServers` into a JSON config the CLI shares with its own settings (gemini's

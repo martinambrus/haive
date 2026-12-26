@@ -1259,6 +1259,11 @@ its settings file, antigravity gets its own `mcp_config.json`, and amp takes non
 is logged and the shell still opens. The list carries no token: the servers that hold one (RAG, DDEV)
 and the custom-tool and integration servers are wired into agent runs only.
 
+T994.19 supersedes the native registration above for Codex and Grok. Task and repository shells
+now write the existing TOML renderer's output into `~/.codex/config.toml` or `~/.grok/config.toml`
+as the shell user, by sibling temp and rename. Opening a shell runs neither CLI, so registration
+cannot spend a refresh token alongside an admitted task.
+
 ## The task's current worktree
 
 `tasks.worktree_branch` and `worktree_path` are written once, by 01-worktree-setup, and kept as an
