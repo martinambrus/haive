@@ -48,6 +48,7 @@ import {
   type FileCoverage,
   type ImplementationFileSet,
 } from './_impl-changes.js';
+import { classifyRuntime } from './_app-runtime.js';
 import { loadAppBootOutput } from './_task-meta.js';
 import { resolveAppReach } from '../../../queues/cli-exec/app-reach.js';
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
@@ -134,6 +135,8 @@ interface AdversarialDetect {
   spec: string;
   implementationFiles: ImplementationFileSet;
   appUrl: string | null;
+  /** Absent on older detects, which always included the session lines. */
+  hasRuntime?: boolean;
   /** The session 08a left the shared browser in. 08d drives the SAME browser, so this
    *  is inherited rather than established — it only has to be stated. */
   appLogin: AppLoginOutcome | null;
@@ -773,6 +776,7 @@ export function verifierTitle(
 
 // Interactive DDEV has no recorded app URL. The dispatcher supplies reachability separately.
 function sessionPromptLines(d: AdversarialDetect): string[] {
+  if (d.hasRuntime === false) return [];
   return appAuthPromptLines(d.appLogin ?? { attempted: false, ok: false, reason: '' }).map(
     neutralisePersonaMarkers,
   );
@@ -1007,6 +1011,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       spec,
       implementationFiles: await collectImplementationFiles(ctx, workspace),
       appUrl,
+      hasRuntime: (await classifyRuntime(ctx)).mode !== 'none',
       appLogin,
       debtBlock,
       promptDefectCapture: await isStepGuidanceEnabled(ctx.db, ctx.taskId),

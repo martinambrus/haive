@@ -2,7 +2,11 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../onboarding/_helpers.js')>()),
-  loadPreviousStepOutput: vi.fn(async () => ({ output: { worktreePath: '/wt' } })),
+  loadPreviousStepOutput: vi.fn(async (_db, _task, id) => {
+    if (id === '01-worktree-setup') return { output: { worktreePath: '/wt' } };
+    if (id === '08a-browser-setup') return { output: { mode: 'interactive' } };
+    return null;
+  }),
 }));
 vi.mock('./_spec-artifact.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_spec-artifact.js')>()),
@@ -20,6 +24,11 @@ vi.mock('./_impl-changes.js', async (importOriginal) => ({
 vi.mock('./_task-meta.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_task-meta.js')>()),
   loadAppBootOutput: vi.fn(async () => null),
+  resolveDdevWorkspace: vi.fn(async () => null),
+}));
+vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
+  readTextNoFollow: vi.fn(async () => 'name: app'),
 }));
 vi.mock('../../guidance-context.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../guidance-context.js')>()),
@@ -27,6 +36,7 @@ vi.mock('../../guidance-context.js', async (importOriginal) => ({
 }));
 
 import { ConfigUnavailableError, CONFIG_KEYS, configService } from '@haive/shared';
+import { resolveDdevWorkspace } from './_task-meta.js';
 import { MiningWaveError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import {
@@ -78,21 +88,51 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('tells both QA waves about the logged-out session without an app URL', async () => {
+function sessionPrompts(detected: Parameters<typeof buildAdversaryPrompt>[1]) {
+  const group = { key: 'admin', findings: [{ ...BLOCKER, severity: 'critical' as const }] };
+  return [
+    buildAdversaryPrompt(ADVERSARIES[0]!, detected),
+    buildVerifyPrompt(detected, group, null),
+  ];
+}
+
+it('tells both QA waves about the logged-out session on interactive DDEV', async () => {
   // Interactive DDEV skips the MCP tester and has no 01a app boot URL.
+  vi.mocked(resolveDdevWorkspace).mockResolvedValueOnce({ workspace: '/wt', repoSubpath: 'u/r' });
   vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
   const detected = await adversarialQaStep.detect!(ctx);
   expect(detected.appUrl).toBeNull();
+  expect(detected.hasRuntime).toBe(true);
   expect(detected.appLogin).toBeNull();
-
-  const group = { key: 'admin', findings: [{ ...BLOCKER, severity: 'critical' as const }] };
-  for (const prompt of [
-    buildAdversaryPrompt(ADVERSARIES[0]!, detected),
-    buildVerifyPrompt(detected, group, null),
-  ]) {
+  for (const prompt of sessionPrompts(detected)) {
     expect(prompt).toContain('UNAUTHENTICATED SESSION');
     expect(prompt).toContain('LIMIT ON YOUR COVERAGE');
+  }
+});
+
+it('omits both session variants from both QA waves without a runtime', async () => {
+  vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  const detected = await adversarialQaStep.detect!(ctx);
+  expect(detected.hasRuntime).toBe(false);
+  for (const appLogin of [null, { attempted: true, ok: true, reason: '' }]) {
+    for (const prompt of sessionPrompts({ ...detected, appLogin })) {
+      expect(prompt).not.toContain('AUTHENTICATED SESSION');
+      expect(prompt).not.toContain('LIMIT ON YOUR COVERAGE');
+    }
+  }
+});
+
+it('keeps the authenticated session on replay of an older detect', () => {
+  const detected = {
+    ...BASE_DETECT,
+    appLogin: { attempted: true, ok: true, reason: '' },
+    debtBlock: '',
+    promptDefectCapture: false,
+  };
+  for (const prompt of sessionPrompts(detected)) {
+    expect(prompt).toContain('AUTHENTICATED SESSION: the browser has already been logged');
   }
 });
 
