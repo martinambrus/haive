@@ -153,7 +153,18 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
-import { RunnerWaitError, whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
+import { owedDatabaseRestore } from '../../repo/database-restore.js';
+import {
+  classifyRuntime,
+  ensureDdevWithProgress,
+} from '../../step-engine/steps/workflow/_app-runtime.js';
+import { resolveRepoPath } from './app-reach.js';
+import {
+  RunnerWaitError,
+  whileTaskRunnersBusy,
+  withRunnerReplacement,
+  RUNNER_FENCE_WAIT_MS,
+} from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
 import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
 
@@ -369,6 +380,29 @@ async function admitCliExecJob(
   }
 }
 
+// Boot preserves runtime containers but loses the in-process fence. A CLI can reach the
+// serving app directly, so it cannot rely on its first command to trigger recovery.
+async function restoreBeforeCli(db: Database, taskId: string): Promise<boolean> {
+  const repoPath = await resolveRepoPath(db, taskId);
+  if (!repoPath) return false;
+  const ctx = {
+    db,
+    taskId,
+    repoPath,
+    logger: log,
+    signal: AbortSignal.timeout(RUNNER_FENCE_WAIT_MS),
+  };
+  const runtime = await classifyRuntime(ctx);
+  if (runtime.mode !== 'ddev' || !runtime.repoSubpath) return false;
+  const { repoSubpath } = runtime;
+  return withRunnerReplacement(taskId, async () => {
+    await ensureDdevWithProgress(ctx, repoSubpath);
+    // Reuse may return a handle for manual import even when the restore failed or
+    // tables prevented it. Only a settled event lets this run start.
+    return (await owedDatabaseRestore(db, taskId)) === undefined;
+  });
+}
+
 async function runCliExecJob(
   db: Database,
   payload: CliExecJobPayload,
@@ -385,6 +419,31 @@ async function runCliExecJob(
 
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
+
+  if ((await owedDatabaseRestore(db, payload.taskId)) !== undefined) {
+    const ready = await restoreBeforeCli(db, payload.taskId).catch((err: unknown) => {
+      log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
+      return false;
+    });
+    if (!ready) {
+      const message = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be restored. Retry the step when the runtime is ready.`;
+      const failure = new RunnerWaitError(message);
+      // A redelivery cannot finalize a run another pickup already owns.
+      if (row.startedAt) throw failure;
+      return recordCliFailure(db, payload, failure, message);
+    }
+    // A cold boot can outlast the step or task that requested it.
+    const after = await readCliInvocation(db, payload.invocationId);
+    if (!after?.row) return after?.outcome;
+    if (await endedForDeadTask(db, after.row)) return;
+    await enforceTaskBudgetGate(
+      db,
+      payload.taskId,
+      payload.invocationId,
+      after.row.task,
+      budgetJob,
+    );
+  }
 
   // Decided with the prompt at dispatch, recorded when the run starts: a job that never starts was
   // given nothing.

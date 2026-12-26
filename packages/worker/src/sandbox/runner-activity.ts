@@ -32,7 +32,7 @@ function drop(taskId: string, fence: Fence): void {
   }
 }
 
-/** Only the access job creates this scope. Its own boot and restore execs must pass their
+/** The access job and CLI recovery use this scope. Their boot and restore execs must pass their
  *  own fence, but still wait for any independent removal decision. Returning false means
  *  the ensure returned a handle but the replacement is still owed a restore. */
 export async function withRunnerReplacement<T>(taskId: string, boot: () => Promise<T>): Promise<T> {

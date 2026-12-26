@@ -221,6 +221,7 @@ function fakeDb(stamp: unknown) {
   };
   const handle = (): unknown => ({
     query: {
+      taskEvents: { findFirst: async () => undefined },
       cliInvocations: { findFirst: async () => invocation() },
       cliProviders: { findFirst: async () => ({ id: 'provider-1', name: 'amp' }) },
       tasks: {

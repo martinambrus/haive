@@ -254,7 +254,7 @@ async function probeFromRunner(
   return res !== null && probeIndicatesReachable(res.exitCode, res.output);
 }
 
-async function resolveRepoPath(db: Database, taskId: string): Promise<string | null> {
+export async function resolveRepoPath(db: Database, taskId: string): Promise<string | null> {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: { repositoryId: true },
