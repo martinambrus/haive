@@ -82,6 +82,20 @@ describe('committed-secret rules at evidence sinks', () => {
     );
   });
 
+  it('restarts the progress key budget on a new BEGIN', () => {
+    const label = ['PRIVATE', 'KEY-----'].join(' ');
+    const body = Array.from({ length: 26 }, () => randomBytes(48).toString('base64'));
+    const lines = [
+      'found -----BEGIN ' + label,
+      ...Array<string>(190).fill('Starting web server'),
+      '-----BEGIN ' + label,
+      ...body,
+      '-----END ' + label,
+    ];
+    const shown = lines.map(createCredentialLineRedactor());
+    for (const line of body) expect(shown).not.toContain(line);
+  });
+
   it('withholds NUL content entirely even when discovery skips it', () => {
     const text = `before\0\nTOKEN="${randomBytes(24).toString('hex')}"\nafter`;
     expect(scanTextForCredentials('fixture', text)).toEqual([]);
@@ -397,6 +411,50 @@ describe('common secret shapes beyond key=value', () => {
         expect(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
       }
     }
+  });
+
+  it('withholds a JSON-encoded multi-line COMPOSER_AUTH value', () => {
+    const token = secret();
+    for (const line of [
+      '{"COMPOSER_AUTH":"{\\n    \\"bearer\\": {\\n        \\"a.test\\": \\"' +
+        token +
+        '\\"\\n    }\\n}"}',
+      '{"COMPOSER_AUTH":"{\\r\\n\\"bearer\\": {\\"a.test\\": \\"' + token + '\\"}}"}',
+      '{"COMPOSER_AUTH":"{\\t\\"bearer\\": {\\"a.test\\": \\"' + token + '\\"}}"}',
+    ]) {
+      expect(redactCredentialText(line)).not.toContain(token);
+      expect(createCredentialLineRedactor()(line)).not.toContain(token);
+    }
+  });
+
+  it('withholds a map literal behind a placeholder prefix', () => {
+    const token = secret();
+    for (const value of ['${GH:-' + token + '}', '${P}-' + token]) {
+      const line = `COMPOSER_AUTH='{"bearer":{"a.test":"${value}"}}'`;
+      expect(redactCredentialText(line)).not.toContain(token);
+      expect(createCredentialLineRedactor()(line)).not.toContain(token);
+    }
+    for (const value of ['$GITHUB_TOKEN', '${GITHUB_TOKEN}', '${{ secrets.X }}']) {
+      const line = `COMPOSER_AUTH='{"bearer":{"a.test":"${value}"}}'`;
+      expect(redactCredentialText(line)).toBe(line);
+    }
+  });
+
+  it('restarts the COMPOSER_AUTH line budget on a new assignment', () => {
+    const token = secret();
+    const lines = [
+      'Set COMPOSER_AUTH={',
+      ...Array.from({ length: 45 }, (_, i) => `line ${i}`),
+      'COMPOSER_AUTH={',
+      '  "bearer": {',
+      '    "a.test": "x",',
+      '    "b.test": "y",',
+      '    "c.test": "' + token + '"',
+      '  }',
+      '}',
+    ];
+    expect(redactCredentialText(lines.join('\n'))).not.toContain(token);
+    expect(lines.map(createCredentialLineRedactor()).join('\n')).not.toContain(token);
   });
 
   it('recognizes COMPOSER_AUTH as a credential name even for scalar dumps', () => {

@@ -12,6 +12,8 @@ describe('appOutputFailureReason', () => {
     ['webpack compiled with 0 errors', 'Error: listen EADDRINUSE'],
     ['Installing dependencies', 'npm ERR! code ELIFECYCLE'],
     ['Starting app', 'TypeError: x is not a function'],
+    ['Loading composer repositories', 'Composer update failed.'],
+    ['Compiling', 'Build failed.'],
   ])('selects the diagnostic after %s', (banner, diagnostic) => {
     const output = [banner, diagnostic, 'See log for details'].join('\n');
     expect(appOutputFailureReason(output, '/app')).toBe(diagnostic);

@@ -33,7 +33,7 @@ const ENV_PREFIX = /(?<![^\s;&|])([A-Z][A-Z0-9_]*)=([^\s"'`]+)(?=[ \t]+\S)/g;
 // The map contains host keys, so the scalar rules cannot recognize its values.
 // Each blank run follows a required, distinct literal or delimiter.
 const COMPOSER_AUTH_JSON =
-  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?\{(?=[ \t]*(?:$|\\?"|\}))/i;
+  /(?<![\w-])COMPOSER_AUTH["']?\]?[ \t]*(?:=>|[:=])[ \t]*(?:(["'])[ \t]*)?\{(?=[ \t]*(?:$|\\?"|\}|\\(?:[rntu]|$)))/i;
 // Authorization and Proxy-Authorization header values.
 const AUTH_HEADER =
   /(?<![\w-])(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?(?:bearer|basic|token)[ \t]+["']?([^\s"']+)/gi;
@@ -306,13 +306,20 @@ function placeholderAuthMap(json: string, escaped: boolean): boolean {
       const value = JSON.parse(json.slice(i, end + 1)) as string;
       let next = end + 1;
       while (' \t\r\n'.includes(json[next] ?? '.')) next++;
-      if (json[next] !== ':' && !shellPlaceholder(value, value)) return false;
+      if (json[next] !== ':' && !mapPlaceholder(value)) return false;
       i = end;
     }
     return true;
   } catch {
     return false;
   }
+}
+
+// A map value is either a key or a whole placeholder: "${GH:-<token>}" and "${P}-<token>"
+// start like one but carry a literal.
+function mapPlaceholder(value: string): boolean {
+  if (/^[$\{]/.test(value) && !/^(?:\$\w+|\$\{\w+\}|\$\{\{[^{}]*\}\})$/.test(value)) return false;
+  return shellPlaceholder(value, value);
 }
 
 // Count braces once across pretty-printed values. Keep no credential bytes
@@ -326,6 +333,7 @@ function composerAuthLines() {
   let quoted = false;
   return (line: string): boolean => {
     let start = 0;
+    if (depth && COMPOSER_AUTH_JSON.test(line)) remaining = COMPOSER_AUTH_LINES;
     if (!depth) {
       const match = COMPOSER_AUTH_JSON.exec(line);
       if (!match) return false;
@@ -420,6 +428,7 @@ function privateKeyLines(mode: 'progress' | 'evidence') {
   let end: string | undefined;
   let withheld = 0;
   return (line: string): boolean => {
+    if (PRIVATE_KEY.test(line)) withheld = 0;
     end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
     if (!end) return false;
     if (line.includes(end) || (mode === 'progress' && ++withheld >= KEY_PROGRESS_LINES)) {

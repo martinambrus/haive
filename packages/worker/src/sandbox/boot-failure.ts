@@ -166,7 +166,7 @@ export function appOutputFailureReason(output: string, projectDir: string): stri
     if (!line) continue;
     last = line;
     // Match exception suffixes directly so a long word cannot be rescanned at every offset.
-    if (/(?<![\w/.-])(?:error|fatal|failed)(?![\w/.-])|\bERR!|(?:Error|Exception):/i.test(line))
+    if (/(?<![\w/.-])(?:error|fatal|failed)(?![\w/-]|\.\w)|\bERR!|(?:Error|Exception):/i.test(line))
       break;
   }
   return last && limitBootReason(last, ACCESS_FAILURE_REASON_MAX);
