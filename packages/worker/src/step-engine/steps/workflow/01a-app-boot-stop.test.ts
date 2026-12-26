@@ -69,6 +69,24 @@ describe('01a-app-boot app-runner launch', () => {
       (e: unknown) => e,
     );
 
+  it('keeps routes and container paths in sanitized install and app logs', async () => {
+    m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c', projectDir: '/repos/u/r' });
+    m.installInRunner.mockResolvedValue({
+      exitCode: 0,
+      output: '\u001b[33minstalled in /usr/local/lib\u001b[0m\npostgres://admin:secret@db/app',
+    });
+    m.launchAppInRunner.mockResolvedValue({
+      healthy: false,
+      logTail:
+        "GET /api/users 200\nCannot find module '/usr/local/lib/app.js'\nfrom /host-fs/private",
+    });
+    const res = await appBootStep.apply(stoppable(stop.signal), installing);
+    expect(res.output).toBe(
+      'install:\ninstalled in /usr/local/lib\ncontent withheld by secret policy.\n\n' +
+        "app log:\nGET /api/users 200\nCannot find module '/usr/local/lib/app.js'\nfrom [path]",
+    );
+  });
+
   it('launches nothing after a Stop during the install', async () => {
     const stop = new AbortController();
     m.ensureAppRunnerStarted.mockResolvedValue({ container: 'c-install', projectDir: '/p' });

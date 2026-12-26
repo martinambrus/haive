@@ -15,7 +15,7 @@ import {
   launchAppInRunner,
   withAppRunnerTurn,
 } from '../../../sandbox/app-runner.js';
-import { bootFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
+import { bootFailureReason, scrubAppOutput } from '../../../sandbox/boot-failure.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 
 const HOST_EXEC_DISABLED =
@@ -502,7 +502,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           if (installCommand) {
             await ctx.emitProgress('Installing dependencies…');
             const ins = await installInRunner(handle, installCommand);
-            installOut = scrubBootOutput(ins.output, handle.projectDir).slice(-1500);
+            installOut = scrubAppOutput(ins.output).slice(-1500);
             if (ins.exitCode !== 0) {
               ctx.logger.warn({ exitCode: ins.exitCode }, 'dependency install failed');
             }
@@ -527,10 +527,7 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           runtimeContainer: handle.container,
           port,
           installCommand,
-          output: [
-            installOut && `install:\n${installOut}`,
-            `app log:\n${scrubBootOutput(logTail, handle.projectDir)}`,
-          ]
+          output: [installOut && `install:\n${installOut}`, `app log:\n${scrubAppOutput(logTail)}`]
             .filter(Boolean)
             .join('\n\n'),
         };
