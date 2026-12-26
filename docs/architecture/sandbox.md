@@ -44,6 +44,19 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   directory or FIFO an agent left at `.haive-cred/auth.json` or `auth.lock`, seeds the shared `auth.json`
   from the root one when it is absent, and replaces it atomically whenever the root one is strictly
   newer (a new login, or a rollback that ran the old code). It follows no link the agent planted.
+- **Refresh before start (T984)**. Before each agent start, a helper reads the shared access token's
+  JWT `exp` under the task volume's lock. With five minutes or less left it waits until 60 seconds
+  remain, or proceeds immediately if already due or expired. It runs `codex mcp list` in a private
+  home linked to the shared login, checks for a fresh token and mirrors it to the root before
+  unlocking. A failed refresh stops the start. The next helper sees the fresh token and skips.
+  Root-side MCP registration holds the same lock from mirror through reseed.
+  The mock server probe (`codex-refresh-trigger-docker.test.ts`) measured an exit of 0 in about
+  1.1 s for `mcp list` on codex 0.180.0, with no model or API call. Both `mcp list` and `mcp add`
+  refreshed a due token. The trigger was `exp` (60 s before and after expiry, never with 600 s,
+  2 hours or 10 days left). Even epoch zero for `last_refresh` did nothing. Neither `login status`
+  nor `mcp remove` refreshed. An exclusive flock on `auth.lock` or `auth.json.lock` delayed only
+  the file write. Codex still sent the request. If a token expires while two runs are already
+  active, both can still spend it because Codex ignores those locks and cannot refresh early.
 - **Root-side `codex mcp add`.** MEASURED: it refreshes an expiring token. So the MCP registration first
   mirrors a newer shared token into the root (a failed mirror fails preparation rather than send a spent
   refresh token), and ensure reseeds after it, before any agent container starts.
@@ -56,8 +69,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
 - **Measured** on codex 0.180.0 against a mock token server on an internal network
   (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
   a refresh writes through the link and leaves it a link, the next container uses the new token, and
-  the mirror updates the root. codex does NOT serialize a refresh across processes: two containers
-  refreshing one login at once burn its refresh token (T984). That was true before this change too,
+  the mirror updates the root. Two active runs can still refresh concurrently (see
+  **Refresh before start (T984)**). That was true before this change too,
   since concurrent runs of a task shared the root file.
 - **Rollback.** Pause dispatch and let codex runs drain, run the mirror over every codex task volume so
   each root `auth.json` holds the newest token, then revert and restart the worker. Release:
