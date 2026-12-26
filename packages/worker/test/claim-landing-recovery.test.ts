@@ -1,3 +1,4 @@
+import * as mirror from '../src/plan/mirror.js';
 import * as gitPush from '../src/repo/git-push.js';
 import * as merge from '../src/step-engine/git-merge.js';
 import * as projections from '../src/project-state/set-aside.js';
@@ -99,15 +100,20 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
   },
 );
 
-it.each(['fetch', 'exception', 'merge'])(
+it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
   'logs a scrubbed %s diagnosis only in the worker',
   async (failure) => {
     const f = await fixture();
     const cause = 'fixture diagnosis https://alice:private@example.invalid/repo?token=hidden';
-    if (failure === 'merge') {
+    if (failure === 'seed') {
+      vi.spyOn(mirror, 'seedPlanBaseFromCheckout').mockRejectedValueOnce(new Error(cause));
+    } else if (failure === 'merge' || failure === 'update-ref') {
+      if (failure === 'update-ref') await git(f.repoPath, 'switch', '-c', 'other');
       const run = gitExec.gitRun;
       vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
-        args[1].includes('--ff-only') ? { code: 1, stdout: '', stderr: cause } : run(...args),
+        args[1].includes(failure === 'merge' ? '--ff-only' : 'update-ref')
+          ? { code: 1, stdout: '', stderr: cause }
+          : run(...args),
       );
     } else {
       f.fake.patch(schema.repositories, f.repositoryId, {

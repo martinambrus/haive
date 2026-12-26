@@ -215,6 +215,11 @@ export async function fastForwardBase(
     try {
       await seedPlanBaseFromCheckout(db, repositoryId, ctx.repoPath);
     } catch (err) {
+      if (landing)
+        ctx.logger.warn(
+          { repositoryId, err: scrubSecret(safeErrorMessage(err), null).slice(0, 500) },
+          'claim landing plan seed failed, retaining hold',
+        );
       return {
         kind: 'seed',
         reason: `the plan's base could not be read from the checkout (${(err as Error).message}); the base was not moved. Retry this step.`,

@@ -260,7 +260,12 @@ async function advanceFreeBranch(
     const move = await gitRun(ctx.repoPath, ['update-ref', '--no-deref', '--stdin'], undefined, {
       input: Buffer.from(`verify ${tracking} ${tip}\nupdate ${ref} ${tip} ${local}\n`),
     });
-    return move.code === 0 ? null : 'Git refused the fast-forward.';
+    if (move.code === 0) return null;
+    ctx.logger.warn(
+      { repositoryId, stderr: scrubSecret(move.stderr, null).trim().slice(0, 500) },
+      'claim landing update-ref refused, retaining hold',
+    );
+    return 'Git refused the fast-forward.';
   });
 }
 
