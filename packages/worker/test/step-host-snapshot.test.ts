@@ -2,18 +2,24 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { logger } from '@haive/shared/logger';
 import type { StepContext } from '@haive/shared/step';
 import { gitExec, gitRun, GIT_TIMED_OUT } from '../src/repo/git-exec.js';
 import { resolveTaskCommittedSnapshots, SNAPSHOT_LIMITS } from '../src/repo/committed-snapshot.js';
+import { runGitTool } from '../src/repo/git-tool.js';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
 
 vi.mock('../src/repo/git-exec.js', async (original) => {
   const actual = await original<typeof import('../src/repo/git-exec.js')>();
   return { ...actual, gitRun: vi.fn(actual.gitRun), gitExec: vi.fn(actual.gitExec) };
+});
+
+vi.mock('../src/repo/git-tool.js', async (original) => {
+  const actual = await original<typeof import('../src/repo/git-tool.js')>();
+  return { ...actual, runGitTool: vi.fn(actual.runGitTool) };
 });
 
 let root: string;
@@ -201,7 +207,34 @@ it('names only dirty snapshot-tracked paths, including deletions, without a fork
     truncated: false,
     scanError: null,
   });
-  expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args.includes('merge-base'))).toBe(false);
+});
+
+it('ignores an untracked embedded checkout whose HEAD cannot be read', async () => {
+  const dirty = join(root, userId, 'unreadable-nested');
+  await initRepo(dirty);
+  await writeFile(join(dirty, 'tracked'), 'before');
+  git(dirty, 'add', '.');
+  git(dirty, 'commit', '-qm', 'initial');
+  await writeFile(join(dirty, 'tracked'), 'after');
+  await initRepo(join(dirty, 'embedded'));
+  const actual = vi.mocked(gitRun).getMockImplementation()!;
+  const nestedRead = vi.fn();
+  vi.mocked(gitRun).mockImplementation(async (cwd, args, ...rest) => {
+    if (args.includes('--git-dir=.git') && args.includes('HEAD')) {
+      nestedRead();
+      return { stdout: '', stderr: 'unreadable nested HEAD', code: 128 };
+    }
+    return actual(cwd, args, ...rest);
+  });
+  try {
+    const head = await setup({ storagePath: dirty }).host.issueHeadSnapshot();
+    expect(head.changed).toEqual({ files: ['tracked'], truncated: false, scanError: null });
+    expect(nestedRead).not.toHaveBeenCalled();
+    const status = vi.mocked(gitExec).mock.calls.at(-1)!;
+    expect(status[0]).toContain('--untracked-files=no');
+  } finally {
+    vi.mocked(gitRun).mockImplementation(actual);
+  }
 });
 
 it('caps changed tracked paths after excluding untracked paths', async () => {
@@ -234,12 +267,15 @@ it('names the snapshot path removed by a staged rename', async () => {
 
 it('discloses a failed status instead of reporting a clean tree', async () => {
   vi.mocked(gitExec).mockRejectedValueOnce(
-    Object.assign(new Error('status refused'), { code: 128 }),
+    Object.assign(new Error('status refused at /private/repositories/hidden/.git/index'), {
+      code: 128,
+    }),
   );
   try {
     const head = await setup().host.issueHeadSnapshot();
     expect(head.changed).toMatchObject({ files: [], truncated: false });
-    expect(head.changed.scanError).toBeTruthy();
+    expect(head.changed.scanError).toContain('status refused at [path]');
+    expect(head.changed.scanError).not.toContain('/private/repositories/hidden');
     expect(head.changed.scanError).not.toContain('fork point');
   } finally {
     vi.mocked(gitExec).mockRestore();
@@ -250,6 +286,7 @@ it('reads status from the same held worktree as HEAD', async () => {
   await writeFile(join(tree, 'only-in-worktree'), 'dirty worktree');
   try {
     vi.mocked(gitExec).mockClear();
+    vi.mocked(runGitTool).mockClear();
     const head = await setup({ worktreePath: tree }).host.issueHeadSnapshot();
     expect(head.changed).toEqual({
       files: ['only-in-worktree'],
@@ -262,9 +299,26 @@ it('reads status from the same held worktree as HEAD', async () => {
     const statusCall = vi.mocked(gitExec).mock.calls.find(([args]) => args.includes('status'))!;
     expect(headCall[0]).toMatch(/^\/proc\/self\/fd\/\d+$/);
     expect(statusCall[1]?.cwd).toBe(headCall[0]);
+    expect(statusCall[1]?.env).toEqual(headCall[2]);
+    expect(statusCall[1]?.env?.GIT_CEILING_DIRECTORIES).toBe(dirname(tree));
   } finally {
     git(tree, 'restore', 'only-in-worktree');
   }
+});
+
+it('reads status immediately after HEAD and before snapshot materialization', async () => {
+  vi.mocked(gitExec).mockClear();
+  vi.mocked(runGitTool).mockClear();
+  await setup().host.issueHeadSnapshot();
+  const heads = vi.mocked(gitRun).mock.calls.filter(([, args]) => args.includes('HEAD^{commit}'));
+  expect(heads).toHaveLength(1);
+  expect(vi.mocked(gitExec).mock.calls).toHaveLength(1);
+  const headIndex = vi.mocked(gitRun).mock.calls.indexOf(heads[0]!);
+  const headOrder = vi.mocked(gitRun).mock.invocationCallOrder[headIndex]!;
+  const statusOrder = vi.mocked(gitExec).mock.invocationCallOrder[0]!;
+  const materializeOrder = vi.mocked(runGitTool).mock.invocationCallOrder[0]!;
+  expect(statusOrder).toBeGreaterThan(headOrder);
+  expect(statusOrder).toBeLessThan(materializeOrder);
 });
 
 it.each(['EMFILE', 'ENFILE'])('propagates %s from status', async (code) => {
