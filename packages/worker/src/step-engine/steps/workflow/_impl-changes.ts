@@ -263,7 +263,7 @@ async function readChangeDiff(
     worktreePath,
     baseBranch,
     undefined,
-    browserScan === 1,
+    false, // Prompt notes can use HEAD. The committed path scan still requires the fork point.
     signal,
     propagateResourceErrors,
     gitCwd,

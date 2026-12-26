@@ -1664,6 +1664,17 @@ describe('collectChangedLineMap', () => {
       });
     });
 
+    it('preserves browser prompt line notes at the repository root without a fork point', async () => {
+      await inRepo({ 'README.md': 'one\ntwo\n', 'gone.js': 'a\n' }, async (dir) => {
+        await writeFile(path.join(dir, 'README.md'), 'one\nthree\n');
+        await rm(path.join(dir, 'gone.js'));
+        const out = await collectImplementationFiles(ctxFor({}, null), dir, { browserScan: 1 });
+        expect(out.scanError).toBe(UNREAD);
+        expect(out.browserScan?.ordinaryEdits).toBe(false);
+        expect(out.changedLines).toEqual({ 'README.md': 'lines 2', 'gone.js': 'deleted' });
+      });
+    });
+
     it('marks the scan failed when no base branch was recorded', async () => {
       await inCommittedRepo(async (dir) => {
         const out = await collectImplementationFiles(ctxFor({}, null), dir);
