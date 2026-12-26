@@ -71,7 +71,8 @@ try {
     }
   }
   secrets = secrets.filter(Boolean).sort((a, b) => b.length - a.length);
-  const managed = new Set(${JSON.stringify(managedMcpServerNames())});
+  const reserved = new Set(${JSON.stringify(managedMcpServerNames())});
+  const managed = new Set(reserved);
   const marker = ${JSON.stringify(home + '/.haive-mcp-managed')};
   if (existsSync(marker)) for (const name of readFileSync(marker, 'utf8').split('\\n').filter(Boolean)) managed.add(name);
   if (${JSON.stringify(admitted)}) {
@@ -86,8 +87,14 @@ try {
     // Native remove never refreshes. It owns TOML parsing and preserves unrelated settings.
     // Include incoming names so appending their worker-rendered tables cannot duplicate one.
     const required = new Map(inventory.map((server) => [server.name, server.requiredCause]));
-    for (const name of managed) cli(['mcp', 'remove', name], name, required.get(name));
+    for (const name of reserved) cli(['mcp', 'remove', name], name, required.get(name));
+    const failedMarkerNames = new Set();
+    for (const name of managed) {
+      if (!reserved.has(name) &&
+          cli(['mcp', 'remove', name], name, required.get(name), true) === null) failedMarkerNames.add(name);
+    }
     for (const server of inventory) {
+      if (failedMarkerNames.has(server.name)) continue;
       if (!managed.has(server.name) &&
           cli(['mcp', 'remove', server.name], server.name, server.requiredCause, true) === null) continue;
       try {

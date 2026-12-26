@@ -7,57 +7,69 @@ import { codexMcpInventory, codexMcpPrelude } from '../src/sandbox/codex-mcp.js'
 
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
-it.each(['optional', 'required-remove', 'required-append'])(
-  'unadmitted Codex handles %s failure with the server cause',
-  (mode) => {
-    const root = mkdtempSync(join(tmpdir(), 'codex-remove-'));
-    roots.push(root);
-    mkdirSync(join(root, 'bin'));
-    const name = mode === 'required-append' ? 'valid' : 'a b';
-    const cause = 'Required fixture unavailable';
-    writeFileSync(
-      join(root, 'inventory.json'),
-      codexMcpInventory(
-        [
-          { name, command: 'node', args: [], env: { API_TOKEN: 'synthetic-secret' } },
-          { name: 'after', command: 'node', args: [] },
-        ],
-        mode === 'optional' ? {} : { [name]: cause },
-      ).content,
-    );
-    writeFileSync(
-      join(root, 'bin/codex'),
-      `#!/bin/sh
+it.each([
+  'optional',
+  'required-remove',
+  'required-append',
+  'marker-optional',
+  'marker-absent',
+  'marker-required',
+])('unadmitted Codex handles %s failure with the server cause', (mode) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-remove-'));
+  roots.push(root);
+  mkdirSync(join(root, 'bin'));
+  const name = mode === 'required-append' ? 'valid' : 'a b';
+  const cause = 'Required fixture unavailable';
+  const optional = ['optional', 'marker-optional', 'marker-absent'].includes(mode);
+  if (mode.startsWith('marker-')) writeFileSync(join(root, '.haive-mcp-managed'), name + '\n');
+  writeFileSync(
+    join(root, 'inventory.json'),
+    codexMcpInventory(
+      [
+        ...(mode === 'marker-absent'
+          ? []
+          : [{ name, command: 'node', args: [], env: { API_TOKEN: 'synthetic-secret' } }]),
+        { name: 'after', command: 'node', args: [] },
+      ],
+      optional ? {} : { [name]: cause },
+    ).content,
+  );
+  writeFileSync(
+    join(root, 'bin/codex'),
+    `#!/bin/sh
 if [ "$3" = 'a b' ]; then echo 'invalid name synthetic-secret' >&2; exit 1; fi
 exit 0
 `,
-      { mode: 0o755 },
-    );
-    if (mode === 'required-append') mkdirSync(join(root, 'config.toml'));
-    const result = spawnSync(
-      'sh',
-      [
-        '-c',
-        codexMcpPrelude(root, false).replaceAll(
-          '/haive/codex-mcp.json',
-          join(root, 'inventory.json'),
-        ),
-      ],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH },
+    { mode: 0o755 },
+  );
+  if (mode === 'required-append') mkdirSync(join(root, 'config.toml'));
+  const result = spawnSync(
+    'sh',
+    [
+      '-c',
+      codexMcpPrelude(root, false).replaceAll(
+        '/haive/codex-mcp.json',
+        join(root, 'inventory.json'),
+      ),
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: join(root, 'bin') + ':' + process.env.PATH,
+        API_TOKEN: 'synthetic-secret',
       },
-    );
-    expect(result.stderr).not.toContain('synthetic-secret');
-    if (mode === 'optional') {
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stderr).toContain('[redacted]');
-      expect(readFileSync(join(root, 'config.toml'), 'utf8')).toContain('[mcp_servers.after]');
-      expect(readFileSync(join(root, 'config.toml'), 'utf8')).not.toContain('a b');
-    } else {
-      expect(result.status).toBe(98);
-      expect(result.stderr).toContain(cause);
-      if (mode === 'required-remove') expect(existsSync(join(root, 'config.toml'))).toBe(false);
-    }
-  },
-);
+    },
+  );
+  expect(result.stderr).not.toContain('synthetic-secret');
+  if (optional) {
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain('[redacted]');
+    expect(readFileSync(join(root, 'config.toml'), 'utf8')).toContain('[mcp_servers.after]');
+    expect(readFileSync(join(root, 'config.toml'), 'utf8')).not.toContain('a b');
+  } else {
+    expect(result.status).toBe(98);
+    expect(result.stderr).toContain(cause);
+    if (mode === 'required-remove') expect(existsSync(join(root, 'config.toml'))).toBe(false);
+  }
+});
