@@ -1787,6 +1787,18 @@ PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and ta
 
 Fix direction: one guard every remover calls before `rm -v` (owed restore, plus tables or an unknown count, means keep and surface Rebuild DDEV), and a table count over every user schema.
 
+### T987 · ci · Postgres-gated shard 2 runs at 70-80% of its 21-minute limit and times out on a slow runner
+
+status: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: PR 1758 and PR 1762 gated shard 2 timeouts, 2026-12-26 · kind: ci · priority: P3
+
+Measured from job logs on 2026-12-26: shard 2 of `Postgres-gated tests` took 839, 902, 936 and 1031 s on green runs, of a 1260 s limit. Two runs (PR 1758 at 06:28Z, PR 1762 at 09:00Z) took 1262 and 1263 s and were cancelled with no failing test. In both slow runs `worker test/benchmark-runtime-db.test.ts` took 486-487 s against 300-352 s on green runs, and `project-state-writer-postgres.test.ts` 185-186 s against 116-143 s. A rerun passes. Fix direction: give `benchmark-runtime-db` its own shard or rebalance the shard split by measured time, rather than raising the timeout; touch only the CI shard list (benchmark files stay TASKS_01's).
+
+### T988 · FNF[admission-skip-browser] · 07 and 07b queue for a runtime slot when browser testing is skipped
+
+status: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: T981 Codex fix round 2, code read · kind: fix · priority: P3 · PRE-EXISTING
+
+`07-phase-2-implement.ts` ~:321 and `07b-phase-4-validate.ts` ~:675 declare `needsRuntime: 'if-serving'`, and `'if-serving'` admission (`packages/worker/src/queues/task-queue.ts` ~:3706-3740) follows `classifyRuntime` alone. So a task with a DDEV or app runtime queues for a slot at every 07/07b pass even when the person chose "Skip browser testing" or the template has `browserTesting` off. Whether 07/07b boot the runtime for other reasons (tests that need the app) must be checked first; if they do, this is by design. T981 gives their desktop bring-up the skip check, not the admission. Needs a careful read of runtime admission (`docs/architecture/runtime-capacity.md`).
+
 ### T976 · FNF[gate2-browser-address] · Two more places that use the wrong app address for the browser
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T08:07Z · last: 2026-12-26T08:44Z · (FIXED, in review as PR 1764 (`bf1484681`), driven with /codex-sonnet; P4 taken under the owner's 2026-12-26 widening: gate 2 on the app runner opens the page 08a tested at the runner's address; the 08d session lines depend on the task having a runtime, not on a recorded address; connected PRE-EXISTING fixed in the same bundle: 08a tells its tester and health check the live address (one shared resolver with gate 2); a page typed as a bare path is kept; [parked: diminishing returns] 2026-12-26: gate 2 could move a foreign-origin address another producer recorded (none exists), a typed URL's credentials are dropped when rebuilt, free text that is neither URL nor bare path falls back to the live root, a live address with no response records no health failure (`browser-probe-connect.js` ~:42-48, PRE-EXISTING), the adversaries get the base address, not the tested page (`app-reach.ts`, PRE-EXISTING) (owner rule 2026-11-14; resume on a user report)) · was: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T975 builder (PR #1753), checked by the session · kind: fix bundle · P4 · PRE-EXISTING
