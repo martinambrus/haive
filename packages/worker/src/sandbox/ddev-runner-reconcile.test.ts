@@ -798,6 +798,51 @@ it('returns a ddevExec failure without running a command after a failed replacem
   expect(h.exec).not.toHaveBeenCalled();
 });
 
+it('keeps the rename dump if restore settlement fails', async () => {
+  h.owed = `haive-pre-rename-${task}-12345678-1234-4123-8123-123456789abc`;
+  counting('0');
+  h.settle.mockRejectedValueOnce(new Error('could not settle'));
+  await expect(
+    restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
+  ).rejects.toThrow('could not settle');
+  expect(ran('ddev snapshot restore')).toBe(true);
+  expect(ran('--cleanup')).toBe(false);
+});
+
+it.each(['rename', 'pickup', 'interrupted'])(
+  'cleans only a settled rename snapshot after %s',
+  async (mode) => {
+    const name = 'haive-pre-rename-' + task + '-12345678-1234-4123-8123-123456789abc';
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
+        return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+      return docker(bin, args);
+    });
+    if (mode === 'rename') {
+      await ddevSafeRename(
+        { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+        'before',
+        name,
+        { taskId: task },
+      );
+    } else {
+      h.owed = name;
+      h.started = mode === 'interrupted';
+      counting(h.started ? '2' : '0');
+      await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
+    }
+    const i = h.exec.mock.calls.findIndex(([, args]) =>
+      args.at(-1)?.includes(`snapshot --cleanup --name='${name}' --yes`),
+    );
+    expect(h.settle).toHaveBeenCalledOnce();
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(h.exec.mock.invocationCallOrder[i]).toBeGreaterThan(
+      h.settle.mock.invocationCallOrder[0]!,
+    );
+  },
+);
+
 async function renameWithRestoreError(code: number, stderr: string) {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {

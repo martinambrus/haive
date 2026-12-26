@@ -2182,7 +2182,7 @@ export async function ddevSafeRename(
         output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/. ${DDEV_RESTORE_RETRY}${tail ? `\n${tail}` : ''}`,
       };
     }
-    await settleDatabaseRestore(getDb(), opts.taskId);
+    await settleRestoredSnapshot(handle, opts.taskId, snapshotName);
   }
   return start;
 }
@@ -3241,7 +3241,7 @@ async function restoreDatabaseSnapshot(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
       );
     }
-    await settleDatabaseRestore(db, taskId);
+    await settleRestoredSnapshot(handle, taskId, snapshot);
     log.info({ taskId, snapshot }, 'restored DDEV DB snapshot after cold boot');
     return;
   }
@@ -3328,7 +3328,7 @@ export async function ddevHoldsUnrestoredWork(
     // recovery check in the task's workspace may infer completion.
     const tables = await countAfterRestore(handle);
     if (tables !== null && tables > 0 && typeof runner !== 'string') {
-      await settleInterruptedRestore(db, taskId, pending.snapshot, tables);
+      await settleInterruptedRestore(handle, taskId, pending.snapshot, tables, db);
       return false;
     }
     return tables !== 0;
@@ -3430,13 +3430,45 @@ async function countAfterRestore(
   return tables;
 }
 
+// Only delete the unique dump named by this completed restore. No prefix
+// sweep: a concurrent or failed rename may still need a different backup.
+async function settleRestoredSnapshot(
+  handle: DdevRunnerHandle,
+  taskId: string,
+  snapshot: string | null,
+  db = getDb(),
+): Promise<void> {
+  await settleDatabaseRestore(db, taskId);
+  if (!snapshot || !isRenameBackup(taskId, snapshot)) return;
+  const suffix = snapshot.slice(`haive-pre-rename-${taskId}-`.length);
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(suffix)) return;
+  try {
+    if ((await owedDatabaseRestore(db, taskId)) !== undefined) return;
+    const result = await ddevExec(
+      handle,
+      `snapshot --cleanup --name=${shellQuote(snapshot)} --yes`,
+      {
+        timeoutMs: 60_000,
+      },
+    );
+    if (result.exitCode !== 0)
+      log.warn(
+        { taskId, snapshot, exitCode: result.exitCode },
+        'Could not clean up the restored DDEV rename snapshot',
+      );
+  } catch (err) {
+    log.warn({ taskId, snapshot, err }, 'Could not clean up the restored DDEV rename snapshot');
+  }
+}
+
 async function settleInterruptedRestore(
-  db: Database,
+  handle: DdevRunnerHandle,
   taskId: string,
   snapshot: string | null,
   tables: number,
+  db: Database,
 ) {
-  await settleDatabaseRestore(db, taskId);
+  await settleRestoredSnapshot(handle, taskId, snapshot, db);
   log.info(
     { taskId, snapshot, tables },
     'settled a DDEV snapshot restore that outlived its worker',
@@ -3453,7 +3485,7 @@ async function recoveryTableCount(
   if (!pending?.started) return countDdevTablesUnknownEngine(handle, signal);
   const tables = await countAfterRestore(handle, signal);
   if (tables !== null && tables > 0)
-    await settleInterruptedRestore(db, taskId, pending.snapshot, tables);
+    await settleInterruptedRestore(handle, taskId, pending.snapshot, tables, db);
   return tables;
 }
 

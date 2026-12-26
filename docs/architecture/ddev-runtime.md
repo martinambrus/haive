@@ -258,6 +258,7 @@ The worker keeps its full lock and execution budgets.
 The dependency-free shim sets its restart deadline to 300 seconds, the headers budget of
 built-in fetch. Each control worker admits at most two restarts across all tasks. It refuses
 an excess restart immediately so status and logs can use the third slot.
+The api logs a scrubbed reason for a failed restart job or a finished restart reporting failure.
 The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.
@@ -392,6 +393,8 @@ While that rename restore is owed, the old project's volume keeps the runner pro
 when the new project has no tables or its configuration omits the database.
 A snapshot restore failure during ensure or rename stays out of the 07c implementation fix
 loop even when its diagnostic quotes a failed hook. Restore diagnostics hide credentials and paths.
+After recording settlement and checking that no restore remains owed, the worker asks DDEV
+to clean up only that rename's uniquely named snapshot. Cleanup failure logs a warning.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming

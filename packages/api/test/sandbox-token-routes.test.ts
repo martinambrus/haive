@@ -55,7 +55,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { configService } from '@haive/shared';
+import { configService, logger } from '@haive/shared';
 import { signTaskToken, type TaskTokenAudience } from '@haive/shared/task-token';
 import { QUEUE_ADD_WAIT_MS } from '../src/lib/queue-bounded.js';
 import { ragRoutes } from '../src/routes/rag.js';
@@ -281,6 +281,29 @@ describe('/ddev', () => {
     expect(await res.json()).toMatchObject({ error: reason });
     expect(h.state).not.toHaveBeenCalled();
   });
+
+  it.each(['job', 'result'])(
+    'logs a failed restart %s without credentials or repository paths',
+    async (mode) => {
+      const secret = randomBytes(16).toString('hex');
+      const message = 'restart failed in /private/repo\npassword=' + secret;
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        if (mode === 'job') h.wait.mockRejectedValueOnce(new Error(message));
+        else h.wait.mockResolvedValueOnce({ ok: false, output: message });
+        await post('/ddev/restart', taskToken('ddev'), '{}');
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ taskId: 'task-1' }),
+          expect.stringMatching(/restart/i),
+        );
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain(secret);
+        expect(logged).not.toContain('/private/');
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it('scrubs paths and credentials from a failed restart reason', async () => {
     const secret = randomBytes(12).toString('hex');
