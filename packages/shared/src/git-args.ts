@@ -45,6 +45,11 @@
  * - `gpg.format=openpgp` — keeps a repository from selecting its SSH or X.509 signing program.
  * - `gpg.program=false` — fails signing if `branch.<name>.mergeOptions=-S` requests it despite
  *   `commit.gpgsign=false`. Haive never signs.
+ * - `gpg.x509.program=false` / `gpg.ssh.program=false` — verification picks its program from the
+ *   signature's armour, not from `gpg.format`, so `branch.<name>.mergeOptions=--verify-signatures`
+ *   (which beats `merge.verifySignatures=false`) still ran a repository's X.509 or SSH program.
+ *   MEASURED on git 2.43.0 and 2.56.1: both ran without these, neither ran with them, and the
+ *   merge exits 128 either way. Haive never verifies signatures.
  *
  * A `filter` or `merge` driver selected by `.gitattributes` or `.git/info/attributes` has no
  * blanket override. Driver names are open-ended, so the config defining them still needs the
@@ -87,6 +92,10 @@ export const GIT_CONFIG_SAFETY_ARGS: readonly string[] = [
   'gpg.format=openpgp',
   '-c',
   'gpg.program=false',
+  '-c',
+  'gpg.x509.program=false',
+  '-c',
+  'gpg.ssh.program=false',
   '-c',
   'push.gpgSign=false',
   '-c',

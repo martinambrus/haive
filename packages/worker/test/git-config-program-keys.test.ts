@@ -738,6 +738,34 @@ describe('host git hardening: merge driver selection', () => {
       expect(result.code, result.stderr).toBe(128);
     },
   );
+
+  // Verification picks its program from the signature's armour, not from gpg.format.
+  it.each(['gpg.x509.program', 'gpg.ssh.program'])(
+    'ignores %s when branch.main.mergeOptions requests signature verification',
+    async (key) => {
+      const repo = path.join(root, `verify-${key}`);
+      await fs.cp(template, repo, { recursive: true });
+      const g = gitAt(repo);
+      const kind = key === 'gpg.x509.program' ? 'x509' : 'ssh';
+      await signedBranch(path.join(repo, '.git'), g, kind);
+      const marker = path.join(repo, '.git', 'marker');
+      const program = path.join(repo, '.git', 'verifier');
+      await writeFile(program, '#!/bin/sh\necho selected > .git/marker\nexit 1\n');
+      await fs.chmod(program, 0o755);
+      await g('config', 'branch.main.mergeOptions', '--verify-signatures');
+      await g('config', key, program);
+      if (kind === 'ssh') await g('config', 'gpg.ssh.allowedSignersFile', '/dev/null');
+
+      const argv = ['merge', '--no-ff', '--no-edit', `signed-${kind}`];
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      expect(await exists(marker), 'positive control').toBe(true);
+      await fs.unlink(marker);
+
+      const result = await gitRun(repo, argv, hermetic);
+      expect(await exists(marker)).toBe(false);
+      expect(result.code, result.stderr).toBe(128);
+    },
+  );
 });
 
 describe('hardened host git runs no program a repository config names', () => {
