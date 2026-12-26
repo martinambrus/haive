@@ -1784,7 +1784,7 @@ NEW with T951's test (#1743) and present in 20 more test files. Git 2.47 and lat
 
 ### T975 · bug · In interactive mode, gate 2 opens the recorded app address, not the one typed at browser setup
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T04:34Z (IN REVIEW as PR #1753 since 2026-12-26T04:39Z: interactive and direct mode take the setup output's address on the DDEV and app runner; controls red on the unfixed source re-run by the session, 28/28 fixed, 277 gate 2 tests; leftovers T976) · filed: 2026-12-26T04:08Z by TASKS_02@ACTIVIT21 · kind: fix · found: T954 driver (TASKS_02), code read · priority: P3
+status: DONE · owner: TASKS_01@DESKTOP-IUBG9OP · done: 2026-12-26T05:20Z (MERGED as PR #1753 `d8c914f53`: interactive and direct mode take the setup output's address on the DDEV and app runner; reviews clean (Greptile 5/5, Codex none), CI 24/24; install = worker restart, held for a running live tester; live check rides with the T954/T941 DDEV run; leftovers T976)
 
 PRE-EXISTING. In interactive mode `08a-browser-verify` is skipped, so gate 2's VNC navigate (`packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:882, after PR 1737) reads only that step's output and never uses the URL a person typed at `08a-browser-setup`. Fix: in interactive mode take the address the setup step recorded as chosen (its output, not its detect), keeping PR 1737's rule that only the router address setup offered is rewritten to the live one. Control: interactive run, a typed service URL at setup, gate 2 opens that URL.
 
