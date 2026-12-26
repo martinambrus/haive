@@ -338,7 +338,7 @@ export async function fastForwardBase(
         res.after === before &&
         (tip
           ? res.code === 128 &&
-            res.recovery === 'clean' &&
+            typeof res.recovery !== 'object' &&
             (await missingHistory(ctx.repoPath, before, tip))
           : res.code === 1 &&
             (await missingHistory(ctx.repoPath, `refs/heads/${base}`, 'FETCH_HEAD')))

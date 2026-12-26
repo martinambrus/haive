@@ -1677,15 +1677,21 @@ it.each(['detect', 'fetch'])(
   },
 );
 
-it.each(['local edit', 'missing history'])(
+it.each(['local edit', 'missing history', 'unrelated untracked', 'direct branch'])(
   'deepens a shallow checkout only for missing history (%s)',
   async (mode) => {
     const { bare, seed } = await seedOrigin();
     const local = await cloneLocal(bare);
     await advanceOrigin(seed, 'a.txt');
+    const direct = mode === 'direct branch';
+    if (direct) {
+      await git(seed, ['push', 'origin', 'HEAD:refs/heads/other']);
+      await git(local, ['switch', '-c', 'other']);
+    }
     const ctx = mkCtx(local);
     const detected = await syncBaseStep.detect!(ctx);
-    const boundary = mode === 'local edit' ? 'HEAD' : 'origin/main';
+    if (mode === 'unrelated untracked') await writeFileNoFollow(local, 'notes', 'keep');
+    const boundary = mode === 'local edit' ? 'HEAD' : direct ? 'origin/other' : 'origin/main';
     await writeFileNoFollow(local, '.git/shallow', await git(local, ['rev-parse', boundary]));
     if (mode === 'local edit') await writeFileNoFollow(local, 'a.txt', 'local edit');
     const fetch = vi.spyOn(gitPush, 'originGitRun');
@@ -1699,9 +1705,13 @@ it.each(['local edit', 'missing history'])(
         expect(merges).toHaveLength(1);
       } else {
         expect(result).toMatchObject({ synced: true, strategy: 'ff' });
-        expect(fetch).toHaveBeenCalledOnce();
-        expect(fetch.mock.calls[0]![1]).toContain('--deepen=50');
-        expect(merges).toHaveLength(2);
+        expect(await git(local, ['rev-parse', 'main'])).toBe(
+          await git(seed, ['rev-parse', 'HEAD']),
+        );
+        expect(fetch).toHaveBeenCalledTimes(direct ? 3 : 1);
+        expect(fetch.mock.calls[direct ? 1 : 0]![1]).toContain('--deepen=50');
+        expect(merges).toHaveLength(direct ? 0 : 2);
+        if (direct) expect(await git(local, ['branch', '--show-current'])).toBe('other\n');
       }
     } finally {
       fetch.mockRestore();
