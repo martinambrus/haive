@@ -238,13 +238,16 @@ async function runnersFree(db: Database, taskId: string, since?: Date): Promise<
   return runnerSettled(db, taskId);
 }
 
+/** Undo just this write if work arrives before removal starts. */
+type UndoRecord = () => Promise<unknown>;
+
 /** Removes a runner only while it is still free: a DDEV one saves its database first, for minutes,
  *  and anything may start using it meanwhile. New runner execs wait at the fence until it is gone. */
 function whileFree(
   db: Database,
   taskId: string,
   since: Date,
-  onRemoval: (() => Promise<unknown>) | undefined,
+  onRemoval: (() => Promise<UndoRecord | void>) | undefined,
   onRefusal: () => void,
 ): RemovalGuard {
   return (remove) =>
@@ -253,7 +256,21 @@ function whileFree(
         onRefusal();
         return false;
       }
-      await onRemoval?.();
+      if (onRemoval) {
+        const undo = await onRemoval();
+        // An exec registers before waiting at the fence. A step can also start during the write.
+        let free = false;
+        try {
+          free = idle() && (await runnersFree(db, taskId, since)) && idle();
+        } finally {
+          // A failed probe also leaves the original runner in place.
+          if (!free) await undo?.();
+        }
+        if (!free) {
+          onRefusal();
+          return false;
+        }
+      }
       await remove();
       return true;
     });
@@ -341,7 +358,7 @@ export interface RunnerAccessOptions {
   /** What an earlier run was replacing: boot it again, whatever is left of it. */
   replacing?: RunnerReplacement;
   /** Runs right before a runner is removed, with what boots its replacement. */
-  onRemoval?: (plan: RunnerReplacement) => Promise<unknown>;
+  onRemoval?: (plan: RunnerReplacement) => Promise<UndoRecord | void>;
 }
 
 export async function reconcileRunnerAccess(
@@ -395,7 +412,7 @@ export async function reconcileRunnerAccess(
           : undefined,
     };
     let kept = false;
-    const guard = (mark?: () => Promise<unknown>) =>
+    const guard = (mark?: () => Promise<UndoRecord | void>) =>
       whileFree(db, taskId, since, mark, () => (kept = true));
     // Only a replacement leaves something to finish, so only it is recorded.
     const mark = onRemoval && (() => onRemoval(plan));
@@ -435,9 +452,21 @@ export async function reconcileRunnerAccess(
  *  replacement recorded as owed stays so until the runner runs or the task no longer wants it. */
 export async function runRunnerAccessJob(taskId: string): Promise<RunnerAccessOutcome> {
   try {
+    const replacing = await owedReplacement(taskId);
+    let recorded = false;
     const outcome = await reconcileRunnerAccess(taskId, {
-      replacing: await owedReplacement(taskId),
-      onRemoval: (plan) => getRedis().hset(OWED_KEY, taskId, JSON.stringify(plan)),
+      replacing,
+      onRemoval: async (plan) => {
+        // Both runners share one plan. A second refusal must keep the first removal recorded.
+        if (recorded) return;
+        await getRedis().hset(OWED_KEY, taskId, JSON.stringify(plan));
+        recorded = true;
+        return async () => {
+          recorded = false;
+          if (replacing) await getRedis().hset(OWED_KEY, taskId, JSON.stringify(replacing));
+          else await getRedis().hdel(OWED_KEY, taskId);
+        };
+      },
     });
     if (outcome === 'deferred') retryAt.set(taskId, Date.now() + RETRY_AFTER_MS);
     else {

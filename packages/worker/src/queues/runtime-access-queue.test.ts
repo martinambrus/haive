@@ -5,6 +5,7 @@ import {
   appRunnerName,
   ddevRunnerName,
 } from '@haive/shared';
+import { appRunnerExec } from '../sandbox/app-runner.js';
 import type { RunnerContainer } from '../sandbox/runtime-runner-reaper.js';
 
 // A stateful fake docker: the runners that exist, their labels, image and published ports. The
@@ -52,6 +53,7 @@ const h = vi.hoisted(() => {
     dies: null as Error | null,
     /** The replacements recorded as owed, by task id. */
     owed: new Map<string, string>(),
+    duringRecord: vi.fn<() => void>(),
     /** What was recorded when a runner was removed. */
     owedAtRemoval: undefined as string | undefined,
     /** The relaunched app never answers. */
@@ -116,6 +118,7 @@ vi.mock('../redis.js', async (original) => ({
     hget: async (_key: string, field: string) => h.state.owed.get(field) ?? null,
     hset: async (_key: string, field: string, value: string) => {
       h.state.owed.set(field, value);
+      h.state.duringRecord();
     },
     hdel: async (_key: string, field: string) => {
       h.state.owed.delete(field);
@@ -186,6 +189,8 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
         h.state.stopped.delete(name);
       });
       if (!removed) return handle;
+      // The real boot awaits admission after releasing the fence.
+      await Promise.resolve();
     }
     if (h.state.dies) throw h.state.dies;
     h.state.runners.set(name, {
@@ -326,6 +331,7 @@ beforeEach(() => {
   h.state.saveState = undefined;
   h.state.dies = null;
   h.state.owed.clear();
+  h.state.duringRecord.mockReset();
   h.state.owedAtRemoval = undefined;
   h.state.unanswered = false;
   h.state.busyStep = undefined;
@@ -958,6 +964,37 @@ describe('the worker side of the queue', () => {
 
     expect(JSON.parse(h.state.owedAtRemoval!)).toEqual(APP_PLAN);
     expect(h.state.owed.size).toBe(0);
+  });
+
+  it('keeps the runner for an exec arriving during the Redis write', async () => {
+    appRunner();
+    const original = h.state.runners.get(APP);
+    let command: ReturnType<typeof appRunnerExec> | undefined;
+    h.state.duringRecord.mockImplementationOnce(() => {
+      command = appRunnerExec({ container: APP, projectDir: '/repos/u1/r1' }, 'pwd');
+    });
+
+    const outcome = await runRunnerAccessJob(TASK);
+
+    await expect(command).resolves.toMatchObject({ exitCode: 0 });
+    expect(outcome).toBe('deferred');
+    expect(h.state.runners.get(APP)).toBe(original);
+    expect(h.state.owed.has(TASK)).toBe(false);
+  });
+
+  it('preserves the prior plan when a step starts during the Redis write', async () => {
+    ddevRunner();
+    const original = h.state.runners.get(DDEV);
+    const previous = JSON.stringify({ ddev: { repoSubpath: 'u1/old' } });
+    h.state.owed.set(TASK, previous);
+    h.state.duringRecord.mockImplementationOnce(() => {
+      h.state.busyStep = { id: 's1' };
+    });
+
+    await expect(runRunnerAccessJob(TASK)).resolves.toBe('deferred');
+
+    expect(h.state.runners.get(DDEV)).toBe(original);
+    expect(h.state.owed.get(TASK)).toBe(previous);
   });
 
   it('records nothing for a runner it was refused', async () => {
