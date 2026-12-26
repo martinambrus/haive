@@ -65,7 +65,7 @@ describe('loopbackForward', () => {
       port: 3000,
       host: reach.url?.replace(/^http:\/\//, '').replace(/:3000$/, ''),
     });
-    expect(reach.addHosts).toEqual([`${reach.loopbackForward?.host}:172.20.0.5`]);
+    expect(reach.addHosts).toEqual([]);
     expect(reach.loopbackForward?.host).toMatch(/^haive-.*app/);
   });
 

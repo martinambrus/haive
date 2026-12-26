@@ -202,7 +202,8 @@ async function resolveAppRunnerReach(
 
   const container = appRunnerName(taskId);
   // The recorded appUrl is `http://localhost:<port>` — a HOST-side string, meaningless in
-  // the sandbox. Pin its name to the address we probed so a later DNS change cannot redirect the forward.
+  // the sandbox. The container's own name resolves on the sandbox network, so no add-host is
+  // needed here; the port is the in-container one, which is what that name reaches.
   const url = `http://${container}:${boot.port}`;
 
   const runner = await findTaskRunner(container, taskId);
@@ -227,7 +228,7 @@ async function resolveAppRunnerReach(
     ? {
         mode: 'sandbox_http',
         url,
-        addHosts: [`${container}:${ip}`],
+        addHosts: [],
         mounts: [],
         env: {},
         noProxyHosts: [container],
