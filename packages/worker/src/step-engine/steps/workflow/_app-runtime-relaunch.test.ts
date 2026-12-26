@@ -127,9 +127,13 @@ describe('the dependencies of a replaced app runner', () => {
   it('marks the static line as a heartbeat so a joining job cannot hide the install', async () => {
     emitProgress.mockClear();
     await serve(2);
-    expect(emitProgress.mock.calls).toEqual([
+    const calls = emitProgress.mock.calls as unknown[][];
+    // The two callers interleave freely under load: only the install must precede the relaunch.
+    expect(calls.filter((call) => call[1] === 'heartbeat')).toEqual([
       ['Ensuring the app-runner is up…', 'heartbeat'],
       ['Ensuring the app-runner is up…', 'heartbeat'],
+    ]);
+    expect(calls.filter((call) => call[1] !== 'heartbeat')).toEqual([
       ['Installing dependencies in the runner…'],
       ['Relaunching the app inside the runner…'],
     ]);
