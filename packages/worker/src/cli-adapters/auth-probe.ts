@@ -125,7 +125,59 @@ const FRIENDLY_MESSAGES: Record<CliAuthStatus, string> = {
   unknown: 'auth status unknown',
 };
 
-export function classifyAuthProbeOutput(result: AuthProbeExecResult): AuthProbeClassification {
+export const AUTH_PROBE_MESSAGE_LIMIT = 300;
+
+// Codex writes startup warnings to stderr and its refusal as a JSONL event on stdout.
+// Read only the diagnostic field, never an item payload or the whole event.
+function probeDiagnostic(line: string): string {
+  const text = line.trim();
+  if (!text.startsWith('{')) return text;
+  try {
+    const event = JSON.parse(text) as {
+      type?: string;
+      error?: { message?: unknown };
+      message?: unknown;
+    };
+    const message = event?.type === 'turn.failed' ? event.error?.message : event?.message;
+    return typeof message === 'string' ? message.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function unknownProbeMessage(result: AuthProbeExecResult, secrets: readonly string[]): string {
+  const lines = [result.stderr, result.stdout]
+    .flatMap((stream) => stream.split('\n').map(probeDiagnostic))
+    .filter(
+      (line) =>
+        line &&
+        !/^Reading additional input from stdin/i.test(line) &&
+        !(/deprecated/i.test(line) && /-c\b|--config|model_reasoning_effort/i.test(line)),
+    );
+  let message =
+    lines.findLast((line) => /\b[45]\d\d\b/.test(line)) ??
+    lines.findLast((line) => /\b(error|failed|refused|rejected)\b/i.test(line)) ??
+    lines[0] ??
+    `exit ${result.exitCode}`;
+  // The Test result also becomes persisted provider health. Scrub before clipping.
+  for (const secret of secrets) {
+    if (secret) message = message.replaceAll(secret, '[redacted]');
+  }
+  return message
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/https?:\/\/\S+/gi, '[url]');
+}
+
+export function classifyAuthProbeOutput(
+  result: AuthProbeExecResult,
+  {
+    messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
+    secrets = [],
+  }: {
+    messageLimit?: number;
+    secrets?: readonly string[];
+  } = {},
+): AuthProbeClassification {
   if (result.timedOut) {
     return { status: 'timeout', message: FRIENDLY_MESSAGES.timeout };
   }
@@ -146,10 +198,9 @@ export function classifyAuthProbeOutput(result: AuthProbeExecResult): AuthProbeC
     return { status: 'ok', message: FRIENDLY_MESSAGES.ok };
   }
 
-  const tail = result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
   return {
     status: 'unknown_error',
-    message: tail.slice(0, 300),
+    message: unknownProbeMessage(result, secrets).slice(0, messageLimit),
   };
 }
 

@@ -250,6 +250,17 @@ describe('using the stored login', () => {
     const asked = docker.commands.at(-1)!;
     expect(asked.cmd).toEqual(expect.arrayContaining(['exec', 'model_provider="haive_gateway"']));
     expect(asked.env?.OPENAI_API_KEY).toBe(secrets.OPENAI_API_KEY);
+    Object.assign(docker.answer, {
+      exitCode: 1,
+      stderr: 'Reading additional input from stdin...',
+      stdout: JSON.stringify({
+        type: 'error',
+        message: `HTTP 502 Bad Gateway ${secrets.OPENAI_API_KEY}`,
+      }),
+    });
+    const refused = await test();
+    expect(refused.error).toContain('HTTP 502 Bad Gateway');
+    expect(JSON.stringify(refused).includes(secrets.OPENAI_API_KEY)).toBe(false);
     Object.assign(docker.answer, { exitCode: 1, stderr: 'unexpected status 401 Unauthorized' });
     expect(await test()).toMatchObject({ ok: false, authStatus: 'auth_expired' });
   });

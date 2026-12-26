@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { buttons, createRenderer, fire, isDisabled } from '../../test/render-tree';
+import { buttons, createRenderer, fire, isDisabled, textOf } from '../../test/render-tree';
 import { CliProviderTest } from './cli-provider-test';
 import { IMAGE_BUILDING_REASON } from '@/lib/cli-image-build';
 
@@ -18,13 +18,16 @@ vi.mock('@/lib/cli-jobs', async (original) => ({
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-const card = (loginBlockMessage?: string | null) =>
+const card = (
+  loginBlockMessage?: string | null,
+  rowAuthMode: 'subscription' | 'api_key' = 'subscription',
+) =>
   createRenderer(() =>
     createElement(CliProviderTest, {
       providerId: 'p',
       providerName: 'codex',
       providerLabel: 'Codex',
-      rowAuthMode: 'subscription',
+      rowAuthMode,
       rowAuthStatus: 'auth_expired',
       loginBlockMessage,
     }),
@@ -58,4 +61,19 @@ it('T1 gates the Log in inside a test result as well', async () => {
   const logins = buttons(view.tree(), /^log in$/i);
   expect(logins).toHaveLength(2);
   expect(logins.every(isDisabled)).toBe(true);
+});
+
+it('shows a codex gateway refusal instead of diagnosing a missing login', async () => {
+  const error = 'HTTP 502 Bad Gateway';
+  h.probe.mockResolvedValue({
+    ok: false,
+    targetMode: 'cli',
+    cli: { ok: false, authStatus: 'unknown_error', authMessage: error, error },
+  });
+  const view = card(null, 'api_key');
+  fire.click(buttons(view.tree(), /^test connection$/i)[0]!);
+  await vi.advanceTimersByTimeAsync(0);
+  view.draw();
+  expect(textOf(view.tree()).match(/HTTP 502 Bad Gateway/g)).toHaveLength(1);
+  expect(textOf(view.tree())).not.toContain('Not logged in');
 });

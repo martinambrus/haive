@@ -981,6 +981,8 @@ function TestPathLine({
   const loginPrompt =
     !res.ok &&
     res.authStatus &&
+    // A codex gateway refusal can be unknown_error. Keep its diagnosis visible.
+    !(providerName === 'codex' && res.authStatus === 'unknown_error') &&
     CLI_LOGIN_PROVIDERS.includes(providerName) &&
     LOGIN_RECOVERABLE.includes(res.authStatus);
   return (

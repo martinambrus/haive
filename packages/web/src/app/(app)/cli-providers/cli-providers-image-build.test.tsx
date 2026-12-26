@@ -301,6 +301,30 @@ describe('image build state on the providers list', () => {
     expect(isDisabled(menuButton(ready.tree(), /^log in$/i))).toBe(false);
   });
 
+  it('shows the codex gateway refusal on the provider list', async () => {
+    fakeDocument();
+    const gateway = {
+      ...provider(),
+      authMode: 'api_key',
+      envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
+    };
+    h.get.mockImplementation(async (path: string) => {
+      if (path === '/cli-providers') return { providers: [gateway] };
+      if (path === '/cli-providers/catalog') return catalog;
+      return { snapshots: [] };
+    });
+    h.probe.mockResolvedValue({
+      ok: false,
+      cli: { ok: false, authStatus: 'unknown_error', error: 'HTTP 502 Bad Gateway' },
+    });
+    const view = await mount();
+    fire.click(menuButton(view.tree(), /^test$/i));
+    await vi.advanceTimersByTimeAsync(0);
+    view.draw();
+    expect(textOf(view.tree())).toContain('HTTP 502 Bad Gateway');
+    expect(textOf(view.tree())).not.toContain('Not logged in');
+  });
+
   it('P9 gates the inline Log in of a test result the same way', async () => {
     fakeDocument();
     h.probe.mockImplementation(async () => {

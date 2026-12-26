@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  AUTH_PROBE_MESSAGE_LIMIT,
   buildAuthProbeCommand,
   CliAuthProbeUnsupportedError,
   classifyAuthProbeOutput,
@@ -123,6 +125,54 @@ describe('classifyAuthProbeOutput', () => {
       timedOut: true,
     });
     expect(result.status).toBe('timeout');
+  });
+
+  it('prefers the gateway refusal to codex startup chatter on either stream', () => {
+    const chatter = 'Warning: -c is deprecated\nReading additional input from stdin...';
+    const message = 'unexpected status 502 Bad Gateway';
+    for (const [stderr, stdout] of [
+      [chatter, JSON.stringify({ type: 'turn.failed', error: { message } })],
+      [chatter + '\n' + message, ''],
+      [chatter, message],
+    ] as const) {
+      expect(classifyAuthProbeOutput({ stderr, stdout, exitCode: 1 })).toEqual({
+        status: 'unknown_error',
+        message,
+      });
+    }
+  });
+
+  it('keeps a refusal about a deprecated model', () => {
+    const stderr = 'HTTP 400: model deprecated';
+    expect(classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }).message).toBe(stderr);
+  });
+
+  it('keeps bearer credentials, URLs and non-error JSONL fields out of the message', () => {
+    const key = randomBytes(16).toString('hex');
+    const stdout = [
+      JSON.stringify({ type: 'item.completed', item: { text: key } }),
+      JSON.stringify({
+        type: 'error',
+        message: `HTTP 400 Bearer ${key} https://example.test/${key}`,
+        detail: key,
+      }),
+    ].join('\n');
+    const result = classifyAuthProbeOutput({ stderr: '', stdout, exitCode: 1 });
+    expect(result.message).toBe('HTTP 400 Bearer [redacted] [url]');
+  });
+
+  it('clips the selected error to the injected limit', () => {
+    expect(AUTH_PROBE_MESSAGE_LIMIT).toBe(300);
+    expect(
+      classifyAuthProbeOutput(
+        {
+          stderr: 'Reading additional input from stdin...',
+          stdout: 'Error: model unavailable',
+          exitCode: 1,
+        },
+        { messageLimit: 12 },
+      ).message,
+    ).toBe('Error: model');
   });
 
   it('falls back to unknown_error for unrecognised failures', () => {

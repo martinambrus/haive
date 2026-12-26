@@ -456,12 +456,20 @@ export async function probeCliPath(
     // A model run answers in its own words, token counts included, so only its exit code says
     // that it succeeded.
     const answered = gatewayProbe !== null && authResult.exitCode === 0;
-    const classification = classifyAuthProbeOutput({
-      stdout: answered ? '' : authResult.stdout,
-      stderr: answered ? '' : authResult.stderr,
-      exitCode: authResult.exitCode ?? -1,
-      timedOut: authResult.timedOut,
-    });
+    const classification = classifyAuthProbeOutput(
+      {
+        stdout: answered ? '' : authResult.stdout,
+        stderr: answered ? '' : authResult.stderr,
+        exitCode: authResult.exitCode ?? -1,
+        timedOut: authResult.timedOut,
+      },
+      {
+        secrets: [
+          ...Object.values(secrets),
+          ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
+        ],
+      },
+    );
     const durationMs = Date.now() - startedAt;
     if (classification.status === 'ok') {
       // Credentials are valid; still flag foreseeable run-time blockers (e.g. an
