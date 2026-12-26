@@ -66,7 +66,7 @@ export class ContainerManager {
 
   async create(params: ContainerCreateParams): Promise<ContainerRow> {
     const project = params.project ?? this.clawker.project;
-    const agent = params.agent ?? `task-${params.taskId.slice(0, 8)}`;
+    const agent = params.agent ?? `task-${params.taskId}`;
     const containerName = `clawker.${project}.${agent}`;
 
     const inserted = await this.db
