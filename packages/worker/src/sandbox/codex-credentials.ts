@@ -85,11 +85,10 @@ export async function releaseCodexClaim(
   mount: DockerVolumeMount,
   runner: DockerRunner,
   claim: string,
-  signal?: AbortSignal,
 ) {
   heldClaims.add(claim);
   if (mount.codexLogin?.sequence) return;
-  await finishClaim(mount.source, runner, claim, mount.codexLogin, signal);
+  await finishClaim(mount.source, runner, claim, mount.codexLogin);
 }
 
 async function finishClaim(
@@ -97,8 +96,10 @@ async function finishClaim(
   runner: DockerRunner,
   claim: string,
   login?: CodexLogin,
-  signal?: AbortSignal,
 ) {
+  // Stop ends the invocation, but a refresh may already have spent the login.
+  // Supply a separate deadline so withLock does not watch the stopped run.
+  const signal = AbortSignal.timeout(HELPER_TIMEOUT_MS);
   try {
     if (await runner.volumeExists(volume, { throwOnFailure: true })) {
       const published = await mirrorCodexCredentials(volume, runner, claim, login, signal);
@@ -791,7 +792,7 @@ export async function refreshCodexCredentials(
     // Stop can land after the helper rotated or claimed but before Docker
     // reported success. Only a refusal before reservation wrote no claim.
     if (reserved || (attempted && !(error instanceof CodexLoginBusyError)))
-      await finishClaim(volume, runner, claim, login, options.signal);
+      await finishClaim(volume, runner, claim, login);
     else if (attempted) heldClaims.delete(claim);
     throw error;
   }
@@ -839,6 +840,7 @@ export async function mirrorCodexCredentials(
         image: SANDBOX_CORE_IMAGE,
         network: 'none',
         guardCreate: scope?.guard?.(scope.taskId, scope.signal),
+        signal,
         labels: codexHelperLabels(login),
         entrypoint: '',
         user: 'root',

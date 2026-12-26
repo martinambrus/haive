@@ -474,8 +474,8 @@ it('D5 covers sequential steps and synthesis with one full-budget claim', async 
   expect(f.markers()).toEqual([]);
 });
 
-function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = false) {
-  const f = fixture(600);
+function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = false, seconds = 600) {
+  const f = fixture(seconds);
   const provider = {
     id: randomUUID(),
     userId: randomUUID(),
@@ -889,7 +889,7 @@ it('R3.4 leaves an expired pre-label copy for the agent to refresh', async () =>
   expect(f.calls.filter((c) => c.image === 'test-image' && c.user === 'root')).toEqual([]);
 });
 
-it.each(['check', 'mcp', 'release'])('R3.4 Stop cancels the %s login wait', async (phase) => {
+it.each(['check', 'mcp'])('R3.4 Stop cancels the %s login wait', async (phase) => {
   const f = guarded(),
     a = f.task(),
     mount = a.mounts[0]!;
@@ -902,15 +902,47 @@ it.each(['check', 'mcp', 'release'])('R3.4 Stop cancels the %s login wait', asyn
     signal?.throwIfAborted();
     return null;
   });
-  if (phase === 'release') await credentials.releaseCodexClaim(mount, a.docker, a.invocationId);
-  else {
-    const wait =
-      phase === 'check'
-        ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
-        : a.mcp();
-    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
-  }
+  const wait =
+    phase === 'check'
+      ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
+      : a.mcp();
+  await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
   expect(f.acquire.mock.calls[0]?.[3]).toBe(stop.signal);
   expect(watcher.stop).toHaveBeenCalledOnce();
   expect(f.calls).toEqual([]);
+});
+
+it.each(['run', 'refresh'])('T994.9 publishes after Stop during %s', async (phase) => {
+  const f = guarded('subscription', false, phase === 'refresh' ? -1 : 600),
+    a = f.task();
+  const controller = new AbortController();
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (opts) => {
+    const result = await run(opts);
+    if (phase === 'refresh' && result.stdout.startsWith('rotate ')) {
+      a.rotate();
+      controller.abort();
+    }
+    return result;
+  });
+  const result = runInSandbox(
+    {
+      command: 'codex',
+      args: [],
+      signal: controller.signal,
+      beforeRun: async () => {
+        a.rotate();
+        controller.abort();
+        return false;
+      },
+    },
+    { image: 'test-image', extraMounts: a.mounts, docker: a.docker, invocationId: a.invocationId },
+  );
+  if (phase === 'refresh') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+  else await result;
+  expect(f.rotated()).toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(f.acquire.mock.calls.at(-1)?.[3]).toBeInstanceOf(AbortSignal);
+  expect(f.acquire.mock.calls.at(-1)?.[3]).not.toBe(controller.signal);
+  expect(f.calls.at(-1)?.signal).toBe(f.acquire.mock.calls.at(-1)?.[3]);
 });
