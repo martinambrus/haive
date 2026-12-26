@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   /** The snapshot the database is still owed; undefined when none is. */
   owed: undefined as string | null | undefined,
   started: false,
+  probeOnly: false,
   settle: vi.fn(),
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
@@ -29,11 +30,14 @@ vi.mock('../repo/database-restore.js', () => ({
   },
   recordDatabaseProbeMiss: async () => {},
   pendingDatabaseRestore: async () =>
-    h.owed === undefined ? undefined : { snapshot: h.owed, started: h.started },
-  owedDatabaseRestore: async () => h.owed,
+    h.owed === undefined
+      ? undefined
+      : { snapshot: h.owed, started: h.started, probeOnly: h.probeOnly },
+  owedDatabaseRestore: async () => (h.probeOnly ? null : h.owed),
   oweDatabaseRestore: async (_db: unknown, _task: string, snapshot: string | null) => {
     h.owed = snapshot;
     h.started = false;
+    h.probeOnly = false;
   },
   settleDatabaseRestore: h.settle,
 }));
@@ -133,6 +137,7 @@ beforeEach(() => {
   h.checkout = true;
   h.owed = undefined;
   h.started = false;
+  h.probeOnly = false;
   h.mounts = undefined;
   h.settle.mockImplementation(async () => {
     h.owed = undefined;
@@ -872,6 +877,33 @@ it.each(['0', '4'])(
     expect(verbs()).not.toContain('run');
   },
 );
+
+it.each([false, true])(
+  'keeps four tables owed after a restore died with the runner (probeOnly %s)',
+  async (probeOnly) => {
+    exitedRunner();
+    h.started = true;
+    h.probeOnly = probeOnly;
+    counting('4');
+
+    await ensureDdevStarted(task, subpath);
+
+    expect(verbs()).toContain('start');
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(ran('ddev snapshot restore')).toBe(false);
+    expect(h.started).toBe(false);
+    expect(h.owed).toBe(probeOnly ? null : 'saved');
+  },
+);
+
+it('clears the interrupted attempt before starting the runner even if start fails', async () => {
+  exitedRunner('start');
+  h.started = true;
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow();
+  expect(verbs()).toContain('start');
+  expect(h.started).toBe(false);
+  expect(h.owed).toBe('saved');
+});
 
 // The initial listing passes. Each mismatch is in the full inspection by immutable ID.
 it.each(['task', 'install', 'version'])(

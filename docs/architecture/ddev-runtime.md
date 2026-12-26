@@ -512,7 +512,11 @@ or unknown count leaves the attempt pending. With the lock free, zero
 tables allow another restore. A positive count after a recorded start is assumed to mean
 the command finished after the worker died. Haive logs and settles it without replay.
 The count cannot distinguish that success from partial data or application writes after
-a failure whose result was lost. This assumption applies only to a recorded attempt.
+a failure whose result was lost. This assumption applies only to a recorded attempt
+in a surviving runner. Before resuming an exited runner with `docker start`, Haive
+records the restore as owed without `started`, dropping a speculative name. Zero tables
+allow a replay. Any tables keep the restore owed because the runner may have stopped
+mid-restore.
 An access check that settles a restore allows replacement on the same pass. Reconciliation
 reads the obligation after the check so it saves the live database before replacement.
 Automatic removal by ID alone never infers success.

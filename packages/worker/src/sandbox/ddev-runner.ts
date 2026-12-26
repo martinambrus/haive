@@ -2497,6 +2497,12 @@ async function resumeDdevRunner(
       !(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' }))
     )
       throw new Error('Cannot verify the exited runner and its workspace');
+    // A restore cannot outlive its runner. Even a free lock and visible tables
+    // after restart would not prove the import finished.
+    const db = getDb();
+    const pending = await pendingDatabaseRestore(db, taskId);
+    if (pending?.started)
+      await oweDatabaseRestore(db, taskId, pending.probeOnly ? null : pending.snapshot);
     scope.throwIfAborted();
     await exec('docker', ['start', id], { timeout: 60_000 });
     if (!(await waitForNestedDocker(container, id, scope)))
