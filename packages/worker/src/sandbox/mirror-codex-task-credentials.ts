@@ -2,19 +2,14 @@
  * node /app/packages/worker/dist/sandbox/mirror-codex-task-credentials.js
  * Never prints credentials. A failed listing fails the command.
  */
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { cliAuthTaskVolumePrefix, cliAuthVolumeOwner, logger } from '@haive/shared';
 import { mirrorCodexCredentials } from './codex-credentials.js';
+import { defaultDockerRunner } from './docker-runner.js';
 
 async function list(): Promise<string[]> {
-  const { stdout } = await promisify(execFile)(
-    'docker',
-    ['volume', 'ls', '-q', '--filter', `name=${cliAuthTaskVolumePrefix()}`],
-    { timeout: 10_000 },
-  );
-  return stdout.split(/\s+/).filter(Boolean);
+  if (!defaultDockerRunner.volumeList) throw new Error('Docker volume listing unavailable');
+  return defaultDockerRunner.volumeList(cliAuthTaskVolumePrefix());
 }
 export async function mirrorCodexTaskCredentials(
   listVolumes = list,

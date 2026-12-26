@@ -1,20 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { mirrorCodexTaskCredentials } from '../src/sandbox/mirror-codex-task-credentials.js';
-import { cliAuthTaskVolumeName } from '@haive/shared';
+import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
+import { cliAuthTaskVolumePrefix, cliAuthTaskVolumeName } from '@haive/shared';
 
-vi.mock('node:child_process', async (original) => ({
-  ...(await original<typeof import('node:child_process')>()),
-  execFile: (
-    _command: string,
-    _args: string[],
-    _options: unknown,
-    callback: (err: Error, stdout: string, stderr: string) => void,
-  ) => callback(new Error('fixture docker listing failed'), '', ''),
+vi.mock('../src/sandbox/docker-runner.js', () => ({
+  defaultDockerRunner: {
+    volumeList: vi.fn().mockRejectedValue(new Error('fixture docker listing failed')),
+  },
 }));
 
 describe('release rollback mirror', () => {
-  it('the default Docker listing rejects an actual command failure', async () => {
+  it('the default Docker listing propagates a listing failure', async () => {
     await expect(mirrorCodexTaskCredentials()).rejects.toThrow('fixture docker listing failed');
+    expect(defaultDockerRunner.volumeList).toHaveBeenCalledWith(cliAuthTaskVolumePrefix());
   });
   it('fails when volume listing fails', async () => {
     await expect(
