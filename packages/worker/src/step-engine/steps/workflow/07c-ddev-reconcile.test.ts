@@ -170,8 +170,8 @@ describe('classifyDrift', () => {
       target({ dbType: 'mysql', dbVersion: '8.0' }),
       HASH_B,
     );
-    expect(my.kind).toBe('db-migrate');
-    expect(my.migrateTarget).toBe('mysql:8.0');
+    expect(my.kind).toBe('unsupported');
+    expect(my.migrateTarget).toBeNull();
     const same = target({ dbType: 'mariadb', dbVersion: '10.11' });
     expect(classifyDrift(baseline(typeOnly), same, HASH_B).kind).toBe('restart');
     expect(classifyDrift(baseline(versionOnly), same, HASH_B).kind).toBe('restart');
@@ -229,10 +229,20 @@ describe('classifyDrift', () => {
     expect(r.migrateTarget).toBe('mariadb:11.4');
   });
 
-  it('db type change (mariadb -> mysql) -> db-migrate', () => {
-    const r = classifyDrift(baseline(), target({ dbType: 'mysql', dbVersion: '8.0' }), HASH_B);
-    expect(r.kind).toBe('db-migrate');
-    expect(r.migrateTarget).toBe('mysql:8.0');
+  it.each([
+    ['mariadb', 'mysql', '8.0'],
+    ['mysql', "'mariadb'", '10.11'],
+    ['mariadb', 'mysql', null],
+    [null, 'mysql', '8.0'],
+  ])('refuses a switch from %s to %s before migration', (from, to, version) => {
+    const r = classifyDrift(
+      baseline({ dbType: from }),
+      target({ dbType: to, dbVersion: version }),
+      HASH_B,
+    );
+    expect(r.kind).toBe('unsupported');
+    expect(r.migrateTarget).toBeNull();
+    expect(r.unsupportedReason).toMatch(/snapshot.*Skip.*config.*volume/i);
   });
 
   it('null baseline db (ddev default) + explicit target -> db-migrate', () => {
@@ -266,7 +276,11 @@ describe('classifyDrift', () => {
 describe('classifyDrift: the migrate target read from .ddev/config.yaml', () => {
   const NBSP = String.fromCharCode(0xa0);
   const classify = (over: Partial<DdevConfigFields>) =>
-    classifyDrift(baseline(), target(over), HASH_B);
+    classifyDrift(
+      baseline({ dbType: over.dbType?.includes('mysql') ? 'mysql' : 'mariadb' }),
+      target(over),
+      HASH_B,
+    );
 
   it.each([
     ['mariadb', '10.11'],
@@ -460,7 +474,7 @@ describe('classifyDrift: a real database change written with quotes or a comment
       'mariadb:11.4',
     ],
     [
-      { dbType: 'mariadb', dbVersion: '10.11 # lts' },
+      { dbType: 'mysql', dbVersion: '5.7 # lts' },
       { dbType: "'mysql'", dbVersion: "'8.0'" },
       'mysql:8.0',
     ],
@@ -898,10 +912,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       path.join(workspace, '.ddev/config.yaml'),
       'name: app\ndatabase:\n  type: mysql\n  version: "8.0"\n',
     );
-    m.ddevSnapshotWritten.mockResolvedValueOnce({ written: false, exitCode: 0, output: '' });
-    await expect(migrate()).rejects.toThrow(
-      /names another database type: revert the type change and retry, or skip the step\.$/,
-    );
+    const detected = await ddevReconcileStep.detect!(ctx);
+    expect(detected.driftKind).toBe('unsupported');
+    expect(ddevReconcileStep.form!(ctx, detected)).toBeNull();
+    await expect(migrate()).rejects.toThrow(/snapshot.*Skip.*config.*volume/i);
+    expect(m.ensureDdevWithProgress).not.toHaveBeenCalled();
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(0);
   });
 

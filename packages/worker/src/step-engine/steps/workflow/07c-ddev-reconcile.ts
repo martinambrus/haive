@@ -43,7 +43,7 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 // untracked, minus DDEV's own gitignored generated files), NOT just config.yaml. This
 // step, before validation (07b) and verify (08), brings the runner in line:
 //   - any authored `.ddev/` input change -> `ddev restart` (data preserved).
-//   - MySQL/MariaDB version or type change -> snapshot + `ddev utility
+//   - MySQL/MariaDB version change -> snapshot + `ddev utility
 //     migrate-database <type>:<version>` (the original dump was consumed at 01c,
 //     so the snapshot is the only rollback), then restart.
 // Gated on 01c having booted + recorded a baseline, so add-ddev tasks (01c skipped,
@@ -115,7 +115,7 @@ function refusedMigrateField(dbType: string, dbVersion: string): string | null {
 }
 
 /** Classify config drift between the booted baseline and the on-disk target.
- *  DB type/version change wins (it needs a migration, not a restart). `ddev
+ *  DB changes take precedence. Cross-engine migration cannot take a backup. `ddev
  *  migrate-database` is MySQL/MariaDB only; a null baseline db type means the
  *  project used DDEV's default (mariadb family), still migratable. Any other authored
  *  `.ddev/` input edit (php ini, web-build Dockerfile, webserver config, docroot, …)
@@ -145,6 +145,24 @@ export function classifyDrift(
   const targetDb = targetBlock ? `${targetBlock.type}:${targetBlock.version}` : null;
   const baseDb =
     baseType || baseVersion ? `${baseType ?? '(default)'}:${baseVersion ?? '(default)'}` : null;
+
+  // DDEV defaults to MariaDB. Even a type-only edit can point the new
+  // configuration at a different engine from the one on the volume.
+  const nextType = target.dbType ? yamlScalar(target.dbType) : 'mariadb';
+  const previousType = baseType ?? 'mariadb';
+  if (
+    (previousType === 'mysql' && nextType === 'mariadb') ||
+    (previousType === 'mariadb' && nextType === 'mysql')
+  ) {
+    return {
+      kind: 'unsupported',
+      migrateTarget: null,
+      unsupportedReason:
+        `DDEV cannot snapshot the running ${previousType} database with the new ${nextType} configuration. ` +
+        'Revert the database change or migrate manually. ' +
+        'Skip leaves .ddev/config.yaml naming a database the volume does not hold.',
+    };
+  }
 
   // A half-recorded baseline compares only the field it recorded; none recorded is always a change.
   const dbChanged =
@@ -458,7 +476,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           DDEV_RESTORE_RETRY,
       );
 
-    // --- DB migration path (MySQL/MariaDB version or type change) ---
+    // --- DB migration path (MySQL/MariaDB version change) ---
     if (drift.kind === 'db-migrate' && drift.migrateTarget) {
       const confirmed = (args.formValues as { confirmDbMigration?: boolean }).confirmDbMigration;
       const fromDb = `${baseline.dbType}:${baseline.dbVersion}`;
@@ -559,16 +577,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   },
               'DDEV snapshot left no backup before migration',
             );
-            const typeChange = drift.migrateTarget.split(':')[0] !== baseline.dbType;
             throw new Error(
               !checked
                 ? 'Could not check the DDEV database backup. Retry the step.'
-                : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. ' +
-                    (typeChange
-                      ? 'DDEV cannot back up the running database while .ddev/config.yaml ' +
-                        'names another database type: revert the type change and retry, or ' +
-                        'skip the step.'
-                      : 'Retry the step.'),
+                : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
             );
           }
           // Publish a complete name without replacing a backup another attempt recorded first.
