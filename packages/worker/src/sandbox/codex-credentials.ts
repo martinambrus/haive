@@ -263,6 +263,7 @@ export function withinCodexAuthDepth(raw: string, limit: number): boolean {
 // Bound the read itself too: an agent may grow its file after the size check.
 function authReader(scope?: CodexAuthLimits) {
   return String.raw`
+const withinDepth = (raw) => (${withinCodexAuthDepth.toString()})(raw, ${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH});
 function readAuth(fd, invalid = 91) {
   const bytes = Buffer.alloc(${scope?.maxAuthBytes ?? CODEX_AUTH_MAX_BYTES} + 1);
   let length = 0;
@@ -273,7 +274,7 @@ function readAuth(fd, invalid = 91) {
   }
   if (length === bytes.length) process.exit(invalid);
   const raw = bytes.toString("utf8", 0, length);
-  if (!(${withinCodexAuthDepth.toString()})(raw,${scope?.maxAuthDepth ?? CODEX_AUTH_MAX_DEPTH})) process.exit(invalid);
+  if (!withinDepth(raw)) process.exit(invalid);
   return raw;
 }
 `;
@@ -304,12 +305,44 @@ export function codexPublicationCheck(requireLogin: boolean, scope?: CodexAuthLi
     function account(t) {
       return typeof t?.account_id === "string" && t.account_id ? t.account_id : null;
     }
+    // Decode locally for continuity only. No signature verification or network lookup.
+    function claim(jwt, invalid) {
+      if (jwt === undefined) return null;
+      try {
+        const parts = jwt.split(".");
+        if (parts.length !== 3) process.exit(invalid);
+        const bytes = parts.map(part => {
+          const decoded = Buffer.from(part, "base64url");
+          if (!part || decoded.toString("base64url") !== part) process.exit(invalid);
+          return decoded;
+        });
+        const decoder = new TextDecoder("utf-8", { fatal: true });
+        function object(data) {
+          const raw = decoder.decode(data);
+          if (!withinDepth(raw)) process.exit(invalid);
+          const value = JSON.parse(raw);
+          if (!value || typeof value !== "object" || Array.isArray(value)) process.exit(invalid);
+          return value;
+        }
+        object(bytes[0]);
+        const id = object(bytes[1])["https://api.openai.com/auth"]?.chatgpt_account_id;
+        if (id === undefined) return null;
+        if (typeof id !== "string" || !id) process.exit(invalid);
+        return id;
+      } catch {
+        // Never allow a decoder or parser diagnostic to include credential bytes.
+        process.exit(invalid);
+      }
+    }
     const copy = tokens(process.argv[1], false);
     if (typeof copy?.access_token !== "string" || !copy.access_token)
       process.exit(${requireLogin ? 91 : 3});
     const path = require("node:path");
     const login = tokens(path.join(path.dirname(process.argv[1]), "auth.json"), true);
     if (account(copy) !== account(login)) process.exit(${CODEX_ACCOUNT_CHANGED});
+    for (const field of ["access_token", "id_token"]) {
+      if (claim(copy[field], 91) !== claim(login?.[field], 92)) process.exit(${CODEX_ACCOUNT_CHANGED});
+    }
   `)}`;
 }
 

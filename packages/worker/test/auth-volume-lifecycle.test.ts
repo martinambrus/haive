@@ -1,3 +1,4 @@
+import { codexJwt } from './support/codex-jwt.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -112,8 +113,8 @@ function fixture() {
     writeFileSync(join(dir, 'auth.json'), JSON.stringify({ tokens: { access_token: token } }));
     utimesSync(join(dir, 'auth.json'), seconds, seconds);
   }
-  const prior = randomBytes(32).toString('hex');
-  const rotated = randomBytes(32).toString('hex');
+  const prior = codexJwt();
+  const rotated = codexJwt();
   addVolume(userVol, prior, 100);
   addVolume(taskVol, rotated, 200);
   labels.set(
@@ -1138,5 +1139,54 @@ it.each(['bytes', 'depth'])(
     expect(f.events).toEqual(['copy']);
     expect(outcome.retry).toBe(false);
     f.unchanged();
+  },
+);
+
+it.each([
+  ['access_token', 'changed'],
+  ['id_token', 'changed'],
+  ['access_token', 'added'],
+  ['id_token', 'removed'],
+  ['access_token', 'malformed copy'],
+  ['id_token', 'malformed login'],
+  ['both', 'matching'],
+] as const)(
+  'T994b D2 compares %s account claims with unchanged account_id (%s)',
+  async (field, change) => {
+    const f = fixture();
+    const id = randomUUID();
+    const other = randomUUID();
+    function auth(side: 'copy' | 'login') {
+      const tokens = { account_id: id, access_token: codexJwt(id), id_token: codexJwt(id) };
+      if (field !== 'both') {
+        if (change === 'changed' && side === 'copy') tokens[field] = codexJwt(other);
+        if ((change === 'added' && side === 'login') || (change === 'removed' && side === 'copy'))
+          tokens[field] = codexJwt();
+        if (change === 'malformed ' + side)
+          tokens[field] = tokens[field]
+            .split('.')
+            .map((part, i) => (i === 1 ? Buffer.from('{').toString('base64url') : part))
+            .join('.');
+      }
+      return tokens;
+    }
+    const login = auth('login');
+    const copy = auth('copy');
+    const file = join(f.dirs.get(f.userVol)!, 'auth.json');
+    writeFileSync(file, JSON.stringify({ tokens: login }));
+    utimesSync(file, 100, 100);
+    writeFileSync(join(f.dirs.get(f.taskVol)!, 'auth.json'), JSON.stringify({ tokens: copy }));
+    const published = await syncProviderAuthBack(f.taskId, f.provider, f.db, f.runner);
+    expect(f.events).toEqual(['copy']);
+    expect(published).toBe(change === 'matching');
+    const expected = change === 'matching' ? copy : login;
+    expect(readFileSync(file, 'utf8') === JSON.stringify({ tokens: expected })).toBe(true);
+    const output = JSON.stringify([
+      logs.warn.mock.calls,
+      logs.error.mock.calls,
+      logs.info.mock.calls,
+    ]);
+    for (const value of [...Object.values(login), ...Object.values(copy), other])
+      expect(output.includes(value)).toBe(false);
   },
 );

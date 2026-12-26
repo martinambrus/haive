@@ -1,3 +1,4 @@
+import { codexJwt } from './support/codex-jwt.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import {
@@ -37,12 +38,11 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function token(seconds: number) {
-  const part = () => randomBytes(18).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds }),
-  ).toString('base64url');
   return JSON.stringify({
-    tokens: { access_token: [part(), payload, part()].join('.'), refresh_token: part() },
+    tokens: {
+      access_token: codexJwt(undefined, Math.floor(Date.now() / 1000) + seconds),
+      refresh_token: randomBytes(18).toString('base64url'),
+    },
   });
 }
 

@@ -1,3 +1,4 @@
+import { codexJwt } from './support/codex-jwt.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -291,7 +292,7 @@ describe('sync-back temporary files', () => {
     const root = mkdtempSync(join(tmpdir(), 'haive-auth-sync-'));
     try {
       for (const dir of ['src', 'dst', 'bin']) mkdirSync(join(root, dir));
-      const token = JSON.stringify({ tokens: { access_token: randomBytes(32).toString('hex') } });
+      const token = JSON.stringify({ tokens: { access_token: codexJwt() } });
       writeFileSync(join(root, 'src/auth.json'), token);
       writeFileSync(join(root, 'bin/chown'), `#!/bin/sh\nexit ${exit}\n`, { mode: 0o755 });
       const result = spawnSync(
