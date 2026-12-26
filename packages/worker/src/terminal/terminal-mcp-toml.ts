@@ -4,7 +4,9 @@
 export function terminalMcpTomlScript(path: string, incoming: string, names: string[]): string {
   return String.raw`
 const fs = require('fs');
-const config = ${JSON.stringify(path)};
+const home = process.env.CODEX_HOME;
+const config = home ? require('path').join(home, 'config.toml') : ${JSON.stringify(path)};
+if (home) fs.mkdirSync(home, { recursive: true, mode: 0o700 });
 const replacing = new Set(${JSON.stringify(names)});
 function read(path) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;

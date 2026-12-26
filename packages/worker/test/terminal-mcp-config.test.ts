@@ -35,7 +35,11 @@ afterEach(() => {
 });
 
 /** Runs one of the `node -e` scripts the terminal sends into a container, on an in-memory fs. */
-function runNodeScript(script: string, files: Map<string, string>): void {
+function runNodeScript(
+  script: string,
+  files: Map<string, string>,
+  env: Record<string, string>,
+): void {
   const fs = {
     readFileSync: (p: string) => {
       const value = files.get(p);
@@ -54,8 +58,9 @@ function runNodeScript(script: string, files: Map<string, string>): void {
     writeFileSync: (p: string, data: string) => void files.set(p, data),
     mkdirSync: () => undefined,
   };
-  new Function('require', script)((name: string) =>
-    name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path,
+  new Function('require', 'process', script)(
+    (name: string) => (name === 'fs' ? fs : name === 'crypto' ? { randomBytes } : path),
+    { env },
   );
 }
 
@@ -69,6 +74,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   // No login volume: an amp shell looks for one before it opens.
   vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
   const files = new Map([[CLAUDE_JSON, '{"hasCompletedOnboarding":true,"theme":"dark"}']]);
+  const env: Record<string, string> = {};
   const execs: { cmd: string[]; stdin: string }[] = [];
   const container = {
     start: async () => undefined,
@@ -85,7 +91,8 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
           const stream = new PassThrough();
           if (opts.stdin) stream.on('data', (chunk) => (call.stdin += String(chunk)));
           else {
-            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e') runNodeScript(Cmd[2]!, files);
+            if (code === 0 && Cmd[0] === 'node' && Cmd[1] === '-e')
+              runNodeScript(Cmd[2]!, files, env);
             setImmediate(() => stream.end());
           }
           return stream;
@@ -96,7 +103,13 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   };
   const docker = {
     getContainer: () => container,
-    createContainer: async () => container,
+    createContainer: async ({ Env }: { Env: string[] }) => {
+      for (const pair of Env) {
+        const i = pair.indexOf('=');
+        env[pair.slice(0, i)] = pair.slice(i + 1);
+      }
+      return container;
+    },
     getNetwork: () => ({ connect: async () => undefined }),
   } as unknown as Docker;
   const db = {
@@ -114,7 +127,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       cliProviderSecrets: { findMany: async () => [] },
     },
   } as unknown as Database;
-  const open = (scope: 'task' | 'repo', servers = SERVERS) =>
+  const open = (scope: 'task' | 'repo', servers = SERVERS, providerEnv?: Record<string, string>) =>
     ensureShellContainer({
       db,
       docker,
@@ -124,6 +137,7 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
       providerId: PROVIDER,
       repoMount: null,
       mcpServers: servers,
+      providerEnv,
     });
   return { open, files, execs };
 }
@@ -241,6 +255,14 @@ describe('MCP servers in the other terminals', () => {
     for (const server of SERVERS)
       expect(result.split('[mcp_servers.' + server.name + ']')).toHaveLength(2);
     expect(logs.warn).not.toHaveBeenCalled();
+  });
+
+  it('honours CODEX_HOME in the shell environment', async () => {
+    const { open, files } = harness('codex');
+    const home = '/home/node/custom codex';
+    await open('repo', SERVERS, { CODEX_HOME: home });
+    expect(files.get(home + '/config.toml')).toContain('[mcp_servers.filesystem]');
+    expect(files.has('/home/node/.codex/config.toml')).toBe(false);
   });
 
   it('gemini still merges into its settings file', async () => {
