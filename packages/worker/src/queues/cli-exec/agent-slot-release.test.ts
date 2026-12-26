@@ -136,6 +136,29 @@ describe('runner replacement at INVOKE pickup', () => {
     },
   );
 
+  it('ignores legacy runner metadata on redelivery and reaches normal budget admission', async () => {
+    const restores = await import('../../repo/database-restore.js');
+    const read = vi.spyOn(restores, 'owedDatabaseRestore').mockResolvedValue(null);
+    findInvocation.mockResolvedValueOnce({
+      id: 'inv-7',
+      task: { status: 'running', budgetParkedAt: new Date() },
+    });
+    const job = {
+      ...invokeJob,
+      data: { ...invokeJob.data, waitedForRunner: true },
+      moveToDelayed: vi.fn(),
+    };
+    try {
+      await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(read).not.toHaveBeenCalled();
+      expect(findInvocation).toHaveBeenCalledOnce();
+      expect(job.moveToDelayed).toHaveBeenCalledOnce();
+      expect(invokeFields()).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('propagates a runner error from the invocation read', async () => {
     const failure = new runners.RunnerWaitError('nested wait failed');
     findInvocation.mockRejectedValueOnce(failure);

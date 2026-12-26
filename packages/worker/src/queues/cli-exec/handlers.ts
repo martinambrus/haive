@@ -152,7 +152,6 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
-import { owedDatabaseRestore } from '../../repo/database-restore.js';
 import { RunnerWaitError, whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
 import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
@@ -251,12 +250,9 @@ async function writeLoginHint(
   });
 }
 
-// Only a job deferred at the runner fence needs to recheck the restore on redelivery.
-type InvocationPayload = CliExecJobPayload & { waitedForRunner?: boolean };
-
 export async function handleCliExecJob(
   db: Database,
-  payload: InvocationPayload,
+  payload: CliExecJobPayload,
   deps: CliExecDeps = defaultDeps,
   pickup?: BudgetJob,
 ): Promise<ExecutionOutcome | void> {
@@ -280,7 +276,7 @@ export async function handleCliExecJob(
 
 async function admitCliExecJob(
   db: Database,
-  payload: InvocationPayload,
+  payload: CliExecJobPayload,
   deps: CliExecDeps,
   house: { scoring?: Promise<void> },
   pickup?: BudgetJob,
@@ -330,11 +326,7 @@ async function admitCliExecJob(
 
   let entered = false;
   try {
-    return await whileTaskRunnersBusy(payload.taskId, async () => {
-      // The fence ends even on failure. Check the durable obligation while both runners
-      // count as busy, including after a worker restart.
-      if (payload.waitedForRunner && (await owedDatabaseRestore(db, payload.taskId)) !== undefined)
-        throw new RunnerWaitError('Runner database restore is still pending.');
+    return await whileTaskRunnersBusy(payload.taskId, () => {
       entered = true;
       return runCliExecJob(db, payload, row, deps, house, pickup);
     });
@@ -2024,7 +2016,7 @@ export async function startCliExecWorker(
     safeProcessor(async (job: Job<CliExecQueuePayload>, token?: string) => {
       const db = getDb();
       if (job.name === CLI_EXEC_JOB_NAMES.INVOKE) {
-        const payload = job.data as InvocationPayload;
+        const payload = job.data as CliExecJobPayload;
         // Agent-pool cap: the worker runs LIGHT_JOB_LANE wider than the pool so a sign-in is
         // never stuck behind agents, and this is what still holds AGENTS to the pool size.
         // First, with no await before it: BullMQ activates in priority order, so the slots are
