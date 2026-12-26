@@ -1,3 +1,4 @@
+import { landPlanMergeWithRecovery } from '../../fast-forward.js';
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
 import { runProjectStatePush, commitProjectStatePush } from '../../../project-state/push.js';
 import { randomUUID } from 'node:crypto';
@@ -44,7 +45,6 @@ import {
   PLAN_MERGE_LIVE_STATUSES,
   fetchOrigin,
   headCommit,
-  landPlanMerge,
   mergeOriginInto,
   planMergeWorktreePath,
   removePlanMergeWorktree,
@@ -664,7 +664,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           const found = await restoreProjectionsInTx(tx, repositoryId, ctx.repoPath);
           if (found.outcome !== 'clean') return { found, holding: 0, from: null };
           const holding = await fence(tx);
-          const from = holding === 0 ? await landPlanMerge(ctx.repoPath, sha) : null;
+          const from =
+            holding === 0 ? await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha) : null;
           return { found, holding, from };
         });
         if (moved.from !== null) movedFrom = moved.from;

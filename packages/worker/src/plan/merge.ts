@@ -1,4 +1,6 @@
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
 import { originGitRun, buildCredentialHelper, gitRun, scrubSecret } from '../repo/git-push.js';
 import { mergeStateHeld } from '../repo/git-operation.js';
@@ -360,6 +362,18 @@ export async function headCommit(repoPath: string): Promise<string> {
   return res.stdout.trim();
 }
 
+// A failed merge may already have written files. Keep the actual pre-merge
+// HEAD, which can differ from the earlier projection set-aside snapshot.
+export class PlanLandingError extends Error {
+  constructor(
+    readonly before: string,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 /**
  * Move the real branch onto the merge result.
  *
@@ -373,18 +387,29 @@ export async function headCommit(repoPath: string): Promise<string> {
  */
 export async function landPlanMerge(repoPath: string, sha: string): Promise<string> {
   const before = await headCommit(repoPath);
-  const res = await gitRun(
-    repoPath,
-    ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', sha],
-    {
-      LC_ALL: 'C',
-    },
-  );
+  let res;
+  try {
+    res = await gitRun(
+      repoPath,
+      ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', sha],
+      { LC_ALL: 'C' },
+    );
+  } catch (err) {
+    throw new PlanLandingError(before, scrubSecret(safeErrorMessage(err), null), { cause: err });
+  }
   if (res.code !== 0) {
     const blockers = await mergeBlockers(res.stderr, { repoPath });
-    if (blockers) throw new Error(`${blockers}, so the result could not be fast-forwarded in.`);
-    throw new Error(
-      `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${res.stderr || res.stdout}`,
+    if (blockers)
+      throw new PlanLandingError(
+        before,
+        `${blockers}, so the result could not be fast-forwarded in.`,
+      );
+    const detail = scrubSecret(res.stderr || res.stdout, null);
+    throw new PlanLandingError(
+      before,
+      gitGaveNoAnswer(res)
+        ? `Git was interrupted. Partial files may remain in the checkout. ${detail}`
+        : `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${detail}`,
     );
   }
   return before;

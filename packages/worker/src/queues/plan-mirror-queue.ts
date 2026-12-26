@@ -1,3 +1,4 @@
+import { landPlanMergeWithRecovery } from '../step-engine/fast-forward.js';
 import {
   planCheckoutAccess,
   planCheckoutDatabase,
@@ -77,7 +78,6 @@ import {
   PLAN_MERGE_LIVE_STATUSES,
   fetchOrigin,
   headCommit,
-  landPlanMerge,
   mergeOriginInto,
   removePlanMergeWorktree,
 } from '../plan/merge.js';
@@ -425,7 +425,7 @@ async function mergeInScratch(
     }
     const holding = await fence(tx);
     if (holding > 0) return { landed: false, previousCommit, held: holding };
-    const movedFrom = await landPlanMerge(args.repoPath, sha);
+    const movedFrom = await landPlanMergeWithRecovery(args.repoPath, args.branch, sha);
     args.onLanded?.(sha);
     return { landed: true, previousCommit, movedFrom };
   } finally {

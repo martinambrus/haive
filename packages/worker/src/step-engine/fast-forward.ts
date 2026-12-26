@@ -1,6 +1,6 @@
 import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
-import { headCommit } from '../plan/merge.js';
+import { headCommit, landPlanMerge, PlanLandingError } from '../plan/merge.js';
 import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import { gitOperationMarker, gitOperationWord } from '../repo/git-operation.js';
@@ -61,20 +61,28 @@ export async function fastForwardStatus(
 
 /** Git can write new files before either the index or HEAD changes. Bound the
  * strict hand-back to the exact commit pair passed to the failed move. */
-async function recoverUnmoved(
+async function recoverFailedMove(
   repoPath: string,
   before: NamedCheckout,
   tip: string,
+  readAfter = false,
 ): Promise<CheckoutStatus> {
   const reason =
     'Could not verify Git status or rule out an open Git operation. Check the checkout before retrying.';
   let status;
+  let moved = false;
   try {
-    status = await fastForwardStatus(repoPath, reason, before);
+    const after = readAfter ? await headCommit(repoPath) : before.sha;
+    moved = after !== before.sha;
+    if (moved && after !== tip)
+      return {
+        hold: 'The checkout moved to another commit. Check file ownership before retrying.',
+      };
+    status = await fastForwardStatus(repoPath, reason, { ref: before.ref, sha: after });
   } catch {
     return { hold: reason };
   }
-  if (status === 'dirty') {
+  if (status === 'dirty' || (status === 'clean' && moved)) {
     try {
       await handBackAfterMove(repoPath, before.sha, true, tip);
     } catch (err) {
@@ -102,7 +110,7 @@ export async function fastForwardCheckout(
     );
   } catch (err) {
     if ((await headCommit(repoPath)) === before.sha) {
-      const status = await recoverUnmoved(repoPath, before, tip);
+      const status = await recoverFailedMove(repoPath, before, tip);
       if (typeof status === 'object') {
         logger.warn(
           { err: fastForwardDiagnostic(err) },
@@ -115,11 +123,37 @@ export async function fastForwardCheckout(
   }
   const after = await headCommit(repoPath);
   if (result.code === 0 || after !== before.sha) return { ...result, after };
-  const recovery = await recoverUnmoved(repoPath, before, tip);
+  const recovery = await recoverFailedMove(repoPath, before, tip);
   return {
     ...result,
     after,
     recovery,
     stderr: result.stderr || result.stdout || 'Git did not complete the fast-forward.',
   };
+}
+
+/** Both plan callers still hold the task key here. A successful landing keeps
+ * its ordinary post-transaction hand-back. A failure must settle ownership
+ * before the caller puts projections back or re-syncs them. */
+export async function landPlanMergeWithRecovery(
+  repoPath: string,
+  branch: string,
+  tip: string,
+): Promise<string> {
+  try {
+    return await landPlanMerge(repoPath, tip);
+  } catch (err) {
+    if (!(err instanceof PlanLandingError)) throw err;
+    const status = await recoverFailedMove(
+      repoPath,
+      { ref: `refs/heads/${branch}`, sha: err.before },
+      tip,
+      true,
+    );
+    if (typeof status === 'object') {
+      logger.warn({ err: fastForwardDiagnostic(err) }, 'plan fast-forward recovery is on hold');
+      throw new Error(`${status.hold} ${err.message}`, { cause: err });
+    }
+    throw err;
+  }
 }

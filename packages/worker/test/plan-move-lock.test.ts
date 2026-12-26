@@ -1,3 +1,5 @@
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
+import * as gitPush from '../src/repo/git-push.js';
 import { fixtureBase, httpOrigin } from './support/git-http.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +12,13 @@ const h = vi.hoisted(() => ({
   repo: '',
   locked: false,
   lockRequests: [] as string[],
-  handBacks: [] as { locked: boolean; dir: string; before: string }[],
+  handBacks: [] as {
+    locked: boolean;
+    dir: string;
+    before: string;
+    strict?: boolean;
+    tip?: string;
+  }[],
   removes: 0,
   restore: 'clean' as 'clean' | 'retry' | 'refused' | 'throw',
   holding: 0,
@@ -110,9 +118,9 @@ vi.mock('../src/step-engine/git-merge.js', async (original) => {
   const real = await original<typeof import('../src/step-engine/git-merge.js')>();
   return {
     ...real,
-    handBackAfterMove: async (dir: string, before: string, strict?: boolean) => {
-      h.handBacks.push({ locked: h.locked, dir, before });
-      await real.handBackAfterMove(dir, before, strict);
+    handBackAfterMove: async (dir: string, before: string, strict?: boolean, tip?: string) => {
+      h.handBacks.push({ locked: h.locked, dir, before, strict, tip });
+      await real.handBackAfterMove(dir, before, strict, tip);
     },
   };
 });
@@ -300,43 +308,77 @@ describe('a leftovers failure at the report boundary', () => {
   );
 });
 
+async function confirm() {
+  const wt = await ensurePlanMergeWorktree(h.repo);
+  await mergeOriginInto(wt, 'main', (await divergence(h.repo, 'main')).unrelated, COMMIT_ENV);
+  await commitMerge(wt, 'Merge origin/main', COMMIT_ENV);
+  const ctx = {
+    db: h.db,
+    repoPath: h.repo,
+    taskId: 't1',
+    taskStepId: 's1',
+    userId: 'u1',
+  } as StepContext;
+  const detected = {
+    repositoryId: 'r1',
+    branch: 'main',
+    worktreePath: wt,
+    worktreeRelPath: 'merge',
+    unrelated: false,
+    conflicts: [],
+    undecodable: 0,
+    attempts: 0,
+    transcript: [],
+    pendingGuidance: null,
+    mergeOpen: false,
+  } as Parameters<typeof planMergeStep.apply>[1]['detected'];
+  return planMergeStep.apply(ctx, {
+    detected,
+    formValues: { decision: 'confirm' },
+    iteration: 0,
+    previousIterations: [],
+    llmOutput: undefined,
+  });
+}
+
 describe('a confirm landing', () => {
   it('hands back once, after the transaction has let go of the creation lock', async () => {
     fixture(false);
     const before = git(h.repo, 'rev-parse', 'HEAD');
-    const wt = await ensurePlanMergeWorktree(h.repo);
-    await mergeOriginInto(wt, 'main', (await divergence(h.repo, 'main')).unrelated, COMMIT_ENV);
-    await commitMerge(wt, 'Merge origin/main', COMMIT_ENV);
-    const ctx = {
-      db: h.db,
-      repoPath: h.repo,
-      taskId: 't1',
-      taskStepId: 's1',
-      userId: 'u1',
-    } as StepContext;
-    const detected = {
-      repositoryId: 'r1',
-      branch: 'main',
-      worktreePath: wt,
-      worktreeRelPath: 'merge',
-      unrelated: false,
-      conflicts: [],
-      undecodable: 0,
-      attempts: 0,
-      transcript: [],
-      pendingGuidance: null,
-      mergeOpen: false,
-    } as Parameters<typeof planMergeStep.apply>[1]['detected'];
-    await expect(
-      planMergeStep.apply(ctx, {
-        detected,
-        formValues: { decision: 'confirm' },
-        iteration: 0,
-        previousIterations: [],
-        llmOutput: undefined,
-      }),
-    ).rejects.toThrow('stop after the move');
+    await expect(confirm()).rejects.toThrow('stop after the move');
     expect(h.lockRequests).toHaveLength(1);
     expect(h.handBacks).toEqual([{ locked: false, dir: h.repo, before }]);
   });
+});
+
+it.each([
+  ['Save/Pull', 'partial'],
+  ['confirm', 'partial'],
+  ['Save/Pull', 'moved'],
+  ['confirm', 'locked'],
+])('recovers the pinned %s landing after Git fails (%s)', async (site, mode) => {
+  fixture(false);
+  const before = git(h.repo, 'rev-parse', 'HEAD');
+  const real = gitPush.gitRun;
+  let tip: string | undefined;
+  const spy = vi.spyOn(gitPush, 'gitRun').mockImplementation(async (...args) => {
+    if (args[0] !== h.repo || !args[1].includes('--ff-only')) return real(...args);
+    tip = args[1].at(-1);
+    if (mode === 'moved') await real(...args);
+    else await writeFileNoFollow(h.repo, 'theirs.txt', 'partial');
+    if (mode === 'locked') await writeFileNoFollow(h.repo, '.git/index.lock', 'pending');
+    return { code: 124, stdout: '', stderr: 'git merge timed out' };
+  });
+  try {
+    await expect(site === 'confirm' ? confirm() : run()).rejects.toThrow(
+      mode === 'locked' ? /index.lock/ : /timed out|interrupted/,
+    );
+    expect(git(h.repo, 'rev-parse', 'HEAD')).toBe(mode === 'moved' ? tip : before);
+    expect(tip).toMatch(/^[a-f0-9]{40,64}$/);
+    expect(h.handBacks).toEqual(
+      mode === 'locked' ? [] : [{ locked: true, dir: h.repo, before, strict: true, tip }],
+    );
+  } finally {
+    spy.mockRestore();
+  }
 });

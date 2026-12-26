@@ -262,9 +262,11 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   conservative reads after a move still retain the in-memory undo, as described above.
   A fast-forward of the checkout is handed back the same way from the commit before it
   (`handBackAfterMove`): 00a's on the checked-out branch, a repository refresh's, and a plan Pull's,
-  Save's or confirm's, which their callers run after `landPlanMerge`'s transaction commits, so the
-  task-creation lock covers the move only. A failed 00a or refresh fast-forward can leave HEAD
-  unchanged after writing files. While still inside the move section, `fastForwardCheckout`
+  Save's or confirm's. On success the plan callers hand files back after the transaction commits.
+  On failure `PlanLandingError` carries the pre-merge commit to `landPlanMergeWithRecovery`
+  while the task-creation lock still holds. A move to the pinned tip gets a strict hand-back
+  even if the checkout is clean. A failed plan, 00a or refresh fast-forward can also leave HEAD
+  unchanged after writing files. While still inside the move section, `recoverFailedMove`
   checks porcelain status including untracked files, Git operation markers, `index.lock` and the
   original branch and commit, using the same checks as claim landing. A dirty checkout gets a
   strict ownership hand-back over the two pinned commits, including paths the index missed.
