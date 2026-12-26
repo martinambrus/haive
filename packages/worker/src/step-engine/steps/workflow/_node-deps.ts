@@ -269,6 +269,8 @@ export async function installNodeDeps(
     rails: false,
     goMod: false,
     phpPublicIndex: false,
+    phpRootIndex: false,
+    composerJson: false,
   };
   const label = buildInstallCommand(pm, noFramework, true);
   // No --store-dir: a later `pnpm add` or `pnpm install` by an agent must find the same store.

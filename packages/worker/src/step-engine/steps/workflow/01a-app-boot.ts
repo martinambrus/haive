@@ -35,6 +35,8 @@ interface FrameworkFiles {
   rails: boolean; // Rails (bin/rails or config.ru)
   goMod: boolean; // Go
   phpPublicIndex: boolean; // plain PHP front controller
+  phpRootIndex: boolean; // plain PHP, front controller at the repository root
+  composerJson: boolean;
 }
 
 interface AppBootDetect {
@@ -124,15 +126,26 @@ function pickDevScript(scripts: Record<string, string>): string | null {
 }
 
 async function detectFrameworkFiles(workspace: string): Promise<FrameworkFiles> {
-  const [artisan, managePy, binRails, configRu, goMod, phpPublicIndex] = await Promise.all([
-    hasWorkspaceFile(workspace, 'artisan'),
-    hasWorkspaceFile(workspace, 'manage.py'),
-    hasWorkspaceFile(workspace, 'bin/rails'),
-    hasWorkspaceFile(workspace, 'config.ru'),
-    hasWorkspaceFile(workspace, 'go.mod'),
-    hasWorkspaceFile(workspace, 'public/index.php'),
-  ]);
-  return { artisan, managePy, rails: binRails || configRu, goMod, phpPublicIndex };
+  const [artisan, managePy, binRails, configRu, goMod, phpPublicIndex, phpRootIndex, composerJson] =
+    await Promise.all([
+      hasWorkspaceFile(workspace, 'artisan'),
+      hasWorkspaceFile(workspace, 'manage.py'),
+      hasWorkspaceFile(workspace, 'bin/rails'),
+      hasWorkspaceFile(workspace, 'config.ru'),
+      hasWorkspaceFile(workspace, 'go.mod'),
+      hasWorkspaceFile(workspace, 'public/index.php'),
+      hasWorkspaceFile(workspace, 'index.php'),
+      hasWorkspaceFile(workspace, 'composer.json'),
+    ]);
+  return {
+    artisan,
+    managePy,
+    rails: binRails || configRu,
+    goMod,
+    phpPublicIndex,
+    phpRootIndex,
+    composerJson,
+  };
 }
 
 function buildSuggestedCommand(
@@ -149,6 +162,7 @@ function buildSuggestedCommand(
   if (fw.rails) return `bundle exec rails server -b 0.0.0.0 -p ${port}`;
   if (fw.phpPublicIndex) return `php -S 0.0.0.0:${port} -t public`;
   if (fw.goMod) return 'go run .';
+  if (fw.phpRootIndex) return `php -S 0.0.0.0:${port}`;
   return '';
 }
 
@@ -162,6 +176,7 @@ export function buildInstallCommand(
   if (fw.managePy) return 'pip install --break-system-packages -r requirements.txt';
   if (fw.rails) return 'bundle install';
   if (fw.goMod) return 'go mod download';
+  if (fw.phpRootIndex && fw.composerJson) return 'composer install';
   return '';
 }
 
@@ -184,6 +199,7 @@ function guessPort(
   if (fw.managePy || fw.artisan || fw.phpPublicIndex) return 8000;
   if (fw.rails) return 3000;
   if (fw.goMod) return 8080;
+  if (fw.phpRootIndex) return 8000;
   return 3000;
 }
 
