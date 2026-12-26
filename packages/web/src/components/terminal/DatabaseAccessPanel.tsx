@@ -1,8 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '@/lib/api-client';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
+import { useTaskAccess } from '@/lib/use-task-access';
 
 // The "connect to the database" info box — the DB counterpart to BrowserDirectPanel.
 // Instead of a browser URL it shows the connection parameters + a ready URI for the task's
@@ -22,17 +22,9 @@ interface DbEndpoint {
   password?: string;
   database?: string;
 }
-interface DbAccessResponse {
-  enabled: boolean;
-  accessUrls: DbEndpoint[];
-  pending?: boolean;
+function selectDatabase(endpoints: DbEndpoint[]): DbEndpoint | null {
+  return endpoints.find((u) => u.kind === 'database') ?? null;
 }
-type State = 'idle' | 'loading' | 'ready' | 'pending' | 'disabled' | 'error';
-
-// While the runtime cold-boots the db-access endpoint returns an empty list (202); retry
-// quietly a bounded number of times before surfacing an error, like the browser panel.
-const MAX_RETRIES = 8;
-const RETRY_DELAY_MS = 3000;
 
 interface DatabaseAccessPanelProps {
   taskId: string;
@@ -43,6 +35,8 @@ interface DatabaseAccessPanelProps {
   autoCollapse?: boolean;
   /** Stable id (e.g. the owning step id) to persist collapsed/expanded per task. */
   persistId?: string;
+  /** How long the panel waits for the database before it gives up; tests pass a short one. */
+  maxWaitMs?: number;
 }
 
 export function DatabaseAccessPanel({
@@ -50,60 +44,28 @@ export function DatabaseAccessPanel({
   title,
   autoCollapse,
   persistId,
+  maxWaitMs,
 }: DatabaseAccessPanelProps) {
   const [expanded, setExpanded, setExpandedAuto] = usePersistedToggle(
     persistId ? `task-ui:${taskId}:db:${persistId}` : null,
     true,
   );
-  const [state, setState] = useState<State>('idle');
-  const [db, setDb] = useState<DbEndpoint | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const retriesRef = useRef(0);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const load = useCallback(async () => {
-    setState('loading');
-    setMessage(null);
-    try {
-      const data = await api.post<DbAccessResponse>(`/tasks/${taskId}/db-access`);
-      if (!data.enabled) {
-        setState('disabled');
-        return;
-      }
-      const endpoint = data.accessUrls.find((u) => u.kind === 'database') ?? null;
-      if (endpoint) {
-        setDb(endpoint);
-        retriesRef.current = 0;
-        setState('ready');
-        return;
-      }
-      // Empty → the runtime/forward is still coming up; retry quietly until it's ready.
-      if (retriesRef.current < MAX_RETRIES) {
-        retriesRef.current += 1;
-        setState('pending');
-        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = setTimeout(() => void load(), RETRY_DELAY_MS);
-      } else {
-        setMessage('The database is taking longer than expected to become reachable.');
-        setState('error');
-      }
-    } catch (err) {
-      setMessage((err as Error).message ?? 'Failed to load the database connection');
-      setState('error');
-    }
-  }, [taskId]);
-
-  useEffect(() => {
-    if (expanded && state === 'idle') void load();
-  }, [expanded, state, load]);
-
-  useEffect(
-    () => () => {
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-    },
-    [],
-  );
+  const {
+    state,
+    value: db,
+    message,
+    progress,
+    retry,
+  } = useTaskAccess({
+    taskId,
+    route: 'db-access',
+    expanded,
+    select: selectDatabase,
+    slowMessage: 'The database is taking longer than expected to become reachable.',
+    failMessage: 'Failed to load the database connection',
+    maxWaitMs,
+  });
 
   // Collapse once the owning step finishes (false→true edge only, not on mount).
   // Ephemeral setter: this programmatic collapse stays in-memory and never writes
@@ -114,11 +76,6 @@ export function DatabaseAccessPanel({
     if (autoCollapse && !prevAutoCollapse.current) setExpandedAuto(false);
     prevAutoCollapse.current = autoCollapse;
   }, [autoCollapse, setExpandedAuto]);
-
-  const retry = useCallback(() => {
-    retriesRef.current = 0;
-    void load();
-  }, [load]);
 
   const copy = useCallback((key: string, value: string) => {
     void navigator.clipboard?.writeText(value).then(
@@ -207,15 +164,27 @@ export function DatabaseAccessPanel({
                 {message ?? 'Could not load the database connection.'}
               </p>
               <button type="button" onClick={retry} className="text-xs text-indigo-400 underline">
-                Retry
+                Try again
+              </button>
+            </div>
+          ) : state === 'boot-failed' ? (
+            <div className="flex flex-col items-start gap-1">
+              <p className="max-w-full break-words text-sm text-amber-400">
+                {message ? `The app failed to start: ${message}` : 'The app failed to start.'}
+              </p>
+              <button type="button" onClick={retry} className="text-xs text-indigo-400 underline">
+                Try again
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-neutral-700 border-t-indigo-400" />
-              <p className="text-sm text-neutral-300">
-                Starting the database… first boot can take a minute or two.
-              </p>
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-neutral-700 border-t-indigo-400" />
+                <p className="text-sm text-neutral-300">
+                  Starting the database… first boot can take a minute or two.
+                </p>
+              </div>
+              {progress && <p className="text-xs text-neutral-400">{progress}</p>}
             </div>
           )}
         </div>
