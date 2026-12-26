@@ -976,6 +976,20 @@ describe('runner replacement before CLI execution', () => {
     }
   });
 
+  it("ends a failed task's run before the runner wait, so it holds no slot through it", async () => {
+    const { db, writes } = fakeDb({
+      task: { status: 'failed', deadAt: null },
+      lockedRun: { id: RUN, supersededAt: null },
+    });
+    const wait = vi.spyOn(runners, 'whileTaskRunnersBusy');
+    await handleCliExecJob(db, base);
+    expect(wait).not.toHaveBeenCalled();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toMatchObject([
+      { set: { exitCode: 137, endedAt: expect.any(Date), supersededAt: expect.any(Date) } },
+    ]);
+  });
+
   it('fails the unstarted invocation and its mining row on the first attempt and resumes the step', async () => {
     const { db, writes } = fakeDb({});
     const job = { id: 'wait', moveToDelayed: vi.fn(), attemptsMade: 0, opts: { attempts: 2 } };

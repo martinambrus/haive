@@ -319,6 +319,26 @@ async function readCliInvocation(db: Database, invocationId: string) {
   return { row };
 }
 
+/** A permanent pin failure clears deadAt before its retryable run cleanup. Neither a dead
+ *  nor a failed task may start a queued invocation in that gap. */
+async function endedForDeadTask(
+  db: Database,
+  row: { id: string; taskId: string; task: { status: string; deadAt: Date | null } },
+): Promise<boolean> {
+  const { task } = row;
+  if (
+    task.status !== 'failed' &&
+    !(task.deadAt && task.status !== 'cancelled' && task.status !== 'completed')
+  )
+    return false;
+  await db.transaction((tx) => supersedeDeadTaskRuns(tx, eq(schema.cliInvocations.id, row.id)));
+  log.info(
+    { invocationId: row.id, taskId: row.taskId },
+    'cli invocation of a dead or failed task ended without running',
+  );
+  return true;
+}
+
 async function admitCliExecJob(
   db: Database,
   payload: CliExecJobPayload,
@@ -328,6 +348,8 @@ async function admitCliExecJob(
 ): Promise<ExecutionOutcome | void> {
   const before = await readCliInvocation(db, payload.invocationId);
   if (!before?.row) return before?.outcome;
+  // Checked before the fence too, so a dead task never holds a slot through an hour's wait.
+  if (await endedForDeadTask(db, before.row)) return;
 
   let entered = false;
   try {
@@ -359,19 +381,7 @@ async function runCliExecJob(
   const current = await readCliInvocation(db, payload.invocationId);
   if (!current?.row) return current?.outcome;
   const { row } = current;
-  // A permanent pin failure clears deadAt before its retryable run cleanup. Neither
-  // a dead nor a failed task may start a queued invocation in that gap.
-  if (
-    row.task.status === 'failed' ||
-    (row.task.deadAt && row.task.status !== 'cancelled' && row.task.status !== 'completed')
-  ) {
-    await db.transaction((tx) => supersedeDeadTaskRuns(tx, eq(schema.cliInvocations.id, row.id)));
-    log.info(
-      { invocationId: payload.invocationId, taskId: row.taskId },
-      'cli invocation of a dead or failed task ended without running',
-    );
-    return;
-  }
+  if (await endedForDeadTask(db, row)) return;
 
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
