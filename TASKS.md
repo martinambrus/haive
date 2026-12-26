@@ -4698,6 +4698,13 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 (+0 note, 2026-12-25, PR A driver) Unverified: claude plugin caches written during a run are discarded with the copy and may be rebuilt every run; look at run start time in the live check. Volumes prepared before PR 1681 keep earlier agent writes until their task ends (by design, a rebuild would drop 01b installs).
 
+### T995 · bug · Tailwind never scans external modules' web parts, so a class only a module uses renders unstyled
+
+status: open · filed: 2026-12-26T11:57Z by TASKS_01@DESKTOP-IUBG9OP · found: T957 U11 prep (the plan's one-line `@source` fix, tested and dropped) · kind: bug · P3 · latent: every class the deep-analysis and translator web parts use today also appears in web, web-kit or `modules/`
+
+`packages/web/src/app/globals.css` names `modules/` and `web-kit/src` as Tailwind sources, not `external-modules/`. Measured with `@tailwindcss/postcss` 4.3.5 on a fixture with the same ignore shape as the root `.gitignore` (`/external-modules/*`, `!/external-modules/.gitkeep`): `@source` on the `external-modules` folder, or any glob below it (`**/*.tsx`, `*/src/**/*.tsx`, `*/src`), scans NONE of the ignored module files, with or without a `.git`; only a concrete path to one module folder is scanned (`external-modules/<id>/src`), and the module root (`external-modules/<id>`) also pulls in its `node_modules`.
+Fix: `scripts/gen-modules.mjs` writes one `@source "../../../../external-modules/<id>/src";` per selected external module into a generated CSS file that `globals.css` imports (empty in public mode), next to `modules.generated.ts`. Control: a class used only in a fixture module's web part appears in the built CSS with the line and not without it.
+
 ## Done
 
 - **T824** Antigravity auto-compact window, capped at the model's window — merged #1772 (fb84154a0), 2026-12-26 by TASKS_02@ACTIVIT21. Owner decision 2026-12-26: build now, capped. Antigravity rows get the "Auto-compact window" token setting; Haive passes `AGY_CLI_AUTO_COMPACT_OVERRIDE` at `min(setting, model window)`. The window comes from the dispatch's model, then a stored `--model`, else 1,048,576 tokens. A hand-written env entry still wins. The percentage unit is refused. The badge records the capped value. The Claude family and codex are unchanged. Not measured live: agy 1.4.0 ignores the variable, and no Antigravity run is allowed before 12-31. Leftovers are T991. Install: `pnpm docker libs` (shared changed), then restart api, worker and web. No migration. Live check (after 12-31): set 300,000 tokens on an antigravity row; a run receives `AGY_CLI_AUTO_COMPACT_OVERRIDE=300000` and records it on the badge.
