@@ -18,7 +18,12 @@ import {
 } from '../../../repo/worktree-git-boundary.js';
 import { WorktreeNotDirectoryError, WorktreeRemovedError } from '../../../repo/task-worktree.js';
 
-describe('finalization RAG review', () => {
+const killIde = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock('../../../sandbox/ide-runner.js', () => ({ killTaskIdeContainers: killIde }));
+vi.mock('../../../sandbox/ddev-runner.js', () => ({ killTaskDdevRunners: async () => 0 }));
+vi.mock('../../../sandbox/app-runner.js', () => ({ killTaskAppRunners: async () => 0 }));
+
+describe('PR wait detection and finalization review', () => {
   function setup() {
     const taskId = randomUUID();
     const queryId = randomUUID();
@@ -80,6 +85,18 @@ describe('finalization RAG review', () => {
     };
     return { fake, ctx, detected };
   }
+  it('sheds the editor only for an open PR and requests user-data retention', async () => {
+    const { fake, ctx } = setup();
+    await prWaitStep.detect!(ctx);
+    expect(killIde).not.toHaveBeenCalled();
+    await fake.db
+      .update(schema.tasks)
+      .set({ prUrl: 'https://example.test/pr/1' })
+      .where(eq(schema.tasks.id, ctx.taskId));
+    await prWaitStep.detect!(ctx);
+    expect(killIde).toHaveBeenCalledExactlyOnceWith(ctx.taskId, ctx.db, { keepUserData: true });
+  });
+
   it.each([
     { tree: 'removed', pending: false },
     { tree: 'removed', pending: true },

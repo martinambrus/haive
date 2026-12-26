@@ -828,7 +828,8 @@ To preserve that work on upgrade, the editor reuses a legacy volume only when th
 absent and ownership is proven. Its `haive.task.id` label must match, or, if the label is absent,
 this task must be the only row with that prefix across all users and states. Teardown checks the
 legacy name even if the full name exists and removes it under the same ownership rule. If ownership
-is uncertain, the worker keeps the volume and logs a warning.
+is uncertain, the worker keeps the volume and logs a warning. PR wait stops and removes the editor
+containers but keeps both named volumes so reopening can restore unsaved edits.
 
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor

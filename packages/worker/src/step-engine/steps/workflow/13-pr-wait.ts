@@ -73,15 +73,14 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     });
     const pending = !!task?.prUrl;
     if (pending) {
-      // Keep-worktree-only: shed the expensive per-task runtime (ddev / app-runner /
-      // browser IDE) now that the work is on origin behind a PR, but leave the worktree
-      // on disk so a "Reopen environment" can rebuild it to address review feedback.
+      // Shed the runtime but keep the worktree and editor backups so "Reopen
+      // environment" can restore unsaved edits while addressing review feedback.
       // Idempotent (a no-op if already gone); detect runs once (its output is persisted),
       // so a later reopen is not clobbered by a re-run.
       const shed = await Promise.allSettled([
         killTaskDdevRunners(ctx.taskId),
         killTaskAppRunners(ctx.taskId),
-        killTaskIdeContainers(ctx.taskId, ctx.db),
+        killTaskIdeContainers(ctx.taskId, ctx.db, { keepUserData: true }),
       ]);
       // A DDEV database still owed a restore refuses removal; say so rather than drop it.
       for (const result of shed)

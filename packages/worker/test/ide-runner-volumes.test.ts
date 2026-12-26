@@ -5,6 +5,8 @@ import { ideUserDataVolumeName, volumeName } from '@haive/shared';
 import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
 
 const h = vi.hoisted(() => ({
+  list: vi.fn(async (): Promise<string[]> => []),
+  docker: vi.fn(async () => ({ stdout: '', stderr: '' })),
   volumes: new Map<string, string | null>(),
   exists: vi.fn(async (name: string, _options?: unknown) => h.volumes.has(name)),
   remove: vi.fn(async () => ({ ok: true })),
@@ -19,8 +21,15 @@ vi.mock('@haive/shared', async (original) => ({
   logger: { child: () => ({ warn: h.warn }) },
 }));
 vi.mock('../src/sandbox/runtime-runner-ownership.js', () => ({
-  listOwnedTaskRunnerIds: async () => [],
+  listOwnedTaskRunnerIds: h.list,
 }));
+vi.mock('node:child_process', async (original) => {
+  const { promisify } = await import('node:util');
+  return {
+    ...(await original<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: h.docker }),
+  };
+});
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/docker-runner.js')>()),
@@ -47,6 +56,7 @@ const db = fake.db as unknown as Database;
 const ensure = (id: string) => ensureIdeVolumes(id, 'user', '{}', db);
 beforeEach(() => {
   h.volumes.clear();
+  h.docker.mockClear();
   h.remove.mockClear();
   h.warn.mockClear();
   h.run.mockClear();
@@ -142,4 +152,18 @@ it('keeps and logs legacy data when task-end inspection fails', async () => {
     expect.objectContaining({ taskId: task, legacy }),
     expect.any(String),
   );
+});
+
+it('sheds every owned editor for PR wait without removing either user-data volume', async () => {
+  h.volumes.set(full, null);
+  h.volumes.set(legacy, task);
+  h.list.mockResolvedValueOnce(['one', 'two']);
+  await killTaskIdeContainers(task, db, { keepUserData: true });
+  expect(h.remove).not.toHaveBeenCalled();
+  expect(h.docker).toHaveBeenCalledWith(
+    'docker',
+    ['rm', '-f', '-v', 'one', 'two'],
+    expect.anything(),
+  );
+  expect(h.docker.mock.calls[0]).toContainEqual(['stop', '--time', '10', 'one', 'two']);
 });

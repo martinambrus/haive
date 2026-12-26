@@ -760,11 +760,13 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<void> {
   await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(sessionId));
 }
 
-/** Tear down every IDE container for a task AND remove its per-task user-data
- *  volume — called at task end. The per-USER extensions volume is preserved
- *  (shared across the user's other tasks). Returns the number of containers
- *  removed. */
-export async function killTaskIdeContainers(taskId: string, db: Database): Promise<number> {
+/** Remove owned editor containers. PR wait keeps all user data for reopening.
+ *  Definitive teardown removes owned task data but always keeps user extensions. */
+export async function killTaskIdeContainers(
+  taskId: string,
+  db: Database,
+  { keepUserData = false }: { keepUserData?: boolean } = {},
+): Promise<number> {
   let ids: string[] = [];
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
@@ -772,8 +774,13 @@ export async function killTaskIdeContainers(taskId: string, db: Database): Promi
     ids = [];
   }
   if (ids.length > 0) {
+    // Give code-server the same chance to flush hot-exit backups as the idle reaper.
+    if (keepUserData)
+      await exec('docker', ['stop', '--time', '10', ...ids], { timeout: 30_000 }).catch(() => {});
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
+  if (keepUserData) return ids.length;
+
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
   await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(taskId)).catch(() => undefined);
   try {
