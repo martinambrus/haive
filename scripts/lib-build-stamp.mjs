@@ -6,16 +6,20 @@ import { join } from 'node:path';
 
 const stampPath = (pkg) => join(pkg, 'dist/.haive-build-inputs');
 
+function hashFile(hash, path) {
+  const bytes = readFileSync(path);
+  hash.update(path).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+}
+
 function hashTree(hash, dir, ignore) {
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
-    if (ignore(path, name)) continue;
     const stat = lstatSync(path);
+    if (ignore(path, name, stat)) continue;
     if (stat.isDirectory()) {
       hashTree(hash, path, ignore);
     } else if (stat.isFile()) {
-      const bytes = readFileSync(path);
-      hash.update(path).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+      hashFile(hash, path);
     } else {
       // A linked tree could change outside the package. Build without caching it.
       throw new Error(`unsupported input ${path}`);
@@ -41,9 +45,15 @@ function outputDigest(pkg) {
 
 function inputDigest(pkg) {
   const hash = createHash('sha256');
-  hashTree(hash, pkg, (_, name) => ['dist', 'node_modules', '.git'].includes(name));
-  const base = 'tsconfig.base.json';
-  if (lstatSync(base, { throwIfNoEntry: false })) hash.update(readFileSync(base));
+  const dist = join(pkg, 'dist');
+  hashTree(hash, pkg, (path, name, stat) => {
+    if (path === dist || name === 'node_modules' || name === '.git') return true;
+    if (stat.isDirectory()) return ['.turbo', 'coverage', '.vitest', '.next'].includes(name);
+    return stat.isFile() && name.endsWith('.tsbuildinfo');
+  });
+  for (const file of ['tsconfig.base.json', 'pnpm-lock.yaml', 'package.json']) {
+    if (lstatSync(file, { throwIfNoEntry: false })) hashFile(hash, file);
+  }
 
   // Earlier packages have already passed their checks or built successfully.
   const libs = ['packages/database', 'packages/shared', 'packages/web-kit'];

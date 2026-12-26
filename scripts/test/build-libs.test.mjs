@@ -112,6 +112,34 @@ test('a host build that replaced output but left the stamp forces a rebuild', (t
   assert.deepEqual(run(root), []);
 });
 
+test('host run artifacts leave every dist untouched', (t) => {
+  const root = fixture(t);
+  const before = ctimes(root);
+  for (const dir of ['.turbo', 'coverage', '.vitest', '.next', 'src/node_modules']) {
+    mkdirSync(join(root, shared, dir));
+    writeFileSync(join(root, shared, dir, 'turbo-test.log'), 'timings');
+  }
+  writeFileSync(join(root, shared, 'tsconfig.tsbuildinfo'), 'incremental state');
+  assert.deepEqual(run(root), []);
+  assert.deepEqual(ctimes(root), before);
+});
+
+test('a dist directory inside the source tree is an input', (t) => {
+  const root = fixture(t);
+  const dir = join(root, local, 'src/x/dist');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'index.ts'), 'new source');
+  assert.deepEqual(run(root), [local]);
+});
+
+for (const file of ['pnpm-lock.yaml', 'package.json']) {
+  test(`a change to the root ${file} invalidates every package`, (t) => {
+    const root = fixture(t);
+    writeFileSync(join(root, file), '{}');
+    assert.deepEqual(run(root), packages);
+  });
+}
+
 test('a source edit rebuilds only that module, including an external clone', (t) => {
   const root = fixture(t);
   writeFileSync(join(root, external, 'src/index.ts'), 'modified');
