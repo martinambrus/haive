@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
   whileOpeningMerge: undefined as undefined | (() => Promise<unknown>),
   whileSettlingFixer: undefined as undefined | (() => Promise<unknown>),
   whileCommittingMerge: undefined as undefined | (() => Promise<unknown>),
+  whileDispatching: undefined as undefined | (() => Promise<unknown>),
   beforeGit: undefined as undefined | ((args: string[]) => Promise<unknown>),
   /** Answers openMerge in git's place, as when an earlier branch already carried this one in. */
   openedMerged: false,
@@ -52,10 +53,12 @@ vi.mock('../src/orchestrator/dispatcher.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/orchestrator/dispatcher.js')>();
   return {
     ...real,
-    resolveTaskDispatch: async (...args: Parameters<typeof real.resolveTaskDispatch>) =>
-      h.dispatches
+    resolveTaskDispatch: async (...args: Parameters<typeof real.resolveTaskDispatch>) => {
+      await h.whileDispatching?.();
+      return h.dispatches
         ? ({ mode: 'cli', providerId: null, invocation: { kind: 'cli', spec: {} } } as never)
-        : real.resolveTaskDispatch(...args),
+        : real.resolveTaskDispatch(...args);
+    },
   };
 });
 
@@ -212,6 +215,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     h.whileOpeningMerge = undefined;
     h.whileSettlingFixer = undefined;
     h.whileCommittingMerge = undefined;
+    h.whileDispatching = undefined;
     h.beforeGit = undefined;
     h.openedMerged = false;
     h.dispatches = false;
@@ -411,6 +415,31 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
               return tap(query);
             },
           };
+        };
+      },
+    });
+  };
+
+  /** The pass's database, running `run` once, after its first transaction that leaves agent run
+   *  `id` read. */
+  const onceRead = (id: string, run: () => Promise<unknown>): Database => {
+    let done = false;
+    return new Proxy(db, {
+      get(target, key) {
+        const value = Reflect.get(target, key) as unknown;
+        if (key !== 'transaction') return value;
+        return async (...args: unknown[]) => {
+          const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          if (done) return result;
+          const [row] = await db
+            .select()
+            .from(schema.dagAgentRuns)
+            .where(eq(schema.dagAgentRuns.id, id));
+          if (row!.consumedAt) {
+            done = true;
+            await run();
+          }
+          return result;
         };
       },
     });
@@ -1038,6 +1067,8 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
       },
       { name: 'a review that is stuck', reply: fixRound, issue: { stuckCount: 2 } },
       { name: 'a review out of rounds', reply: fixRound, issue: { innerIteration: 4 } },
+      { name: 'a fix round', reply: fixRound },
+      { name: 'a fix round no provider takes', reply: fixRound, dispatches: false },
       { name: 'a reviewer with no verdict', reply: null },
       { name: 'a refused reviewer', reply: null, run: refusedRun },
       {
@@ -1081,6 +1112,52 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
         await row.release();
         await running;
       }
+    });
+
+    /** The worker picks the reset step up again. */
+    const pickedUp = () =>
+      peer
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, stepRowId));
+
+    /** However far the overtaken pass got, the next one sends the fix coder and no second reviewer. */
+    it.each([
+      { action: 'Stop', moment: 'once the run is marked read' },
+      { action: 'Retry', moment: 'once the run is marked read' },
+      { action: 'Stop', moment: 'while the fix coder is dispatched' },
+      { action: 'Retry', moment: 'while the fix coder is dispatched' },
+    ])('still sends the fix coder when a $action lands $moment', async ({ action, moment }) => {
+      const id = await reviewed(fixRound);
+      const overtake = async () => {
+        h.whileDispatching = undefined;
+        if (action === 'Stop') return stopThenRetryAi();
+        await retriedWithDag();
+        await pickedUp();
+      };
+      const marked = moment === 'once the run is marked read';
+      if (!marked) h.whileDispatching = overtake;
+      await settled(pass(marked ? { db: onceRead(id, overtake) } : {}));
+      await pass({ epoch: EPOCH + 1 });
+
+      const issue = await issueNow('ISSUE-002');
+      expect(issue).toMatchObject({
+        reviewStatus: 'fix_required',
+        innerIteration: 1,
+        reviewInfraRetries: 0,
+        resolution: null,
+      });
+      const runs = await db
+        .select()
+        .from(schema.dagAgentRuns)
+        .where(eq(schema.dagAgentRuns.dagIssueId, issue.id))
+        .orderBy(schema.dagAgentRuns.createdAt);
+      expect(runs.filter((run) => run.role === 'reviewer')).toHaveLength(1);
+      expect(runs.at(-1)).toMatchObject({ role: 'coder', consumedAt: null });
+      const sent = await db.query.cliInvocations.findFirst({
+        where: eq(schema.cliInvocations.id, runs.at(-1)!.cliInvocationId!),
+      });
+      expect(sent).toMatchObject({ supersededAt: null, endedAt: null });
     });
 
     it('that fails a fix coder no provider takes back', async () => {

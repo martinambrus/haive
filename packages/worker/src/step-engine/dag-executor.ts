@@ -2003,14 +2003,9 @@ export async function ingestReviewRun(
         }),
       );
     }
-    await consume();
-    await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
-      stuckCount: newStuck,
-      innerIteration: newIter,
-      reviewStatus: 'fix_required',
-      reviewerVerdict: verdict,
-      updatedAt: new Date(),
-    });
+    const round = { stuckCount: newStuck, innerIteration: newIter, reviewerVerdict: verdict };
+    // The run stays unread until its fix coder is recorded, and all three are one write: a pass
+    // refused before it leaves the next one the same reply, not a stalled review.
     const ok = await spawnReviewAgent(
       ra,
       issue,
@@ -2024,8 +2019,19 @@ export async function ingestReviewRun(
         await loadClaimChangesBlock(ra.db, ra.taskId),
       ),
       ['tool_use', 'file_write'],
+      async (invocationId, tx) => {
+        await consume(invocationId, tx);
+        await ownedIssueWrite(tx, ra.current.id, issue.id, {
+          ...round,
+          reviewStatus: 'fix_required',
+          updatedAt: new Date(),
+        });
+      },
     );
-    if (!ok) await setResolution(ra, issue, 'failed_unrecoverable');
+    if (!ok)
+      await consumeAndResolve((pass) =>
+        setResolution(pass, issue, 'failed_unrecoverable', undefined, round),
+      );
     return;
   }
   // fix-coder finished → re-review. Its similar sites and concerns are kept as a level coder's are;

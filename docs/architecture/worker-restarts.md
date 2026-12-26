@@ -661,8 +661,8 @@ rows. Every write that records an issue's outcome, resolution, budget or advisor
 that a reviewer's run was read, is owned the same way (`ownedIssueWrite`): a Retry reopens only a level's
 failed issues, and a pass reading that level from before would otherwise fail, accept, split or charge
 one of them again. An advisor's decision and its effect are one such write, and so is a run marked read
-with the resolution it decides: a run read but not resolved reaches the next pass as a stalled review
-instead of the reply it carries. Left
+with the resolution it decides, or a `fix_required` one with the fix coder it sends: a run read without
+either reaches the next pass as a stalled review instead of the reply it carries. Left
 unfenced: an issue's worktree paths and its coder claim (deterministic, or guarded on `pending`), the
 step's learned timeout (evidence meant to outlive a Retry), and writes to a pass's own runs. A level's
 worktrees are removed only after its checkpoint (a claim batch's after it settles, where `dag-reset.ts`
