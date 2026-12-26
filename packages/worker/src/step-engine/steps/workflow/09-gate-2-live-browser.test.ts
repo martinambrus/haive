@@ -365,6 +365,13 @@ describe('gate-2 live browser bring-up', () => {
     ],
     [
       'mcp',
+      'the live router after the port moved at both verification and Gate 2',
+      'https://app.ddev.site:51111/orders?x=1',
+      'https://app.ddev.site:52222/orders?x=1',
+      'https://app.ddev.site:60222/orders?x=1',
+    ],
+    [
+      'mcp',
       'the address 08a recorded, not the one typed',
       'https://app.ddev.site:5173/x',
       'https://app.ddev.site:51111/tested',

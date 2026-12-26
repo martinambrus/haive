@@ -86,7 +86,7 @@ import { resolveTaskDirectAccess } from '../../../sandbox/_browser-access.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { resolveScreenshotRoot, SCREENSHOT_MANIFEST_NAME } from './_screenshots.js';
 import type { FileCoverage } from './_impl-changes.js';
-import type { BrowserRuntimeInfo } from './_browser-runtime.js';
+import { browserSetupUrls, liveAppUrl } from './_browser-runtime.js';
 import { fenceSafe, fencedAgentBlock } from '../_untrusted-repo.js';
 import { loadTaskSimilarSites, similarSitesRow, type GateSimilarSite } from './_similar-sites.js';
 import {
@@ -525,36 +525,6 @@ function parseProbeErrors(raw: string | undefined): {
   return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
 }
 
-/** The page 08a recorded, at the address the runner serves it on now. The DDEV router's port
- *  can move with the browser access setting, and the app runner's browser uses its internal port.
- *  The address offered at setup moves, as does DDEV's portless localhost placeholder. */
-function liveAppUrl(
-  mode: 'ddev' | 'app-runner',
-  live: string | null,
-  recorded: string | null | undefined,
-  published: string | null | undefined,
-): string | null {
-  if (!live) return recorded || null;
-  if (!recorded) return live;
-  try {
-    const then = new URL(recorded);
-    const now = new URL(live);
-    // DDEV has always treated portless localhost as the project. On the app runner
-    // it is a placeholder only if setup had no address to offer.
-    const placeholder =
-      mode === 'ddev'
-        ? then.hostname === 'localhost' && then.port === ''
-        : !published && then.origin === 'http://localhost';
-    const atRouter = placeholder || (published && then.origin === new URL(published).origin);
-    if (!atRouter) return recorded;
-    const page = `${then.pathname}${then.search}${then.hash}`;
-    // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
-    return page === '/' ? live : new URL(`${now.origin}${page}`).href;
-  } catch {
-    return live;
-  }
-}
-
 function smokeExcerpt(excerpt: string): string {
   const cut = headWithNote(excerpt, 1200, 'response excerpt');
   return cut ? `${cut.head}\n${cut.note}` : excerpt;
@@ -872,11 +842,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         // The page comes from the browser session that produced it, the address from the
         // runner as it serves now.
         const recorded = typedUrl || pa?.appUrl;
-        // The address published then is the one the setup offered. With no setup step
-        // nobody could type an address, so the recorded one is it.
-        const published = browserSetup
-          ? (browserSetup.detect as BrowserRuntimeInfo | null)?.appUrl
-          : recorded;
+        const setupUrls = browserSetupUrls(browserSetup);
         // Select the runtime the same way 08a does — by `.ddev` presence, not
         // the template's containerTool — so an add-DDEV task (template non-DDEV
         // but the implementation added `.ddev`) brings up the DDEV runner here
@@ -891,7 +857,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // navigate below so the human's first paint is already the right size.
           await restoreRunnerBrowserWindow(ctx.taskId);
           const appUrl =
-            liveAppUrl('ddev', await ddevPrimaryUrl(handle), recorded, published) ??
+            liveAppUrl('ddev', await ddevPrimaryUrl(handle), recorded, setupUrls) ??
             'http://localhost';
           // http, not https: this URL is opened in the runner's own Chromium, which keeps a
           // trust store separate from the system one curl uses, and an interstitial would
@@ -926,7 +892,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);
             const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
-            const appUrl = liveAppUrl('app-runner', live, recorded, published) ?? live;
+            const appUrl = liveAppUrl('app-runner', live, recorded, setupUrls) ?? live;
             liveBrowser = { available: true, appUrl };
             const nav = await appRunnerExec(
               handle,
