@@ -301,12 +301,7 @@ describe('image build state on the providers list', () => {
     expect(isDisabled(menuButton(ready.tree(), /^log in$/i))).toBe(false);
   });
 
-  it.each([
-    ['codex', 'api_key'],
-    ['codex', 'subscription'],
-    ['claude-code', 'api_key'],
-    ['claude-code', 'subscription'],
-  ] as const)('handles a %s unknown error for %s on the list', async (name, authMode) => {
+  async function failedTest(name: string, authMode: string, authStatus: string, error: string) {
     fakeDocument();
     const row = {
       ...provider(),
@@ -325,19 +320,38 @@ describe('image build state on the providers list', () => {
     });
     h.probe.mockResolvedValue({
       ok: false,
-      cli: { ok: false, authStatus: 'unknown_error', error: 'HTTP 502 Bad Gateway' },
+      cli: { ok: false, authStatus, error },
     });
     const view = await mount();
     fire.click(menuButton(view.tree(), /^test$/i));
     await vi.advanceTimersByTimeAsync(0);
     view.draw();
+    return view.tree();
+  }
+
+  it.each(['auth_expired', 'auth_denied', 'timeout', 'unknown', 'rate_limited', 'network_error'])(
+    'keeps the API-key failure visible on the list for %s',
+    async (status) => {
+      const tree = await failedTest('codex', 'api_key', status, 'Probe failed');
+      expect(inlineLogin(tree)).toHaveLength(0);
+      expect(textOf(tree)).toContain('Probe failed');
+    },
+  );
+
+  it.each([
+    ['codex', 'api_key'],
+    ['codex', 'subscription'],
+    ['claude-code', 'api_key'],
+    ['claude-code', 'subscription'],
+  ] as const)('handles a %s unknown error for %s on the list', async (name, authMode) => {
+    const tree = await failedTest(name, authMode, 'unknown_error', 'HTTP 502 Bad Gateway');
     if (authMode === 'subscription') {
-      expect(inlineLogin(view.tree())).toHaveLength(1);
+      expect(inlineLogin(tree)).toHaveLength(1);
       return;
     }
-    expect(inlineLogin(view.tree())).toHaveLength(0);
-    expect(textOf(view.tree())).toContain('HTTP 502 Bad Gateway');
-    expect(textOf(view.tree())).not.toContain('Not logged in');
+    expect(inlineLogin(tree)).toHaveLength(0);
+    expect(textOf(tree)).toContain('HTTP 502 Bad Gateway');
+    expect(textOf(tree)).not.toContain('Not logged in');
   });
 
   it('P9 gates the inline Log in of a test result the same way', async () => {

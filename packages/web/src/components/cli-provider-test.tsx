@@ -196,8 +196,7 @@ function PathResultRow({
   const loginPrompt =
     !res.ok &&
     res.authStatus &&
-    // Keep an API-key gateway's refusal visible when the probe cannot classify it.
-    !(authMode === 'api_key' && res.authStatus === 'unknown_error') &&
+    authMode !== 'api_key' &&
     CLI_LOGIN_PROVIDERS.includes(providerName) &&
     LOGIN_RECOVERABLE.includes(res.authStatus);
   return (

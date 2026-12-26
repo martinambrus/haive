@@ -64,6 +64,23 @@ it('T1 gates the Log in inside a test result as well', async () => {
   expect(logins.every(isDisabled)).toBe(true);
 });
 
+it.each(['auth_expired', 'auth_denied', 'timeout', 'unknown', 'rate_limited', 'network_error'])(
+  'keeps the API-key failure visible on the card for %s',
+  async (authStatus) => {
+    h.probe.mockResolvedValue({
+      ok: false,
+      targetMode: 'cli',
+      cli: { ok: false, authStatus, error: 'Probe failed' },
+    });
+    const view = card(null, 'api_key');
+    fire.click(buttons(view.tree(), /^test connection$/i)[0]!);
+    await vi.advanceTimersByTimeAsync(0);
+    view.draw();
+    expect(textOf(view.tree())).not.toContain('Not logged in');
+    expect(textOf(view.tree())).toContain('Probe failed');
+  },
+);
+
 it.each([
   ['codex', 'api_key'],
   ['codex', 'subscription'],
