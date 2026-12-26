@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { runConfigStep } from './06-run-config.js';
+import { preAnswerDefaults, runConfigStep } from './06-run-config.js';
 
 // The run-config form is pure given `detected`, so it can be exercised directly.
 // These lock the path-aware gating: browser fields are dead UI when 08a is filtered
@@ -85,5 +85,22 @@ describe('06-run-config declared verify commands', () => {
   it('shows nothing when none is declared, and for a payload without the field', () => {
     expect(note(detected({}))).toBeUndefined();
     expect(note(detected({ verifyCommands: {} }))).toBeUndefined();
+  });
+});
+
+describe('06-run-config defaults from saved answers', () => {
+  it("offers the browser mode the person chose at 08a, not the verify step's copy", () => {
+    // 08a-browser-setup saves the person's choice; verify keeps 06's earlier value (T1010).
+    const defaults = preAnswerDefaults({
+      '08a-browser-setup': { mode: 'skip' },
+      '08a-browser-verify': { mode: 'mcp' },
+    });
+    expect(defaults.browserMode).toBe('skip');
+  });
+
+  it('falls back to the verify mode when setup saved none', () => {
+    expect(preAnswerDefaults({ '08a-browser-verify': { mode: 'interactive' } }).browserMode).toBe(
+      'interactive',
+    );
   });
 });
