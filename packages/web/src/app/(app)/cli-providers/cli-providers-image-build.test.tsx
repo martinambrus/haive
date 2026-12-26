@@ -301,36 +301,44 @@ describe('image build state on the providers list', () => {
     expect(isDisabled(menuButton(ready.tree(), /^log in$/i))).toBe(false);
   });
 
-  it.each(['api_key', 'subscription'] as const)(
-    'handles a codex unknown error for %s on the list',
-    async (authMode) => {
-      fakeDocument();
-      const row = {
-        ...provider(),
-        authMode,
-        envVars: authMode === 'api_key' ? { OPENAI_BASE_URL: 'https://gateway.test' } : {},
-      };
-      h.get.mockImplementation(async (path: string) => {
-        if (path === '/cli-providers') return { providers: [row] };
-        if (path === '/cli-providers/catalog') return catalog;
-        return { snapshots: [] };
-      });
-      h.probe.mockResolvedValue({
-        ok: false,
-        cli: { ok: false, authStatus: 'unknown_error', error: 'HTTP 502 Bad Gateway' },
-      });
-      const view = await mount();
-      fire.click(menuButton(view.tree(), /^test$/i));
-      await vi.advanceTimersByTimeAsync(0);
-      view.draw();
-      if (authMode === 'subscription') {
-        expect(inlineLogin(view.tree())).toHaveLength(1);
-        return;
-      }
-      expect(textOf(view.tree())).toContain('HTTP 502 Bad Gateway');
-      expect(textOf(view.tree())).not.toContain('Not logged in');
-    },
-  );
+  it.each([
+    ['codex', 'api_key'],
+    ['codex', 'subscription'],
+    ['claude-code', 'api_key'],
+    ['claude-code', 'subscription'],
+  ] as const)('handles a %s unknown error for %s on the list', async (name, authMode) => {
+    fakeDocument();
+    const row = {
+      ...provider(),
+      name,
+      label: name,
+      authMode,
+      envVars:
+        name === 'codex' && authMode === 'api_key'
+          ? { OPENAI_BASE_URL: 'https://gateway.test' }
+          : {},
+    };
+    h.get.mockImplementation(async (path: string) => {
+      if (path === '/cli-providers') return { providers: [row] };
+      if (path === '/cli-providers/catalog') return catalog;
+      return { snapshots: [] };
+    });
+    h.probe.mockResolvedValue({
+      ok: false,
+      cli: { ok: false, authStatus: 'unknown_error', error: 'HTTP 502 Bad Gateway' },
+    });
+    const view = await mount();
+    fire.click(menuButton(view.tree(), /^test$/i));
+    await vi.advanceTimersByTimeAsync(0);
+    view.draw();
+    if (authMode === 'subscription') {
+      expect(inlineLogin(view.tree())).toHaveLength(1);
+      return;
+    }
+    expect(inlineLogin(view.tree())).toHaveLength(0);
+    expect(textOf(view.tree())).toContain('HTTP 502 Bad Gateway');
+    expect(textOf(view.tree())).not.toContain('Not logged in');
+  });
 
   it('P9 gates the inline Log in of a test result the same way', async () => {
     fakeDocument();
