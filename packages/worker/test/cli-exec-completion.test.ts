@@ -12,6 +12,9 @@ import { envelopeEncrypt, secretsService, type CliExecJobPayload } from '@haive/
 
 const stubs = vi.hoisted(() => ({
   ensure: vi.fn(),
+  presence: vi.fn(),
+  classify: vi.fn(),
+  restore: vi.fn(),
   scoreHouseRules: vi.fn((..._args: unknown[]): Promise<void> | undefined => undefined),
   executeByKind: vi.fn(),
   boundaryError: null as Error | null,
@@ -25,8 +28,17 @@ const stubs = vi.hoisted(() => ({
 
 vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', async (original) => ({
   ...(await original<object>()),
-  classifyRuntime: async () => ({ mode: 'ddev', repoSubpath: 'user/repo' }),
+  classifyRuntime: stubs.classify,
   ensureDdevWithProgress: stubs.ensure,
+}));
+
+vi.mock('../src/sandbox/runner-probe.js', async (original) => ({
+  ...(await original<object>()),
+  requireRunnerPresence: stubs.presence,
+}));
+vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
+  ...(await original<object>()),
+  restoreExistingDdevDatabase: stubs.restore,
 }));
 
 vi.mock('../src/repo/scratch-workspace.js', async (original) => ({
@@ -129,6 +141,7 @@ function fakeDb(opts: {
   budgetRefusedBeforeStart?: boolean;
   wonDuringWait?: 'started_at' | 'ended_at' | 'superseded_at';
   owed?: string | null;
+  noRepo?: boolean;
   finalized?: boolean;
   started?: boolean;
   /** The task returned with each read of the run. */
@@ -163,7 +176,9 @@ function fakeDb(opts: {
             ? undefined
             : { payload: { snapshot: opts.owed, restored: false } },
       },
-      tasks: { findFirst: async () => ({ status: 'running', repositoryId: 'repo' }) },
+      tasks: {
+        findFirst: async () => ({ status: 'running', repositoryId: opts.noRepo ? null : 'repo' }),
+      },
       repositories: { findFirst: async () => ({ storagePath: BOUNDARY_ANCHOR }) },
       cliProviderSecrets: {
         findMany: async () => {
@@ -254,6 +269,9 @@ const miningWrites = (writes: Write[]) =>
 beforeEach(() => {
   stubs.boundaryError = null;
   stubs.ensure.mockReset();
+  stubs.presence.mockReset().mockResolvedValue({ state: 'present', running: true });
+  stubs.classify.mockReset().mockResolvedValue({ mode: 'ddev', repoSubpath: 'user/repo' });
+  stubs.restore.mockReset();
   stubs.executeByKind.mockReset();
   stubs.resumeStepIfLinked.mockReset();
   stubs.markCliParkBegin.mockClear();
@@ -971,6 +989,60 @@ describe('runner replacement before CLI execution', () => {
     "The task's runtime was being replaced and did not become ready. Retry the step when the runtime is ready.";
 
   it.each([
+    ['failed cold boot', false, 'ddev', false],
+    ['non-DDEV task', false, 'none', false],
+    ['no repository', true, 'none', false],
+    ['stopped runner', false, 'ddev', true],
+  ] as const)(
+    'leaves the restore for the next ensure with no running runner (%s)',
+    async (_why, noRepo, mode, stopped) => {
+      const { db } = fakeDb({ owed: 'saved', noRepo });
+      stubs.classify.mockResolvedValue({ mode, repoSubpath: 'user/repo' });
+      stubs.presence.mockResolvedValue(
+        stopped ? { state: 'present', running: false } : { state: 'absent' },
+      );
+      stubs.executeByKind.mockResolvedValue(ok);
+      await handleCliExecJob(db, base);
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(stubs.ensure).not.toHaveBeenCalled();
+      expect(stubs.restore).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['recap', recap, 'running'],
+    ['no tools', { ...base, toolProfile: 'none' }, 'running'],
+    ['completed task', base, 'completed'],
+    ['cancelled task', base, 'cancelled'],
+  ] as const)('skips runtime admission for a %s', async (_why, payload, status) => {
+    const { db } = fakeDb({ owed: 'saved', task: { status, deadAt: null } });
+    stubs.executeByKind.mockResolvedValue(ok);
+    const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+    try {
+      await handleCliExecJob(db, payload);
+      expect(busy).not.toHaveBeenCalled();
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(stubs.presence).not.toHaveBeenCalled();
+      expect(stubs.ensure).not.toHaveBeenCalled();
+    } finally {
+      busy.mockRestore();
+    }
+  });
+
+  it.each(['no repository', 'not DDEV', 'unknown presence'])(
+    'protects a possible live database with %s',
+    async (why) => {
+      const { db, writes } = fakeDb({ owed: 'saved', noRepo: why === 'no repository' });
+      if (why === 'not DDEV') stubs.classify.mockResolvedValue({ mode: 'none' });
+      if (why === 'unknown presence') stubs.presence.mockRejectedValue(new Error('probe failed'));
+      await handleCliExecJob(db, base);
+      expect(stubs.restore).not.toHaveBeenCalled();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      expect(runWrites(writes).at(-1)?.set.errorMessage).toMatch(/Rebuild DDEV.*import a database/);
+    },
+  );
+
+  it.each([
     ['surviving partial database', 'snapshot'],
     ['step restarted a runner with an unnamed obligation', null],
     ['restore throws again after restart', 'broken'],
@@ -978,25 +1050,27 @@ describe('runner replacement before CLI execution', () => {
     const { db, writes } = fakeDb({ owed });
     const job = { id: 'boot', moveToDelayed: vi.fn(), attemptsMade: 0, opts: { attempts: 2 } };
     stubs.executeByKind.mockResolvedValue(ok);
-    if (owed === 'broken') stubs.ensure.mockRejectedValueOnce(new Error('restore failed'));
+    if (owed === 'broken') stubs.restore.mockRejectedValueOnce(new Error('restore failed'));
     await handleCliExecJob(db, base, undefined, { job, token: 'tok' });
     expect(stubs.executeByKind).not.toHaveBeenCalled();
-    expect(stubs.ensure).toHaveBeenCalledOnce();
+    expect(stubs.restore).toHaveBeenCalledOnce();
     expect(job.moveToDelayed).not.toHaveBeenCalled();
     expect(runWrites(writes)).toMatchObject([
       {
         set: {
           exitCode: -1,
           endedAt: expect.any(Date),
-          errorMessage: expect.stringMatching(/^The task's runtime was being replaced.*restore/i),
+          errorMessage: expect.stringMatching(
+            /^The task's runtime was being replaced .*Rebuild DDEV.*import a database/i,
+          ),
         },
       },
     ]);
-    expect(runWrites(writes)[0]!.set).not.toHaveProperty('startedAt');
+    expect(runWrites(writes).at(-1)!.set).not.toHaveProperty('startedAt');
     expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(
       base,
       false,
-      runWrites(writes)[0]!.set.errorMessage,
+      runWrites(writes).at(-1)!.set.errorMessage,
     );
   });
 
@@ -1005,31 +1079,28 @@ describe('runner replacement before CLI execution', () => {
     async (owed) => {
       const opts: { owed?: string | null } = { owed };
       const { db, writes } = fakeDb(opts);
-      stubs.ensure.mockImplementationOnce(async () => {
+      stubs.restore.mockImplementationOnce(async () => {
         expect(runners.taskRunnerBusy(base.taskId)).toBe(true);
-        expect(runWrites(writes)).toEqual([]);
+        expect(runWrites(writes).some((w) => w.set.startedAt)).toBe(false);
         delete opts.owed;
       });
       stubs.executeByKind.mockResolvedValue(ok);
       await handleCliExecJob(db, base);
-      expect(stubs.ensure).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ taskId: base.taskId }),
-        'user/repo',
-      );
+      expect(stubs.restore).toHaveBeenCalledExactlyOnceWith(base.taskId, 'user/repo');
       expect(stubs.executeByKind).toHaveBeenCalledOnce();
-      expect(runWrites(writes)[0]!.set.startedAt).toBeInstanceOf(Date);
+      expect(runWrites(writes).some((w) => w.set.startedAt instanceof Date)).toBe(true);
     },
   );
 
   it('honours a Stop while this pickup restores the database', async () => {
     const opts = { owed: 'saved' as string | undefined, finalized: false };
     const { db, writes } = fakeDb(opts);
-    stubs.ensure.mockImplementationOnce(async () => {
+    stubs.restore.mockImplementationOnce(async () => {
       opts.owed = undefined;
       opts.finalized = true;
     });
     await handleCliExecJob(db, base);
-    expect(stubs.ensure).toHaveBeenCalledOnce();
+    expect(stubs.restore).toHaveBeenCalledOnce();
     expect(stubs.executeByKind).not.toHaveBeenCalled();
     expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
     expect(writes).toEqual([]);

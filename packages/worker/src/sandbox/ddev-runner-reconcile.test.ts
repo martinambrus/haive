@@ -82,6 +82,7 @@ import {
   ddevHoldsUnrestoredWork,
   ensureDdevStarted,
   retireDdevRunner,
+  restoreExistingDdevDatabase,
 } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
@@ -469,6 +470,32 @@ it('takes no snapshot of an empty database that was never restored, and replaces
   expect(saves()).toEqual([]);
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
 });
+
+it('does not waive an owed restore at CLI pickup when the project omits the database', async () => {
+  h.owed = 'saved';
+  counting('0');
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) =>
+    args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+  );
+  await restoreExistingDdevDatabase(task, subpath);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(ran('ddev snapshot restore')).toBe(false);
+});
+
+it.each(['0', '3', null])(
+  'CLI recovery only restores a confirmed empty database (%s tables)',
+  async (tables) => {
+    h.owed = 'saved';
+    counting(tables);
+    await restoreExistingDdevDatabase(task, subpath);
+    expect(ran('ddev snapshot restore saved')).toBe(tables === '0');
+    expect(h.settle).toHaveBeenCalledTimes(tables === '0' ? 1 : 0);
+    expect(ran('ddev start')).toBe(false);
+    expect(verbs()).not.toContain('run');
+    expect(verbs()).not.toContain('rm');
+  },
+);
 
 // A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
 it.each([

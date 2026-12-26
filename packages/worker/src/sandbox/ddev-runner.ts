@@ -101,6 +101,7 @@ import {
   taskRunnerBusy,
   whileRunnerBusy,
   withRunnersFenced,
+  withRunnerReplacement,
   type RemovalGuard,
 } from './runner-activity.js';
 import { hasLiveCliInvocation } from '../orchestrator/pause.js';
@@ -2908,6 +2909,15 @@ export async function restoreLatestSnapshot(
       await settleDatabaseRestore(db, taskId);
     return;
   }
+  await restoreDatabaseSnapshot(handle, taskId, requested);
+}
+
+async function restoreDatabaseSnapshot(
+  handle: DdevRunnerHandle,
+  taskId: string,
+  requested?: string | null,
+): Promise<void> {
+  const db = getDb();
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
   // An owed restore comes first: a snapshot taken since may hold the empty database it left.
   const wanted = requested ?? (await owedDatabaseRestore(db, taskId));
@@ -2967,6 +2977,39 @@ export async function ddevHoldsUnrestoredWork(
   if (!(await explicitlyOmitsDatabase(handle))) return true;
   await settleDatabaseRestore(db, taskId);
   return false;
+}
+
+// Acquire the boot turn before fencing commands. Otherwise a simultaneous ensure could
+// wait on our fence while we wait for its boot, or two pickups could both see zero tables.
+export function withDdevRestoreFence(
+  taskId: string,
+  run: () => Promise<boolean>,
+): Promise<boolean> {
+  return ddevBoots.exclusive(taskId, () =>
+    withRunnerReplacement(taskId, () => {
+      beginRunnerReplacement(taskId);
+      return run();
+    }),
+  );
+}
+
+/** CLI admission may repair the existing database, never replace or start a runner. */
+export function restoreExistingDdevDatabase(taskId: string, repoSubpath: string): Promise<void> {
+  return withSubpathInteractiveCheckout(repoSubpath, async () => {
+    const handle = runnerHandleForTask(taskId, repoSubpath);
+    if (
+      (await runnerSubpathVerdict(handle.container, repoSubpath)) !== 'match' ||
+      !(await runnerCheckoutMatches(handle.container, repoSubpath, { onUnknown: 'retry' }))
+    )
+      return;
+    // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
+    // needs a settled event even when the configuration changed after the interruption.
+    if (
+      (await countDdevTablesUnknownEngine(handle)) === 0 &&
+      !(await explicitlyOmitsDatabase(handle))
+    )
+      await restoreDatabaseSnapshot(handle, taskId);
+  });
 }
 
 /** Restores into a database that has no tables, as a warm start does. One with tables may hold
