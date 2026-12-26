@@ -1824,11 +1824,11 @@ type AgentMiningResolved =
 // A refused wave has no review to fold. Only consult the linked runs when every
 // unconsumed row failed, since a started agent can quote the same headline.
 async function refusedMiningWave(db: Database, rows: MiningRow[]) {
-  const wave = new Map<string, string>();
+  const wave = new Map<string, MiningRow>();
   for (const row of rows) {
     if (row.consumedAt != null) continue;
     if (row.status !== 'failed' || !row.cliInvocationId) return null;
-    wave.set(row.cliInvocationId, row.agentId);
+    wave.set(row.cliInvocationId, row);
   }
   if (!wave.size) return null;
 
@@ -1847,10 +1847,12 @@ async function refusedMiningWave(db: Database, rows: MiningRow[]) {
   if (runs.length !== wave.size) return null;
   let first = null;
   for (const run of runs) {
-    const agentId = wave.get(run.id);
+    const row = wave.get(run.id);
     const errorMessage = runnerAdmissionFailure(run);
-    if (!agentId || !errorMessage) return null;
-    first ??= { agentId, errorMessage };
+    // An unsent re-run can replace the row's failure but keep the old link.
+    // recordCliFailure writes the same message to both rows at admission.
+    if (!row?.agentId || !errorMessage || row.errorMessage !== errorMessage) return null;
+    first ??= { agentId: row.agentId, errorMessage };
   }
   return first;
 }

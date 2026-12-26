@@ -1762,6 +1762,23 @@ describe('mining runner admission', () => {
     expect(enqueued).toHaveLength(0);
   });
 
+  it('degrades a re-run with no provider despite a stale admission refusal', async () => {
+    const state = refusedWave();
+    state.persistMiningRows = true;
+    const agent = state.miningRows[1]!;
+    agent.userRetryRequestedAt = new Date();
+    const calls: StepApplyArgs[] = [];
+    const result = await run(makeMockDb(state), noRetryMiningStep(calls), [], []);
+
+    expect(agent.errorMessage).toContain('no cli provider available');
+    expect(agent.cliInvocationId).toBe(state.invocationRows![1]!.id);
+    expect(result.status).toBe('done');
+    expect(calls[0]!.agentMiningResults?.find((r) => r.agentId === agent.agentId)).toMatchObject({
+      status: 'failed',
+      errorMessage: agent.errorMessage,
+    });
+  });
+
   it.each(['started', 'missing', 'superseded', 'consumed'])(
     'keeps degradation when a refusal is unproven or already folded (%s)',
     async (kind) => {
