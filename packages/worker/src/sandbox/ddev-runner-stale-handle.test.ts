@@ -15,6 +15,8 @@ vi.mock('node:child_process', async () => {
 });
 
 import {
+  DDEV_STREAM_BUFFER_LIMIT,
+  createDdevStreamTail,
   ddevExec,
   ddevFailureMessage,
   ddevRegisteredProjectName,
@@ -68,23 +70,20 @@ it.each(['stream', 'buffer'] as const)(
   },
 );
 
-it('withholds a private key body that arrives after the stream buffer cut its header', async () => {
+it('withholds a private key body that arrives after the stream buffer cut its header', () => {
+  expect(DDEV_STREAM_BUFFER_LIMIT).toBe(200_000);
   const kind = 'OPENSSH ' + 'PRIVATE';
   const body = Array.from({ length: 4 }, () => randomBytes(48).toString('base64'));
-  const stdout =
-    'z'.repeat(199_990) +
-    '\n-----BEGIN ' +
-    kind +
-    ' KEY-----\n' +
-    body.join('\n') +
-    '\n-----END ' +
-    kind +
-    ' KEY-----\nlast line\n';
-  mock.run.mockResolvedValue({ stdout: '', stderr: '' });
-  streamExit(1, stdout);
-  const result = await ddevExec(handle, 'logs', { onLine: () => {} });
-  for (const line of body) expect(result.output.includes(line.slice(0, 24))).toBe(false);
-  expect(result.output).toContain('last line');
+  const tail = createDdevStreamTail(100);
+  tail.push('z'.repeat(90));
+  tail.push('-----BEGIN ' + kind + ' KEY-----');
+  for (const line of body) tail.push(line);
+  tail.push('-----END ' + kind + ' KEY-----');
+  tail.push('after the key');
+  const output = tail.finish('last line');
+  for (const line of body) expect(output.includes(line.slice(0, 24))).toBe(false);
+  expect(output).toContain('after the key');
+  expect(output).toContain('last line');
 });
 
 it('keeps structured describe fields readable for internal probes', async () => {

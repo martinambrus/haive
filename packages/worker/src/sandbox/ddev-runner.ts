@@ -1261,6 +1261,41 @@ function openPrivateKeyEnd(line: string, open: string | undefined): string | und
   return text.includes(end, header.index) ? undefined : end;
 }
 
+/** Streamed output kept before it is redacted and cut to the tail. */
+export const DDEV_STREAM_BUFFER_LIMIT = 200_000;
+
+/** Collects a streamed command's lines into a bounded, redacted tail. The buffer is
+ *  compacted only at line boundaries, since a chunk can split a credential. A cut that
+ *  lands inside a private key drops its header, so the next scan could not tell the
+ *  body from ordinary output: the open key is carried across the cut. */
+export function createDdevStreamTail(limit = DDEV_STREAM_BUFFER_LIMIT): {
+  push(line: string): void;
+  finish(rest: string, extra?: string): string;
+} {
+  let buf = '';
+  let keyEnd: string | undefined;
+  let cutInKey = false;
+  const kept = (line: string): string => {
+    const inKey = cutInKey && keyEnd !== undefined;
+    keyEnd = openPrivateKeyEnd(line, keyEnd);
+    if (keyEnd === undefined) cutInKey = false;
+    return inKey ? CREDENTIAL_WITHHELD : line;
+  };
+  return {
+    push(line) {
+      buf += kept(line) + '\n';
+      if (buf.length > limit) {
+        buf = ddevOutputTail(buf);
+        cutInKey = keyEnd !== undefined;
+      }
+    },
+    finish(rest, extra) {
+      if (rest) buf += kept(rest);
+      return ddevOutputTail(extra === undefined ? buf : `${buf}\n${extra}`);
+    },
+  };
+}
+
 // A password in dbinfo can cause redaction to withhold the entire JSON
 // line. Preserve the fields the status and URL probes read in that case.
 function describeTail(output: string): string {
@@ -3932,18 +3967,8 @@ async function runnerShellStreamingOnce(
       child.kill('SIGKILL');
     });
     if (input && child.stdin) input.pipe(child.stdin);
-    let buf = '';
+    const tail = createDdevStreamTail();
     let lineBuf = '';
-    // A cut that lands inside a private key drops its header, so the next scan
-    // could not tell the body from ordinary output. Carry the open key across it.
-    let keyEnd: string | undefined;
-    let cutInKey = false;
-    const kept = (line: string): string => {
-      const inKey = cutInKey && keyEnd !== undefined;
-      keyEnd = openPrivateKeyEnd(line, keyEnd);
-      if (keyEnd === undefined) cutInKey = false;
-      return inKey ? CREDENTIAL_WITHHELD : line;
-    };
     const onData = (chunk: Buffer): void => {
       const s = chunk.toString('utf8');
       lineBuf += s;
@@ -3951,12 +3976,7 @@ async function runnerShellStreamingOnce(
       while ((nl = lineBuf.indexOf('\n')) >= 0) {
         const line = lineBuf.slice(0, nl);
         lineBuf = lineBuf.slice(nl + 1);
-        buf += kept(line) + '\n';
-        // Compact only at line boundaries. A chunk can split a credential.
-        if (buf.length > 200_000) {
-          buf = ddevOutputTail(buf);
-          cutInKey = keyEnd !== undefined;
-        }
+        tail.push(line);
         if (onLine && line.trim()) onLine(line);
       }
     };
@@ -3972,17 +3992,16 @@ async function runnerShellStreamingOnce(
     child.on('close', (code) => {
       clearTimeout(timer);
       input?.destroy();
-      if (lineBuf) buf += kept(lineBuf);
       if (onLine && lineBuf.trim()) onLine(lineBuf);
       resolve({
         exitCode: inputError ? 1 : (code ?? 1),
-        output: ddevOutputTail(inputError ? `${buf}\n${safeErrorMessage(inputError)}` : buf),
+        output: tail.finish(lineBuf, inputError ? safeErrorMessage(inputError) : undefined),
       });
     });
     child.on('error', () => {
       clearTimeout(timer);
       input?.destroy();
-      resolve({ exitCode: 1, output: ddevOutputTail(buf + (lineBuf ? kept(lineBuf) : '')) });
+      resolve({ exitCode: 1, output: tail.finish(lineBuf) });
     });
   });
 }
