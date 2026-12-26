@@ -1645,7 +1645,7 @@ A registry module (`@haive-module/<id>`) with a web part installs under `node_mo
 
 ### T996 · FNF[runner-admission-leftovers] · Runner admission refusals: leftovers outside the DDEV restore
 
-status: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 part A driver and reviews (PR 1775) · kind: fix bundle · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:21Z · last: 2026-12-26T14:21Z · (driving on branch `fix/t996-admission-leftovers`) · was: open · filed: 2026-12-26T14:10Z by TASKS_02@ACTIVIT21 · found: T986 part A driver and reviews (PR 1775) · kind: fix bundle · priority: P3 · PRE-EXISTING
 
 1. Consequential: a mining fan-out whose agents were ALL refused at runner admission can finish as an incomplete review rather than failing the step (`packages/worker/src/step-engine/step-runner.ts` ~:2031-2044). Fix direction: when no mining agent started because admission refused every one, fail the step, or park it with the admission reason, instead of finishing with zero results.
 2. Minor: boot clears browser RAM surcharges, although the durable runners they belong to survive the restart (`packages/worker/src/index.ts` ~:143-149, `sandbox/cli-container-reaper.ts` ~:74-84). The capacity accounting then under-counts until the runners are retired.
