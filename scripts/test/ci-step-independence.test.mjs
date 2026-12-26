@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { GATED_BUDGET, minimumLimits } from '../lib/ci-gated-budget.mjs';
+import { GATED_BUDGET, gatedFile, minimumLimits, planShards } from '../lib/ci-gated-budget.mjs';
 import { readWorkflow } from './workflow.mjs';
 import { shellSource, swallowedFailure } from './shell-source.mjs';
 
@@ -59,7 +59,7 @@ const JOBS = [
     allStepsBounded: true,
     prerequisite: 'migrate',
     bounded: true,
-    // MEASURED 2026-11-12: 1423 s for 143 rows (main: 1222 s for 134), so 10 s/row;
+    // MEASURED 2026-11-12: 1423 s for 143 rows (main: 1222 s for 134), so 10 s per ordinary row;
     // 120 s allows duplicate setup and module builds.
     // A new row needs no edit to the limits in ci.yml until the list outgrows them; the failure then names
     // the limits that hold the list plus rowHeadroom more rows, and the 2x ceiling bounds rowHeadroom.
@@ -110,12 +110,13 @@ const WHOLE_MINUTES = /^[1-9]\d*$/;
 // The rows of the GATED list of a check that holds one, or null.
 const gatedRows = (check) => {
   const list = /<<'GATED'\n([\s\S]+?)\nGATED(?:\n|$)/.exec(check.run ?? '')?.[1];
-  return list === undefined ? null : list.split('\n').filter(Boolean).length;
+  return list === undefined ? null : list.split('\n').filter(Boolean);
 };
 
 // What a green run of the job is modelled to take: everything outside the gated step, plus
-// secondsPerRow for each row of the list that step loops over.
-function model(checks, { outsideGatedSeconds, secondsPerRow, shards = 1 }) {
+// the time of the heaviest shard.
+function model(checks, budget) {
+  const { outsideGatedSeconds, secondsPerRow } = budget;
   const gatedChecks = checks.filter((check) => gatedRows(check) !== null);
   assert.equal(
     gatedChecks.length,
@@ -123,13 +124,10 @@ function model(checks, { outsideGatedSeconds, secondsPerRow, shards = 1 }) {
     'the job has its assigned GATED list count',
   );
   const [gated] = gatedChecks;
-  const rows = gated ? Math.ceil(gatedRows(gated) / shards) : 0;
-  return {
-    gated,
-    rows,
-    gatedSeconds: rows * secondsPerRow,
-    greenSeconds: outsideGatedSeconds + rows * secondsPerRow,
-  };
+  const gatedSeconds = gated
+    ? Math.max(...planShards(gatedRows(gated).map(gatedFile), budget).seconds)
+    : 0;
+  return { gated, gatedSeconds, greenSeconds: outsideGatedSeconds + gatedSeconds };
 }
 
 const guard = ({ prerequisite, leg }) =>
@@ -268,15 +266,18 @@ function checkJob(job, spec, workflow = workflows[spec.file]) {
   }
   if (spec.budget) {
     const { outsideGatedSeconds, slowRunnerFactor, marginSeconds, rowHeadroom } = spec.budget;
-    const { gated, rows, gatedSeconds, greenSeconds } = model(checks, spec.budget);
+    const { gated, gatedSeconds, greenSeconds } = model(checks, spec.budget);
     let raise = '';
     if (gated) {
       assert.ok(
         Number.isInteger(rowHeadroom) && rowHeadroom >= 0,
         'gated budget rowHeadroom must be a non-negative integer',
       );
-      const { stepMinutes, jobMinutes } = minimumLimits(rows + rowHeadroom, spec.budget);
-      raise = `; raise the gated step's timeout-minutes to at least ${stepMinutes} and the job's to at least ${jobMinutes}, which hold these ${rows} rows and ${rowHeadroom} more`;
+      const { stepMinutes, jobMinutes } = minimumLimits(
+        gatedSeconds + rowHeadroom * spec.budget.secondsPerRow,
+        spec.budget,
+      );
+      raise = `; raise the gated step's timeout-minutes to at least ${stepMinutes} and the job's to at least ${jobMinutes}, which hold the heaviest shard and ${rowHeadroom} more rows`;
     }
     assert.match(
       job['timeout-minutes'] ?? '',
@@ -286,7 +287,7 @@ function checkJob(job, spec, workflow = workflows[spec.file]) {
     const limit = Number(job['timeout-minutes']) * 60;
     assert.ok(
       limit >= greenSeconds + marginSeconds,
-      `the job's limit of ${limit} s leaves ${limit - greenSeconds} s over a green run (${greenSeconds} s modelled for ${rows} gated rows), not the ${marginSeconds} s a slower runner needs${raise}`,
+      `the job's limit of ${limit} s leaves ${limit - greenSeconds} s over a green run (${greenSeconds} s modelled), not the ${marginSeconds} s a slower runner needs${raise}`,
     );
     assert.ok(
       limit <= 2 * greenSeconds,
@@ -315,8 +316,8 @@ function checkJob(job, spec, workflow = workflows[spec.file]) {
     );
     if (gated)
       assert.ok(
-        Number(gated['timeout-minutes']) >= minimumLimits(rows, spec.budget).stepMinutes,
-        `the gated step's limit of ${Number(gated['timeout-minutes']) * 60} s is under ${slowRunnerFactor} times the ${gatedSeconds} s its ${rows} rows are modelled to take, so a slower runner would end a green run${raise}`,
+        Number(gated['timeout-minutes']) >= minimumLimits(gatedSeconds, spec.budget).stepMinutes,
+        `the gated step's limit of ${Number(gated['timeout-minutes']) * 60} s is under ${slowRunnerFactor} times the ${gatedSeconds} s its rows are modelled to take, so a slower runner would end a green run${raise}`,
       );
   }
 }
@@ -694,14 +695,13 @@ const MUTANTS = [
   [
     'a GATED list that has outgrown the step limit',
     (job, last, spec) => {
-      const { gated, rows } = model(job.steps.slice(last + 1), spec.budget);
+      const { gated, gatedSeconds } = model(job.steps.slice(last + 1), spec.budget);
       const { secondsPerRow, slowRunnerFactor } = spec.budget;
-      const capacity = Math.floor(
-        (Number(gated['timeout-minutes']) * 60) / (slowRunnerFactor * secondsPerRow),
-      );
+      const capacity = (Number(gated['timeout-minutes']) * 60) / slowRunnerFactor;
+      const extra = Math.floor((capacity - gatedSeconds) / secondsPerRow) + 1;
       gated.run = gated.run.replace(
         /\nGATED(\n|$)/,
-        `${'\nx'.repeat((capacity + 1 - rows) * spec.budget.shards)}\nGATED$1`,
+        `${'\nx'.repeat(extra * spec.budget.shards)}\nGATED$1`,
       );
     },
     (spec) => spec.id === 'postgres-gated',
@@ -780,62 +780,51 @@ describe('crowding diagnostics', () => {
 describe('the limits the gated budget names', () => {
   const spec = JOBS.find((s) => s.id === 'postgres-gated');
   const live = workflows[spec.file].jobs[spec.id];
-  const { rows } = model(
+  const { gatedSeconds } = model(
     live.steps.slice(live.steps.findIndex((step) => step.id === spec.prerequisite) + 1),
     spec.budget,
   );
 
-  // The live job with exactly `count` GATED rows (rows past the live list are placeholders) and the
-  // given limits in minutes.
-  const withLimits = (count, stepMinutes, jobMinutes) => {
+  // The live job plus `extra` ordinary rows per leg. Each full round adds secondsPerRow
+  // to the heaviest leg once the loads differ by less than one ordinary row.
+  const { secondsPerRow, rowHeadroom } = spec.budget;
+  const secondsWith = (extra) => gatedSeconds + extra * secondsPerRow;
+  const withLimits = (extra, stepMinutes, jobMinutes) => {
     const clone = structuredClone(live);
     const gated = clone.steps.find((step) => gatedRows(step) !== null);
     gated.run = gated.run.replace(
-      /(<<'GATED'\n)([\s\S]+?)(\nGATED(?:\n|$))/,
-      (_, open, list, close) => {
-        const listed = list.split('\n');
-        return (
-          open +
-          Array.from({ length: count * spec.budget.shards }, (_, i) => listed[i] ?? 'x').join(
-            '\n',
-          ) +
-          close
-        );
-      },
+      /\nGATED(\n|$)/,
+      `${'\nx'.repeat(extra * spec.budget.shards)}\nGATED$1`,
     );
     gated['timeout-minutes'] = String(stepMinutes);
     clone['timeout-minutes'] = String(jobMinutes);
     return clone;
   };
 
-  // A list this short is the one where the job's margin over a green run, not the gated step's
-  // limit, sets the job's minimum; the other counts are the live list and longer ones.
-  const short = 100;
+  // At this load the job's margin over a green run sets the job's minimum.
+  const short = 100 * secondsPerRow;
   it('has a short list for which the job margin sets the job limit', () => {
-    const { outsideGatedSeconds, secondsPerRow, marginSeconds } = spec.budget;
+    const { outsideGatedSeconds, marginSeconds } = spec.budget;
     const { stepMinutes } = minimumLimits(short, spec.budget);
-    assert.ok(
-      outsideGatedSeconds + short * secondsPerRow + marginSeconds >
-        outsideGatedSeconds + stepMinutes * 60,
-    );
+    assert.ok(outsideGatedSeconds + short + marginSeconds > outsideGatedSeconds + stepMinutes * 60);
   });
 
   // The limits a failing pin names are those for the list plus rowHeadroom more rows, both in the
   // job margin pin and in the gated step pin. The limits are set here, so they do not move with ci.yml.
   it('names the limits for the list plus rowHeadroom more rows', () => {
-    const { outsideGatedSeconds, secondsPerRow, marginSeconds, rowHeadroom } = spec.budget;
-    const count = rows + 100;
-    const named = minimumLimits(count + rowHeadroom, spec.budget);
+    const { outsideGatedSeconds, marginSeconds } = spec.budget;
+    const extra = 100;
+    const named = minimumLimits(secondsWith(extra + rowHeadroom), spec.budget);
     const namedInMessage = new RegExp(
       `to at least ${named.stepMinutes} and the job's to at least ${named.jobMinutes}\\b`,
     );
     // A job limit under a green run plus the margin, with the step limit under it.
-    const job = Math.ceil((outsideGatedSeconds + count * secondsPerRow + marginSeconds) / 60) - 1;
-    assert.throws(() => checkJob(withLimits(count, job - 1, job), spec), namedInMessage);
+    const job = Math.ceil((outsideGatedSeconds + secondsWith(extra) + marginSeconds) / 60) - 1;
+    assert.throws(() => checkJob(withLimits(extra, job - 1, job), spec), namedInMessage);
     // A step limit under the modelled time, with a job limit that holds it.
-    const { stepMinutes } = minimumLimits(count, spec.budget);
+    const { stepMinutes } = minimumLimits(secondsWith(extra), spec.budget);
     assert.throws(
-      () => checkJob(withLimits(count, stepMinutes - 1, named.jobMinutes), spec),
+      () => checkJob(withLimits(extra, stepMinutes - 1, named.jobMinutes), spec),
       namedInMessage,
     );
   });
@@ -851,21 +840,21 @@ describe('the limits the gated budget names', () => {
   }
 
   it('has a rowHeadroom that the 2x ceiling allows for the list as it is', () => {
-    const { stepMinutes, jobMinutes } = minimumLimits(rows + spec.budget.rowHeadroom, spec.budget);
-    checkJob(withLimits(rows, stepMinutes, jobMinutes), spec);
+    const { stepMinutes, jobMinutes } = minimumLimits(secondsWith(rowHeadroom), spec.budget);
+    checkJob(withLimits(0, stepMinutes, jobMinutes), spec);
   });
 
-  for (const count of [short, rows, rows + 1, rows + 25, rows + 100, rows + 400]) {
-    const { stepMinutes, jobMinutes } = minimumLimits(count, spec.budget);
+  for (const extra of [0, 1, 25, 50, 100, 400]) {
+    const { stepMinutes, jobMinutes } = minimumLimits(secondsWith(extra), spec.budget);
 
-    it(`accepts the named limits for ${count} rows and rejects one minute less`, () => {
-      checkJob(withLimits(count, stepMinutes, jobMinutes), spec);
+    it(`accepts the named limits for ${extra} extra rows per leg and rejects one minute less`, () => {
+      checkJob(withLimits(extra, stepMinutes, jobMinutes), spec);
       assert.throws(
-        () => checkJob(withLimits(count, stepMinutes - 1, jobMinutes), spec),
+        () => checkJob(withLimits(extra, stepMinutes - 1, jobMinutes), spec),
         assert.AssertionError,
       );
       assert.throws(
-        () => checkJob(withLimits(count, stepMinutes, jobMinutes - 1), spec),
+        () => checkJob(withLimits(extra, stepMinutes, jobMinutes - 1), spec),
         assert.AssertionError,
       );
     });

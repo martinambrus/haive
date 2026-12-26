@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { API_BASE_URL } from '@/lib/api-client';
 import { useBrowserDirectAccess } from '@/lib/use-global-pause';
+import { useCopyUrl } from '@/lib/use-copy-url';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
 import { useTaskAccess } from '@/lib/use-task-access';
 
@@ -59,7 +60,7 @@ export function BrowserDirectPanel({
     persistId ? `task-ui:${taskId}:direct:${persistId}` : null,
     true,
   );
-  const [copied, setCopied] = useState<string | null>(null);
+  const { copied, copy } = useCopyUrl();
   const { state, value, message, progress, answeredUnder, retry, restart } = useTaskAccess({
     taskId,
     route: 'access-urls',
@@ -97,16 +98,6 @@ export function BrowserDirectPanel({
     if (autoCollapse && !prevAutoCollapse.current) setExpandedAuto(false);
     prevAutoCollapse.current = autoCollapse;
   }, [autoCollapse, setExpandedAuto]);
-
-  const copy = useCallback((url: string) => {
-    void navigator.clipboard?.writeText(url).then(
-      () => {
-        setCopied(url);
-        setTimeout(() => setCopied((c) => (c === url ? null : c)), 1500);
-      },
-      () => {},
-    );
-  }, []);
 
   const caHref = `${API_BASE_URL}/tasks/${taskId}/ddev-ca`;
   const hasTrustedHttps = urls.some((u) => u.kind === 'ddev-https' && u.trusted);

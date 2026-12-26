@@ -1768,7 +1768,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:09Z · last: 
 3. REGRESSION (new Test path in #1756), minor: the gateway Test error shows codex's stderr chatter (a deprecation warning, "Reading additional input from stdin") instead of the gateway's refusal, because it takes stderr before stdout (`packages/worker/src/cli-adapters/auth-probe.ts` ~:149).
 4. PRE-EXISTING, minor: codex 0.180.0 warns that `-c model_reasoning_effort` is deprecated in favour of `--effort` (`packages/worker/src/cli-adapters/codex.ts` ~:213). TASKS_01's T982 (#1763) touches effort resolution and leaves the flag; take this item only after #1763 merges.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+6)
 
 status: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
@@ -1781,11 +1781,14 @@ PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and ta
 
 Fix direction: one guard every remover calls before `rm -v` (owed restore, plus tables or an unknown count, means keep and surface Rebuild DDEV), and a table count over every user schema.
 
-### T987 · ci · Postgres-gated shard 2 runs at 70-80% of its 21-minute limit and times out on a slow runner
+Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the runner replacement fence PR 1755 adds:
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:21Z · last: 2026-12-26T09:49Z · (FIXED, in review as PR 1767: the heavy rows get measured costs and the legs are planned longest-first by the same planner the step calls, on four legs (three would model 1290 s against the 1260 s step); an empty selection fails the leg. Left open, low: the 900 s target term never decides the count; no control makes the planner fail; a leftover case in `ci-step-independence.test.mjs` ~:804. driven with /codex-sonnet; measured on PR 1760: shards 406, 839 and 444 s, the two heavy files both on shard 2 by round-robin) · was: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: PR 1758 and PR 1762 gated shard 2 timeouts, 2026-12-26 · kind: ci · priority: P3
-
-Measured from job logs on 2026-12-26: shard 2 of `Postgres-gated tests` took 839, 902, 936 and 1031 s on green runs, of a 1260 s limit. Two runs (PR 1758 at 06:28Z, PR 1762 at 09:00Z) took 1262 and 1263 s and were cancelled with no failing test. In both slow runs `worker test/benchmark-runtime-db.test.ts` took 486-487 s against 300-352 s on green runs, and `project-state-writer-postgres.test.ts` 185-186 s against 116-143 s. A rerun passes. Fix direction: give `benchmark-runtime-db` its own shard or rebalance the shard split by measured time, rather than raising the timeout; touch only the CI shard list (benchmark files stay TASKS_01's).
+5. REGRESSION of PR 1755, consequential: after a worker restart during a replacement, a requeued CLI run starts before the owed restore. The fence is in-process. Boot requeues active INVOKE jobs at once (`queues/boot-requeue.ts` ~:18-23, `index.ts` ~:152) but not the access job. `ddevExec` (`sandbox/ddev-runner.ts` ~:1462-1469) has no durable `owedDatabaseRestore` check. The agent then works against an empty or partial database, and app writes stop the automatic restore. The saved snapshot is kept. Fix direction: a durable owed-restore check where a CLI run is admitted, which fails the invocation (never defers it).
+6. REGRESSION of PR 1755, minor: sites that re-dispatch a never-started run do so at once, without the fence, while the restore is still owed. These are the DAG fix coder, advisor, replanner and merge fixers (`dag-executor.ts` ~:1091, :1801, :2634, :3153; `merge-resolver.ts` ~:1835), and the claim revisit. The step stays `waiting_cli`, so the restore retry stays refused.
+7. REGRESSION of PR 1755, minor: the app runner's fence ends before the app is installed and relaunched (`queues/runtime-access-queue.ts` ~:321-338). Do not simply widen it: a step holding the app turn would deadlock with it.
+8. Coverage of PR 1755, minor: nothing fails if `beginRunnerReplacement` is removed on the recovery paths (`ddev-runner.ts` ~:2395, :2406, :2412; `app-runner.ts` ~:429), or the `.catch(runnerWaitFailure)` on `ddevExec`. The failure test fake ignores the `isNull` guards of the unstarted-invocation update (`packages/worker/test/cli-exec-completion.test.ts` ~:166-175).
+9. Minor: the ddev-control API waits (60 s, 140 s, 20 min) are shorter than the one-hour replacement fence, so a call during a replacement times out while the fence holds.
+10. PRE-EXISTING, consequential: a warm start that succeeds after the version repair skips the empty-database check (`ddev-runner.ts` ~:2497).
 
 ### T988 · FNF[admission-skip-browser] · 07 and 07b queue for a runtime slot when browser testing is skipped
 
@@ -4697,6 +4700,7 @@ All low unless marked.
 
 ## Done
 
+- **T987** ci: balance the Postgres-gated shards by measured test time — merged #1767 (4630a2a52), 2026-12-26 by TASKS_02@ACTIVIT21. Four shards planned longest-first from `HEAD`-measured row times (`HEAVY_ROW_SECONDS`), job timeout 25 min, an empty shard fails loudly. First run: 12m/11m/7m/6m (was one 21 min shard). Install: none (CI only).
 - **T970** · The in-app browser shows a failed app start once instead of restarting it · merged 2026-12-26 as PR 1762 (`89f9de543`), TASKS_02@ACTIVIT21. A failed boot closes the VNC socket with code 4430 and the reason (at most 123 bytes); the panel stops reconnecting, shows the reason once and offers Try again, while a timeout stays a retried 503. Open Mailpit answers `boot-failed` with the reason, and a late Open Mailpit answer after a Hide, a new connection or the failed boot is dropped. Parked PRE-EXISTING lows (owner rule 2026-11-14; resume on a user report): a task with no app or a failed desktop still reconnects up to 60 times (`api/src/routes/browser-vnc.ts` ~:114); a boot over 180 s that fails between attempts boots once more (~:278); an app server that never answers is not read as a boot failure (`_app-runtime.ts` ~:285); a desktop failure behind Open Mailpit says still starting (`runtime-ensure-queue.ts` ~:251). The Hide/Show spinner is T983. Greptile 5/5, CI 24/24 (gated shard 2 rerun after a timeout, T987). Install: `pnpm docker libs`, then restart api, worker and web.
 
 - **T976** · Gate 2 and the QA agents use the app's live address · merged 2026-12-26 as PR 1764 (`a9cebe751`), TASKS_02@ACTIVIT21. Gate 2's in-app browser on an app runner opens the page the browser check tested, at the runner's current address; 08d tells its agents about a login session only when the task has a runtime; 08a's health check uses the live address after the port moves. Gate 2 reads the tested page from 08a's own row (the step-role ratchet pins it). Codex build plus one fix round, four reviews; Greptile 5/5, CI 24/24. Install: worker restart.
