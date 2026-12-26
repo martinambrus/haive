@@ -1,3 +1,4 @@
+import { codexCredentialScript, ensureCodexCredentials } from './codex-credentials.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -947,6 +948,7 @@ async function ensureTaskAuthVolumesUnlocked(
         }
       }
       if (readiness === 'ready') {
+        if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
         continue;
       }
       if (readiness === 'source_moved') {
@@ -986,6 +988,7 @@ async function ensureTaskAuthVolumesUnlocked(
             preserveGrokCopy,
           )
         ) {
+          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
           continue;
         }
         removed = await removeVolumeWithRetry(taskVol, runner);
@@ -1010,6 +1013,7 @@ async function ensureTaskAuthVolumesUnlocked(
             'auth source moved but the volume is held by a running invocation; ' +
               'continuing on the existing copy and refreshing at the next dispatch',
           );
+          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
           continue;
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
@@ -1142,6 +1146,7 @@ async function makeTaskCopy(
     );
   }
 
+  if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
   log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
 }
 
