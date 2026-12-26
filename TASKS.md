@@ -1801,12 +1801,6 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T01:40Z · last: 
 
 PRE-EXISTING, next to T963, T964 and T966. In `packages/worker/src/step-engine/dag-executor.ts`: (1) a superseded pass can mark an issue a Retry reopened `failed_unrecoverable` (~:3976), so its re-run skips review; (2) a superseded pass removes worktrees without checking ownership (~:4136), losing a reopened issue's uncommitted edits. (3) Other unfenced writes to triage: ~:1638-1737, ~:1896-2088, ~:2534-2806, ~:3462, ~:3582, ~:3609, ~:3776, ~:3841, ~:3906, ~:4086. Fix (1) and (2) with the pass fence (step row first, then DAG rows, per worker-restarts.md), red first; for (3) fence each whose write a superseded pass can make with a harmful result, and park the rest with the reason. Control: a pass at an old epoch neither marks a reopened issue unrecoverable nor removes its worktree.
 
-### T968 · bug · An empty learnings folder fails the knowledge-base commit at the end of a workflow
-
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T00:42Z · last: 2026-12-26T00:42Z · (base main) · was: open 2026-12-26 · kind: fix · found: T942 live check (TASKS_01) · P2
-
-PRE-EXISTING. `packages/worker/src/step-engine/steps/workflow/_kb-commit.ts` ~:59-64 counts `.haive-data/learnings` as present when the folder exists, even empty. `gitStageScopedPaths` stages it (git add of an empty folder exits 0), then `gitCommitStaged` (`packages/worker/src/repo/git-commit.ts`) commits with the scope `-- .haive-data/kb .haive-data/learnings`, and git refuses a pathspec that matches nothing it knows: `error: pathspec '.haive-data/learnings' did not match any file(s) known to git`. Step 11b fails and so does the task (zz-t942 workflow 33cba136, event 00:35:45Z). Reproduced in a scratch repository. Fix: scope the commit to the present paths that git staged or knows (or drop a present path with nothing staged under it), with a control on an empty folder next to a changed KB page. Cross-code: check every `gitCommitStaged(..., scope)` caller built from `gitStageScopedPaths` for the same empty-folder case.
-
 ### T969 · bug · An npm project with no lockfile fails its environment image build on default settings
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T00:42Z · last: 2026-12-26T00:42Z · (base main) · was: open 2026-12-26 · kind: fix · found: T942 live check (TASKS_01) · P3
@@ -4762,6 +4756,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T968 — an empty learnings folder no longer fails the knowledge-base commit at the end of a workflow: a present root stays in the scoped commit only when the index holds an entry under it or it has a staged change — PR #1745 (c1b199c0c), 2026-12-26, by TASKS_01; found by the T942 live check; red on main (the pathspec error), 5 controls incl. deleting every learning; Greptile+Codex (fixture built once, fixed), CI 24/24. Install: worker restart (pending at merge).
 
 T959 — committed snapshots omit links and submodules and name what they refuse (prerequisite of T957, owner decision 2026-12-25 night): symlinks and submodules are left out of the tree and `tracked` and listed in `omissions` (`{path, kind}`), written into the inventory body only when non-empty, so old snapshot references keep resolving (golden body pinned); `CommittedSnapshotError.refusal` (`{ code, path?, limit? }`, ten codes) is also in the `SNAPSHOT_INVALID:` message, names quoted, escaped and capped; `isCommittedSnapshotFailure` moved to `failure-class.ts`, so a fan-out agent refused for its snapshot is not retried — PR #1742 (`03866d71e`), 2026-12-26, by TASKS_02; Greptile 5/5, CI 24/24; shared, worker and docs; no migration. Install: worker restart; nothing user-visible until T958 issues snapshots (if #1744 lands, the `issueHeadSnapshot` omissions wiring is TASKS_02's, as agreed). Passed to T958: `consume` runs under the git deadline (`worker/src/repo/committed-snapshot.ts` ~:235, ~:627). [parked: diminishing returns] 2026-12-26: mode `100664` is refused though git reads it as `100644` (~:357); the `.git/objects` and alternates refusals name no path (~:229); `EPIPE` from a dead git child counts as a database fault (~:119) (owner rule 2026-11-14; resume on a user report).
 
