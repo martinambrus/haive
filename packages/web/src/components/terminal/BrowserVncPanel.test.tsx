@@ -182,3 +182,45 @@ it('Open Mailpit on a runtime still coming up says so for a moment', async () =>
   draw();
   expect(texts()).not.toContain('Environment still starting…');
 });
+
+const lastSocket = () => h.sockets.at(-1) as unknown as Socket;
+const dropAndWait = async (code: number, reason = '') => {
+  lastSocket().drop(code, reason);
+  await vi.advanceTimersByTimeAsync(3000);
+};
+const tryAgain = async () => {
+  draw();
+  const button = elements(h.tree).find((el) => el.props.children === 'Try again')!;
+  (button.props.onClick as () => void)();
+  await vi.advanceTimersByTimeAsync(0);
+};
+
+it.each([
+  { reason: 'web exited', shown: 'The app failed to start: web exited' },
+  { reason: '', shown: 'The app failed to start.' },
+])('a failed boot stops reconnecting until Try again (reason $reason)', async (boot) => {
+  await dropAndWait(1006);
+  await dropAndWait(4430, boot.reason);
+  await vi.advanceTimersByTimeAsync(600_000);
+  draw();
+  expect(texts()).toContain(boot.shown);
+  expect(texts()).toContain('Try again');
+  expect(h.sockets).toHaveLength(2);
+
+  await tryAgain();
+  expect(h.sockets).toHaveLength(3);
+
+  await dropAndWait(4430, boot.reason);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(h.sockets).toHaveLength(3);
+});
+
+it('Try again after a failed boot gets a fresh retry budget', async () => {
+  for (let i = 0; i < 57; i += 1) await dropAndWait(1006);
+  await dropAndWait(4430, 'web exited');
+
+  await tryAgain();
+  const before = h.sockets.length;
+  for (let i = 0; i < 10; i += 1) await dropAndWait(1006);
+  expect(h.sockets).toHaveLength(before + 10);
+});

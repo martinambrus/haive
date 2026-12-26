@@ -3,6 +3,7 @@ import { CheckoutSessionBoundary, useCheckoutEpoch } from '@/components/checkout
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TaskAccessUnavailable } from '@haive/shared';
+import { BROWSER_VNC_CLOSE_CODES } from '@haive/shared/constants';
 import { api, apiWebSocketUrl, type ApiError } from '@/lib/api-client';
 import { usePersistedToggle } from '@/lib/use-persisted-toggle';
 import { useRuntimeProgress } from '@/lib/use-runtime-progress';
@@ -13,7 +14,7 @@ import { useKeyboardFullscreen } from '@/lib/use-keyboard-fullscreen';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { SplitTerminalPane } from './SplitTerminalPane';
 
-type VncState = 'idle' | 'connecting' | 'connected' | 'error';
+type VncState = 'idle' | 'connecting' | 'connected' | 'error' | 'boot-failed';
 
 // While the runtime cold-boots, the api gates (and may reject) the VNC bridge until it is up,
 // so retry quietly up to this many times — showing a "starting…" state — before surfacing an
@@ -172,10 +173,12 @@ export function BrowserVncPanelSession({
         ),
       );
       let closeCode: number | undefined;
+      let closeReason = '';
       socket.addEventListener(
         'close',
         (event) => {
           closeCode = event.code;
+          closeReason = event.reason;
         },
         { once: true },
       );
@@ -189,6 +192,16 @@ export function BrowserVncPanelSession({
       });
       rfb.addEventListener('disconnect', () => {
         rfbRef.current = null;
+        // Each reconnect would boot the failed app again, so only Try again does.
+        if (closeCode === BROWSER_VNC_CLOSE_CODES.BOOT_FAILED) {
+          connectedRef.current = false;
+          liveDropRef.current = true;
+          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+          setMessage(closeReason);
+          setState('boot-failed');
+          return;
+        }
         if (closeCode === POLICY_CLOSE_CODE) {
           connectedRef.current = false;
           liveDropRef.current = true;
@@ -605,17 +618,21 @@ export function BrowserVncPanelSession({
             <div ref={containerRef} className="h-full w-full overflow-hidden rounded bg-black" />
             {state !== 'connected' && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded bg-neutral-950/95 px-4 text-center">
-                {state === 'error' ? (
+                {state === 'error' || state === 'boot-failed' ? (
                   <>
-                    <p className="text-sm text-amber-400">
-                      {message ?? 'Could not start the browser environment.'}
+                    <p className="max-w-full break-words text-sm text-amber-400">
+                      {state === 'boot-failed'
+                        ? message
+                          ? `The app failed to start: ${message}`
+                          : 'The app failed to start.'
+                        : (message ?? 'Could not start the browser environment.')}
                     </p>
                     <button
                       type="button"
                       onClick={retry}
                       className="text-xs text-indigo-400 underline"
                     >
-                      Retry
+                      {state === 'boot-failed' ? 'Try again' : 'Retry'}
                     </button>
                   </>
                 ) : (
