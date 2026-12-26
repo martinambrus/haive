@@ -372,3 +372,51 @@ describe('grok percentage contract', () => {
     expect(result.tokenUsage).not.toHaveProperty('autoCompactWindow');
   });
 });
+
+const AGY_ENV = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+
+describe('Antigravity auto-compact window', () => {
+  it.each([
+    { cliArgs: ['--model claude-sonnet'], value: 700000, expected: '200000' },
+    { cliArgs: ['--model=claude-sonnet'], value: 175123, expected: '175123' },
+    { cliArgs: ['--model', 'gemini', '-model=claude-sonnet'], value: 700000, expected: '200000' },
+    { cliArgs: ['--model', 'unlisted'], value: 2000000, expected: '1048576' },
+    { cliArgs: null, value: 2000000, expected: '1048576' },
+    { cliArgs: null, value: null, expected: undefined },
+    { cliArgs: null, value: 10000001, expected: undefined },
+  ])(
+    'passes $expected for $cliArgs and $value in runs and terminals',
+    ({ cliArgs, value, expected }) => {
+      const row = provider({ cliArgs, model: 'claude-sonnet', autoCompactWindow: value });
+      expect(antigravity.buildCliInvocation(row, 'hello', {}).env[AGY_ENV]).toBe(expected);
+      expect(antigravity.buildShellEnv(row, {})[AGY_ENV]).toBe(expected);
+    },
+  );
+
+  it('caps at the policy model passed to the run', () => {
+    const spec = antigravity.buildCliInvocation(
+      provider({ model: 'gemini', autoCompactWindow: 700000 }),
+      'hello',
+      {
+        transportPolicy: {
+          model: 'claude-sonnet',
+          effort: null,
+          nativeWebDenied: false,
+          toolsOff: false,
+          mcp: 'inherit',
+        },
+      },
+    );
+    expect(spec.env[AGY_ENV]).toBe('200000');
+  });
+
+  it.each(['0.5M', '80%', ''])('preserves a hand-written override verbatim (%s)', (raw) => {
+    const row = provider({
+      cliArgs: ['--model', 'claude-sonnet'],
+      autoCompactWindow: 700000,
+      envVars: { [AGY_ENV]: raw },
+    });
+    expect(antigravity.buildCliInvocation(row, 'hello', {}).env[AGY_ENV]).toBe(raw);
+    expect(antigravity.buildShellEnv(row, {})[AGY_ENV]).toBe(raw);
+  });
+});

@@ -1,3 +1,4 @@
+import { normalizeCliArgsArray } from '../utils/shell-tokenize.js';
 import { isCliVersionBelow } from './install-metadata.js';
 
 /** The per-run lever an adapter actually implements. Null means no verified lever. */
@@ -21,6 +22,20 @@ export const ANTIGRAVITY_AUTO_COMPACT = {
   kind: 'env',
   name: 'AGY_CLI_AUTO_COMPACT_OVERRIDE',
 } satisfies AutoCompactLever;
+
+// agy has no model picker. Read the same stored flags for the form, shell and run.
+export function antigravityModelArg(cliArgs: string[] | null): string | undefined {
+  const args = normalizeCliArgsArray(cliArgs ?? []);
+  let model: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    if (arg === '--model' || arg === '-model') model = args[++i];
+    else if (arg.startsWith('--model=') || arg.startsWith('-model='))
+      model = arg.slice(arg.indexOf('=') + 1);
+  }
+  return model;
+}
 
 export const CLAUDE_FAMILY_AUTO_COMPACT: AutoCompactLever = {
   kind: 'env',
@@ -70,5 +85,5 @@ export function observedCompactionTokens(
   return peak > 0 ? peak : null;
 }
 
-export { normalizeCliArgsArray } from '../utils/shell-tokenize.js';
+export { normalizeCliArgsArray };
 export { resolveContextWindow, resolveModelContextWindow } from './context-windows.js';

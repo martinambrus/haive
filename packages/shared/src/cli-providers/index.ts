@@ -5,6 +5,7 @@ export {
   CODEX_AUTO_COMPACT,
   GROK_AUTO_COMPACT,
   GROK_AUTO_COMPACT_VERIFIED_VERSION,
+  antigravityModelArg,
   codexAutoCompactCeiling,
   configArgValue,
   isBelowGrokAutoCompactVerified,

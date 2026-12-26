@@ -1,4 +1,9 @@
-import { ANTIGRAVITY_AUTO_COMPACT, getCliProviderMetadata } from '@haive/shared';
+import {
+  ANTIGRAVITY_AUTO_COMPACT,
+  antigravityModelArg,
+  getCliProviderMetadata,
+  resolveContextWindow,
+} from '@haive/shared';
 import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
 import { BaseCliAdapter } from './base-adapter.js';
 import type { CliCommandSpec, CliProviderRecord, InvokeOpts } from './types.js';
@@ -102,6 +107,20 @@ export class AntigravityAdapter extends BaseCliAdapter {
     '*.googleusercontent.com',
   ];
 
+  protected override autoCompactEnv(
+    provider: CliProviderRecord,
+    policyModel?: string | null,
+  ): Record<string, string> {
+    // Validate before capping so an invalid stored value still leaves agy's default intact.
+    const env = super.autoCompactEnv(provider);
+    const name = this.autoCompactWindow.name;
+    if (env[name] === undefined) return env;
+    // The policy appends --model after stored args. The row's model column is inert for agy.
+    const model = policyModel ?? antigravityModelArg(provider.cliArgs);
+    const window = resolveContextWindow(this.providerName, model);
+    return { [name]: String(Math.min(Number(env[name]), window)) };
+  }
+
   buildCliInvocation(
     provider: CliProviderRecord,
     prompt: string,
@@ -136,7 +155,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
         'stream-json',
         ...(resolved?.model ? ['--model', resolved.model] : []),
       ]),
-      env: this.mergedEnv(provider, opts),
+      env: {
+        ...this.autoCompactEnv(provider, resolved?.model),
+        ...this.mergedEnv(provider, opts),
+      },
       cwd: opts.cwd,
       outputFormat: 'antigravity-stream-json',
       stdinPrompt: antigravityStdinPrompt(prompt),
