@@ -17,14 +17,16 @@ cred="$root/.haive-cred"
 if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
 regular_or_absent "$root/auth.json" || exit 91
-${mode === 'mirror' ? 'regular_or_absent "$cred/auth.json" || exit 91' : 'if [ -e "$cred/auth.json" ] && [ ! -L "$cred/auth.json" ]; then [ -f "$cred/auth.json" ] || exit 91; fi'}
-${mode === 'ensure' ? 'regular_or_absent "$cred/auth.lock" || exit 91' : ''}
+${mode === 'mirror' ? 'regular_or_absent "$cred/auth.json" || exit 91' : ''}
 `;
   if (mode === 'ensure')
     return (
       common +
       `
 mkdir -p "$cred"
+for file in "$cred/auth.json" "$cred/auth.lock"; do
+  if [ -L "$file" ] || [ ! -f "$file" ]; then rm -rf -- "$file"; fi
+done
 chown -h 1000:1000 "$cred"
 if [ -f "$root/auth.json" ] && { [ -L "$cred/auth.json" ] || [ ! -e "$cred/auth.json" ] || [ "$root/auth.json" -nt "$cred/auth.json" ]; }; then
   tmp=$(mktemp "$root/.auth-seed-XXXXXX")

@@ -411,3 +411,19 @@ it.each(['ensure', 'mirror'] as const)(
     expect(readdirSync(root).filter((n) => /^\.auth-(seed|mirror)-/.test(n))).toEqual([]);
   },
 );
+
+it.each(
+  ['auth.json', 'auth.lock'].flatMap((file) =>
+    ['directory', 'fifo', 'link'].map((kind) => ({ file, kind })),
+  ),
+)('N2/N3 ensure repairs $kind at $file without root credentials', ({ file, kind }) => {
+  const root = fixture();
+  mkdirSync(join(root, '.haive-cred'));
+  const path = join(root, '.haive-cred', file);
+  if (kind === 'directory') mkdirSync(path);
+  if (kind === 'fifo') expect(spawnSync('mkfifo', [path]).status).toBe(0);
+  if (kind === 'link') symlinkSync(join(root, 'absent'), path);
+  expect(script('ensure', root).status, kind).toBe(0);
+  expect(readdirSync(join(root, '.haive-cred'))).not.toContain(file);
+  expect(script('mirror', root).status, kind).toBe(0);
+});
