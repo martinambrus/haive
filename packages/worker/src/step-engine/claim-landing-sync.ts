@@ -11,13 +11,15 @@ import {
 } from '@haive/shared/checkout-access';
 import type { ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
+import { checkoutMatches } from '../repo/checkout-head.js';
+import { withProjectionMove } from '../project-state/projection-move.js';
 import { gitRun } from '../repo/git-exec.js';
 import { OriginFetchBusyError } from '../repo/git-push.js';
 import { gitOperationInProgress } from '../repo/git-operation.js';
 import { worktreesHoldingBranch } from '../repo/git-workspace.js';
 import { RootClaimBusyError } from '../repo/root-claim-busy.js';
 import { loadRepositoryRoot } from '../repo/task-worktree.js';
-import { baseCheckoutHolders, fetchOrigin } from './base-sync.js';
+import { baseCheckoutHolders, fastForwardBase, fetchOrigin } from './base-sync.js';
 import { isCommitAncestor, isHostCheckout, revParse } from './git-merge.js';
 import { inMergeDirLock } from './merge-dir-claim.js';
 import { StepSupersededError, TaskCancelledError, type StepContext } from './step-definition.js';
@@ -102,7 +104,47 @@ export async function syncClaimLanding(
         if (!(await isCommitAncestor(ctx.repoPath, local, tip)))
           return 'The local base has diverged from origin.';
 
-        return fastForwardBase(ctx, owner, repositoryId, ref, tracking, local, tip);
+        const head = await gitRun(ctx.repoPath, ['symbolic-ref', '-q', 'HEAD']);
+        if (head.code !== 0 && head.code !== 1) return 'The checkout branch is unreadable.';
+        if (head.code === 1 || head.stdout.trim() !== ref)
+          return advanceFreeBranch(ctx, owner, repositoryId, ref, tracking, local, tip);
+
+        if (await checkoutBlocked(ctx.repoPath, ref, 'root')) return CHECKOUT_BLOCKED;
+        const result = await withProjectionMove(() =>
+          fastForwardBase(ctx, base, {
+            kind: 'landing',
+            repositoryId,
+            tip,
+            // Recheck the checkout and both pins inside the claimed move, then merge
+            // the proven SHA even if another fetch replaces the tracking ref.
+            verify: async () => {
+              if (
+                (await checkoutBlocked(ctx.repoPath, ref, 'root')) ||
+                (await revParse(ctx.repoPath, tracking)) !== tip ||
+                !(await checkoutMatches(ctx.repoPath, { ref, sha: local }))
+              )
+                return false;
+              ctx.throwIfCancelled();
+              assertCheckoutMutationOwner(owner);
+              return true;
+            },
+          }),
+        );
+        // A waiter's hold must not expose another task's identity or raw Git output.
+        switch (result.kind) {
+          case 'ff':
+            return null;
+          case 'held':
+            return 'The checkout is in use.';
+          case 'seed':
+            return 'The plan base could not be read.';
+          case 'projection':
+            return 'Haive could not set aside the project files.';
+          case 'changed':
+            return 'The checkout or fetched base changed.';
+          default:
+            return 'Git refused the fast-forward. Check for local changes.';
+        }
       }),
     );
   } catch (err) {
@@ -121,7 +163,22 @@ export async function syncClaimLanding(
   return attempt.reason;
 }
 
-async function fastForwardBase(
+const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
+
+async function checkoutBlocked(
+  repoPath: string,
+  ref: string,
+  allowedCheckout: 'root' | 'none',
+): Promise<boolean> {
+  return (
+    (await gitOperationInProgress(repoPath)) ||
+    (await worktreesHoldingBranch(repoPath, ref, true)).some(
+      (dir) => allowedCheckout === 'none' || dir !== repoPath,
+    )
+  );
+}
+
+async function advanceFreeBranch(
   ctx: StepContext,
   owner: RootClaimHandle,
   repositoryId: string,
@@ -130,8 +187,8 @@ async function fastForwardBase(
   local: string,
   tip: string,
 ): Promise<string | null> {
-  // Only the ref changes. Exclude root writers for the entire compare-and-swap,
-  // without holding a database connection over the network or opening a merge.
+  // The root may have switched branches since the first read. Require the
+  // base to be free in every worktree under the lock before changing only its ref.
   return inMergeDirLock(planCheckoutDatabase(ctx.db), ctx.repoPath, async (tx) => {
     await boundedLockWait(tx, () => lockRepositoryTasksKey(tx, repositoryId));
     if (await baseCheckoutHolders(tx, ctx, repositoryId)) return 'The checkout is in use.';
@@ -140,11 +197,7 @@ async function fastForwardBase(
       .from(schema.tasks)
       .where(taskWriteTarget(ctx.taskId, { epoch: ctx.epoch! }));
     if (!live) throw new StepSupersededError(ctx.taskStepId);
-    if (
-      (await worktreesHoldingBranch(ctx.repoPath, ref, true)).some((dir) => dir !== ctx.repoPath) ||
-      (await gitOperationInProgress(ctx.repoPath))
-    )
-      return 'Another worktree or Git operation holds the base.';
+    if (await checkoutBlocked(ctx.repoPath, ref, 'none')) return CHECKOUT_BLOCKED;
     ctx.throwIfCancelled();
     assertCheckoutMutationOwner(owner);
     const move = await gitRun(ctx.repoPath, ['update-ref', '--no-deref', '--stdin'], undefined, {

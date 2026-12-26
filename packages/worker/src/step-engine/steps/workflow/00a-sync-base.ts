@@ -1,36 +1,16 @@
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
 import { eq } from 'drizzle-orm';
-import { lockRepositoryTasksKey, schema } from '@haive/database';
+import { schema } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import { originGitRun, detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
+import { detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
 import { gitGaveNoAnswer } from '../../../repo/git-exec.js';
-import { buildMergeFixPrompt, handBackAfterMove } from '../../git-merge.js';
+import { buildMergeFixPrompt } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
-import { seedPlanBaseFromCheckout } from '../../../plan/mirror.js';
-import { headCommit } from '../../../plan/merge.js';
-import { baseCheckoutHolders, fetchOrigin } from '../../base-sync.js';
-import {
-  claimMergeDir,
-  inMergeDirUnlessClaimed,
-  releaseMergeDir,
-  withMergeDirSection,
-  type DbHandle,
-} from '../../merge-dir-claim.js';
-import {
-  MOVE_ATTEMPTS,
-  putBackAfterFailure,
-  putBackProjections,
-  recoverAfterMoveFailure,
-  restoreProjectionsInTx,
-  resyncWithKeptMetadata,
-  resyncHaiveProjections,
-  setAsideHaiveProjections,
-  type KeptFiles,
-  type RestoreSection,
-  type SetAsideResult,
-} from '../../../project-state/set-aside.js';
+import { fastForwardBase, fetchOrigin } from '../../base-sync.js';
+import { releaseMergeDir } from '../../merge-dir-claim.js';
+import { resyncHaiveProjections } from '../../../project-state/set-aside.js';
 
 // Pre-branch base sync. Runs after the canary, before triage and the env prelude (the
 // explicit pull in orderWorkflowRunList places it there). Brings the LOCAL base
@@ -394,248 +374,19 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       return { synced: true, base, strategy: 'noop', behindBy: 0, reason: null };
     }
 
-    // Fast-forward the base to origin. base===current → merge at repoPath (parent is on
-    // base); a non-default base → update its ref directly without a checkout. A shallow
-    // clone may need one bounded deepen first; never --unshallow (a full pull can be huge).
-    const onCurrent = base === d.currentBranch;
-    const ff = (): Promise<{ code: number; stderr: string; stdout: string }> =>
-      onCurrent
-        ? gitRun(ctx.repoPath, ['merge', '--ff-only', `origin/${base}`])
-        : originGitRun(
-            ctx.repoPath,
-            ['fetch', '--end-of-options', 'origin', `refs/heads/${base}:refs/heads/${base}`],
-            { db: ctx.db, userId: ctx.userId },
-          );
-
-    const repositoryId = onCurrent ? await taskRepositoryId(ctx) : null;
-    // Another task working in the checkout itself (no worktree of its own) holds the base where it is.
-    const fence = (conn: DbHandle) => baseCheckoutHolders(conn, ctx, repositoryId!);
-    let asided = false;
-    const kept: KeptFiles = new Map();
-    const owner = {
-      mergeDir: ctx.repoPath,
-      stepId: ctx.taskStepId,
-      taskId: ctx.taskId,
-      epoch: ctx.epoch,
+    const result = await fastForwardBase(
+      ctx,
+      base,
+      base === d.currentBranch
+        ? { kind: 'checkout', repositoryId: await taskRepositoryId(ctx) }
+        : { kind: 'ref' },
+    );
+    return {
+      synced: result.kind === 'ff',
+      base,
+      strategy: result.kind === 'ff' ? 'ff' : 'skipped',
+      behindBy: result.kind === 'origin' ? 0 : d.behindBy,
+      reason: result.reason,
     };
-    const putBackSection: RestoreSection = (fn) => inMergeDirUnlessClaimed(ctx.db, owner, fn);
-    const setAside = async (): Promise<SetAsideResult> => {
-      if (!repositoryId) return { outcome: 'clean' };
-      let aside: SetAsideResult;
-      try {
-        aside = await setAsideHaiveProjections(ctx.db, repositoryId, ctx.repoPath, fence, {
-          restore: (fn) => withMergeDirSection(ctx.db, owner, fn),
-          putBack: putBackSection,
-        });
-      } catch (err) {
-        if (asided)
-          await putBackAfterFailure(ctx.db, repositoryId, ctx.repoPath, kept, err, putBackSection);
-        throw err;
-      }
-      if (aside.outcome === 'set-aside') {
-        asided = true;
-        for (const [file, was] of aside.kept) if (!kept.has(file)) kept.set(file, was);
-      }
-      return aside;
-    };
-    if (repositoryId) {
-      try {
-        await seedPlanBaseFromCheckout(ctx.db, repositoryId, ctx.repoPath);
-      } catch (err) {
-        return {
-          synced: false,
-          base,
-          strategy: 'skipped',
-          behindBy: d.behindBy,
-          reason: `the plan's base could not be read from the checkout (${(err as Error).message}); the base was not moved. Retry this step.`,
-        };
-      }
-    }
-    const moveBase = async (): Promise<SyncBaseApply> => {
-      const before = await headCommit(ctx.repoPath);
-      const first = await setAside();
-      if (first.outcome === 'held') {
-        return {
-          synced: false,
-          base,
-          strategy: 'skipped',
-          behindBy: d.behindBy,
-          reason: `${first.holding} other task${first.holding === 1 ? ' is' : 's are'} working in this checkout; the base was not moved. Retry this step once ${first.holding === 1 ? 'it finishes' : 'they finish'}.`,
-        };
-      }
-      if (first.outcome === 'refused') {
-        return {
-          synced: false,
-          base,
-          strategy: 'skipped',
-          behindBy: d.behindBy,
-          reason: `${first.reason}; the base was not moved. Commit or discard that change, then Retry this step.`,
-        };
-      }
-
-      const runFF = async () => {
-        const res = await ff();
-        return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
-      };
-
-      // Under both projection locks, so no sweep can rewrite a file between the check and the move. A
-      // file found rewritten ends the transaction unmoved and goes back to the set-aside.
-      const ffLocked = async (): Promise<{
-        code: number;
-        stderr: string;
-        stdout: string;
-        unmoved?: true;
-        after?: string;
-      }> => {
-        if (!repositoryId) return runFF();
-        for (let attempt = 1; ; attempt++) {
-          // A claimed section: no merge in this checkout interleaves, and a cancelled pass is refused.
-          const moved = await withMergeDirSection(ctx.db, owner, async (tx) => {
-            // Every task's start and every revival take this lock, so none lands between the fence and the move.
-            await lockRepositoryTasksKey(tx, repositoryId);
-            const again = await restoreProjectionsInTx(tx, repositoryId, ctx.repoPath);
-            if (again.outcome !== 'clean') return { again, res: null, holding: 0 };
-            const holding = await fence(tx);
-            return holding > 0
-              ? { again, res: null, holding }
-              : { again, res: await runFF(), holding };
-          });
-          if (moved.res) return moved.res;
-          if (moved.holding > 0) {
-            return {
-              code: 1,
-              stderr: `${moved.holding} other task${moved.holding === 1 ? ' is' : 's are'} working in this checkout`,
-              stdout: '',
-              unmoved: true,
-            };
-          }
-          if (moved.again.outcome === 'refused') {
-            return { code: 1, stderr: moved.again.reason, stdout: '', unmoved: true };
-          }
-          if (attempt === MOVE_ATTEMPTS) {
-            return {
-              code: 1,
-              stderr: "Haive's project files kept changing under the move; Retry this step",
-              stdout: '',
-              unmoved: true,
-            };
-          }
-          const again = await setAside();
-          if (again.outcome === 'held') {
-            return {
-              code: 1,
-              stderr: `${again.holding} other task${again.holding === 1 ? ' is' : 's are'} working in this checkout`,
-              stdout: '',
-              unmoved: true,
-            };
-          }
-          if (again.outcome === 'refused') {
-            return { code: 1, stderr: again.reason, stdout: '', unmoved: true };
-          }
-        }
-      };
-
-      let res: Awaited<ReturnType<typeof ffLocked>>;
-      try {
-        res = await ffLocked();
-        if (res.code !== 0 && !res.unmoved && res.after === before) {
-          // The deepen is a network fetch: Haive's files go back first, and the retry sets them aside again.
-          if (repositoryId && asided) {
-            await putBackProjections(ctx.db, repositoryId, ctx.repoPath, kept, putBackSection);
-            kept.clear();
-            asided = false;
-          }
-          await originGitRun(
-            ctx.repoPath,
-            ['fetch', '--deepen=50', '--end-of-options', 'origin', `refs/heads/${base}`],
-            { db: ctx.db, userId: ctx.userId },
-          );
-          res = await ffLocked();
-        }
-      } catch (err) {
-        if (repositoryId && asided) {
-          try {
-            await recoverAfterMoveFailure(
-              ctx.db,
-              repositoryId,
-              ctx.repoPath,
-              kept,
-              before,
-              err,
-              putBackSection,
-            );
-          } catch (recovered) {
-            if (recovered !== err || !(err instanceof OriginUrlError)) throw recovered;
-          }
-        }
-        if (err instanceof OriginUrlError) {
-          ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
-          return { synced: false, base, strategy: 'skipped', behindBy: 0, reason: err.message };
-        }
-        throw err;
-      }
-      const headMoved = onCurrent && !res.unmoved && res.after !== before;
-      if (headMoved) {
-        let handBackFailed = false;
-        try {
-          await handBackAfterMove(ctx.repoPath, before);
-        } catch (err) {
-          handBackFailed = true;
-          throw err;
-        } finally {
-          if (repositoryId) {
-            try {
-              // The base moved successfully; leave projection recovery to the durable sweep.
-              await resyncWithKeptMetadata(ctx.db, repositoryId, ctx.repoPath, kept, 'sync_base');
-            } catch (err) {
-              if (!handBackFailed) throw err;
-              ctx.logger.warn({ err }, 'projection resync failed after hand-back failure');
-            }
-          }
-        }
-      } else if (repositoryId && asided) {
-        await putBackProjections(ctx.db, repositoryId, ctx.repoPath, kept, putBackSection);
-      }
-      if (res.code !== 0) {
-        if (headMoved)
-          throw new Error(
-            `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
-          );
-        ctx.logger.warn(
-          { base, stderr: res.stderr },
-          'sync base: fast-forward failed; continuing with local base',
-        );
-        return {
-          synced: false,
-          base,
-          strategy: 'skipped',
-          behindBy: d.behindBy,
-          reason: `fast-forward failed: ${res.stderr || res.stdout}`,
-        };
-      }
-      return { synced: true, base, strategy: 'ff', behindBy: d.behindBy, reason: null };
-    };
-    if (!repositoryId) return moveBase();
-    // The set-aside and the move write the checkout, so they hold its merge-dir claim as a merge does.
-    const claim = await claimMergeDir(ctx.db, owner);
-    if (claim.kind === 'held') {
-      return {
-        synced: false,
-        base,
-        strategy: 'skipped',
-        behindBy: d.behindBy,
-        reason: `Task "${claim.holder.title}" (${claim.holder.id}) is merging in this checkout; the base was not moved. Retry this step once it finishes.`,
-      };
-    }
-    let out: SyncBaseApply;
-    try {
-      out = await moveBase();
-    } catch (err) {
-      await releaseMergeDir(ctx.db, owner).catch(() => undefined);
-      throw err;
-    }
-    // A claim left behind would hold every other task out of this checkout, so its release must land.
-    await releaseMergeDir(ctx.db, owner);
-    return out;
   },
 });

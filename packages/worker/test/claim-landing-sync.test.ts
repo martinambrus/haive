@@ -3,12 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { eq, type SQL } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acquireRootClaim, schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
+import { applyPlanPatch } from '@haive/shared/plan';
+import { writePlanMirror } from '../src/plan/mirror.js';
+import * as metadata from '../src/project-state/kept-metadata.js';
+import * as projections from '../src/project-state/set-aside.js';
 import { LANDING_FETCH_TIMEOUT_MS } from '../src/step-engine/base-sync.js';
 import { LANDING_FETCH_INTERVAL_MS } from '../src/step-engine/claim-landing-sync.js';
 import { advanceClaimContinuation } from '../src/step-engine/task-claim-continuation.js';
@@ -42,6 +46,7 @@ const template = gitTemplate(async (root) => {
   const local = path.join(root, 'local');
   const bare = path.join(root, 'bare');
   await git(root, 'init', '-b', 'main', local);
+  await writeFile(path.join(local, '.git/info/exclude'), '/.haive/worktrees/\n');
   await writeFile(path.join(local, 'file'), 'original');
   await git(local, 'add', 'file');
   await git(local, 'commit', '-m', 'base');
@@ -89,6 +94,13 @@ async function fixture() {
     taskClaimReleases: schema.taskClaimReleases,
     taskClaimDependencies: schema.taskClaimDependencies,
     mergeDirClaims: schema.mergeDirClaims,
+    planNodes: schema.planNodes,
+    planNodeEdges: schema.planNodeEdges,
+    planNodeCodeLinks: schema.planNodeCodeLinks,
+    planMirrorState: schema.planMirrorState,
+    projectStateOutbox: schema.projectStateOutbox,
+    projectStateSync: schema.projectStateSync,
+    projectStateConflicts: schema.projectStateConflicts,
   });
   fake.insert(schema.users, { id: userId, role: 'admin' });
   fake.insert(schema.repositories, {
@@ -176,6 +188,19 @@ async function fixture() {
   const transaction = fake.db.transaction;
   fake.db.transaction = (run) =>
     transaction(async (tx) => {
+      // The fake recognizes the null check only in uppercase and lacks LIKE.
+      const select = tx.select;
+      tx.select = (fields) => ({
+        from: (table) => {
+          const query = select(
+            fields?.hasBase
+              ? { ...fields, hasBase: sql`${schema.planMirrorState.syncedSnapshot} IS NOT NULL` }
+              : fields,
+          ).from(table);
+          if (table === schema.projectStateConflicts) query.where = () => query;
+          return query;
+        },
+      });
       // The real park stamp and JSON compare-and-swap are covered by the Postgres suite.
       const update = tx.update;
       tx.update = (table) =>
@@ -246,8 +271,116 @@ async function fixture() {
   };
 }
 
-it('resumes in the same continuation and pins the fetched tip without writing files or either index', async () => {
+async function pendingPlan(f: Awaited<ReturnType<typeof fixture>>) {
+  // Raw JSONB metadata writes are outside the fake's SQL support.
+  vi.spyOn(metadata, 'rememberKeptMetadata').mockResolvedValue();
+  vi.spyOn(metadata, 'clearKeptMetadata').mockResolvedValue();
+  await applyPlanPatch(
+    f.db,
+    { ops: [{ op: 'upsert', nodeRef: 'root', parentRef: null, title: 'Pending plan' }] },
+    { repositoryId: f.repositoryId, origin: 'user' },
+  );
+  await writePlanMirror(f.db, f.repositoryId, f.repoPath);
+  const plan = path.join(f.repoPath, '.haive-data/plan.json');
+  return { plan, pending: await readFile(plan, 'utf8') };
+}
+
+it('resumes with a clean root at the fetched tip and leaves the waiter worktree alone', async () => {
   const f = await fixture();
+  const index = path.join(f.repoPath, '.git/worktrees/waiter/index');
+  const before = await readFile(index);
+  const run = gitExec.gitRun;
+  let protectedMove = false;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (args[1].includes('--ff-only')) {
+      const rival = await acquireRootClaim(f.db, f.repositoryId, 'rebuild');
+      const claim = await f.db.query.mergeDirClaims.findFirst();
+      protectedMove = rival === null && claim?.mergeDir === f.repoPath;
+      await rival?.release();
+    }
+    return run(...args);
+  });
+  expect(await f.poll()).toMatchObject({ status: 'merging', journal: { baseCommit: f.tip } });
+  expect(await git(f.repoPath, 'rev-parse', 'HEAD')).toBe(f.tip);
+  expect(await readFile(path.join(f.repoPath, 'file'), 'utf8')).toBe('landed');
+  expect(await git(f.repoPath, 'status', '--porcelain')).toBe('');
+  expect(await readFile(path.join(f.workspacePath, 'file'), 'utf8')).toBe('original');
+  expect(await readFile(index)).toEqual(before);
+  expect(protectedMove).toBe(true);
+  expect(await f.db.query.mergeDirClaims.findFirst()).toBeUndefined();
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('sets aside and re-renders the pending Haive plan over the fast-forward', async () => {
+  const f = await fixture();
+  const { plan, pending } = await pendingPlan(f);
+  const aside = vi.spyOn(projections, 'setAsideHaiveProjections');
+  expect(await f.poll()).toMatchObject({ status: 'merging', journal: { baseCommit: f.tip } });
+  expect(await aside.mock.results[0]?.value).toMatchObject({
+    outcome: 'set-aside',
+    paths: expect.arrayContaining(['.haive-data/plan.json']),
+  });
+  expect(await readFile(plan, 'utf8')).toBe(pending);
+  expect(await git(f.repoPath, 'diff', '--cached', '--name-only')).toBe('');
+});
+
+it('holds and restores the pending plan when the merge would overwrite a dirty user file', async () => {
+  const f = await fixture();
+  const { plan, pending } = await pendingPlan(f);
+  await git(f.repoPath, 'config', 'merge.autoStash', 'true');
+  const file = path.join(f.repoPath, 'file');
+  await writeFile(file, 'staged');
+  await git(f.repoPath, 'add', 'file');
+  await writeFile(file, 'uncommitted');
+  const index = await readFile(path.join(f.repoPath, '.git/index'));
+  expect(await f.poll()).toMatchObject({
+    status: 'held',
+    reason: expect.stringMatching(/fast-forward/i),
+  });
+  expect(await f.main()).toBe(f.base);
+  expect(await readFile(path.join(f.repoPath, '.git/index'))).toEqual(index);
+  expect(await readFile(file, 'utf8')).toBe('uncommitted');
+  expect(await readFile(plan, 'utf8')).toBe(pending);
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('leaves a foreign plan edit alone when set-aside refuses', async () => {
+  const f = await fixture();
+  const { plan } = await pendingPlan(f);
+  await writeFile(plan, 'hand edit');
+  expect(await f.poll()).toMatchObject({
+    status: 'held',
+    reason: expect.stringMatching(/project files|plan.json/i),
+  });
+  expect(await f.main()).toBe(f.base);
+  expect(await readFile(plan, 'utf8')).toBe('hand edit');
+  expect(await f.db.query.mergeDirClaims.findFirst()).toBeUndefined();
+});
+
+it('holds for an open Git operation even when no projection is dirty', async () => {
+  const f = await fixture();
+  await writeFile(path.join(f.repoPath, '.git/CHERRY_PICK_HEAD'), f.base);
+  expect(await f.poll()).toMatchObject({
+    status: 'held',
+    reason: expect.stringContaining('Git operation'),
+  });
+  expect(await f.main()).toBe(f.base);
+});
+
+it('holds while the base is checked out in a linked worktree', async () => {
+  const f = await fixture();
+  await git(f.repoPath, 'switch', '-c', 'other');
+  await git(f.repoPath, 'worktree', 'add', '.haive/worktrees/base', 'main');
+  expect(await f.poll()).toMatchObject({
+    status: 'held',
+    reason: expect.stringContaining('worktree'),
+  });
+  expect(await f.main()).toBe(f.base);
+});
+
+it('moves only the ref under the lease when no worktree has the base checked out', async () => {
+  const f = await fixture();
+  await git(f.repoPath, 'switch', '-c', 'other');
   await writeFile(path.join(f.repoPath, 'file'), 'staged');
   await git(f.repoPath, 'add', 'file');
   await writeFile(path.join(f.repoPath, 'file'), 'uncommitted');
@@ -349,6 +482,7 @@ it.each(['heads', 'remotes/origin'])(
   'refuses a concurrent change to refs/%s/main',
   async (namespace) => {
     const f = await fixture();
+    await git(f.repoPath, 'switch', '-c', 'other');
     const run = gitExec.gitRun;
     let changed = false;
     vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
