@@ -1206,29 +1206,35 @@ describe.skipIf(!url)(
               else f.step.llm!.prepare = vi.fn(async () => false as const);
             }
             let injected = false;
-            const handle = new Proxy(db, {
-              get(target, prop) {
-                if (prop !== 'update') return Reflect.get(target, prop);
-                return (table: typeof schema.taskSteps) => {
-                  const update = target.update(table);
-                  if (table !== schema.taskSteps) return update;
-                  return new Proxy(update, {
-                    get(builder, key) {
-                      if (key !== 'set') return Reflect.get(builder, key);
-                      return (patch: StepInsert) => {
-                        // Kill the pass before its park UPDATE, after the separate
-                        // schema write has committed to the real database.
-                        if (patch.status === 'waiting_form' && !injected) {
-                          injected = true;
-                          throw new StepSupersededError(S.id);
-                        }
-                        return builder.set(patch);
-                      };
-                    },
-                  });
-                };
-              },
-            });
+            // A pass's owned write runs in a transaction, so transaction handles are cut too.
+            const cut = (real: typeof db): typeof db =>
+              new Proxy(real, {
+                get(target, prop) {
+                  if (prop === 'transaction')
+                    return (run: (tx: typeof db) => Promise<unknown>) =>
+                      target.transaction((tx) => run(cut(tx as unknown as typeof db)));
+                  if (prop !== 'update') return Reflect.get(target, prop);
+                  return (table: typeof schema.taskSteps) => {
+                    const update = target.update(table);
+                    if (table !== schema.taskSteps) return update;
+                    return new Proxy(update, {
+                      get(builder, key) {
+                        if (key !== 'set') return Reflect.get(builder, key);
+                        return (patch: StepInsert) => {
+                          // Kill the pass before its park UPDATE, after the separate
+                          // schema write has committed to the real database.
+                          if (patch.status === 'waiting_form' && !injected) {
+                            injected = true;
+                            throw new StepSupersededError(S.id);
+                          }
+                          return builder.set(patch);
+                        };
+                      },
+                    });
+                  };
+                },
+              });
+            const handle = cut(db);
             expect((await f.advance(handle)).status).toBe('superseded');
             expect(injected).toBe(true);
             const saved = await rowOf(S.id);

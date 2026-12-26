@@ -212,6 +212,7 @@ import {
   assertOwnsStep,
   insertOwnedRun,
   openPendingStep,
+  runFencedPass,
   updateOwnedStep,
   stepWarningAppend,
 } from './step-ownership.js';
@@ -3886,7 +3887,9 @@ const AUTH_LEDGER_SWITCH_EVENT = 'step.cli_provider_preference_changed';
  *  dispatch it makes trusts only it (`persona-seal.ts`). It never crosses the queue: the dispatcher
  *  rewrites a sealed marker before the job is enqueued, and what is stored is the canonical form. */
 export function advanceStep(params: AdvanceStepParams): Promise<AdvanceStepResult> {
-  return withPersonaNonce(mintPersonaNonce(), () => advanceStepWithinNonce(params));
+  return withPersonaNonce(mintPersonaNonce(), () =>
+    runFencedPass(params.taskId, params.epoch, () => advanceStepWithinNonce(params)),
+  );
 }
 
 async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<AdvanceStepResult> {
