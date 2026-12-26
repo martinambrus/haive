@@ -15,7 +15,7 @@ import {
   verifierSeatRuns,
 } from '@haive/shared';
 import { readTolerant } from './_read-tolerant.js';
-import { MiningRetryError, MiningWaveError } from '../../step-definition.js';
+import { MiningRetryError, MiningWaveError, TaskCancelledError } from '../../step-definition.js';
 import type {
   StepContext,
   StepDefinition,
@@ -48,6 +48,10 @@ import {
   type FileCoverage,
   type ImplementationFileSet,
 } from './_impl-changes.js';
+import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
+import { ensureAppServing } from './_app-runtime.js';
+import { startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
+import { startBrowserDesktop as startAppBrowserDesktop } from '../../../sandbox/app-runner.js';
 import { loadAppBootOutput } from './_task-meta.js';
 import { resolveAppReach } from '../../../queues/cli-exec/app-reach.js';
 import { INSIGHTS_INSTRUCTION } from './08e-insights-triage.js';
@@ -134,6 +138,7 @@ interface AdversarialDetect {
   spec: string;
   implementationFiles: ImplementationFileSet;
   appUrl: string | null;
+  browserTesting?: boolean;
   /** The session 08a left the shared browser in. 08d drives the SAME browser, so this
    *  is inherited rather than established — it only has to be stated. */
   appLogin: AppLoginOutcome | null;
@@ -923,6 +928,7 @@ export function buildAdversaryPrompt(a: AdversaryDef, d: AdversarialDetect): str
 }
 
 export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApply> = {
+  needsRuntime: 'if-serving',
   consumesRoles: CHECK_RESULT_INPUTS['08d-adversarial-qa'],
   providesRoles: [
     {
@@ -965,6 +971,10 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     // must deliver, and can Read any section it needs in full.
     const spec = (await resolveSpecView(ctx)).text;
 
+    const envTemplate = await getTaskEnvTemplate(ctx.db, ctx.taskId);
+    const browserTesting =
+      envTemplate?.status === 'ready' &&
+      !!(envTemplate.declaredDeps as Record<string, unknown> | null)?.browserTesting;
     const boot = await loadAppBootOutput(ctx.db, ctx.taskId);
     const browserOut = checkResultOutput(await readRole(ctx, CHECK_RESULT_ROLES.browser));
     const appUrl = browserOut?.appUrl ?? boot?.appUrl ?? null;
@@ -1008,6 +1018,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       spec,
       implementationFiles: await collectImplementationFiles(ctx, workspace),
       appUrl,
+      browserTesting,
       appLogin,
       debtBlock,
       promptDefectCapture: await isStepGuidanceEnabled(ctx.db, ctx.taskId),
@@ -1041,6 +1052,18 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
       // wave produced, and there are none if this one never ran. See assertReviewableChange.
       assertReviewableChange('08d-adversarial-qa', d.implementationFiles);
       await hydrateNoSpecBrief(ctx, d);
+      // The runner may have been replaced since 08a. Restore the shared
+      // desktop once for the task, leaving any existing tabs alone.
+      if (d.browserTesting) {
+        try {
+          const runtime = await ensureAppServing(ctx);
+          if (runtime.mode === 'ddev') await startBrowserDesktop(runtime.handle);
+          else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+        } catch (err) {
+          if (err instanceof TaskCancelledError) throw err;
+          ctx.logger.warn({ err }, 'QA browser desktop bring-up failed (non-fatal)');
+        }
+      }
       // roleKey === agentId: the roster is a fixed catalog, so each adversary's id is
       // already the stable seat STEP_MINING_SEATS enumerates.
       return rosterForLevel(d.level).map((a) => ({

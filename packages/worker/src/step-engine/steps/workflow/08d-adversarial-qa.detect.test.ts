@@ -1,5 +1,28 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
+const browser = vi.hoisted(() => ({
+  template: vi.fn(),
+  ensure: vi.fn(),
+  ddev: vi.fn(),
+  app: vi.fn(),
+}));
+vi.mock('../env-replicate/_shared.js', async (original) => ({
+  ...(await original<typeof import('../env-replicate/_shared.js')>()),
+  getTaskEnvTemplate: browser.template,
+}));
+vi.mock('./_app-runtime.js', async (original) => ({
+  ...(await original<typeof import('./_app-runtime.js')>()),
+  ensureAppServing: browser.ensure,
+}));
+vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
+  startBrowserDesktop: browser.ddev,
+}));
+vi.mock('../../../sandbox/app-runner.js', async (original) => ({
+  ...(await original<typeof import('../../../sandbox/app-runner.js')>()),
+  startBrowserDesktop: browser.app,
+}));
+
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../onboarding/_helpers.js')>()),
   loadPreviousStepOutput: vi.fn(async () => ({ output: { worktreePath: '/wt' } })),
@@ -27,7 +50,7 @@ vi.mock('../../guidance-context.js', async (importOriginal) => ({
 }));
 
 import { ConfigUnavailableError, CONFIG_KEYS, configService } from '@haive/shared';
-import { MiningWaveError } from '../../step-definition.js';
+import { MiningWaveError, TaskCancelledError } from '../../step-definition.js';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import { adversarialQaStep } from './08d-adversarial-qa.js';
 
@@ -71,6 +94,50 @@ const apply = (detected: Record<string, unknown>, results: AgentMiningResult[]) 
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('08d shared browser', () => {
+  const prepare = async () => {
+    vi.spyOn(configService, 'getNumber').mockResolvedValue(1);
+    vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+    const detected = await adversarialQaStep.detect!(ctx);
+    return adversarialQaStep.agentMining!.selectAgents({ ctx, detected } as never);
+  };
+  const enabled = { status: 'ready', declaredDeps: { browserTesting: true } };
+  it.each([
+    ['ddev', browser.ddev],
+    ['app-runner', browser.app],
+  ] as const)('restores a missing %s desktop before dispatch', async (mode, start) => {
+    browser.template.mockResolvedValueOnce(enabled);
+    const handle = { container: 'runner' };
+    browser.ensure.mockResolvedValueOnce({ mode, handle });
+    await prepare();
+    expect(start).toHaveBeenCalledWith(handle);
+    expect(adversarialQaStep.needsRuntime).toBe('if-serving');
+  });
+
+  it('skips browser bring-up without browser testing', async () => {
+    browser.ensure.mockClear();
+    browser.template.mockResolvedValueOnce({
+      status: 'ready',
+      declaredDeps: { browserTesting: false },
+    });
+    await prepare();
+    expect(browser.ensure).not.toHaveBeenCalled();
+  });
+
+  it('can continue without a browser when startup fails', async () => {
+    browser.template.mockResolvedValueOnce(enabled);
+    browser.ensure.mockRejectedValueOnce(new Error('runner unavailable'));
+    await expect(prepare()).resolves.toBeDefined();
+  });
+
+  it('keeps cancellation distinct from a missing browser', async () => {
+    const cancel = new TaskCancelledError();
+    browser.template.mockResolvedValueOnce(enabled);
+    browser.ensure.mockRejectedValueOnce(cancel);
+    await expect(prepare()).rejects.toBe(cancel);
+  });
 });
 
 describe('08d resolves its verification settings in detect', () => {
