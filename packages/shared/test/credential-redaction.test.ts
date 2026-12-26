@@ -226,6 +226,7 @@ describe('common secret shapes beyond key=value', () => {
     'echo "composer global -n" && composer config bearer.repo.test',
     'echo "composer config --global" && composer.phar config bearer.host',
     'echo "composer config http-basic.host" && composer config bearer.host',
+    'echo "composer config http-basic.repo.test user" && composer config bearer.repo.test',
     'echo "composer --working-dir /tmp" && composer config bearer.host',
     'composer config http-basic.composer.example.org user',
     'composer -d "composer dir" config bearer.host',

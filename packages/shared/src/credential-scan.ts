@@ -179,7 +179,11 @@ function hasComposerAuth(
       const word = unquoteShellWord(raw);
       // A closing quote on a Composer mention can look like the start of
       // a quoted fragment. Resume before a command swallowed by that word.
-      if (checkNested && (!key || word.startsWith('-')) && new RegExp(COMPOSER).test(raw)) {
+      if (
+        checkNested &&
+        (!key || word.startsWith('-') || (key === 'http-basic' && position === 0)) &&
+        new RegExp(COMPOSER).test(raw)
+      ) {
         ambiguous = true;
         break;
       }
