@@ -1,5 +1,6 @@
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { buildBrowserModeOptions } from './_browser-modes.js';
 import { resolveBrowserRuntime, type BrowserRuntimeInfo } from './_browser-runtime.js';
 
@@ -13,10 +14,39 @@ export interface BrowserSetupApply {
   skipped: boolean;
 }
 
+interface BrowserSetupDetect extends BrowserRuntimeInfo {
+  lastAppUrl?: string;
+  lastMode?: string;
+}
+
+// What the page field offers when the runtime address is unknown.
+const PLACEHOLDER_APP_URL = 'http://localhost';
+
+export function rememberedAppUrl(
+  submitted: unknown,
+  offered: unknown,
+  current: string | null,
+): string | null {
+  if (typeof submitted !== 'string' || !submitted.trim()) return null;
+  // An untouched placeholder is not a page anyone chose; a runtime address known by now wins.
+  if (typeof offered !== 'string' && submitted.trim() === PLACEHOLDER_APP_URL) return null;
+  if (typeof offered !== 'string' || !current) return submitted;
+  const page = URL.parse(submitted);
+  const runner = URL.parse(current);
+  if (!page || !runner || runner.origin === 'null' || page.origin === 'null') return submitted;
+  if (page.origin !== URL.parse(offered)?.origin || page.origin === runner.origin) return submitted;
+
+  // Assign the path directly so a leading // cannot change the host.
+  runner.pathname = page.pathname;
+  runner.search = page.search;
+  runner.hash = page.hash;
+  return runner.href;
+}
+
 // Setup-only step: pick the browser-test method BEFORE the test step brings the
 // live browser up, so the configuration form never sits next to the VNC panel.
 // The actual test + the headed-browser gate live in 08a-browser-verify.
-export const browserSetupStep: StepDefinition<BrowserRuntimeInfo, BrowserSetupApply> = {
+export const browserSetupStep: StepDefinition<BrowserSetupDetect, BrowserSetupApply> = {
   metadata: {
     id: '08a-browser-setup',
     workflowType: 'workflow',
@@ -32,13 +62,35 @@ export const browserSetupStep: StepDefinition<BrowserRuntimeInfo, BrowserSetupAp
     return rt.available;
   },
 
-  async detect(ctx: StepContext): Promise<BrowserRuntimeInfo> {
-    return resolveBrowserRuntime(ctx);
+  async detect(ctx: StepContext): Promise<BrowserSetupDetect> {
+    const runtime = await resolveBrowserRuntime(ctx);
+    const round = ctx.round ?? 0;
+    if (round <= 0) return runtime;
+
+    // The current round already has a row when detect runs.
+    let previous;
+    try {
+      previous = await loadPreviousStepOutput(ctx.db, ctx.taskId, '08a-browser-setup', round - 1);
+    } catch (err) {
+      ctx.logger.warn(
+        { err, round },
+        'could not read previous browser setup, using runtime defaults',
+      );
+      return runtime;
+    }
+    if (previous?.status !== 'done') return runtime;
+    const output = previous.output as Partial<BrowserSetupApply> | null;
+    const offered = (previous.detect as BrowserRuntimeInfo | null)?.appUrl;
+    const lastAppUrl = rememberedAppUrl(output?.appUrl, offered, runtime.appUrl);
+    if (!lastAppUrl) return runtime;
+    return { ...runtime, lastAppUrl, lastMode: output?.mode };
   },
 
   form(_ctx, detected): FormSchema | null {
     if (!detected.available) return null;
     const hasRuntime = detected.ddevMode || detected.appRunnerMode;
+    const options = buildBrowserModeOptions(detected);
+    const lastMode = options.find((option) => option.value === detected.lastMode)?.value;
     return {
       title: 'Browser test method',
       description: [
@@ -52,18 +104,15 @@ export const browserSetupStep: StepDefinition<BrowserRuntimeInfo, BrowserSetupAp
           type: 'radio' as const,
           id: 'mode',
           label: 'Testing method',
-          options: buildBrowserModeOptions({
-            ddevMode: detected.ddevMode,
-            appRunnerMode: detected.appRunnerMode,
-          }),
-          default: hasRuntime ? 'mcp' : 'skip',
+          options,
+          default: lastMode ?? (hasRuntime ? 'mcp' : 'skip'),
           required: true,
         },
         {
           type: 'text' as const,
           id: 'appUrl',
           label: 'Application URL to validate',
-          default: detected.appUrl ?? 'http://localhost',
+          default: detected.lastAppUrl ?? detected.appUrl ?? PLACEHOLDER_APP_URL,
         },
       ],
       submitLabel: 'Continue',
