@@ -2231,6 +2231,7 @@ async function writeOwnedRow(
 const LOST_HANDOFF_READS_ROW = {
   waiting_form_row: true,
   waiting_form_task: false,
+  waiting_cli_row: true,
   waiting_cli_task: false,
   oscillation_row: true,
   oscillation_task: false,
@@ -2756,42 +2757,52 @@ export async function handleResult(
       return;
     }
     case 'waiting_cli': {
-      const [marked] = await db
-        .update(schema.tasks)
-        .set({
-          status: 'running',
-          currentStepId: stepId,
-          // run_seq (run-monotonic), not step_index; result.row is this step's own row.
-          currentStepIndex:
-            result.row.runSeq ??
-            computeGlobalStepIndex(stepDef.metadata.workflowType, stepDef.metadata.index),
-          currentRound: result.row.round,
-          updatedAt: new Date(),
-        })
-        .where(taskWriteTarget(ctx.taskId, { epoch: ctx.orchestrationEpoch }))
-        .returning({ id: schema.tasks.id });
-      if (!marked) {
-        await logLost('waiting_cli_task');
+      // One transaction, the row taken before the task as a Retry takes them: the row write below is
+      // guarded only on `running`, so a Stop and Resume landing after the task write would otherwise
+      // park the row they reopened.
+      const lost = await db.transaction(async (tx) => {
+        if (!(await lockOwnedStep(tx, result.row.id))) return 'waiting_cli_row';
+        const [marked] = await tx
+          .update(schema.tasks)
+          .set({
+            status: 'running',
+            currentStepId: stepId,
+            // run_seq (run-monotonic), not step_index; result.row is this step's own row.
+            currentStepIndex:
+              result.row.runSeq ??
+              computeGlobalStepIndex(stepDef.metadata.workflowType, stepDef.metadata.index),
+            currentRound: result.row.round,
+            updatedAt: new Date(),
+          })
+          .where(taskWriteTarget(ctx.taskId, { epoch: ctx.orchestrationEpoch }))
+          .returning({ id: schema.tasks.id });
+        if (!marked) return 'waiting_cli_task';
+        // Assert the parked status on the ROW first. It can still read `running` here, which makes
+        // the park below a silent no-op (markCliParkBegin is guarded on status = waiting_cli): a
+        // first run or a form submission flips the row to `running` (step-runner.ts), and the
+        // mining fan-out barrier then returns waiting_cli WITHOUT writing the row. Continuations
+        // used to flip it too, so every wave after the first parked unmarked and billed its whole
+        // inter-wave queue wait as WORK instead of idle (observed 2026-08-19 on
+        // 09_5-skill-generation: three step.waiting_cli events, waiting_started_at still null).
+        // The returned status is the authoritative outcome for the step, so write it; guarded to
+        // `running` so a concurrent terminal write is never clobbered.
+        await tx
+          .update(schema.taskSteps)
+          .set({ status: 'waiting_cli', updatedAt: new Date() })
+          .where(
+            and(eq(schema.taskSteps.id, result.row.id), eq(schema.taskSteps.status, 'running')),
+          );
+        // Park-begin candidate: the step just entered waiting_cli. If its invocations are still
+        // only queued (none running yet — e.g. deferred by the per-task agent cap), stamp the
+        // wait as idle; the first invocation to start running folds it back. Guarded/atomic, so
+        // it no-ops if an invocation is already running (re-entry while agents are mid-flight).
+        await markCliParkBegin(tx, result.row.id);
+        return null;
+      });
+      if (lost) {
+        await logLost(lost);
         return;
       }
-      // Assert the parked status on the ROW first. It can still read `running` here, which makes
-      // the park below a silent no-op (markCliParkBegin is guarded on status = waiting_cli): a
-      // first run or a form submission flips the row to `running` (step-runner.ts), and the
-      // mining fan-out barrier then returns waiting_cli WITHOUT writing the row. Continuations
-      // used to flip it too, so every wave after the first parked unmarked and billed its whole
-      // inter-wave queue wait as WORK instead of idle (observed 2026-08-19 on
-      // 09_5-skill-generation: three step.waiting_cli events, waiting_started_at still null).
-      // The returned status is the authoritative outcome for the step, so write it; guarded to
-      // `running` so a concurrent terminal write is never clobbered.
-      await db
-        .update(schema.taskSteps)
-        .set({ status: 'waiting_cli', updatedAt: new Date() })
-        .where(and(eq(schema.taskSteps.id, result.row.id), eq(schema.taskSteps.status, 'running')));
-      // Park-begin candidate: the step just entered waiting_cli. If its invocations are still
-      // only queued (none running yet — e.g. deferred by the per-task agent cap), stamp the
-      // wait as idle; the first invocation to start running folds it back. Guarded/atomic, so
-      // it no-ops if an invocation is already running (re-entry while agents are mid-flight).
-      await markCliParkBegin(db, result.row.id);
       await appendEvent(db, ctx.taskId, result.row.id, 'step.waiting_cli', { stepId });
       return;
     }
