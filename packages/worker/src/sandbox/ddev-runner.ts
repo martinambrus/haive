@@ -543,7 +543,6 @@ export async function startDdevRunner(params: {
       params.bootScope?.created(createdId);
       chosenPorts = ports;
       chosenMailpitPorts = mailpitPorts;
-      createdId = stdout.trim();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Name conflict: a stale runner survived the rm timeout — force-remove and
@@ -558,7 +557,6 @@ export async function startDdevRunner(params: {
           params.bootScope?.created(createdId);
           chosenPorts = ports;
           chosenMailpitPorts = mailpitPorts;
-          createdId = stdout.trim();
         } catch (err2) {
           const msg2 = err2 instanceof Error ? err2.message : String(err2);
           if ((directAccess || dbAccess) && isHostPortCollision(msg2)) continue; // bump ports, retry
