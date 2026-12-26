@@ -448,6 +448,17 @@ break through CI: for each configured private module it checks out the module's 
 local runs; a PR that moves one of these packages need not name modules by hand once the job is
 configured.
 
+After each successful build, `dev-libs` records two digests in `dist/.haive-build-inputs`: the
+inputs and the `dist` it wrote. The inputs are the package files (not `dist` at its root,
+`node_modules`, `.turbo`, `coverage`, `.vitest`, `.next` or `*.tsbuildinfo`), the base TypeScript
+config, the root `package.json` and both lockfiles (the root one and
+`external-modules/.lock/pnpm-lock.yaml`). Shared also includes the database digest, and every
+module includes all three library digests. A missing stamp, changed inputs or a `dist` changed
+behind the stamp forces a build, in pnpm's workspace order. When only `dist` changed, the build
+first drops `dist/.tsbuildinfo*`, because incremental `tsc` would otherwise re-emit nothing.
+Skipping unchanged packages and repairing only mismatched ownership keeps a web restart from
+waking the worker's polling watcher, which sees even a same-owner `chown` as a change.
+
 ### External modules CI configuration
 
 - Secret `HAIVE_MODULES_READ_TOKEN`: a fine-grained personal access token with Contents read-only on

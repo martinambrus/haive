@@ -254,7 +254,7 @@ APP_SERVICES=(api worker web)
 # single throwaway container — one writer for the shared dist, which is what
 # prevents the parallel-tsc corruption when several services build it at once.
 build_libs() {
-  say "Building @haive/database + @haive/shared (single writer)..."
+  say "Building database, shared, web-kit and modules (single writer)..."
   dc run --rm dev-libs
 }
 
@@ -357,7 +357,7 @@ Commands:
   restart [svc...]   Rebuild libs once, then recreate service(s). Default: whole stack.
   logs [svc...]      Follow logs.
   status             Show service status. Alias: ps
-  libs               Rebuild @haive/shared + @haive/database after editing their source.
+  libs               Rebuild changed libraries (database, shared, web-kit) and modules.
   rebuild [svc...]   Pick up a dependency/lockfile change: rebuild image(s) + recreate
                      node_modules volumes. No args = full rebuild; a root/shared/database
                      dependency needs the full rebuild (those node_modules are shared).
