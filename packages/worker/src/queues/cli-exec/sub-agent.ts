@@ -1,3 +1,4 @@
+import { withCodexSequence } from '../../sandbox/codex-credentials.js';
 import { prepareSandboxToolchainPrompts } from '../../sandbox/toolchain-prompt.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -203,21 +204,30 @@ export async function executeSubAgentSequential(
     mcp.extraArgs,
     appReach,
   );
-  const result: SubAgentRunResult = await runSequentialSubAgent(
-    invocation,
-    (prompt) => {
-      const prepared = prepareSandboxToolchainPrompts([prompt], invocation.sandboxToolchainImageId);
-      const spec = adapter.buildCliInvocation(provider, prepared.prompts[0]!, {
-        cwd: sandboxWorkdir,
-        extraEnv: secrets,
-        effortLevel: payload.effortLevel,
-      });
-      if (prepared.stamp) spec.sandboxToolchain = prepared.stamp;
-      return spec;
-    },
-    spawner,
-    { timeoutMs: payload.timeoutMs },
-    extractClaudeStreamSubStep,
+  const result: SubAgentRunResult = await withCodexSequence(
+    authMounts,
+    invocation.steps.length + 1,
+    payload.timeoutMs,
+    () =>
+      runSequentialSubAgent(
+        invocation,
+        (prompt) => {
+          const prepared = prepareSandboxToolchainPrompts(
+            [prompt],
+            invocation.sandboxToolchainImageId,
+          );
+          const spec = adapter.buildCliInvocation(provider, prepared.prompts[0]!, {
+            cwd: sandboxWorkdir,
+            extraEnv: secrets,
+            effortLevel: payload.effortLevel,
+          });
+          if (prepared.stamp) spec.sandboxToolchain = prepared.stamp;
+          return spec;
+        },
+        spawner,
+        { timeoutMs: payload.timeoutMs },
+        extractClaudeStreamSubStep,
+      ),
   );
 
   const failed = result.exitCode !== 0;

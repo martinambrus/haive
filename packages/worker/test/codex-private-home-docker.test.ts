@@ -28,7 +28,7 @@ function dk(args: string[]) {
 
 // Real Docker and CLI refresh/persist semantics cannot be faked. Opt-in, exceeds the unit budget.
 describe.skipIf(!enabled)('Codex private login contract (0.180.0)', () => {
-  async function runContract(sharedNewer?: boolean) {
+  async function runContract(sharedNewer?: boolean | 'prestart') {
     const id = `t907b-${randomBytes(6).toString('hex')}`;
     const network = `${id}-net`,
       volume = `${id}-home`,
@@ -167,6 +167,23 @@ res.writeHead(400);res.end(JSON.stringify({error:{message:'fixture model reply u
             "fetch('http://mock:8080/state').then(r=>r.text()).then(s=>process.stdout.write(s))",
           ]),
         );
+      if (sharedNewer === 'prestart') {
+        const refresh = codexCredentialScript('refresh', '/home/node/.codex');
+        await Promise.all([agent(refresh, true), agent(refresh, true)]);
+        expect(state()).toMatchObject({
+          refreshes: 1,
+          oldRefreshRequests: 1,
+          reused: 0,
+          models: 0,
+        });
+        expect(JSON.parse(helper('cat /auth/auth.json')).tokens[key('refresh')] === fresh).toBe(
+          true,
+        );
+        await agent(command);
+        expect(state().newAccessRequests).toBeGreaterThan(0);
+        expect(state().refreshes).toBe(1);
+        return;
+      }
       if (sharedNewer === undefined) {
         // No root-home MCP command: the first private agent must rotate the login itself.
         expect(state().refreshes).toBe(0);
@@ -253,6 +270,7 @@ res.writeHead(400);res.end(JSON.stringify({error:{message:'fixture model reply u
     }
   }
 
+  it('refreshes just once before concurrent starts', () => runContract('prestart'), 180_000);
   it.each([false, true])(
     'carries credentials around root-home MCP commands (shared newer: %s)',
     runContract,

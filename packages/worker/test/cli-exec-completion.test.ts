@@ -138,6 +138,7 @@ function fakeDb(opts: {
   summaryLands?: { stepId: string; round: number };
   /** A Retry or a Stop superseded the run between the job's read and its start. */
   supersededBeforeStart?: boolean;
+  lateLoss?: 'ended_at' | 'superseded_at' | 'started_at';
   /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
   budgetRefusedBeforeStart?: boolean;
   wonDuringWait?: 'started_at' | 'ended_at' | 'superseded_at';
@@ -207,6 +208,16 @@ function fakeDb(opts: {
           if (start && opts.supersededBeforeStart) superseded = true;
           const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
           if (budgetRefusal) budgetRefused = true;
+          if (start && set.startedAt === null && opts.lateLoss) {
+            const query = new PgDialect().sqlToQuery(where as never);
+            const first = writes.find((w) => w.table === 'cli_invocations' && w.set.startedAt);
+            const guarded =
+              opts.lateLoss === 'started_at'
+                ? query.sql.includes('"started_at" =') &&
+                  query.params.includes((first!.set.startedAt as Date).toISOString())
+                : query.sql.includes('"' + opts.lateLoss + '" is null');
+            return { returning: async () => (guarded ? [] : [{ id: RUN }]) };
+          }
           const lostWait =
             opts.wonDuringWait &&
             tableNameOf(table) === 'cli_invocations' &&
@@ -1494,4 +1505,85 @@ describe('a run whose secrets or git identity cannot load', () => {
     );
     expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(job, false, 'sandbox died');
   });
+});
+
+it('a late Codex admission loss requeues the same mining run without failing it', async () => {
+  const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+  const { DelayedError } = await import('bullmq');
+  const { db, writes } = fakeDb({});
+  const job = { id: 'late', moveToDelayed: vi.fn(async () => {}) };
+  stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
+  await expect(handleCliExecJob(db, base, undefined, { job, token: 'tok' })).rejects.toBeInstanceOf(
+    DelayedError,
+  );
+  expect(job.moveToDelayed).toHaveBeenCalledOnce();
+  expect(
+    runWrites(writes).some(({ set }) => set.startedAt === null && set.timeoutMs === null),
+  ).toBe(true);
+  expect(miningWrites(writes).at(-1)?.set).toMatchObject({ status: 'pending', startedAt: null });
+  expect(runWrites(writes).some(({ set }) => 'endedAt' in set)).toBe(false);
+  expect(stubs.publishCliExit).not.toHaveBeenCalled();
+  expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+  expect(stubs.markCliParkBegin).toHaveBeenCalledOnce();
+});
+
+it.each(['ended_at', 'superseded_at', 'started_at'] as const)(
+  'never defers after losing the late pickup guard on %s',
+  async (lateLoss) => {
+    const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+    const { db, writes } = fakeDb({ lateLoss });
+    const job = { id: 'late', moveToDelayed: vi.fn(async () => {}) };
+    stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
+    await handleCliExecJob(db, base, undefined, { job, token: 'tok' });
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(stubs.markCliParkBegin).not.toHaveBeenCalled();
+    expect(miningWrites(writes).some((w) => w.set.status === 'pending')).toBe(false);
+  },
+);
+it('delays until due outside the lane and without consuming an attempt', async () => {
+  const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+  const { db } = fakeDb({});
+  const job = { id: 'due', moveToDelayed: vi.fn(async () => {}) };
+  stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError(240_000));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    await expect(
+      handleCliExecJob(db, base, undefined, { job, token: 'tok' }),
+    ).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(job.moveToDelayed).toHaveBeenCalledWith(Date.now() + 240_000, 'tok');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('R3.2 starts the cap on first contention and keeps it across redeliveries of an old job', async () => {
+  const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+  const { db, writes } = fakeDb({});
+  const job = {
+    id: 'cap',
+    moveToDelayed: vi.fn(),
+    updateData: vi.fn(),
+    timestamp: Date.now() - 1_200_000,
+  };
+  stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError());
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const start = Date.now();
+    const deliver = (data: CliExecJobPayload) =>
+      handleCliExecJob(db, data, undefined, { job, token: 'tok' });
+    await expect(deliver(base)).rejects.toMatchObject({ name: 'DelayedError' });
+    const saved = job.updateData.mock.calls[0]![0];
+    expect(saved).toEqual({ ...base, codexLoginDeferredAt: start });
+    vi.setSystemTime(start + 1_199_999);
+    await expect(deliver(saved)).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(job.updateData).toHaveBeenCalledOnce();
+    vi.setSystemTime(start + 1_200_000);
+    await expect(deliver(saved)).rejects.toThrow('Timed out waiting for the Codex login.');
+    expect(job.moveToDelayed).toHaveBeenCalledTimes(2);
+    expect(runWrites(writes).find((w) => w.set.exitCode === -1)?.set.errorMessage).toBe(
+      'Timed out waiting for the Codex login.',
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

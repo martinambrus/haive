@@ -190,14 +190,14 @@ describe('kill timers', () => {
 
   it('W1a clears the listing timer when the listing exits', async () => {
     await reapAllCliSandboxes('x');
-    expect(verbs('ps')).toHaveLength(6);
+    expect(verbs('ps')).toHaveLength(7);
     await expectNoTimerLeft();
   });
 
   it('W1b clears the listing timer when the listing cannot spawn', async () => {
     h.fake.route = (verb) => ({ stdout: '', hang: false, error: verb === 'ps' });
     await reapAllCliSandboxes('x');
-    expect(verbs('ps')).toHaveLength(6);
+    expect(verbs('ps')).toHaveLength(7);
     await expectNoTimerLeft();
   });
 
@@ -279,4 +279,12 @@ it('production reaper excludes a nondefault benchmark install while retaining it
   });
   await expect(reapAllCliSandboxes('worker boot')).resolves.toBe(2);
   expect(verbs('rm').map((call) => call.args)).toEqual([['rm', '-f', '-v', 'live', 'legacy']]);
+});
+
+it('R2.7 reaps orphaned credential helpers at boot', async () => {
+  h.fake.route = (_verb, filter) => ({
+    stdout: filter === 'label=haive.credential-helper' ? 'orphan\t' + installId() + '\n' : '',
+    hang: false,
+  });
+  expect(await reapAllCliSandboxes('worker boot')).toBe(1);
 });

@@ -1,4 +1,4 @@
-import { mirrorCodexCredentials } from './codex-credentials.js';
+import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
 import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
@@ -330,6 +330,7 @@ export async function runInSandbox(
 
   const policy = options.networkPolicy ?? null;
 
+  let codexClaim: string | undefined;
   let wrapperId: string | null = null;
   let wrapperWorkerPath: string | null = null;
   let resolvedCommand = spec.command;
@@ -490,6 +491,40 @@ export async function runInSandbox(
       });
     }
 
+    // Check after slow setup and before the final cancellation poll. Sequential
+    // steps share their first admission through synthesis.
+    for (const mount of options.extraMounts ?? []) {
+      if (mount.codexSharedCredentials && mount.privateCopy && !mount.codexLogin?.apiKey) {
+        const claim = mount.codexLogin?.invocationId ?? options.invocationId ?? randomUUID();
+        const sequence = mount.codexLogin?.sequence;
+        if (sequence?.runner) {
+          codexClaim = claim;
+          continue;
+        }
+        await refreshCodexCredentials(
+          mount.source,
+          runner,
+          {
+            image,
+            network,
+            env,
+            command: resolvedCommand,
+            signal: spec.signal,
+            mounts: wrapperId
+              ? mounts.filter((m) => m.source === volumeName && m.target === resolvedCommand)
+              : [],
+            addHosts: options.addHosts,
+            connectNetworks: resolveApiConnectNetworks(policy, gateway, modelsHost !== null),
+          },
+          sequence?.timeoutMs ?? spec.timeoutMs,
+          claim,
+          mount.codexLogin,
+        );
+        if (sequence) sequence.runner = runner;
+        codexClaim = claim;
+      }
+    }
+
     if (spec.beforeRun && !(await spec.beforeRun())) {
       return {
         exitCode: null,
@@ -580,14 +615,8 @@ export async function runInSandbox(
     return { ...result, resolvedCommand, wrapperId, capturedLog };
   } finally {
     for (const mount of options.extraMounts ?? []) {
-      if (mount.codexSharedCredentials && mount.privateCopy) {
-        const docker = options.docker ?? defaultDockerRunner;
-        try {
-          if (await docker.volumeExists(mount.source, { throwOnFailure: true }))
-            await mirrorCodexCredentials(mount.source, docker);
-        } catch (err) {
-          log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
-        }
+      if (codexClaim && mount.codexSharedCredentials && mount.privateCopy) {
+        await releaseCodexClaim(mount, runner, codexClaim, spec.signal);
       }
     }
     if (wrapperWorkerPath) {

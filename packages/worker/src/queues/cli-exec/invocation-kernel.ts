@@ -340,18 +340,22 @@ async function executeKernelBody(
   // An app-server that never reaches an accepted turn is abandoned, so the invocation re-runs on
   // `codex exec` instead of waiting out its whole budget. A no-op once the turn is accepted.
   const handshakeAbort = appServer ? new AbortController() : null;
-  const handshakeTimer = appServer
-    ? setTimeout(() => {
-        if (appServer.isTurnAccepted()) return;
-        sinks.phaseDeadline?.();
-        appServer.abortHandshake(
-          'handshake_timeout',
-          `no accepted turn within ${Math.round(CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS / 60_000)} min`,
-        );
-        handshakeAbort?.abort();
-      }, CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS)
-    : null;
-  const spawnStartedAt = Date.now();
+  const armHandshake = () =>
+    appServer
+      ? setTimeout(() => {
+          if (appServer.isTurnAccepted()) return;
+          sinks.phaseDeadline?.();
+          appServer.abortHandshake(
+            'handshake_timeout',
+            `no accepted turn within ${Math.round(CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS / 60_000)} min`,
+          );
+          handshakeAbort?.abort();
+        }, CODEX_APP_SERVER_HANDSHAKE_TIMEOUT_MS)
+      : null;
+  // Production may still be preparing credentials. Docker hands us stdin
+  // on attach. Supervised spawners keep their existing whole-attempt deadline.
+  let handshakeTimer = input.supervision ? armHandshake() : null;
+  let spawnStartedAt = Date.now();
 
   const stopInput = () => {
     runtime.input?.stop?.();
@@ -378,6 +382,10 @@ async function executeKernelBody(
         onStdinWritable:
           appServer || steer || runtime.input?.onWritable
             ? (writable: NodeJS.WritableStream) => {
+                if (appServer && !handshakeTimer) {
+                  spawnStartedAt = Date.now();
+                  handshakeTimer = armHandshake();
+                }
                 appServer?.attach(writable);
                 steer?.captureWritable(writable);
                 runtime.input?.onWritable?.(writable);

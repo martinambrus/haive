@@ -44,6 +44,44 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   directory or FIFO an agent left at `.haive-cred/auth.json` or `auth.lock`, seeds the shared `auth.json`
   from the root one when it is absent, and replaces it atomically whenever the root one is strictly
   newer (a new login, or a rollback that ran the old code). It follows no link the agent planted.
+- **Refresh before start (T984)**. One login is the permanent user volume selected by
+  `cliAuthScope`, across tasks and provider rows that share it. Isolated providers and separate
+  API-key volumes have their own scopes. The worker checks the source and destination labels
+  before copying credentials between volumes. Agents still see only their task copy.
+  Lock order is the login's advisory lock, the permanent volume's flock, then the task volume's
+  flock. Ensure and the harvest mirror can take the task flock alone or under the advisory lock.
+  Per-login exclusion during rotation relies on a single worker process, with the boot
+  reaper killing the previous worker's helpers.
+  No path takes a login lock while holding a task flock. MCP registration holds only the task
+  flock from mirror through reseed. Before admission the helper reconciles the permanent login and
+  task root, reseeds the shared file and reads the access token's JWT `exp`. With five minutes
+  or less left the job delays until 60 seconds remain, then takes the locks and checks again.
+  A due or expired login gets `codex mcp list` in a private home linked to the shared file.
+  The helper verifies the rotation and mirrors it to the task root, and a core helper then
+  takes both flocks to publish it to the permanent login before launch. A failed
+  refresh stops the start. The next task picks up the new token even on an existing copy.
+  The mock server probe (`codex-refresh-trigger-docker.test.ts`) measured an exit of 0 in about
+  1.1 s for `mcp list` on codex 0.180.0, with no model or API call. Both `mcp list` and `mcp add`
+  refreshed a due token. The trigger was `exp` (60 s before and after expiry, never with 600 s,
+  2 hours or 10 days left). Even epoch zero for `last_refresh` did nothing. Neither `login status`
+  nor `mcp remove` refreshed. An exclusive flock on `auth.lock` or `auth.json.lock` delayed only
+  the file write. Codex still sent the request. When the token expires before a run's hard
+  timeout plus two minutes (launch overhead and the 60 s refresh window), that run waits for
+  any other Codex agent using that login to finish, including agents of other tasks. Near
+  expiry this costs parallelism. A shorter run that can finish before renewal may start
+  alongside another agent without waiting to refresh. A busy lock or login delays the job
+  for 30 seconds. Neither delay holds a slot, lease or lock.
+  If the login is still busy 20 minutes after the first login deferral, the run fails.
+  Admission records an invocation marker on the permanent volume under the same locks.
+  Sequential steps and synthesis share one claim covering their combined budgets. Release
+  waits up to a minute to publish a rotation. The claim records the task that owes publication
+  until the mirror succeeds. The next pickup, harvest or release retries before admission.
+  It clears the marker only on a verdict about the copy: a missing task copy (with a warning),
+  or a refused provider row, history or login file (with an error log). A Docker, disk or
+  database fault keeps the marker and holds the run, within the 20-minute limit. Redelivery first settles its previous claim.
+  Ended or superseded runs and lost containers no longer count. The worker covers the gaps
+  before create and between steps. A marker expires after the run budget plus one minute
+  per launch even when Docker cannot confirm removal.
 - **Root-side `codex mcp add`.** MEASURED: it refreshes an expiring token. So the MCP registration first
   mirrors a newer shared token into the root (a failed mirror fails preparation rather than send a spent
   refresh token), and ensure reseeds after it, before any agent container starts.
@@ -56,9 +94,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
 - **Measured** on codex 0.180.0 against a mock token server on an internal network
   (`packages/worker/test/codex-private-home-docker.test.ts`, run with `CODEX_PRIVATE_HOME_DOCKER_TEST=1`):
   a refresh writes through the link and leaves it a link, the next container uses the new token, and
-  the mirror updates the root. codex does NOT serialize a refresh across processes: two containers
-  refreshing one login at once burn its refresh token (T984). That was true before this change too,
-  since concurrent runs of a task shared the root file.
+  the mirror updates the root. Haive serializes runs that could both reach renewal on the same
+  login as described in **Refresh before start (T984)**.
 - **Rollback.** Pause dispatch and let codex runs drain, run the mirror over every codex task volume so
   each root `auth.json` holds the newest token, then revert and restart the worker. Release:
   `docker exec haive-worker node /app/packages/worker/dist/sandbox/mirror-codex-task-credentials.js`;

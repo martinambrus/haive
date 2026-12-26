@@ -1,0 +1,873 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { execFile, spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, expect, it, vi } from 'vitest';
+import { runInSandbox } from '../src/sandbox/sandbox-runner.js';
+import {
+  resolveTaskAuthMounts,
+  mergeCliMcpIntoTaskVolume,
+} from '../src/sandbox/task-auth-volume.js';
+import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
+import * as credentials from '../src/sandbox/codex-credentials.js';
+
+import { SANDBOX_CORE_IMAGE } from '../src/sandbox/image-composer.js';
+import { cliAuthTaskVolumeName } from '@haive/shared';
+import { cliAuthScope } from '@haive/shared/cli-auth-state';
+import { codexLoginForRun, syncProviderAuthBack } from '../src/sandbox/task-auth-volume.js';
+import * as locks from '../src/sandbox/cli-auth-lock.js';
+
+const logged = vi.hoisted(() => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }));
+vi.mock('@haive/shared', async (original) => {
+  const real = await original<typeof import('@haive/shared')>();
+  return { ...real, logger: Object.assign(Object.create(real.logger), { child: () => logged }) };
+});
+
+const dirs: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function token(seconds: number) {
+  const part = () => randomBytes(18).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds }),
+  ).toString('base64url');
+  return JSON.stringify({
+    tokens: { access_token: [part(), payload, part()].join('.'), refresh_token: part() },
+  });
+}
+
+function fixture(seconds = 600) {
+  const base = mkdtempSync(join(tmpdir(), 'codex-login-'));
+  dirs.push(base);
+  const login = join(base, 'login');
+  mkdirSync(login);
+  const initial = token(seconds),
+    fresh = token(7200);
+  const auth = (dir: string) => join(dir, 'auth.json');
+  writeFileSync(auth(login), initial);
+  utimesSync(auth(login), 100, 100);
+  writeFileSync(join(base, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(base, 'runuser'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
+  writeFileSync(
+    join(base, 'codex'),
+    `#!/bin/sh
+set -eu
+flock -n "$ROOT/.auth-mirror.lock" true && exit 81
+echo "$2" >> "$BASE/calls"
+cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(base, 'fresh'), fresh);
+  writeFileSync(join(base, 'calls'), '');
+  const active = new Set<string>();
+  const markers = () => readdirSync(login).filter((n) => n.startsWith('.haive-codex-run-'));
+  const calls: DockerRunOpts[] = [];
+  const roots = new Map<string, string>();
+  function task() {
+    const taskId = randomUUID(),
+      invocationId = randomUUID();
+    const root = join(base, taskId);
+    roots.set(cliAuthTaskVolumeName(taskId, 'codex', 0), root);
+    mkdirSync(root);
+    const shared = join(root, '.haive-cred');
+    mkdirSync(shared);
+    for (const dir of [root, shared]) {
+      writeFileSync(auth(dir), initial);
+      utimesSync(auth(dir), 100, 100);
+    }
+    if (process.getuid?.() === 0)
+      expect(spawnSync('chown', ['-R', '1000:1000', base]).status).toBe(0);
+    const gate: credentials.CodexLogin = {
+      taskId,
+      invocationId,
+      withLock: async (run) => run({ volume: 'permanent', active: [...active] }),
+    };
+    const mounts = resolveTaskAuthMounts('codex', taskId);
+    mounts[0]!.codexLogin = gate;
+    const starts: boolean[] = [];
+    const docker = {
+      volumeExists: async () => true,
+      run: async (opts: DockerRunOpts) => {
+        calls.push(opts);
+        const ok = { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
+        if (opts.user === 'node') {
+          expect(opts.mounts?.some((m) => m.source === 'permanent')).toBe(false);
+          starts.push(readFileSync(auth(shared), 'utf8') === fresh);
+          return ok;
+        }
+        let body = opts.cmd[2]!;
+        for (const m of opts.mounts!) {
+          const path = roots.get(m.source) ?? login;
+          body = body
+            .replaceAll("'" + m.target + "'", "'" + path + "'")
+            .replaceAll(m.target + '/', m.target === '/auth' ? '/auth/' : root + '/');
+        }
+        return promisify(execFile)('sh', ['-c', body], {
+          timeout: 3000,
+          env: { PATH: base + ':' + process.env.PATH, ROOT: root, BASE: base, LOGIN: login },
+        }).then(
+          ({ stdout, stderr }) => ({ ...ok, stdout, stderr }),
+          (err) => ({ ...ok, exitCode: err.code, stdout: err.stdout, stderr: err.stderr }),
+        );
+      },
+    } as unknown as DockerRunner;
+    const dispatch = (beforeRun?: () => Promise<boolean>, timeoutMs = 900_000) =>
+      runInSandbox(
+        { command: 'codex', args: [], timeoutMs, beforeRun },
+        { image: 'test-image', extraMounts: mounts, docker, invocationId },
+      );
+    const mcp = () =>
+      mergeCliMcpIntoTaskVolume(
+        taskId,
+        'codex',
+        'test-image',
+        [{ name: 'fixture', command: 'node', args: [] }],
+        docker,
+        undefined,
+        mounts[0]!.codexLogin,
+      );
+    return {
+      invocationId,
+      taskId,
+      root,
+      dispatch,
+      docker,
+      mounts,
+      starts,
+      mcp,
+      rotate: () => writeFileSync(auth(shared), fresh),
+    };
+  }
+  return {
+    login,
+    roots,
+    task,
+    active,
+    markers,
+    calls,
+    rotated: () => readFileSync(auth(login), 'utf8') === fresh,
+    commands: () => readFileSync(join(base, 'calls'), 'utf8'),
+  };
+}
+
+it('S serializes different tasks of one login before create and publishes an in-run rotation at release', async () => {
+  const f = fixture(),
+    a = f.task(),
+    b = f.task();
+  const live = () =>
+    credentials.liveCodexClaims(
+      [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+      async () => [],
+    );
+  await a.dispatch(async () => {
+    expect(await live()).toEqual([a.invocationId]);
+    f.active.add(a.invocationId);
+    await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    a.rotate();
+    return true;
+  });
+  expect(await live()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+  await b.dispatch();
+  expect(b.starts).toEqual([true]);
+});
+it.each(['refresh', 'mcp'])(
+  'S carries %s to a previously seeded task before its next decision',
+  async (mode) => {
+    const f = fixture(-1),
+      a = f.task(),
+      b = f.task();
+    if (mode === 'refresh') await a.dispatch();
+    else await a.mcp();
+    expect(f.rotated()).toBe(true);
+    await b.dispatch();
+    expect(b.starts).toEqual([true]);
+    expect(f.commands()).toBe(mode === 'refresh' ? 'list\n' : 'add\n');
+  },
+);
+it('S reseeds a stale task even when a permanent rotation ties its mtime', async () => {
+  const f = fixture(-1),
+    a = f.task(),
+    b = f.task();
+  await a.dispatch();
+  utimesSync(join(f.login, 'auth.json'), 100, 100);
+  await b.dispatch();
+  expect(f.commands()).toBe('list\n');
+  expect(b.starts).toEqual([true]);
+});
+it.each(['unreadable', 'due'])(
+  'stops MCP beside an active run when expiry is %s',
+  async (expiry) => {
+    const f = fixture(),
+      a = f.task(),
+      b = f.task();
+    await a.dispatch(async () => {
+      f.active.add(a.invocationId);
+      if (expiry === 'unreadable') {
+        writeFileSync(join(f.login, '..', 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        await expect(b.mcp()).rejects.toThrow('credential refresh failed');
+      } else {
+        writeFileSync(join(f.login, 'auth.json'), token(50));
+        await expect(b.mcp()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+      }
+      expect(f.commands()).toBe('');
+      return true;
+    });
+  },
+);
+
+// A signed-out subscription must reach the run, whose login-required failure offers the login,
+// and its release must not report a publication it never owed.
+it.each(['unscoped', 'per-login'])(
+  'prepares MCP and releases a %s subscription whose login holds no auth.json yet',
+  async (kind) => {
+    const f = kind === 'per-login' ? guarded() : fixture(),
+      a = f.task();
+    rmSync(join(f.login, 'auth.json'));
+    rmSync(join(a.root, '.haive-cred', 'auth.json'), { force: true });
+    rmSync(join(a.root, 'auth.json'), { force: true });
+    await expect(a.mcp()).resolves.not.toThrow();
+    logged.warn.mockClear();
+    await a.dispatch();
+    expect(logged.warn).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringMatching(/publication still owed/i),
+    );
+  },
+);
+
+it('S uses only login then task lock order, including MCP and release', async () => {
+  const f = fixture(),
+    a = f.task();
+  await a.dispatch();
+  await a.mcp();
+  const scripts = f.calls.filter((c) => c.user === 'root').map((c) => c.cmd[2]!);
+  expect(scripts.filter((s) => s.includes('exec 8>>'))).toHaveLength(4);
+  for (const s of scripts) {
+    if (!s.includes('exec 8>>')) {
+      expect(s).toMatch(/flock .* 9\b/);
+      continue;
+    }
+    expect(s).toMatch(/flock .* 8\b[^]*flock .* 9\b/);
+    expect(s).not.toMatch(/flock .* 9\b[^]*flock .* 8\b/);
+  }
+});
+
+it('S verifies the current provider and both labels under the same advisory lock as harvest', async () => {
+  const { codexLoginForRun } = await import('../src/sandbox/task-auth-volume.js');
+  const locks = await import('../src/sandbox/cli-auth-lock.js');
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const release = Object.assign(
+    vi.fn(async () => {}),
+    { assertHeld: vi.fn(async () => {}) },
+  );
+  const lock = vi.spyOn(locks, 'waitForCliAuthLock').mockResolvedValue(release);
+  const provider = {
+    id: randomUUID(),
+    userId: randomUUID(),
+    name: 'codex',
+    isolateAuth: false,
+    authMode: 'subscription',
+  } as const;
+  const volume = cliAuthScope(provider);
+  let source = volume;
+  const db = {
+    select: () => ({ from: () => ({ where: () => [] }) }),
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      cliInvocations: { findMany: async () => [] },
+    },
+  } as unknown as import('@haive/database').Database;
+  const docker = {
+    run: async () => ({ exitCode: 0, stdout: '' }),
+    volumeExists: async () => true,
+    volumeLabel: async (_: string, key: string) =>
+      key === 'haive.auth-source'
+        ? JSON.stringify({ ...provider, userVolume: source, version: 1 })
+        : null,
+  } as unknown as DockerRunner;
+  const login = codexLoginForRun(db, provider, randomUUID(), randomUUID(), docker);
+  const run = vi.fn(async (scope?: credentials.CodexScope) => {
+    expect(lock).toHaveBeenCalledWith(db, volume, 15_000);
+    expect(release.assertHeld).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(scope?.volume).toBe(volume);
+  });
+  try {
+    await login.withLock(run, 'refresh');
+    source = 'elsewhere';
+    await expect(login.withLock(run, 'mcp')).rejects.toThrow('cli_auth_probe_unknown');
+    expect(run).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(2);
+  } finally {
+    lock.mockRestore();
+  }
+});
+it('D2 replaces its own orphan and labels every helper', async () => {
+  const f = fixture(),
+    a = f.task();
+  f.active.add(a.invocationId);
+  writeFileSync(
+    join(f.login, '.haive-codex-run-' + a.invocationId + '-' + (Date.now() + 999999)),
+    '',
+  );
+  await a.dispatch(async () => {
+    expect(f.markers()).toHaveLength(1);
+    expect(f.markers()[0]).toContain(a.invocationId);
+    return true;
+  });
+  expect(f.markers()).toEqual([]);
+  for (const c of f.calls.filter((c) => c.user === 'root'))
+    expect(c.labels).toMatchObject({
+      'haive.credential-helper': a.taskId,
+      'haive.credential-invocation': a.invocationId,
+    });
+});
+it.each(['ended', 'superseded', 'gone', 'unknown'] as const)(
+  'D2 checks %s holder against the ledger and container',
+  async (state) => {
+    const id = randomUUID();
+    const row = {
+      id,
+      endedAt: state === 'ended' ? new Date() : null,
+      supersededAt: state === 'superseded' ? new Date() : null,
+    };
+    const active = await credentials.liveCodexClaims([row], async () =>
+      state === 'unknown' ? null : state === 'gone' ? [] : ['container'],
+    );
+    expect(active).toEqual(state === 'unknown' ? [id] : []);
+    const f = fixture(),
+      a = f.task();
+    writeFileSync(join(f.login, '.haive-codex-run-' + id + '-' + (Date.now() + 999999)), '');
+    active.forEach((s) => f.active.add(s));
+    if (state === 'unknown')
+      await expect(a.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    else await a.dispatch();
+    expect(f.markers()).toHaveLength(active.length);
+  },
+);
+it.each(['refused', 'threw'])('D7 drops the actual claim when create was %s', async (mode) => {
+  const f = fixture(),
+    a = f.task();
+  const seen: string[] = [];
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    if (o.user === 'node') throw Error('agent creation failed');
+    return run(o);
+  });
+  const result = a.dispatch(async () => {
+    seen.push(...f.markers());
+    return mode === 'threw';
+  });
+  if (mode === 'threw') await expect(result).rejects.toThrow('agent creation failed');
+  else await result;
+  expect(seen).toHaveLength(1);
+  expect(f.markers()).toEqual([]);
+});
+it('S carries and releases even when Stop races a successful refresh', async () => {
+  const f = fixture(-1),
+    a = f.task();
+  const controller = new AbortController();
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    const result = await run(o);
+    if (o.image === 'test-image') {
+      expect(o.signal).toBeUndefined();
+      controller.abort();
+    }
+    return result;
+  });
+  await expect(
+    runInSandbox(
+      { command: 'codex', args: [], signal: controller.signal },
+      {
+        image: 'test-image',
+        extraMounts: a.mounts,
+        docker: a.docker,
+        invocationId: a.invocationId,
+      },
+    ),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.rotated()).toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(a.starts).toEqual([]);
+});
+it('D3 never blocks a pickup on the login or task flock', async () => {
+  const f = fixture(),
+    a = f.task();
+  await a.dispatch();
+  expect(f.calls[0]!.cmd[2]!.match(/flock .*?-n .*? [89]\b/g)).toHaveLength(2);
+});
+
+it.each(['login', 'task'])(
+  'D3 an occupied %s lock defers both launch and MCP without a marker',
+  async (which) => {
+    const f = fixture(),
+      a = f.task();
+    const lock = join(which === 'login' ? f.login : a.root, '.auth-mirror.lock');
+    // Run each contender inside an independent flock holder.
+    const opts: DockerRunOpts[] = [];
+    vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+      opts.push(o);
+      const script = o.cmd[2]!.replaceAll("'/auth'", "'" + a.root + "'")
+        .replaceAll('/home/node/.codex', a.root)
+        .replaceAll('/root/haive-login', f.login);
+      const code = await promisify(execFile)('flock', [lock, 'sh', '-c', script], {
+        timeout: 2000,
+      }).then(
+        () => 0,
+        (e) => e.code,
+      );
+      return { durationMs: 0, exitCode: code, timedOut: false, stdout: '', stderr: '' };
+    });
+    await expect(a.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    await expect(a.mcp()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(opts).toHaveLength(2);
+    expect(f.markers()).toEqual([]);
+  },
+);
+it('D5 covers sequential steps and synthesis with one full-budget claim', async () => {
+  const f = fixture(),
+    a = f.task(),
+    b = f.task();
+  f.active.add(a.invocationId);
+  await credentials.withCodexSequence(a.mounts, 3, 200_000, async () => {
+    for (let i = 0; i < 3; i++) {
+      await a.dispatch(undefined, 200_000);
+      expect(f.markers()).toHaveLength(1);
+      expect(Number(f.markers()[0]!.split('-').at(-1))).toBeGreaterThan(Date.now() + 600_000);
+      await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    }
+  });
+  expect(a.starts).toHaveLength(3);
+  expect(
+    f.calls.filter(
+      (c) => c.user === 'root' && c.labels?.['haive.credential-invocation'] === a.invocationId,
+    ),
+  ).toHaveLength(2);
+  expect(f.markers()).toEqual([]);
+});
+
+function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = false) {
+  const f = fixture(600);
+  const provider = {
+    id: randomUUID(),
+    userId: randomUUID(),
+    name: 'codex',
+    authMode: mode,
+    isolateAuth: false,
+  } as const;
+  const volume = cliAuthScope(provider);
+  let held = false,
+    busy = false;
+  const acquire = vi.spyOn(locks, 'waitForCliAuthLock').mockImplementation(async () => {
+    if (busy || held) return null;
+    held = true;
+    return Object.assign(
+      async () => {
+        held = false;
+      },
+      {
+        assertHeld: async () => {
+          expect(held).toBe(true);
+        },
+      },
+    );
+  });
+  const db = {
+    select: () => ({ from: () => ({ where: () => [] }) }),
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      cliInvocations: { findMany: async () => [] },
+      tasks: { findFirst: async () => undefined },
+    },
+  } as unknown as import('@haive/database').Database;
+  function task() {
+    const t = f.task();
+    t.docker.volumeExists = async (name) => name === volume || f.roots.has(name);
+    t.docker.volumeLabel = async (name, key) => {
+      if (key === 'haive.auth-source')
+        return legacy ? null : JSON.stringify({ ...provider, userVolume: volume, version: 1 });
+      if (mode === 'api_key' && name !== volume)
+        return JSON.stringify(['https://api.openai.com', 'https://gateway.invalid']);
+      return null;
+    };
+    t.mounts[0]!.codexLogin = codexLoginForRun(db, provider, t.taskId, t.invocationId, t.docker);
+    return t;
+  }
+  return {
+    ...f,
+    task,
+    acquire,
+    db,
+    provider,
+    held: () => held,
+    block: (value: boolean) => {
+      busy = value;
+    },
+  };
+}
+
+it.each(['pickup', 'release', 'harvest', 'gone'])(
+  'R2.1 recovers an owed release on %s',
+  async (path) => {
+    const f = guarded(),
+      a = f.task(),
+      b = f.task();
+    await a.dispatch(async () => {
+      a.rotate();
+      f.block(true);
+      return true;
+    });
+    expect(f.markers()).toHaveLength(1);
+    expect(f.rotated()).toBe(false);
+    await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(b.starts).toEqual([]);
+    f.block(false);
+    if (path === 'gone') f.roots.delete(a.mounts[0]!.source);
+    if (path === 'release')
+      await credentials.releaseCodexClaim(b.mounts[0]!, b.docker, b.invocationId);
+    else if (path === 'harvest')
+      await syncProviderAuthBack(b.taskId, f.provider, f.db, b.docker, 0);
+    else
+      expect(
+        await credentials.codexLoginBusy(
+          b.mounts[0]!.source,
+          900000,
+          b.docker,
+          b.mounts[0]!.codexLogin,
+        ),
+      ).toBe(false);
+    expect(f.rotated()).toBe(path !== 'gone');
+    expect(f.markers()).toEqual([]);
+    await b.dispatch();
+    expect(b.starts).toEqual([path !== 'gone']);
+    expect(f.acquire.mock.calls.some((c) => c[2] === 60_000)).toBe(true);
+  },
+);
+
+it('R2.1 refuses a second launch until the owed mirror succeeds', async () => {
+  const f = guarded(),
+    a = f.task(),
+    b = f.task();
+  await a.dispatch(async () => {
+    a.rotate();
+    f.block(true);
+    return true;
+  });
+  f.block(false);
+  const run = b.docker.run;
+  const spy = vi
+    .spyOn(b.docker, 'run')
+    .mockImplementation(async (o) =>
+      o.mounts?.some((m) => m.source === a.mounts[0]!.source)
+        ? { exitCode: 93, timedOut: false, stdout: '', stderr: '', durationMs: 0 }
+        : run(o),
+    );
+  await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+  expect(b.starts).toEqual([]);
+  expect(f.markers()).toHaveLength(1);
+  spy.mockRestore();
+  await b.dispatch();
+  expect(b.starts).toEqual([true]);
+});
+it('R2.2 uses a gateway key with an existing unlabelled key volume without login work', async () => {
+  const f = guarded('api_key'),
+    a = f.task();
+  expect(
+    await credentials.codexLoginBusy(
+      a.mounts[0]!.source,
+      900000,
+      a.docker,
+      a.mounts[0]!.codexLogin,
+    ),
+  ).toBe(false);
+  await a.mcp();
+  await a.dispatch();
+  expect(a.starts).toHaveLength(1);
+  expect(f.acquire).not.toHaveBeenCalled();
+  expect(f.calls.filter((c) => c.user === 'root')).toHaveLength(1);
+  expect(
+    f.calls.flatMap((c) => c.mounts ?? []).every((m) => m.source !== cliAuthScope(f.provider)),
+  ).toBe(true);
+});
+it('R2.4 waits briefly for the login and runs far helpers outside the advisory lock', async () => {
+  const f = guarded(),
+    a = f.task();
+  const run = a.docker.run,
+    states: boolean[] = [];
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    if (o.guardCreate)
+      await o.guardCreate(async () => {
+        expect(f.held()).toBe(true);
+        return { exitCode: 0, durationMs: 0, stdout: '', stderr: '', timedOut: false };
+      });
+    states.push(f.held());
+    return run(o);
+  });
+  await credentials.codexLoginBusy(a.mounts[0]!.source, 120000, a.docker, a.mounts[0]!.codexLogin);
+  await a.mcp();
+  await a.dispatch(undefined, 120000);
+  expect(states).not.toContain(true);
+  expect(f.acquire.mock.calls[0]?.[2]).toBe(15000);
+});
+it.each(['refresh', 'mcp'])(
+  'R2.5 isolates %s from the permanent login and publishes with core',
+  async (mode) => {
+    const f = fixture(-1),
+      a = f.task();
+    if (mode === 'refresh') await a.dispatch();
+    else await a.mcp();
+    const helpers = f.calls.filter((c) => c.user === 'root');
+    const cli = helpers.find((c) => c.image === 'test-image')!;
+    expect(cli.mounts?.map((m) => m.source)).toEqual([a.mounts[0]!.source]);
+    const permanent = helpers.filter((c) => c.mounts?.some((m) => m.source === 'permanent'));
+    expect(permanent.length).toBeGreaterThan(0);
+    for (const c of permanent) expect(c.image).toBe(SANDBOX_CORE_IMAGE);
+    expect(f.rotated()).toBe(true);
+  },
+);
+it('R2.6 keeps a claim live after create when Docker no longer lists the agent', async () => {
+  const f = fixture(),
+    a = f.task();
+  const run = a.docker.run;
+  vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+    const result = await run(o);
+    if (o.user === 'node') {
+      await o.guardCreate!(async () => result);
+      expect(
+        await credentials.liveCodexClaims(
+          [{ id: a.invocationId, endedAt: null, supersededAt: null }],
+          async () => [],
+        ),
+      ).toEqual([a.invocationId]);
+    }
+    return result;
+  });
+  await runInSandbox(
+    { command: 'codex', args: [], createFence: async (create) => create() },
+    { image: 'test-image', extraMounts: a.mounts, docker: a.docker, invocationId: a.invocationId },
+  );
+});
+it('R2.7 keeps credential helpers out of agent and task sweeps', async () => {
+  const f = fixture(-1),
+    a = f.task();
+  await a.dispatch();
+  await a.mcp();
+  for (const c of f.calls.filter((c) => c.user === 'root')) {
+    expect(c.labels?.['haive.credential-helper']).toBe(a.taskId);
+    expect(c.labels?.['haive.task.id']).toBeUndefined();
+    expect(c.labels?.['haive.invocation.id']).toBeUndefined();
+  }
+});
+
+it('R2.7 aborts a pending login wait before any helper starts', async () => {
+  const f = guarded(),
+    a = f.task(),
+    b = f.task();
+  const started = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>();
+  const first = a.mounts[0]!.codexLogin!.withLock(async () => {
+    started.resolve();
+    await finish.promise;
+  }, 'check');
+  try {
+    await started.promise;
+    const stop = new AbortController();
+    const before = f.calls.length;
+    const second = b.mounts[0]!.codexLogin!.withLock(
+      async () => {
+        throw Error('entered');
+      },
+      'refresh',
+      stop.signal,
+    );
+    stop.abort();
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+    expect(f.calls).toHaveLength(before);
+  } finally {
+    finish.resolve();
+    await first;
+  }
+});
+it('R2.8 runs an unverifiable pre-label copy without syncing it back', async () => {
+  const f = guarded('subscription', true),
+    a = f.task();
+  await a.mcp();
+  await a.dispatch(async () => {
+    a.rotate();
+    return true;
+  });
+  expect(a.starts).toHaveLength(1);
+  expect(f.rotated()).toBe(false);
+  expect(
+    f.calls.some(
+      (c) => c.mounts?.length === 2 && c.mounts.some((m) => m.source === cliAuthScope(f.provider)),
+    ),
+  ).toBe(false);
+});
+
+it.each(['unparsable', 'deleted provider', 'invalid login'])(
+  'R3.1 clears the %s copy and publishes the next marker before admission',
+  async (reason) => {
+    const f = guarded(),
+      bad = f.task(),
+      good = f.task(),
+      next = f.task();
+    const ids = [randomUUID(), randomUUID()].sort();
+    for (const [i, task] of [bad, good].entries()) {
+      writeFileSync(join(f.login, `.haive-codex-run-${ids[i]}-owed-${task.taskId}-1`), '');
+    }
+    good.rotate();
+    const path = join(bad.root, '.haive-cred', 'auth.json');
+    const copy = reason === 'unparsable' ? '{' : reason === 'invalid login' ? '{}' : token(3000);
+    writeFileSync(path, copy);
+    utimesSync(path, 2_000_000_000, 2_000_000_000);
+    if (reason === 'deleted provider')
+      vi.spyOn(f.db.query.cliProviders, 'findFirst').mockResolvedValueOnce(undefined);
+    logged.error.mockClear();
+    expect(
+      await credentials.codexLoginWait(
+        next.mounts[0]!.source,
+        900000,
+        next.docker,
+        next.mounts[0]!.codexLogin,
+      ),
+    ).toBe(false);
+    expect(f.markers()).toEqual([]);
+    expect(f.rotated()).toBe(true);
+    expect(readFileSync(path, 'utf8') === copy).toBe(true);
+    expect(logged.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: bad.taskId, reason: expect.any(String) }),
+      expect.any(String),
+    );
+    await next.dispatch();
+    expect(next.starts).toEqual([true]);
+  },
+);
+
+// A fault that says nothing about the copy must never clear its marker: the next run would be
+// admitted on the spent refresh token while the rotation sits unpublished in the task copy.
+it.each(['database fault', 'mirror timeout', 'killed parse'])(
+  'R3.5 keeps the owed marker on a %s and holds the next run',
+  async (fault) => {
+    const f = guarded(),
+      owing = f.task(),
+      next = f.task();
+    writeFileSync(join(f.login, `.haive-codex-run-${randomUUID()}-owed-${owing.taskId}-1`), '');
+    owing.rotate();
+    if (fault === 'database fault')
+      vi.spyOn(f.db.query.cliProviders, 'findFirst').mockRejectedValueOnce(new Error('db down'));
+    else {
+      const run = next.docker.run.bind(next.docker);
+      let calls = 0;
+      vi.spyOn(next.docker, 'run').mockImplementation(async (spec) => {
+        // The first helper lists the markers; the second publishes the owed copy.
+        if (++calls !== 2) return run(spec);
+        return fault === 'mirror timeout'
+          ? { exitCode: 124, timedOut: true, stdout: '', stderr: '', durationMs: 0 }
+          : { exitCode: 92, timedOut: false, stdout: '', stderr: '', durationMs: 0 };
+      });
+    }
+    logged.error.mockClear();
+    expect(
+      await credentials.codexLoginWait(
+        next.mounts[0]!.source,
+        900000,
+        next.docker,
+        next.mounts[0]!.codexLogin,
+      ),
+    ).not.toBe(false);
+    expect(f.markers()).toHaveLength(1);
+    expect(f.rotated()).toBe(false);
+    expect(logged.error).not.toHaveBeenCalled();
+  },
+);
+
+it('R3.3 admits pickup with one warning when the drain list fails', async () => {
+  const f = guarded(),
+    a = f.task();
+  vi.spyOn(a.docker, 'run').mockResolvedValueOnce({
+    exitCode: 125,
+    timedOut: false,
+    stdout: '',
+    stderr: '',
+    durationMs: 0,
+  });
+  logged.warn.mockClear();
+  expect(
+    await credentials.codexLoginWait(
+      a.mounts[0]!.source,
+      900000,
+      a.docker,
+      a.mounts[0]!.codexLogin,
+    ),
+  ).toBe(false);
+  expect(logged.warn).toHaveBeenCalledOnce();
+});
+
+it('R3.3 counts a busy drain flock as a busy sync retry', async () => {
+  const f = guarded(),
+    a = f.task();
+  vi.spyOn(a.docker, 'run').mockResolvedValueOnce({
+    exitCode: 93,
+    timedOut: false,
+    stdout: '',
+    stderr: '',
+    durationMs: 0,
+  });
+  const outcome = { retry: false, busy: false };
+  await syncProviderAuthBack(a.taskId, f.provider, f.db, a.docker, 0, outcome, true);
+  expect(outcome).toEqual({ retry: true, busy: true });
+});
+
+it('R3.4 leaves an expired pre-label copy for the agent to refresh', async () => {
+  const f = guarded('subscription', true),
+    a = f.task();
+  writeFileSync(join(a.root, '.haive-cred', 'auth.json'), token(-1));
+  await a.dispatch();
+  expect(a.starts).toEqual([false]);
+  expect(f.commands()).toBe('');
+  expect(f.calls.filter((c) => c.image === 'test-image' && c.user === 'root')).toEqual([]);
+});
+
+it.each(['check', 'mcp', 'release'])('R3.4 Stop cancels the %s login wait', async (phase) => {
+  const f = guarded(),
+    a = f.task(),
+    mount = a.mounts[0]!;
+  const stop = new AbortController();
+  const watcher = { signal: stop.signal, poll: vi.fn(), stop: vi.fn() };
+  const superseded = await import('../src/queues/cli-exec/run-superseded.js');
+  vi.spyOn(superseded, 'watchSupersededRun').mockReturnValue(watcher);
+  f.acquire.mockImplementationOnce(async (_db, _volume, _ms, signal) => {
+    stop.abort();
+    signal?.throwIfAborted();
+    return null;
+  });
+  if (phase === 'release') await credentials.releaseCodexClaim(mount, a.docker, a.invocationId);
+  else {
+    const wait =
+      phase === 'check'
+        ? credentials.codexLoginWait(mount.source, 900000, a.docker, mount.codexLogin)
+        : a.mcp();
+    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
+  }
+  expect(f.acquire.mock.calls[0]?.[3]).toBe(stop.signal);
+  expect(watcher.stop).toHaveBeenCalledOnce();
+  expect(f.calls).toEqual([]);
+});

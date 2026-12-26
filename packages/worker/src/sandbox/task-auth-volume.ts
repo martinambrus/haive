@@ -1,6 +1,22 @@
-import { ensureCodexCredentials, mirrorCodexCredentials } from './codex-credentials.js';
+import {
+  drainCodexPublications,
+  codexHelperLabels,
+  liveCodexClaims,
+  type CodexLogin,
+  type CodexScope,
+  CODEX_LOGIN_BUSY,
+  CodexLoginBusyError,
+  CODEX_MCP_FAILED,
+  CODEX_RESEED_FAILED,
+  lockedCodexMcpScript,
+  withCodexMcpLogin,
+  ensureCodexCredentials,
+  mirrorCodexCredentials,
+} from './codex-credentials.js';
+import { watchSupersededRun } from '../queues/cli-exec/run-superseded.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
+import { locks } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type CliAuthLock, type Database } from '@haive/database';
@@ -344,7 +360,11 @@ const mcpFileWriteRuns = new Map<string, Promise<boolean>>();
 const authPreparationLocks = new Map<string, Promise<unknown>>();
 
 /** Run `fn` after every preparation already queued for `scope`, whatever their outcomes. */
-function withScopeLock<T>(scope: string, fn: () => Promise<T>): Promise<T> {
+function withScopeLock<T>(scope: string, fn: () => Promise<T>, deferIfBusy = false): Promise<T> {
+  // Identical siblings have already joined the same promise. Only a
+  // different writer to this copy needs to yield the invocation slot.
+  if (deferIfBusy && authPreparationLocks.has(scope))
+    return Promise.reject(new CodexLoginBusyError());
   const prev = authPreparationLocks.get(scope) ?? Promise.resolve();
   const run = prev.catch(() => {}).then(fn);
   const tail = run.catch(() => {});
@@ -404,19 +424,24 @@ async function applyAuthPreparationOnce<T = boolean>(
   work: () => Promise<T>,
   success: T = true as T,
   isApplied: (result: T) => boolean = (result) => result === true,
+  deferIfBusy = false,
 ): Promise<T> {
   if (appliedAuthPreparations.get(scope) === key) return success;
   return coalesceAuthPreparation(runs, `${scope}|${key}`, () =>
-    withScopeLock(scope, async () => {
-      // Re-checked INSIDE the lock: an identical preparation may have been applied while
-      // this one waited, which is the whole point of queueing behind it.
-      if (appliedAuthPreparations.get(scope) === key) return success;
-      appliedAuthPreparations.delete(scope);
-      const applied = await work();
-      if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
-      else appliedAuthPreparations.delete(scope);
-      return applied;
-    }),
+    withScopeLock(
+      scope,
+      async () => {
+        // Re-checked INSIDE the lock: an identical preparation may have been applied while
+        // this one waited, which is the whole point of queueing behind it.
+        if (appliedAuthPreparations.get(scope) === key) return success;
+        appliedAuthPreparations.delete(scope);
+        const applied = await work();
+        if (isApplied(applied)) appliedAuthPreparations.set(scope, key);
+        else appliedAuthPreparations.delete(scope);
+        return applied;
+      },
+      deferIfBusy,
+    ),
   );
 }
 
@@ -509,98 +534,103 @@ export function ensureTaskAuthVolumes(
   const cohort = group;
   if (invocationId) cohort.ids.add(invocationId);
   return coalesceAuthPreparation(ensureVolumeRuns, key, () =>
-    withScopeLock(`${taskKey}:ensure`, async () => {
-      try {
-        // Heal a missing helper image before any readiness/credential read, outside
-        // the auth lock: building the image can take minutes.
-        await ensureSandboxCoreImage(HELPER_IMAGE, runner);
-        if (!grok) {
-          await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db);
-          holdCopy(cohort.ids, taskKey, ctx.destinations);
-          return;
-        }
-        if (!db) throw new Error('Grok auth preparation requires the authentication lock database');
-        // No task/step/run row or transaction may be held while waiting for this lock.
-        const release = await lockSourceLogin(db, scope);
+    withScopeLock(
+      `${taskKey}:ensure`,
+      async () => {
         try {
-          const current = await db.query.cliProviders.findFirst({
-            where: eq(schema.cliProviders.id, ctx.providerId),
-          });
-          if (!current || current.userId !== ctx.userId || cliAuthScope(current) !== scope)
-            throw new GrokCopyRecoveryError(ctx);
-          const userVol = userVolumeForCtx(ctx, 0);
-          if (ctx.authMode === 'subscription') {
-            const raw = await readVolumeFile(userVol, 'auth.json', runner, {
-              throwOnFailure: true,
+          // Heal a missing helper image before any readiness/credential read, outside
+          // the auth lock: building the image can take minutes.
+          await ensureSandboxCoreImage(HELPER_IMAGE, runner);
+          if (!grok) {
+            await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db, invocationId);
+            holdCopy(cohort.ids, taskKey, ctx.destinations);
+            return;
+          }
+          if (!db)
+            throw new Error('Grok auth preparation requires the authentication lock database');
+          // No task/step/run row or transaction may be held while waiting for this lock.
+          const release = await lockSourceLogin(db, scope);
+          try {
+            const current = await db.query.cliProviders.findFirst({
+              where: eq(schema.cliProviders.id, ctx.providerId),
             });
-            const credential = raw ? parseGrokAuthFile(raw) : null;
-            if (!raw) throw new GrokCopyRecoveryError(ctx);
-            if (!credential) {
-              await admitUnreadableGrokCredential(
-                ctx,
-                taskId,
-                userVol,
-                cliAuthTaskVolumeName(taskId, ctx.providerName, 0),
-                runner,
-              );
-            } else {
-              const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
+            if (!current || current.userId !== ctx.userId || cliAuthScope(current) !== scope)
+              throw new GrokCopyRecoveryError(ctx);
+            const userVol = userVolumeForCtx(ctx, 0);
+            if (ctx.authMode === 'subscription') {
+              const raw = await readVolumeFile(userVol, 'auth.json', runner, {
                 throwOnFailure: true,
               });
-              if (
-                fence &&
-                fence !== 'none' &&
-                (!/^[a-f0-9]{64}$/.test(fence) ||
-                  fence === grokRefreshFingerprint(credential.refreshToken))
-              )
-                throw new GrokCopyRecoveryError(ctx);
+              const credential = raw ? parseGrokAuthFile(raw) : null;
+              if (!raw) throw new GrokCopyRecoveryError(ctx);
+              if (!credential) {
+                await admitUnreadableGrokCredential(
+                  ctx,
+                  taskId,
+                  userVol,
+                  cliAuthTaskVolumeName(taskId, ctx.providerName, 0),
+                  runner,
+                );
+              } else {
+                const fence = await readVolumeFile(userVol, GROK_REFRESH_FENCE_FILE, runner, {
+                  throwOnFailure: true,
+                });
+                if (
+                  fence &&
+                  fence !== 'none' &&
+                  (!/^[a-f0-9]{64}$/.test(fence) ||
+                    fence === grokRefreshFingerprint(credential.refreshToken))
+                )
+                  throw new GrokCopyRecoveryError(ctx);
+              }
             }
-          }
-          await release.assertHeld();
-          await ensureTaskAuthVolumesUnlocked(
-            {
-              ...ctx,
-              ...(ctx.authMode === 'subscription' ? await latestGrokVolumeLogin(db, ctx) : {}),
-            },
-            taskId,
-            runner,
-            true,
-            db,
-          );
-          await release.assertHeld();
-          holdCopy(cohort.ids, taskKey, ctx.destinations);
-        } catch (error) {
-          if (error instanceof CliLoginRequiredError) {
-            try {
-              await release.assertHeld();
-              await db
-                .update(schema.cliProviders)
-                .set({
-                  authStatus: 'unknown',
-                  authMessage: error.message,
-                  authLastCheckedAt: new Date(),
-                })
-                .where(eq(schema.cliProviders.id, ctx.providerId));
-            } catch {
-              throw new CliAuthRetryableError('cli_auth_probe_unknown');
+            await release.assertHeld();
+            await ensureTaskAuthVolumesUnlocked(
+              {
+                ...ctx,
+                ...(ctx.authMode === 'subscription' ? await latestGrokVolumeLogin(db, ctx) : {}),
+              },
+              taskId,
+              runner,
+              true,
+              db,
+            );
+            await release.assertHeld();
+            holdCopy(cohort.ids, taskKey, ctx.destinations);
+          } catch (error) {
+            if (error instanceof CliLoginRequiredError) {
+              try {
+                await release.assertHeld();
+                await db
+                  .update(schema.cliProviders)
+                  .set({
+                    authStatus: 'unknown',
+                    authMessage: error.message,
+                    authLastCheckedAt: new Date(),
+                  })
+                  .where(eq(schema.cliProviders.id, ctx.providerId));
+              } catch {
+                throw new CliAuthRetryableError('cli_auth_probe_unknown');
+              }
             }
-          }
-          if (error instanceof CliLoginRequiredError || error instanceof CliAuthRetryableError)
-            throw error;
-          log.warn(
-            { err: serializeError(error), taskId },
-            'Grok admission could not verify auth; retrying',
-          );
-          throw new CliAuthRetryableError('cli_auth_probe_unknown');
-        } finally {
-          await release().catch(() => {
+            if (error instanceof CliLoginRequiredError || error instanceof CliAuthRetryableError)
+              throw error;
+            log.warn(
+              { err: serializeError(error), taskId },
+              'Grok admission could not verify auth; retrying',
+            );
             throw new CliAuthRetryableError('cli_auth_probe_unknown');
-          });
+          } finally {
+            await release().catch(() => {
+              throw new CliAuthRetryableError('cli_auth_probe_unknown');
+            });
+          }
+        } finally {
+          cohort.active = false;
         }
-      } finally {
-        cohort.active = false;
-      }
-    }),
+      },
+      !!invocationId && ctx.providerName === 'codex',
+    ),
   ).finally(() => {
     if (authAdmissionGroups.get(key) === cohort && !ensureVolumeRuns.has(key))
       authAdmissionGroups.delete(key);
@@ -608,10 +638,13 @@ export function ensureTaskAuthVolumes(
 }
 
 /** The lock a login or sign-out holds while it rewrites the volumes of `scope`. */
-async function lockSourceLogin(db: Database, scope: string): Promise<CliAuthLock> {
-  const release = await waitForCliAuthLock(db, scope, 30_000).catch(() => {
-    throw new CliAuthRetryableError('cli_auth_probe_unknown');
-  });
+async function lockSourceLogin(db: Database, scope: string, codex = false): Promise<CliAuthLock> {
+  const release = await waitForCliAuthLock(db, scope, codex ? CODEX_LOGIN_WAIT_MS : 30_000).catch(
+    () => {
+      throw new CliAuthRetryableError('cli_auth_probe_unknown');
+    },
+  );
+  if (!release && codex) throw new CodexLoginBusyError();
   if (!release) throw new CliAuthRetryableError('cli_auth_busy');
   return release;
 }
@@ -811,6 +844,7 @@ async function ensureTaskAuthVolumesUnlocked(
   runner: DockerRunner,
   preserveGrokCopy = false,
   db?: Database,
+  invocationId?: string,
 ): Promise<void> {
   const meta = getCliProviderMetadata(ctx.providerName);
   for (let idx = 0; idx < meta.authConfigPaths.length; idx += 1) {
@@ -949,7 +983,12 @@ async function ensureTaskAuthVolumesUnlocked(
         }
       }
       if (readiness === 'ready') {
-        if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+        if (ctx.providerName === 'codex')
+          await ensureCodexCredentials(
+            taskVol,
+            runner,
+            invocationId ? { taskId, invocationId } : undefined,
+          );
         continue;
       }
       if (readiness === 'source_moved') {
@@ -989,7 +1028,12 @@ async function ensureTaskAuthVolumesUnlocked(
             preserveGrokCopy,
           )
         ) {
-          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+          if (ctx.providerName === 'codex')
+            await ensureCodexCredentials(
+              taskVol,
+              runner,
+              invocationId ? { taskId, invocationId } : undefined,
+            );
           continue;
         }
         removed = await removeVolumeWithRetry(taskVol, runner);
@@ -1014,7 +1058,12 @@ async function ensureTaskAuthVolumesUnlocked(
             'auth source moved but the volume is held by a running invocation; ' +
               'continuing on the existing copy and refreshing at the next dispatch',
           );
-          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+          if (ctx.providerName === 'codex')
+            await ensureCodexCredentials(
+              taskVol,
+              runner,
+              invocationId ? { taskId, invocationId } : undefined,
+            );
           continue;
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
@@ -1031,11 +1080,12 @@ async function ensureTaskAuthVolumesUnlocked(
         ? await lockSourceLogin(
             db,
             cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId }),
+            ctx.providerName === 'codex',
           )
         : undefined;
     try {
       if (release) ({ userHasData } = await readSource());
-      await makeTaskCopy(ctx, taskId, runner, idx, userHasData);
+      await makeTaskCopy(ctx, taskId, runner, idx, userHasData, invocationId);
     } finally {
       await release?.();
     }
@@ -1049,6 +1099,7 @@ async function makeTaskCopy(
   runner: DockerRunner,
   idx: number,
   userHasData: boolean,
+  invocationId?: string,
 ): Promise<void> {
   const userVol = userVolumeForCtx(ctx, idx);
   const taskVol = cliAuthTaskVolumeName(taskId, ctx.providerName, idx);
@@ -1124,6 +1175,10 @@ async function makeTaskCopy(
       // matches, so the next probe retries: one wasted recopy instead of a permanent miss.
       `fp=$(${sourceFingerprintSh('/src', credRelPath)}); ` +
       `cp -a /src/. /dst/ 2>/dev/null || true; ` +
+      // Admission records belong only to the permanent login.
+      (ctx.providerName === 'codex'
+        ? 'rm -f -- /dst/.haive-codex-run-* /dst/.auth-mirror.lock; '
+        : '') +
       `printf '%s' "$fp" > /dst/${SOURCE_MARKER}; ` +
       `chown -R 1000:1000 /dst; touch /dst/${READY_MARKER}; fi`
     : emptyCopy;
@@ -1131,6 +1186,10 @@ async function makeTaskCopy(
   const result = await runner.run({
     image: HELPER_IMAGE,
     cmd: ['bash', '-c', copyScript],
+    labels:
+      ctx.providerName === 'codex' && invocationId
+        ? codexHelperLabels({ taskId, invocationId })
+        : undefined,
     mounts,
     entrypoint: '',
     user: 'root',
@@ -1147,7 +1206,12 @@ async function makeTaskCopy(
     );
   }
 
-  if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+  if (ctx.providerName === 'codex')
+    await ensureCodexCredentials(
+      taskVol,
+      runner,
+      invocationId ? { taskId, invocationId } : undefined,
+    );
   log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
 }
 
@@ -1331,8 +1395,17 @@ async function returnCopiesToSource(
   const outcome = { retry: false, busy: false };
   for (const provider of await taskAuthProviders(db, taskId)) {
     if (provider.name !== providerName) continue;
-    await syncProviderAuthBack(taskId, provider, db, runner, undefined, outcome, true);
+    await syncProviderAuthBack(
+      taskId,
+      provider,
+      db,
+      runner,
+      providerName === 'codex' ? 0 : undefined,
+      outcome,
+      true,
+    );
   }
+  if (providerName === 'codex' && outcome.busy) throw new CodexLoginBusyError();
   // Only a held lock clears by itself; the other code is given up after its allowance of retries.
   if (outcome.retry) {
     throw new CliAuthRetryableError(outcome.busy ? 'cli_auth_busy' : 'cli_auth_probe_unknown');
@@ -1748,8 +1821,8 @@ interface CliMcpMergeResult extends CliMcpMergeDiagnostics {
  * again as a safety net: same shape as {@link seedRtkInTaskVolume}, and the repair pass is what
  * fixes a root-owned stub left in the volume by a task that started before this existed.
  *
- * Best-effort by contract, like {@link mergeGeminiMcpIntoSettings}: every failure is logged and
- * swallowed. A missing MCP server degrades a run; throwing here would kill it.
+ * MCP commands are best-effort, like {@link mergeGeminiMcpIntoSettings}. A missing
+ * server degrades a run. A failed Codex credential carry must stop it.
  */
 export async function mergeCliMcpIntoTaskVolume(
   taskId: string,
@@ -1758,6 +1831,7 @@ export async function mergeCliMcpIntoTaskVolume(
   servers: McpServerSpec[],
   runner: DockerRunner = defaultDockerRunner,
   diagnostics?: CliMcpMergeDiagnostics,
+  login?: CodexLogin,
 ): Promise<boolean> {
   // The surface is the same for siblings of one fan-out. Include it in the key
   // so only byte-equivalent preparations coalesce or skip; a genuinely different
@@ -1769,9 +1843,10 @@ export async function mergeCliMcpIntoTaskVolume(
     cliMcpMergeRuns,
     scope,
     surfaceKey,
-    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner),
+    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner, login),
     success,
     (result) => result.applied,
+    !!login,
   );
   if (diagnostics) diagnostics.failedNames = result.failedNames;
   return result.applied;
@@ -1783,6 +1858,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   image: string | null,
   servers: McpServerSpec[],
   runner: DockerRunner,
+  login?: CodexLogin,
 ): Promise<CliMcpMergeResult> {
   const meta = getCliProviderMetadata(providerName);
   // Index 0 is the CLI's own home dir for both cli-merge providers (`~/.grok`, `~/.codex`).
@@ -1818,6 +1894,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   // it can open. Only the repair and the marker write need root.
   const runCli = asSandboxUser(`env HOME=${shellQuote(SANDBOX_USER_HOME)} ${exec}`);
 
+  const codex = providerName === 'codex';
   const script = [
     'set -u',
     SANDBOX_USER_PREFIX_INIT,
@@ -1836,7 +1913,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
       const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);
-      return `${runCli} ${argv} >/dev/null || { echo ${failure} >&2; add_failed=1; }`;
+      return `${runCli} ${argv} >/dev/null${codex ? ' 2>&1' : ''} || { echo ${failure} >&2; add_failed=1; }`;
     }),
     // Written by the root shell (the redirection is the shell's, not the CLI's) and owned
     // back by the trailing repair. Nothing but this module reads it, so the sub-second
@@ -1849,20 +1926,32 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
-  if (providerName === 'codex' && (await mirrorCodexCredentials(taskVol, runner)) !== true) {
-    throw new Error('Codex credential mirror failed before MCP preparation');
-  }
-  const result = await runner.run({
-    image,
-    cmd: ['sh', '-c', script],
-    mounts: [{ source: taskVol, target: home, readOnly: false }],
-    entrypoint: '',
-    user: 'root',
-    timeoutMs: HELPER_TIMEOUT_MS,
-  });
   // MCP commands can rotate root auth.json even when an add fails. Reseed before any
   // agent is allowed to start, and fail preparation if that carry cannot complete.
-  if (providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+  const execute = () =>
+    runner.run({
+      image,
+      cmd: ['sh', '-c', codex && !login?.apiKey ? lockedCodexMcpScript(home, script) : script],
+      mounts: [{ source: taskVol, target: home, readOnly: false }],
+      labels: codex ? codexHelperLabels(login) : undefined,
+      entrypoint: '',
+      user: 'root',
+      timeoutMs: HELPER_TIMEOUT_MS,
+    });
+  const result = await (login ? withCodexMcpLogin(login, taskVol, runner, execute) : execute());
+  if (
+    codex &&
+    (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
+  ) {
+    if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut)
+      throw new CodexLoginBusyError(
+        undefined,
+        result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
+      );
+    if (result.exitCode === CODEX_RESEED_FAILED)
+      throw new Error('Codex credential directory preparation failed after MCP');
+    throw new Error('Codex credential mirror failed or MCP preparation was interrupted');
+  }
   if (result.exitCode !== 0) {
     const failedNames = result.stderr
       .split('\n')
@@ -2121,6 +2210,221 @@ export interface AuthSyncProvider {
   isolateAuth: boolean;
   /** Read under the auth lock for the pre-label transition only. */
   createdAt?: Date;
+}
+
+const CODEX_LOGIN_WAIT_MS = 15_000;
+const CODEX_RELEASE_WAIT_MS = 60_000;
+
+async function verifyCodexCopy(
+  db: Database,
+  provider: AuthSyncProvider,
+  taskId: string,
+  runner: DockerRunner,
+  recovery = false,
+) {
+  const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+  const volume = cliAuthScope(provider);
+  const ledger = { missingProvider: false };
+  const rows = (await taskAuthProviders(db, taskId, ledger)).filter((p) => p.name === 'codex');
+  const current = rows.find((p) => (recovery ? cliAuthScope(p) === volume : p.id === provider.id));
+  if (
+    !current ||
+    current.userId !== provider.userId ||
+    current.authMode !== provider.authMode ||
+    cliAuthScope(current) !== volume
+  )
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  const label = await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL);
+  const identity = authSourceIdentity(
+    { ...provider, providerName: 'codex', providerId: provider.id },
+    0,
+  );
+  const refused =
+    label === null
+      ? rows.some((p) => cliAuthScope(p) !== volume || p.authMode !== provider.authMode) ||
+        (await legacyAuthSourceUnchanged(db, taskId, rows, current, ledger.missingProvider))
+      : authSourceLabelRefusal(label, identity);
+  if (refused && label === null && !recovery) {
+    // A copy from before source labels can still serve its own task. No
+    // permanent mount in either direction without a proven history.
+    warnAuthCopyOnce(
+      taskVol,
+      typeof refused === 'string' ? refused : 'ambiguous_provider_rows',
+      { taskId, providerId: provider.id, provider: provider.name, retained: true },
+      'unlabeled Codex task copy kept local, sync-back refused',
+      'unlabeled',
+    );
+    return false;
+  }
+  if (refused) throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  // A two-way carry requires coverage in both directions.
+  const destinations = async (name: string) =>
+    labelledDestinations('codex', await runner.volumeLabel?.(name, LOGIN_DESTINATIONS_LABEL));
+  const source = await destinations(volume),
+    copy = await destinations(taskVol);
+  if (!coversDestinations(copy, source) || !coversDestinations(source, copy))
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+
+  return true;
+}
+
+async function codexScope(
+  db: Database,
+  provider: AuthSyncProvider,
+  runner: DockerRunner,
+  owner?: Pick<CodexLogin, 'taskId' | 'invocationId'>,
+  waitMs = 0,
+  guard?: CodexScope['guard'],
+  signal?: AbortSignal,
+  pickup = false,
+) {
+  const live = async () =>
+    liveCodexClaims(
+      await db.query.cliInvocations.findMany({
+        columns: { id: true, endedAt: true, supersededAt: true },
+        where: and(
+          isNotNull(schema.cliInvocations.startedAt),
+          isNull(schema.cliInvocations.endedAt),
+          isNull(schema.cliInvocations.supersededAt),
+          inArray(
+            schema.cliInvocations.taskId,
+            db
+              .select({ id: schema.tasks.id })
+              .from(schema.tasks)
+              .where(eq(schema.tasks.userId, provider.userId)),
+          ),
+        ),
+      }),
+    );
+
+  const scope = {
+    volume: cliAuthScope(provider),
+    active: owner ? await live() : undefined,
+    guard,
+    signal,
+    taskId: owner?.taskId,
+    waitMs,
+  };
+  const drained = await drainCodexPublications(
+    scope,
+    runner,
+    async (taskId) => {
+      const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+      if (!(await runner.volumeExists(taskVol, { throwOnFailure: true }))) return null;
+      await verifyCodexCopy(db, provider, taskId, runner, true);
+      return taskVol;
+    },
+    live,
+    owner,
+  );
+  if (!drained) {
+    if (!pickup) throw new CodexLoginBusyError();
+    // Pickup can precede the core image rebuild. Launch checks again.
+    log.warn({ taskId: owner?.taskId }, 'Could not list pending Codex publications at pickup');
+    return;
+  }
+  return scope;
+}
+
+/** Dispatch and harvest resolve the same permanent volume. Never let a task
+ * label choose a mount by name. A login change, moved provider or sign-out
+ * between ensure and launch must not send a token into another scope. */
+export function codexLoginForRun(
+  db: Database,
+  provider: AuthSyncProvider,
+  taskId: string,
+  invocationId: string,
+  runner: DockerRunner = defaultDockerRunner,
+  releaseWaitMs = CODEX_RELEASE_WAIT_MS,
+  loginWaitMs = CODEX_LOGIN_WAIT_MS,
+): CodexLogin {
+  return {
+    taskId,
+    invocationId,
+    apiKey: provider.authMode === 'api_key',
+    async withLock(run, mode, signal) {
+      // The settings volume of a key-only gateway may have no destinations
+      // label. There is no OAuth login to reconcile, reserve or publish.
+      if (provider.authMode === 'api_key') return run();
+      const volume = cliAuthScope(provider);
+      const waitMs = mode === 'mirror' ? releaseWaitMs : loginWaitMs;
+      // The singleton worker orders the liveness snapshot and marker I/O locally.
+      // Sign-out and settings edits share the advisory lock only until create
+      // pins the checked volumes. No Docker helper runs under that lock.
+      const timeout = AbortSignal.timeout(waitMs);
+      const underLock = async <T>(
+        work: (release: CliAuthLock) => Promise<T>,
+        cancel?: AbortSignal,
+      ) => {
+        const release = await waitForCliAuthLock(db, volume, waitMs, ...(cancel ? [cancel] : []));
+        if (!release) throw new CodexLoginBusyError();
+        try {
+          cancel?.throwIfAborted();
+          return await work(release);
+        } finally {
+          await release();
+        }
+      };
+      const verify = async (copy?: string) => {
+        if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) {
+          if (mode === 'check' && !copy) return false;
+          throw new CliAuthRetryableError('cli_auth_probe_unknown');
+        }
+        if (!copy) return true;
+        if (
+          !(await runner.volumeExists(cliAuthTaskVolumeName(copy, 'codex', 0), {
+            throwOnFailure: true,
+          }))
+        )
+          throw new CliAuthRetryableError('cli_auth_probe_unknown');
+        return verifyCodexCopy(db, provider, copy, runner, copy !== taskId);
+      };
+      const guard: CodexScope['guard'] = (copy, cancel) => (create) =>
+        underLock(async (release) => {
+          if (!(await verify(copy))) return null;
+          await release.assertHeld();
+          cancel?.throwIfAborted();
+          return create();
+        }, cancel);
+      // Pickup and MCP precede the sandbox watcher. A sequence can also
+      // release after its last sandbox watcher has stopped.
+      const watch = !signal && mode !== 'refresh' ? watchSupersededRun(invocationId) : undefined;
+      signal ??= watch?.signal;
+      let entered = false;
+      try {
+        return await locks.request(
+          'codex:' + volume,
+          { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+          async () => {
+            entered = true;
+            const allowed = await underLock(async (release) => {
+              const verified = await verify(mode === 'check' ? undefined : taskId);
+              await release.assertHeld();
+              return verified;
+            }, signal);
+            if (!allowed) return run();
+            const scope = await codexScope(
+              db,
+              provider,
+              runner,
+              { taskId, invocationId },
+              waitMs,
+              guard,
+              signal,
+              mode === 'check',
+            );
+            return run(scope);
+          },
+        );
+      } catch (err) {
+        signal?.throwIfAborted();
+        if (!entered && timeout.aborted) throw new CodexLoginBusyError();
+        throw err;
+      } finally {
+        watch?.stop();
+      }
+    },
+  };
 }
 
 /** An unlabeled copy has no recorded baseline. Require a complete ledger, old provider
@@ -2401,6 +2705,8 @@ export async function syncProviderAuthBack(
       }
     }
     if (provider.name === 'codex') {
+      if (lockWaitMs === 0 && provider.authMode === 'subscription')
+        await codexScope(db, provider, runner);
       const mirrored = await mirrorCodexCredentials(taskVol, runner);
       if (mirrored === false) {
         if (outcome) outcome.retry = true;
@@ -2454,7 +2760,10 @@ export async function syncProviderAuthBack(
       );
       return false;
     }
-    if (outcome) outcome.retry = true;
+    if (outcome) {
+      outcome.retry = true;
+      if (err instanceof CodexLoginBusyError) outcome.busy = true;
+    }
     log.warn(
       { err, taskId, provider: provider.name, relPath: source.relPath },
       'auth sync-back failed; user volume left as-is',
