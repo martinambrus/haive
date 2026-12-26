@@ -15,6 +15,7 @@ import {
 } from '../src/repo/committed-snapshot.js';
 import { runGitTool } from '../src/repo/git-tool.js';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
+import { snapshotRootChanges } from '../src/step-engine/steps/workflow/_impl-changes.js';
 
 vi.mock('../src/repo/git-exec.js', async (original) => {
   const actual = await original<typeof import('../src/repo/git-exec.js')>();
@@ -288,21 +289,28 @@ it('names a snapshot-tracked file replaced by a staged gitlink', async () => {
   expect(head.changed).toEqual({ files: ['replaced'], truncated: false, scanError: null });
 });
 
-it('caps changed tracked paths after excluding untracked paths', async () => {
-  const capped = join(root, userId, 'capped');
-  await initRepo(capped);
-  for (let i = 0; i < 101; i++) await writeFile(join(capped, `t${i}`), 'before');
-  git(capped, 'add', '.');
-  git(capped, 'commit', '-qm', 'initial');
-  for (let i = 0; i < 101; i++) {
-    await writeFile(join(capped, `t${i}`), 'after');
-    await writeFile(join(capped, `a${i}`), 'untracked');
-  }
-  const head = await setup({ storagePath: capped }).host.issueHeadSnapshot();
-  expect(head.changed.files).toHaveLength(100);
-  expect(head.changed.files.every((p) => p.startsWith('t'))).toBe(true);
-  expect(head.changed.truncated).toBe(true);
-  expect(head.changed.scanError).toBeNull();
+it('caps changed tracked paths after excluding paths the snapshot does not track', () => {
+  const scan = {
+    files: ['new-a', 't1', 'new-b', 't2', 't3'],
+    untracked: [],
+    nestedRepositories: {},
+    error: null,
+  };
+  expect(snapshotRootChanges(scan, new Set(['t1', 't2', 't3']), 2)).toEqual({
+    files: ['t1', 't2'],
+    truncated: true,
+    scanError: null,
+  });
+});
+
+it('caps the snapshot list at 100 paths by default', () => {
+  const files = Array.from({ length: 101 }, (_, i) => `t${i}`);
+  const changed = snapshotRootChanges(
+    { files, untracked: [], nestedRepositories: {}, error: null },
+    new Set(files),
+  );
+  expect(changed.files).toHaveLength(100);
+  expect(changed.truncated).toBe(true);
 });
 
 it('names the snapshot path removed by a staged rename', async () => {

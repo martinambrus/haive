@@ -169,11 +169,12 @@ export async function collectSnapshotRootChanges(
 export function snapshotRootChanges(
   scan: DirtyScan,
   tracked: ReadonlySet<string>,
+  limit = MAX_LISTED_FILES,
 ): HeadSnapshot['changed'] {
   const all = [...new Set(scan.files.filter((p) => tracked.has(p)))];
   return {
-    files: all.slice(0, MAX_LISTED_FILES),
-    truncated: all.length > MAX_LISTED_FILES,
+    files: all.slice(0, limit),
+    truncated: all.length > limit,
     scanError: scan.error,
   };
 }
