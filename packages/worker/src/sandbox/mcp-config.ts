@@ -397,7 +397,6 @@ export function buildDefaultMcpServers(opts: BuildDefaultMcpServersOptions): Mcp
 export function managedMcpServerNames(): string[] {
   return buildDefaultMcpServers({
     repoPath: '/haive/workdir',
-    databaseUrl: 'unused',
     includeSerena: true,
     includeChromeDevtools: true,
     includeRagSearch: true,

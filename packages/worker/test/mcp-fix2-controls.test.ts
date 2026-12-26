@@ -42,7 +42,7 @@ it('D5 Codex preserves a user server and removes inherited terminal git', () => 
     join(root, 'bin/codex'),
     `#!/bin/sh
  echo "$2 $3" >> '${root}/calls'
- if [ "$2" = list ]; then echo '[{"name":"git"},{"name":"user-own"}]'; fi
+ if [ "$2" = list ]; then echo '[{"name":"git"},{"name":"user-own"},{"name":"postgres"}]'; fi
  `,
     { mode: 0o755 },
   );
@@ -50,6 +50,7 @@ it('D5 Codex preserves a user server and removes inherited terminal git', () => 
   const calls = readFileSync(join(root, 'calls'), 'utf8');
   expect(calls).toContain('remove git');
   expect(calls).not.toContain('remove user-own');
+  expect(calls).not.toContain('remove postgres');
 });
 it('D5 Gemini preserves user-own and removes terminal git and marker names', async () => {
   let script = '';
@@ -64,7 +65,10 @@ it('D5 Gemini preserves user-own and removes terminal git and marker names', asy
   } as unknown as DockerRunner;
   await mergeGeminiMcpIntoSettings(task, {}, runner, { clear: true });
   const program = script.split("node -e '")[1]!.split("\n'")[0]!;
-  let settings = { theme: 'dark', mcpServers: { git: {}, 'user-own': {}, 'prior-repo': {} } };
+  let settings = {
+    theme: 'dark',
+    mcpServers: { git: {}, 'user-own': {}, postgres: {}, 'prior-repo': {} },
+  };
   const fs = {
     existsSync: () => true,
     readFileSync: (p: string) =>
@@ -74,7 +78,7 @@ it('D5 Gemini preserves user-own and removes terminal git and marker names', asy
     },
   };
   new Function('require', program)(() => fs);
-  expect(settings).toEqual({ theme: 'dark', mcpServers: { 'user-own': {} } });
+  expect(settings).toEqual({ theme: 'dark', mcpServers: { 'user-own': {}, postgres: {} } });
 });
 it('D2 D3 Grok uses native remove and never a truncating Python rewrite', () => {
   const source = readFileSync(
@@ -161,7 +165,8 @@ it('D5 Grok preserves user TOML bytes and removes terminal git and marker names'
   const home = join(root, 'home');
   mkdirSync(join(home, '.grok'), { recursive: true });
   const config = join(home, '.grok/config.toml');
-  const own = '# user comment\n[plugins]\nactive=true\n[mcp_servers.user-own]\ncommand="own"\n';
+  const own =
+    '# user comment\n[plugins]\nactive=true\n[mcp_servers.postgres]\ncommand="pg"\n[mcp_servers.user-own]\ncommand="own"\n';
   writeFileSync(
     config,
     own + '[mcp_servers.git]\ncommand="git"\n[mcp_servers.prior-repo]\ncommand="prior"\n',
@@ -213,4 +218,24 @@ it('D5 Grok preserves user TOML bytes and removes terminal git and marker names'
   expect(calls).toContain('remove git');
   expect(calls).toContain('remove prior-repo');
   expect(calls).not.toContain('remove user-own');
+  expect(calls).not.toContain('remove postgres');
+});
+
+it.each([true, false])('D2 Codex admitted=%s preserves postgres config', (admitted) => {
+  const { root, run } = fixture();
+  const own = '[mcp_servers.postgres]\ncommand="pg"\n';
+  writeFileSync(join(root, 'config.toml'), own);
+  writeFileSync(
+    join(root, 'bin/codex'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const file = process.env.CODEX_HOME + '/config.toml';
+const args = process.argv.slice(2);
+if (args[1] === 'list') process.stdout.write('[{"name":"postgres"}]');
+if (args[1] === 'remove' && args[2] === 'postgres') fs.writeFileSync(file, '');
+`,
+    { mode: 0o755 },
+  );
+  expect(run(admitted).status).toBe(0);
+  expect(readFileSync(join(root, 'config.toml'), 'utf8')).toBe(own);
 });
