@@ -652,6 +652,13 @@ still runs, so inside a pass that has an epoch (`runFencedPass`, set by `advance
 Retry takes them). A write that meets a reset in flight holds its row while it waits, so a late sweep that wants
 that row answers 503. A write made for no pass, or for another task's row, is fenced on the status alone, and a
 transaction that holds the task row exclusively must not await an owned write on another connection.
+The DAG executor's clear of a `retry_ai` request (`clearAiFix`) is an owned write too, and its merge
+cursor (`saveMergeState`, `task_dag_levels.merge_state`) is written in one transaction that takes the
+level row and then calls `assertOwnsStep`, the order a Retry's DAG reset takes them, so a superseded
+pass can neither wipe a new request nor put back what that reset cleared. The executor's other level,
+issue and plan writes carry no fence. The `waiting_cli` hand-off runs outside any pass, so it parks in
+one transaction: the row (`lockOwnedStep`), then the task under the job's epoch, then the row's write,
+and a reopen lands either before the park, which then writes nothing, or after it.
 A run a pass records for its row goes
 the same way (`insertOwnedRun`, at every insert site in step-runner, the merge resolver and the DAG
 executor), and so does a fan-out's reservation: the row is locked while it is still the pass's own,

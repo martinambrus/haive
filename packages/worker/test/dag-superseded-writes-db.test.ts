@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDatabase, schema, type Database } from '@haive/database';
+import { createDatabase, schema, type Database, type DbTx } from '@haive/database';
 import { logger } from '@haive/shared';
 import { resolveDagPhase } from '../src/step-engine/dag-executor.js';
+import { captureFixBaseline } from '../src/step-engine/git-merge.js';
 import { runFencedPass, StepSupersededError } from '../src/step-engine/step-ownership.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
@@ -15,6 +16,7 @@ import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execut
 /** Runs while the pass does the git work named: the moment a person's action lands mid-pass. */
 const h = vi.hoisted(() => ({
   whileOpeningMerge: undefined as undefined | (() => Promise<unknown>),
+  whileSettlingFixer: undefined as undefined | (() => Promise<unknown>),
 }));
 
 vi.mock('../src/step-engine/git-merge.js', async (importOriginal) => {
@@ -24,6 +26,10 @@ vi.mock('../src/step-engine/git-merge.js', async (importOriginal) => {
     openMerge: async (...args: Parameters<typeof real.openMerge>) => {
       await h.whileOpeningMerge?.();
       return real.openMerge(...args);
+    },
+    relocateFixerChanges: async (...args: Parameters<typeof real.relocateFixerChanges>) => {
+      await h.whileSettlingFixer?.();
+      return real.relocateFixerChanges(...args);
     },
   };
 });
@@ -51,6 +57,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
   let integrationPath: string;
   let taskId: string;
   let stepRowId: string;
+  let levelId: string;
   const issuePath = (key: string) =>
     path.join(repoPath, '.haive', 'worktrees', `${BRANCH}--${key}`);
 
@@ -104,6 +111,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
 
   beforeEach(async () => {
     h.whileOpeningMerge = undefined;
+    h.whileSettlingFixer = undefined;
     await db.delete(schema.tasks).where(eq(schema.tasks.userId, userId));
     await db.delete(schema.repositories).where(eq(schema.repositories.userId, userId));
     await createRepo();
@@ -150,9 +158,11 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
       .insert(schema.taskDagPlans)
       .values({ taskId, taskStepId: planStep!.id, mode: 'dag', levels: [[...KEYS]] })
       .returning();
-    await db
+    const [level] = await db
       .insert(schema.taskDagLevels)
-      .values({ dagPlanId: plan!.id, level: 0, issueKeys: [...KEYS], phase: 'merging' });
+      .values({ dagPlanId: plan!.id, level: 0, issueKeys: [...KEYS], phase: 'merging' })
+      .returning();
+    levelId = level!.id;
     for (const key of KEYS)
       await db.insert(schema.taskDagIssues).values({
         dagPlanId: plan!.id,
@@ -174,6 +184,12 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
 
   const stepNow = async () =>
     (await db.query.taskSteps.findFirst({ where: eq(schema.taskSteps.id, stepRowId) }))!;
+  const levelNow = async () =>
+    (await db.query.taskDagLevels.findFirst({ where: eq(schema.taskDagLevels.id, levelId) }))!;
+  const issueNow = async (key: string) =>
+    (await db.select().from(schema.taskDagIssues).where(eq(schema.taskDagIssues.taskId, taskId)))
+      .filter((issue) => issue.issueKey === key)
+      .at(0)!;
 
   /** One advance of the DAG step, as a pass picked up at the epoch of `EPOCH` runs it. */
   const pass = async () => {
@@ -261,6 +277,125 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
         errorMessage: null,
         aiFixContext: { priorError: 'new request', priorOutput: '' },
       });
+    });
+  });
+
+  describe('the merge cursor of the level', () => {
+    let invocationId: string;
+
+    /** The second merge is open and its fixer has answered: the pass ingests the reply. */
+    beforeEach(async () => {
+      expect(() => git(integrationPath, ['merge', '--no-ff', `${BRANCH}--ISSUE-002`])).toThrow();
+      const fixBaseline = await captureFixBaseline(integrationPath, async () => null);
+      await writeFile(path.join(integrationPath, CONFLICT_FILE), 'resolved\n');
+      const [run] = await db
+        .insert(schema.cliInvocations)
+        .values({
+          taskId,
+          taskStepId: stepRowId,
+          mode: 'cli',
+          prompt: 'resolve',
+          exitCode: 0,
+          startedAt: new Date(),
+          endedAt: new Date(),
+        })
+        .returning();
+      invocationId = run!.id;
+      await db
+        .update(schema.taskDagLevels)
+        .set({
+          mergeState: {
+            activeConflict: 'ISSUE-002',
+            fixInvocationId: invocationId,
+            conflictRetries: { 'ISSUE-002': 1 },
+            fixBaseline,
+            lastFixerCut: false,
+          },
+        })
+        .where(eq(schema.taskDagLevels.id, levelId));
+    });
+
+    /** What a Retry's DAG reset does to the level, then a new pass claiming the row at the new
+     *  epoch: the row reads `running`, so only the epoch tells the old pass apart. */
+    const resetLevel = (handle: Database | DbTx) =>
+      handle
+        .update(schema.taskDagLevels)
+        .set({ phase: 'pending', mergeState: null })
+        .where(eq(schema.taskDagLevels.id, levelId));
+    const takeOver = (handle: Database | DbTx) =>
+      handle
+        .update(schema.tasks)
+        .set({ orchestrationEpoch: EPOCH + 1 })
+        .where(eq(schema.tasks.id, taskId));
+
+    it('is written by the pass that still owns the step', async () => {
+      await expect(pass()).resolves.toMatchObject({ resolved: true });
+      expect(await issueNow('ISSUE-002')).toMatchObject({ mergeStatus: 'resolved' });
+      expect(await levelNow()).toMatchObject({ phase: 'checkpointed', mergeState: null });
+    });
+
+    it('is not written back by a pass a reset overtook while it worked', async () => {
+      h.whileSettlingFixer = async () => {
+        await resetLevel(peer);
+        await takeOver(peer);
+      };
+      await expect(pass()).rejects.toBeInstanceOf(StepSupersededError);
+      expect(await levelNow()).toMatchObject({ phase: 'pending', mergeState: null });
+      // The merge is still open: the pass stopped before it could commit it.
+      expect(git(integrationPath, ['rev-parse', '--verify', 'MERGE_HEAD'])).not.toBe('');
+      expect(await issueNow('ISSUE-002')).toMatchObject({ mergeStatus: 'conflict' });
+    });
+
+    it('still records what the pass moved out of the tree before it was refused', async () => {
+      await writeFile(path.join(integrationPath, 'README.md'), 'edited outside the conflict\n');
+      h.whileSettlingFixer = async () => {
+        await resetLevel(peer);
+        await takeOver(peer);
+      };
+      await expect(pass()).rejects.toBeInstanceOf(StepSupersededError);
+      const events = await db
+        .select()
+        .from(schema.taskEvents)
+        .where(eq(schema.taskEvents.taskId, taskId));
+      expect(events.filter((e) => e.eventType === 'merge.fixer_leftovers')).toHaveLength(1);
+    });
+
+    it('waits out a reset in flight without holding the step row, and is refused', async () => {
+      let reset!: Promise<unknown>;
+      h.whileSettlingFixer = async () => {
+        let locked!: (pid: number) => void;
+        const holder = new Promise<number>((resolve) => {
+          locked = resolve;
+        });
+        // A Retry's order: the DAG rows, then the step rows, then the task.
+        reset = peer.transaction(async (tx) => {
+          await resetLevel(tx);
+          const [me] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+          locked(me!.pid);
+          await expect
+            .poll(
+              async () => {
+                const [row] = await db.execute<{ n: number }>(
+                  sql`select count(*)::int as n from pg_stat_activity
+                      where ${me!.pid} = any(pg_blocking_pids(pid))`,
+                );
+                return row!.n;
+              },
+              { timeout: 5_000, interval: 10 },
+            )
+            .toBeGreaterThan(0);
+          await tx
+            .update(schema.taskSteps)
+            .set({ updatedAt: new Date() })
+            .where(eq(schema.taskSteps.id, stepRowId));
+          await takeOver(tx);
+        });
+        reset.catch(() => undefined);
+        await holder;
+      };
+      await expect(pass()).rejects.toBeInstanceOf(StepSupersededError);
+      await expect(reset).resolves.toBeUndefined();
+      expect(await levelNow()).toMatchObject({ phase: 'pending', mergeState: null });
     });
   });
 });
