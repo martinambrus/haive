@@ -1629,7 +1629,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:40Z · last: 
 
 ### T991 · FNF[agy-auto-compact] · Antigravity auto-compact leftovers from PR 1772
 
-status: open · filed: 2026-12-26T12:10Z by TASKS_02@ACTIVIT21 · found: T824 review (PR 1772) · kind: fix bundle · priority: P4
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T12:05Z · last: 2026-12-26T12:05Z · (driven with /codex-sonnet; PR 1772 merged) · was: open · filed: 2026-12-26T12:10Z by TASKS_02@ACTIVIT21 · found: T824 review (PR 1772) · kind: fix bundle · priority: P4
 
 1. Minor, a test gap: nothing pins that the dispatch's model wins over a stored `--model` when the cap is chosen (`packages/worker/test/auto-compact-window.test.ts` ~:396-410 has `cliArgs: null`). Swapping the order at `packages/worker/src/cli-adapters/antigravity.ts` ~:119 keeps the suite green. Fix: add `cliArgs: ['--model', 'gemini']` to that case.
 2. Minor: on agy 1.4.0, which ignores the variable, a run still records `autoCompactWindow`, and the badge divides by `min(W, recorded)`, so "context left" reads low (`auto-compact-usage.ts` ~:34-42, `step-context-usage.ts`). Add one sentence to `docs/architecture/cli-adapters.md` (~:192), or skip recording on agy versions below the lever.
