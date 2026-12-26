@@ -68,6 +68,9 @@ export function BrowserDirectPanel({
   const loadSeqRef = useRef(0);
   const directAccess = useBrowserDirectAccess();
   const seenAccessRef = useRef(directAccess);
+  // The setting the first answer came under, held once against the first value read.
+  const [answeredUnder, setAnsweredUnder] = useState<boolean>();
+  const reconciledRef = useRef(false);
   const progress = useRuntimeProgress(
     taskId,
     expanded && (state === 'loading' || state === 'pending'),
@@ -80,6 +83,7 @@ export function BrowserDirectPanel({
     try {
       const data = await api.post<AccessUrlsResponse>(`/tasks/${taskId}/access-urls`);
       if (seq !== loadSeqRef.current) return;
+      setAnsweredUnder((first) => first ?? data.enabled);
       if (!data.enabled) {
         setState('disabled');
         return;
@@ -122,18 +126,21 @@ export function BrowserDirectPanel({
     [],
   );
 
-  // An administrator switched browser access while the panel was mounted: what it shows was
-  // loaded under the other setting, so it starts over. The first value read is not a change.
+  // An administrator switched browser access while the panel was mounted, or before the first value
+  // was read: what it shows was loaded under the other setting, so it starts over.
   useEffect(() => {
-    if (directAccess === undefined || directAccess === seenAccessRef.current) return;
-    const changed = seenAccessRef.current !== undefined;
+    if (directAccess === undefined) return;
+    const switched = seenAccessRef.current !== undefined && seenAccessRef.current !== directAccess;
     seenAccessRef.current = directAccess;
-    if (!changed) return;
+    const stale =
+      !reconciledRef.current && answeredUnder !== undefined && answeredUnder !== directAccess;
+    if (answeredUnder !== undefined) reconciledRef.current = true;
+    if (!switched && !stale) return;
     loadSeqRef.current += 1;
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     retriesRef.current = 0;
     setState('idle');
-  }, [directAccess]);
+  }, [directAccess, answeredUnder]);
 
   // Collapse once the owning step finishes (false→true edge only, not on mount, so a
   // reload of an already-finished step doesn't clobber a persisted "expanded").

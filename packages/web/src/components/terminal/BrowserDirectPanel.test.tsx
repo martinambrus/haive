@@ -25,12 +25,15 @@ const link = (url: string) => ({
 });
 
 let access = true;
+/** Holds reads of the switch until it settles. */
+let stateGate: Promise<void> | null = null;
 let answers: Array<unknown> = [];
 let posts = 0;
 
 async function fakeFetch(input: unknown, init?: { method?: string }) {
   const path = new URL(String(input), 'http://localhost').pathname;
   if (path.endsWith('/system/state')) {
+    await stateGate;
     return reply(200, { globalPause: false, maintenance: 'normal', browserDirectAccess: access });
   }
   if (init?.method === 'POST' && path.endsWith('/tasks/task/access-urls')) {
@@ -45,6 +48,7 @@ let shown = true;
 
 beforeEach(() => {
   access = true;
+  stateGate = null;
   answers = [];
   posts = 0;
   shown = true;
@@ -129,5 +133,35 @@ describe('the direct-access panel and the access switch', () => {
     expect(posts).toBe(2);
     expect(text(v)).toContain('turned off by an administrator');
     expect(text(v)).not.toContain('http://localhost:1111');
+  });
+
+  it('loads again when the first read of the switch disagrees with an answer given', async () => {
+    let readSwitch!: () => void;
+    stateGate = new Promise((resolve) => (readSwitch = resolve));
+    answers = [link('http://localhost:1111'), { enabled: false, accessUrls: [] }];
+    const v = await mount();
+    expect(text(v)).toContain('http://localhost:1111');
+
+    access = false;
+    readSwitch();
+    await settle(v);
+
+    expect(posts).toBe(2);
+    expect(text(v)).toContain('turned off by an administrator');
+  });
+
+  it('loads again when an answer under the other setting follows the first read', async () => {
+    let answerFirst!: (value: unknown) => void;
+    access = false;
+    answers = [
+      new Promise((resolve) => (answerFirst = resolve)),
+      { enabled: false, accessUrls: [] },
+    ];
+    const v = await mount();
+    answerFirst(link('http://localhost:1111'));
+    await settle(v);
+
+    expect(posts).toBe(2);
+    expect(text(v)).toContain('turned off by an administrator');
   });
 });
