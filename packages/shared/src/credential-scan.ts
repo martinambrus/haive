@@ -36,9 +36,17 @@ const AUTH_HEADER =
 // Fixed-length command alternatives. Read flags as words, including their values, so
 // neither the option list nor the blanks between options can backtrack.
 const COMPOSER = /\bcomposer(?:\.phar)?(?=[ \t])/gi;
-// Anchored fixed alternatives followed by a dot and at least one host character.
-const COMPOSER_AUTH =
-  /^(http-basic|bearer|gitlab-token|github-oauth|bitbucket-oauth|gitlab-oauth|forgejo-token|custom-headers)\.[^\s"']/i;
+const COMPOSER_AUTH_KEYS = [
+  'http-basic',
+  'bearer',
+  'gitlab-token',
+  'github-oauth',
+  'bitbucket-oauth',
+  'gitlab-oauth',
+  'forgejo-token',
+  'custom-headers',
+];
+
 // A key ending in one of these names data about a credential, not a credential.
 const METADATA_SEGMENT =
   /^(?:count|counts|budget|limit|max|min|size|length|refs?|ids?|ttl|type|kind|mode|name|version|index|total|used|remaining|expiry|expires)$/i;
@@ -125,7 +133,16 @@ function unquoteShellWord(word: string): string {
   return out;
 }
 
-function hasComposerAuth(text: string, checkNested = true): boolean {
+// Only fixed parser state crosses a progress line, never an argument value.
+interface ComposerContinuation {
+  prefix: string;
+}
+
+function hasComposerAuth(
+  text: string,
+  continuation?: ComposerContinuation,
+  checkNested = true,
+): boolean {
   let ambiguous = false;
   const command = new RegExp(COMPOSER);
   const arg = new RegExp(SHELL_WORD);
@@ -144,6 +161,12 @@ function hasComposerAuth(text: string, checkNested = true): boolean {
       let start = end;
       while (text[start] === ' ' || text[start] === '\t') start++;
       if (start === end) break;
+      if (continuation && start === text.length - 1) {
+        // At the trailing backslash, the subcommand or key is still to come.
+        continuation.prefix =
+          'composer ' + (config ? 'config ' : '') + (!options ? '-- ' : directory ? '-d ' : '');
+        break;
+      }
       arg.lastIndex = start;
       const next = arg.exec(text);
       if (!next) break;
@@ -166,6 +189,20 @@ function hasComposerAuth(text: string, checkNested = true): boolean {
         directory = word === '--working-dir' || word === '-d';
         continue;
       }
+      // A continuation can split a keyword. Keep only a prefix of one
+      // of the fixed names, never the host or a credential.
+      if (continuation && end === text.length - 1) {
+        const part = word.toLowerCase();
+        if (
+          config
+            ? COMPOSER_AUTH_KEYS.some((name) => (name + '.').startsWith(part))
+            : 'config'.startsWith(part) || 'global'.startsWith(part)
+        ) {
+          continuation.prefix = (config ? 'composer config ' : 'composer ') + part;
+          if (!config && (part === 'global' || part === 'config')) continuation.prefix += ' ';
+          break;
+        }
+      }
       if (!config) {
         if (word.toLowerCase() === 'global') continue;
         if (word.toLowerCase() !== 'config') break;
@@ -173,8 +210,14 @@ function hasComposerAuth(text: string, checkNested = true): boolean {
         continue;
       }
       if (!key) {
-        key = COMPOSER_AUTH.exec(word)?.[1]?.toLowerCase();
+        // Fixed names followed by a dot and at least one host character.
+        const lower = word.toLowerCase();
+        key = COMPOSER_AUTH_KEYS.find(
+          (name) => lower.startsWith(name + '.') && /^[^\s"']/.test(lower.slice(name.length + 1)),
+        );
         if (!key) break;
+        // A live credential command cannot be recalled once its value arrives.
+        if (continuation) return true;
         if (key !== 'custom-headers') {
           limit =
             key === 'http-basic' || key === 'gitlab-token' || key === 'bitbucket-oauth' ? 2 : 1;
@@ -212,7 +255,7 @@ function hasComposerAuth(text: string, checkNested = true): boolean {
   }
   // The mention may instead be a legitimate argument like -d "composer dir".
   // Try that reading once for the whole line, never once per ambiguous word.
-  return ambiguous && hasComposerAuth(text, false);
+  return ambiguous && hasComposerAuth(text, continuation, false);
 }
 
 function hasAuthHeader(text: string): boolean {
@@ -302,15 +345,20 @@ function privateKeyLines() {
   };
 }
 
-/** One instance per output stream. A continued Composer command cannot be
- * recalled from live progress, so withhold it until its final physical line.
- * Retain only the marker and a flag, never prior output or credential bytes. */
+/** One instance per output stream. Until a credential key appears, resume
+ * parsing on the next line without hiding unrelated Composer commands. */
 export function createCredentialLineRedactor() {
   const inKey = privateKeyLines();
   let continuing = false;
+  const state: ComposerContinuation = { prefix: '' };
   return (line: string): string => {
-    const composer = continuing || (continues(line) && new RegExp(COMPOSER).test(line));
-    continuing = composer && continues(line);
+    const more = continues(line);
+    const prefix = state.prefix;
+    state.prefix = '';
+    const composer =
+      continuing ||
+      ((more || !!prefix) && hasComposerAuth(prefix + line, more ? state : undefined));
+    continuing = composer && more;
     if (inKey(line) || composer) return CREDENTIAL_WITHHELD;
     return redactCredentialText(line);
   };

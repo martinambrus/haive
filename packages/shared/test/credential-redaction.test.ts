@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   CREDENTIAL_WITHHELD,
+  createCredentialLineRedactor,
   redactCredentialText,
   scanTextForCredentials,
 } from '../src/credential-scan.js';
@@ -251,6 +252,34 @@ describe('common secret shapes beyond key=value', () => {
     },
   );
 
+  it.each(['require', 'install', 'config platform.php'])(
+    'keeps streamed composer %s continuations visible',
+    (command) => {
+      const lines = ['composer ' + command + ' \\', '  vendor/package \\', '  --no-interaction'];
+      expect(lines.map(createCredentialLineRedactor())).toEqual(lines);
+    },
+  );
+
+  it.each([
+    ['composer config bear\\', 'er.host '],
+    ['composer conf\\', 'ig github-oauth.host '],
+    ['composer config http-basic.\\', 'host user '],
+  ])('protects streamed Composer words split inside %s', (first, rest) => {
+    const redact = createCredentialLineRedactor();
+    redact(first);
+    expect(redact(rest + secret()) === CREDENTIAL_WITHHELD).toBe(true);
+    expect(redact('ready')).toBe('ready');
+  });
+
+  it('follows a streamed Composer command split before the credential key', () => {
+    const redact = createCredentialLineRedactor();
+    redact('composer -n \\');
+    redact('config \\');
+    expect(redact('http-basic.host user \\')).toBe(CREDENTIAL_WITHHELD);
+    expect(redact(secret()) === CREDENTIAL_WITHHELD).toBe(true);
+    expect(redact('done')).toBe('done');
+  });
+
   it('bounds Composer options, continuations and command endings in a child process', () => {
     const source = new URL('../src/credential-scan.ts', import.meta.url).href;
     execFileSync(
@@ -259,7 +288,7 @@ describe('common secret shapes beyond key=value', () => {
         '--input-type=module',
         '--eval',
         `
-      import { redactCredentialText } from ${JSON.stringify(source)};
+      import { createCredentialLineRedactor, redactCredentialText } from ${JSON.stringify(source)};
       import { randomBytes } from 'node:crypto';
       const long = randomBytes(25000).toString('hex');
       const short = randomBytes(2).toString('hex');
@@ -282,6 +311,16 @@ describe('common secret shapes beyond key=value', () => {
         'composer config bearer.repo.test ' + short + '"' + long,
         'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
       ]) redactCredentialText(text);
+      const stream = createCredentialLineRedactor();
+      const slash = String.fromCharCode(92);
+      stream('composer config ' + long + slash);
+      stream('composer config bear' + slash);
+      stream('er.' + long + ' ' + long);
+      stream('composer require ' + long + slash);
+      stream(long);
+      stream('composer config ' + '--global '.repeat(6000) + slash);
+      stream('custom-headers.host ' + slash);
+      stream(long + slash.repeat(50000));
     `,
       ],
       { timeout: 3000 },
