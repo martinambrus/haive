@@ -19,6 +19,10 @@ async function run() {
   const projectDir = process.argv[4];
   if (comparison && !projectDir) throw new Error('comparison requires a project root');
 
+  const comparisonBytes = Number(process.argv[5]);
+  if (comparison && (!Number.isSafeInteger(comparisonBytes) || comparisonBytes <= 0))
+    throw new Error('comparison requires a byte limit');
+
   const browser = await puppeteer.connect({
     browserURL: 'http://127.0.0.1:9222',
     defaultViewport: null,
@@ -28,7 +32,7 @@ async function run() {
   try {
     let page;
     if (comparison) {
-      // HAIVE_COMPARE_V2. A separate cookie jar and a background target. Never
+      // HAIVE_COMPARE_V3. A separate cookie jar and a background target. Never
       // navigate, focus, record or close an existing tab, even on failure.
       context = await browser.createBrowserContext();
       const session = await browser.target().createCDPSession();
@@ -100,8 +104,14 @@ async function run() {
       .evaluate(() => (document.body ? document.body.innerText : ''))
       .catch(() => '');
 
-    // Cut at the same point in both traces even when their project paths differ in length.
-    const normalizedBody = comparison ? bodyText.replaceAll(projectDir, '<root>') : bodyText;
+    // Never return a partial comparison body. Measure after replacing the project root.
+    let reportedBody;
+    if (comparison) {
+      const normalized = bodyText.replaceAll(projectDir, '<root>');
+      if (Buffer.byteLength(normalized) < comparisonBytes) reportedBody = normalized;
+    } else {
+      reportedBody = (bodyText || '').slice(0, 4000);
+    }
     const errors = consoleMessages.filter((m) => m.level === 'error').map((m) => m.text);
     const warnings = consoleMessages.filter((m) => m.level === 'warning').map((m) => m.text);
 
@@ -110,7 +120,7 @@ async function run() {
         directGet,
         ...(comparison ? { comparison: 1, finalUrl: page.url() } : {}),
         pageTitle: title,
-        bodyText: (normalizedBody || '').slice(0, 4000),
+        bodyText: reportedBody,
         httpStatus: httpStatus,
         consoleErrors: errors.slice(0, 50),
         consoleWarnings: warnings.slice(0, 50),

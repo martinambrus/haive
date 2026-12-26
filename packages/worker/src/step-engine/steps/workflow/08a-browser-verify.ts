@@ -2,6 +2,7 @@ import { extractReport, type BrowserReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import { claimReplay, finishReplay, type ReplayClaim } from './_browser-base-claim.js';
 import {
+  COMPARISON_VERSION,
   errorIdentifier,
   replayFailure,
   taskNamesFailure,
@@ -1351,6 +1352,7 @@ async function applyMcp(
     const evidence = createHash('sha256')
       .update(
         JSON.stringify([
+          COMPARISON_VERSION, // Never reuse a verdict from an older comparison on redelivery.
           detected.appUrl,
           detected.preparation,
           verdict.failures,

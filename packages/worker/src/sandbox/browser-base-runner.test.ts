@@ -197,11 +197,12 @@ it.each([true, false])(
       new URL('../../docker/ddev-runner/browser-probe-connect.js', import.meta.url),
       'utf8',
     );
-    const run = async (root: string) => {
+    const run = async (root: string, limit = 8192) => {
       await runInNewContext(script, {
         URL,
+        Buffer,
         process: {
-          argv: ['node', 'probe', url, comparison ? '--compare' : '', root],
+          argv: ['node', 'probe', url, comparison ? '--compare' : '', root, String(limit)],
           exit: () => {
             throw new Error('probe failed');
           },
@@ -233,7 +234,8 @@ it.each([true, false])(
         bodyText =
           'Error: query failed\n' + (root + '/db.js:12 in ' + 'x'.repeat(580) + '\n').repeat(10);
         const report = await run(root);
-        expect(report.bodyText).toHaveLength(4000);
+        expect(report.bodyText).toBe(bodyText.replaceAll(root, '<root>'));
+        expect(report.bodyText.length).toBeGreaterThan(4000);
         const signature = errorSignature(report, root);
         expect(signature).toBeTruthy();
         return { signature, bodyText: report.bodyText };
@@ -243,6 +245,13 @@ it.each([true, false])(
       expect(task.signature).toBe(base.signature);
       expect(task.bodyText).toBe(base.bodyText);
       expect(task.bodyText).toContain('<root>/db.js:12');
+      bodyText = 'DatabaseException: café';
+      const bytes = Buffer.byteLength(bodyText);
+      expect((await run('/task', bytes + 1)).bodyText).toBe(bodyText);
+      expect((await run('/task', bytes)).bodyText).toBeUndefined();
+    } else {
+      bodyText = '/repos/task' + 'x'.repeat(4000);
+      expect((await run('/repos/task', 10)).bodyText).toBe(bodyText.slice(0, 4000));
     }
   },
 );

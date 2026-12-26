@@ -17,6 +17,7 @@ import {
   withReplayDeadline,
   replayFailure,
   REPLAY_MS,
+  COMPARISON_BODY_BYTES,
   comparisonCommand,
 } from './_browser-base-repro.js';
 
@@ -56,8 +57,7 @@ describe('browser base reproduction', () => {
             root +
             '/db.php(' +
             line +
-            '): connect()\nFooter ' +
-            root.length,
+            '): connect()\nFooter',
         },
         root,
       );
@@ -107,31 +107,64 @@ describe('browser base reproduction', () => {
     expect(trace('credentials missing')).not.toBe(first);
     expect(trace('column missing', 13)).not.toBe(first);
   });
-  it('includes the eighth frame but stops before the ninth', () => {
-    const trace = (eighth: number, ninth: number) =>
+  it('keeps the final Python error after nine frames', () => {
+    const trace = (message: string) =>
       errorSignature({
         bodyText: [
-          'DatabaseException: failed',
-          ...[1, 2, 3, 4, 5, 6, 7, eighth, ninth].map((n) => '  File "db.py", line ' + n),
+          'Traceback (most recent call last):',
+          ...Array(8).fill('  File "<root>/venv/app.py", line 2529, in wsgi_app'),
+          '  File "<root>/db.py", line 12, in query',
+          message,
         ].join('\n'),
       });
-    expect(trace(8, 9)).toBeTruthy();
-    expect(trace(8, 10)).toBe(trace(8, 9));
-    expect(trace(80, 9)).not.toBe(trace(8, 9));
-  });
-  it('drops the last capped line and normalizes space-separated timestamps', () => {
-    const trace = (time: string, partial: string) =>
-      errorSignature({
-        bodyText: (`2026-12-27 ${time} DatabaseException: unavailable\n` + partial).padEnd(
-          4000,
-          'x',
-        ),
-      });
-    const first = trace('00:00:01', 'at db.js:12');
+    const first = trace('sqlite3.OperationalError: no such table: users');
     expect(first).toBeTruthy();
-    expect(trace('00:00:02', 'at db.js:12')).toBe(first);
-    expect(trace('00:00:01', 'at db.js:13')).toBe(first);
-    expect(errorSignature({ bodyText: 'DatabaseException'.padEnd(4000) })).toBeNull();
+    expect(trace('KeyError: users')).not.toBe(first);
+    expect(trace('sqlite3.OperationalError: no such table: roles')).not.toBe(first);
+  });
+  it('keeps messages above the stack header and final lines starting with Footer', () => {
+    const trace = (column: string, footer: string) =>
+      errorSignature({
+        bodyText: `Query failed: column ${column} missing\nStack trace:\n#0 /var/www/db.php(12): query()\nFooter ${footer}`,
+      });
+    const first = trace('x', 'one');
+    expect(first).toBeTruthy();
+    expect(trace('y', 'one')).not.toBe(first);
+    expect(trace('x', 'two')).not.toBe(first);
+  });
+  it('never relies on a diagnostic title alone', () => {
+    const pageTitle = 'DatabaseException';
+    expect(errorSignature({ pageTitle, bodyText: 'missing users' })).toBeNull();
+    expect(errorSignature({ pageTitle, bodyText: 'missing roles' })).toBeNull();
+  });
+  it('normalizes whitespace, long numbers and space-separated timestamps across the body', () => {
+    const trace = (text: string) => errorSignature({ bodyText: 'DatabaseException: ' + text });
+    const first = trace('2026-12-27 00:00:01\nquery 1234567890123456 failed');
+    expect(first).toBeTruthy();
+    expect(trace('2026-12-27 00:00:02 query 2345678901234567 failed')).toBe(first);
+    expect(trace('query 12 failed')).not.toBe(first);
+  });
+  it('rejects a body at the byte cap on either runner', async () => {
+    const bodyText = 'DatabaseException: café';
+    const bytes = Buffer.byteLength(bodyText);
+    expect(errorSignature({ bodyText }, undefined, bytes + 1)).toBeTruthy();
+    const signature = errorSignature({ bodyText }, undefined, bytes);
+    expect(signature).toBeNull();
+    const capped = { ...failure, signature };
+    for (const taskCapped of [true, false]) {
+      const result = await comparePairs(
+        { url, status: 503, identifier: failure.identifier },
+        async () => (taskCapped ? capped : failure),
+        async (use) => use(async () => (taskCapped ? failure : capped)),
+      );
+      expect(result.kind).toBe('inconclusive');
+    }
+  });
+  it('passes the 64 KiB default or injected cap only to a compatible probe', () => {
+    expect(COMPARISON_BODY_BYTES).toBe(64 * 1024);
+    expect(comparisonCommand(url, '/task')).toContain('HAIVE_COMPARE_V3');
+    expect(comparisonCommand(url, '/task')).toMatch(/ 65536$/);
+    expect(comparisonCommand(url, '/task', 42)).toMatch(/ 42$/);
   });
   it('quotes the comparison project root as a single shell word', () => {
     expect(comparisonCommand(url, "/repos/a b'c")).toContain(

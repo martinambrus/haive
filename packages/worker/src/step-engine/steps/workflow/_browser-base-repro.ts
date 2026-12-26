@@ -57,9 +57,13 @@ export function replayUrl(request: string, origin: string, target: string, metho
   return new URL(target).origin + url.href.slice(url.origin.length);
 }
 
-export function comparisonCommand(url: string, projectDir: string) {
+export const COMPARISON_VERSION = 'HAIVE_COMPARE_V3';
+export const COMPARISON_BODY_BYTES = 64 * 1024;
+
+export function comparisonCommand(url: string, projectDir: string, limit = COMPARISON_BODY_BYTES) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError('invalid comparison limit');
   // An old script ignores extra arguments and would commandeer the human tab.
-  return `grep -q HAIVE_COMPARE_V2 /opt/browser/browser-probe-connect.js && node /opt/browser/browser-probe-connect.js ${shellQuote(url)} --compare ${shellQuote(projectDir)}`;
+  return `grep -q ${COMPARISON_VERSION} /opt/browser/browser-probe-connect.js && node /opt/browser/browser-probe-connect.js ${shellQuote(url)} --compare ${shellQuote(projectDir)} ${limit}`;
 }
 
 type Probe = {
@@ -71,16 +75,11 @@ type Probe = {
   bodyText?: string;
 };
 const exception =
-  /\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
+  /(?<![\w.])\b(?:[\w.]+(?:Exception|Error)|E(?:CONNREFUSED|CONNRESET|ACCES|NOENT|ADDRINUSE|TIMEDOUT))\b|\bSQLSTATE\[\w+\]/;
 const fatal = /\b(?:fatal|parse) error:\s+\S.{6,}/i;
 const fatalName = /\b(?:fatal|parse) error\b/i;
 const location = /\b[\w-]+\.[a-z\d]+\s*(?::\d+|\((?:line )?\d+\)|on line \d+)/i;
 const pythonFrame = /\bFile "([^"]+)", line (\d+)/;
-const diagnosticStart = /\b(?:error|exception|fatal)\b/i;
-const MAX_FRAMES = 8;
-// Matches browser-probe-connect.js. At the cap the last line may be incomplete.
-const BODY_LIMIT = 4000;
-
 // Keep directory and case when comparing citations. A different file with
 // the same basename and line number cannot confirm the tester's failure.
 function frameDigests(text: string) {
@@ -102,46 +101,17 @@ export function testerFrame(text: string) {
   return frameDigests(text)[0];
 }
 
-function diagnosticsFor(probe: Probe, projectDir?: string) {
+function diagnosticsFor(probe: Probe, projectDir?: string, limit = COMPARISON_BODY_BYTES) {
   const body = probe.bodyText ?? '';
-  const lines = [probe.pageTitle, body].join('\n').split(/\r?\n/);
-  if (body.length >= BODY_LIMIT) lines.pop();
-  const diagnostics: string[] = [];
-  let previous = '';
-  const frames: string[] = [];
-  for (const [index, raw] of lines.entries()) {
-    const line = (projectDir ? raw.replaceAll(projectDir + '/', '<root>/') : raw)
-      .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
-      .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!line) continue;
-    const inBlock = frames.length < MAX_FRAMES;
-    frames.push(...frameDigests(line));
-    // The tester may cite any complete frame. Only the first eight
-    // contribute to the signature.
-    if (!inBlock) continue;
-    if (!diagnostics.length) {
-      // The first frame can itself contain an error name. Preserve the
-      // preceding body message even in that case, never an unrelated title.
-      if (frames.length && previous) diagnostics.push(previous);
-      if (!frames.length && !exception.test(line) && !diagnosticStart.test(line)) {
-        if (index > 0) previous = line;
-        continue;
-      }
-    }
-    diagnostics.push(line);
-  }
-  // Exclude a trailing page footer, never a line between diagnostics.
-  const last = diagnostics.at(-1) ?? '';
-  if (
-    /^footer\b/i.test(last) &&
-    !frameDigests(last).length &&
-    !diagnosticStart.test(last) &&
-    !exception.test(last)
-  )
-    diagnostics.pop();
-  const text = diagnostics.join('\n');
+  const rooted = projectDir ? body.replaceAll(projectDir + '/', '<root>/') : body;
+  if (Buffer.byteLength(rooted) >= limit)
+    return { identifier: undefined, signature: null, frames: [] };
+  const text = rooted
+    .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?\b/gi, '')
+    .replace(/\b(?:[a-f\d]{16,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const frames = frameDigests(text);
   // A generic HTTP error template or identical empty response proves nothing.
   const python = pythonFrame.exec(text);
   const identifier =
@@ -156,8 +126,8 @@ function digest(text: string) {
   return createHash('sha256').update(text).digest('hex');
 }
 
-export function errorSignature(probe: Probe, projectDir?: string) {
-  return diagnosticsFor(probe, projectDir).signature;
+export function errorSignature(probe: Probe, projectDir?: string, limit = COMPARISON_BODY_BYTES) {
+  return diagnosticsFor(probe, projectDir, limit).signature;
 }
 
 // Only this digest crosses from the default, scripted tab to the isolated probe.
@@ -370,6 +340,7 @@ export async function replayFailure(
             const page = extractReport(result.output);
             if (
               page?.directGet !== true ||
+              typeof page.bodyText !== 'string' ||
               !Number.isInteger(page.httpStatus) ||
               !page.httpStatus ||
               page.httpStatus < 200 ||
