@@ -7,10 +7,15 @@ import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runn
 const h = vi.hoisted(() => ({
   volumes: new Map<string, string | null>(),
   remove: vi.fn(async () => ({ ok: true })),
+  warn: vi.fn(),
   label: vi.fn(async (name: string, key: string): Promise<string | null | undefined> =>
     key === 'haive.task.id' ? h.volumes.get(name) : null,
   ),
   run: vi.fn(async () => ({ exitCode: 0 })),
+}));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn: h.warn }) },
 }));
 vi.mock('../src/sandbox/runtime-runner-ownership.js', () => ({
   listOwnedTaskRunnerIds: async () => [],
@@ -41,6 +46,7 @@ const ensure = (id: string) => ensureIdeVolumes(id, 'user', '{}', db);
 beforeEach(() => {
   h.volumes.clear();
   h.remove.mockClear();
+  h.warn.mockClear();
   h.run.mockClear();
 });
 
@@ -95,8 +101,36 @@ it('never seeds the legacy volume on an unreadable owner', async () => {
   expect(h.volumes.has(full)).toBe(false);
 });
 
-it('limits task-end cleanup to the full ID even with legacy user data', async () => {
-  h.volumes.set(legacy, other);
-  await killTaskIdeContainers(task);
+it.each([
+  [task, [task, other], true],
+  [null, [task], true],
+  [other, [task], false],
+  [null, [task, other], false],
+] as const)('task-end cleanup with legacy owner %s and task rows %j', async (owner, ids, owned) => {
+  const rows = createFakeDb({ tasks: schema.tasks });
+  for (const id of ids) rows.insert(schema.tasks, { id });
+  h.volumes.set(legacy, owner);
+  h.volumes.set(full, null);
+  await killTaskIdeContainers(task, rows.db as unknown as Database);
+  expect(h.remove).toHaveBeenCalledWith(full);
+  if (owned) {
+    expect(h.remove).toHaveBeenCalledWith(legacy);
+  } else {
+    expect(h.remove).not.toHaveBeenCalledWith(legacy);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: task, legacy }),
+      expect.any(String),
+    );
+  }
+});
+
+it('keeps and logs legacy data when task-end inspection fails', async () => {
+  h.volumes.set(legacy, null);
+  h.label.mockRejectedValueOnce(new Error('inspect failed'));
+  await killTaskIdeContainers(task, db);
   expect(h.remove).toHaveBeenCalledExactlyOnceWith(full);
+  expect(h.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ taskId: task, legacy }),
+    expect.any(String),
+  );
 });

@@ -1032,14 +1032,15 @@ export function ideExtensionsVolumeName(userId: string): string {
 }
 /** Per-session volume holding code-server user-data: the global settings.json seeded
  *  at launch, workbench state, and hot-exit backups. Persists across the idle-grace
- *  container reap so reopening restores unsaved work; destroyed at task end or repo deletion. */
+ *  container reap so reopening restores unsaved work. Task teardown and repository
+ *  deletion remove owned user data and keep legacy volumes of uncertain ownership. */
 export function ideUserDataVolumeName(sessionId: string): string {
   const sessionSlug = sessionId.startsWith('repo-')
     ? `repo_${sessionId.slice(5).replace(/-/g, '')}`
     : sessionId.replace(/-/g, '');
   return volumeName(IDE_UDATA_FAMILY, sessionSlug);
 }
-/* Look up pre-T1005 task data only. Never create or remove a volume by this name. */
+/** Never create a short name. Verify ownership before reuse or task-end removal. */
 export function legacyTaskIdeUserDataVolumeName(taskId: string): string {
   return volumeName(IDE_UDATA_FAMILY, taskId.replace(/-/g, '').slice(0, 12));
 }

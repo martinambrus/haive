@@ -180,16 +180,9 @@ export async function resolveIdeWorkspaceSubpath(
   return ws?.repoSubpath ?? null;
 }
 
-// Only look for a short name when the full name is provably absent. Old launches
-// left unlabelled volumes, so require a unique task across all users and states
-// before mounting one, even in the helper that writes settings.
-async function existingLegacyData(db: Database, taskId: string): Promise<string | null> {
-  const legacy = legacyTaskIdeUserDataVolumeName(taskId);
-  if (!(await defaultDockerRunner.volumeExists(legacy, { throwOnFailure: true }))) return null;
-  const owner = await defaultDockerRunner.volumeLabel?.(legacy, 'haive.task.id');
-  if (owner === undefined) throw new Error('Cannot read legacy IDE volume ownership');
-  if (owner !== null) return owner === taskId ? legacy : null;
-
+// Old launches left unlabelled volumes. Check all users and task states before
+// mounting or removing one, including when seeding settings.
+async function hasUniqueLegacyPrefix(db: Database, taskId: string): Promise<boolean> {
   const prefix = taskId.slice(0, 13);
   const rows = await db.query.tasks.findMany({
     columns: { id: true },
@@ -199,13 +192,24 @@ async function existingLegacyData(db: Database, taskId: string): Promise<string 
     ),
     limit: 2,
   });
-  return rows.length === 1 && rows[0]!.id === taskId ? legacy : null;
+  return rows.length === 1 && rows[0]!.id === taskId;
+}
+
+async function ownedLegacyData(db: Database, taskId: string): Promise<string | null> {
+  const legacy = legacyTaskIdeUserDataVolumeName(taskId);
+  if (!(await defaultDockerRunner.volumeExists(legacy, { throwOnFailure: true }))) return null;
+  const owner = await defaultDockerRunner.volumeLabel?.(legacy, 'haive.task.id');
+  if (owner === undefined) throw new Error('Cannot read legacy IDE volume ownership');
+  if (owner === taskId || (owner === null && (await hasUniqueLegacyPrefix(db, taskId))))
+    return legacy;
+  log.warn({ taskId, legacy }, 'keeping legacy editor volume whose ownership is unproven');
+  return null;
 }
 
 async function ensureIdeVolume(name: string, task?: { db: Database; id: string }): Promise<string> {
   if (await defaultDockerRunner.volumeExists(name, { throwOnFailure: true })) return name;
   if (task) {
-    const legacy = await existingLegacyData(task.db, task.id);
+    const legacy = await ownedLegacyData(task.db, task.id);
     if (legacy) return legacy;
   }
   const created = await defaultDockerRunner.volumeCreate(name);
@@ -758,7 +762,7 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<void> {
  *  volume — called at task end. The per-USER extensions volume is preserved
  *  (shared across the user's other tasks). Returns the number of containers
  *  removed. */
-export async function killTaskIdeContainers(taskId: string): Promise<number> {
+export async function killTaskIdeContainers(taskId: string, db: Database): Promise<number> {
   let ids: string[] = [];
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
@@ -768,7 +772,17 @@ export async function killTaskIdeContainers(taskId: string): Promise<number> {
   if (ids.length > 0) {
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
-  // Only the full task name is safe to remove. Legacy volumes and extensions stay.
+  // Both names can exist. A full-ID volume takes precedence only when opening the editor.
   await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(taskId)).catch(() => undefined);
+  try {
+    const legacy = await ownedLegacyData(db, taskId);
+    if (legacy && !(await defaultDockerRunner.volumeRemove(legacy)).ok)
+      log.warn({ taskId, legacy }, 'failed to remove legacy editor volume');
+  } catch (err) {
+    log.warn(
+      { taskId, legacy: legacyTaskIdeUserDataVolumeName(taskId), err },
+      'legacy editor volume cleanup failed',
+    );
+  }
   return ids.length;
 }

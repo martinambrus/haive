@@ -1493,7 +1493,7 @@ async function cleanupTaskContainers(
     // user can still inspect/edit after a failure; tear down (container + per-task
     // user-data volume) and drop the session entry on a definitive end.
     try {
-      const killedIde = await killTaskIdeContainers(taskId);
+      const killedIde = await killTaskIdeContainers(taskId, db);
       await getRedis()
         .del(ideSessionKey(taskId))
         .catch(() => undefined);
