@@ -216,7 +216,7 @@ export function createStepHostServices(
         if (!task.repositoryId)
           throw new StepHostBindingError('The task has no repository to snapshot.');
         const { ref, data } = await issueTaskCommittedSnapshot(ctx.db, ctx.taskId, readHead);
-        return { ref, tracked: data.entries.map((e) => e.path), omissions: [] };
+        return { ref, tracked: data.entries.map((e) => e.path), omissions: data.omissions };
       });
     },
     readSnapshotFile(input) {

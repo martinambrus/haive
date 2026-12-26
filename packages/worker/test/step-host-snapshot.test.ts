@@ -177,15 +177,21 @@ it('issues a ref that the dispatch resolver accepts', async () => {
   expect(resolved!.target.tracked.has('z.txt')).toBe(true);
 });
 
-it('rejects a committed symlink', async () => {
+it('lists a committed symlink and submodule as omissions and leaves both out', async () => {
   const linked = join(root, userId, 'linked');
   await initRepo(linked);
   await symlink('nowhere', join(linked, 'link'));
   git(linked, 'add', '.');
-  git(linked, 'commit', '-qm', 'link');
-  await expect(setup({ storagePath: linked }).host.issueHeadSnapshot()).rejects.toThrow(
-    'SNAPSHOT_INVALID',
-  );
+  // A gitlink names a commit of another repository, so this one need not hold it.
+  git(linked, 'update-index', '--add', '--cacheinfo', `160000,${'ab'.repeat(20)},sub`);
+  git(linked, 'commit', '-qm', 'link and submodule');
+  const head = await setup({ storagePath: linked }).host.issueHeadSnapshot();
+  expect(head.omissions).toEqual([
+    { path: 'link', kind: 'symlink' },
+    { path: 'sub', kind: 'submodule' },
+  ]);
+  expect(head.tracked).not.toContain('link');
+  expect(head.tracked).not.toContain('sub');
 });
 
 it('reads a tracked file, and names a large or an untracked one', async () => {

@@ -3,7 +3,7 @@ import type {
   FixConsumer,
 } from '../modularity/execution-contract.js';
 import type { RolePortDeclarations } from '../step-engine/role-port-declarations.js';
-import type { CommittedSnapshotRef } from '../committed-snapshot.js';
+import type { CommittedSnapshotOmission, CommittedSnapshotRef } from '../committed-snapshot.js';
 export type { CommittedSnapshotRef } from '../committed-snapshot.js';
 import type { StepOutputContractRef, LegacyStepRoleId } from '../step-engine/output-contracts.js';
 import type { Database, DbTx } from '@haive/database';
@@ -997,11 +997,8 @@ export interface FixLoopRead {
   honored: string;
 }
 
-export interface SnapshotOmission {
-  path: string;
-  kind: 'symlink' | 'submodule';
-  target?: string;
-}
+/** A committed symlink or submodule, which the snapshot leaves out of its tree and `tracked`. */
+export type SnapshotOmission = CommittedSnapshotOmission;
 export interface HeadSnapshot {
   /** `ref.commitOid` is the scanned commit; pass `ref` as `snapshotRef`. */
   ref: CommittedSnapshotRef;

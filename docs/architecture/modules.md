@@ -847,8 +847,8 @@ untrusted fence.
 repository throws `StepHostBindingError` before any git call), reads the commit at HEAD of the task's bound tree
 (the worktree, else the repository root), and issues a committed snapshot of it from the repository's own `.git`
 ([Fan-out dispatch](fan-out-dispatch.md)). It returns `{ref, tracked, omissions}`: pass `ref` as a seat's
-`snapshotRef`; `tracked` is every committed file path, sorted; `omissions` is empty while the issuer refuses symlinks
-and gitlinks. A module passes no commit, path or limit, and no host path reaches it. Each call writes a new copy
+`snapshotRef`; `tracked` is every committed file path, sorted; `omissions` lists each committed symlink and
+submodule as `{path, kind}`, which the snapshot leaves out of its tree and of `tracked`. A module passes no commit, path or limit, and no host path reaches it. Each call writes a new copy
 (about 25 s on Haive's own tree, up to the snapshot byte cap on disk): one step issues once, stores the `ref` (never `tracked`, which can hold
 50,000 paths), and every later step and dispatch uses that ref; the copy is removed with the task's scratch workspace once the task is completed or cancelled and settled. On
 cancel the call rejects at once while the issue runs on, under the task's scratch lock, until it ends or reaches its
