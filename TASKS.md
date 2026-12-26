@@ -1643,6 +1643,23 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:52Z · last: 
 2. "Plain docker" skips app boot with "Build an environment template" even right after one was built (`packages/worker/src/step-engine/steps/workflow/01a-app-boot.ts` ~:282-302). PRE-EXISTING, minor.
 3. DDEV + MySQL accepts a blank database version on the form, then fails at `01-declare-deps`. PRE-EXISTING, minor. Fix direction: require the version on the form, or default it.
 
+### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+0)
+
+status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3
+
+1. Terminal shell containers are named from 8 characters each of scope, provider and user (`packages/worker/src/terminal/terminal-container.ts` ~:137-145), and are reused or removed by name without comparing `haive.task.id`, which the container carries (~:268-320). Two colliding tasks of one user and provider can attach to, or remove, each other's shell. PRE-EXISTING, consequential (collision odds as T998: about 3e-5 per pair). Fix direction: the T998 guard (full-label check before reuse or removal), fail closed.
+2. A task editor's user-data volume keeps only 12 hex characters of the task id (`packages/shared/src/constants/index.ts` ~:1036-1040, used at `packages/worker/src/sandbox/ide-runner.ts` ~:199,741), so two tasks can share persisted settings and unsaved buffers. PRE-EXISTING, consequential, lower odds than item 1. Fix direction: verify a label on the volume before mounting it, or name new volumes by the full id (an existing volume must keep working).
+3. The api's prefix check (T998) cannot see a runner whose task row is gone, and it is not atomic with the dial (`packages/api/src/routes/browser-vnc.ts` ~:167,241, `packages/api/src/routes/ide.ts` ~:214,407). PRE-EXISTING, minor (the reaper removes orphans).
+4. The clawker agent name is `task-<8>` (`packages/worker/src/sandbox/container-manager.ts` ~:69). PRE-EXISTING, minor, inert in the shipped image.
+
+### T1006 · FNF[app-serving-truth] · Run app can report a serving URL for an app that never answered, found while shipping T1004 (+0)
+
+status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's driver and review · kind: fnf · priority: P3
+
+1. `ensureAppServing` discards `relaunchAppIfDown`'s `false` (`packages/worker/src/step-engine/steps/workflow/_app-runtime.ts` ~:251), so an app that never answered still returns a serving URL, and the access ensure (`packages/worker/src/queues/runtime-ensure-queue.ts` ~:138) reports no boot failure. `runtime-access-queue.ts` ~:332-339 does check the same result. PRE-EXISTING, consequential (the panel says the app is up when it is not).
+2. The live DDEV progress line is only ANSI-stripped and cut to 140 characters, with no credential redaction (`_app-runtime.ts` ~:361). PRE-EXISTING; check whether DDEV output can carry a credential there.
+3. Errors from `installInRunner` or the relaunch in `runtime-access-queue.ts` ~:325-339 get no project root, so project files show as `[path]` (the T1004 rewrite covers only the boot summary). PRE-EXISTING, minor.
+
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
 status: review · PR 1781 opened 2026-12-26T14:35Z (four Codex rounds, three Sonnet reviews; leftovers filed as T1002) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T14:35Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
