@@ -155,9 +155,15 @@ the app-server ignores `CODEX_API_KEY` and sends a stored ChatGPT login to the g
 the web terminal, a base URL that an older version stored as a secret, and a key row with no base
 URL, which still runs on a stored ChatGPT login if there is one.
 
-Not covered: a key posted after a save moved the row is taken as entered for the new address, a login
-that finishes while such a save is in flight can be replaced or cleared by it, and `cliArgs`, a
-wrapper or a proxy variable can still redirect a run.
+Not covered: a key posted after a save moved the row is taken as entered for the new address, and a
+login that finishes while such a save is in flight can be replaced or cleared by it.
+
+Launch settings are the owner's, by decision (T943): proxy, CA and TLS variables, `cliArgs`, a
+wrapper and an executable path can redirect a run, and none of them counts as a destination. Only
+the endpoint variables do (`isEndpointEnvName`). Whoever can edit a row can already read its keys in
+the web terminal, whose shell gets the provider's decrypted secrets (`buildShellEnv`), so
+requiring the keys again on every argument edit would add friction without closing anything, and
+reading proxy or exec variables as destinations would break a corporate proxy on save.
 
 ## Auto-compact window per provider
 
