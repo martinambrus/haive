@@ -1623,11 +1623,12 @@ status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T999 dr
 2. A worker death inside `git merge`, after files are written and before the ref moves, reads as "nothing moved" (`claim-landing-sync.ts` ~:288): the pin clears with no hand-back. Inferred from reading, not reproduced. Minor.
 3. Test gap: `packages/worker/test/claim-landing-pin.test.ts` ~:27-42 never advances the base while an unmoved pin exists (a worker death, then another writer, before any poll). Minor.
 
-### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+0)
+### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+1)
 
 status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
 
 1. Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
+2. (TASKS_01 live batch 73 tester E, 2026-12-26) Cancelling a task does not clear its runner's browser RAM charge in `haive:runtime-browser`; the next worker boot removes it. PRE-EXISTING, minor (same over-count as item 1, until the next boot).
 
 ### T1004 · FNF[app-boot-followups] · App boot failure summary and boot form gaps found by live batch 73 (+0)
 
@@ -1675,6 +1676,20 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:31Z · last: 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T16:29Z · last: 2026-12-26T16:29Z · (driving on branch `fix/t1009-libs-unchanged`) · was: open · filed: 2026-12-26T16:27Z by TASKS_02@ACTIVIT21 · found: TASKS_01 T1001 live check on main `fdb9fcbab` · kind: fix · priority: P3 · PRE-EXISTING
 
 1. Consequential: a web-only restart is not web-only. `dev-libs` rebuilds the external modules' `dist` on the bind mount, and the worker's polling tsx watcher restarted on 3 of 4 `pnpm docker restart web` runs ("change in ./../../external-modules/deep-analysis/dist/... Restarting"). `pnpm docker rebuild web` does the same (seen 2026-12-26T14:31Z). A web-only install can therefore interrupt live CLI work and in-progress steps. Fix direction: skip rewriting a `dist` file whose bytes are unchanged, or build the modules into a temporary directory and swap in only changed files, so the watchers see no change (`scripts/dev.sh`, `scripts/build-libs.sh`).
+
+### T1010 · FNF[08a-setup-presets] · 08a setup leftovers after T1008: presets and same-round Retry (+1)
+
+status: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: T1008 driver and review (PR 1790) · kind: fnf · priority: P3
+
+1. A `08a-browser-setup` preset overrides the person's own later choice in every later round: `06-run-config` always writes `preAnswers['08a-browser-setup'].mode` (`packages/worker/src/step-engine/steps/workflow/06-run-config.ts` ~:620), and the runner overlays it on the form default (`step-runner.ts` ~:4438) and auto-submits it (~:4578). Someone who picks `skip` or `interactive` at 08a gets 06's `mcp` back next round, unseen under auto-continue. A task-type preset naming `appUrl` would override the remembered page the same way. Fix direction: 08a's apply writes the chosen mode back into `tasks.preAnswers['08a-browser-setup']`; do not change the runner's shared preset precedence. PRE-EXISTING, consequential.
+2. A Retry of 08a in the same round offers the previous round's page (round 0: the runtime root), not what was just typed in that round (`08a-browser-setup.ts` detect reads `round - 1`). PRE-EXISTING, minor.
+
+### T1011 · FNF[ddev-restore-leftovers] · DDEV restore leftovers from live batch 73, tester E (+1)
+
+status: open · filed: 2026-12-26T16:44Z by TASKS_02@ACTIVIT21 · found: TASKS_01 live batch 73, tester E (main `4e2a2f526`) · kind: fnf · priority: P4
+
+1. A stopped DDEV runner does not come back with a plain `docker start`: stale `/run/docker.pid` and `containerd.pid` stop the nested dockerd (`packages/worker/docker/ddev-runner/entrypoint.sh`). Haive's own warm start restored the owed snapshot in the same check, and Rebuild DDEV covers a manual restart. Fix direction: the entrypoint removes stale pid files whose process is gone before starting dockerd. PRE-EXISTING, minor.
+2. `01c1-restore-database` with an uploaded dump parks on a form with no fields, so the person clicks Continue with nothing to choose (`packages/worker/src/step-engine/steps/workflow/01c1-restore-database.ts`). Fix direction: return no form when there is nothing to decide. PRE-EXISTING, minor.
 
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
