@@ -3177,7 +3177,8 @@ export async function restoreLatestSnapshot(
   const db = getDb();
   if (await explicitlyOmitsDatabase(handle)) {
     // A cold boot can record a retained snapshot before start reveals there is no DB to restore.
-    if ((await owedDatabaseRestore(db, taskId)) !== undefined)
+    const owed = await owedDatabaseRestore(db, taskId);
+    if (owed !== undefined && !isRenameBackup(taskId, owed))
       await settleDatabaseRestore(db, taskId);
     return;
   }
@@ -3280,6 +3281,10 @@ async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> 
   if (await ddevHoldsUnrestoredWork(id, taskId)) throw new Error(KEEP_DDEV_DATABASE);
 }
 
+function isRenameBackup(taskId: string, snapshot: string | null): boolean {
+  return snapshot?.startsWith(`haive-pre-rename-${taskId}-`) === true;
+}
+
 /** A database still owed a restore may hold work done since, unless it provably has no tables.
  *  Only Rebuild DDEV may drop it unsaved while the task can still continue. */
 export async function ddevHoldsUnrestoredWork(
@@ -3315,6 +3320,9 @@ export async function ddevHoldsUnrestoredWork(
       projectDir: shellQuote(`/repos/${subpath}`),
     };
   } else handle = runner;
+  // Counts describe the new project only. The old project's volume still
+  // lives inside the same runner, even when the new database has no tables.
+  if (isRenameBackup(taskId, pending.snapshot)) return true;
   if (pending.started) {
     // A teardown by ID may be looking at a different checkout. Only a
     // recovery check in the task's workspace may infer completion.

@@ -516,6 +516,25 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  'protects the old rename volume with an empty new database (started %s)',
+  async (started) => {
+    h.owed = 'haive-pre-rename-' + task + '-12345678-1234-4123-8123-123456789abc';
+    h.started = started;
+    counting('0');
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/user/repo',
+    };
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(true);
+    await expect(ddevHoldsUnrestoredWork('runner-id', task)).resolves.toBe(true);
+    expect(h.settle).not.toHaveBeenCalled();
+    h.task = { status: 'cancelled' };
+    await expect(ddevHoldsUnrestoredWork(handle, task)).resolves.toBe(false);
+  },
+);
+
 // A new snapshot of it would be newer than the data it never got, and restore "successfully".
 it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {
   h.owed = `haive-access-${task}-0`;

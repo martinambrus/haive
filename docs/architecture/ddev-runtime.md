@@ -382,6 +382,8 @@ Before 07c renames a project it verifies a fresh, uniquely named backup in
 `.ddev/db_snapshots/` unless the project explicitly omits the database. Starting the new
 project creates an empty database. A failed restore fails the step, names the retained
 snapshot and leaves the restore owed. A later rename takes its own backup.
+While that rename restore is owed, the old project's volume keeps the runner protected even
+when the new project has no tables or its configuration omits the database.
 
 Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
 proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
