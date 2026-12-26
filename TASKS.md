@@ -1789,7 +1789,7 @@ Fix direction: one guard every remover calls before `rm -v` (owed restore, plus 
 
 ### T987 · ci · Postgres-gated shard 2 runs at 70-80% of its 21-minute limit and times out on a slow runner
 
-status: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: PR 1758 and PR 1762 gated shard 2 timeouts, 2026-12-26 · kind: ci · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:21Z · last: 2026-12-26T09:21Z · (driven with /codex-sonnet; measured on PR 1760: shards 406, 839 and 444 s, the two heavy files both on shard 2 by round-robin) · was: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: PR 1758 and PR 1762 gated shard 2 timeouts, 2026-12-26 · kind: ci · priority: P3
 
 Measured from job logs on 2026-12-26: shard 2 of `Postgres-gated tests` took 839, 902, 936 and 1031 s on green runs, of a 1260 s limit. Two runs (PR 1758 at 06:28Z, PR 1762 at 09:00Z) took 1262 and 1263 s and were cancelled with no failing test. In both slow runs `worker test/benchmark-runtime-db.test.ts` took 486-487 s against 300-352 s on green runs, and `project-state-writer-postgres.test.ts` 185-186 s against 116-143 s. A rerun passes. Fix direction: give `benchmark-runtime-db` its own shard or rebalance the shard split by measured time, rather than raising the timeout; touch only the CI shard list (benchmark files stay TASKS_01's).
 
