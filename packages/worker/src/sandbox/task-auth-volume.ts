@@ -1,4 +1,8 @@
-import { codexCredentialScript, ensureCodexCredentials } from './codex-credentials.js';
+import {
+  codexCredentialScript,
+  ensureCodexCredentials,
+  mirrorCodexCredentials,
+} from './codex-credentials.js';
 import { withGeminiSettingsLock } from './gemini-settings.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2389,6 +2393,7 @@ export async function syncProviderAuthBack(
         return false;
       }
     }
+    if (provider.name === 'codex') await mirrorCodexCredentials(taskVol, runner);
     const taskRaw = await readVolumeFile(taskVol, source.relPath, runner, { throwOnFailure: true });
     if (!taskRaw) return false;
     if (provider.name === 'grok') {
@@ -2523,7 +2528,7 @@ async function copyAuthFileBack(
     // Every helper owns its temp, including its exit cleanup; a concurrent sync cannot
     // overwrite, rename or remove another helper's in-progress credential.
     `trap 'rm -f -- "${temp}"' EXIT`,
-    `cp "/src/${safeRel}" "${temp}"`,
+    `cp -p "/src/${safeRel}" "${temp}"`,
     `chown 1000:1000 "${temp}"`,
     `chmod 600 "${temp}"`,
     `mv "${temp}" "/dst/${safeRel}"`,

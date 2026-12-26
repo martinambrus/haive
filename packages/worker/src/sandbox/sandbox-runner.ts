@@ -1,3 +1,4 @@
+import { mirrorCodexCredentials } from './codex-credentials.js';
 import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
@@ -575,6 +576,10 @@ export async function runInSandbox(
     }
     return { ...result, resolvedCommand, wrapperId, capturedLog };
   } finally {
+    for (const mount of options.extraMounts ?? []) {
+      if (mount.codexSharedCredentials && mount.privateCopy)
+        await mirrorCodexCredentials(mount.source, options.runner ?? defaultDockerRunner);
+    }
     if (wrapperWorkerPath) {
       const wrapperDir = dirname(wrapperWorkerPath);
       pendingCleanups.push(
