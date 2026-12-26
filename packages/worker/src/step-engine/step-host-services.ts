@@ -1,5 +1,6 @@
 import { loadModuleRoleOutput } from './module-role-read.js';
 import path from 'node:path';
+import { parseCommittedSnapshotRef } from '@haive/shared';
 import type { FileHandle } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
@@ -21,6 +22,13 @@ import { pinnedFixTarget, resolvePinnedFixConsumer } from './fix-consumer.js';
 import { loadFixLoopRead } from './steps/workflow/_fix-loop.js';
 import { readReviewDiff } from './review-diff.js';
 import { loadUnactedInsights, validateInsightLimit } from './steps/workflow/_insight-loader.js';
+import { gitGaveNoAnswer, gitRun } from '../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
+import {
+  issueTaskCommittedSnapshot,
+  readTaskSnapshotFile,
+  SNAPSHOT_LIMITS,
+} from '../repo/committed-snapshot.js';
 
 export class StepHostBindingError extends Error {
   constructor(reason: string) {
@@ -94,6 +102,26 @@ export function createStepHostServices(
     } catch (error) {
       await held?.close();
       throw error;
+    }
+  }
+  async function readHead(): Promise<string> {
+    const { resolved, held } = await bind();
+    try {
+      const result = await gitRun(
+        held ? `/proc/self/fd/${held.fd}` : resolved,
+        ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+        // A tree whose .git is gone must not resolve to the repository around it.
+        { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
+        { signal: ctx.signal },
+      );
+      if (gitGaveNoAnswer(result))
+        throw new Error(`Reading HEAD failed: git gave no answer (code ${result.code}).`);
+      if (result.code === 1) throw new StepHostBindingError('The task tree has no committed HEAD.');
+      if (result.code !== 0)
+        throw new Error(`Reading HEAD failed: git exited with code ${result.code}.`);
+      return result.stdout.trim();
+    } finally {
+      await held?.close();
     }
   }
   return {
@@ -181,6 +209,35 @@ export function createStepHostServices(
         } finally {
           await held?.close();
         }
+      });
+    },
+    issueHeadSnapshot() {
+      return hostCall(ctx, async () => {
+        const { task } = await verifyIdentity();
+        if (!task.repositoryId)
+          throw new StepHostBindingError('The task has no repository to snapshot.');
+        const { ref, data } = await issueTaskCommittedSnapshot(ctx.db, ctx.taskId, readHead);
+        return { ref, tracked: data.entries.map((e) => e.path), omissions: data.omissions };
+      });
+    },
+    readSnapshotFile(input) {
+      // Capture before awaiting; callers cannot retarget the read.
+      const captured = {
+        ref: parseCommittedSnapshotRef(input?.ref),
+        path: input?.path,
+        maxBytes: input?.maxBytes,
+      };
+      if (
+        !Number.isSafeInteger(captured.maxBytes) ||
+        captured.maxBytes <= 0 ||
+        captured.maxBytes > SNAPSHOT_LIMITS.maxReadBytes
+      )
+        throw new RangeError(
+          `maxBytes must be a positive integer of at most ${SNAPSHOT_LIMITS.maxReadBytes}.`,
+        );
+      return hostCall(ctx, async () => {
+        await verifyIdentity();
+        return readTaskSnapshotFile(ctx.db, ctx.taskId, captured);
       });
     },
   };

@@ -65,7 +65,7 @@ the object dialogue has ended, since `runTool` rejects on abort while that dialo
 
 The optional fields remain in the public module step contract now that a consumer exists.
 No core step issues or offers a pin by default: this is opt-in through host-issued descriptors
-and the module dispatch seam, with direct issuance currently exercised only by controls.
+and the module dispatch seam. A module issues one through `ctx.host.issueHeadSnapshot()` ([Modules](modules.md)).
 A snapshot dispatch takes per-call agent isolation like a live one ([Per-call agent isolation](agent-isolation.md)).
 Rollback must disable new snapshot dispatches and settle queued/live snapshot invocations, while
 retaining a capable worker for every resumable pinned task. Deploying an older worker is unsafe

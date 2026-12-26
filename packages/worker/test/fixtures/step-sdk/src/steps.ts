@@ -109,7 +109,14 @@ export async function reviewWithHost(ctx: import('@haive/shared/step').StepConte
     (i) => i.sourceRefs ?? [],
   );
   const role: import('@haive/shared/step').ModuleRoleRead = await host.loadRoleOutput('spec');
-  return { scope, review, inventory, refs, role };
+  const head: import('@haive/shared/step').HeadSnapshot = await host.issueHeadSnapshot();
+  const omitted: readonly import('@haive/shared/step').SnapshotOmission[] = head.omissions;
+  const file: import('@haive/shared/step').SnapshotFile = await host.readSnapshotFile({
+    ref: head.ref,
+    path: head.tracked[0]!,
+    maxBytes: 4096,
+  });
+  return { scope, review, inventory, refs, role, head, omitted, file };
 }
 
 // A real compiled consumer of the host contract and its inferred SDK output type.

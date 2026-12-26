@@ -3,7 +3,7 @@ import type {
   FixConsumer,
 } from '../modularity/execution-contract.js';
 import type { RolePortDeclarations } from '../step-engine/role-port-declarations.js';
-import type { CommittedSnapshotRef } from '../committed-snapshot.js';
+import type { CommittedSnapshotOmission, CommittedSnapshotRef } from '../committed-snapshot.js';
 export type { CommittedSnapshotRef } from '../committed-snapshot.js';
 import type { StepOutputContractRef, LegacyStepRoleId } from '../step-engine/output-contracts.js';
 import type { Database, DbTx } from '@haive/database';
@@ -997,6 +997,20 @@ export interface FixLoopRead {
   honored: string;
 }
 
+/** A committed symlink or submodule, which the snapshot leaves out of its tree and `tracked`. */
+export type SnapshotOmission = CommittedSnapshotOmission;
+export interface HeadSnapshot {
+  /** `ref.commitOid` is the scanned commit; pass `ref` as `snapshotRef`. */
+  ref: CommittedSnapshotRef;
+  /** Every committed path, sorted. */
+  tracked: readonly string[];
+  omissions: readonly SnapshotOmission[];
+}
+export type SnapshotFile =
+  | { status: 'ready'; data: Uint8Array }
+  | { status: 'too-large'; bytes: number; maxBytes: number }
+  | { status: 'not-tracked' };
+
 export interface StepHostServices {
   /** Task-bound, no arguments. Null unless a fix request is recorded for this row's round.
    *  Only the task's pinned fix consumer may call it. Read it in detect. */
@@ -1021,6 +1035,15 @@ export interface StepHostServices {
    * open, an awaited write through `ctx.db` to this task or step (emitProgress included) never
    * returns, so keep such writes, CLI, network, file and git work out of it. */
   assertStepOwnership(tx: DbTx): Promise<void>;
+  /** Snapshot of the HEAD of the task's tree. Each call writes a new copy: issue once, store
+   *  `ref` and never the path list. */
+  issueHeadSnapshot(): Promise<HeadSnapshot>;
+  /** Reads one file of a snapshot issued for this task. */
+  readSnapshotFile(input: {
+    ref: CommittedSnapshotRef;
+    path: string;
+    maxBytes: number;
+  }): Promise<SnapshotFile>;
 }
 
 /** Durable return to verification after an insight editor; round is the fresh check round. */
