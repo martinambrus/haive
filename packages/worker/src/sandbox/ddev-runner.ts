@@ -10,6 +10,7 @@ import {
   requireRunnerPresence,
   RunnerProbeError,
   findTaskRunner,
+  runnerIdForAccessUrls,
   taskRunnerId,
   RunnerCollisionError,
 } from './runner-probe.js';
@@ -1076,7 +1077,7 @@ export async function ddevAccessUrls(
   handle: DdevRunnerHandle,
   taskId: string,
 ): Promise<TaskAccessEndpoint[]> {
-  const runner = (await findTaskRunner(ddevRunnerName(taskId), taskId))?.id;
+  const runner = await runnerIdForAccessUrls(ddevRunnerName(taskId), taskId);
   if (!runner) return [];
   const ports = await readDdevPublishedPorts(runner);
   if (!ports) return [];
@@ -3354,7 +3355,9 @@ function runnerShellStreaming(
   signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string }> {
   return whileRunnerBusy(handle.container, () =>
-    runnerShellStreamingOnce(handle, cmd, onLine, timeoutMs, stdin, signal),
+    runnerShellStreamingOnce(handle, cmd, onLine, timeoutMs, stdin, signal).catch(
+      runnerWaitFailure,
+    ),
   );
 }
 

@@ -1,4 +1,5 @@
-import { discoverTaskRunner, RunnerAbsentError } from './runner-probe.js';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { discoverTaskRunner, RunnerAbsentError, RunnerProbeError } from './runner-probe.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -66,8 +67,13 @@ export function beginRunnerReplacement(taskId: string): void {
 
 /** Preserve the command result contract when the command never reached Docker. */
 export function runnerWaitFailure(err: unknown): { exitCode: number; output: string } {
-  if (!(err instanceof RunnerWaitError || err instanceof RunnerAbsentError)) throw err;
-  return { exitCode: 1, output: err.message };
+  if (!(
+    err instanceof RunnerWaitError ||
+    err instanceof RunnerAbsentError ||
+    err instanceof RunnerProbeError
+  ))
+    throw err;
+  return { exitCode: 1, output: safeErrorMessage(err) };
 }
 
 /** Runs `run` while the runner counts as busy, which keeps preemption off it. */

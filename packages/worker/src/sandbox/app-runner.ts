@@ -5,7 +5,13 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { findTaskRunner, probeRunner, taskRunnerId, RunnerProbeError } from './runner-probe.js';
+import {
+  findTaskRunner,
+  probeRunner,
+  runnerIdForAccessUrls,
+  taskRunnerId,
+  RunnerProbeError,
+} from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -678,10 +684,10 @@ export async function appRunnerAccessUrls(
   appPort: number | null,
 ): Promise<TaskAccessEndpoint[]> {
   if (!appPort) return [];
-  const runner = await findTaskRunner(appRunnerName(taskId), taskId);
+  const runner = await runnerIdForAccessUrls(appRunnerName(taskId), taskId);
   if (!runner) return [];
   try {
-    const { stdout } = await exec('docker', ['port', runner.id, `${appPort}/tcp`], {
+    const { stdout } = await exec('docker', ['port', runner, `${appPort}/tcp`], {
       timeout: 10_000,
     });
     const hostPort = parsePublishedPort(stdout);

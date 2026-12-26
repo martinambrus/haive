@@ -102,3 +102,61 @@ describe.each(['app', 'ddev'] as const)('%s browser desktop accounting', (kind) 
     },
   );
 });
+
+describe('optional runner probes', () => {
+  const task = '00000000-0000-4000-8000-000000000001';
+  const workspace = 'owner/repo';
+
+  it.each(['listing fault', 'absent', 'collision'])(
+    'handles %s without running a command',
+    async (mode) => {
+      const ddev = await import('./ddev-runner.js');
+      const app = await import('./app-runner.js');
+      const handle = ddev.runnerHandleForTask(task, workspace);
+      const appHandle = app.appRunnerHandleForTask(task, workspace);
+      if (mode === 'listing fault') h.exec.mockRejectedValue(new Error('docker ps failed'));
+      else
+        h.exec.mockResolvedValue({
+          stdout: mode === 'absent' ? '' : 'running|other-id|00000000-ffff-4fff-8fff-ffffffffffff',
+        });
+
+      const commands = [
+        () => app.appRunnerExec(appHandle, 'true'),
+        () => ddev.runnerExec(handle, 'true'),
+        () => ddev.ddevExec(handle, 'describe -j'),
+      ];
+      const urls = [
+        () => app.appRunnerAccessUrls(task, 3000),
+        () => ddev.ddevAccessUrls(handle, task),
+      ];
+      const count = () => ddev.ddevCountTables(handle, null);
+      if (mode === 'collision') {
+        for (const run of [...commands, ...urls, count])
+          await expect(run()).rejects.toThrow(/runner name collision/i);
+      } else {
+        for (const run of commands) await expect(run()).resolves.toMatchObject({ exitCode: 1 });
+        for (const run of urls) await expect(run()).resolves.toEqual([]);
+        await expect(count()).resolves.toBeNull();
+      }
+      expect(mutations()).toEqual([]);
+    },
+  );
+
+  it('retries the app port after a transient listing fault', async () => {
+    const { appRunnerHandleForTask, waitForPortInRunner } = await import('./app-runner.js');
+    h.exec
+      .mockRejectedValueOnce(new Error('docker ps failed'))
+      .mockResolvedValueOnce({ stdout: `running|app-id|${task}` })
+      .mockResolvedValueOnce({ stdout: 'HAIVE_UP', stderr: '' });
+    vi.useFakeTimers();
+    try {
+      const ready = expect(
+        waitForPortInRunner(appRunnerHandleForTask(task, workspace), 3000, 5000),
+      ).resolves.toBe(true);
+      await Promise.all([ready, vi.advanceTimersByTimeAsync(2000)]);
+      expect(mutations()).toEqual([expect.arrayContaining(['exec', 'app-id'])]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

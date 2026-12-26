@@ -138,6 +138,16 @@ export async function discoverTaskRunner(name: string, taskId: string) {
   }
 }
 
+/** Access URL polls can omit links on a failed listing. A collision still refuses. */
+export async function runnerIdForAccessUrls(name: string, taskId: string): Promise<string | null> {
+  try {
+    return (await findTaskRunner(name, taskId))?.id ?? null;
+  } catch (err) {
+    if (err instanceof RunnerProbeError) return null;
+    throw err;
+  }
+}
+
 export async function taskRunnerId(handle: {
   container: string;
   taskId: string;
