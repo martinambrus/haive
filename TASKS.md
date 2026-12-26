@@ -1625,9 +1625,29 @@ status: open · filed: 2026-12-26T13:50Z by TASKS_02@ACTIVIT21 · found: T999 dr
 
 `GIT_CONFIG_SAFETY_ARGS` (`packages/shared/src/git-args.ts` ~:37) does not override `merge.autoStash`. A repository whose config sets it makes the host's `merge --ff-only` stash local edits, move, and reapply them. When the reapplied stash conflicts, the step can report success while leaving conflicting user edits unmerged. Sites: 00a's fast-forward (now `packages/worker/src/step-engine/base-sync.ts` once T999 lands), `packages/worker/src/repo/refresh.ts` ~:513, `packages/worker/src/plan/merge.ts` ~:376. T999's landing sync already passes `--no-autostash`. Fix direction: pass `--no-autostash` at each fast-forward (or add `merge.autoStash=false` to the safety args after checking every caller), with a control per site. Starts after T999 merges (same files).
 
+### T1001 · fix · Pulling past the T995 commit with the dev web running leaves every CSS page at 500 until `pnpm docker rebuild web`
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T14:35Z · last: 2026-12-26T14:35Z · (reproducing on ACTIVIT21's dev stack) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: TASKS_01's install of PR 1777 on the live dev stack, measured · kind: fix · priority: P2 · REGRESSION of PR 1777 (T995)
+
+`packages/web/src/app/globals.css` now imports the gitignored `../generated/module-sources.css`, which `scripts/gen-modules.mjs` writes. A `git merge --ff-only` that brings in the import changes globals.css under the RUNNING dev server, which recompiles before gen-modules has written the file: `CssSyntaxError: tailwindcss: globals.css:1:1: Can't resolve '../generated/module-sources.css'`. Turbopack's persistent dev cache (`.next/dev/cache/turbopack`, in the `haive_web_next` volume) keeps that failed resolve across `pnpm docker restart web`; touching the generated file does not clear it (a failed resolve records no dependency). Only `pnpm docker rebuild web` (wipes `.next`) recovered it. Any future generated file the web imports has the same hazard. Fix direction: make a web restart recover, e.g. drop the Turbopack cache at dev start when the web's generated files changed since the cache was written; keep warm starts otherwise.
+
+### T1002 · FNF[landing-sync-followups] · Forge landing sync leftovers (T999, PR 1781) (+0)
+
+status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T999 driver and reviews · kind: fnf · priority: P3
+
+1. Proceed anyway and Retry drop a pending landing hand-back (`landingMove`): the files the move wrote stay worker-owned until something rewrites them (`packages/api/src/lib/task-claim-proceed.ts` ~:131, `packages/api/src/routes/tasks/steps.ts` ~:432). Neither an up-to-date 00a (returns without a hand-back, `00a-sync-base.ts` ~:369-374) nor a refresh (hands back only its own move, `repo/refresh.ts` ~:532-535) repairs them. REGRESSION of T999 (new mechanism), minor. Fix direction: run or keep the hand-back before the park is superseded.
+2. A worker death inside `git merge`, after files are written and before the ref moves, reads as "nothing moved" (`claim-landing-sync.ts` ~:288): the pin clears with no hand-back. Inferred from reading, not reproduced. Minor.
+3. Test gap: `packages/worker/test/claim-landing-pin.test.ts` ~:27-42 never advances the base while an unmoved pin exists (a worker death, then another writer, before any poll). Minor.
+
+### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+0)
+
+status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T996 review · kind: fnf · priority: P3
+
+1. Runner removals that never call `markBrowserDesktopDown`, so a same-named successor is charged for a desktop it has not started: `packages/worker/src/sandbox/runtime-runner-reaper.ts` ~:628 (idle reap), `sandbox/ddev-runner.ts` ~:2414 (checkout mismatch) and `killTaskDdevRunners` (~:3650), `sandbox/app-runner.ts` ~:202 and ~:713. With T996 a boot no longer wipes the set, so a reused name keeps the stale charge. PRE-EXISTING, minor (over-counts at most one browser weight per runner).
+
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T13:17Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
+status: review · PR 1781 opened 2026-12-26T14:35Z (four Codex rounds, three Sonnet reviews; leftovers filed as T1002) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T14:35Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
 
 The continuation proves a holder's `landed_commit` is an ancestor of the LOCAL `refs/heads/<base>` (`packages/worker/src/step-engine/task-claim-continuation.ts` ~:480-495). Nothing fetches after the PR poller records a forge merge. So waiters stay parked with "Holder landing does not reach the recorded base" until an unrelated task's `00a-sync-base` fast-forwards the base, or someone clicks Proceed anyway. `POST /repos/:id/refresh-tree` answers 409 while the parked waiters themselves count as running. The doc's "a repository refresh" path (`docs/architecture/cross-task-claims.md` ~:157-160) therefore cannot happen while anyone waits. Fix direction: when a release records a forge `landed_commit` that the local base lacks, fetch `origin/<base>` and fast-forward it under the checkout mutation lock (the `00a-sync-base` path), and correct the doc line.
 
