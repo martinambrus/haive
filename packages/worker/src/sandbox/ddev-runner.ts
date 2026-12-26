@@ -3029,7 +3029,7 @@ async function reconcileDdevAccess(
   return replacement;
 }
 
-async function explicitlyOmitsDatabase(
+export async function explicitlyOmitsDatabase(
   handle: DdevRunnerHandle,
   signal?: AbortSignal,
 ): Promise<boolean> {

@@ -25,6 +25,7 @@ import {
   ddevMigrateDatabase,
   ddevRegisteredProjectName,
   ddevSafeRename,
+  explicitlyOmitsDatabase,
   ddevFailureMessage,
 } from '../../../sandbox/ddev-runner.js';
 import { ensureDdevWithProgress, withDdevProgress } from './_app-runtime.js';
@@ -427,7 +428,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // Retry can find the new name already registered even when ensure could
     // not restore its database. A restart would hide that failure.
     const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
-    if (owed !== undefined)
+    if (owed !== undefined && !(await explicitlyOmitsDatabase(handle)))
       throw new Error(
         'A database restore is still owed. ' +
           `Check .ddev/db_snapshots/ for ${owed ? `snapshot "${owed}"` : 'the recovery snapshot'}. ` +

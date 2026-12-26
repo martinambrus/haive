@@ -7,6 +7,7 @@ import path from 'node:path';
 const m = vi.hoisted(() => ({
   ensureDdevWithProgress: vi.fn(),
   owedDatabaseRestore: vi.fn(),
+  explicitlyOmitsDatabase: vi.fn(),
   resolveDdevWorkspace: vi.fn(),
   loadPreviousStepOutput: vi.fn(),
   hashDdevInputs: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('../onboarding/_helpers.js', () => ({ loadPreviousStepOutput: m.loadPrev
 vi.mock('../_ddev-inputs-hash.js', () => ({ hashDdevInputs: m.hashDdevInputs }));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
+  explicitlyOmitsDatabase: m.explicitlyOmitsDatabase,
   runnerExec: m.runnerExec,
   ddevSnapshot: m.ddevSnapshot,
   ddevSnapshotWritten: m.ddevSnapshotWritten,
@@ -717,6 +719,8 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   beforeEach(() => {
     warn.mockClear();
+    m.ddevRegisteredProjectName.mockReset();
+    m.explicitlyOmitsDatabase.mockReset().mockResolvedValue(false);
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
@@ -751,6 +755,20 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       expect(m.ddevRestart).not.toHaveBeenCalled();
     },
   );
+
+  it('allows a restart with a retained obligation when the merged config omits the database', async () => {
+    await writeConfig('10.4');
+    m.ddevRegisteredProjectName.mockResolvedValueOnce('app');
+    m.owedDatabaseRestore.mockResolvedValueOnce('saved');
+    m.explicitlyOmitsDatabase.mockResolvedValueOnce(true);
+
+    await expect(ddevReconcileStep.apply(ctx, {} as never)).resolves.toMatchObject({
+      action: 'restart',
+      reconciled: true,
+    });
+    expect(m.explicitlyOmitsDatabase).toHaveBeenCalledWith({ container: 'c', projectDir: '/r' });
+    expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
 
   it('reports the restore failure and gives another rename a fresh snapshot name', async () => {
     await writeConfig('10.4');
