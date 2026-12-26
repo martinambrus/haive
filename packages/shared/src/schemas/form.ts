@@ -44,6 +44,8 @@ const baseField = z.object({
 
 export const textFieldSchema = baseField.extend({
   type: z.literal('text'),
+  /** Require nonblank text when all these conditions match the current answers. */
+  requiredWhen: z.array(baseField.shape.visibleWhen.unwrap()).min(1).optional(),
   default: z.string().optional(),
   placeholder: z.string().optional(),
 });
@@ -480,4 +482,15 @@ export function isFieldVisible(
   if (vw.notEquals !== undefined) return current !== vw.notEquals;
   if (vw.in !== undefined) return typeof current === 'string' && vw.in.includes(current);
   return true;
+}
+
+/** The required marker and both submit validators use the same live choices. */
+export function isFieldRequired(field: FormField, values: Record<string, unknown>): boolean {
+  return (
+    field.required === true ||
+    (field.type === 'text' &&
+      field.requiredWhen?.every((condition) =>
+        isFieldVisible({ visibleWhen: condition }, values),
+      ) === true)
+  );
 }

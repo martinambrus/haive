@@ -18,6 +18,7 @@ const h = vi.hoisted(() => {
     calls: [] as string[],
     unreadableLabel: null as string | null,
     probeFailure: null as Error | null,
+    launchFailure: null as Error | null,
     failExistenceOnly: false,
     probeReads: 0,
     staleIdentity: false,
@@ -66,7 +67,7 @@ const h = vi.hoisted(() => {
     }
     if (verb === 'run') {
       state.calls.push(`run ${rest[rest.indexOf('--name') + 1]}`);
-      throw new Error('cold boot reached');
+      throw state.launchFailure ?? new Error('cold boot reached');
     }
     throw new Error(`fake docker: unhandled ${verb}`);
   };
@@ -140,12 +141,20 @@ beforeEach(() => {
   h.state.held = false;
   h.state.unreadableLabel = null;
   h.state.probeFailure = null;
+  h.state.launchFailure = null;
   h.state.failExistenceOnly = false;
   h.state.probeReads = 0;
   h.state.access = false;
   h.state.bindings.clear();
   h.state.unreadableBindings = false;
   h.down.mockClear();
+});
+
+it('explains a cold app-runner failure with a project-relative file and no host path', async () => {
+  h.state.launchFailure = Object.assign(new Error('Command failed: docker run ...'), {
+    stderr: `open /repos/${SUBPATH}/app.js:7 from /host/private`,
+  });
+  await expect(ensure()).rejects.toMatchObject({ bootSummary: 'open app.js:7 from [path]' });
 });
 
 describe('ensureAppRunnerStarted with a runner already running', () => {

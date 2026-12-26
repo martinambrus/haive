@@ -52,11 +52,12 @@ import { appBootStep } from './01a-app-boot.js';
 import { ensureAppServing } from './_app-runtime.js';
 
 const emitProgress = vi.fn(async () => {});
+const warn = vi.fn();
 const ctx = {
   db: {} as never,
   taskId: 'task-1',
   repoPath: '/nonexistent',
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
   emitProgress,
   throwIfCancelled: () => {},
 } as never;
@@ -122,6 +123,10 @@ describe('the dependencies of a replaced app runner', () => {
     await serve();
 
     expect(h.state.ran).toEqual(['install', 'boot', 'install', 'boot']);
+    expect(warn).toHaveBeenCalledWith(
+      { taskId: 'task-1', installCommand: 'npm ci', exitCode: 1 },
+      'dependency install failed',
+    );
   });
 
   it('marks the static line as a heartbeat so a joining job cannot hide the install', async () => {

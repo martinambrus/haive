@@ -68,13 +68,18 @@ export function safeErrorMessage(err: unknown): string {
  *  POSIX, drive and UNC paths. Quoted paths may contain spaces; unquoted tokens end at
  *  whitespace or diagnostic punctuation. The placeholder contains no path, so repairs converge.
  *  Optional roots restrict removal to those directories and their descendants, preserving
- *  container paths needed for repair diagnoses. Keep safeErrorMessage's ordinary-error contract
+ *  container paths needed for repair diagnoses. A caller with a known runner project directory
+ *  can show simple paths inside it relative to that directory. Keep safeErrorMessage's ordinary-error contract
  *  unchanged for other diagnostic sinks. The URL
  *  scheme is bounded to 32 characters: an unbounded one restarts at every letter of a long token,
  *  which is quadratic (a 200,000-character token took about 40 s). Each quote kind has its own
  *  alternative whose body excludes that quote, rather than a lazy body closed by a backreference:
  *  same matches, and no pattern CodeQL reads as polynomial (js/polynomial-redos). */
-export function scrubErrorPaths(err: unknown, roots?: readonly string[]): string {
+export function scrubErrorPaths(
+  err: unknown,
+  roots?: readonly string[],
+  projectDir?: string,
+): string {
   const normalizedRoots = roots?.map(
     (root) => root.replaceAll('\\', '/').replace(/\/+$/, '') || '/',
   );
@@ -91,6 +96,14 @@ export function scrubErrorPaths(err: unknown, roots?: readonly string[]): string
         )
       )
         return token;
+      if (projectDir && path.startsWith(projectDir + '/')) {
+        const rel = path.slice(projectDir.length + 1);
+        // Reject traversal, doubled separators and quoted tokens containing a second path.
+        if (
+          rel.split('/').every((part) => /^[\w.@+-]+$/.test(part) && part !== '..' && part !== '.')
+        )
+          return `${quote}${rel}${quote}`;
+      }
       return `${quote}[path]${quote}`;
     },
   );

@@ -166,3 +166,32 @@ describe('a hidden textarea', () => {
     expect(res.success && res.data.draft).toBe('{"slug":"x"}');
   });
 });
+
+it('uses select defaults for required text, but does not restore an explicitly cleared version', () => {
+  const schema = formSchemaSchema.parse({
+    title: 'Versions',
+    fields: [
+      {
+        type: 'text',
+        id: 'version',
+        label: 'Version',
+        default: '8.0',
+        requiredWhen: [{ field: 'tool', equals: 'ddev' }],
+      },
+      {
+        type: 'select',
+        id: 'tool',
+        label: 'Tool',
+        default: 'ddev',
+        options: [{ value: 'ddev', label: 'DDEV' }],
+      },
+    ],
+  });
+  expect(validateFormValues(schema, {})).toMatchObject({ success: true, data: { version: '8.0' } });
+  for (const version of ['', null, '  ']) {
+    expect(validateFormValues(schema, { version })).toEqual({
+      success: false,
+      issues: ['Version is required'],
+    });
+  }
+});
