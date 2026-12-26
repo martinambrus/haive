@@ -247,6 +247,14 @@ carry() (
       s=$?
       ${requireLogin ? '' : '[ "$s" = 3 ] && exit 0'}
       [ "$s" = 91 ] || exit 92
+      ${
+        requireLogin
+          ? `# Drop the refused task bytes under both flocks. A concurrent
+      # rotation belongs to the next attempt, not this refusal.
+      [ ! "$cred/auth.json" -nt "$tmp" ] || exit 92
+      rm -f -- "$cred/auth.json" "$root/auth.json" || exit 92`
+          : ''
+      }
       exit 91
     }
   fi
@@ -555,7 +563,7 @@ done
       }
       reason = 'verification refused';
     }
-    // Leave the refused bytes on the task. Only the permanent marker goes.
+    // Only the verified mirror may repair task bytes. This helper touches the marker alone.
     try {
       const cleared = await runner.run({
         ...helper,

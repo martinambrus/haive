@@ -735,7 +735,7 @@ it('R2.8 runs an unverifiable pre-label copy without syncing it back', async () 
 });
 
 it.each(['unparsable', 'deleted provider', 'invalid login'])(
-  'R3.1 clears the %s copy and publishes the next marker before admission',
+  'T994.10 R3.1 clears the %s copy and publishes the next marker before admission',
   async (reason) => {
     const f = guarded(),
       bad = f.task(),
@@ -763,7 +763,11 @@ it.each(['unparsable', 'deleted provider', 'invalid login'])(
     ).toBe(false);
     expect(f.markers()).toEqual([]);
     expect(f.rotated()).toBe(true);
-    expect(readFileSync(path, 'utf8') === copy).toBe(true);
+    if (reason === 'deleted provider') expect(readFileSync(path, 'utf8') === copy).toBe(true);
+    else {
+      await bad.dispatch();
+      expect(bad.starts).toEqual([true]);
+    }
     expect(logged.error).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ taskId: bad.taskId, reason: expect.any(String) }),
       expect.any(String),
