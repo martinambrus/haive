@@ -89,6 +89,10 @@ vi.mock('./_gate-insights.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_gate-insights.js')>()),
   loadUnactedInsights: m.loadUnactedInsights,
 }));
+vi.mock('./_verification-stamps.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./_verification-stamps.js')>()),
+  recordGate2Tree: vi.fn(),
+}));
 vi.mock('./_fix-test-store.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_fix-test-store.js')>()),
   loadFixTestRecords: vi.fn(async () => []),
@@ -402,6 +406,24 @@ describe('gate-2 live browser bring-up', () => {
       `node /opt/browser-probe-connect.js ${shellQuote(expected)}`,
       expect.anything(),
     );
+  });
+
+  it('preserves the DDEV cause beyond the VNC limit in the form and Reject diagnosis', async () => {
+    const reason = 'DDEV could not load ' + 'project-'.repeat(14) + 'config.yaml: missing webroot';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new Error(reason));
+    const detected = await detect();
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    expect.soft(form.infoSections).toContainEqual(
+      expect.objectContaining({
+        title: 'Live browser unavailable',
+        body: expect.stringContaining(reason),
+      }),
+    );
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
   });
 
   it('still turns any other ensure failure into liveBrowser.reason, and the gate renders', async () => {

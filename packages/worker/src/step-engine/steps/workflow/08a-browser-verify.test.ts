@@ -396,14 +396,29 @@ describe('08a live browser bring-up in detect', () => {
       ddevMode: false,
       appUrl,
     });
-    const detected = await detect();
     const desktop = vi.spyOn(appRunner, 'startBrowserDesktop').mockResolvedValue();
     try {
+      const detected = await detect();
+      expect.soft(desktop).toHaveBeenCalledWith(silentHandle);
+      expect
+        .soft(detected.liveBrowser)
+        .toMatchObject({ available: true, appUrl: null, probe: null });
+      const form = browserVerifyStep.form!(ctx, detected)!;
+      expect.soft(form.autoSubmit).toBe(true);
+      expect
+        .soft(form.infoSections)
+        .toContainEqual(
+          expect.objectContaining({ body: expect.stringMatching(/desktop.*app did not answer/i) }),
+        );
+      expect.soft(JSON.stringify(form)).not.toMatch(/could not be brought up|retry the step/i);
+      desktop.mockClear();
       const args = { ctx, detected, formValues: {} };
       await browserVerifyStep.llm!.prepare!(args as never);
       expect(desktop).toHaveBeenCalledWith(silentHandle);
       expect(browserVerifyStep.llm!.buildPrompt(args as never)).toContain(appUrl);
       const other = new Error('The app did not answer after relaunch.');
+      m.ensureAppServing.mockRejectedValueOnce(other);
+      expect((await detect()).liveBrowser?.available).toBe(false);
       m.ensureAppServing.mockRejectedValueOnce(other);
       await expect(browserVerifyStep.llm!.prepare!(args as never)).rejects.toBe(other);
     } finally {

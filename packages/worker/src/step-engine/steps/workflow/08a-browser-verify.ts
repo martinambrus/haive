@@ -54,15 +54,16 @@ import {
   ddevContainerFailureLogs,
   ddevMailpitUrls,
   runnerExec,
-  startBrowserDesktop,
 } from '../../../sandbox/ddev-runner.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  bootFailureReason,
+  scrubBootOutput,
+} from '../../../sandbox/boot-failure.js';
 import { appAuthPromptLines, loginAppBrowser, type AppLoginOutcome } from './_app-auth.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
-import {
-  appRunnerExec,
-  startBrowserDesktop as startAppBrowserDesktop,
-} from '../../../sandbox/app-runner.js';
+import { appRunnerExec } from '../../../sandbox/app-runner.js';
 import { resolveTaskBrowserView } from '../../../sandbox/_browser-access.js';
 
 type BrowserMode = 'headless' | 'interactive' | 'direct' | 'mcp' | 'manual' | 'skip';
@@ -128,6 +129,8 @@ interface BrowserVerifyDetect {
    *  bring-up failure (the gate still renders, just without the panel). */
   liveBrowser: {
     available: boolean;
+    /** The desktop started, but the tester has only the intended URL in detected.appUrl. */
+    appDidNotAnswer?: boolean;
     appUrl: string | null;
     /** The DDEV project's Mailpit UI, so mail the app sent is one click away. OPTIONAL:
      *  detect_output is persisted and only rebuilt when null, so a step parked before the
@@ -474,13 +477,13 @@ async function bringUpLiveBrowser(
   if (!detected.available || (!detected.ddevMode && !detected.appRunnerMode)) return null;
   try {
     await ctx.emitProgress('Bringing up the browser for verification…');
-    const runtime = await ensureAppServing(ctx);
+    const runtime = await ensureAgentDesktop(ctx);
+    if (!runtime) return { available: true, appDidNotAnswer: true, appUrl: null, probe: null };
     const appUrl = (await servingAppUrl(ctx, runtime, detected)) ?? 'http://localhost';
     detected.appUrl = appUrl;
     let probe: BrowserReport | null = null;
     let mailpitUrl: string | null = null;
     if (runtime.mode === 'ddev') {
-      await startBrowserDesktop(runtime.handle);
       // http, not https: opened in the runner's own Chromium, whose trust store is separate
       // from the system one, so https would risk an interstitial instead of the mailbox.
       mailpitUrl = (await ddevMailpitUrls(runtime.handle))?.http ?? null;
@@ -493,7 +496,6 @@ async function bringUpLiveBrowser(
       );
       probe = extractReport(r.output);
     } else if (runtime.mode === 'app-runner') {
-      await startAppBrowserDesktop(runtime.handle);
       const r = await appRunnerExec(
         runtime.handle,
         `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
@@ -509,7 +511,7 @@ async function bringUpLiveBrowser(
       available: false,
       appUrl: detected.appUrl,
       probe: null,
-      reason: (err as Error).message,
+      reason: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
     };
   }
 }
@@ -673,11 +675,18 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       probe.networkErrors.length === 0 &&
       !(probe.httpStatus != null && probe.httpStatus >= 400);
     const infoSections: InfoSection[] = [];
-    if (lb && lb.available === false && lb.reason) {
+    if (lb?.available === false) {
       infoSections.push({
         title: 'Live browser unavailable',
         preview: 'bring-up failed',
-        body: `The headed browser could not be brought up:\n\n${lb.reason}\n\nAgent testing needs it — retry the step. A person verifies hands-on at gate 2.`,
+        body: `The headed browser could not be brought up.\n\n${scrubBootOutput(lb.reason ?? '')}\n\nAgent testing needs it — retry the step. A person verifies hands-on at gate 2.`,
+        defaultOpen: true,
+      });
+    } else if (lb?.appDidNotAnswer) {
+      infoSections.push({
+        title: 'App did not answer',
+        preview: 'browser available',
+        body: 'The browser desktop is ready, but the app did not answer after relaunch. The agent will test the configured URL.',
         defaultOpen: true,
       });
     } else if (probe) {
@@ -713,7 +722,9 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
     if (detected.mode === 'mcp') {
       return {
         title: 'Browser validation (automated)',
-        description: `App URL: ${detected.appUrl ?? '(unknown)'}\nAn agent is testing the app in the live browser — watch it in the Browser panel.`,
+        description:
+          `Test URL: ${detected.appUrl ?? '(unknown)'}` +
+          (lb?.available ? '\nWatch the agent test the app in the Browser panel.' : ''),
         ...(infoSections.length > 0 ? { infoSections } : {}),
         fields: [],
         autoSubmit: true,

@@ -36,7 +36,11 @@ import {
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { bootFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  bootFailureReason,
+  scrubBootOutput,
+} from '../../../sandbox/boot-failure.js';
 import {
   CONFIG_KEYS,
   configService,
@@ -915,7 +919,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       if (err instanceof TaskCancelledError) throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
       ctx.logger.warn({ err }, 'gate-2 live browser bring-up failed');
-      liveBrowser = { available: false, appUrl: null, reason: bootFailureReason(err) };
+      liveBrowser = {
+        available: false,
+        appUrl: null,
+        reason: bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+      };
     }
 
     const rsOut = output.runtimeSmoke ?? null;
