@@ -4700,6 +4700,8 @@ status: open · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried ov
 
 5. (T907 plan) Refuse a codex sync-back when the account id in `auth.json` changed (an agent can overwrite `auth.json` today and swap the account). PRE-EXISTING. Follow-up after PR B.
 6. (T907 plan) grok and amp task volumes stay writable; give them the same per-run copy once their refresh behaviour is measured. PRE-EXISTING. (T913 driver 2026-12-25) The same holds for codex, grok and amp TASK TERMINALS (`worker/src/terminal/terminal-container.ts` ~:304, `usesPrivateAuthCopy`): they still mount the permanent login writable; when codex goes private in PR B, drop its `codex login` hint in `queues/cli-exec/exec-core.ts` `PROVIDER_LOGIN_HINTS` too.
+   (T984 review 2026-12-26, TASKS_02) A codex run in a task terminal also bypasses T984's per-login admission: it takes no claim and no lock, so it can refresh the login while an admitted run is active. Same fix point as item 6.
+
 7. (T907 plan, watch) Haive looks for `antigravity-oauth-token` (`api/src/routes/cli-login-banner.ts` ~:1277, `benchmark/credential-broker.ts` ~:78); the sandbox agy writes that name today (both auth volumes checked 2026-12-25, names only), but the host agy 1.6.4 writes `antigravity-oauth-token-unified`. Check on the next sandbox agy bump.
 8. (T907 plan, read not measured) A claude task volume is recopied whenever anything in the user's login volume changes (whole-directory fingerprint), which would drop 01b plugin installs in a running task. PRE-EXISTING.
 
