@@ -234,7 +234,8 @@ export async function syncClaimLanding(
   return attempt.reason;
 }
 
-const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
+const CHECKOUT_BLOCKED =
+  'Another worktree or Git operation holds the base. If this persists, check for a stale index.lock.';
 
 async function landingOperationOpen(repoPath: string): Promise<boolean> {
   return (
@@ -292,7 +293,8 @@ async function advanceFreeBranch(
   });
 }
 
-const RECOVERY_HELD = 'Waiting to restore file ownership and project files after the base moved.';
+const RECOVERY_HELD =
+  'Waiting to restore file ownership and project files. If this persists, check for a stale Git index.lock.';
 
 /** The merge-dir claim can outlive a worker even when the base already contains
  * the landing. Release only this step's root claim, never its integration claim. */

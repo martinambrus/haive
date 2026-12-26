@@ -61,7 +61,10 @@ it.each(['locked', 'dirty', 'killed', 'unreadable'] as const)(
       expect(handBack).not.toHaveBeenCalled();
     }
     if (mode === 'locked') {
-      expect((await f.poll()).status).toBe('held');
+      expect(await f.poll()).toMatchObject({
+        status: 'held',
+        reason: expect.stringContaining('index.lock'),
+      });
       expect(await envelope()).toMatchObject(pin);
       expect(handBack).not.toHaveBeenCalled();
       expect((await readFileNoFollow(f.repoPath, '.git/index.lock'))?.data.toString()).toBe(
