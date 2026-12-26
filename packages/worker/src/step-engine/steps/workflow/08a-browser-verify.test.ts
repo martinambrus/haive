@@ -1160,15 +1160,40 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.finish.mockRejectedValueOnce(new Error('completion failed'));
     await expect(apply(detect(), failed)).rejects.toThrow('completion failed');
   });
-  it('records an ineligible first failure without replaying it', async () => {
-    m.claim.mockClear().mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+  const request = { ...blocked, method: 'GET', read_only: true };
+  const eligible = () => ({
+    ...detect(scan('bootstrap.php')),
+    appRunnerMode: true,
+    preparation: { httpStatus: 503, identifier: 'a'.repeat(64) },
+  });
+  it('accepts the unmodified read-only navigation fixture', async () => {
+    m.claim.mockResolvedValueOnce({ attempt: 'deadbeef' } as never);
+    m.replay.mockClear().mockResolvedValueOnce({ kind: 'healthy' });
+    await apply(eligible(), { ...failed, failures: [request] });
+    expect(m.replay).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['assertion', { failures: [{ ...request, kind: 'assertion' }] }, {}],
+    ['missing method', { failures: [{ ...request, method: undefined }] }, {}],
+    ['missing read_only', { failures: [{ ...request, read_only: undefined }] }, {}],
+    ['multiple failures', { failures: [request, request] }, {}],
+    ['unstyled', { visual_verdict: 'UNSTYLED' }, {}],
+    ['needs polish', { visual_verdict: 'NEEDS_POLISH' }, {}],
+    ['attempted login', {}, { appLogin: { attempted: true } }],
+    ['status mismatch', { failures: [{ ...request, status: 500 }] }, {}],
+    ['missing identifier', {}, { preparation: { httpStatus: 503, identifier: null } }],
+    ['empty description', { failures: [{ ...request, description: '  ' }] }, {}],
+  ] as const)('records %s as not eligible without booting', async (_, report, runtime) => {
+    const claim = { attempt: 'deadbeef' };
+    m.claim.mockResolvedValueOnce(claim as never);
     m.replay.mockClear();
-    await apply(detect(), {
-      passed: false,
-      failures: [{ kind: 'assertion', description: 'missing field' }],
-    });
-    expect(m.claim).toHaveBeenCalledOnce();
+    m.finish.mockClear();
+    await apply({ ...eligible(), ...runtime }, { ...failed, failures: [request], ...report });
     expect(m.replay).not.toHaveBeenCalled();
+    expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, {
+      kind: 'inconclusive',
+      reason: 'not eligible',
+    });
   });
   it('keeps a tester-first matching 503 actionable for a code change', async () => {
     const d = detect(scan('bootstrap.php'));

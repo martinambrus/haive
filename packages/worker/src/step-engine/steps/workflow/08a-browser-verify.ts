@@ -1380,7 +1380,7 @@ async function applyMcp(
     if (claim) {
       let result: ReplayResult = {
         kind: 'inconclusive',
-        reason: 'no unresolved, reproducible app request',
+        reason: 'not eligible',
       };
       if (!environmentFailure && detected.ddevMode) {
         result = await replayFailure(ctx, { ddevMode: true }, claim.attempt);
