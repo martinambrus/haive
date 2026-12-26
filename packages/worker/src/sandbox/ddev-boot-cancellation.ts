@@ -29,11 +29,15 @@ export class DdevBoots<T> {
 
   /** Reserve the same task entry for a destructive lifecycle operation. Unlike an
    * ensure, it must run after an earlier boot, including one that failed warm. */
-  async exclusive<R>(taskId: string, run: () => Promise<R>): Promise<R> {
+  async exclusive<R>(taskId: string, run: () => Promise<R>, signal?: AbortSignal): Promise<R> {
+    if (signal?.aborted) throw new DdevBootAbortedError();
     const entry = this.inFlight.get(taskId);
     if (entry) {
-      await entry.promise.catch(() => {});
-      return this.exclusive(taskId, run);
+      await settledOrAborted(
+        entry.promise.catch(() => {}),
+        signal,
+      );
+      return this.exclusive(taskId, run, signal);
     }
     // Waiters need only the end of this operation. Its refusal/failure belongs to
     // the exclusive caller; a later ensure probes the runner for itself.

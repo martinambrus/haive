@@ -478,7 +478,7 @@ it('does not waive an owed restore at CLI pickup when the project omits the data
   h.exec.mockImplementation(async (bin: string, args: string[]) =>
     args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
   );
-  await restoreExistingDdevDatabase(task, subpath);
+  await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('ddev snapshot restore')).toBe(false);
 });
@@ -488,7 +488,7 @@ it.each(['0', '3', null])(
   async (tables) => {
     h.owed = 'saved';
     counting(tables);
-    await restoreExistingDdevDatabase(task, subpath);
+    await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
     expect(ran('ddev snapshot restore saved')).toBe(tables === '0');
     expect(h.settle).toHaveBeenCalledTimes(tables === '0' ? 1 : 0);
     expect(ran('ddev start')).toBe(false);
@@ -496,6 +496,27 @@ it.each(['0', '3', null])(
     expect(verbs()).not.toContain('rm');
   },
 );
+
+it('cancels the snapshot command without removing the pre-existing runner or settling it', async () => {
+  h.owed = 'saved';
+  counting('0');
+  const stop = new AbortController();
+  let commandSignal: AbortSignal | undefined;
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[], opts: { signal?: AbortSignal }) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) {
+      commandSignal = opts.signal;
+      stop.abort();
+      opts.signal?.throwIfAborted();
+    }
+    return docker(bin, args, opts);
+  });
+  await expect(restoreExistingDdevDatabase(task, subpath, stop.signal)).rejects.toThrow();
+  expect(commandSignal).toBe(stop.signal);
+  expect(stop.signal.aborted).toBe(true);
+  expect(h.settle).not.toHaveBeenCalled();
+  expect(verbs()).not.toContain('rm');
+});
 
 // A replacement cut off between `ddev start` and its restore leaves a serving, empty database.
 it.each([

@@ -145,7 +145,12 @@ function fakeDb(opts: {
   finalized?: boolean;
   started?: boolean;
   /** The task returned with each read of the run. */
-  task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
+  task?: {
+    status: string;
+    deadAt: Date | null;
+    orchestrationEpoch?: number;
+    budgetParkedAt?: Date | null;
+  };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
   providerSecretsError?: unknown;
@@ -177,7 +182,11 @@ function fakeDb(opts: {
             : { payload: { snapshot: opts.owed, restored: false } },
       },
       tasks: {
-        findFirst: async () => ({ status: 'running', repositoryId: opts.noRepo ? null : 'repo' }),
+        findFirst: async () => ({
+          status: 'running',
+          ...opts.task,
+          repositoryId: opts.noRepo ? null : 'repo',
+        }),
       },
       repositories: { findFirst: async () => ({ storagePath: BOUNDARY_ANCHOR }) },
       cliProviderSecrets: {
@@ -1086,7 +1095,11 @@ describe('runner replacement before CLI execution', () => {
       });
       stubs.executeByKind.mockResolvedValue(ok);
       await handleCliExecJob(db, base);
-      expect(stubs.restore).toHaveBeenCalledExactlyOnceWith(base.taskId, 'user/repo');
+      expect(stubs.restore).toHaveBeenCalledExactlyOnceWith(
+        base.taskId,
+        'user/repo',
+        expect.any(AbortSignal),
+      );
       expect(stubs.executeByKind).toHaveBeenCalledOnce();
       expect(runWrites(writes).some((w) => w.set.startedAt instanceof Date)).toBe(true);
     },
@@ -1113,6 +1126,41 @@ describe('runner replacement before CLI execution', () => {
     expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
     expect(writes).toEqual([]);
   });
+
+  it.each(['Stop', 'Retry', 'Cancel'])(
+    'aborts an in-flight restore on %s and clears its poll',
+    async (action) => {
+      const task = { status: 'running', deadAt: null, orchestrationEpoch: 5 };
+      const opts = { owed: 'saved', task, finalized: false };
+      const { db } = fakeDb(opts);
+      const finish = Promise.withResolvers<void>();
+      let signal: AbortSignal | undefined;
+      stubs.restore.mockImplementationOnce(async (_id, _path, current) => {
+        signal = current;
+        await finish.promise;
+      });
+      vi.useFakeTimers();
+      const pickup = handleCliExecJob(db, base);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(signal?.aborted).toBe(false);
+        opts.finalized = true;
+        if (action === 'Retry') task.orchestrationEpoch++;
+        else task.status = action === 'Stop' ? 'failed' : 'cancelled';
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(signal?.aborted).toBe(true);
+        finish.resolve();
+        await pickup;
+        expect(vi.getTimerCount()).toBe(0);
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+        expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        await pickup;
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('starts no run if the task fails during the runner wait', async () => {
     const opts = {

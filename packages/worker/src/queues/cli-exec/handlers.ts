@@ -159,7 +159,12 @@ import { classifyRuntime } from '../../step-engine/steps/workflow/_app-runtime.j
 import { restoreExistingDdevDatabase, withDdevRestoreFence } from '../../sandbox/ddev-runner.js';
 import { requireRunnerPresence } from '../../sandbox/runner-probe.js';
 import { resolveRepoPath } from './app-reach.js';
-import { RunnerWaitError, whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
+import { pollTaskCancellation } from '../../step-engine/task-cancellation.js';
+import {
+  RUNNER_FENCE_WAIT_MS,
+  RunnerWaitError,
+  whileTaskRunnersBusy,
+} from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
 import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
 
@@ -296,7 +301,7 @@ async function readCliInvocation(db: Database, invocationId: string) {
       errorMessage: true,
       tokenUsage: true,
     },
-    with: { task: { columns: { ...taskBudgetColumns, deadAt: true } } },
+    with: { task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } } },
   });
   if (!row) {
     log.warn({ invocationId }, 'cli invocation row missing');
@@ -393,22 +398,43 @@ async function admitCliExecJob(
 
 // Boot preserves runtime containers but loses the in-process fence. A CLI can reach the
 // serving app directly, so it cannot rely on its first command to trigger recovery.
-async function restoreBeforeCli(db: Database, taskId: string): Promise<boolean> {
-  return withDdevRestoreFence(taskId, async () => {
-    // A previous pickup or ensure may have settled it while we waited for the boot turn.
-    if ((await owedDatabaseRestore(db, taskId)) === undefined) return true;
-    const presence = await requireRunnerPresence(ddevRunnerName(taskId));
-    // Nothing is reachable. The agent can fix a broken config and its first ensure restores.
-    if (presence.state === 'absent' || !presence.running) return true;
+async function restoreBeforeCli(db: Database, taskId: string, epoch: number): Promise<boolean> {
+  const cancellation = pollTaskCancellation(
+    db,
+    taskId,
+    epoch,
+    AbortSignal.timeout(RUNNER_FENCE_WAIT_MS),
+  );
+  const { signal, throwIfCancelled } = cancellation;
+  try {
+    return await withDdevRestoreFence(taskId, signal, async () => {
+      throwIfCancelled();
+      // A previous pickup or ensure may have settled it while we waited for the boot turn.
+      if ((await owedDatabaseRestore(db, taskId)) === undefined) return true;
+      const presence = await requireRunnerPresence(ddevRunnerName(taskId));
+      // Nothing is reachable. The agent can fix a broken config and its first ensure restores.
+      if (presence.state === 'absent' || !presence.running) return true;
 
-    const repoPath = await resolveRepoPath(db, taskId);
-    if (!repoPath) return false;
-    const runtime = await classifyRuntime({ db, taskId, repoPath, logger: log });
-    if (runtime.mode !== 'ddev' || !runtime.repoSubpath) return false;
-    await restoreExistingDdevDatabase(taskId, runtime.repoSubpath);
-    // Tables or an unreadable count leave the database untouched and the event outstanding.
-    return (await owedDatabaseRestore(db, taskId)) === undefined;
-  });
+      const repoPath = await resolveRepoPath(db, taskId);
+      if (!repoPath) return false;
+      const runtime = await classifyRuntime({
+        db,
+        taskId,
+        repoPath,
+        logger: log,
+        signal,
+        throwIfCancelled,
+      });
+      if (runtime.mode !== 'ddev' || !runtime.repoSubpath) return false;
+      throwIfCancelled();
+      await restoreExistingDdevDatabase(taskId, runtime.repoSubpath, signal);
+      throwIfCancelled();
+      // Tables or an unreadable count leave the database untouched and the event outstanding.
+      return (await owedDatabaseRestore(db, taskId)) === undefined;
+    });
+  } finally {
+    cancellation.dispose();
+  }
 }
 
 async function runCliExecJob(
@@ -432,20 +458,26 @@ async function runCliExecJob(
     needsRuntime(payload, row.task.status) &&
     (await owedDatabaseRestore(db, payload.taskId)) !== undefined
   ) {
-    const ready = await restoreBeforeCli(db, payload.taskId).catch((err: unknown) => {
-      log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
-      return false;
-    });
-    if (!ready) {
-      const failure = new RunnerWaitError(RESTORE_REFUSAL);
-      // A redelivery cannot finalize a run another pickup already owns.
-      if (row.startedAt) throw failure;
-      return recordCliFailure(db, payload, failure, RESTORE_REFUSAL);
-    }
+    const ready = await restoreBeforeCli(db, payload.taskId, row.task.orchestrationEpoch).catch(
+      (err: unknown) => {
+        log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
+        return false;
+      },
+    );
     // A restore can outlast the step or task that requested it.
     const after = await readCliInvocation(db, payload.invocationId);
     if (!after?.row) return after?.outcome;
     if (await endedForDeadTask(db, after.row)) return;
+    if (
+      !ready ||
+      after.row.task.status === 'cancelled' ||
+      after.row.task.orchestrationEpoch > row.task.orchestrationEpoch
+    ) {
+      const failure = new RunnerWaitError(RESTORE_REFUSAL);
+      // A redelivery cannot finalize a run another pickup already owns.
+      if (row.startedAt || after.row.startedAt) throw failure;
+      return recordCliFailure(db, payload, failure, RESTORE_REFUSAL);
+    }
     await enforceTaskBudgetGate(
       db,
       payload.taskId,

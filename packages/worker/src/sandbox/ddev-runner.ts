@@ -1217,12 +1217,20 @@ export async function ddevDbAccess(taskId: string, engine: string): Promise<Task
 async function ddevExecOnce(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { timeoutMs?: number; onLine?: (line: string) => void } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: (line: string) => void } = {},
 ): Promise<{ exitCode: number; output: string }> {
+  opts.signal?.throwIfAborted();
   // Live progress requested: stream line-by-line rather than buffering (the
   // buffered path below returns nothing until a multi-minute op completes).
   if (opts.onLine) {
-    const res = await ddevExecStreaming(handle, ddevArgs, opts.onLine, opts.timeoutMs ?? 600_000);
+    const res = await ddevExecStreaming(
+      handle,
+      ddevArgs,
+      opts.onLine,
+      opts.timeoutMs ?? 600_000,
+      opts.signal,
+    );
+    opts.signal?.throwIfAborted();
     return res.exitCode === 0
       ? res
       : { ...res, output: `${res.output}${await staleHandleNote(handle)}` };
@@ -1232,13 +1240,15 @@ async function ddevExecOnce(
     const { stdout, stderr } = await exec(
       'docker',
       ['exec', '-u', 'ddev', handle.container, 'bash', '-lc', command.shell],
-      { timeout: command.hostTimeoutMs, maxBuffer: 10 * 1024 * 1024 },
+      { signal: opts.signal, timeout: command.hostTimeoutMs, maxBuffer: 10 * 1024 * 1024 },
     );
+    opts.signal?.throwIfAborted();
     // Keep the TAIL: ddev's result/error lands at the END, after verbose
     // image-pull progress. Slicing the head drops the actual failure line (e.g.
     // a `ddev start` container-readiness timeout), leaving only pull noise.
     return { exitCode: 0, output: `${stdout}${stderr}`.slice(-8000) };
   } catch (err) {
+    opts.signal?.throwIfAborted();
     const e = err as { stdout?: string; stderr?: string; code?: number };
     const output = `${e.stdout ?? ''}${e.stderr ?? ''}`.slice(-8000);
     return { exitCode: e.code ?? 1, output: `${output}${await staleHandleNote(handle)}` };
@@ -1463,7 +1473,7 @@ async function withAptPinRepair(
 export function ddevExec(
   handle: DdevRunnerHandle,
   ddevArgs: string,
-  opts: { timeoutMs?: number; onLine?: (line: string) => void } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; onLine?: (line: string) => void } = {},
 ): Promise<{ exitCode: number; output: string }> {
   return whileRunnerBusy(handle.container, () =>
     withAptPinRepair(handle, () => ddevExecOnce(handle, ddevArgs, opts), opts.onLine),
@@ -1843,14 +1853,17 @@ export function parseDdevTableCount(output: string): number | null {
 export async function ddevCountTables(
   handle: DdevRunnerHandle,
   dbType: string | null,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<number | null> {
   const res = await runnerShellStreaming(
     handle,
     buildDdevTableCountCommand(handle.projectDir, dbType),
     undefined,
     opts.timeoutMs ?? 120_000,
+    undefined,
+    opts.signal,
   );
+  opts.signal?.throwIfAborted();
   if (res.exitCode !== 0) return null;
   return parseDdevTableCount(res.output);
 }
@@ -2024,8 +2037,9 @@ export async function ddevSnapshot(
 export async function ddevSnapshotRestore(
   handle: DdevRunnerHandle,
   name: string,
+  signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string }> {
-  return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000 });
+  return ddevExec(handle, `snapshot restore ${name}`, { timeoutMs: 1_800_000, signal });
 }
 
 /** Data-safe DDEV project rename, for when the implementation changed `.ddev/config.yaml`
@@ -2782,8 +2796,14 @@ async function reconcileDdevAccess(
   return replacement;
 }
 
-async function explicitlyOmitsDatabase(handle: DdevRunnerHandle): Promise<boolean> {
-  const config = await ddevExec(handle, 'utility configyaml --full-yaml', { timeoutMs: 30_000 });
+async function explicitlyOmitsDatabase(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const config = await ddevExec(handle, 'utility configyaml --full-yaml', {
+    timeoutMs: 30_000,
+    signal,
+  });
   return config.exitCode === 0 && ddevConfigOmitsDatabase(config.output) === true;
 }
 
@@ -2916,6 +2936,7 @@ async function restoreDatabaseSnapshot(
   handle: DdevRunnerHandle,
   taskId: string,
   requested?: string | null,
+  signal?: AbortSignal,
 ): Promise<void> {
   const db = getDb();
   const repoSubpath = handle.projectDir.slice(RUNNER_PROJECT_PREFIX.length);
@@ -2928,9 +2949,10 @@ async function restoreDatabaseSnapshot(
     await oweDatabaseRestore(db, taskId, null);
     throw err;
   }
+  signal?.throwIfAborted();
   if (snapshot) {
     await oweDatabaseRestore(db, taskId, snapshot);
-    const restored = await ddevSnapshotRestore(handle, snapshot);
+    const restored = await ddevSnapshotRestore(handle, snapshot, signal);
     if (restored.exitCode !== 0) {
       throw new Error(
         `DDEV database snapshot ${snapshot} could not be restored: ${restored.output.slice(-1500)}`,
@@ -2942,7 +2964,7 @@ async function restoreDatabaseSnapshot(
   }
   const failures: string[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
-    const res = await ddevSnapshotRestore(handle, name);
+    const res = await ddevSnapshotRestore(handle, name, signal);
     if (res.exitCode === 0) {
       await settleDatabaseRestore(db, taskId);
       log.info({ taskId, snapshot: name }, 'restored DDEV DB snapshot after cold boot');
@@ -2983,18 +3005,26 @@ export async function ddevHoldsUnrestoredWork(
 // wait on our fence while we wait for its boot, or two pickups could both see zero tables.
 export function withDdevRestoreFence(
   taskId: string,
+  signal: AbortSignal,
   run: () => Promise<boolean>,
 ): Promise<boolean> {
-  return ddevBoots.exclusive(taskId, () =>
-    withRunnerReplacement(taskId, () => {
-      beginRunnerReplacement(taskId);
-      return run();
-    }),
+  return ddevBoots.exclusive(
+    taskId,
+    () =>
+      withRunnerReplacement(taskId, () => {
+        beginRunnerReplacement(taskId);
+        return run();
+      }),
+    signal,
   );
 }
 
 /** CLI admission may repair the existing database, never replace or start a runner. */
-export function restoreExistingDdevDatabase(taskId: string, repoSubpath: string): Promise<void> {
+export function restoreExistingDdevDatabase(
+  taskId: string,
+  repoSubpath: string,
+  signal: AbortSignal,
+): Promise<void> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
     const handle = runnerHandleForTask(taskId, repoSubpath);
     if (
@@ -3005,10 +3035,10 @@ export function restoreExistingDdevDatabase(taskId: string, repoSubpath: string)
     // Only lifecycle recovery can waive an obligation for an omitted DB. Admission
     // needs a settled event even when the configuration changed after the interruption.
     if (
-      (await countDdevTablesUnknownEngine(handle)) === 0 &&
-      !(await explicitlyOmitsDatabase(handle))
+      (await countDdevTablesUnknownEngine(handle, signal)) === 0 &&
+      !(await explicitlyOmitsDatabase(handle, signal))
     )
-      await restoreDatabaseSnapshot(handle, taskId);
+      await restoreDatabaseSnapshot(handle, taskId, undefined, signal);
   });
 }
 
@@ -3073,9 +3103,13 @@ async function hasDurabilitySnapshot(taskId: string, repoSubpath: string): Promi
 /** Table count for a caller with no parsed `.ddev/config.yaml` in hand: ask postgres,
  *  then mysql, and take the first client that answers. Null when neither does, which
  *  is "unknown" and never "empty" — see ddevCountTables. */
-async function countDdevTablesUnknownEngine(handle: DdevRunnerHandle): Promise<number | null> {
+async function countDdevTablesUnknownEngine(
+  handle: DdevRunnerHandle,
+  signal?: AbortSignal,
+): Promise<number | null> {
   for (const dbType of ['postgres', null]) {
-    const n = await ddevCountTables(handle, dbType, { timeoutMs: 60_000 });
+    signal?.throwIfAborted();
+    const n = await ddevCountTables(handle, dbType, { timeoutMs: 60_000, signal });
     if (n !== null) return n;
   }
   return null;
@@ -3091,9 +3125,17 @@ function ddevExecStreaming(
   ddevArgs: string,
   onLine?: (line: string) => void,
   timeoutMs = 900_000,
+  signal?: AbortSignal,
 ): Promise<{ exitCode: number; output: string }> {
   const command = buildDdevCommand(handle.projectDir, ddevArgs, timeoutMs);
-  return runnerShellStreaming(handle, command.shell, onLine, command.hostTimeoutMs);
+  return runnerShellStreaming(
+    handle,
+    command.shell,
+    onLine,
+    command.hostTimeoutMs,
+    undefined,
+    signal,
+  );
 }
 
 /** Streaming counterpart of runnerExec: an arbitrary shell command in the runner
