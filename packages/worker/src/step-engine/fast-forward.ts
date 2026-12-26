@@ -1,10 +1,15 @@
-import { logger } from '@haive/shared/logger';
+import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { headCommit } from '../plan/merge.js';
 import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
 import { gitOperationMarker } from '../repo/git-operation.js';
-import { gitRun, type GitRunResult } from '../repo/git-push.js';
+import { gitRun, scrubSecret, type GitRunResult } from '../repo/git-push.js';
 import { handBackAfterMove } from './git-merge.js';
+
+// The timeout or signal is appended to stderr, so preserve the end in bounded logs.
+export function fastForwardDiagnostic(error: unknown): string {
+  return scrubSecret(safeErrorMessage(error), null).trim().slice(-1000);
+}
 
 export async function fastForwardOperationHold(
   repoPath: string,
@@ -86,7 +91,13 @@ export async function fastForwardCheckout(
   } catch (err) {
     if ((await headCommit(repoPath)) === before.sha) {
       const status = await recoverUnmoved(repoPath, before, tip);
-      if (typeof status === 'object') throw new Error(status.hold, { cause: err });
+      if (typeof status === 'object') {
+        logger.warn(
+          { err: fastForwardDiagnostic(err) },
+          'fast-forward threw and recovery is on hold',
+        );
+        throw new Error(status.hold, { cause: err });
+      }
     }
     throw err;
   }

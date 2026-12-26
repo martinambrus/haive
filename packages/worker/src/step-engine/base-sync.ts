@@ -11,7 +11,8 @@ import {
 } from '../repo/git-push.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { planCheckoutDatabase } from '../repo/checkout-access-scope.js';
-import { fastForwardCheckout, type CheckoutStatus } from './fast-forward.js';
+import { mergeBlockers } from '../repo/merge-blockers.js';
+import { fastForwardCheckout, fastForwardDiagnostic, type CheckoutStatus } from './fast-forward.js';
 import { handBackAfterMove, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
@@ -389,7 +390,19 @@ export async function fastForwardBase(
         throw new Error(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
-      if (typeof res.recovery === 'object') return { kind: 'changed', reason: res.recovery.hold };
+      if (typeof res.recovery === 'object') {
+        ctx.logger.warn(
+          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
+          'base fast-forward recovery is on hold',
+        );
+        const blockers = await mergeBlockers(res.stderr, { repoPath: ctx.repoPath });
+        return {
+          kind: 'changed',
+          reason: blockers
+            ? `${res.recovery.hold} Git refused the merge because ${blockers}.`
+            : res.recovery.hold,
+        };
+      }
       if (landing && !res.unmoved)
         ctx.logger.warn(
           {
@@ -402,7 +415,7 @@ export async function fastForwardBase(
         );
       if (!landing)
         ctx.logger.warn(
-          { base, stderr: res.stderr },
+          { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
           'sync base: fast-forward failed; continuing with local base',
         );
       return {

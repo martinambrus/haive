@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { logger } from '@haive/shared/logger';
 import type { Database } from '@haive/database';
 import { readTextNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import * as gitPush from '../src/repo/git-push.js';
@@ -52,6 +53,10 @@ for (const site of ['00a', 'refresh']) {
       dir,
       data: { before, tip },
     } = await template.copy();
+    const ctx = gateContext(dir);
+    const warn = vi
+      .spyOn(site === '00a' ? ctx.logger : logger, 'warn')
+      .mockImplementation(() => {});
     const handBack = vi.spyOn(merge, 'handBackAfterMove').mockResolvedValue();
     if (mode === 'ownership') handBack.mockRejectedValueOnce(new Error('chown failed'));
     vi.spyOn(gitPush, 'originGitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
@@ -70,18 +75,26 @@ for (const site of ['00a', 'refresh']) {
       if (mode === 'switched') await git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
       await git(dir, ['update-ref', 'refs/remotes/origin/main', before]);
       if (mode === 'thrown') throw new Error('interrupted merge');
+      if (mode === 'ownership')
+        return {
+          code: 1,
+          stdout: '',
+          stderr:
+            'error: The following untracked working tree files would be overwritten by merge:\n\tnew-file\nAborting',
+        };
       const noExit = mode === 'SIGKILL' ? 'SIGKILL' : 'SIGTERM';
       return {
         code: gitExec.GIT_NO_EXIT,
         noExit,
         stdout: '',
-        stderr: 'git ended without an exit status (' + noExit + ')',
+        stderr:
+          'git ended without an exit status (' + noExit + ') https://user:private@example.org/x',
       };
     });
     const attempt = async () =>
       site === '00a'
         ? (
-            await fastForwardBase(gateContext(dir), 'main', {
+            await fastForwardBase(ctx, 'main', {
               kind: 'checkout',
               repositoryId: null,
             })
@@ -108,10 +121,15 @@ for (const site of ['00a', 'refresh']) {
     else expect(handBack).not.toHaveBeenCalled();
     if (mode === 'SIGKILL') {
       expect(reason).toContain('index.lock');
+      expect(JSON.stringify(warn.mock.calls)).toContain('SIGKILL');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
       expect(await readTextNoFollow(dir, '.git/index.lock')).toBe('pending');
     }
     if (mode === 'operation') expect(reason).toMatch(/Git operation/);
-    if (mode === 'ownership') expect(reason).toMatch(/ownership/);
+    if (mode === 'ownership') {
+      expect(reason).toMatch(/ownership/);
+      expect(reason).toContain(site === 'refresh' ? '`new-file`' : 'new-file');
+    }
     if (mode === 'switched') expect(reason).toMatch(/branch|checkout changed/i);
     if (mode === 'unreadable') expect(reason).toMatch(/status/i);
     expect(calls.mock.calls.filter(([, args]) => args.includes('--ff-only'))).toHaveLength(1);

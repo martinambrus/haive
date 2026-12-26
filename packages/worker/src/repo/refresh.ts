@@ -50,7 +50,7 @@ import {
 } from '../project-state/set-aside.js';
 import { mergeBlockers } from './merge-blockers.js';
 import { code } from '../step-engine/markdown-literal.js';
-import { fastForwardCheckout } from '../step-engine/fast-forward.js';
+import { fastForwardCheckout, fastForwardDiagnostic } from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
@@ -562,10 +562,21 @@ async function fastForwardInMove(
     }
     if (merged === null) return 'Not refreshed: a task started using this repository meanwhile.';
     if (merged.code !== 0) {
-      if (typeof merged.recovery === 'object') return `Not refreshed: ${merged.recovery.hold}`;
-      return after === before
-        ? `Not refreshed: git refused the fast-forward (${(await mergeBlockers(merged.stderr, { repoPath: dest, formatPath: code })) ?? firstLine(merged.stderr || merged.stdout)}).`
-        : `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
+      if (after !== before)
+        return `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
+      const blockers = await mergeBlockers(merged.stderr, { repoPath: dest, formatPath: code });
+      if (typeof merged.recovery === 'object') {
+        logger.warn(
+          {
+            repositoryId: payload.repositoryId,
+            stderr: fastForwardDiagnostic(merged.stderr || merged.stdout),
+          },
+          'refresh fast-forward recovery is on hold',
+        );
+        const detail = blockers ? ` Git refused the merge because ${blockers}.` : '';
+        return `Not refreshed: ${merged.recovery.hold}${detail}`;
+      }
+      return `Not refreshed: git refused the fast-forward (${blockers ?? firstLine(merged.stderr || merged.stdout)}).`;
     }
     break;
   }
