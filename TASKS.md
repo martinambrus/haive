@@ -1611,7 +1611,7 @@ Every write that changes a project-state record file creates a stage folder unde
 
 ### T1002 · FNF[landing-sync-followups] · Forge landing sync leftovers (T999, PR 1781) (+13)
 
-status: in review (#1805) item 9 as T1002b (bundled with T1014 items 1, 3, 4, 5 and the T1015 docs leftover) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T20:42Z · last: 2026-12-26T20:42Z · (driving on branch `fix/t1002b-interrupted-ff`) · items 3-8 and 10-12 MERGED 2026-12-26T20:42Z as #1797 (`2181d31f9`; one Codex build, one Codex fix round plus session fixes for Greptile and CodeQL, two Sonnet xhigh reviews; install: `pnpm docker libs` plus worker and api restart) · items 1-2 fixed in #1781 · open leftovers below · kind: fnf · priority: P3
+status: taken items 13, 18 and 20 as T1002c · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T23:43Z · last: 2026-12-26T23:43Z · (on branch `fix/t1002c-partial-write-leftovers`) · item 9 MERGED 2026-12-26T23:43Z as #1805 (`8d30f0c67`, with T1014 items 1, 3, 4, 5 and the T1015 docs leftover; a Codex build, two Codex fix rounds and session fixes, three Sonnet reviews; install: `pnpm docker libs` (comment only) then restart the worker) · items 3-8 and 10-12 MERGED 2026-12-26T20:42Z as #1797 (`2181d31f9`; one Codex build, one Codex fix round plus session fixes for Greptile and CodeQL, two Sonnet xhigh reviews; install: `pnpm docker libs` plus worker and api restart) · items 1-2 fixed in #1781 · open leftovers below · kind: fnf · priority: P3
 
 1. FIXED in #1781 (T999 fix-4, E1: superseded journals are recovered at boot, on a minute sweep and before a retried waiter continues; Proceed anyway still refuses while pinned). Was: Proceed anyway and Retry drop a pending landing hand-back (`landingMove`): the files the move wrote stay worker-owned until something rewrites them (`packages/api/src/lib/task-claim-proceed.ts` ~:131, `packages/api/src/routes/tasks/steps.ts` ~:432). Neither an up-to-date 00a (returns without a hand-back, `00a-sync-base.ts` ~:369-374) nor a refresh (hands back only its own move, `repo/refresh.ts` ~:532-535) repairs them. REGRESSION of T999 (new mechanism), minor. Fix direction: run or keep the hand-back before the park is superseded.
 2. FIXED in #1781 (T999 fix-4, E2: an unmoved ref counts as untouched only with no open Git operation and a clean status). Was: A worker death inside `git merge`, after files are written and before the ref moves, reads as "nothing moved" (`claim-landing-sync.ts` ~:288): the pin clears with no hand-back. Inferred from reading, not reproduced. Minor.
@@ -1627,10 +1627,16 @@ status: in review (#1805) item 9 as T1002b (bundled with T1014 items 1, 3, 4, 5 
 12. FIXED in #1797. (same) The superseded path does not leave the polling task out of the root holders (~:418, ~:443), unlike `baseCheckoutHolders`; such a waiter already cannot merge. Minor.
 13. (T1002 reviews) A refusal on an already dirty checkout keeps the pin and repeats the hand-back (`claim-landing-sync.ts` ~:177-185); a partial write of only ignored paths or empty directories is invisible to status, so no hand-back runs (~:344-370). Residual of item 4 / PRE-EXISTING, minor. Next as T1002c, after T1002b (T1002b's fix round already carries three consequential plan-landing and 00a items).
 14. [parked: diminishing returns; a root task starting inside that window is rare and the next sweep re-reads it] (same) The sweep does not take `lockRepositoryTasksKey`, so a root task can start or revive between the holder check and the hand-back (~:488-520). PRE-EXISTING, minor.
-15. (same) A dead task (`dead_at` set, status not failed or cancelled) with a waiting pin is reached by neither its poll nor the sweep until revival or cancel (~:402, `queues/task-claim-park.ts` ~:120). PRE-EXISTING, minor. Next as T1002c, after T1002b (T1002b's fix round already carries three consequential plan-landing and 00a items).
+15. [parked: diminishing returns 2026-12-27; a dead task revives or is cancelled, which settles the pin] (same) A dead task (`dead_at` set, status not failed or cancelled) with a waiting pin is reached by neither its poll nor the sweep until revival or cancel (~:402, `queues/task-claim-park.ts` ~:120). PRE-EXISTING, minor. Next as T1002c, after T1002b (T1002b's fix round already carries three consequential plan-landing and 00a items).
 16. [parked: diminishing returns; a delay only, never a lost pin] (same) A live pinned waiter's 15 s poll takes the repository cooldown without stamping and can delay that repository's superseded pins (~:312); a long merge-dir lock wait stalls the sequential sweep for later repositories (~:488, `merge-dir-claim.ts` ~:31). PRE-EXISTING, minor.
 17. [parked: diminishing returns; the next sweep or poll settles it] (same) A waiting park superseded between the sweep's read and the directory lock reads as settled with its pin still owed; the next sweep or poll picks it up (~:506-507). PRE-EXISTING, minor.
 18. (T1002 fix round, Codex) The api holder-idle test writes `clock_timestamp()::timestamp` (session-local time) and reads it back as UTC, so it fails on a non-UTC Postgres (`packages/api/test/task-claims-db.test.ts` ~:1043). PRE-EXISTING, minor (test only; CI runs UTC). Next as T1002c, after T1002b (T1002b's fix round already carries three consequential plan-landing and 00a items).
+
+Leftovers from T1002b (PR 1805, 2026-12-27):
+
+19. [parked: diminishing returns; needs an outside writer switching branches inside a sub-second window] An outside process can switch branches between the final branch re-check and git starting the merge (`step-engine/base-sync.ts`, `plan/merge.ts`). Same as T1014 item 2. PRE-EXISTING, minor.
+20. An interrupted fast-forward that created only empty directories leaves them root-owned: status cannot see them, and the hand-back walks only changed paths (`step-engine/fast-forward.ts`, `git-merge.ts` `handBackAfterMove`). PRE-EXISTING, minor. Next as T1002c with item 13.
+21. [parked: diminishing returns; design, no measured failure] 00a and repository refresh keep no journal for a move, so a worker death mid-move is recovered from status and HEAD alone (the forge landing has a durable pin). PRE-EXISTING, minor.
 
 ### T1003 · FNF[browser-surcharge-removals] · Runner removals that never clear the browser desktop surcharge (T996) (+1)
 
@@ -1708,7 +1714,7 @@ status: [parked: diminishing returns] 2026-12-26T18:41Z by TASKS_02@ACTIVIT21: a
 
 ### T1014 · FNF[host-merge-config] · Host merge leftovers after T1000 (PR 1796) (+5)
 
-status: taken items 1, 3, 4, 5 (item 2 evidence only) as T1002b with T1002 item 9 · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T20:42Z · last: 2026-12-26T20:42Z · (driving on branch `fix/t1002b-interrupted-ff`) · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 reviews · kind: fnf · priority: P4
+status: open (every open item is now parked or done) · items 1, 3, 4, 5 MERGED 2026-12-26T23:43Z as #1805 (`8d30f0c67`, T1002b) · item 2 [parked: diminishing returns] (T1002 item 19) · last: 2026-12-26T23:43Z · filed: 2026-12-26T18:52Z by TASKS_02@ACTIVIT21 · found: T1000 reviews · kind: fnf · priority: P4
 
 1. No control pins the fail-closed branch read: turning the failed `symbolic-ref` in `mergeOverrides` into a return keeps every test green (`packages/worker/src/repo/git-nested.ts` ~:893-902). Minor (test gap).
 2. A branch switch between that read and the merge would override the old branch's options (~:893). New with T1000, minor (needs another writer in the checkout mid-merge).
@@ -1718,7 +1724,7 @@ status: taken items 1, 3, 4, 5 (item 2 evidence only) as T1002b with T1002 item 
 
 ### T1015 · hardening · Host git hardening: repository config keys that select a merge driver
 
-status: open · MERGED 2026-12-26T20:43Z as #1798 (`e916a7177`; seven overrides, measured on git 2.43.0 and 2.56.1; one Codex build, one Codex fix round plus session fixes, two Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · open: the leftover below · last: 2026-12-26T20:43Z · kind: hardening · priority: P3
+status: done 2026-12-26T23:43Z · item 1 (docs) MERGED as part of #1805 (`8d30f0c67`) · MERGED 2026-12-26T20:43Z as #1798 (`e916a7177`; seven overrides, measured on git 2.43.0 and 2.56.1; one Codex build, one Codex fix round plus session fixes, two Sonnet reviews; install: `pnpm docker libs` plus worker and api restart) · last: 2026-12-26T20:43Z · kind: hardening · priority: P3
 
 Two repository config keys can still select a custom merge driver for host merges, which the `GIT_CONFIG_SAFETY_ARGS` header (`packages/shared/src/git-args.ts`) does not list. Needs write access to `.git/config`, which the sandbox does not have (`docs/architecture/sandbox-masking.md`), so this matters only if that protection fails. PRE-EXISTING. Fix direction: pin both keys in the safety args after checking every caller's need for them, and extend the header. Details in the T1000 review evidence (session-private).
 
