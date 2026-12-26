@@ -3609,7 +3609,7 @@ export function restoreExistingDdevDatabase(
   taskId: string,
   repoSubpath: string,
   signal: AbortSignal,
-): Promise<'workspace-mismatch' | 'database-omitted' | 'checked'> {
+): Promise<'workspace-mismatch' | 'database-omitted' | 'database-omitted-running' | 'checked'> {
   return withSubpathInteractiveCheckout(repoSubpath, async () => {
     const handle = runnerHandleForTask(taskId, repoSubpath);
     const id = await taskRunnerId(handle);
@@ -3623,10 +3623,7 @@ export function restoreExistingDdevDatabase(
     // from its tables or restore into it while the project says to omit it.
     if (await explicitlyOmitsDatabase(handle, signal)) {
       const tables = await countDdevTablesUnknownEngine(handle, signal);
-      if (tables === null) return 'database-omitted';
-      throw new Error(
-        `DDEV configuration omits db but the database is still running (${tables} tables). Check the project before retrying.`,
-      );
+      return tables === null ? 'database-omitted' : 'database-omitted-running';
     }
     const recovery = await recoveryTableCount(handle, taskId, signal);
     if (recovery.tables === null) throw new Error('Cannot count DDEV database tables');

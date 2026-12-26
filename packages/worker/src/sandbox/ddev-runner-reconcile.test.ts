@@ -655,7 +655,7 @@ it.each(['0', '3'])(
     );
     await expect(
       restoreExistingDdevDatabase(task, subpath, new AbortController().signal),
-    ).rejects.toThrow(/omit.*still running/i);
+    ).resolves.toBe('database-omitted-running');
     expect(h.settle).not.toHaveBeenCalled();
     expect(ran('ddev snapshot restore')).toBe(false);
   },
