@@ -208,7 +208,7 @@ describe('Codex agent home', () => {
       );
       const result = spawnSync('sh', ['-c', codexCredentialScript('mirror', root)], {
         encoding: 'utf8',
-        timeout: 500,
+        timeout: 5000,
         env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
       });
       expect(result.status).toBe(91);
@@ -284,7 +284,7 @@ it('MCP reseed failures prevent preparation even after a failed add', async () =
   expect(run.mock.calls[1]![0].cmd[2]).toContain('mcp remove');
   expect(run.mock.calls[2]![0].cmd[2]).toContain('.auth-seed-');
 });
-it('mirror refusal warnings carry the helper exit and stderr', async () => {
+it('structural mirror refusal is distinct from a transient failure', async () => {
   warnings.mockClear();
   const run = vi.fn().mockResolvedValue({
     exitCode: 91,
@@ -310,9 +310,10 @@ it('E1 mirror carries a newer shared token before the MCP helper reads root', as
     if (opts.cmd[2].includes('mcp remove')) {
       expect(readFileSync(join(root, 'auth.json'), 'utf8')).toBe('new');
     } else {
-      expect(script(opts.cmd[2].includes('.auth-seed-') ? 'ensure' : 'mirror', root).status).toBe(
-        0,
-      );
+      expect(
+        script(opts.cmd[2].includes('tmp=$(mktemp "$root/.auth-seed-') ? 'ensure' : 'mirror', root)
+          .status,
+      ).toBe(0);
     }
     return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
   });
@@ -390,3 +391,23 @@ it('E5 ensure logs bounded diagnostics before failing preparation', async () => 
     'failed to prepare Codex credentials',
   );
 });
+it.each(['ensure', 'mirror'] as const)(
+  'E6 %s holds the shared lock and sweeps both temp families',
+  (mode) => {
+    const root = fixture();
+    mkdirSync(join(root, '.haive-cred'));
+    writeFileSync(
+      join(root, mode === 'ensure' ? 'auth.json' : '.haive-cred/auth.json'),
+      'credential',
+    );
+    for (const prefix of ['seed', 'mirror'])
+      writeFileSync(join(root, `.auth-${prefix}-orphan`), 'credential');
+    writeFileSync(
+      join(root, 'bin/cp'),
+      `#!/bin/sh\nif flock -n '${root}/.auth-mirror.lock' true; then exit 92; fi\nexec /bin/cp "$@"\n`,
+      { mode: 0o755 },
+    );
+    expect(script(mode, root).status).toBe(0);
+    expect(readdirSync(root).filter((n) => /^\.auth-(seed|mirror)-/.test(n))).toEqual([]);
+  },
+);

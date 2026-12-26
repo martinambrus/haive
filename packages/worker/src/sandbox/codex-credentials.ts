@@ -9,7 +9,9 @@ const log = logger.child({ module: 'codex-credentials' });
 export function codexCredentialScript(mode: 'ensure' | 'mirror', root = '/auth'): string {
   const common = `set -eu
 root=${shellQuote(root)}
-${mode === 'mirror' ? 'exec 9>"$root/.auth-mirror.lock"\nflock -x 9\nrm -f -- "$root"/.auth-mirror-*' : ''}
+exec 9>"$root/.auth-mirror.lock"
+flock -x 9
+rm -f -- "$root"/.auth-seed-* "$root"/.auth-mirror-*
 cred="$root/.haive-cred"
 [ ! -L "$cred" ] || exit 91
 if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi

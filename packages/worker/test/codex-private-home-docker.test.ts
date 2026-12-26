@@ -174,19 +174,22 @@ res.writeHead(400);res.end(JSON.stringify({error:{message:'fixture model reply u
             `node -e 'const fs=require("fs"); const p="/auth/.haive-cred/auth.json"; const c=JSON.parse(fs.readFileSync(p)); c.tokens["refresh"+"_token"]=${JSON.stringify(fresh)}; c.tokens["access"+"_token"]=${JSON.stringify(access)}; c.last_refresh=new Date().toISOString(); fs.writeFileSync(p,JSON.stringify(c)); fs.utimesSync("/auth/auth.json",100,100);'`,
           );
         const beforeMcp = state();
+        let mcpCalls = 0;
         await mergeCliMcpIntoTaskVolume(
-          'fixture',
+          id,
           'codex',
           image,
           [{ name: 'fixture', command: 'node', args: ['-e', 'process.exit(0)'] }],
           {
             volumeExists: async () => true,
             run: async (opts: import('../src/sandbox/docker-runner.js').DockerRunOpts) => {
+              if (opts.cmd[2]!.includes("'mcp' 'add'")) mcpCalls++;
               await agent(opts.cmd[2]!.replace("root='/auth'", "root='/home/node/.codex'"), true);
               return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
             },
           } as unknown as import('../src/sandbox/docker-runner.js').DockerRunner,
         );
+        expect(mcpCalls).toBe(1);
         const afterMcp = state();
         process.stdout.write(JSON.stringify({ beforeMcp, afterMcp }) + '\n');
         expect(afterMcp.refreshes).toBe(sharedNewer ? 0 : 1);

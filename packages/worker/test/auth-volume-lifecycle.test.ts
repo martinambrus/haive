@@ -1036,3 +1036,27 @@ it('never mirrors or syncs shared Codex credentials past a broader destination l
   expect(run).not.toHaveBeenCalled();
   f.unchanged();
 });
+it('E6 successful unresolved mirror precedes the root credential read', async () => {
+  const f = fixture();
+  await deleteLastLedgerProvider(f);
+  const dir = f.dirs.get(f.taskVol)!;
+  mkdirSync(join(dir, '.haive-cred'));
+  rmSync(join(dir, 'auth.json'));
+  writeFileSync(
+    join(dir, '.haive-cred/auth.json'),
+    JSON.stringify({ tokens: { access_token: f.rotated } }),
+  );
+  const run = f.runner.run.bind(f.runner);
+  const calls: string[] = [];
+  vi.spyOn(f.runner, 'run').mockImplementation(async (opts) => {
+    calls.push(opts.cmd[2]!);
+    return run(opts);
+  });
+  expect(await syncRefreshedAuthToUserVolumes(f.db, f.taskId, f.runner)).toEqual({
+    retainTaskCopy: true,
+  });
+  expect(calls[0]).toContain('.auth-mirror-');
+  expect(calls.length).toBeGreaterThan(1);
+  expect(readFileSync(join(dir, 'auth.json'), 'utf8')).toContain(f.rotated);
+  f.unchanged();
+});
