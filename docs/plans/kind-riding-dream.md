@@ -348,9 +348,8 @@ NEW and still-present verdicts are computed against them, and the next scan dedu
 whose failure fails the step, and a Retry writes them again. A finding is never in the step's
 output without its row. A Retry of the step must not let a superseded pass write: the worker's
 `assertOwnsStep` is not in the module SDK and `ctx.epoch` does not cover a step Retry, so this write
-needs a `ctx.host` ownership guard (see Core changes). The statistics review-quality totals count
-every `review_findings` row, `deep-scan:` ones included; filtering or grouping those there is an
-owner call.
+needs a `ctx.host` ownership guard (see Core changes). The statistics review-quality figures leave
+`deep-scan:` rows out (owner decision 2026-12-26; docs/architecture/statistics.md).
 
 **It asserts distinct fingerprints within a batch**, because `comment-debt` is the one dimension that
 breaks the dedupe every other one survives — see its section below. `recordReviewFindings` writes with
@@ -1061,8 +1060,8 @@ the repository scaffold and the host CI setting (Context). Remediation comes lat
 - The per-issue DAG classifiers and markers exported to modules (see `scan-report`).
 - A max option on the changed-range formatter, unless the module uses the host-plumbing
   `parseDiffHunks` (see Scan targets).
-- Owner calls: whether statistics filters or groups `deep-scan:%` findings; whether the module repository
-  joins the host's external-module CI when it gets its first code.
+- Owner call: whether the module repository joins the host's external-module CI when it gets its
+  first code.
 
 **Additional acceptance gates.** Module routes scope all core findings/tasks by the authenticated
 owner's repository; possession of a finding id alone grants nothing. Ignore/lift operations carry
