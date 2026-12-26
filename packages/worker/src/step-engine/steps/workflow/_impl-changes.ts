@@ -57,8 +57,6 @@ const COMMITTED_CHANGE_UNREAD = 'the change committed since the fork point could
  *  wrote nothing — so the empty-set guard below has to be able to tell them apart. */
 interface DirtyScan {
   files: string[];
-  /** Rename sources disappeared from the live tree but can still be in a HEAD snapshot. */
-  renamedFrom: string[];
   /** Paths git reports as untracked (`??`). They appear in no diff at all — there is no
    *  old side to diff against — so the line notes have to learn "new file" from here. */
   untracked: string[];
@@ -89,20 +87,27 @@ async function dirtyWorktreeFiles(
   signal?: AbortSignal,
   propagateResourceErrors = false,
   gitCwd = worktreePath,
+  options: { trackedOnly?: boolean } = {},
 ): Promise<DirtyScan> {
   try {
     // -z keeps a name literal; plain porcelain C-quotes one with a space or a non-ASCII byte.
     const { stdout } = await gitExec(
-      ['--no-optional-locks', 'status', '--porcelain', '-z', '-uall'],
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+        options.trackedOnly ? '--untracked-files=no' : '-uall',
+      ],
       { cwd: gitCwd, maxBuffer: GIT_MAX_BUFFER, signal },
     );
     const files: string[] = [];
-    const renamedFrom: string[] = [];
     const untracked: string[] = [];
     const nestedRepositories: NonNullable<ImplementationFileSet['nestedRepositories']> = {};
     for (const entry of parsePorcelainZ(stdout)) {
       files.push(entry.path);
-      if (entry.oldPath && (entry.x === 'R' || entry.y === 'R')) renamedFrom.push(entry.oldPath);
+      if (options.trackedOnly && entry.oldPath && (entry.x === 'R' || entry.y === 'R'))
+        files.push(entry.oldPath);
       if (entry.x === '?' && entry.y === '?') {
         untracked.push(entry.path);
         // -uall expands ordinary directories, but never an embedded checkout.
@@ -127,7 +132,7 @@ async function dirtyWorktreeFiles(
         }
       }
     }
-    return { files, renamedFrom, untracked, nestedRepositories, error: null };
+    return { files, untracked, nestedRepositories, error: null };
   } catch (err) {
     if (propagateResourceErrors && isResourceLimitError(err)) throw err;
     const detail = err as { stderr?: unknown; message?: unknown };
@@ -138,7 +143,6 @@ async function dirtyWorktreeFiles(
     // cut is stated, the same way the changed-file cap states its own.
     return {
       files: [],
-      renamedFrom: [],
       untracked: [],
       nestedRepositories: {},
       error:
@@ -157,8 +161,8 @@ export async function collectSnapshotRootChanges(
   signal?: AbortSignal,
   gitCwd = worktreePath,
 ): Promise<HeadSnapshot['changed']> {
-  const scan = await dirtyWorktreeFiles(worktreePath, signal, true, gitCwd);
-  const all = [...new Set([...scan.files, ...scan.renamedFrom].filter((p) => tracked.has(p)))];
+  const scan = await dirtyWorktreeFiles(worktreePath, signal, true, gitCwd, { trackedOnly: true });
+  const all = [...new Set(scan.files.filter((p) => tracked.has(p)))];
   return {
     files: all.slice(0, MAX_LISTED_FILES),
     truncated: all.length > MAX_LISTED_FILES,
