@@ -1,5 +1,4 @@
 import {
-  credentialMounts,
   drainCodexPublications,
   codexHelperLabels,
   liveCodexClaims,
@@ -10,6 +9,7 @@ import {
   CODEX_MCP_FAILED,
   CODEX_RESEED_FAILED,
   lockedCodexMcpScript,
+  withCodexMcpLogin,
   ensureCodexCredentials,
   mirrorCodexCredentials,
 } from './codex-credentials.js';
@@ -1927,22 +1927,17 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
 
   // MCP commands can rotate root auth.json even when an add fails. Reseed before any
   // agent is allowed to start, and fail preparation if that carry cannot complete.
-  const execute = (scope?: CodexScope) =>
+  const execute = () =>
     runner.run({
       image,
-      cmd: [
-        'sh',
-        '-c',
-        codex && !login?.apiKey ? lockedCodexMcpScript(home, script, scope) : script,
-      ],
-      mounts: credentialMounts(taskVol, home, scope),
-      guardCreate: scope?.guard?.(scope.taskId),
+      cmd: ['sh', '-c', codex && !login?.apiKey ? lockedCodexMcpScript(home, script) : script],
+      mounts: [{ source: taskVol, target: home, readOnly: false }],
       labels: codexHelperLabels(login),
       entrypoint: '',
       user: 'root',
       timeoutMs: HELPER_TIMEOUT_MS,
     });
-  const result = await (login ? login.withLock(execute, 'mcp') : execute());
+  const result = await (login ? withCodexMcpLogin(login, taskVol, runner, execute) : execute());
   if (
     codex &&
     (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))

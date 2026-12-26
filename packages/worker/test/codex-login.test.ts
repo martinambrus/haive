@@ -21,6 +21,7 @@ import {
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 import * as credentials from '../src/sandbox/codex-credentials.js';
 
+import { SANDBOX_CORE_IMAGE } from '../src/sandbox/image-composer.js';
 import { cliAuthTaskVolumeName } from '@haive/shared';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { codexLoginForRun, syncProviderAuthBack } from '../src/sandbox/task-auth-volume.js';
@@ -57,7 +58,6 @@ function fixture(seconds = 600) {
     join(base, 'codex'),
     `#!/bin/sh
 set -eu
-flock -n "$LOGIN/.auth-mirror.lock" true && exit 80
 flock -n "$ROOT/.auth-mirror.lock" true && exit 81
 echo "$2" >> "$BASE/calls"
 cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
@@ -208,8 +208,12 @@ it('S uses only login then task lock order, including MCP and release', async ()
   await a.dispatch();
   await a.mcp();
   const scripts = f.calls.filter((c) => c.user === 'root').map((c) => c.cmd[2]!);
-  expect(scripts).toHaveLength(3);
+  expect(scripts.filter((s) => s.includes('exec 8>>'))).toHaveLength(4);
   for (const s of scripts) {
+    if (!s.includes('exec 8>>')) {
+      expect(s).toMatch(/flock .* 9\b/);
+      continue;
+    }
     expect(s).toMatch(/flock .* 8\b[^]*flock .* 9\b/);
     expect(s).not.toMatch(/flock .* 9\b[^]*flock .* 8\b/);
   }
@@ -334,7 +338,7 @@ it('S carries and releases even when Stop races a successful refresh', async () 
   const run = a.docker.run;
   vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
     const result = await run(o);
-    controller.abort();
+    if (o.image === 'test-image') controller.abort();
     return result;
   });
   await expect(
@@ -572,3 +576,19 @@ it('R2.4 waits briefly for the login and runs far helpers outside the advisory l
   expect(states).not.toContain(true);
   expect(f.acquire.mock.calls[0]?.[2]).toBe(15000);
 });
+it.each(['refresh', 'mcp'])(
+  'R2.5 isolates %s from the permanent login and publishes with core',
+  async (mode) => {
+    const f = fixture(-1),
+      a = f.task();
+    if (mode === 'refresh') await a.dispatch();
+    else await a.mcp();
+    const helpers = f.calls.filter((c) => c.user === 'root');
+    const cli = helpers.find((c) => c.image === 'test-image')!;
+    expect(cli.mounts?.map((m) => m.source)).toEqual([a.mounts[0]!.source]);
+    const permanent = helpers.filter((c) => c.mounts?.some((m) => m.source === 'permanent'));
+    expect(permanent.length).toBeGreaterThan(0);
+    for (const c of permanent) expect(c.image).toBe(SANDBOX_CORE_IMAGE);
+    expect(f.rotated()).toBe(true);
+  },
+);

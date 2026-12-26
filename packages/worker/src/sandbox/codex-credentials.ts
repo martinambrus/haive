@@ -4,6 +4,7 @@ import {
   DEFAULT_RUN_TIMEOUT_MS,
   defaultDockerRunner,
   type DockerRunner,
+  type DockerRunResult,
   type DockerRunOpts,
   type DockerVolumeMount,
 } from './docker-runner.js';
@@ -121,11 +122,7 @@ export async function liveCodexClaims(
   return live.flat();
 }
 
-export function credentialMounts(
-  volume: string,
-  target: string,
-  scope?: CodexScope,
-): DockerVolumeMount[] {
+function credentialMounts(volume: string, target: string, scope?: CodexScope): DockerVolumeMount[] {
   return [
     { source: volume, target, readOnly: false },
     ...(scope ? [{ source: scope.volume, target: LOGIN, readOnly: false }] : []),
@@ -342,7 +339,7 @@ function hasActiveRun() {
 
 async function refresh() {
   const active = hasActiveRun();
-  if (process.getuid() === 0 && !checkOnly) {
+  if (process.getuid() === 0 && !checkOnly && ${!scope}) {
     process.setgroups([]);
     process.setgid(1000);
     process.setuid(1000);
@@ -358,6 +355,10 @@ async function refresh() {
   // BullMQ owns the wait. Release both locks and the lane, then read
   // the login again on pickup: it may have rotated in the meantime.
   if (remaining > dueMs) return { action:'due',seconds: Math.ceil(remaining / 1000) };
+  ${
+    scope || checkOnly
+      ? "return { action:'rotate', seconds };"
+      : `
   const home = fs.mkdtempSync(require('node:os').tmpdir() + '/codex-refresh-');
   try {
     for (const name of ['auth.json', 'auth.lock']) {
@@ -376,10 +377,12 @@ async function refresh() {
     if (next === null || next === exp || next - Date.now() <= dueMs) throw Error();
     return { action: 'refreshed', seconds };
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  `
+  }
 }
 refresh().then(({ action, seconds }) => {
   // Still under fd 9. Even a far run counts if a longer sibling arrives.
-  if (claim && seconds !== undefined && (action==='skip'||action==='refreshed')) {
+  if (claim && seconds !== undefined && (action==='skip'||action==='refreshed'||action==='rotate')) {
     process.stdout.write(String(Date.now() + lifetime) + ':');
   }
   process.stdout.write(seconds === undefined ? action : action + ' ' + seconds);
@@ -400,7 +403,7 @@ fi
 }
 
 export function codexCredentialScript(
-  mode: 'ensure' | 'mirror' | 'refresh' | 'check',
+  mode: 'ensure' | 'mirror' | 'refresh' | 'check' | 'reserve' | 'mcp',
   root = '/auth',
   timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
   claim = '',
@@ -418,9 +421,9 @@ export function codexCredentialScript(
     'exec 2>/dev/null\n' +
     lock +
     (scope && mode !== 'check' ? reconcile : '') +
-    credentialDecision(mode === 'check', timeoutMs, claim, command, scope) +
+    credentialDecision(mode === 'check' || mode === 'mcp', timeoutMs, claim, command, scope) +
     `printf '%s' "$verdict"\n`;
-  if (mode === 'check') return decision;
+  if (mode === 'check' || mode === 'reserve' || mode === 'mcp') return decision;
   return (
     decision +
     `case "$verdict" in
@@ -431,7 +434,7 @@ export function codexCredentialScript(
   *) exit 91 ;;
 esac
 ` +
-    (scope ? mirrorTask + publish : mirror)
+    mirror
   );
 }
 
@@ -548,15 +551,15 @@ export async function codexLoginWait(
 export const CODEX_MCP_FAILED = 1;
 export const CODEX_RESEED_FAILED = 92;
 
-export function lockedCodexMcpScript(root: string, commands: string, scope?: CodexScope): string {
+export function lockedCodexMcpScript(root: string, commands: string): string {
   // Subshells keep the mirror's early exits, the MCP exit status and each
   // temp-file trap local. The parent holds fd 9 until the reseed finishes.
   return (
     // A shell or copy error can itself exit 1. Only a completed credential
     // carry may return that status to the existing MCP diagnostics path.
     "trap 'exit 91' EXIT\n" +
-    lockCredentials(root, scope) +
-    (scope ? reconcile : mirrorTask) +
+    lockCredentials(root) +
+    mirrorTask +
     `
 # Only an active agent can race an MCP add under this lock. The helper's
 # one-minute command budget plus the refresh window bounds this check.
@@ -564,12 +567,12 @@ verdict=skip
 for marker in "$login"/.haive-codex-run-*; do
   [ ! -L "$marker" ] && [ -f "$marker" ] || continue
   {
-    ${credentialDecision(true, 0, '', 'codex', scope)}
+    ${credentialDecision(true, 0)}
   } 2>/dev/null
   break
 done
 trap - EXIT
-case "$verdict" in "wait "*) printf '%s' "$verdict"; exit ${CODEX_LOGIN_BUSY} ;; esac
+case "$verdict" in "wait "*) exit ${CODEX_LOGIN_BUSY} ;; esac
 set +e
 (
 ${commands}
@@ -578,13 +581,83 @@ mcp_status=$?
 (
 set -e
 regular_or_absent "$root/auth.json" || exit 91
-${scope ? publish : ''}
 ${seed}
 )
 [ "$?" = 0 ] || exit ${CODEX_RESEED_FAILED}
 [ "$mcp_status" = 0 ] || exit ${CODEX_MCP_FAILED}
 `
   );
+}
+
+// The advisory guard pins both volumes at create. Only trusted, offline
+// core helpers reconcile, claim and publish. The worker's login lock spans
+// those helpers and the task-only command, which holds fd 9 throughout.
+async function coreCredentials(
+  runner: DockerRunner,
+  volume: string,
+  scope: CodexScope,
+  owner: Owner,
+  mode: 'reserve' | 'mcp' | 'mirror',
+  claim: string,
+  timeoutMs?: number,
+) {
+  const result = await runner.run({
+    image: SANDBOX_CORE_IMAGE,
+    network: 'none',
+    entrypoint: '',
+    user: 'root',
+    labels: codexHelperLabels(owner),
+    guardCreate: scope.guard?.(scope.taskId),
+    mounts: credentialMounts(volume, '/auth', scope),
+    cmd: ['sh', '-c', codexCredentialScript(mode, '/auth', timeoutMs, claim, undefined, scope)],
+    timeoutMs: HELPER_TIMEOUT_MS,
+  });
+  checkCredentialResult(result);
+  return result.stdout.trim();
+}
+
+function checkCredentialResult(result: DockerRunResult) {
+  if (result.timedOut) throw new Error('Codex credential refresh failed');
+  if (
+    result.exitCode === CODEX_LOGIN_BUSY ||
+    (result.exitCode === 0 && result.stdout.startsWith('wait '))
+  )
+    throw new CodexLoginBusyError(
+      undefined,
+      result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
+    );
+  if (
+    result.exitCode === CODEX_NOT_DUE ||
+    (result.exitCode === 0 && result.stdout.startsWith('due '))
+  ) {
+    const seconds = Number(/^due (\d+)$/.exec(result.stdout.trim())?.[1]);
+    if (seconds > 60 && seconds <= 300) throw new CodexLoginBusyError((seconds - 60) * 1000);
+  }
+  if (result.exitCode !== 0) throw new Error('Codex credential refresh failed');
+}
+
+export async function withCodexMcpLogin<T>(
+  login: CodexLogin,
+  volume: string,
+  runner: DockerRunner,
+  execute: () => Promise<T>,
+) {
+  return login.withLock(async (scope) => {
+    if (!scope) return execute();
+    const claim = login.invocationId;
+    await coreCredentials(runner, volume, scope, login, 'mcp', claim, 0);
+    launching.add(claim);
+    try {
+      // An add which reports failure can still have consumed the token.
+      try {
+        return await execute();
+      } finally {
+        await coreCredentials(runner, volume, scope, login, 'mirror', claim);
+      }
+    } finally {
+      launching.delete(claim);
+    }
+  }, 'mcp');
 }
 
 export async function refreshCodexCredentials(
@@ -599,16 +672,32 @@ export async function refreshCodexCredentials(
   login?: CodexLogin,
 ): Promise<void> {
   let attempted = false;
+  let reserved = false;
   const refresh = async (scope?: CodexScope) => {
     // Never apply provider PATH, loader or Node options to the privileged
     // credential helper. Only the sandbox uid gets the run's environment.
     options.signal?.throwIfAborted();
     attempted = true;
+    if (scope && login) {
+      const verdict = await coreCredentials(
+        runner,
+        volume,
+        scope,
+        login,
+        'reserve',
+        claim,
+        timeoutMs,
+      );
+      reserved = true;
+      launching.add(claim);
+      options.signal?.throwIfAborted();
+      if (verdict === 'skip' || verdict.startsWith('skip ')) return;
+      if (!verdict.startsWith('rotate ')) throw new Error('Codex credential refresh failed');
+    }
     const { command, env, mounts, ...runtime } = options;
     const result = await runner
       .run({
         ...runtime,
-        guardCreate: scope?.guard?.(scope.taskId),
         labels: codexHelperLabels(login),
         env: { HAIVE_CODEX_ENV: JSON.stringify(env ?? {}) },
         privateEnvNames: ['HAIVE_CODEX_ENV'],
@@ -617,29 +706,19 @@ export async function refreshCodexCredentials(
         cmd: [
           'sh',
           '-c',
-          codexCredentialScript('refresh', '/auth', timeoutMs, claim, command, scope),
+          codexCredentialScript('refresh', '/auth', timeoutMs, scope ? '' : claim, command),
         ],
-        mounts: [...credentialMounts(volume, '/auth', scope), ...(mounts ?? [])],
+        mounts: [...credentialMounts(volume, '/auth'), ...(mounts ?? [])],
         timeoutMs: HELPER_TIMEOUT_MS,
       })
       .catch(() => null);
-    options.signal?.throwIfAborted();
-    if (result?.exitCode === CODEX_NOT_DUE && !result.timedOut) {
-      const seconds = Number(/^due (\d+)$/.exec(result.stdout.trim())?.[1]);
-      if (seconds > 60 && seconds <= 300) throw new CodexLoginBusyError((seconds - 60) * 1000);
-    }
-    if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut)
-      throw new CodexLoginBusyError(
-        undefined,
-        result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
-      );
-    if (!result || result.exitCode !== 0 || result.timedOut) {
-      log.warn(
-        { volume, exitCode: result?.exitCode, timedOut: result?.timedOut },
-        'failed to refresh Codex credentials',
-      );
+    if (!result) {
+      options.signal?.throwIfAborted();
       throw new Error('Codex credential refresh failed');
     }
+    checkCredentialResult(result);
+    if (scope && login) await coreCredentials(runner, volume, scope, login, 'mirror', '');
+    options.signal?.throwIfAborted();
     if (login) launching.add(claim);
   };
   if (!login) return refresh();
@@ -648,7 +727,7 @@ export async function refreshCodexCredentials(
   } catch (error) {
     // Stop can land after the helper rotated or claimed but before Docker
     // reported success. A deferred attempt never wrote a claim.
-    if (attempted && !(error instanceof CodexLoginBusyError))
+    if (reserved || (attempted && !(error instanceof CodexLoginBusyError)))
       await finishClaim(volume, runner, claim, login);
     throw error;
   }
