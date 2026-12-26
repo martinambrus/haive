@@ -1,3 +1,6 @@
+import { logger } from '@haive/shared';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { findTaskRunner, taskRunnerId } from './runner-probe.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { whileRunnerBusy } from './runner-activity.js';
@@ -26,14 +29,19 @@ export async function containerIpOnNetwork(name: string, network: string): Promi
  *  localhost or an IP literal, so a http://<dns-name>:9223 browser-url fails at
  *  /json/version. The liveness curl targets the SAME ip the agent will use, so a
  *  pass proves the agent's exact path (no Host-header false positive). */
-export async function browserCdpUrlForRunner(name: string): Promise<string | null> {
+export async function browserCdpUrlForRunner(name: string, taskId: string): Promise<string | null> {
   const network = process.env.SANDBOX_NETWORK;
   if (!network) return null;
-  const ip = await containerIpOnNetwork(name, network);
+  const runner = await findTaskRunner(name, taskId).catch((err: unknown) => {
+    logger.warn({ taskId, name, err: safeErrorMessage(err) }, 'browser runner lookup failed');
+    return null;
+  });
+  if (!runner?.running) return null;
+  const ip = await containerIpOnNetwork(runner.id, network);
   if (!ip) return null;
   try {
     await whileRunnerBusy(name, () =>
-      exec('docker', ['exec', name, 'curl', '-fsS', `http://${ip}:9223/json/version`], {
+      exec('docker', ['exec', runner.id, 'curl', '-fsS', `http://${ip}:9223/json/version`], {
         timeout: 8_000,
       }),
     );
@@ -58,13 +66,18 @@ export async function browserCdpUrlForRunner(name: string): Promise<string | nul
  *  three were measured lying) and why this is a barrier-only operation. */
 export async function closeExtraBrowserTabs(
   name: string,
+  taskId: string,
   scriptPath: string,
 ): Promise<number | null> {
   try {
-    const { stdout } = await whileRunnerBusy(name, () =>
-      exec('docker', ['exec', name, 'node', scriptPath], {
-        timeout: 30_000,
-      }),
+    const { stdout } = await whileRunnerBusy(name, async () =>
+      exec(
+        'docker',
+        ['exec', await taskRunnerId({ container: name, taskId }), 'node', scriptPath],
+        {
+          timeout: 30_000,
+        },
+      ),
     );
     // The script prints one JSON line; anything the runtime wrote before it is noise.
     const line = stdout.trim().split('\n').pop() ?? '';
@@ -87,13 +100,18 @@ export async function closeExtraBrowserTabs(
  *  that caused it, and why the agents cannot undo it themselves. */
 export async function restoreBrowserWindow(
   name: string,
+  taskId: string,
   scriptPath: string,
 ): Promise<number | null> {
   try {
-    const { stdout } = await whileRunnerBusy(name, () =>
-      exec('docker', ['exec', name, 'node', scriptPath], {
-        timeout: 30_000,
-      }),
+    const { stdout } = await whileRunnerBusy(name, async () =>
+      exec(
+        'docker',
+        ['exec', await taskRunnerId({ container: name, taskId }), 'node', scriptPath],
+        {
+          timeout: 30_000,
+        },
+      ),
     );
     const line = stdout.trim().split('\n').pop() ?? '';
     const parsed = JSON.parse(line) as { restored?: unknown };

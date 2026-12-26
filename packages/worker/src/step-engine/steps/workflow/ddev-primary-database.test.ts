@@ -7,6 +7,7 @@ import type { StepContext } from '../../step-definition.js';
 import { restoreDatabaseStep } from './01c1-restore-database.js';
 import { saveDatabaseStep } from './11g-save-database.js';
 
+vi.mock('../../../sandbox/runner-probe.js', () => ({ taskRunnerId: async () => 'runner-id' }));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: (_bin: string, args: string[]) => {

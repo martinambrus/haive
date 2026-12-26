@@ -13,6 +13,7 @@
   "packages/worker/src/repo/tool-spawn.ts": 1,
   "packages/worker/src/sandbox/clawker-client.ts": 3,
   "packages/worker/src/sandbox/docker-runner.ts": 1,
+  "packages/worker/src/sandbox/runner-probe.ts": 1,
   "packages/worker/src/step-engine/steps/onboarding/_credential-scan.ts": 1,
   "scripts/build-channel.mjs": 1,
   "scripts/build-release-manifest.mjs": 1,

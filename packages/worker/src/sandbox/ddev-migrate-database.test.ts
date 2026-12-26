@@ -5,6 +5,10 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { run } = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock('./runner-probe.js', async (original) => ({
+  ...(await original<typeof import('./runner-probe.js')>()),
+  taskRunnerId: async ({ container }: { container: string }) => container,
+}));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   const { promisify } = await import('node:util');
@@ -15,7 +19,7 @@ import { ddevMigrateDatabase } from './ddev-runner.js';
 
 describe('ddevMigrateDatabase hands the runner its target as one word', () => {
   const NUL = String.fromCharCode(0);
-  const handle = { container: 'runner', projectDir: '/repos/user/project' };
+  const handle = { taskId: 'task', container: 'runner', projectDir: '/repos/user/project' };
   let cwd = '';
   beforeAll(async () => {
     cwd = await mkdtemp(path.join(tmpdir(), 'haive-migrate-quote-'));

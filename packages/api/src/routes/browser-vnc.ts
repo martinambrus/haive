@@ -1,3 +1,4 @@
+import { uniqueRunnerName, RUNNER_NAME_COLLISION } from '../lib/runner-name.js';
 import { HttpError } from '../context.js';
 import { ideTarget, requireIdeCheckout } from '../lib/ide-target.js';
 import { boundedAdd } from '../lib/queue-bounded.js';
@@ -85,6 +86,20 @@ export function installBrowserVncWebSocket(server: Server, opts: BrowserVncWsOpt
         };
         const target = ideTarget(taskId, auth.userId);
         await requireIdeCheckout(target, expected);
+        const canDial = async () => {
+          if (await uniqueRunnerName(taskId)) return !auth.session.revoked;
+          closeRefused(
+            wss,
+            req,
+            socket,
+            head,
+            auth.session,
+            BROWSER_VNC_CLOSE_CODES.BOOT_FAILED,
+            RUNNER_NAME_COLLISION,
+          );
+          return false;
+        };
+        if (!(await canDial())) return;
         // Fast path: if the desktop VNC is ALREADY reachable, bridge straight to it. Do NOT run
         // the ensure job on a reconnect — it re-navigates Chrome to the app root (page.goto),
         // which resets an in-progress session (e.g. an install wizard) each time the bridge
@@ -115,6 +130,7 @@ export function installBrowserVncWebSocket(server: Server, opts: BrowserVncWsOpt
             rejectUpgrade(socket, 503, 'Runtime starting');
             return;
           }
+          if (!(await canDial())) return;
           desktopHost = await resolveDesktopContainer(taskId, vncPort);
         }
         await requireIdeCheckout(target, expected);

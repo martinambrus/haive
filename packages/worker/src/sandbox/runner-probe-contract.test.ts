@@ -7,7 +7,12 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: Object.assign(vi.fn(), { [promisify.custom]: h.exec }) };
 });
 
-import { probeRunner, requireRunnerPresence, RunnerProbeError } from './runner-probe.js';
+import {
+  findTaskRunner,
+  probeRunner,
+  requireRunnerPresence,
+  RunnerProbeError,
+} from './runner-probe.js';
 const NAME = 'rlp-fixture';
 
 beforeEach(() => {
@@ -90,4 +95,33 @@ describe('runner presence contract', () => {
     expect(await probeRunner('team_a-ide-repo-1234')).toEqual({ state: 'absent' });
     expect(h.exec.mock.calls[0]![1]).toContain('name=^/team_a-ide-repo-1234$');
   });
+});
+
+describe('task runner identity', () => {
+  it('reads the full ID and owner together, including for stopped containers', async () => {
+    const id = 'a'.repeat(64);
+    h.exec.mockResolvedValue({ stdout: `exited|${id}|task\n` });
+    expect(await findTaskRunner(NAME, 'task')).toEqual({ id, running: false });
+    expect(h.exec).toHaveBeenCalledExactlyOnceWith(
+      'docker',
+      [
+        'ps',
+        '-a',
+        '--no-trunc',
+        '--filter',
+        `name=^/${NAME}$`,
+        '--format',
+        '{{.State}}|{{.ID}}|{{.Label "haive.task.id"}}',
+      ],
+      { timeout: 15_000 },
+    );
+  });
+
+  it.each(['running||task', 'running|id|task\nexited|other|task', 'unknown|id|task'])(
+    'rejects malformed identity listings %j',
+    async (stdout) => {
+      h.exec.mockResolvedValue({ stdout });
+      await expect(findTaskRunner(NAME, 'task')).rejects.toBeInstanceOf(RunnerProbeError);
+    },
+  );
 });
