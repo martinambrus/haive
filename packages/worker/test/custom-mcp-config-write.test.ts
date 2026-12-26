@@ -1,7 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { runCodexInventory } from './support/run-codex-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -116,7 +113,7 @@ afterEach(() => {
   clearTaskAuthPreparationState(TASK);
 });
 
-describe.each(['codex', 'gemini'] as const)(
+describe.each(['gemini'] as const)(
   'a run with custom tools, through the real writer of its CLI configuration, for %s',
   (provider) => {
     it('fails when the helper cannot write the configuration, and the retry writes it', async () => {
@@ -134,11 +131,6 @@ describe.each(['codex', 'gemini'] as const)(
       const { files } = await resolve(provider, { ...run, invocationId: 'inv-2' });
       expect(files.map((f) => f.containerPath)).toContain(CUSTOM_MCP_TOKEN_PATH);
       expect(helper.commands).toHaveLength(1);
-      if (provider === 'codex') {
-        expect(helper.commands[0]).toMatch(
-          /flock -x -n -E 93 9.*auth-mirror-XXXXXX.*'mcp' 'add'.*auth-seed-XXXXXX/s,
-        );
-      }
     });
 
     it('lets a run that names no tools go on when the helper fails', async () => {
@@ -150,72 +142,20 @@ describe.each(['codex', 'gemini'] as const)(
   },
 );
 
-// The helper script under a real sh, the sandbox home on a temp dir, a stub codex failing one add.
-describe('a run with custom tools whose mcp add fails, through the real helper script, for codex', () => {
-  let root: string;
-  let exits: Array<number | null>;
-
-  const failAddOf = (name: string): void => {
-    helper.script = (opts) => {
-      const done = spawnSync(
-        'sh',
-        ['-c', opts.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
-        {
-          env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin`, STUB_FAIL: name },
-          encoding: 'utf8',
-        },
-      );
-      exits.push(done.status);
-      return {
-        exitCode: done.status ?? 1,
-        stdout: done.stdout,
-        stderr: done.stderr,
-        durationMs: 1,
-        timedOut: false,
-      };
-    };
-  };
-
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'haive-mcp-config-'));
-    mkdirSync(join(root, 'bin'));
-    mkdirSync(join(root, 'home', '.codex'), { recursive: true });
-    const stubs = {
-      runuser: ['shift 3', 'exec "$@"'],
-      chown: ['exit 0'],
-      codex: [
-        'if [ "$2" = add ]; then',
-        '  for arg in "$@"; do',
-        '    [ "$arg" = "$STUB_FAIL" ] && exit 1',
-        '  done',
-        'fi',
-        'exit 0',
-      ],
-    };
-    for (const [name, lines] of Object.entries(stubs)) {
-      const file = join(root, 'bin', name);
-      writeFileSync(file, `#!/bin/sh\n${lines.join('\n')}\n`);
-      chmodSync(file, 0o755);
-    }
-    exits = [];
+describe('Codex private run delivery', () => {
+  it('fails with the named unwired cause only when the required entry fails', async () => {
+    const { files } = await resolve('codex', run);
+    expect(helper.commands).toHaveLength(0);
+    const failed = runCodexInventory(files, 'haive-custom');
+    expect(failed.status).toBe(98);
+    expect(failed.stderr).toContain('custom-tools-unwired');
+    expect(failed.stderr).toContain('haive-custom');
+    expect(failed.stderr).toContain('native failure');
+    expect(runCodexInventory(files, '').status).toBe(0);
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-  it('fails the run when the add of haive-custom fails, and the retry writes it', async () => {
-    failAddOf('haive-custom');
-    await expect(resolve('codex', run)).rejects.toThrow(NOT_WRITTEN);
-    expect(exits).toEqual([1]);
-
-    failAddOf('');
-    const { files } = await resolve('codex', { ...run, invocationId: 'inv-2' });
-    expect(files.map((f) => f.containerPath)).toContain(CUSTOM_MCP_TOKEN_PATH);
-    expect(exits).toEqual([1, 0]);
-  });
-
-  it('lets a run that names no tools go on when an add fails', async () => {
-    failAddOf('filesystem');
+  it('continues when only an optional entry fails', async () => {
     const { files } = await resolve('codex');
-    expect(files.map((f) => f.containerPath)).not.toContain(CUSTOM_MCP_TOKEN_PATH);
-    expect(exits).toEqual([1]);
+    expect(helper.commands).toHaveLength(0);
+    expect(runCodexInventory(files, 'filesystem').status).toBe(0);
   });
 });

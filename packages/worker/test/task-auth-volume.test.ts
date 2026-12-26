@@ -1976,20 +1976,6 @@ describe('a task copy and the addresses its login was made for', () => {
   });
 });
 
-it('R2.3 coalesces identical Codex MCP preparations with distinct invocation ids', async () => {
-  const taskId = crypto.randomUUID();
-  const runner = makeRunner({ preExistingVolumes: [cliAuthTaskVolumeName(taskId, 'codex', 0)] });
-  const merge = () =>
-    mergeCliMcpIntoTaskVolume(taskId, 'codex', 'image', [], runner, undefined, {
-      taskId,
-      invocationId: crypto.randomUUID(),
-      withLock: async (run) => run(),
-    });
-  await Promise.all([merge(), merge(), merge()]);
-  await merge();
-  expect(runner.runCalls).toHaveLength(1);
-});
-
 it('R2.8 warns once across phases for an unverifiable pre-label copy', async () => {
   const { codexLoginForRun } = await import('../src/sandbox/task-auth-volume.js');
   const taskId = crypto.randomUUID();
@@ -2013,7 +1999,7 @@ it('R2.8 warns once across phases for an unverifiable pre-label copy', async () 
   } as unknown as Database;
   const login = codexLoginForRun(db, provider, taskId, crypto.randomUUID(), runner);
   logged.warn.mockClear();
-  for (const mode of ['mcp', 'refresh', 'mirror'] as const)
+  for (const mode of ['refresh', 'mirror'] as const)
     await login.withLock(async (scope) => expect(scope).toBeUndefined(), mode);
   expect(logged.warn).toHaveBeenCalledOnce();
 });

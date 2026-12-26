@@ -1,14 +1,11 @@
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { runCodexInventory } from './support/run-codex-inventory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { resolveMcpExtraFiles } from '../src/queues/cli-exec/resolvers.js';
 import { clearTaskAuthPreparationState } from '../src/sandbox/task-auth-volume.js';
 import type { DockerRunOpts, DockerRunResult } from '../src/sandbox/docker-runner.js';
-import { SERVER_NAME, TOKEN_PATH, UNWIRED_REASON } from './support/integrations-contract.js';
+import { TOKEN_PATH, UNWIRED_REASON } from './support/integrations-contract.js';
 import {
   INV_1,
   INV_2,
@@ -94,7 +91,7 @@ afterEach(() => {
   clearTaskAuthPreparationState(TASK_ID);
 });
 
-describe.each(['codex', 'gemini'] as const)(
+describe.each(['gemini'] as const)(
   'a stamped run, through the real writer of its CLI configuration, for %s',
   (provider) => {
     it('[W3] fails when the helper cannot write the configuration, and the retry writes it', async () => {
@@ -115,11 +112,6 @@ describe.each(['codex', 'gemini'] as const)(
       const second = await resolve(stampedDatabase(), provider, { ...run, invocationId: INV_2 });
       expect(paths(second.files)).toContain(TOKEN_PATH);
       expect(helper.commands).toHaveLength(1);
-      if (provider === 'codex') {
-        expect(helper.commands[0]).toMatch(
-          /flock -x -n -E 93 9.*auth-mirror-XXXXXX.*'mcp' 'add'.*auth-seed-XXXXXX/s,
-        );
-      }
     });
 
     it('[W3] lets a run with no stamp go on when the helper fails', async () => {
@@ -131,72 +123,20 @@ describe.each(['codex', 'gemini'] as const)(
   },
 );
 
-// The helper script under a real sh, the sandbox home on a temp dir, a stub codex failing one add.
-describe('a stamped run whose mcp add fails, through the real helper script, for codex', () => {
-  let root: string;
-  let exits: Array<number | null>;
-
-  const failAddOf = (name: string): void => {
-    helper.script = (opts) => {
-      const done = spawnSync(
-        'sh',
-        ['-c', opts.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
-        {
-          env: { PATH: `${join(root, 'bin')}:/usr/bin:/bin`, STUB_FAIL: name },
-          encoding: 'utf8',
-        },
-      );
-      exits.push(done.status);
-      return {
-        exitCode: done.status ?? 1,
-        stdout: done.stdout,
-        stderr: done.stderr,
-        durationMs: 1,
-        timedOut: false,
-      };
-    };
-  };
-
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'haive-integrations-mcp-config-'));
-    mkdirSync(join(root, 'bin'));
-    mkdirSync(join(root, 'home', '.codex'), { recursive: true });
-    const stubs = {
-      runuser: ['shift 3', 'exec "$@"'],
-      chown: ['exit 0'],
-      codex: [
-        'if [ "$2" = add ]; then',
-        '  for arg in "$@"; do',
-        '    [ "$arg" = "$STUB_FAIL" ] && exit 1',
-        '  done',
-        'fi',
-        'exit 0',
-      ],
-    };
-    for (const [name, lines] of Object.entries(stubs)) {
-      const file = join(root, 'bin', name);
-      writeFileSync(file, `#!/bin/sh\n${lines.join('\n')}\n`);
-      chmodSync(file, 0o755);
-    }
-    exits = [];
+describe('Codex private run delivery', () => {
+  it('fails with the named unwired cause only when the required entry fails', async () => {
+    const { files } = await resolve(stampedDatabase(), 'codex', run);
+    expect(helper.commands).toHaveLength(0);
+    const failed = runCodexInventory(files, 'haive-integrations');
+    expect(failed.status).toBe(98);
+    expect(failed.stderr).toContain('integrations-unwired');
+    expect(failed.stderr).toContain('haive-integrations');
+    expect(failed.stderr).toContain('native failure');
+    expect(runCodexInventory(files, '').status).toBe(0);
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-  it('[W3] fails the run when the add of haive-integrations fails, and the retry writes it', async () => {
-    failAddOf(SERVER_NAME);
-    await failure(resolve(stampedDatabase(), 'codex', run));
-    expect(exits).toEqual([1]);
-
-    failAddOf('');
-    const { files } = await resolve(stampedDatabase(), 'codex', { ...run, invocationId: INV_2 });
-    expect(paths(files)).toContain(TOKEN_PATH);
-    expect(exits).toEqual([1, 0]);
-  });
-
-  it('[W3] lets a run with no stamp go on when an add fails', async () => {
-    failAddOf('filesystem');
+  it('continues when only an optional entry fails', async () => {
     const { files } = await resolve(stampedDatabase(null), 'codex', run);
-    expect(paths(files)).not.toContain(TOKEN_PATH);
-    expect(exits).toEqual([1]);
+    expect(helper.commands).toHaveLength(0);
+    expect(runCodexInventory(files, 'filesystem').status).toBe(0);
   });
 });

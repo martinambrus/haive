@@ -243,7 +243,6 @@ async function clearVolumeBackedMcp(
   taskId: string,
   providerName: CliProviderName,
   sandboxImage: string | null,
-  login?: ReturnType<typeof codexLoginForRun>,
 ): Promise<void> {
   const config = buildMcpConfigForCli(providerName, [], SANDBOX_USER_HOME, {}, true);
   if (!config) return; // amp wires no MCP at all, so there is nothing to clear
@@ -254,17 +253,7 @@ async function clearVolumeBackedMcp(
       await mergeGeminiMcpIntoSettings(taskId, {}, undefined, { clear: true });
       return;
     case 'cli-merge':
-      if (login)
-        await mergeCliMcpIntoTaskVolume(
-          taskId,
-          providerName,
-          sandboxImage,
-          [],
-          undefined,
-          undefined,
-          login,
-        );
-      else await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
+      await mergeCliMcpIntoTaskVolume(taskId, providerName, sandboxImage, []);
       return;
     case 'volume-write':
       await writeMcpFileIntoTaskVolume(taskId, providerName, config.path, config.content);
@@ -425,13 +414,9 @@ export async function resolveMcpExtraFiles(
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<McpResolution> {
   const empty: McpResolution = { files: [], extraArgs: [] };
-  const login =
-    providerName === 'codex' && selectedProvider && run?.invocationId
-      ? codexLoginForRun(db, selectedProvider, taskId, run.invocationId, runner)
-      : undefined;
   if (profile === 'none') {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
-    await clearVolumeBackedMcp(taskId, providerName, sandboxImage, login);
+    await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
     return empty;
   }
   const ragOnly = profile === 'rag_only' || workspaceKind === 'snapshot';
@@ -682,7 +667,6 @@ export async function resolveMcpExtraFiles(
         resolveStdioMcpServers(servers, userServers),
         undefined,
         diagnostics,
-        login,
       );
       const failed = merged ? [] : diagnostics.failedNames;
       requireWritten(

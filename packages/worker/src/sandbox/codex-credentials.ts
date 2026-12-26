@@ -39,7 +39,7 @@ export interface CodexLogin {
   sequence?: { timeoutMs: number; runner?: DockerRunner };
   withLock<T>(
     run: (scope?: CodexScope) => Promise<T>,
-    mode: 'check' | 'refresh' | 'mirror' | 'mcp',
+    mode: 'check' | 'refresh' | 'mirror',
     signal?: AbortSignal,
   ): Promise<T>;
 }
@@ -476,7 +476,7 @@ fi
 }
 
 export function codexCredentialScript(
-  mode: 'ensure' | 'mirror' | 'refresh' | 'check' | 'reserve' | 'mcp',
+  mode: 'ensure' | 'mirror' | 'refresh' | 'check' | 'reserve',
   root = '/auth',
   timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
   claim = '',
@@ -504,9 +504,9 @@ export function codexCredentialScript(
     'exec 2>/dev/null\n' +
     lock +
     (scope && mode !== 'check' ? reconcile : '') +
-    credentialDecision(mode === 'check' || mode === 'mcp', timeoutMs, claim, command, scope) +
+    credentialDecision(mode === 'check', timeoutMs, claim, command, scope) +
     `printf '%s' "$verdict"\n`;
-  if (mode === 'check' || mode === 'reserve' || mode === 'mcp') return decision;
+  if (mode === 'check' || mode === 'reserve') return decision;
   return (
     decision +
     `case "$verdict" in
@@ -699,38 +699,6 @@ export async function codexLoginWait(
   }
 }
 
-// Reserve a distinct result for a best-effort MCP failure. Any other nonzero
-// status (including a failed copy, lock or Docker launch) must block dispatch.
-export const CODEX_MCP_FAILED = 1;
-export const CODEX_RESEED_FAILED = 92;
-
-export function lockedCodexMcpScript(root: string, commands: string): string {
-  // Subshells keep the mirror's early exits, the MCP exit status and each
-  // temp-file trap local. The parent holds fd 9 until the reseed finishes.
-  return (
-    // A shell or copy error can itself exit 1. Only a completed credential
-    // carry may return that status to the existing MCP diagnostics path.
-    "trap 'exit 91' EXIT\n" +
-    lockCredentials(root) +
-    mirrorTask +
-    `
-trap - EXIT
-set +e
-(
-${commands}
-)
-mcp_status=$?
-(
-set -e
-regular_or_absent "$root/auth.json" || exit 91
-${seed}
-)
-[ "$?" = 0 ] || exit ${CODEX_RESEED_FAILED}
-[ "$mcp_status" = 0 ] || exit ${CODEX_MCP_FAILED}
-`
-  );
-}
-
 // The advisory guard pins both volumes at create. Only trusted, offline
 // core helpers reconcile, claim and publish. The worker's login lock spans
 // those helpers and the task-only command, which holds fd 9 throughout.
@@ -739,7 +707,7 @@ async function coreCredentials(
   volume: string,
   scope: CodexScope,
   owner: Owner,
-  mode: 'reserve' | 'mcp' | 'mirror',
+  mode: 'reserve' | 'mirror',
   claim: string,
   timeoutMs?: number,
 ) {
@@ -790,30 +758,6 @@ function checkCredentialResult(result: DockerRunResult) {
     if (seconds > 60 && seconds <= 300) throw new CodexLoginBusyError((seconds - 60) * 1000);
   }
   if (result.exitCode !== 0) throw new Error('Codex credential refresh failed');
-}
-
-export async function withCodexMcpLogin<T>(
-  login: CodexLogin,
-  volume: string,
-  runner: DockerRunner,
-  execute: () => Promise<T>,
-) {
-  return login.withLock(async (scope) => {
-    if (!scope) return execute();
-    const claim = login.invocationId;
-    heldClaims.add(claim);
-    try {
-      await coreCredentials(runner, volume, scope, login, 'mcp', claim, 0);
-      // An add which reports failure can still have consumed the token.
-      try {
-        return await execute();
-      } finally {
-        await coreCredentials(runner, volume, scope, login, 'mirror', claim);
-      }
-    } finally {
-      heldClaims.delete(claim);
-    }
-  }, 'mcp');
 }
 
 export async function refreshCodexCredentials(

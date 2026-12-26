@@ -6,10 +6,6 @@ import {
   type CodexScope,
   CODEX_LOGIN_BUSY,
   CodexLoginBusyError,
-  CODEX_MCP_FAILED,
-  CODEX_RESEED_FAILED,
-  lockedCodexMcpScript,
-  withCodexMcpLogin,
   ensureCodexCredentials,
   mirrorCodexCredentials,
 } from './codex-credentials.js';
@@ -1831,7 +1827,6 @@ export async function mergeCliMcpIntoTaskVolume(
   servers: McpServerSpec[],
   runner: DockerRunner = defaultDockerRunner,
   diagnostics?: CliMcpMergeDiagnostics,
-  login?: CodexLogin,
 ): Promise<boolean> {
   // The surface is the same for siblings of one fan-out. Include it in the key
   // so only byte-equivalent preparations coalesce or skip; a genuinely different
@@ -1843,10 +1838,9 @@ export async function mergeCliMcpIntoTaskVolume(
     cliMcpMergeRuns,
     scope,
     surfaceKey,
-    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner, login),
+    () => mergeCliMcpIntoTaskVolumeUnlocked(taskId, providerName, image, servers, runner),
     success,
     (result) => result.applied,
-    !!login,
   );
   if (diagnostics) diagnostics.failedNames = result.failedNames;
   return result.applied;
@@ -1858,8 +1852,9 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   image: string | null,
   servers: McpServerSpec[],
   runner: DockerRunner,
-  login?: CodexLogin,
 ): Promise<CliMcpMergeResult> {
+  if (providerName === 'codex')
+    throw new Error('Codex MCP must be delivered in its private run home');
   const meta = getCliProviderMetadata(providerName);
   // Index 0 is the CLI's own home dir for both cli-merge providers (`~/.grok`, `~/.codex`).
   const authPath = meta.authConfigPaths[0];
@@ -1894,7 +1889,6 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   // it can open. Only the repair and the marker write need root.
   const runCli = asSandboxUser(`env HOME=${shellQuote(SANDBOX_USER_HOME)} ${exec}`);
 
-  const codex = providerName === 'codex';
   const script = [
     'set -u',
     SANDBOX_USER_PREFIX_INIT,
@@ -1913,7 +1907,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     ...servers.map((server) => {
       const argv = buildMcpAddArgv(providerName, server).map(shellQuote).join(' ');
       const failure = shellQuote(`${MCP_ADD_FAILED_PREFIX}${server.name}${MCP_ADD_FAILED_SUFFIX}`);
-      return `${runCli} ${argv} >/dev/null${codex ? ' 2>&1' : ''} || { echo ${failure} >&2; add_failed=1; }`;
+      return `${runCli} ${argv} >/dev/null || { echo ${failure} >&2; add_failed=1; }`;
     }),
     // Written by the root shell (the redirection is the shell's, not the CLI's) and owned
     // back by the trailing repair. Nothing but this module reads it, so the sub-second
@@ -1926,32 +1920,14 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
-  // MCP commands can rotate root auth.json even when an add fails. Reseed before any
-  // agent is allowed to start, and fail preparation if that carry cannot complete.
-  const execute = () =>
-    runner.run({
-      image,
-      cmd: ['sh', '-c', codex && !login?.apiKey ? lockedCodexMcpScript(home, script) : script],
-      mounts: [{ source: taskVol, target: home, readOnly: false }],
-      labels: codex ? codexHelperLabels(login) : undefined,
-      entrypoint: '',
-      user: 'root',
-      timeoutMs: HELPER_TIMEOUT_MS,
-    });
-  const result = await (login ? withCodexMcpLogin(login, taskVol, runner, execute) : execute());
-  if (
-    codex &&
-    (result.timedOut || (result.exitCode !== 0 && result.exitCode !== CODEX_MCP_FAILED))
-  ) {
-    if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut)
-      throw new CodexLoginBusyError(
-        undefined,
-        result.stdout.startsWith('wait ') ? 'renewal' : 'checking',
-      );
-    if (result.exitCode === CODEX_RESEED_FAILED)
-      throw new Error('Codex credential directory preparation failed after MCP');
-    throw new Error('Codex credential mirror failed or MCP preparation was interrupted');
-  }
+  const result = await runner.run({
+    image,
+    cmd: ['sh', '-c', script],
+    mounts: [{ source: taskVol, target: home, readOnly: false }],
+    entrypoint: '',
+    user: 'root',
+    timeoutMs: HELPER_TIMEOUT_MS,
+  });
   if (result.exitCode !== 0) {
     const failedNames = result.stderr
       .split('\n')
