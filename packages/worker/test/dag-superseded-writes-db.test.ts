@@ -17,6 +17,10 @@ import { logger } from '@haive/shared';
 import { resolveDagPhase } from '../src/step-engine/dag-executor.js';
 import { captureFixBaseline } from '../src/step-engine/git-merge.js';
 import { runFencedPass, StepSupersededError } from '../src/step-engine/step-ownership.js';
+import {
+  OUTPUT_TRUNCATION_HEADLINE,
+  PROVIDER_FATAL_HEADLINES,
+} from '../src/queues/cli-exec/failure-class.js';
 import type { StepContext, StepDefinition } from '../src/step-engine/step-definition.js';
 import type { AdvanceStepParams } from '../src/step-engine/step-runner.js';
 import { dagExecuteStep } from '../src/step-engine/steps/workflow/06c-dag-execute.js';
@@ -26,6 +30,7 @@ const h = vi.hoisted(() => ({
   whileOpeningMerge: undefined as undefined | (() => Promise<unknown>),
   whileSettlingFixer: undefined as undefined | (() => Promise<unknown>),
   whileCommittingMerge: undefined as undefined | (() => Promise<unknown>),
+  whileDispatching: undefined as undefined | (() => Promise<unknown>),
   beforeGit: undefined as undefined | ((args: string[]) => Promise<unknown>),
   /** Answers openMerge in git's place, as when an earlier branch already carried this one in. */
   openedMerged: false,
@@ -48,10 +53,12 @@ vi.mock('../src/orchestrator/dispatcher.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/orchestrator/dispatcher.js')>();
   return {
     ...real,
-    resolveTaskDispatch: async (...args: Parameters<typeof real.resolveTaskDispatch>) =>
-      h.dispatches
+    resolveTaskDispatch: async (...args: Parameters<typeof real.resolveTaskDispatch>) => {
+      await h.whileDispatching?.();
+      return h.dispatches
         ? ({ mode: 'cli', providerId: null, invocation: { kind: 'cli', spec: {} } } as never)
-        : real.resolveTaskDispatch(...args),
+        : real.resolveTaskDispatch(...args);
+    },
   };
 });
 
@@ -105,6 +112,13 @@ const backendPid = async (tx: DbTx) => {
   const [me] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
   return me!.pid;
 };
+
+interface PassOver {
+  epoch?: number;
+  stepDef?: StepDefinition;
+  enqueue?: () => unknown;
+  db?: Database;
+}
 
 /** Runs `run` once, before the first `git worktree <sub>` the pass makes. */
 const onWorktreeGit = (sub: string, run: () => Promise<unknown>) => {
@@ -201,6 +215,7 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     h.whileOpeningMerge = undefined;
     h.whileSettlingFixer = undefined;
     h.whileCommittingMerge = undefined;
+    h.whileDispatching = undefined;
     h.beforeGit = undefined;
     h.openedMerged = false;
     h.dispatches = false;
@@ -284,14 +299,13 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
       .at(0)!;
 
   /** One advance of the DAG step, as a pass picked up at `epoch` runs it. */
-  const pass = async (
-    over: { epoch?: number; stepDef?: StepDefinition; enqueue?: () => unknown } = {},
-  ) => {
+  const pass = async (over: PassOver = {}) => {
     const current = await stepNow();
+    const passDb = over.db ?? db;
     const epoch = over.epoch ?? EPOCH;
     const stepDef = over.stepDef ?? dagExecuteStep;
     const params: AdvanceStepParams = {
-      db,
+      db: passDb,
       taskId,
       userId,
       repoPath,
@@ -316,13 +330,15 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
       sandboxWorkdir: repoPath,
       cliProviderId: null,
       round: 0,
-      db,
+      db: passDb,
       logger: logger.child({ module: 'dag-superseded-writes-test' }),
       signal: controller.signal,
       throwIfCancelled: () => undefined,
       async emitProgress() {},
     };
-    return runFencedPass(taskId, epoch, () => resolveDagPhase(db, stepDef, current, ctx, params));
+    return runFencedPass(taskId, epoch, () =>
+      resolveDagPhase(passDb, stepDef, current, ctx, params),
+    );
   };
 
   const planNow = async () =>
@@ -358,6 +374,76 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     await takeOver(tx);
   };
   const retried = () => peer.transaction(resetStepRow);
+  /** A Retry with its DAG half, as the API and the worker reset both run it. */
+  const retriedWithDag = () =>
+    peer.transaction((tx) => resetStepRow(tx, () => resetDagCurrentLevelForRetry(tx, taskId)));
+
+  /** The pass's database, running `run` once, after its first read that `matches` accepts. */
+  const afterRead = (
+    matches: (table: object, columns: object | undefined) => boolean,
+    run: () => Promise<unknown>,
+  ): Database => {
+    let done = false;
+    const tap = <Q extends object>(query: Q): Q =>
+      new Proxy(query, {
+        get(target, key) {
+          const value = Reflect.get(target, key) as unknown;
+          if (typeof value !== 'function') return value;
+          if (key === 'then')
+            return (ok: (rows: unknown) => unknown, no: (err: unknown) => unknown) =>
+              (target as unknown as PromiseLike<unknown>).then(async (rows) => {
+                await run();
+                return ok(rows);
+              }, no);
+          return (...args: unknown[]) => tap(value.apply(target, args) as Q);
+        },
+      });
+    return new Proxy(db, {
+      get(target, key) {
+        const value = Reflect.get(target, key) as unknown;
+        if (key !== 'select') return value;
+        return (columns?: object) => {
+          const builder = (value as (columns?: object) => { from: (t: object) => object }).call(
+            target,
+            columns,
+          );
+          return {
+            from: (table: object) => {
+              const query = builder.from(table);
+              if (done || !matches(table, columns)) return query;
+              done = true;
+              return tap(query);
+            },
+          };
+        };
+      },
+    });
+  };
+
+  /** The pass's database, running `run` once, after its first transaction that leaves agent run
+   *  `id` read. */
+  const onceRead = (id: string, run: () => Promise<unknown>): Database => {
+    let done = false;
+    return new Proxy(db, {
+      get(target, key) {
+        const value = Reflect.get(target, key) as unknown;
+        if (key !== 'transaction') return value;
+        return async (...args: unknown[]) => {
+          const result = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          if (done) return result;
+          const [row] = await db
+            .select()
+            .from(schema.dagAgentRuns)
+            .where(eq(schema.dagAgentRuns.id, id));
+          if (row!.consumedAt) {
+            done = true;
+            await run();
+          }
+          return result;
+        };
+      },
+    });
+  };
 
   /** A session holding what `lock` locks, until released. */
   const holding = async (lock: (tx: DbTx) => Promise<unknown>) => {
@@ -622,39 +708,94 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     });
   });
 
+  describe('a failed issue of a pass a Retry overtook', () => {
+    beforeEach(async () => {
+      await setPlan({ reviewEnabled: true });
+      await setIssue('ISSUE-001', { resolution: 'approved' });
+      await setIssue('ISSUE-002', { outcome: 'failed_unrecoverable', mergeStatus: null });
+    });
+
+    it('is not marked unrecoverable once the Retry reopened it', async () => {
+      h.dispatches = true;
+      // The pass reads the level's issues second; the Retry lands after that read.
+      let reads = 0;
+      const stale = afterRead(
+        (table, columns) => table === schema.taskDagIssues && !columns && ++reads === 2,
+        retriedWithDag,
+      );
+      await expect.soft(pass({ db: stale })).rejects.toBeInstanceOf(StepSupersededError);
+      expect(await issueNow('ISSUE-002')).toMatchObject({ outcome: 'pending', resolution: null });
+    });
+  });
+
   /** record-and-continue: ISSUE-002's coder failed, the level merges without it and is closed. */
   describe('the checkpoint of a level', () => {
+    const partial = () => path.join(issuePath('ISSUE-002'), 'partial.txt');
+
     beforeEach(async () => {
       await setIssue('ISSUE-002', {
         outcome: 'failed_unrecoverable',
         mergeStatus: null,
         errorMessage: 'the coder gave up',
       });
+      await writeFile(partial(), 'the coder got this far\n');
     });
 
-    it('does not close a level a Retry reopened, so its failed issue runs again', async () => {
-      // The Retry lands while the pass removes the level's worktrees.
-      onWorktreeGit('remove', () =>
-        peer.transaction((tx) => resetStepRow(tx, () => resetDagCurrentLevelForRetry(tx, taskId))),
+    it('does not close a level a Retry reopened, nor remove the worktree it reuses', async () => {
+      // The Retry lands after the merge, as the pass totals the debt before closing the level.
+      const stale = afterRead(
+        (table, columns) => table === schema.taskDagIssues && !!columns && 'debtItems' in columns,
+        retriedWithDag,
       );
-      await expect.soft(pass({ stepDef: recordStep })).rejects.toBeInstanceOf(StepSupersededError);
+      await expect
+        .soft(pass({ stepDef: recordStep, db: stale }))
+        .rejects.toBeInstanceOf(StepSupersededError);
       expect.soft(await levelNow()).toMatchObject({ phase: 'pending', checkpointedAt: null });
       expect.soft(await planNow()).toMatchObject({ debtAggregate: {} });
+      expect.soft(existsSync(partial())).toBe(true);
 
-      // The pass the Retry starts sends the coder again, into a worktree that is there.
+      // The pass the Retry starts sends the coder again, into the worktree with its edits.
       await db
         .update(schema.taskSteps)
         .set({ status: 'running' })
         .where(eq(schema.taskSteps.id, stepRowId));
       h.dispatches = true;
       const present: boolean[] = [];
-      const enqueue = () =>
-        present.push(existsSync(path.join(issuePath('ISSUE-002'), 'README.md')));
+      const enqueue = () => present.push(existsSync(partial()));
       await expect
         .soft(pass({ epoch: EPOCH + 1, stepDef: recordStep, enqueue }))
         .resolves.toMatchObject({ resolved: false, result: { status: 'waiting_cli' } });
       expect.soft(present).toEqual([true]);
       expect.soft(await issueNow('ISSUE-002')).toMatchObject({ outcome: 'running' });
+    });
+
+    it('removes worktrees only once the level is closed, so no Retry can reopen them', async () => {
+      // The Retry lands as the pass removes the first worktree.
+      onWorktreeGit('remove', retriedWithDag);
+      await expect.soft(pass({ stepDef: recordStep })).resolves.toMatchObject({ resolved: true });
+      expect.soft(await levelNow()).toMatchObject({ phase: 'checkpointed' });
+      expect.soft(await issueNow('ISSUE-002')).toMatchObject({ outcome: 'failed_unrecoverable' });
+    });
+
+    it('removes the worktrees a pass left when it died after closing the level', async () => {
+      await setLevel({ phase: 'checkpointed', checkpointedAt: new Date() });
+      await expect(pass()).resolves.toMatchObject({ resolved: true });
+      expect(KEYS.map((key) => existsSync(issuePath(key)))).toEqual([false, false]);
+    });
+
+    it('recreates the worktree of a reopened issue that is gone before its coder runs', async () => {
+      await setIssue('ISSUE-002', { outcome: 'pending', errorMessage: null });
+      await setLevel({ phase: 'worktrees_ready' });
+      await rm(issuePath('ISSUE-002'), { recursive: true, force: true });
+      h.dispatches = true;
+      const present: boolean[] = [];
+      const enqueue = () =>
+        present.push(existsSync(path.join(issuePath('ISSUE-002'), 'README.md')));
+      await expect(pass({ stepDef: recordStep, enqueue })).resolves.toMatchObject({
+        resolved: false,
+        result: { status: 'waiting_cli' },
+      });
+      expect(present).toEqual([true]);
     });
   });
 
@@ -749,6 +890,281 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
           '```json\n{"action":"CONTINUE","reasoning":"r","skip_downstream":[],"new_levels":[]}\n```',
       });
       expect((await retryWhileWriting(planRow)).retried).toBe(false);
+    });
+
+    const issueRowOf = (key: string) => (tx: DbTx) =>
+      tx
+        .select()
+        .from(schema.taskDagIssues)
+        .where(and(eq(schema.taskDagIssues.taskId, taskId), eq(schema.taskDagIssues.issueKey, key)))
+        .for('update');
+    const heldUntilWritten = async (lock: (tx: DbTx) => Promise<unknown>) =>
+      expect((await retryWhileWriting(lock)).retried).toBe(false);
+
+    /** A finished run of the DAG step, ending on `reply`. */
+    const ran = async (
+      reply: object | null,
+      patch: Partial<typeof schema.cliInvocations.$inferInsert> = {},
+    ) => {
+      const [run] = await db
+        .insert(schema.cliInvocations)
+        .values({
+          taskId,
+          taskStepId: stepRowId,
+          mode: 'dag_parallel',
+          prompt: 'work',
+          exitCode: 0,
+          startedAt: new Date(),
+          endedAt: new Date(),
+          rawOutput: reply ? `\`\`\`json\n${JSON.stringify(reply)}\n\`\`\`` : null,
+          ...patch,
+        })
+        .returning();
+      return run!.id;
+    };
+    const agentRun = async (
+      role: 'reviewer' | 'coder' | 'issue_advisor',
+      cliInvocationId: string,
+      patch: Partial<typeof schema.dagAgentRuns.$inferInsert> = {},
+    ) => {
+      const [run] = await db
+        .insert(schema.dagAgentRuns)
+        .values({
+          dagIssueId: (await issueNow('ISSUE-002')).id,
+          taskId,
+          role,
+          iteration: 0,
+          status: 'running',
+          cliInvocationId,
+          startedAt: new Date(),
+          ...patch,
+        })
+        .returning();
+      return run!.id;
+    };
+    const rowOfRun = (id: string) => (tx: DbTx) =>
+      tx.select().from(schema.dagAgentRuns).where(eq(schema.dagAgentRuns.id, id)).for('update');
+
+    /** ISSUE-001 is merged and approved; ISSUE-002 is `state` with review on. */
+    const underReview = async (state: Partial<typeof schema.taskDagIssues.$inferInsert>) => {
+      await setPlan({ reviewEnabled: true });
+      await setIssue('ISSUE-001', { resolution: 'approved' });
+      await setIssue('ISSUE-002', { mergeStatus: null, ...state });
+      h.dispatches = true;
+    };
+    const verdict = (over: object) => ({
+      verdict: 'approve',
+      criteria_results: [],
+      issues: [],
+      ...over,
+    });
+    const reviewed = async (reply: object | null, patch = {}) => {
+      await underReview({ outcome: 'completed' });
+      return agentRun('reviewer', await ran(reply, patch));
+    };
+
+    it('that marks a reviewer run read', async () => {
+      await heldUntilWritten(rowOfRun(await reviewed(verdict({}))));
+    });
+
+    it('that records a review verdict', async () => {
+      await reviewed(verdict({}));
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that accepts a cosmetic review with debt', async () => {
+      await reviewed(
+        verdict({
+          verdict: 'fix_required',
+          criteria_results: [{ criterion: 'c', passed: true }],
+          issues: [{ severity: 'low', description: 'd' }],
+        }),
+      );
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that counts a fix round', async () => {
+      await reviewed(
+        verdict({
+          verdict: 'fix_required',
+          criteria_results: [{ criterion: 'c', passed: false }],
+          issues: [{ severity: 'high', description: 'd' }],
+        }),
+      );
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that charges a killed reviewer', async () => {
+      await reviewed(null, { exitCode: 137 });
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that charges a stalled review', async () => {
+      await underReview({ outcome: 'completed' });
+      await agentRun('reviewer', await ran(verdict({})), { consumedAt: new Date() });
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that records an advisor decision', async () => {
+      await underReview({
+        outcome: 'failed_unrecoverable',
+        resolution: 'failed_unrecoverable',
+        filesModified: ['a.ts'],
+      });
+      await agentRun('issue_advisor', await ran({ action: 'ACCEPT_WITH_DEBT', reasoning: 'r' }));
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that escalates an issue out of advisor attempts', async () => {
+      await underReview({
+        outcome: 'failed_unrecoverable',
+        resolution: 'failed_unrecoverable',
+        advisorInvocations: 2,
+      });
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that fails an issue no provider takes', async () => {
+      await setIssue('ISSUE-002', { outcome: 'pending', mergeStatus: null });
+      await setLevel({ phase: 'worktrees_ready' });
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that re-queues a killed coder', async () => {
+      h.dispatches = true;
+      const cliInvocationId = await ran(null, { exitCode: 137 });
+      await setIssue('ISSUE-002', { outcome: 'running', mergeStatus: null, cliInvocationId });
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    it('that records a coder result', async () => {
+      h.dispatches = true;
+      const cliInvocationId = await ran({ issue_id: 'ISSUE-002', outcome: 'completed' });
+      await setIssue('ISSUE-002', { outcome: 'running', mergeStatus: null, cliInvocationId });
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
+    });
+
+    const refusedRun = {
+      exitCode: 1,
+      errorMessage: `${PROVIDER_FATAL_HEADLINES.content_filter}: refused`,
+    };
+    const fixRound = verdict({
+      verdict: 'fix_required',
+      criteria_results: [{ criterion: 'c', passed: false }],
+      issues: [{ severity: 'high', description: 'd' }],
+    });
+    /** A run read and the resolution it decides, one write: a pass refused at the issue row has not
+     *  marked the run read either, so the next pass reads it again. */
+    it.each([
+      { name: 'an approval', reply: verdict({}) },
+      {
+        name: 'a cosmetic verdict',
+        reply: verdict({
+          verdict: 'fix_required',
+          criteria_results: [{ criterion: 'c', passed: true }],
+          issues: [{ severity: 'low', description: 'd' }],
+        }),
+      },
+      { name: 'a review that is stuck', reply: fixRound, issue: { stuckCount: 2 } },
+      { name: 'a review out of rounds', reply: fixRound, issue: { innerIteration: 4 } },
+      { name: 'a fix round', reply: fixRound },
+      { name: 'a fix round no provider takes', reply: fixRound, dispatches: false },
+      { name: 'a reviewer with no verdict', reply: null },
+      { name: 'a refused reviewer', reply: null, run: refusedRun },
+      {
+        name: 'a fix coder cut off twice',
+        role: 'coder' as const,
+        reply: null,
+        run: { exitCode: 1, errorMessage: OUTPUT_TRUNCATION_HEADLINE, truncationRetry: true },
+      },
+      {
+        name: 'a fix coder that never ran and no provider takes',
+        role: 'coder' as const,
+        reply: null,
+        run: { supersededAt: new Date() },
+        dispatches: false,
+      },
+      {
+        name: 'a refused advisor',
+        role: 'issue_advisor' as const,
+        reply: null,
+        run: refusedRun,
+        issue: {
+          outcome: 'failed_unrecoverable' as const,
+          resolution: 'failed_unrecoverable' as const,
+        },
+        stepDef: recordStep,
+      },
+    ])('keeps a run unread until what it decides is written: $name', async (c) => {
+      await underReview({ outcome: 'completed', ...c.issue });
+      h.dispatches = c.dispatches ?? true;
+      const id = await agentRun(c.role ?? 'reviewer', await ran(c.reply, c.run));
+      const row = await holding(issueRowOf('ISSUE-002'));
+      const running = settled(pass({ stepDef: c.stepDef }));
+      try {
+        expect(await waitedOn(row.pid, running)).toBe(true);
+        const [run] = await db
+          .select()
+          .from(schema.dagAgentRuns)
+          .where(eq(schema.dagAgentRuns.id, id));
+        expect(run!.consumedAt).toBeNull();
+      } finally {
+        await row.release();
+        await running;
+      }
+    });
+
+    /** The worker picks the reset step up again. */
+    const pickedUp = () =>
+      peer
+        .update(schema.taskSteps)
+        .set({ status: 'running' })
+        .where(eq(schema.taskSteps.id, stepRowId));
+
+    /** However far the overtaken pass got, the next one sends the fix coder and no second reviewer. */
+    it.each([
+      { action: 'Stop', moment: 'once the run is marked read' },
+      { action: 'Retry', moment: 'once the run is marked read' },
+      { action: 'Stop', moment: 'while the fix coder is dispatched' },
+      { action: 'Retry', moment: 'while the fix coder is dispatched' },
+    ])('still sends the fix coder when a $action lands $moment', async ({ action, moment }) => {
+      const id = await reviewed(fixRound);
+      const overtake = async () => {
+        h.whileDispatching = undefined;
+        if (action === 'Stop') return stopThenRetryAi();
+        await retriedWithDag();
+        await pickedUp();
+      };
+      const marked = moment === 'once the run is marked read';
+      if (!marked) h.whileDispatching = overtake;
+      await settled(pass(marked ? { db: onceRead(id, overtake) } : {}));
+      await pass({ epoch: EPOCH + 1 });
+
+      const issue = await issueNow('ISSUE-002');
+      expect(issue).toMatchObject({
+        reviewStatus: 'fix_required',
+        innerIteration: 1,
+        reviewInfraRetries: 0,
+        resolution: null,
+      });
+      const runs = await db
+        .select()
+        .from(schema.dagAgentRuns)
+        .where(eq(schema.dagAgentRuns.dagIssueId, issue.id))
+        .orderBy(schema.dagAgentRuns.createdAt);
+      expect(runs.filter((run) => run.role === 'reviewer')).toHaveLength(1);
+      expect(runs.at(-1)).toMatchObject({ role: 'coder', consumedAt: null });
+      const sent = await db.query.cliInvocations.findFirst({
+        where: eq(schema.cliInvocations.id, runs.at(-1)!.cliInvocationId!),
+      });
+      expect(sent).toMatchObject({ supersededAt: null, endedAt: null });
+    });
+
+    it('that fails a fix coder no provider takes back', async () => {
+      const cliInvocationId = await ran(null, { exitCode: 137 });
+      await setIssue('ISSUE-002', { outcome: 'running', mergeStatus: null, cliInvocationId });
+      await agentRun('coder', cliInvocationId);
+      await heldUntilWritten(issueRowOf('ISSUE-002'));
     });
   });
 });

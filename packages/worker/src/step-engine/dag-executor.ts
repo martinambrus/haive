@@ -211,16 +211,32 @@ async function setStepStatus(
 
 /** A DAG write the pass commits only while it still owns its step. The step row is locked before any
  *  DAG row, the order every DAG writer keeps (worker-restarts.md). */
-async function ownedDagWrite(
-  db: Database,
+async function ownedDagWrite<T>(
+  db: ClaimDb,
   stepRowId: string,
-  write: (tx: Parameters<Parameters<Database['transaction']>[0]>[0]) => Promise<unknown>,
-): Promise<void> {
-  await db.transaction(async (tx) => {
+  write: (tx: Parameters<Parameters<Database['transaction']>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
     await assertOwnsStep(tx, stepRowId);
-    await write(tx);
+    return write(tx);
   });
 }
+
+/** One issue's update as an owned DAG write: a superseded pass cannot touch an issue a Retry
+ *  reopened. */
+async function ownedIssueWrite(
+  db: ClaimDb,
+  stepRowId: string,
+  issueId: string,
+  patch: Partial<typeof schema.taskDagIssues.$inferInsert>,
+): Promise<void> {
+  await ownedDagWrite(db, stepRowId, (tx) =>
+    tx.update(schema.taskDagIssues).set(patch).where(eq(schema.taskDagIssues.id, issueId)),
+  );
+}
+
+/** The pass an issue write belongs to: its database and its step row. */
+type OwnedPass = { db: ClaimDb; current: { id: string } };
 
 interface IntegrationWorktree {
   /** Worker-absolute path to the task's feature-branch worktree (merge target). */
@@ -1628,23 +1644,20 @@ async function spawnReviewAgent(
 }
 
 async function setResolution(
-  db: ClaimDb,
+  pass: OwnedPass,
   issue: DagIssueRow,
   resolution: 'approved' | 'failed_unrecoverable',
   errorMessage?: string,
   round?: { stuckCount: number; innerIteration: number; reviewerVerdict: ReviewerOutput },
 ): Promise<void> {
-  await db
-    .update(schema.taskDagIssues)
-    .set({
-      ...round,
-      resolution,
-      reviewStatus: resolution,
-      errorMessage: errorMessage ?? issue.errorMessage,
-      endedAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.taskDagIssues.id, issue.id));
+  await ownedIssueWrite(pass.db, pass.current.id, issue.id, {
+    ...round,
+    resolution,
+    reviewStatus: resolution,
+    errorMessage: errorMessage ?? issue.errorMessage,
+    endedAt: new Date(),
+    updatedAt: new Date(),
+  });
 }
 
 /** The findings withheld in any round, the earlier ones first, each identity once. */
@@ -1662,24 +1675,21 @@ function unionWithheld(
 }
 
 async function acceptWithDebt(
-  db: Database,
+  pass: OwnedPass,
   issue: DagIssueRow,
   reviewIssues: unknown[],
   round?: { stuckCount: number; innerIteration: number; reviewerVerdict?: ReviewerOutput },
 ): Promise<void> {
   const existing = (issue.debtItems ?? []) as unknown[];
-  await db
-    .update(schema.taskDagIssues)
-    .set({
-      debtItems: [...existing, ...reviewIssues],
-      outcome: 'completed_with_debt',
-      resolution: 'completed_with_debt',
-      reviewStatus: 'completed_with_debt',
-      ...round,
-      endedAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.taskDagIssues.id, issue.id));
+  await ownedIssueWrite(pass.db, pass.current.id, issue.id, {
+    debtItems: [...existing, ...reviewIssues],
+    outcome: 'completed_with_debt',
+    resolution: 'completed_with_debt',
+    reviewStatus: 'completed_with_debt',
+    ...round,
+    endedAt: new Date(),
+    updatedAt: new Date(),
+  });
 }
 
 /** The files the reviewer two iterations back flagged, for a fix coder at `coderIteration`: the
@@ -1732,23 +1742,34 @@ export async function ingestReviewRun(
 ): Promise<void> {
   if (run.role === 'coder') await finishFixTestCapture(ra.db, inv.id);
   const spec = (await issueSpecText(ra.specView, issue)).text;
+  // Owned: a run a superseded pass marked read would reach the next pass as a stalled review, not as
+  // the reply it carries.
   const consume = async (_id?: string, db: ClaimDb = ra.db): Promise<void> => {
-    await db
-      .update(schema.dagAgentRuns)
-      .set({
-        status: 'done',
-        consumedAt: new Date(),
-        endedAt: new Date(),
-        rawOutput: inv.rawOutput ?? null,
-      })
-      .where(eq(schema.dagAgentRuns.id, run.id));
+    await ownedDagWrite(db, ra.current.id, (tx) =>
+      tx
+        .update(schema.dagAgentRuns)
+        .set({
+          status: 'done',
+          consumedAt: new Date(),
+          endedAt: new Date(),
+          rawOutput: inv.rawOutput ?? null,
+        })
+        .where(eq(schema.dagAgentRuns.id, run.id)),
+    );
   };
+  // Read and resolved in one write: a pass refused between the two would leave the run read with no
+  // resolution, which the next pass takes for a stalled review.
+  const consumeAndResolve = (resolve: (pass: OwnedPass) => Promise<void>) =>
+    ownedDagWrite(ra.db, ra.current.id, async (tx) => {
+      await consume(undefined, tx);
+      await resolve({ db: tx, current: ra.current });
+    });
   const fixed = parseCoderResult(inv);
 
   // The same prompt is refused again, so a refused fix coder or reviewer fails the issue as refused.
   if (inv.errorMessage?.startsWith(PROVIDER_FATAL_HEADLINES.content_filter)) {
-    await consume();
-    await setResolution(ra.db, issue, 'failed_unrecoverable', inv.errorMessage);
+    const refusal = inv.errorMessage;
+    await consumeAndResolve((pass) => setResolution(pass, issue, 'failed_unrecoverable', refusal));
     return;
   }
 
@@ -1767,12 +1788,13 @@ export async function ingestReviewRun(
       'truncated';
   const fixerTruncated = fixerCut && truncationRetryable(inv);
   if (fixerCut && !fixerTruncated) {
-    await consume();
-    await setResolution(
-      ra.db,
-      issue,
-      'failed_unrecoverable',
-      'fix coder cut off at the output limit again after the smaller-output retry',
+    await consumeAndResolve((pass) =>
+      setResolution(
+        pass,
+        issue,
+        'failed_unrecoverable',
+        'fix coder cut off at the output limit again after the smaller-output retry',
+      ),
     );
     return;
   }
@@ -1794,10 +1816,7 @@ export async function ingestReviewRun(
       consume,
       fixerTruncated,
     );
-    if (!ok) {
-      await consume();
-      await setResolution(ra.db, issue, 'failed_unrecoverable');
-    }
+    if (!ok) await consumeAndResolve((pass) => setResolution(pass, issue, 'failed_unrecoverable'));
     return;
   }
   const reviewerFailure =
@@ -1855,8 +1874,6 @@ export async function ingestReviewRun(
       }),
     );
   }
-  await consume();
-
   if (run.role === 'reviewer') {
     if (!verdict) {
       // A killed/orphaned reviewer never produced a verdict — re-run it (bounded by the
@@ -1870,6 +1887,7 @@ export async function ingestReviewRun(
       // the coder path: none of those may spend an infrastructure-recovery budget.
       const free = runNeverAnswered(inv);
       if (cls === 'truncated' && truncationRetryable(inv)) {
+        await consume();
         const ok = await spawnReviewAgent(
           ra,
           issue,
@@ -1884,7 +1902,7 @@ export async function ingestReviewRun(
         );
         if (!ok)
           await setResolution(
-            ra.db,
+            ra,
             issue,
             'failed_unrecoverable',
             'no cli provider available for reviewer re-dispatch',
@@ -1892,13 +1910,11 @@ export async function ingestReviewRun(
         return;
       }
       if (cls === 'transient' && (free || issue.reviewInfraRetries < DAG_MAX_INFRA_RETRIES)) {
-        await ra.db
-          .update(schema.taskDagIssues)
-          .set({
-            reviewInfraRetries: issue.reviewInfraRetries + (free ? 0 : 1),
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.taskDagIssues.id, issue.id));
+        await consume();
+        await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
+          reviewInfraRetries: issue.reviewInfraRetries + (free ? 0 : 1),
+          updatedAt: new Date(),
+        });
         const ok = await spawnReviewAgent(
           ra,
           issue,
@@ -1913,18 +1929,20 @@ export async function ingestReviewRun(
         );
         if (!ok)
           await setResolution(
-            ra.db,
+            ra,
             issue,
             'failed_unrecoverable',
             'no cli provider available for reviewer re-dispatch',
           );
         return;
       }
-      return setResolution(
-        ra.db,
-        issue,
-        'failed_unrecoverable',
-        `reviewer returned no valid reviewer verdict${inv.errorMessage ? `: ${inv.errorMessage}` : ''}`,
+      return consumeAndResolve((pass) =>
+        setResolution(
+          pass,
+          issue,
+          'failed_unrecoverable',
+          `reviewer returned no valid reviewer verdict${inv.errorMessage ? `: ${inv.errorMessage}` : ''}`,
+        ),
       );
     }
     await updateAuxiliaryFault(ra, 'reviewer', inv, false);
@@ -1942,17 +1960,21 @@ export async function ingestReviewRun(
         }
       : undefined;
     if (verdict.verdict === 'approve') {
-      return setResolution(ra.db, issue, 'approved', undefined, kept);
+      return consumeAndResolve((pass) => setResolution(pass, issue, 'approved', undefined, kept));
     }
     if (verdict.verdict === 'block') {
-      return setResolution(ra.db, issue, 'failed_unrecoverable', undefined, kept);
+      return consumeAndResolve((pass) =>
+        setResolution(pass, issue, 'failed_unrecoverable', undefined, kept),
+      );
     }
     // fix_required whose criteria all pass and whose only issues are cosmetic →
     // approve (folding the nits into debt) instead of looping on polish.
     if (fixRequiredIsCosmetic(verdict)) {
-      return verdict.issues.length > 0
-        ? acceptWithDebt(ra.db, issue, verdict.issues, kept)
-        : setResolution(ra.db, issue, 'approved', undefined, kept);
+      return consumeAndResolve((pass) =>
+        verdict.issues.length > 0
+          ? acceptWithDebt(pass, issue, verdict.issues, kept)
+          : setResolution(pass, issue, 'approved', undefined, kept),
+      );
     }
     // fix_required
     // A shorter list than last time is not evidence that the omitted criteria passed.
@@ -1964,29 +1986,26 @@ export async function ingestReviewRun(
     const newStuck = progressed ? 1 : issue.stuckCount + 1;
     const newIter = issue.innerIteration + 1;
     if (newStuck >= STUCK_LIMIT) {
-      return acceptWithDebt(ra.db, issue, verdict.issues, {
-        stuckCount: newStuck,
-        innerIteration: newIter,
-        ...(verdict.withheld ? { reviewerVerdict: verdict } : {}),
-      });
+      return consumeAndResolve((pass) =>
+        acceptWithDebt(pass, issue, verdict.issues, {
+          stuckCount: newStuck,
+          innerIteration: newIter,
+          ...(verdict.withheld ? { reviewerVerdict: verdict } : {}),
+        }),
+      );
     }
     if (newIter >= MAX_REVIEW_ITERS) {
-      return setResolution(ra.db, issue, 'failed_unrecoverable', undefined, {
-        stuckCount: newStuck,
-        innerIteration: newIter,
-        reviewerVerdict: verdict,
-      });
+      return consumeAndResolve((pass) =>
+        setResolution(pass, issue, 'failed_unrecoverable', undefined, {
+          stuckCount: newStuck,
+          innerIteration: newIter,
+          reviewerVerdict: verdict,
+        }),
+      );
     }
-    await ra.db
-      .update(schema.taskDagIssues)
-      .set({
-        stuckCount: newStuck,
-        innerIteration: newIter,
-        reviewStatus: 'fix_required',
-        reviewerVerdict: verdict,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.taskDagIssues.id, issue.id));
+    const round = { stuckCount: newStuck, innerIteration: newIter, reviewerVerdict: verdict };
+    // The run stays unread until its fix coder is recorded, and all three are one write: a pass
+    // refused before it leaves the next one the same reply, not a stalled review.
     const ok = await spawnReviewAgent(
       ra,
       issue,
@@ -2000,12 +2019,24 @@ export async function ingestReviewRun(
         await loadClaimChangesBlock(ra.db, ra.taskId),
       ),
       ['tool_use', 'file_write'],
+      async (invocationId, tx) => {
+        await consume(invocationId, tx);
+        await ownedIssueWrite(tx, ra.current.id, issue.id, {
+          ...round,
+          reviewStatus: 'fix_required',
+          updatedAt: new Date(),
+        });
+      },
     );
-    if (!ok) await setResolution(ra.db, issue, 'failed_unrecoverable');
+    if (!ok)
+      await consumeAndResolve((pass) =>
+        setResolution(pass, issue, 'failed_unrecoverable', undefined, round),
+      );
     return;
   }
   // fix-coder finished → re-review. Its similar sites and concerns are kept as a level coder's are;
   // the review decides the rest.
+  await consume();
   if (fixed.similarSites.length > 0) {
     await ra.db
       .update(schema.taskDagIssues)
@@ -2031,7 +2062,7 @@ export async function ingestReviewRun(
     reviewerPrompt(issue, spec, await issueChangeSet(ra, issue)),
     ['tool_use'],
   );
-  if (!ok) await setResolution(ra.db, issue, 'failed_unrecoverable');
+  if (!ok) await setResolution(ra, issue, 'failed_unrecoverable');
 }
 
 /** Per-issue coder<->reviewer inner loop for a level. Returns 'ok' once every
@@ -2065,7 +2096,7 @@ export async function resolveReviewPhase(
         reviewerPrompt(issue, spec, await issueChangeSet(ra, issue)),
         ['tool_use'],
       );
-      if (!ok) await setResolution(ra.db, issue, 'failed_unrecoverable');
+      if (!ok) await setResolution(ra, issue, 'failed_unrecoverable');
       continue;
     }
     if (latest.consumedAt || !latest.cliInvocationId) {
@@ -2084,10 +2115,10 @@ export async function resolveReviewPhase(
           prompt !== undefined
             ? await prepareReviewAgent(ra, issue, 'reviewer', prompt, ['tool_use'])
             : undefined;
-        await ra.db
-          .update(schema.taskDagIssues)
-          .set({ reviewInfraRetries: issue.reviewInfraRetries + 1, updatedAt: new Date() })
-          .where(eq(schema.taskDagIssues.id, issue.id));
+        await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
+          reviewInfraRetries: issue.reviewInfraRetries + 1,
+          updatedAt: new Date(),
+        });
         const ok = await spawnReviewAgent(
           ra,
           issue,
@@ -2102,14 +2133,14 @@ export async function resolveReviewPhase(
         );
         if (!ok)
           await setResolution(
-            ra.db,
+            ra,
             issue,
             'failed_unrecoverable',
             'no cli provider available for reviewer re-dispatch',
           );
       } else {
         await setResolution(
-          ra.db,
+          ra,
           issue,
           'failed_unrecoverable',
           'review stalled: the reviewer run was consumed without recording a verdict and the re-dispatch budget is spent',
@@ -2526,21 +2557,18 @@ export function parseReplanner(
 }
 
 async function escalateIssueToReplan(
-  db: Database,
+  pass: OwnedPass,
   issue: DagIssueRow,
   reason: string,
 ): Promise<void> {
-  await db
-    .update(schema.taskDagIssues)
-    .set({
-      lastAdvisorAction: 'ESCALATE_TO_REPLAN',
-      errorMessage: issue.errorMessage ?? reason,
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.taskDagIssues.id, issue.id));
+  await ownedIssueWrite(pass.db, pass.current.id, issue.id, {
+    lastAdvisorAction: 'ESCALATE_TO_REPLAN',
+    errorMessage: issue.errorMessage ?? reason,
+    updatedAt: new Date(),
+  });
 }
 
-async function pushDebt(db: Database, issue: DagIssueRow, items: unknown[]): Promise<void> {
+async function pushDebt(db: ClaimDb, issue: DagIssueRow, items: unknown[]): Promise<void> {
   const existing = (issue.debtItems ?? []) as unknown[];
   await db
     .update(schema.taskDagIssues)
@@ -2587,8 +2615,8 @@ export async function ingestAdvisor(
   inv: typeof schema.cliInvocations.$inferSelect,
 ): Promise<'retry' | 'split' | 'accept' | 'escalate'> {
   await checkAuxiliaryEnvironment(ea, 'issue_advisor', inv);
-  const consumeRun = async () => {
-    await ea.db
+  const consumeRun = async (db: ClaimDb = ea.db) => {
+    await db
       .update(schema.dagAgentRuns)
       .set({
         status: 'done',
@@ -2616,7 +2644,7 @@ export async function ingestAdvisor(
       truncatedOnce,
     );
     if (!ok) {
-      await escalateIssueToReplan(ea.db, issue, 'no advisor provider available');
+      await escalateIssueToReplan(ea, issue, 'no advisor provider available');
       return 'escalate';
     }
     return 'retry';
@@ -2624,8 +2652,12 @@ export async function ingestAdvisor(
   // Opt-in records the refusal without relaying the refused assignment to another agent.
   // The default policy retains the advisor's ordinary escalate-on-no-decision fallback.
   if (recordsFailures(ea.stepDef) && isProviderRefusal(inv.errorMessage)) {
-    await consumeRun();
-    await setResolution(ea.db, issue, 'failed_unrecoverable', inv.errorMessage!);
+    // Read and recorded in one write: a run read but not recorded sends the refused assignment on.
+    await ownedDagWrite(ea.db, ea.current.id, async (tx) => {
+      await consumeRun(tx);
+      const owned = { db: tx, current: ea.current };
+      await setResolution(owned, issue, 'failed_unrecoverable', inv.errorMessage!);
+    });
     return 'escalate';
   }
   let out: AdvisorOutput;
@@ -2635,77 +2667,85 @@ export async function ingestAdvisor(
     return throwAuxiliaryFault(ea, 'issue_advisor', inv, error);
   }
   await updateAuxiliaryFault(ea, 'issue_advisor', inv, false);
-  await consumeRun();
-  await ea.db
-    .update(schema.taskDagIssues)
-    .set({
-      advisorInvocations: issue.advisorInvocations + 1,
-      lastAdvisorAction: out.action,
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.taskDagIssues.id, issue.id));
-
-  if (out.action === 'ACCEPT_WITH_DEBT') {
-    if (((issue.filesModified ?? []) as string[]).length === 0) {
-      await escalateIssueToReplan(
-        ea.db,
-        issue,
-        'advisor attempted ACCEPT_WITH_DEBT without any reported implementation changes',
-      );
-      return 'escalate';
-    }
-    await acceptWithDebt(ea.db, issue, [{ type: 'advisor_accept', reasoning: out.reasoning }]);
-    return 'accept';
-  }
-  if (out.action === 'ESCALATE_TO_REPLAN') return 'escalate'; // stays failed_unrecoverable
-  if (out.action === 'SPLIT') {
-    const subs =
-      out.sub_issues.length > 0
-        ? out.sub_issues
-        : [{ title: `${issue.title} (retry)`, description: '' }];
-    let idx = 0;
-    for (const sub of subs) {
-      idx += 1;
-      await ea.db.insert(schema.taskDagIssues).values({
-        dagPlanId: issue.dagPlanId,
-        taskId: ea.taskId,
-        issueKey: `${issue.issueKey}-S${idx}`,
-        level: issue.level,
-        title: sub.title,
-        description: sub.description,
-        acceptanceCriteria: (issue.acceptanceCriteria ?? []) as string[],
-        parentIssueId: issue.id,
-        outcome: 'pending',
-      });
-    }
-    await ea.db
-      .update(schema.taskDagIssues)
-      .set({ resolution: 'split', reviewStatus: 'split', updatedAt: new Date() })
-      .where(eq(schema.taskDagIssues.id, issue.id));
-    return 'split';
-  }
-  // RETRY_APPROACH / RETRY_MODIFIED → reset to a fresh fix-coder pass.
-  let criteria = (issue.acceptanceCriteria ?? []) as string[];
-  if (out.action === 'RETRY_MODIFIED' && out.drop_criteria.length > 0) {
-    criteria = criteria.filter((c) => !out.drop_criteria.includes(c));
-    await pushDebt(
-      ea.db,
-      issue,
-      out.drop_criteria.map((c) => ({ type: 'dropped_criterion', criterion: c })),
-    );
-  }
+  const dropped = out.action === 'RETRY_MODIFIED' ? out.drop_criteria : [];
+  const criteria = ((issue.acceptanceCriteria ?? []) as string[]).filter(
+    (c) => !dropped.includes(c),
+  );
   const newIter = issue.innerIteration + 1;
-  await ea.db
-    .update(schema.taskDagIssues)
-    .set({
-      resolution: null,
-      reviewStatus: null,
-      acceptanceCriteria: criteria,
-      retryContext: { note: out.retry_context ?? '' },
-      innerIteration: newIter,
-      updatedAt: new Date(),
-    })
-    .where(eq(schema.taskDagIssues.id, issue.id));
+  // The charge and its effect are one owned write: a Retry that reopened the issue gets neither.
+  const action = await ownedDagWrite(ea.db, ea.current.id, async (tx) => {
+    const owned = { db: tx, current: ea.current };
+    await consumeRun(tx);
+    await tx
+      .update(schema.taskDagIssues)
+      .set({
+        advisorInvocations: issue.advisorInvocations + 1,
+        lastAdvisorAction: out.action,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.taskDagIssues.id, issue.id));
+
+    if (out.action === 'ACCEPT_WITH_DEBT') {
+      if (((issue.filesModified ?? []) as string[]).length === 0) {
+        await escalateIssueToReplan(
+          owned,
+          issue,
+          'advisor attempted ACCEPT_WITH_DEBT without any reported implementation changes',
+        );
+        return 'escalate';
+      }
+      await acceptWithDebt(owned, issue, [{ type: 'advisor_accept', reasoning: out.reasoning }]);
+      return 'accept';
+    }
+    if (out.action === 'ESCALATE_TO_REPLAN') return 'escalate'; // stays failed_unrecoverable
+    if (out.action === 'SPLIT') {
+      const subs =
+        out.sub_issues.length > 0
+          ? out.sub_issues
+          : [{ title: `${issue.title} (retry)`, description: '' }];
+      let idx = 0;
+      for (const sub of subs) {
+        idx += 1;
+        await tx.insert(schema.taskDagIssues).values({
+          dagPlanId: issue.dagPlanId,
+          taskId: ea.taskId,
+          issueKey: `${issue.issueKey}-S${idx}`,
+          level: issue.level,
+          title: sub.title,
+          description: sub.description,
+          acceptanceCriteria: (issue.acceptanceCriteria ?? []) as string[],
+          parentIssueId: issue.id,
+          outcome: 'pending',
+        });
+      }
+      await tx
+        .update(schema.taskDagIssues)
+        .set({ resolution: 'split', reviewStatus: 'split', updatedAt: new Date() })
+        .where(eq(schema.taskDagIssues.id, issue.id));
+      return 'split';
+    }
+    // RETRY_APPROACH / RETRY_MODIFIED → reset to a fresh fix-coder pass.
+    if (dropped.length > 0) {
+      await pushDebt(
+        tx,
+        issue,
+        dropped.map((c) => ({ type: 'dropped_criterion', criterion: c })),
+      );
+    }
+    await tx
+      .update(schema.taskDagIssues)
+      .set({
+        resolution: null,
+        reviewStatus: null,
+        acceptanceCriteria: criteria,
+        retryContext: { note: out.retry_context ?? '' },
+        innerIteration: newIter,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.taskDagIssues.id, issue.id));
+    return 'retry';
+  });
+  if (action !== 'retry') return action;
   const invId = await spawnReviewAgent(
     ea,
     { ...issue, acceptanceCriteria: criteria },
@@ -2744,7 +2784,7 @@ export async function ingestAdvisor(
         .where(eq(schema.taskDagIssues.id, issue.id));
     },
   );
-  if (!invId) await setResolution(ea.db, issue, 'failed_unrecoverable');
+  if (!invId) await setResolution(ea, issue, 'failed_unrecoverable');
   return 'retry';
 }
 
@@ -2802,15 +2842,12 @@ async function redispatchFixCoder(
     timeoutMs,
   );
   if (!invId) {
-    await ra.db
-      .update(schema.taskDagIssues)
-      .set({
-        outcome: 'failed_unrecoverable',
-        errorMessage: 'no cli provider available for the fix coder re-dispatch',
-        endedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.taskDagIssues.id, issue.id));
+    await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
+      outcome: 'failed_unrecoverable',
+      errorMessage: 'no cli provider available for the fix coder re-dispatch',
+      endedAt: new Date(),
+      updatedAt: new Date(),
+    });
   }
 }
 
@@ -2935,7 +2972,7 @@ async function applyReplannerDecision(
   if (refused) {
     // Retry supersedes invocations before resetting issues; keep the same lock order.
     for (const issue of failed) {
-      await setResolution(ea.db, issue, 'failed_unrecoverable', inv.errorMessage!);
+      await setResolution(ea, issue, 'failed_unrecoverable', inv.errorMessage!);
     }
   }
   await ea.db
@@ -3199,9 +3236,9 @@ export async function resolveEscalationPhase(
         ['tool_use'],
       );
       if (ok) inFlight = true;
-      else await escalateIssueToReplan(ea.db, issue, 'no advisor provider available');
+      else await escalateIssueToReplan(ea, issue, 'no advisor provider available');
     } else {
-      await escalateIssueToReplan(ea.db, issue, 'advisor retry budget exhausted');
+      await escalateIssueToReplan(ea, issue, 'advisor retry budget exhausted');
     }
   }
   if (inFlight) {
@@ -3387,7 +3424,15 @@ export async function resolveDagPhase(
       .orderBy(asc(schema.taskDagLevels.level))) as DagLevelRow[];
     let curLevel = levels.find((l) => l.checkpointedAt === null);
     if (!curLevel) {
-      // All levels checkpointed → DAG complete; apply finalizes the step.
+      // All levels checkpointed → DAG complete; apply finalizes the step. A pass that died between a
+      // checkpoint and its removal left that level's worktrees.
+      await cleanupLevelWorktrees(
+        ctx,
+        await db
+          .select()
+          .from(schema.taskDagIssues)
+          .where(eq(schema.taskDagIssues.dagPlanId, plan.id)),
+      );
       return { resolved: true, current };
     }
 
@@ -3516,8 +3561,8 @@ export async function resolveDagPhase(
       const attachmentsNotice = await augmentPromptWithAttachments(db, ctx.taskId, '');
       let dispatched = 0;
       for (const issue of undispatched) {
-        // A pass that lost the step removes the level's worktrees before its checkpoint is refused,
-        // and an issue the Retry reopened keeps its path.
+        // A reopened issue keeps its worktree path while the directory can be gone (removed by
+        // hand, say): recreate it rather than send the coder into nothing.
         const own = issuePaths(ctx, integration, issue.issueKey);
         if (
           issue.worktreePath === own.worktreePath &&
@@ -3578,15 +3623,12 @@ export async function resolveDagPhase(
           !planDispatch.invocation ||
           planDispatch.invocation.kind !== 'cli'
         ) {
-          await db
-            .update(schema.taskDagIssues)
-            .set({
-              outcome: 'failed_unrecoverable',
-              errorMessage: `no cli provider available: ${planDispatch.reason}`,
-              endedAt: new Date(),
-              updatedAt: new Date(),
-            })
-            .where(eq(schema.taskDagIssues.id, issue.id));
+          await ownedIssueWrite(db, current.id, issue.id, {
+            outcome: 'failed_unrecoverable',
+            errorMessage: `no cli provider available: ${planDispatch.reason}`,
+            endedAt: new Date(),
+            updatedAt: new Date(),
+          });
           continue;
         }
         const { id: invId } = await insertOwnedRun(db, current.id, {
@@ -3837,20 +3879,17 @@ export async function resolveDagPhase(
                 ),
               );
             } else {
-              await db
-                .update(schema.taskDagIssues)
-                .set({
-                  outcome: 'pending',
-                  cliInvocationId: null,
-                  infraRetries: issue.infraRetries + (free || cls === 'truncated' ? 0 : 1),
-                  concerns: null,
-                  errorMessage: cls === 'truncated' ? inv.errorMessage : null,
-                  rawOutput: null,
-                  startedAt: null,
-                  endedAt: null,
-                  updatedAt: new Date(),
-                })
-                .where(eq(schema.taskDagIssues.id, issue.id));
+              await ownedIssueWrite(db, current.id, issue.id, {
+                outcome: 'pending',
+                cliInvocationId: null,
+                infraRetries: issue.infraRetries + (free || cls === 'truncated' ? 0 : 1),
+                concerns: null,
+                errorMessage: cls === 'truncated' ? inv.errorMessage : null,
+                rawOutput: null,
+                startedAt: null,
+                endedAt: null,
+                updatedAt: new Date(),
+              });
             }
             await db
               .update(schema.cliInvocations)
@@ -3902,22 +3941,19 @@ export async function resolveDagPhase(
             inv.rawOutput ?? inv.parsedOutput,
             { issueId: issue.id, iteration: attemptRun.iteration },
           );
-        await db
-          .update(schema.taskDagIssues)
-          .set({
-            outcome: result.outcome,
-            // A coder that left no result reported no files; the worktree still holds earlier edits.
-            filesModified: result.parsed ? result.filesModified : (issue.filesModified ?? []),
-            debtItems: result.debtItems,
-            concerns: result.concerns,
-            ...(refused ? { errorMessage: inv.errorMessage } : {}),
-            ...(exhausted ? { errorMessage: exhausted } : {}),
-            similarSites: mergeSimilarSites(issue.similarSites, result.similarSites),
-            rawOutput: inv.rawOutput ?? null,
-            endedAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.taskDagIssues.id, issue.id));
+        await ownedIssueWrite(db, current.id, issue.id, {
+          outcome: result.outcome,
+          // A coder that left no result reported no files; the worktree still holds earlier edits.
+          filesModified: result.parsed ? result.filesModified : (issue.filesModified ?? []),
+          debtItems: result.debtItems,
+          concerns: result.concerns,
+          ...(refused ? { errorMessage: inv.errorMessage } : {}),
+          ...(exhausted ? { errorMessage: exhausted } : {}),
+          similarSites: mergeSimilarSites(issue.similarSites, result.similarSites),
+          rawOutput: inv.rawOutput ?? null,
+          endedAt: new Date(),
+          updatedAt: new Date(),
+        });
         // A coder's concerns are what it learned the hard way about this workspace, for every
         // later agent. One that left no result reported nothing: that row's text is Haive's.
         if (result.parsed) {
@@ -3971,10 +4007,10 @@ export async function resolveDagPhase(
     }
     for (const f of coderFailed) {
       if (plan.reviewEnabled && f.resolution === null) {
-        await db
-          .update(schema.taskDagIssues)
-          .set({ resolution: 'failed_unrecoverable', updatedAt: new Date() })
-          .where(eq(schema.taskDagIssues.id, f.id));
+        await ownedIssueWrite(db, current.id, f.id, {
+          resolution: 'failed_unrecoverable',
+          updatedAt: new Date(),
+        });
       }
     }
 
@@ -4132,9 +4168,7 @@ export async function resolveDagPhase(
     }
     current = merge.row;
 
-    // (F) Cleanup worktrees + checkpoint, then advance to the next level.
-    await cleanupLevelWorktrees(ctx, issues);
-
+    // (F) Checkpoint, then remove the level's worktrees and advance to the next level.
     // Aggregate accumulated debt by severity across the whole DAG (for the summary). Written before
     // the checkpoint, so a refused pass leaves the level open for the next one to redo.
     const debtRows = (await db
@@ -4172,6 +4206,9 @@ export async function resolveDagPhase(
           })
           .where(eq(schema.taskDagLevels.id, curLevel.id)),
       );
+    // Only now, with the level closed or the batch settled: a refused pass removes nothing, and a
+    // Retry that reopens a settled issue already expects its worktree gone (dag-reset.ts).
+    await cleanupLevelWorktrees(ctx, issues);
 
     // Also after a partial batch: its work is in the tree while the level stays open.
     await refreshClaimActualFiles(ctx);

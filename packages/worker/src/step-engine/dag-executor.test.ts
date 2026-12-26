@@ -3241,6 +3241,7 @@ describe('ingestReviewRun: a refused review-loop agent', () => {
       const { db, inserts, updates } = makeSpawnDb();
       const ra = {
         db,
+        current: { id: 'step1' },
         specView: { text: 'SPEC', spec: 'SPEC', condensed: false },
       } as never;
       const issue = {

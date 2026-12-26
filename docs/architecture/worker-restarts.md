@@ -657,9 +657,18 @@ writes, its level phase, checkpoint and merge-cursor writes and its plan writes 
 pointer and decision) each commit in a transaction that takes the step row (`assertOwnsStep`) before
 the DAG row, so a superseded pass can neither wipe a new request nor close a level or record a merge a
 Retry reopened. A replanner decision takes its run first, as a Retry's sweep takes runs before step
-rows. The executor's other issue writes carry no fence. A pass removes a level's worktrees before its
-checkpoint, so a refused one leaves them gone: the next dispatch recreates the worktree of a reopened
-issue, which kept its path. The `waiting_cli` hand-off runs outside any pass, so it parks in
+rows. Every write that records an issue's outcome, resolution, budget or advisor decision, and the mark
+that a reviewer's run was read, is owned the same way (`ownedIssueWrite`): a Retry reopens only a level's
+failed issues, and a pass reading that level from before would otherwise fail, accept, split or charge
+one of them again. An advisor's decision and its effect are one such write, and so is a run marked read
+with the resolution it decides, or a `fix_required` one with the fix coder it sends: a run read without
+either reaches the next pass as a stalled review instead of the reply it carries. Left
+unfenced: an issue's worktree paths and its coder claim (deterministic, or guarded on `pending`), the
+step's learned timeout (evidence meant to outlive a Retry), and writes to a pass's own runs. A level's
+worktrees are removed only after its checkpoint (a claim batch's after it settles, where `dag-reset.ts`
+already drops the path of a settled issue it reopens), so a refused pass removes nothing; the pass that
+finds every level checkpointed removes what a pass that died in between left.
+The `waiting_cli` hand-off runs outside any pass, so it parks in
 one transaction: the row (`lockOwnedStep`), then the task under the job's epoch, then the row's write,
 and a reopen lands either before the park, which then writes nothing, or after it.
 A run a pass records for its row goes
