@@ -35,10 +35,12 @@ import {
   type OpenRouterModelEntry,
 } from '@/lib/api-client';
 import {
+  antigravityModelArg,
   configArgValue,
   GROK_AUTO_COMPACT_VERIFIED_VERSION,
   isBelowGrokAutoCompactVerified,
   normalizeCliArgsArray,
+  resolveContextWindow,
   resolveModelContextWindow,
 } from '@haive/shared/auto-compact';
 import { Button, FormError, Input, Label } from '@/components/ui';
@@ -444,12 +446,15 @@ export function CliProviderForm({
   const compactText =
     compactLever?.kind === 'env-percent' ? state.autoCompactPercent : state.autoCompactWindow;
   const compactValue = compactText.trim() === '' ? null : Number(compactText);
-  const knownCompactWindow = metadata.supportsModelSelection
-    ? resolveModelContextWindow(
-        state.model,
-        openRouterModel?.id === state.model ? openRouterModel.contextLength : null,
-      )
-    : null;
+  const isAntigravity = metadata.name === 'antigravity';
+  const knownCompactWindow = isAntigravity
+    ? resolveModelContextWindow(antigravityModelArg(parseCliArgs(state.cliArgsText)))
+    : metadata.supportsModelSelection
+      ? resolveModelContextWindow(
+          state.model,
+          openRouterModel?.id === state.model ? openRouterModel.contextLength : null,
+        )
+      : null;
   const compactWarningThreshold =
     knownCompactWindow == null
       ? null
@@ -1485,9 +1490,11 @@ export function CliProviderForm({
               body={
                 compactLever.kind === 'env-percent'
                   ? 'Verified with grok 1.0.94; empty = CLI default. Sets the percentage of the model context window at which Grok compacts, including manual terminal runs.'
-                  : compactLever.kind === 'env'
-                    ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the window it assumes for the model. It does not know the real window of a non-Anthropic model, so for one set this below that model’s window, or the provider may reject a long run before it compacts. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
-                    : 'Empty keeps the CLI default. This sets Codex’s auto-compaction threshold for orchestrated runs; it does not increase the model’s context window.'
+                  : isAntigravity
+                    ? `Empty keeps the CLI default. Haive limits Antigravity’s auto-compact window to the model’s context window. If the window is unknown, Haive uses an estimate of ${resolveContextWindow('antigravity', null).toLocaleString()} tokens.`
+                    : compactLever.kind === 'env'
+                      ? 'Empty keeps the CLI default. Claude Code uses 400,000 tokens unless the model has its own default, and caps a configured window at the window it assumes for the model. It does not know the real window of a non-Anthropic model, so for one set this below that model’s window, or the provider may reject a long run before it compacts. This also applies to manual terminal runs: `/autocompact` reports that the environment variable takes precedence.'
+                      : 'Empty keeps the CLI default. This sets Codex’s auto-compaction threshold for orchestrated runs; it does not increase the model’s context window.'
               }
             />
             {compactLever.kind !== 'env-percent' && (
@@ -1501,7 +1508,7 @@ export function CliProviderForm({
             compactValue > compactWarningThreshold && (
               <div className="mt-1 text-xs text-amber-400">
                 <InlineMarkdown
-                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${compactLever.kind === 'env' ? 'Claude Code may not know this model’s real window, and then will not compact before it, so the provider may reject a long run.' : 'Codex caps it at 90% of the model’s window.'}`}
+                  body={`This is above ${compactLever.kind === 'config-arg' ? '90% of ' : ''}the provider’s known model window (${knownCompactWindow.toLocaleString()} tokens). ${isAntigravity ? 'Haive caps the value at that window.' : compactLever.kind === 'env' ? 'Claude Code may not know this model’s real window, and then will not compact before it, so the provider may reject a long run.' : 'Codex caps it at 90% of the model’s window.'}`}
                 />
               </div>
             )}
