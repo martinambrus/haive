@@ -357,6 +357,30 @@ it('T994a D3 pauses the Codex wait when the pause gate takes over', async () => 
   }
 });
 
+it('T994a D3 clears a wait total left by another gate on admission', async () => {
+  // A job paused by another gate carries only the folded total, with no open stamp.
+  const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
+  const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
+  const data = { ...invokeJob.data, purpose: 'step_summary', spec: {} };
+  const job = {
+    ...invokeJob,
+    data: { ...data, codexLoginWaitedMs: 600_000 },
+    updateData: vi.fn(),
+  };
+  const row = {
+    id: data.invocationId,
+    cliProvider: { name: 'codex', userId: 'owner', authMode: 'subscription', isolateAuth: false },
+    task: { status: 'running', budgetParkedAt: null },
+  };
+  findInvocation.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
+  try {
+    await processor(job, 'tok');
+    expect(job.updateData).toHaveBeenCalledExactlyOnceWith(data);
+  } finally {
+    exists.mockRestore();
+  }
+});
+
 it('T994a D3 clears both parts of the Codex wait on admission', async () => {
   const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
   const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(false);
