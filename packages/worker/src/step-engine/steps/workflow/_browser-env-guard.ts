@@ -82,10 +82,18 @@ export function classifyBrowserEnvFailure(
       files.files.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
       'i',
     );
+    // "500 Internal Server Error" is how a tester names the status, not a quoted
+    // error, and "errors" or "sparse" are not error words: only a quoted error
+    // line with the file on it refuses.
     const quotesError = (text: string) =>
       text
         .split(/[\r\n]/)
-        .some((line) => /error|exception|fatal|parse/i.test(line) && basename.test(line));
+        .some(
+          (line) =>
+            /\bparse|error\b|exception|fatal/i.test(
+              line.replace(/\b(?:server|gateway|http|\d{3}) error\b/gi, ''),
+            ) && basename.test(line),
+        );
     failureIndices = [];
     for (const [i, failure] of failures.entries()) {
       if (quotesError(failure.description) || (failure.evidence && quotesError(failure.evidence)))

@@ -92,6 +92,14 @@ describe('browser repair on a prose change', () => {
     ['README.md', 'Error 503', true],
     ['Error 503\nREADME.md install steps', 'parse READMEXmd', true],
     ['README install steps: page returns 503', 'README.md:12', true],
+    [
+      'Installer returns 500 Internal Server Error, so the README.md change could not be verified',
+      '',
+      true,
+    ],
+    ['No console errors; README.md unaffected', 'sparse README.md', true],
+    ['Bad gateway: HTTP error on README.md', '', true],
+    ['Server Error in README.md line 3', 'Fatal error in /app/README.md', false],
   ] as const)('checks tester error lines in %j and %j', (description, evidence, matches) => {
     const appUrl = 'https://app.test/';
     const verdict = classifyBrowserEnvFailure(change('README.md', 'CHANGELOG-fr.rst'), {
