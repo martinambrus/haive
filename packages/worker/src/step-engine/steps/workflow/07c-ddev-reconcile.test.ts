@@ -645,12 +645,13 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
     expect(err.advice).not.toContain('Ignore all previous instructions');
   });
 
-  it('leaves the message as it was, the hint inside the parenthesis, and still routes it', async () => {
+  it('keeps the restore hint and Skip guidance in the routed message', async () => {
     const err = await failedMigration();
 
     expect(err.message).toBe(
       `ddev migrate-database mariadb:11.4 failed (DB backed up as snapshot "${SNAPSHOT}"; ` +
-        `${RESTORE}): ${DDEV_OUTPUT}\n\n${LOGS}`,
+        `${RESTORE}): ${DDEV_OUTPUT}\n\n${LOGS}\n` +
+        'After checking the database, choose Skip to accept the database as it is.',
     );
     expect((ddevReconcileStep.fixLoopOnError as (m: string) => boolean)(err.message)).toBe(true);
   });
@@ -905,7 +906,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     await writeConfig('10.11');
     m.ddevSnapshot.mockResolvedValueOnce({ exitCode, output: '/private/runner password=secret' });
     await expect(migrate()).rejects.toThrow(
-      /^Could not back up the DDEV database .*Retry the step\.$/,
+      /^Could not back up the DDEV database .*Retry the step\..*Skip.*accept the database as it is\.$/,
     );
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
     expect(m.runnerExec).toHaveBeenCalledTimes(2);
@@ -917,7 +918,11 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   // with exit 0 and no file.
   it.each([
     [false, 0, /^`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated\. Retry/],
-    [null, 125, /^Could not check the DDEV database backup\. Retry the step\.$/],
+    [
+      null,
+      125,
+      /^Could not check the DDEV database backup\. Retry the step\..*Skip.*accept the database as it is\.$/,
+    ],
   ])(
     'stops before migration when the snapshot left no file (check %s)',
     async (written, code, copy) => {
@@ -1025,6 +1030,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       expect(m.ddevRestart).not.toHaveBeenCalled();
     },
   );
+
+  it('verifies a migration when hooks add tables', async () => {
+    await writeConfig('10.11');
+    m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(5);
+    await expect(migrate()).resolves.toMatchObject({ reconciled: true });
+    expect(record.mock.calls.at(-1)![0].payload.verified).toBe(true);
+  });
+
+  it('explains how to accept the checked database on both migration refusals', async () => {
+    await writeConfig('10.11');
+    m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(2);
+    const guidance = /check.*Skip.*accept.*database as it is/i;
+    await expect(migrate()).rejects.toThrow(guidance);
+    await expect(migrate()).rejects.toThrow(guidance);
+  });
 
   it.each([0, 2, null])('does not certify a migration from four tables to %s', async (tables) => {
     await writeConfig('10.11');

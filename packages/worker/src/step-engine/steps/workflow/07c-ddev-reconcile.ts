@@ -217,6 +217,12 @@ function versionMatches(live: string, configured: string): boolean {
 }
 
 const MIGRATION_EVENT = 'ddev.database.migration';
+const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
+
+function migrationRefusal(reason: string): Error {
+  return new Error(reason + ' ' + MIGRATION_SKIP);
+}
+
 const APPLIED_BASELINE_ROUNDS = 100;
 
 /**
@@ -458,7 +464,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       );
     }
     if (drift.kind === 'unsupported') {
-      throw new Error(drift.unsupportedReason ?? 'unsupported DDEV database change');
+      throw migrationRefusal(drift.unsupportedReason ?? 'unsupported DDEV database change');
     }
 
     // The runner can be reaped between 01c's boot and now (worker restart, host
@@ -512,7 +518,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const seen = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
       const expected = `expected ${baseline.dbType ? yamlScalar(baseline.dbType) : 'mariadb'}:${baseline.dbVersion ? yamlScalar(baseline.dbVersion) : '(default)'} or ${drift.migrateTarget}`;
       if (seen.exitCode === 75)
-        throw new Error(
+        throw migrationRefusal(
           `An earlier DDEV operation is still running. Live database unknown, ${expected}. Retry after it finishes.`,
         );
       const live = seen.exitCode === 0 ? liveDatabase(seen.output) : null;
@@ -521,7 +527,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
           'Could not read the live DDEV database version',
         );
-        throw new Error(
+        throw migrationRefusal(
           `Live database engine and version unknown (probe exit ${seen.exitCode}), ${expected}. Retry the step.`,
         );
       }
@@ -532,12 +538,12 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         (live.type !== engine ||
           (baseline.dbVersion && !versionMatches(live.version, yamlScalar(baseline.dbVersion))))
       ) {
-        throw new Error(
+        throw migrationRefusal(
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
       const unverified = (snapshot: unknown) =>
-        new Error(
+        migrationRefusal(
           `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
             `Check the database against backup ${snapshot} before continuing.`,
         );
@@ -573,7 +579,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           { exitCode: saved.exitCode, output: redactCredentialText(saved.output).slice(-300) },
           'Could not read the DDEV backup marker',
         );
-        throw new Error('Could not read the database backup marker in DDEV. Retry the step.');
+        throw migrationRefusal(
+          'Could not read the database backup marker in DDEV. Retry the step.',
+        );
       }
       if (migrated && snapshotName && receipt?.snapshot !== snapshotName)
         throw unverified(snapshotName);
@@ -591,7 +599,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               { exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-500) },
               'DDEV snapshot failed before migration',
             );
-            throw new Error(
+            throw migrationRefusal(
               `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
             );
           }
@@ -609,7 +617,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                   },
               'DDEV snapshot left no backup before migration',
             );
-            throw new Error(
+            throw migrationRefusal(
               !checked
                 ? 'Could not check the DDEV database backup. Retry the step.'
                 : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
@@ -630,14 +638,16 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               },
               'Could not write the DDEV backup marker',
             );
-            throw new Error('Could not write the database backup marker in DDEV. Retry the step.');
+            throw migrationRefusal(
+              'Could not write the database backup marker in DDEV. Retry the step.',
+            );
           }
           snapshotName = name;
         }
         ctx.throwIfCancelled();
         const before = await ddevCountTables(handle, live.type);
         if (before === null)
-          throw new Error(
+          throw migrationRefusal(
             `Cannot count tables on ${live.type}:${live.version} before migrating to ${drift.migrateTarget}. Backup ${snapshotName} was kept.`,
           );
         // Invalidate an earlier success if another attempt reuses this runner's backup.
@@ -655,7 +665,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           (onLine) => ddevMigrateDatabase(handle, drift.migrateTarget!, { onLine }),
         );
         if (mig.exitCode === 75) {
-          throw new Error('An earlier DDEV operation is still running. Retry after it finishes.');
+          throw migrationRefusal(
+            'An earlier DDEV operation is still running. Retry after it finishes.',
+          );
         }
         if (mig.exitCode !== 0) {
           const restore = `restore with: ddev snapshot restore ${snapshotName}`;
@@ -665,7 +677,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           const head = `${lead}; ${restore})`;
           const message = await ddevFailureMessage(handle, head, mig.output);
           // The message opens with the head it was given: the output and the logs follow it.
-          throw new AdvisedStepError(message, `${lead})${message.slice(head.length)}`, restore);
+          throw new AdvisedStepError(
+            message + '\n' + MIGRATION_SKIP,
+            `${lead})${message.slice(head.length)}`,
+            restore,
+          );
         }
         const result = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
         const after = result.exitCode === 0 ? liveDatabase(result.output) : null;
@@ -675,11 +691,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           after.type !== engine ||
           !versionMatches(after.version, version) ||
           tables === null ||
-          tables !== before
+          tables < before
         ) {
-          throw new Error(
+          throw migrationRefusal(
             `Could not verify the import. Live database ${after ? after.type + ':' + after.version : 'unknown'} has ${tables ?? 'unknown'} tables, ` +
-              `expected ${drift.migrateTarget} with ${before} tables. Check backup ${snapshotName} before continuing.`,
+              `expected ${drift.migrateTarget} with at least ${before} tables. Check backup ${snapshotName} before continuing.`,
           );
         }
         await record(true);
@@ -695,7 +711,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         { initialLine: 'stopping containers…' },
       );
       if (r.exitCode !== 0)
-        throw new Error(
+        throw migrationRefusal(
           await ddevFailureMessage(handle, 'ddev restart after migrate failed', r.output),
         );
       return {
