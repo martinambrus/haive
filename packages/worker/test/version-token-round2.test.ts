@@ -435,14 +435,28 @@ it('renders a declared DDEV database version and no block without a server datab
   }
 });
 
-async function applyDatabase(formValues: Record<string, unknown>, ownConfig = false) {
+async function applyDatabase(
+  formValues: Record<string, unknown>,
+  ownConfig = false,
+  worktree?: { ownConfig: boolean },
+) {
   const repo = await mkdtemp(path.join(os.tmpdir(), 'version-blank-db-'));
   try {
-    if (ownConfig) {
-      await mkdir(path.join(repo, '.ddev'));
-      await writeFile(path.join(repo, '.ddev/config.yaml'), 'name: site\ntype: php\n');
-    }
+    const writeConfig = async (dir: string) => {
+      await mkdir(path.join(dir, '.ddev'), { recursive: true });
+      await writeFile(path.join(dir, '.ddev/config.yaml'), 'name: site\ntype: php\n');
+    };
+    if (ownConfig) await writeConfig(repo);
     const { fake, ctx } = setup(repo);
+    if (worktree) {
+      const worktreePath = path.join(repo, '.haive/worktrees/feature-x');
+      await mkdir(worktreePath, { recursive: true });
+      if (worktree.ownConfig) await writeConfig(worktreePath);
+      await ctx.db
+        .update(schema.tasks)
+        .set({ worktreePath })
+        .where((await import('drizzle-orm')).eq(schema.tasks.id, TASK));
+    }
     await declareDepsStep.apply(ctx, {
       detected: { runtimes: [] },
       formValues: { runtimes: [], containerTool: 'ddev', databaseVersion: '', ...formValues },
@@ -454,6 +468,15 @@ async function applyDatabase(formValues: Record<string, unknown>, ownConfig = fa
     await rm(repo, { recursive: true, force: true });
   }
 }
+
+it('reads the DDEV config of the worktree 01c-ddev-env boots, not the repository root', async () => {
+  await expect(
+    applyDatabase({ databaseKind: 'mysql' }, false, { ownConfig: true }),
+  ).resolves.toBeDefined();
+  await expect(
+    applyDatabase({ databaseKind: 'mysql' }, true, { ownConfig: false }),
+  ).rejects.toThrow(/Database version \(databaseVersion; edit the declared dependencies\).*DDEV/);
+});
 
 it.each(['mariadb', 'mysql', 'postgres'])(
   'refuses a blank %s version when Haive writes the DDEV config',
