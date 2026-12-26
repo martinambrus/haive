@@ -303,6 +303,49 @@ describe('add', () => {
   });
 });
 
+describe('rm --cached over a gitlink and other paths', () => {
+  /** Staged text that neither HEAD nor the work tree holds. */
+  const stageThenEdit = () => {
+    write(join(sup, 'top.txt'), 'staged\n');
+    git(sup, 'add', 'top.txt');
+    write(join(sup, 'top.txt'), 'edited\n');
+  };
+  const moveStageMove = () => {
+    commitIn('sub');
+    git(sup, 'add', 'sub');
+    write(join(sup, 'sub', 'h.txt'), 'h\n');
+    git(join(sup, 'sub'), 'add', 'h.txt');
+    git(join(sup, 'sub'), 'commit', '-qm', 'h');
+  };
+  it.each([
+    ['a file staged and then edited', ['sub', 'top.txt'], stageThenEdit, 'top.txt'],
+    ['a gitlink staged and then moved', ['sub'], moveStageMove, 'sub'],
+  ])('refuses as plain git does for %s', async (_name, paths, prepare, named) => {
+    build({ emb: false });
+    prepare();
+    const oracle = configureNested();
+    const args = ['rm', '--cached', '--', ...paths];
+    const res = await gitRun(sup, args);
+    const plain = spawnSync('git', args, { cwd: oracle, encoding: 'utf8' });
+    expect(res.code).toBe(plain.status);
+    expect(res.stderr).toContain(`    ${named}\n`);
+    expect(index(sup)).toBe(index(oracle));
+    expect(marked()).toBe('');
+  });
+
+  it('removes them all when nothing is at risk', async () => {
+    build({ emb: false });
+    commitIn('sub');
+    const oracle = configureNested();
+    const args = ['rm', '--cached', '-q', '--', 'sub', 'top.txt'];
+    const res = await gitRun(sup, args);
+    git(oracle, ...args);
+    expect(res.code).toBe(0);
+    expect(index(sup)).toBe(index(oracle));
+    expect(marked()).toBe('');
+  });
+});
+
 describe('what an ignore=all gitlink shows', () => {
   it.each([
     ['status', ['status', '--porcelain', '--untracked-files=no']],

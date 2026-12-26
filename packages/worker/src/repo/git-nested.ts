@@ -364,12 +364,8 @@ async function specsFromFile(ctx: Context, parsed: ParsedPaths): Promise<string[
   return parsed.nul ? parts : parts.map((line) => unquote(line.replace(/\r$/, '')));
 }
 
-/** Which of `gitlinks` the caller's pathspecs cover. */
-async function coveredGitlinks(
-  ctx: Context,
-  specs: string[],
-  gitlinks: string[],
-): Promise<string[]> {
+/** Which of `paths` the caller's pathspecs cover. */
+async function coveredPaths(ctx: Context, specs: string[], paths: string[]): Promise<string[]> {
   if (ctx.literal) {
     const prefix = await ask(ctx, ['rev-parse', '--show-prefix']);
     const top = await toplevel(ctx);
@@ -380,8 +376,8 @@ async function coveredGitlinks(
       const trimmed = full.replace(/\/+$/, '');
       return trimmed === '.' ? '' : trimmed;
     });
-    return gitlinks.filter((link) =>
-      wanted.some((spec) => spec === '' || link === spec || link.startsWith(`${spec}/`)),
+    return paths.filter((file) =>
+      wanted.some((spec) => spec === '' || file === spec || file.startsWith(`${spec}/`)),
     );
   }
   // Excluding specs apply to every chunk, or a chunk would list what the whole set leaves out.
@@ -405,7 +401,7 @@ async function coveredGitlinks(
     if (res.code !== 0) throw new NestedQueryFailed(res);
     for (const file of splitZ(res.stdout)) listed.add(file);
   } while (at < including.length);
-  return gitlinks.filter((link) => listed.has(link));
+  return paths.filter((file) => listed.has(file));
 }
 
 /** The caller's global options without literal mode, which would read our magic as file names. */
@@ -471,7 +467,7 @@ async function planAdd(ctx: Context): Promise<NestedPlan> {
 
   const force = hasFlag(options, 'f', '--force');
   plan.after = async () => {
-    const covered = added ? links : await coveredGitlinks(ctx, specs, links);
+    const covered = added ? links : await coveredPaths(ctx, specs, links);
     const top = await requiredToplevel(ctx);
     // git 2.56 skips a moved gitlink for the `.gitmodules` setting, not for the repository's own.
     const listedIgnore = force
@@ -525,8 +521,75 @@ async function planRm(ctx: Context): Promise<NestedPlan> {
   const specs =
     parsed.fromFile === undefined ? parsed.specs : ((await specsFromFile(ctx, parsed)) ?? []);
   if (specs.length === 0 || specs.includes('')) return unchanged(ctx);
-  if ((await coveredGitlinks(ctx, specs, links)).length === 0) return unchanged(ctx);
+  const covered = new Set(await coveredPaths(ctx, specs, uniquePaths(entries)));
+  if (!links.some((link) => covered.has(link))) return unchanged(ctx);
+  // `-f` keeps git out of the gitlinks but drops its check of every path, so that check runs first.
+  await refuseStagedAndChanged(
+    ctx,
+    entries.filter((entry) => covered.has(entry.path)),
+  );
   return { args: [...ctx.globals, ctx.name, '-f', ...ctx.rest], env: {}, input: ctx.input };
+}
+
+/** Whether the checkout at a gitlink differs from what is staged there, as `rm` judges it. */
+async function gitlinkChanged(ctx: Context, top: string, entry: IndexEntry): Promise<boolean> {
+  const { anchor, prefix } = workspaceAnchor(top);
+  const file = decodeUtf8Strict(Buffer.from(entry.path, 'latin1'));
+  if (file === null) return true;
+  const rel = `${prefix}${file}`;
+  const found = await lstatNoFollow(anchor, rel);
+  if (!found) return false;
+  if (found.kind !== 'directory') return true;
+  if (!(await lstatNoFollow(anchor, `${rel}/.git`))) return false;
+  const options = { untracked: false, run: ctx.run, callerConfig: compareConfig(ctx) };
+  return (await nestedCheckoutDirty(anchor, rel, entry.sha, options)) !== false;
+}
+
+/** What `rm --cached` refuses unforced: a path whose staged content is in neither HEAD nor the work
+ *  tree. Fails the command as git does. */
+async function refuseStagedAndChanged(ctx: Context, entries: IndexEntry[]): Promise<void> {
+  const read = async (args: string[]) => {
+    const res = await ask(ctx, args);
+    if (res.code !== 0) throw new NestedQueryFailed(res);
+    return splitZ(res.stdout);
+  };
+  // Before the first commit everything is staged.
+  const head = await ask(ctx, ['rev-parse', '-q', '--verify', 'HEAD']);
+  const staged =
+    head.code === 0
+      ? new Set(
+          await read([
+            'diff-index',
+            '--cached',
+            '--name-only',
+            '--no-renames',
+            '--ignore-submodules=none',
+            '-z',
+            'HEAD',
+            '--',
+          ]),
+        )
+      : null;
+  // `A` is a file `add -N` only announced and `D` one already gone; git removes both.
+  const local = await read(['diff', '--name-status', '--no-renames', '-z', '--']);
+  const modified = new Set(local.filter((_, i) => i % 2 === 1 && /^[MT]/.test(local[i - 1]!)));
+  const top = await requiredToplevel(ctx);
+  const refused: string[] = [];
+  for (const entry of entries) {
+    if (entry.stage !== '0' || (staged && !staged.has(entry.path))) continue;
+    const changed =
+      entry.mode === '160000' ? await gitlinkChanged(ctx, top, entry) : modified.has(entry.path);
+    if (changed) refused.push(entry.path);
+  }
+  if (refused.length === 0) return;
+  const what = refused.length > 1 ? 'files have' : 'file has';
+  throw new NestedQueryFailed({
+    code: 1,
+    stdout: '',
+    stderr:
+      `error: the following ${what} staged content different from both the\nfile and the HEAD:\n` +
+      `${refused.map((file) => `    ${fromLatin1(file)}\n`).join('')}(use -f to force removal)\n`,
+  });
 }
 
 /** `status` and a work tree `diff` now carry `--ignore-submodules=dirty`, which would bring back the
@@ -642,6 +705,10 @@ function statusRecords(stdout: string, z: boolean, encoding: BufferEncoding): St
   return records;
 }
 
+/** The caller's `-c` pairs that decide how a work tree compares with its index. */
+const compareConfig = (ctx: Context): string[] =>
+  ctx.globals.filter((pair, i) => ctx.globals[i - 1] === '-c' && COMPARE_KEY.test(pair));
+
 /** git compares a gitlink's commit id only, so the ones holding changes of their own are added to
  *  a porcelain listing here, where plain git would print them. */
 function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
@@ -659,7 +726,7 @@ function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
     if (gitlinks.length === 0) return null;
     const parsed = parsePaths(ctx.rest);
     let covered = uniquePaths(gitlinks);
-    if (parsed.specs.length > 0) covered = await coveredGitlinks(ctx, parsed.specs, covered);
+    if (parsed.specs.length > 0) covered = await coveredPaths(ctx, parsed.specs, covered);
     const encoding = ctx.encoding ?? 'utf8';
     const z = hasFlag(options, 'z', '--null');
     const records = statusRecords(result.stdout, z, encoding);
@@ -675,9 +742,7 @@ function listNestedChanges(ctx: Context): NonNullable<NestedPlan['after']> {
       configured = ignoreByPath(await submodules(ctx, top), 'ignore');
       fallback = await localIgnore(ctx);
     }
-    const callerConfig = ctx.globals.filter(
-      (pair, i) => ctx.globals[i - 1] === '-c' && COMPARE_KEY.test(pair),
-    );
+    const callerConfig = compareConfig(ctx);
     let added = false;
     for (const link of covered.sort()) {
       const inside =
