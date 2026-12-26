@@ -1040,7 +1040,7 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
         .update(schema.taskSteps)
         .set({
           status: 'waiting_form',
-          waitingStartedAt: sql`clock_timestamp()::timestamp - ${minutes} * interval '1 minute'`,
+          waitingStartedAt: sql`timezone('UTC', clock_timestamp()) - ${minutes} * interval '1 minute'`,
         })
         .where(eq(schema.taskSteps.taskId, holder));
       expect((await readPark()).holders[0]?.waitingOnPerson).toBe(expected);
