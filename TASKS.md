@@ -1708,6 +1708,12 @@ Two repository config keys can still select a custom merge driver for host merge
 
 1. (T1015 review 2) Three overridden keys are named in neither the `git-args.ts` header nor `sandbox-masking.md`: `diff.ignoreSubmodules`, `diff.submodule`, `status.submoduleSummary`. PRE-EXISTING, minor (docs only).
 
+### T1016 · benchmark · DeepPattern vs Haive on real Haive changes (owner decision 134)
+
+status: taken · owner: TASKS_01 · since: 2026-12-26T20:14Z · last: 2026-12-26T20:14Z · filed: 2026-12-26T20:14Z by TASKS_01 · found: owner request after T956 saturated · kind: benchmark · priority: P2
+
+Owner decision 134 (2026-12-26 evening): a fuller side-by-side report for the DeepPattern team, because the planted-defect units (T680, T956) saturated: every contestant found every defect. Cases: about 8 real first-attempt Haive changes from the `/codex-sonnet` and `/sonnet-sonnet` ledgers, 6 whose first review listed defects that later fix commits repaired and 2 clean ones. Astra selects them and writes the answer keys; Claude stays blind (decision 46). Contestants, two runs per case: DeepPattern standard (16 audits on the owner's credit); Haive's 08c fan-out on DeepPattern's own panel models at matched effort (claude-sonnet-5-5 high, gpt-6.2-sol medium, kimi-k2.7-code through the app if approved), per model and as a union; Haive 08c as shipped (claude-opus-5-5 high). Two blind scorers (Astra with repo access, Gemini through agy prompt-only); labels match / partial / invalid / unlisted_valid / duplicate. Design and ledger: `.claude/tmp/codex-run/DE-REAL/` (`design.md`, `ledger.md`). Tools extend the T680 harness.
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
