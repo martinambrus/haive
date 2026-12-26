@@ -22,6 +22,7 @@ import {
   probeDdevRecovery,
 } from '../sandbox/ddev-runner.js';
 import { RUNNER_MOUNTS_VERSION, readRunnerMountsVersion } from '../sandbox/runner-mounts.js';
+import { runnerFenced } from '../sandbox/runner-activity.js';
 
 // Worker side of the ddev-control MCP. The api enqueues a job here when a task's AI
 // CLI calls ddev_status / ddev_logs / ddev_restart; the worker resolves the per-task
@@ -29,6 +30,11 @@ import { RUNNER_MOUNTS_VERSION, readRunnerMountsVersion } from '../sandbox/runne
 // (docker access is worker-only), mirroring the runtime-ensure handshake.
 
 const log = logger.child({ module: 'ddev-control' });
+
+function runnerBusy(): DdevControlResult {
+  const message = 'A runtime replacement or removal check is in progress. Retry in a few minutes.';
+  return { ok: false, output: message, error: message };
+}
 
 /** Resolve the task's repository and its path the same way ensureRuntimeForTask does. */
 async function resolveTaskRepo(
@@ -62,6 +68,9 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
   if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
   const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
 
+  // The API gives up before the runner's one-hour wait. Refuse before dispatch so a
+  // timed-out restart cannot run later. Recheck after the restart path's async reads.
+  if (runnerFenced(handle.container)) return runnerBusy();
   try {
     if (payload.action === 'status') {
       const r = await ddevExec(handle, 'describe -j', { timeoutMs: 30_000 });
@@ -100,6 +109,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         // A runner with the previous mounts is not restarted in place: ensure replaces it (saving
         // the database first) and starts DDEV. An absent or unreadable label takes the path below.
         const mounts = await readRunnerMountsVersion(handle.container);
+        if (runnerFenced(handle.container)) return runnerBusy();
         if (mounts !== null && mounts !== RUNNER_MOUNTS_VERSION) {
           await ensureDdevStarted(payload.taskId, ws.repoSubpath, {
             onProgress: (line) => log.debug({ taskId: payload.taskId }, line),
@@ -116,6 +126,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         if (r.exitCode === 0) return { ok: true, output: r.output };
         // The failure may be the rebuild having removed the runner: do not boot a new one onto it.
         await check();
+        if (runnerFenced(handle.container)) return runnerBusy();
         // Ask the probe ensureDdevStarted itself decides on, never ddev's wording, and act on its
         // answer. `reuse`: the project is serving, there is nothing to recover, so report the
         // failure. `warm-start` (project down, runner and dockerd alive) and `cold-boot` (runner or
@@ -133,6 +144,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
             error: `ddev restart failed (exit ${r.exitCode}); the project is still serving, so nothing was recovered.`,
           };
         }
+        if (runnerFenced(handle.container)) return runnerBusy();
         log.info(
           { taskId: payload.taskId, exitCode: r.exitCode, recovery },
           'ddev restart failed; recovering',
