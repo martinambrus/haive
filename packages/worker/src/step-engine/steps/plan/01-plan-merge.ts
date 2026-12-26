@@ -1,3 +1,4 @@
+import { code } from '../../markdown-literal.js';
 import { landPlanMergeWithRecovery } from '../../fast-forward.js';
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
 import { runProjectStatePush, commitProjectStatePush } from '../../../project-state/push.js';
@@ -612,6 +613,19 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       return result;
     }
 
+    // A revise loop would detect again on the new branch. Stop for Retry
+    // before committing the resolution or setting any checkout files aside.
+    const requireDetectedBranch = async () => {
+      const current = await currentBranch(ctx.repoPath);
+      if (!d.branch)
+        throw new Error('No branch was detected. Check out a branch and retry this step.');
+      if (current !== d.branch)
+        throw new Error(
+          `The checkout branch changed from ${code(d.branch)} to ${current ? code(current) : 'detached HEAD'}. Switch back to ${code(d.branch)} and retry this step.`,
+        );
+    };
+    await requireDetectedBranch();
+
     // Confirm on a still-conflicted merge would commit the markers. The form does not
     // offer it, but a stale tab or a direct submit reaches here regardless.
     const left = await conflictedPaths(d.worktreePath);
@@ -664,8 +678,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           const found = await restoreProjectionsInTx(tx, repositoryId, ctx.repoPath);
           if (found.outcome !== 'clean') return { found, holding: 0, from: null };
           const holding = await fence(tx);
-          const from =
-            holding === 0 ? await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha) : null;
+          if (holding > 0) return { found, holding, from: null };
+          await requireDetectedBranch();
+          const from = await landPlanMergeWithRecovery(ctx.repoPath, d.branch, sha);
           return { found, holding, from };
         });
         if (moved.from !== null) movedFrom = moved.from;

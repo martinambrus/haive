@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
     tip?: string;
   }[],
   removes: 0,
+  switchUnderLock: false,
+  setAside: vi.fn(),
   restore: 'clean' as 'clean' | 'retry' | 'refused' | 'throw',
   holding: 0,
   leftoverHandles: [] as unknown[],
@@ -89,8 +91,9 @@ vi.mock('../src/plan/snapshot-git.js', () => ({
 }));
 vi.mock('../src/project-state/set-aside.js', () => ({
   MOVE_ATTEMPTS: 3,
-  setAsideHaiveProjections: async () => ({ outcome: 'set-aside', kept: new Map() }),
+  setAsideHaiveProjections: h.setAside,
   restoreProjectionsInTx: async () => {
+    if (h.switchUnderLock) git(h.repo, 'switch', '-qc', 'dev');
     if (h.restore === 'throw') throw new Error('restore blew up');
     return h.restore === 'refused'
       ? { outcome: 'refused', reason: 'files in the way' }
@@ -193,6 +196,8 @@ beforeEach(() => {
   h.lockRequests = [];
   h.handBacks = [];
   h.removes = 0;
+  h.switchUnderLock = false;
+  h.setAside.mockReset().mockResolvedValue({ outcome: 'set-aside', kept: new Map() });
   h.restore = 'clean';
   h.holding = 0;
   h.leftoverHandles = [];
@@ -308,7 +313,7 @@ describe('a leftovers failure at the report boundary', () => {
   );
 });
 
-async function confirm() {
+async function confirm(switchBeforeApply = false) {
   const wt = await ensurePlanMergeWorktree(h.repo);
   await mergeOriginInto(wt, 'main', (await divergence(h.repo, 'main')).unrelated, COMMIT_ENV);
   await commitMerge(wt, 'Merge origin/main', COMMIT_ENV);
@@ -332,6 +337,7 @@ async function confirm() {
     pendingGuidance: null,
     mergeOpen: false,
   } as Parameters<typeof planMergeStep.apply>[1]['detected'];
+  if (switchBeforeApply) git(h.repo, 'switch', '-qc', 'dev');
   return planMergeStep.apply(ctx, {
     detected,
     formValues: { decision: 'confirm' },
@@ -342,6 +348,21 @@ async function confirm() {
 }
 
 describe('a confirm landing', () => {
+  it.each(['form wait', 'locked recheck'])(
+    'refuses a switch during the %s before landing the plan',
+    async (when) => {
+      fixture(false);
+      const before = git(h.repo, 'rev-parse', 'main');
+      h.switchUnderLock = when === 'locked recheck';
+      await expect.soft(confirm(when === 'form wait')).rejects.toThrow(/main.*dev/);
+      expect(git(h.repo, 'branch', '--show-current')).toBe('dev');
+      expect(git(h.repo, 'rev-parse', 'main')).toBe(before);
+      expect(git(h.repo, 'rev-parse', 'dev')).toBe(before);
+      expect(h.handBacks).toEqual([]);
+      if (when === 'form wait') expect(h.setAside).not.toHaveBeenCalled();
+    },
+  );
+
   it('hands back once, after the transaction has let go of the creation lock', async () => {
     fixture(false);
     const before = git(h.repo, 'rev-parse', 'HEAD');
