@@ -2148,17 +2148,25 @@ export async function ddevSafeRename(
   if (hadSnapshot) {
     const restore = await restoreWithReceipt(handle, opts.taskId, snapshotName);
     if (restore.exitCode !== 0) {
+      const tail = tailFromLineStart(
+        scrubBootOutput(restore.output, handle.projectDir),
+        800,
+      ).trim();
       log.warn(
         {
           snapshotName,
           exitCode: restore.exitCode,
-          output: redactCredentialText(restore.output).slice(-300),
+          output: tail.slice(-300),
         },
         'ddev snapshot restore after rename non-zero',
       );
+      const reason =
+        restore.exitCode === 75
+          ? 'Another DDEV operation is running. Wait for it to finish, then Retry the step.'
+          : `Database restore failed (exit ${restore.exitCode}). Fix the restore error and Retry the step.`;
       return {
         exitCode: restore.exitCode,
-        output: `Database restore failed (exit ${restore.exitCode}). Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/.`,
+        output: `${reason} Snapshot "${snapshotName}" was kept in .ddev/db_snapshots/.${tail ? `\n${tail}` : ''}`,
       };
     }
     await settleDatabaseRestore(getDb(), opts.taskId);

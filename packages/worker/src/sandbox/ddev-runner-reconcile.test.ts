@@ -770,14 +770,14 @@ it('returns a ddevExec failure without running a command after a failed replacem
   expect(h.exec).not.toHaveBeenCalled();
 });
 
-it('fails a rename when restore fails after start and leaves the named snapshot owed', async () => {
+async function renameWithRestoreError(code: number, stderr: string) {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
     const command = args.at(-1)!;
     if (command.includes('HAIVE_SNAPSHOT_WRITTEN'))
       return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
     if (command.includes('ddev snapshot restore saved'))
-      throw Object.assign(new Error('restore failed'), { code: 42, stderr: 'password=secret' });
+      throw Object.assign(new Error('restore failed'), { code, stderr });
     return docker(bin, args);
   });
   const result = await ddevSafeRename(
@@ -788,15 +788,31 @@ it('fails a rename when restore fails after start and leaves the named snapshot 
   );
   expect(ran('ddev start')).toBe(true);
   expect(ran('ddev snapshot restore saved')).toBe(true);
-  expect(result.exitCode).toBe(42);
-  expect(result.output).toMatch(/restore.*failed/i);
+  expect(result.exitCode).toBe(code);
   expect(result.output).toContain('.ddev/db_snapshots/');
   expect(result.output).toContain('saved');
-  expect(result.output).not.toContain('secret');
   expect(h.owed).toBe('saved');
   expect(h.started).toBe(false);
   expect(h.settle).not.toHaveBeenCalled();
   expect(ran('--cleanup')).toBe(false);
+  return result.output;
+}
+
+it('explains a rename restore failure with a scrubbed tail and keeps the snapshot owed', async () => {
+  const output = await renameWithRestoreError(
+    42,
+    `early output\n${'x'.repeat(1600)}\npassword=privateCredential\nCannot read /private/backup.sql\nDisk full`,
+  );
+  expect(output).toMatch(/restore.*failed.*42/i);
+  expect(output).toContain('Retry');
+  expect(output).toContain('Disk full');
+  expect(output).not.toMatch(/early output|privateCredential|\/private/);
+});
+
+it('reports rename restore lock contention separately and keeps the snapshot owed', async () => {
+  const output = await renameWithRestoreError(75, '');
+  expect(output).toMatch(/another DDEV operation is running.*Retry/i);
+  expect(output).not.toMatch(/restore failed/i);
 });
 
 it('keeps the original registration if snapshot exited zero without writing a backup', async () => {
