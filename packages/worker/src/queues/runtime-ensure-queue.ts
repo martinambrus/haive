@@ -88,6 +88,20 @@ function navigateDesktopToApp(runtime: ServingRuntime, taskId: string): Promise<
   return navigateDesktopTo(runtime, taskId, runtime.url);
 }
 
+/** Start the headed desktop the VNC bridge attaches to and point it at the app. The access URLs
+ *  do not depend on it, so a failed start is logged and answered as false, never thrown. */
+async function bringUpDesktop(runtime: ServingRuntime, taskId: string): Promise<boolean> {
+  try {
+    if (runtime.mode === 'ddev') await startDdevBrowserDesktop(runtime.handle);
+    else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+  } catch (err) {
+    log.warn({ taskId, err }, 'runtime-ensure browser desktop failed to start');
+    return false;
+  }
+  await navigateDesktopToApp(runtime, taskId);
+  return true;
+}
+
 /** Resolve the same repository context for classification and ordinary serving recovery.
  *  Merely reading this context never starts a runtime. */
 async function runtimeContext(
@@ -139,20 +153,21 @@ export async function ensureRuntimeForTask(
   // and collect the direct-browser-access URLs from the live runner so the user can
   // open the app in their own browser — a fast alternative to the VNC pixel stream.
   let accessUrls: TaskAccessEndpoint[] = [];
+  let desktopUp = true;
   if (runtime.mode === 'ddev') {
-    await startDdevBrowserDesktop(runtime.handle);
-    await navigateDesktopToApp(runtime, taskId);
+    desktopUp = await bringUpDesktop(runtime, taskId);
     accessUrls = await ddevAccessUrls(runtime.handle, taskId);
     // Append the database endpoint when the task opted into db access (gated inside
     // resolveDdevDbAccess on the global DB switch + the per-task flag). Independent of the
     // browser flag, so the /db-access route surfaces it even when browser access is off.
     accessUrls = accessUrls.concat(await resolveDdevDbAccess(db, taskId, runtime.handle));
   } else if (runtime.mode === 'app-runner') {
-    await startAppBrowserDesktop(runtime.handle);
-    await navigateDesktopToApp(runtime, taskId);
+    desktopUp = await bringUpDesktop(runtime, taskId);
     accessUrls = await appRunnerAccessUrls(taskId, runtime.port);
   }
-  return { ok: runtime.mode !== 'none', url: runtime.url, mode: runtime.mode, accessUrls };
+  // `ok` says there is a desktop to bridge to; the URLs are answered either way.
+  const ok = desktopUp && runtime.mode !== 'none';
+  return { ok, url: runtime.url, mode: runtime.mode, accessUrls };
 }
 
 /** Point the task's headed-browser desktop at the DDEV project's Mailpit UI, so the human
