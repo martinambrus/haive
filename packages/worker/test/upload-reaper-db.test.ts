@@ -31,6 +31,39 @@ const HOUR = 60 * 60 * 1000;
 const LIVE = ['created', 'queued', 'running', 'paused', 'waiting_user', 'waiting_pr'] as const;
 const ENDED = ['completed', 'failed', 'cancelled'] as const;
 
+const consumedDumpCases = [
+  { label: 'unlinked', tasks: [], keep: false },
+  { label: 'old completed', tasks: [['completed', 91]], keep: false },
+  { label: 'old cancelled', tasks: [['cancelled', 91]], keep: false },
+  { label: 'old failed', tasks: [['failed', 91]], keep: true },
+  {
+    label: 'all old completed or cancelled',
+    tasks: [
+      ['completed', 95],
+      ['cancelled', 91],
+    ],
+    keep: false,
+  },
+  { label: 'running', tasks: [['running', 91]], keep: true },
+  { label: 'recently ended', tasks: [['completed', 89]], keep: true },
+  {
+    label: 'mixed',
+    tasks: [
+      ['completed', 91],
+      ['running', 91],
+    ],
+    keep: true,
+  },
+  {
+    label: 'mixed ages',
+    tasks: [
+      ['completed', 91],
+      ['cancelled', 89],
+    ],
+    keep: true,
+  },
+] as const;
+
 describe.skipIf(!url)('the upload reaper against Postgres', () => {
   let db: Database;
   let racer: Database;
@@ -236,18 +269,17 @@ describe.skipIf(!url)('the upload reaper against Postgres', () => {
       },
     );
 
-    it.each(['running', 'failed', 'completed'] as const)(
-      'keeps consumed metadata referenced by a %s task without nulling its source',
-      async (status) => {
-        const id = await metadata('dump', 91);
-        await link(id, status, 91 * DAY);
-        await reapAbandonedUploads(db);
-        expect(await row('dump', id)).toBeDefined();
-        expect(
-          (await db.query.tasks.findFirst({ where: eq(schema.tasks.dbUploadId, id) }))?.dbUploadId,
-        ).toBe(id);
-      },
-    );
+    it.each(consumedDumpCases)('consumed dump with $label tasks', async ({ tasks, keep }) => {
+      const id = await metadata('dump', 100);
+      for (const [status, days] of tasks) await link(id, status, days * DAY);
+      await reapAbandonedUploads(db);
+      expect(Boolean(await row('dump', id))).toBe(keep);
+      const linked = await db
+        .select({ id: schema.tasks.dbUploadId })
+        .from(schema.tasks)
+        .where(eq(schema.tasks.userId, userId));
+      expect(linked.map((task) => task.id)).toEqual(tasks.map(() => (keep ? id : null)));
+    });
 
     it.each(['repo', 'bundle', 'dump'] as const)(
       '%s deletes at most 100 finished rows per pass and drains the next batch',
