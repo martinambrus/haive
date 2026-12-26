@@ -2083,16 +2083,16 @@ export function ddevSnapshotWrittenScript(projectDir: string, name: string): str
  *  MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
  *  MySQL 8.0: the snapshot printed "Failed to snapshot <project>: exit status 127", wrote nothing
  *  and exited 0. A version change within MariaDB (10.11 to 11.4) wrote its file. Null when the
- *  check itself could not run. */
+ *  check itself could not run; the check's own exit code and output come back for the log. */
 export async function ddevSnapshotWritten(
   handle: DdevRunnerHandle,
   name: string,
-): Promise<boolean | null> {
+): Promise<{ written: boolean | null; exitCode: number; output: string }> {
   const result = await runnerExec(handle, ddevSnapshotWrittenScript(handle.projectDir, name), {
     timeoutMs: 15_000,
   });
-  if (result.exitCode !== 0) return null;
-  return result.output.includes('HAIVE_SNAPSHOT_WRITTEN');
+  if (result.exitCode !== 0) return { written: null, ...result };
+  return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
 }
 
 /** `ddev snapshot restore <name>` — repopulate the DB from a snapshot. Long

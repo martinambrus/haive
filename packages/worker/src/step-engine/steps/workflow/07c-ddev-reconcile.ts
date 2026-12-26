@@ -503,17 +503,27 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           // A snapshot can exit 0 having written nothing: DDEV does when the config already
           // names another database type (see ddevSnapshotWritten). No file, no migration.
           const stored = await ddevSnapshotWritten(handle, name);
-          if (stored !== true) {
+          if (stored.written !== true) {
+            const checked = stored.written !== null;
             ctx.logger.warn(
-              { checked: stored !== null, output: redactCredentialText(snap.output).slice(-500) },
+              checked
+                ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
+                : {
+                    checkExitCode: stored.exitCode,
+                    checkOutput: redactCredentialText(stored.output).slice(-300),
+                  },
               'DDEV snapshot left no backup before migration',
             );
+            const typeChange = drift.migrateTarget.split(':')[0] !== baseline.dbType;
             throw new Error(
-              stored === null
+              !checked
                 ? 'Could not check the DDEV database backup. Retry the step.'
-                : 'DDEV reported a database snapshot but wrote none, as it does when ' +
-                    '.ddev/config.yaml changes the database type. Nothing was migrated. ' +
-                    'Revert the type change, or skip the step.',
+                : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. ' +
+                    (typeChange
+                      ? 'DDEV cannot back up the running database while .ddev/config.yaml ' +
+                        'names another database type: revert the type change and retry, or ' +
+                        'skip the step.'
+                      : 'Retry the step.'),
             );
           }
           // Publish a complete name without replacing a backup another attempt recorded first.

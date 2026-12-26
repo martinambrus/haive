@@ -32,11 +32,12 @@ describe('ddevSnapshotWrittenScript', () => {
   });
 
   it.each([
-    ['no snapshot', null],
-    ['an empty file', `${name}-mariadb_11.4.zst`],
-    ['another snapshot only', 'haive-pre-migrate-task-1-1798300569999-mariadb_11.4.zst'],
-  ])('reports nothing for %s', async (_label, file) => {
-    if (file) await writeFile(path.join(snapshots(), file), file.startsWith(name) ? '' : 'x');
+    ['no snapshot', null, ''],
+    ['an empty file', `${name}-mariadb_11.4.zst`, ''],
+    ['another snapshot only', 'haive-pre-migrate-task-1-1798300569999-mariadb_11.4.zst', 'x'],
+    ['a longer name sharing the prefix', `${name}0-mariadb_11.4.zst`, 'x'],
+  ])('reports nothing for %s', async (_label, file, content) => {
+    if (file) await writeFile(path.join(snapshots(), file), content);
     expect(run()).toBe('');
   });
 

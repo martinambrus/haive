@@ -712,7 +712,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
-    m.ddevSnapshotWritten.mockReset().mockResolvedValue(true);
+    m.ddevSnapshotWritten
+      .mockReset()
+      .mockResolvedValue({ written: true, exitCode: 0, output: 'HAIVE_SNAPSHOT_WRITTEN\n' });
     m.ddevMigrateDatabase.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevRestart.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.resolveDdevWorkspace.mockResolvedValue({ repoSubpath: 'u/r', workspace });
@@ -767,17 +769,38 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   // MEASURED on DDEV 1.25.3: a type change (MariaDB running, config naming MySQL) snapshots
   // with exit 0 and no file.
   it.each([
-    [false, /wrote none.*Nothing was migrated.*skip the step\.$/],
-    [null, /^Could not check the DDEV database backup\. Retry the step\.$/],
-  ])('stops before migration when the snapshot left no file (check %s)', async (stored, copy) => {
-    await writeConfig('10.11');
-    m.ddevSnapshotWritten.mockResolvedValueOnce(stored);
-    await expect(migrate()).rejects.toThrow(copy);
-    const name = m.ddevSnapshot.mock.calls[0]![1];
-    expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), name);
-    expect(m.runnerExec).toHaveBeenCalledTimes(2);
-    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
-    expect(m.ddevRestart).not.toHaveBeenCalled();
+    [false, 0, /^`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated\. Retry/],
+    [null, 125, /^Could not check the DDEV database backup\. Retry the step\.$/],
+  ])(
+    'stops before migration when the snapshot left no file (check %s)',
+    async (written, code, copy) => {
+      await writeConfig('10.11');
+      m.ddevSnapshotWritten.mockResolvedValueOnce({ written, exitCode: code, output: '' });
+      await expect(migrate()).rejects.toThrow(copy);
+      const name = m.ddevSnapshot.mock.calls[0]![1];
+      expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), name);
+      expect(m.runnerExec).toHaveBeenCalledTimes(2);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(m.ddevRestart).not.toHaveBeenCalled();
+      if (written === null) {
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ checkExitCode: 125 }),
+          expect.any(String),
+        );
+      }
+    },
+  );
+
+  it('names the type change when the config switches engines', async () => {
+    await writeFile(
+      path.join(workspace, '.ddev/config.yaml'),
+      'name: app\ndatabase:\n  type: mysql\n  version: "8.0"\n',
+    );
+    m.ddevSnapshotWritten.mockResolvedValueOnce({ written: false, exitCode: 0, output: '' });
+    await expect(migrate()).rejects.toThrow(
+      /names another database type: revert the type change and retry, or skip the step\.$/,
+    );
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(0);
   });
 
   it.each([
