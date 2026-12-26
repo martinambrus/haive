@@ -997,7 +997,9 @@ describe('runner replacement before CLI execution', () => {
       expect(job.moveToDelayed).not.toHaveBeenCalled();
       expect(stubs.executeByKind).not.toHaveBeenCalled();
       expect(runWrites(writes)).toMatchObject([
-        { set: { exitCode: -1, errorMessage: message, endedAt: expect.any(Date) } },
+        {
+          set: { exitCode: -1, errorMessage: message, durationMs: null, endedAt: expect.any(Date) },
+        },
       ]);
       const [run] = runWrites(writes);
       expect(run!.set).not.toHaveProperty('startedAt');
@@ -1055,7 +1057,7 @@ describe('runner replacement before CLI execution', () => {
     await expect(handleCliExecJob(db, base)).rejects.toBe(failure);
     expect(runWrites(writes)).toMatchObject([
       { set: { startedAt: expect.any(Date) } },
-      { set: { exitCode: -1, errorMessage: failure.message } },
+      { set: { exitCode: -1, errorMessage: failure.message, durationMs: expect.any(Number) } },
     ]);
     expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(base, false, failure.message);
   });

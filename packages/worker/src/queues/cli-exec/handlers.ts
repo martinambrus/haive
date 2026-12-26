@@ -671,7 +671,7 @@ async function recordCliFailure(
     const failure = tx.update(schema.cliInvocations).set({
       exitCode: -1,
       errorMessage: message,
-      durationMs: run?.durationMs ?? 0,
+      durationMs: run?.durationMs ?? null,
       // No transcript reaches this path, so this is exactly the record the boot backfill
       // would have written from a null stream_log — plus the assignment, which only the
       // dispatch knows and the backfill never could.
