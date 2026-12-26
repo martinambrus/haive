@@ -31,11 +31,10 @@ const HOUR = 60 * 60 * 1000;
 const LIVE = ['created', 'queued', 'running', 'paused', 'waiting_user', 'waiting_pr'] as const;
 const ENDED = ['completed', 'failed', 'cancelled'] as const;
 
+// One case per branch of the delete predicate, which lives in SQL: the link, the status rule and
+// the age rule, each over every linked task. The predicate has no pure part to unit-test.
 const consumedDumpCases = [
   { label: 'unlinked', tasks: [], keep: false },
-  { label: 'old completed', tasks: [['completed', 91]], keep: false },
-  { label: 'old cancelled', tasks: [['cancelled', 91]], keep: false },
-  { label: 'old failed', tasks: [['failed', 91]], keep: true },
   {
     label: 'all old completed or cancelled',
     tasks: [
@@ -44,18 +43,16 @@ const consumedDumpCases = [
     ],
     keep: false,
   },
-  { label: 'running', tasks: [['running', 91]], keep: true },
-  { label: 'recently ended', tasks: [['completed', 89]], keep: true },
   {
-    label: 'mixed',
+    label: 'one failed',
     tasks: [
       ['completed', 91],
-      ['running', 91],
+      ['failed', 91],
     ],
     keep: true,
   },
   {
-    label: 'mixed ages',
+    label: 'one recently ended',
     tasks: [
       ['completed', 91],
       ['cancelled', 89],
