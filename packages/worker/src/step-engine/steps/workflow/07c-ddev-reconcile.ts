@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
@@ -536,6 +536,26 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `Live database ${live.type}:${live.version}, ${expected}. Check the database before retrying.`,
         );
       }
+      const unverified = (snapshot: unknown) =>
+        new Error(
+          `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
+            `Check the database against backup ${snapshot} before continuing.`,
+        );
+      // A replacement runner loses /tmp even when it restores a partial import.
+      const { taskEvents } = schema;
+      const latest = migrated
+        ? await ctx.db.query.taskEvents.findFirst({
+            where: and(
+              eq(taskEvents.taskId, ctx.taskId),
+              eq(taskEvents.eventType, MIGRATION_EVENT),
+              sql`${taskEvents.payload}->>'target' = ${drift.migrateTarget}`,
+            ),
+            orderBy: [desc(taskEvents.createdAt)],
+            columns: { payload: true },
+          })
+        : undefined;
+      const receipt = latest?.payload;
+      if (latest && receipt?.verified !== true) throw unverified(receipt?.snapshot);
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -555,24 +575,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
         throw new Error('Could not read the database backup marker in DDEV. Retry the step.');
       }
-      if (migrated && snapshotName) {
-        const { taskEvents } = schema;
-        const latest = await ctx.db.query.taskEvents.findFirst({
-          where: and(eq(taskEvents.taskId, ctx.taskId), eq(taskEvents.eventType, MIGRATION_EVENT)),
-          orderBy: [desc(taskEvents.createdAt)],
-          columns: { payload: true },
-        });
-        const receipt = latest?.payload;
-        if (
-          receipt?.verified !== true ||
-          receipt.snapshot !== snapshotName ||
-          receipt.target !== drift.migrateTarget
-        )
-          throw new Error(
-            `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
-              `Check the database against backup ${snapshotName} before continuing.`,
-          );
-      }
+      if (migrated && snapshotName && receipt?.snapshot !== snapshotName)
+        throw unverified(snapshotName);
       if (!migrated) {
         ctx.throwIfCancelled();
         if (!snapshotName) {

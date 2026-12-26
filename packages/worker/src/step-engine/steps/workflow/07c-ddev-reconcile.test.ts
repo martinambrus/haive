@@ -1034,6 +1034,33 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevRestart).not.toHaveBeenCalled();
   });
 
+  it('refuses an unverified target without a runner marker', async () => {
+    await writeConfig('10.11');
+    latest.mockResolvedValueOnce({
+      payload: { snapshot: backup, target: 'mariadb:10.11', verified: false },
+    });
+    m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
+    await expect(migrate()).rejects.toThrow(backup);
+    expect(m.runnerExec).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  it('refuses a partial import restored by an access change into a replacement runner', async () => {
+    await writeConfig('10.11');
+    m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(2);
+    await expect(migrate()).rejects.toThrow(/verify the import/);
+    const snapshot = record.mock.calls[0]![0].payload.snapshot;
+    // Access recovery settled its own snapshot. Only the migration event survives.
+    const replacement = { container: 'new-access-runner', projectDir: '/r' };
+    m.ensureDdevWithProgress.mockResolvedValueOnce(replacement);
+    m.owedDatabaseRestore.mockResolvedValueOnce(undefined);
+    m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
+    await expect(migrate()).rejects.toThrow(snapshot);
+    expect(m.runnerExec.mock.calls.at(-1)![0]).toBe(replacement);
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
   it('rejects a receipt for a different backup', async () => {
     await writeConfig('10.11');
     latest.mockResolvedValueOnce({
