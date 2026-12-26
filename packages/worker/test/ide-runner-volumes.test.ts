@@ -171,10 +171,22 @@ it('sheds every owned editor for PR wait without removing either user-data volum
   expect(h.docker.mock.calls[0]).toContainEqual(['stop', '--time', '10', 'one', 'two']);
 });
 
-it('keeps task editor data and signals a retry when the container listing fails', async () => {
+it('attempts both owned volumes before reporting a failed task editor listing', async () => {
+  h.volumes.set(full, null);
   h.volumes.set(legacy, task);
   h.list.mockRejectedValueOnce(new Error('listing timed out'));
   await expect(killTaskIdeContainers(task, db)).rejects.toBeInstanceOf(RunnerProbeError);
+  expect(h.docker).not.toHaveBeenCalled();
+  expect(h.remove.mock.calls).toEqual([[full], [legacy]]);
+});
+
+it('preserves both volumes on a failed task editor listing during PR wait', async () => {
+  h.volumes.set(full, null);
+  h.volumes.set(legacy, task);
+  h.list.mockRejectedValueOnce(new Error('listing timed out'));
+  await expect(killTaskIdeContainers(task, db, { keepUserData: true })).rejects.toBeInstanceOf(
+    RunnerProbeError,
+  );
   expect(h.remove).not.toHaveBeenCalled();
 });
 

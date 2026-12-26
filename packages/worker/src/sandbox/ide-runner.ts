@@ -770,11 +770,13 @@ export async function killTaskIdeContainers(
 ): Promise<number> {
   // As for repository editors, a boot already in progress could outlive the sweep.
   await inFlightIdeBoots.get(taskId)?.catch(() => undefined);
-  let ids: string[];
+  let ids: string[] = [];
+  let probeError: RunnerProbeError | undefined;
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
   } catch (cause) {
-    throw new RunnerProbeError(ideRunnerName(taskId), cause);
+    // Task end has no retry. Docker refuses to remove volumes still held by a container.
+    probeError = new RunnerProbeError(ideRunnerName(taskId), cause);
   }
   if (ids.length > 0) {
     // Give code-server the same chance to flush hot-exit backups as the idle reaper.
@@ -782,7 +784,10 @@ export async function killTaskIdeContainers(
       await exec('docker', ['stop', '--time', '10', ...ids], { timeout: 30_000 }).catch(() => {});
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(() => {});
   }
-  if (keepUserData) return ids.length;
+  if (keepUserData) {
+    if (probeError) throw probeError;
+    return ids.length;
+  }
 
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
   const volume = ideUserDataVolumeName(taskId);
@@ -806,5 +811,6 @@ export async function killTaskIdeContainers(
       'legacy editor volume cleanup failed',
     );
   }
+  if (probeError) throw probeError;
   return ids.length;
 }

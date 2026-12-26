@@ -855,9 +855,11 @@ different or empty label), and the next ensure whose inspect succeeds decides. W
 (a non-zero exit, a timeout, an unknown state, more than one line) is unknown. No Docker error text
 is read, so a reworded message cannot turn a failure into "absent" (MEASURED on Docker 29.9.2 and
 29.9.3: an exact name prints its state, a missing or partial name prints nothing, all exit 0). An
-unknown answer never recreates or removes a runner, never clears its browser surcharge, and keeps
-editor sessions, their user-data volumes and a repository's cleanup row for a later retry; the
-same holds when the editor's ownership label cannot be read. `lastSeenAt`
+unknown answer leaves the runner, browser surcharge and editor session in place, as does an
+unreadable editor ownership label. If listing task editors fails, teardown still tries to remove
+owned task volumes unless PR wait is keeping them. Docker refuses removal while a container
+holds a volume. Task completion and cancellation log the error without retrying. Repository
+cleanup keeps its row and refunds the attempt for retry. `lastSeenAt`
 is written by the api on attach and detach and by the worker on every ensure (task and repository)
 and before every launch, so a task editor no socket ever reached is reaped as well. The reaper's sweep also lists this
 install's running editors (`listIdeRunnerSessions`: `label=haive.ide`, the session id read off the
