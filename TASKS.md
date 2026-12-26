@@ -1617,7 +1617,7 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T18:18Z · last: 
 
 ### T1002 · FNF[landing-sync-followups] · Forge landing sync leftovers (T999, PR 1781) (+7)
 
-status: open · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T999 driver and reviews · kind: fnf · priority: P3
+status: taken items 3-8 and 10-12 (item 9 waits for T1000, same fast-forward sites) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T18:29Z · last: 2026-12-26T18:29Z · (driving on branch `fix/t1002-landing-sync-lows`) · filed: 2026-12-26T14:35Z by TASKS_02@ACTIVIT21 · found: T999 driver and reviews · kind: fnf · priority: P3
 
 1. FIXED in #1781 (T999 fix-4, E1: superseded journals are recovered at boot, on a minute sweep and before a retried waiter continues; Proceed anyway still refuses while pinned). Was: Proceed anyway and Retry drop a pending landing hand-back (`landingMove`): the files the move wrote stay worker-owned until something rewrites them (`packages/api/src/lib/task-claim-proceed.ts` ~:131, `packages/api/src/routes/tasks/steps.ts` ~:432). Neither an up-to-date 00a (returns without a hand-back, `00a-sync-base.ts` ~:369-374) nor a refresh (hands back only its own move, `repo/refresh.ts` ~:532-535) repairs them. REGRESSION of T999 (new mechanism), minor. Fix direction: run or keep the hand-back before the park is superseded.
 2. FIXED in #1781 (T999 fix-4, E2: an unmoved ref counts as untouched only with no open Git operation and a clean status). Was: A worker death inside `git merge`, after files are written and before the ref moves, reads as "nothing moved" (`claim-landing-sync.ts` ~:288): the pin clears with no hand-back. Inferred from reading, not reproduced. Minor.
