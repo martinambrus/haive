@@ -309,6 +309,7 @@ async function deferCodexLogin(
   queue?: BudgetJob,
   reason: 'checking' | 'renewal' = 'checking',
   retryAfterMs?: number,
+  first = payload.codexLoginDeferredAt ?? Date.now(),
 ): Promise<never> {
   if (!queue?.token) throw new CodexLoginBusyError(retryAfterMs, reason);
   await markWaiting(
@@ -322,7 +323,6 @@ async function deferCodexLogin(
   ).catch((err: unknown) => {
     log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
   });
-  const first = payload.codexLoginDeferredAt ?? Date.now();
   await deferJob(
     queue.job,
     retryAfterMs ?? CODEX_LOGIN_RETRY_MS,
@@ -543,10 +543,10 @@ async function runCliExecJob(
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
 
+  const first = payload.codexLoginDeferredAt;
   const expired = () =>
-    payload.codexLoginDeferredAt !== undefined &&
-    Date.now() - payload.codexLoginDeferredAt >=
-      (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
+    first !== undefined &&
+    Date.now() - first >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
   const timeout = () => new Error('Timed out waiting for the Codex login.');
   const wait =
     row.cliProvider?.name === 'codex' &&
@@ -558,6 +558,20 @@ async function runCliExecJob(
       codexLoginForRun(db, row.cliProvider, payload.taskId, row.id),
     ));
   if (wait && !expired()) return deferCodexLogin(db, payload, budgetJob, wait);
+  if (
+    !wait &&
+    row.cliProvider?.name === 'codex' &&
+    payload.codexLoginDeferredAt !== undefined &&
+    budgetJob?.job.updateData
+  ) {
+    // A redelivery after admission starts a new wait. Keep this pickup's
+    // deadline locally until the authoritative launch check also succeeds.
+    const data = { ...payload };
+    delete data.codexLoginDeferredAt;
+    const job = budgetJob.job;
+    await retryJobWrite(job, () => job.updateData!(data));
+    payload = data;
+  }
 
   if (
     needsRuntime(payload, row.task.status) &&
@@ -816,7 +830,8 @@ async function runCliExecJob(
         if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
         return true;
       });
-      if (queued) return deferCodexLogin(db, payload, budgetJob, err.reason, err.retryAfterMs);
+      if (queued)
+        return deferCodexLogin(db, payload, budgetJob, err.reason, err.retryAfterMs, first);
       return;
     }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.

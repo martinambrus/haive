@@ -26,12 +26,20 @@ const DEFER_RETRY_STEP_MS = 1_000;
  * lock, costs the window and then ends the same way.
  */
 export async function deferJob(
-  job: Pick<Job, 'id' | 'moveToDelayed'>,
+  job: Pick<Job, 'id' | 'moveToDelayed'> & Partial<Pick<Job, 'data' | 'updateData'>>,
   delayMs: number,
   token: string,
   prepare?: () => Promise<void>,
   latestAt?: number,
 ): Promise<void> {
+  // Lane, pause, budget and runtime holds can all precede the login check.
+  // End that wait before yielding the job to a different gate. Capture the
+  // write once since updateData can replace job.data even on a failed write.
+  if (!prepare && job.data?.codexLoginDeferredAt !== undefined && job.updateData) {
+    const data = { ...job.data };
+    delete data.codexLoginDeferredAt;
+    prepare = () => job.updateData!(data);
+  }
   await retryJobWrite(job, async () => {
     // Metadata and the move share one refusal budget; repeating preparation is idempotent.
     await prepare?.();
