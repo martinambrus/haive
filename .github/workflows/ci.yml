@@ -502,11 +502,11 @@ jobs:
     runs-on: ubuntu-latest
     # Limits and shard count are pinned against scripts/lib/ci-gated-budget.mjs, which holds the
     # model and the headroom; the tests in scripts/test/ name the minutes to raise.
-    timeout-minutes: 26
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:18-alpine
@@ -643,37 +643,7 @@ jobs:
             echo '::error::invalid GATED shard'
             exit 1
           fi
-          row=0
-          while IFS=' ' read -r pkg file var db server; do
-            [ -n "$pkg" ] || continue
-            # Every row models 10 s; stable round-robin differs by at most one row.
-            row=$((row + 1))
-            if (( (row - 1) % shards + 1 != shard )); then continue; fi
-            echo "::group::$pkg $file ($var, database $db on $server)"
-            if [ "$server" = pgvector ]; then container="$PGVECTOR_CONTAINER"; port=5433; else container="$PG_CONTAINER"; port=5432; fi
-            url="postgres://haive:haive_dev_password@localhost:$port/$db"
-            report="$RUNNER_TEMP/$db.json"
-            rm -f "$report"
-            exists=$(docker exec "$container" psql -U haive -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'") \
-              || { echo "::error::database probe failed for $file ($db)"; failed=1; echo "::endgroup::"; continue; }
-            if [ "$exists" != 1 ]; then
-              docker exec "$container" psql -U haive -d postgres -c "CREATE DATABASE $db" \
-                || { echo "::error::could not create $db"; failed=1; echo "::endgroup::"; continue; }
-            fi
-            DATABASE_URL="$url" pnpm --filter @haive/database migrate \
-              || { echo "::error::migrate failed for $db"; failed=1; echo "::endgroup::"; continue; }
-            env "$var=$url" pnpm --filter "@haive/$pkg" exec vitest run "$file" --reporter=default --reporter=json --maxWorkers=2 --outputFile.json="$report" \
-              || { echo "::error::$file failed"; failed=1; }
-            REPORT="$report" FILE="$file" node -e '
-              const r = JSON.parse(require("fs").readFileSync(process.env.REPORT, "utf8"));
-              console.log(process.env.FILE + ": passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + r.numPendingTests + " todo=" + r.numTodoTests);
-              if (!(r.numPassedTests > 0) || r.numPendingTests > 0 || r.numTodoTests > 0) {
-                console.log("::error::" + process.env.FILE + " did not run in full");
-                process.exit(1);
-              }
-            ' || failed=1
-            echo "::endgroup::"
-          done <<'GATED'
+          rows=$(cat <<'GATED'
           worker test/benchmark-store-db.test.ts BENCHMARK_STORE_TEST_URL benchmark_store_test pg
           worker test/benchmark-judge-store-db.test.ts BENCHMARK_JUDGE_STORE_TEST_URL benchmark_judge_store_test pg
           worker test/benchmark-report-db.test.ts BENCHMARK_REPORT_TEST_URL benchmark_report_test pg
@@ -892,6 +862,38 @@ jobs:
           worker test/rag-step-warning-db.test.ts RAG_STEP_WARNING_TEST_URL rag_step_warning_test pg
           worker test/gate-modes-db.test.ts GATE_MODES_TEST_URL gate_modes_test pg
           GATED
+          )
+          # Select before entering the loop so a failed planner fails the step under bash -e.
+          if (( shards > 1 )); then
+            rows=$(node scripts/lib/ci-gated-budget.mjs "$shard" "$shards" <<< "$rows")
+          fi
+          while IFS=' ' read -r pkg file var db server; do
+            [ -n "$pkg" ] || continue
+            echo "::group::$pkg $file ($var, database $db on $server)"
+            if [ "$server" = pgvector ]; then container="$PGVECTOR_CONTAINER"; port=5433; else container="$PG_CONTAINER"; port=5432; fi
+            url="postgres://haive:haive_dev_password@localhost:$port/$db"
+            report="$RUNNER_TEMP/$db.json"
+            rm -f "$report"
+            exists=$(docker exec "$container" psql -U haive -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$db'") \
+              || { echo "::error::database probe failed for $file ($db)"; failed=1; echo "::endgroup::"; continue; }
+            if [ "$exists" != 1 ]; then
+              docker exec "$container" psql -U haive -d postgres -c "CREATE DATABASE $db" \
+                || { echo "::error::could not create $db"; failed=1; echo "::endgroup::"; continue; }
+            fi
+            DATABASE_URL="$url" pnpm --filter @haive/database migrate \
+              || { echo "::error::migrate failed for $db"; failed=1; echo "::endgroup::"; continue; }
+            env "$var=$url" pnpm --filter "@haive/$pkg" exec vitest run "$file" --reporter=default --reporter=json --maxWorkers=2 --outputFile.json="$report" \
+              || { echo "::error::$file failed"; failed=1; }
+            REPORT="$report" FILE="$file" node -e '
+              const r = JSON.parse(require("fs").readFileSync(process.env.REPORT, "utf8"));
+              console.log(process.env.FILE + ": passed=" + r.numPassedTests + " failed=" + r.numFailedTests + " skipped=" + r.numPendingTests + " todo=" + r.numTodoTests);
+              if (!(r.numPassedTests > 0) || r.numPendingTests > 0 || r.numTodoTests > 0) {
+                console.log("::error::" + process.env.FILE + " did not run in full");
+                process.exit(1);
+              }
+            ' || failed=1
+            echo "::endgroup::"
+          done <<< "$rows"
           exit "$failed"
 
   # Keep the original public check name even if branch protection later requires it.
