@@ -1027,7 +1027,13 @@ export async function repoOwnRef(
         : isLikelyRepoOwnPath(rel, exclude);
     // `rel` here is MODEL-SUPPLIED (a cited path or a declared source file), so this is the one
     // probe in the file an agent chooses the argument for: a real file only, never a link.
-    if (repoOwn && (await lstatNoFollow(repoPath, rel))?.kind === 'file') return rel;
+    if (!repoOwn) continue;
+    try {
+      if ((await lstatNoFollow(repoPath, rel))?.kind === 'file') return rel;
+    } catch (err) {
+      // Not a plain relative path, so not this repository's own code.
+      if (!isPathContainmentError(err)) throw err;
+    }
   }
   return null;
 }

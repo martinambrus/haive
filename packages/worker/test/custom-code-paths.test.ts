@@ -73,6 +73,21 @@ describe('repoOwnRef: an include that matches nothing is no include at all', () 
   });
 });
 
+describe('repoOwnRef: a cited path that is not plain and relative', () => {
+  const detect = { customCode: { include: [], exclude: ['includes/', 'modules/'] } } as never;
+
+  it('skips it and returns a real repo-own file cited later', async () => {
+    await mkdir(path.join(repo, 'src'), { recursive: true });
+    await writeFile(path.join(repo, 'src/app.php'), 'x');
+    const ref = await repoOwnRef('`../src/index.js` and `src/app.php`', undefined, detect, repo);
+    expect(ref).toBe('src/app.php');
+  });
+
+  it('returns null when every cited path is one', async () => {
+    expect(await repoOwnRef('see `../x.js`', ['/etc/passwd'], detect, repo)).toBeNull();
+  });
+});
+
 describe('detectPaths: a Drupal site that ignores the custom/ convention', () => {
   // MEASURED on a live Drupal 7 site: 40 modules carry a `.info` and exactly one lacks
   // `project`, which drupal.org's packaging script stamps into every contrib release.
