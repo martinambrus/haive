@@ -359,6 +359,22 @@ it('T994.19 reads a TOML \\U escape in a quoted key', async () => {
   expect(logs.warn).not.toHaveBeenCalled();
 });
 
+it('T994.20 reads an inline inventory whose comment holds a brace', async () => {
+  const { open, files } = harness('codex');
+  const key = '/home/node/.codex/config.toml';
+  files.set(
+    key,
+    'mcp_servers = {mine = {command="mine"}, git={command="gone"}} # user server {keep}\n',
+  );
+  await open('repo');
+  const result = files.get(key)!;
+  expect(result).toContain('mcp_servers.mine = {command="mine"}');
+  expect(result).toContain('# user server {keep}');
+  expect(result).not.toContain('gone');
+  expect(result).toContain('[mcp_servers.filesystem]');
+  expect(logs.warn).not.toHaveBeenCalled();
+});
+
 it('T994.19 leaves an unterminated TOML string alone and warns', async () => {
   const { open, files } = harness('codex');
   const key = '/home/node/.codex/config.toml';

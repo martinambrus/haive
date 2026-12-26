@@ -30,25 +30,36 @@ function remove(name) {
   return replacing.has(name) || name?.startsWith(${JSON.stringify(HAIVE_MCP_NAME_PREFIX)}) || name === 'ddev-control';
 }
 
+// The index of the last character of the string or comment that starts at i,
+// or -1 when none starts there.
+function skipQuoted(text, i) {
+  const c = text[i];
+  if (c === '#') {
+    while (i+1 < text.length && text[i+1] !== '\n') i++;
+    return i;
+  }
+  if (c !== '"' && c !== "'") return -1;
+  const quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+  for (i += quote.length; i < text.length; i++) {
+    if (text[i] === '\\' && c === '"') i++;
+    else if (text.startsWith(quote, i)) {
+      i += quote.length - 1;
+      if (quote.length === 3) while (text[i+1] === c) i++;
+      return i;
+    } else if (text[i] === '\n' && quote.length === 1) throw Error('Unclosed string');
+  }
+  throw Error('Incomplete TOML');
+}
+
 // Recognise statement boundaries, not lines. A bracket in a string, a comment
 // or a nested array cannot start or finish a server table.
 function* statements(text, separator = '\n') {
-  let start = 0, depth = 0, quote = '';
+  let start = 0, depth = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (quote) {
-      if (c === '\\' && quote[0] === '"') i++;
-      else if (text.startsWith(quote, i)) {
-        i += quote.length - 1;
-        if (quote.length === 3) while (text[i+1] === c) i++;
-        quote = '';
-      } else if (c === '\n' && quote.length === 1) throw Error('Unclosed string');
-    } else if (c === '"' || c === "'") {
-      quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
-      i += quote.length - 1;
-    } else if (c === '#') {
-      while (i+1 < text.length && text[i+1] !== '\n') i++;
-    } else if (c === '[' || c === '{') depth++;
+    const skipped = skipQuoted(text, i);
+    if (skipped >= 0) i = skipped;
+    else if (c === '[' || c === '{') depth++;
     else if (c === ']' || c === '}') {
       if (--depth < 0) throw Error('Unexpected closing bracket');
     } else if (c === separator && !depth) {
@@ -56,8 +67,25 @@ function* statements(text, separator = '\n') {
       start = i+1;
     }
   }
-  if (quote || depth) throw Error('Incomplete TOML');
+  if (depth) throw Error('Incomplete TOML');
   if (start < text.length) yield text.slice(start);
+}
+
+// An inline mcp_servers table: its body and any trailing comment. The closing
+// brace is found by the same rules, so one in a string or the comment is text.
+function inlineTable(line) {
+  const open = /^[^=]+=\s*\{/.exec(line)?.[0].length;
+  if (!open) return null;
+  for (let i = open - 1, depth = 0; i < line.length; i++) {
+    const skipped = skipQuoted(line, i);
+    if (skipped >= 0) i = skipped;
+    else if (line[i] === '[' || line[i] === '{') depth++;
+    else if ((line[i] === ']' || line[i] === '}') && --depth === 0) {
+      const rest = line.slice(i + 1).trim();
+      return rest && !rest.startsWith('#') ? null : { body: line.slice(open, i), comment: rest };
+    }
+  }
+  return null;
 }
 
 // A TOML basic string is JSON but for \UXXXXXXXX. Walk the escapes in pairs, so an
@@ -92,13 +120,13 @@ for (const statement of statements(read(config))) {
     // An inline parent is closed to later additions. Expand its entries to
     // dotted keys here so subsequent root settings stay at the root.
     if (!header && path.length === 1) {
-      const match = /^[^=]+=\s*\{(.*)\}\s*(#.*)?$/s.exec(line.trimEnd());
-      if (!match) throw Error('Unsupported MCP inventory');
-      for (const entry of statements(match[1], ',')) {
+      const inline = inlineTable(line.trimEnd());
+      if (!inline) throw Error('Unsupported MCP inventory');
+      for (const entry of statements(inline.body, ',')) {
         if (entry.trim() && !remove(keys(entry)[0]))
           kept += 'mcp_servers.' + entry.trim() + '\n';
       }
-      if (match[2]) kept += match[2] + '\n';
+      if (inline.comment) kept += inline.comment + '\n';
       continue;
     }
     if (remove(path[1])) continue;
