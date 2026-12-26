@@ -296,3 +296,37 @@ it.each(['refused', 'threw'])('D7 drops the actual claim when create was %s', as
   expect(seen).toHaveLength(1);
   expect(f.markers()).toEqual([]);
 });
+it('D3 never blocks a pickup on the login or task flock', async () => {
+  const f = fixture(),
+    a = f.task();
+  await a.dispatch();
+  expect(f.calls[0]!.cmd[2]!.match(/flock .*?-n .*? [89]\b/g)).toHaveLength(2);
+});
+
+it.each(['login', 'task'])(
+  'D3 an occupied %s lock defers both launch and MCP without a marker',
+  async (which) => {
+    const f = fixture(),
+      a = f.task();
+    const lock = join(which === 'login' ? f.login : a.root, '.auth-mirror.lock');
+    // Run each contender inside an independent flock holder.
+    const opts: DockerRunOpts[] = [];
+    vi.spyOn(a.docker, 'run').mockImplementation(async (o) => {
+      opts.push(o);
+      const script = o.cmd[2]!.replaceAll("'/auth'", "'" + a.root + "'")
+        .replaceAll('/home/node/.codex', a.root)
+        .replaceAll('/root/haive-login', f.login);
+      const code = await promisify(execFile)('flock', [lock, 'sh', '-c', script], {
+        timeout: 2000,
+      }).then(
+        () => 0,
+        (e) => e.code,
+      );
+      return { durationMs: 0, exitCode: code, timedOut: false, stdout: '', stderr: '' };
+    });
+    await expect(a.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    await expect(a.mcp()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(opts).toHaveLength(2);
+    expect(f.markers()).toEqual([]);
+  },
+);

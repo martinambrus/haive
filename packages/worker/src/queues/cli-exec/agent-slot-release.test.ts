@@ -277,51 +277,54 @@ it('releases the acquired lane when budget admission defers a summary', async ()
   expect(invokeFields()).toEqual([]);
 });
 
-it('defers a near Codex pickup for 30 s before starting and releases the lane', async () => {
-  const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
-  const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(true);
-  const run = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
-    exitCode: 0,
-    stdout: 'wait 600\n',
-    stderr: '',
-    durationMs: 1,
-    timedOut: false,
-  });
-  const taskId = '12345678-abcd-0000-0000-000000000000';
-  const data = {
-    ...invokeJob.data,
-    taskId,
-    cliProviderId: 'other-provider-row',
-    timeoutMs: 900_000,
-    spec: {},
-  };
-  const job = { ...invokeJob, data, moveToDelayed: vi.fn(async () => undefined) };
-  findInvocation.mockResolvedValue({
-    id: data.invocationId,
-    cliProvider: { name: 'codex', userId: 'owner', authMode: 'subscription', isolateAuth: false },
-    task: { status: 'running', budgetParkedAt: null },
-  });
-  writes.mockClear();
-  vi.useFakeTimers({ toFake: ['Date'] });
-  try {
-    await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
-    expect(job.moveToDelayed).toHaveBeenCalledWith(Date.now() + 30_000, 'tok');
-    expect(invokeFields()).toEqual([]);
-    expect(writes.mock.calls).toEqual([
-      [
-        {
-          statusMessage: expect.stringMatching(/another Codex run.*login.*finish.*login.*renew/i),
-        },
-      ],
-    ]);
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(run.mock.calls[0]?.[0]).toMatchObject({
-      user: 'root',
-      mounts: [{ source: cliAuthVolumeName('owner', 'codex', 0) }],
+it.each([0, 93])(
+  'defers a busy Codex pickup (exit %i) for 30 s and releases the lane',
+  async (exitCode) => {
+    const { defaultDockerRunner } = await import('../../sandbox/docker-runner.js');
+    const exists = vi.spyOn(defaultDockerRunner, 'volumeExists').mockResolvedValue(true);
+    const run = vi.spyOn(defaultDockerRunner, 'run').mockResolvedValue({
+      exitCode,
+      stdout: exitCode === 0 ? 'wait 600\n' : '',
+      stderr: '',
+      durationMs: 1,
+      timedOut: false,
     });
-  } finally {
-    vi.useRealTimers();
-    exists.mockRestore();
-    run.mockRestore();
-  }
-});
+    const taskId = '12345678-abcd-0000-0000-000000000000';
+    const data = {
+      ...invokeJob.data,
+      taskId,
+      cliProviderId: 'other-provider-row',
+      timeoutMs: 900_000,
+      spec: {},
+    };
+    const job = { ...invokeJob, data, moveToDelayed: vi.fn(async () => undefined) };
+    findInvocation.mockResolvedValue({
+      id: data.invocationId,
+      cliProvider: { name: 'codex', userId: 'owner', authMode: 'subscription', isolateAuth: false },
+      task: { status: 'running', budgetParkedAt: null },
+    });
+    writes.mockClear();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await expect(processor(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(job.moveToDelayed).toHaveBeenCalledWith(Date.now() + 30_000, 'tok');
+      expect(invokeFields()).toEqual([]);
+      expect(writes.mock.calls).toEqual([
+        [
+          {
+            statusMessage: expect.stringMatching(/another Codex run.*login.*finish.*login.*renew/i),
+          },
+        ],
+      ]);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]?.[0]).toMatchObject({
+        user: 'root',
+        mounts: [{ source: cliAuthVolumeName('owner', 'codex', 0) }],
+      });
+    } finally {
+      vi.useRealTimers();
+      exists.mockRestore();
+      run.mockRestore();
+    }
+  },
+);

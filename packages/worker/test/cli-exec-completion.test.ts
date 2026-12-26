@@ -1540,3 +1540,18 @@ it.each(['ended_at', 'superseded_at', 'started_at'] as const)(
     expect(miningWrites(writes).some((w) => w.set.status === 'pending')).toBe(false);
   },
 );
+it('delays until due outside the lane and without consuming an attempt', async () => {
+  const { CodexLoginBusyError } = await import('../src/sandbox/codex-credentials.js');
+  const { db } = fakeDb({});
+  const job = { id: 'due', moveToDelayed: vi.fn(async () => {}) };
+  stubs.executeByKind.mockRejectedValue(new CodexLoginBusyError(240_000));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    await expect(
+      handleCliExecJob(db, base, undefined, { job, token: 'tok' }),
+    ).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(job.moveToDelayed).toHaveBeenCalledWith(Date.now() + 240_000, 'tok');
+  } finally {
+    vi.useRealTimers();
+  }
+});

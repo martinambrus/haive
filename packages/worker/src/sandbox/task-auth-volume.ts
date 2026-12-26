@@ -1,5 +1,4 @@
 import {
-  CODEX_LOCK_WAIT_MS,
   credentialMounts,
   codexHelperLabels,
   liveCodexClaims,
@@ -513,6 +512,8 @@ export function ensureTaskAuthVolumes(
   const grok = ctx.providerName === 'grok';
   const scope = cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId });
   const taskKey = `${taskId}:${ctx.providerName}`;
+  if (invocationId && ctx.providerName === 'codex' && authPreparationLocks.has(`${taskKey}:ensure`))
+    throw new CodexLoginBusyError();
   // Rows that connect elsewhere are checked apart: they may not use each other's copy.
   const key = `${taskKey}:${scope}:${ctx.destinations?.join(' ') ?? ''}`;
   let group = authAdmissionGroups.get(key);
@@ -622,10 +623,11 @@ export function ensureTaskAuthVolumes(
 }
 
 /** The lock a login or sign-out holds while it rewrites the volumes of `scope`. */
-async function lockSourceLogin(db: Database, scope: string): Promise<CliAuthLock> {
-  const release = await waitForCliAuthLock(db, scope, 30_000).catch(() => {
+async function lockSourceLogin(db: Database, scope: string, codex = false): Promise<CliAuthLock> {
+  const release = await waitForCliAuthLock(db, scope, codex ? 0 : 30_000).catch(() => {
     throw new CliAuthRetryableError('cli_auth_probe_unknown');
   });
+  if (!release && codex) throw new CodexLoginBusyError();
   if (!release) throw new CliAuthRetryableError('cli_auth_busy');
   return release;
 }
@@ -1061,6 +1063,7 @@ async function ensureTaskAuthVolumesUnlocked(
         ? await lockSourceLogin(
             db,
             cliAuthScope({ ...ctx, name: ctx.providerName, id: ctx.providerId }),
+            ctx.providerName === 'codex',
           )
         : undefined;
     try {
@@ -1375,8 +1378,17 @@ async function returnCopiesToSource(
   const outcome = { retry: false, busy: false };
   for (const provider of await taskAuthProviders(db, taskId)) {
     if (provider.name !== providerName) continue;
-    await syncProviderAuthBack(taskId, provider, db, runner, undefined, outcome, true);
+    await syncProviderAuthBack(
+      taskId,
+      provider,
+      db,
+      runner,
+      providerName === 'codex' ? 0 : undefined,
+      outcome,
+      true,
+    );
   }
+  if (providerName === 'codex' && outcome.busy) throw new CodexLoginBusyError();
   // Only a held lock clears by itself; the other code is given up after its allowance of retries.
   if (outcome.retry) {
     throw new CliAuthRetryableError(outcome.busy ? 'cli_auth_busy' : 'cli_auth_probe_unknown');
@@ -1809,6 +1821,7 @@ export async function mergeCliMcpIntoTaskVolume(
   // surface still runs its own reconciliation.
   const surfaceKey = contentKey(JSON.stringify({ image, servers }));
   const scope = cliMcpScope(taskId, providerName);
+  if (login && authPreparationLocks.has(scope)) throw new CodexLoginBusyError();
   const success: CliMcpMergeResult = { applied: true, failedNames: [] };
   const result = await applyAuthPreparationOnce(
     cliMcpMergeRuns,
@@ -1906,7 +1919,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
       labels: codexHelperLabels(login),
       entrypoint: '',
       user: 'root',
-      timeoutMs: HELPER_TIMEOUT_MS + (codex ? CODEX_LOCK_WAIT_MS : 0),
+      timeoutMs: HELPER_TIMEOUT_MS,
     });
   const result = await (login ? login.withLock(execute, 'mcp') : execute());
   if (

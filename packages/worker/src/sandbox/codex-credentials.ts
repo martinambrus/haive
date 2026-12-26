@@ -1,4 +1,5 @@
 import { logger } from '@haive/shared';
+import { CliAuthRetryableError } from './cli-auth-errors.js';
 import {
   DEFAULT_RUN_TIMEOUT_MS,
   defaultDockerRunner,
@@ -12,9 +13,7 @@ import { shellQuote } from './shell-quote.js';
 
 const log = logger.child({ module: 'codex-credentials' });
 
-// A sibling can hold the volume lock for four minutes waiting for Codex to accept
-// a refresh, plus the refresh itself. Allow that wait even for an ordinary seed.
-export const CODEX_LOCK_WAIT_MS = 5 * 60_000;
+const HELPER_TIMEOUT_MS = 60_000;
 
 // The permanent volume is mounted only behind a root-only parent. Neither
 // the provider wrapper nor the agent gets a writable permanent CLI home.
@@ -77,28 +76,35 @@ export function credentialMounts(
 // (8), task flock (9). Task-only repair, ensure and harvest mirror need
 // only the last flock and never acquire an earlier lock from inside it.
 /** Runs only over a Docker auth volume, never over repository paths. */
-function lockCredentials(root: string, scope?: CodexScope): string {
-  return `set -eu
+function lockCredentials(root: string, scope?: CodexScope, checkLogin = false): string {
+  const acquire = (dir: 'root' | 'login', fd: 8 | 9) => `
+regular_or_absent "$${dir}/.auth-mirror.lock" || exit 91
+exec ${fd}>>"$${dir}/.auth-mirror.lock"
+flock -x -n -E ${CODEX_LOGIN_BUSY} ${fd} || {
+  status=$?
+  trap - EXIT
+  [ "$status" = ${CODEX_LOGIN_BUSY} ] && exit ${CODEX_LOGIN_BUSY}
+  exit 91
+}
+regular_or_absent "$${dir}/auth.json" || exit 91
+`;
+  const start =
+    `set -eu
 root=${shellQuote(root)}
 regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
-${
-  scope
-    ? `login=${shellQuote(LOGIN)}
-regular_or_absent "$login/.auth-mirror.lock" || exit 91
-exec 8>>"$login/.auth-mirror.lock"
-flock -x 8
-regular_or_absent "$login/auth.json" || exit 91`
-    : 'login="$root"'
-}
-regular_or_absent "$root/.auth-mirror.lock" || exit 91
-exec 9>>"$root/.auth-mirror.lock"
-flock -x 9
+login=${scope && !checkLogin ? shellQuote(LOGIN) : '"$root"'}
+` + (scope ? acquire('login', 8) : '');
+  if (checkLogin) return start + 'cred="$login"\n';
+  return (
+    start +
+    acquire('root', 9) +
+    `
 rm -f -- "$root"/.auth-seed-* "$root"/.auth-mirror-*
 cred="$root/.haive-cred"
 [ ! -L "$cred" ] || exit 91
 if [ -e "$cred" ]; then [ -d "$cred" ] || exit 91; fi
-regular_or_absent "$root/auth.json" || exit 91
-`;
+`
+  );
 }
 
 const seed = `
@@ -190,9 +196,10 @@ ${seed}
 // itself can rotate 60 s *before* exp, so include both in the overlap test.
 const LAUNCH_ALLOWANCE_MS = 60_000;
 export const CODEX_LOGIN_BUSY = 93;
-export class CodexLoginBusyError extends Error {
-  constructor() {
-    super('Another Codex run is using this login near renewal');
+const CODEX_NOT_DUE = 94;
+export class CodexLoginBusyError extends CliAuthRetryableError {
+  constructor(readonly retryAfterMs?: number) {
+    super('cli_auth_busy');
     this.name = 'CodexLoginBusyError';
   }
 }
@@ -269,14 +276,9 @@ async function refresh() {
   if (active && remaining < lifetime + dueMs) return { action: 'wait', seconds };
   // A short, safe sibling must not wait into an active agent's refresh window.
   if (checkOnly || active || remaining > 300_000) return { action: 'skip', seconds };
-  const dueAt = exp - dueMs;
-  if (dueAt > Date.now()) {
-    while (dueAt > Date.now()) await new Promise(resolve => setTimeout(resolve, dueAt - Date.now()));
-    // An already running agent does not take our lock and may have refreshed.
-    const current = expiry();
-    if (current === null) process.exit(91);
-    if (current - Date.now() > dueMs) return { action: 'refreshed', seconds };
-  }
+  // BullMQ owns the wait. Release both locks and the lane, then read
+  // the login again on pickup: it may have rotated in the meantime.
+  if (remaining > dueMs) return { action:'due',seconds: Math.ceil(remaining / 1000) };
   const home = fs.mkdtempSync(require('node:os').tmpdir() + '/codex-refresh-');
   try {
     for (const name of ['auth.json', 'auth.lock']) {
@@ -298,7 +300,7 @@ async function refresh() {
 }
 refresh().then(({ action, seconds }) => {
   // Still under fd 9. Even a far run counts if a longer sibling arrives.
-  if (claim && seconds !== undefined && action !== 'wait') {
+  if (claim && seconds !== undefined && (action==='skip'||action==='refreshed')) {
     process.stdout.write(String(Date.now() + lifetime) + ':');
   }
   process.stdout.write(seconds === undefined ? action : action + ' ' + seconds);
@@ -327,17 +329,7 @@ export function codexCredentialScript(
   scope?: CodexScope,
 ): string {
   if (claim && !/^[a-f0-9-]{36}$/.test(claim)) throw new Error('Invalid Codex run id');
-  const lock =
-    mode === 'check' && scope
-      ? `set -eu
-login=${shellQuote(root)}
-cred="$login"
-regular_or_absent() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }; }
-regular_or_absent "$login/.auth-mirror.lock" || exit 91
-exec 8>>"$login/.auth-mirror.lock"
-flock -x 8
-`
-      : lockCredentials(root, scope);
+  const lock = lockCredentials(root, scope, mode === 'check' && !!scope);
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
     const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
@@ -365,6 +357,7 @@ ${mirror}
     decision +
     `case "$verdict" in
   "wait "*) exit ${CODEX_LOGIN_BUSY} ;;
+  "due "*) exit ${CODEX_NOT_DUE} ;;
   "refreshed "*) ;;
   skip|"skip "*) exit 0 ;;
   *) exit 91 ;;
@@ -400,9 +393,12 @@ export async function codexLoginBusy(
       labels: codexHelperLabels(login),
       cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs, '', undefined, scope)],
       mounts: [{ source, target: '/auth', readOnly: false }],
-      timeoutMs: CODEX_LOCK_WAIT_MS,
+      timeoutMs: HELPER_TIMEOUT_MS,
     });
-    return result.exitCode === 0 && result.stdout.startsWith('wait ');
+    return (
+      result.exitCode === CODEX_LOGIN_BUSY ||
+      (result.exitCode === 0 && result.stdout.startsWith('wait '))
+    );
   };
   try {
     return await (login ? login.withLock(check, 'check') : check());
@@ -491,10 +487,14 @@ export async function refreshCodexCredentials(
           codexCredentialScript('refresh', '/auth', timeoutMs, claim, command, scope),
         ],
         mounts: [...credentialMounts(volume, '/auth', scope), ...(mounts ?? [])],
-        timeoutMs: CODEX_LOCK_WAIT_MS,
+        timeoutMs: HELPER_TIMEOUT_MS,
       })
       .catch(() => null);
     options.signal?.throwIfAborted();
+    if (result?.exitCode === CODEX_NOT_DUE && !result.timedOut) {
+      const seconds = Number(/^due (\d+)$/.exec(result.stdout.trim())?.[1]);
+      if (seconds > 60 && seconds <= 300) throw new CodexLoginBusyError((seconds - 60) * 1000);
+    }
     if (result?.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
     if (!result || result.exitCode !== 0 || result.timedOut) {
       log.warn(
@@ -520,8 +520,9 @@ export async function ensureCodexCredentials(
     labels: codexHelperLabels(owner),
     cmd: ['sh', '-c', codexCredentialScript('ensure')],
     mounts: [{ source: volume, target: '/auth', readOnly: false }],
-    timeoutMs: CODEX_LOCK_WAIT_MS + 30_000,
+    timeoutMs: HELPER_TIMEOUT_MS,
   });
+  if (result.exitCode === CODEX_LOGIN_BUSY && !result.timedOut) throw new CodexLoginBusyError();
   if (result.exitCode !== 0 || result.timedOut) {
     log.warn(
       {
@@ -555,7 +556,7 @@ export async function mirrorCodexCredentials(
           codexCredentialScript('mirror', '/auth', undefined, claim, undefined, scope),
         ],
         mounts: credentialMounts(volume, '/auth', scope),
-        timeoutMs: CODEX_LOCK_WAIT_MS + 30_000,
+        timeoutMs: HELPER_TIMEOUT_MS,
       });
     const result = await (login ? login.withLock(run, 'mirror') : run());
     if (result.exitCode !== 0 || result.timedOut) {

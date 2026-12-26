@@ -268,8 +268,10 @@ describe('Codex agent home', () => {
     expect(run.mock.calls[0]![0].cmd[2]).toContain('.auth-mirror-XXXXXX');
     const command = run.mock.calls[0]![0].cmd[2] as string;
     expect(run).toHaveBeenCalledTimes(1);
-    expect(command.match(/flock -x 9/g)).toHaveLength(1);
-    expect(command.indexOf('flock -x 9')).toBeLessThan(command.indexOf('.auth-mirror-XXXXXX'));
+    expect(command.match(/flock -x -n -E 93 9/g)).toHaveLength(1);
+    expect(command.indexOf('flock -x -n -E 93 9')).toBeLessThan(
+      command.indexOf('.auth-mirror-XXXXXX'),
+    );
     expect(command.indexOf("'mcp' 'add'")).toBeGreaterThan(command.indexOf('.auth-mirror-XXXXXX'));
     expect(command.indexOf('.auth-seed-XXXXXX')).toBeGreaterThan(command.indexOf("'mcp' 'add'"));
   });
@@ -534,7 +536,7 @@ global.setTimeout = (cb, ms) => {
       if (loseMirror && opts.image !== 'test-image') return { ...ok, exitCode: 125 };
       if (opts.image === 'test-image' && target === '/auth') {
         checks++;
-        expect(opts.timeoutMs).toBeGreaterThanOrEqual(300_000);
+        expect(opts.timeoutMs).toBe(60_000);
         if (behavior === 'timeout') return { ...ok, timedOut: true };
       }
       const body =
@@ -559,7 +561,7 @@ global.setTimeout = (cb, ms) => {
         .then((result) => {
           if (target === '/auth' && (opts.image === 'test-image' || opts.pull === 'never')) {
             verdicts.push(result.stdout.trim());
-            expect(result.stdout.trim()).toMatch(/^(?:(?:skip|refreshed|wait)(?: -?\d+)?)?$/);
+            expect(result.stdout.trim()).toMatch(/^(?:(?:skip|refreshed|wait|due)(?: -?\d+)?)?$/);
           } else expect(result.stdout).toBe('');
           if (target === '/auth') expect(result.stderr).toBe('');
           return result;
@@ -596,15 +598,28 @@ global.setTimeout = (cb, ms) => {
 describe('T984 pre-start refresh', () => {
   it('serializes two due dispatches and mirrors the rotation before either agent starts', async () => {
     const f = dispatchFixture(login(60));
-    await Promise.all([f.dispatch(), f.dispatch()]);
-    expect(f.counts()).toEqual({ starts: 2, checks: 2, calls: 'mcp list\n' });
+    const pickups = await Promise.allSettled([f.dispatch(), f.dispatch()]);
+    const deferred = pickups.filter((p) => p.status === 'rejected');
+    expect(deferred.length).toBeLessThanOrEqual(1);
+    for (const result of deferred) {
+      expect(result.reason).toMatchObject({ name: 'CodexLoginBusyError' });
+      await f.dispatch();
+    }
+    expect(f.counts()).toEqual({ starts: 2, checks: 2 + deferred.length, calls: 'mcp list\n' });
     expect(f.atStart).toEqual([true, true]);
     expect(lstatSync(f.mirrored).mtimeMs).toBe(lstatSync(f.shared).mtimeMs);
   });
   it('waits only to the 60 second threshold inside five minutes', async () => {
     const f = dispatchFixture(login(300));
+    await expect(f.dispatch()).rejects.toMatchObject({
+      name: 'CodexLoginBusyError',
+      retryAfterMs: 240_000,
+    });
+    expect(f.counts()).toEqual({ starts: 0, checks: 1, calls: '' });
+    expect(readdirSync(f.root).some((n) => n.startsWith('.haive-codex-run-'))).toBe(false);
+    f.advance(240_000);
     await f.dispatch();
-    expect(f.counts()).toEqual({ starts: 1, checks: 1, calls: 'wait 240000\nmcp list\n' });
+    expect(f.counts()).toEqual({ starts: 1, checks: 2, calls: 'mcp list\n' });
   });
   it.each(['unchanged', 'fail', 'timeout'])(
     'blocks launch on %s for an expired login',

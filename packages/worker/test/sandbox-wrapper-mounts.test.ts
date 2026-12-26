@@ -487,7 +487,7 @@ describe('Codex credential teardown', () => {
     else await expect(result).resolves.toMatchObject({ exitCode: 0 });
     expect(calls).toHaveLength(3);
     expect(calls[0]?.image).toBe('test-image');
-    expect(calls[0]?.cmd[2]).toContain('flock -x 9');
+    expect(calls[0]?.cmd[2]).toContain('flock -x -n -E 93 9');
     expect(calls[0]?.cmd[2]).toContain('mcp');
     expect(calls[0]?.mounts).toEqual([
       {

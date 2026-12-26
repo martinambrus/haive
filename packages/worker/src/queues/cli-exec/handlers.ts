@@ -302,16 +302,19 @@ async function deferCodexLogin(
   db: Database,
   payload: CliExecJobPayload,
   queue?: BudgetJob,
+  retryAfterMs?: number,
 ): Promise<never> {
-  if (!queue?.token) throw new CodexLoginBusyError();
+  if (!queue?.token) throw new CodexLoginBusyError(retryAfterMs);
   await markWaiting(
     db,
     payload.invocationId,
-    'Waiting for another Codex run using this login to finish because the login is about to renew.',
+    retryAfterMs
+      ? 'Waiting for the Codex login to reach its renewal window.'
+      : 'Waiting for another Codex run using this login to finish because the login is about to renew.',
   ).catch((err: unknown) => {
     log.warn({ err, invocationId: payload.invocationId }, 'Codex wait status update failed');
   });
-  await deferJob(queue.job, CODEX_LOGIN_RETRY_MS, queue.token);
+  await deferJob(queue.job, retryAfterMs ?? CODEX_LOGIN_RETRY_MS, queue.token);
   throw new DelayedError();
 }
 
@@ -787,7 +790,7 @@ async function runCliExecJob(
         if (payload.taskStepId) await markCliParkBegin(tx, payload.taskStepId);
         return true;
       });
-      if (queued) return deferCodexLogin(db, payload, budgetJob);
+      if (queued) return deferCodexLogin(db, payload, budgetJob, err.retryAfterMs);
       return;
     }
     // A failed load is recorded only on the job's known last attempt; else it goes back unrecorded.

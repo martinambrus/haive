@@ -499,7 +499,7 @@ export async function runInSandbox(
     // Check each actual start, after slow setup and before the final cancellation poll.
     for (const mount of options.extraMounts ?? []) {
       if (mount.codexSharedCredentials && mount.privateCopy) {
-        codexClaim = mount.codexLogin?.invocationId ?? options.invocationId ?? randomUUID();
+        const claim = mount.codexLogin?.invocationId ?? options.invocationId ?? randomUUID();
         await refreshCodexCredentials(
           mount.source,
           runner,
@@ -516,9 +516,10 @@ export async function runInSandbox(
             connectNetworks: resolveApiConnectNetworks(policy, gateway, modelsHost !== null),
           },
           spec.timeoutMs,
-          codexClaim,
+          claim,
           mount.codexLogin,
         );
+        codexClaim = claim;
       }
     }
 
@@ -619,7 +620,7 @@ export async function runInSandbox(
     return { ...result, resolvedCommand, wrapperId, capturedLog };
   } finally {
     for (const mount of options.extraMounts ?? []) {
-      if (mount.codexSharedCredentials && mount.privateCopy) {
+      if (codexClaim && mount.codexSharedCredentials && mount.privateCopy) {
         const docker = options.docker ?? defaultDockerRunner;
         try {
           if (await docker.volumeExists(mount.source, { throwOnFailure: true }))

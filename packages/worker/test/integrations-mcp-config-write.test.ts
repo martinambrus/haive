@@ -117,7 +117,7 @@ describe.each(['codex', 'gemini'] as const)(
       expect(helper.commands).toHaveLength(1);
       if (provider === 'codex') {
         expect(helper.commands[0]).toMatch(
-          /flock -x 9.*auth-mirror-XXXXXX.*'mcp' 'add'.*auth-seed-XXXXXX/s,
+          /flock -x -n -E 93 9.*auth-mirror-XXXXXX.*'mcp' 'add'.*auth-seed-XXXXXX/s,
         );
       }
     });
