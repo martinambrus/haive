@@ -1790,12 +1790,6 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T05:46Z (IN
 
 Leftovers (P4, pre-existing, parked: diminishing returns; resume on a user report or a related change): DAG issue worktrees (`dag-executor.ts` ~:278, ~:1208) and the merge resolvers' temporary worktrees (`merge-resolver.ts` ~:399, `plan/merge.ts` ~:64, ~:77) are removed without the check (agents cannot run git there); `01-worktree-setup.ts` ~:430 `worktree prune` drops a vanished worktree's submodule data; cancel skips the check when the repository has no `storagePath` (builder's read, unverified); a hand-made, never-pushed tag inside the worktree's submodule counts as retained (the tags decision); a kept worktree is logged, not recorded as a task event.
 
-### T977 · FNF[ci-flakes] · A git fixture copied right after a commit races git's detached maintenance
-
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T05:03Z · last: 2026-12-26T05:12Z · (IN REVIEW as PR 1757 (`3f7657365`): the two fixtures that copy straight after a commit turn maintenance off, the four CI test jobs set `maintenance.auto false` and `gc.auto 0` globally, `testing.md` says why; lock lifetime MEASURED 0.1 to 0.6 ms; no red control, the window is sub-millisecond) · was: open 2026-12-26 · kind: fix (tests and CI) · found: PR 1755 CI (worker 1/2, `git-nested-repositories.test.ts` > with a .gitmodules that is a link > merge, ENOENT on `oracle/.git/objects`), TASKS_02 · priority: P3
-
-NEW with T951's test (#1743) and present in 20 more test files. Git 2.47 and later run `git maintenance run --auto --detach` after a commit, and the detached process holds a lock file in `.git/objects`. MEASURED in the worker image (git 2.56.1, CI's version): a lock file was there right after the commit in 28 of 40 commits, and in 0 of 40 with `gc.auto=0` or `maintenance.auto=false`. A recursive copy made then fails when the lock vanishes. Fix: the fixture repositories turn maintenance off, CI sets both keys globally for its test jobs, and `testing.md` says so.
-
 ### T975 · bug · In interactive mode, gate 2 opens the recorded app address, not the one typed at browser setup
 
 status: DONE · owner: TASKS_01@DESKTOP-IUBG9OP · done: 2026-12-26T05:20Z (MERGED as PR #1753 `d8c914f53`: interactive and direct mode take the setup output's address on the DDEV and app runner; reviews clean (Greptile 5/5, Codex none), CI 24/24; installed 2026-12-26T05:40Z (worker restart); LIVE CHECK PASS 2026-12-26T06:01Z: in interactive mode a typed Mailpit address on the DDEV task opened at gate 2 exactly as typed; leftovers T976)
@@ -4708,6 +4702,8 @@ All low unless marked.
   - Owed: real-browser check of the tab at 1600 px and 900 px plus an empty window (driver checked DOM on a fixture only).
 
 ## Done
+
+T977 — a git fixture copied right after a commit no longer races git's detached maintenance: git 2.47 and later leave `.git/objects/maintenance.lock` for 0.1 to 0.6 ms after a commit (MEASURED in the worker image on git 2.56.1, CI's version: 28 of 40 commits, 0 of 40 with `maintenance.auto=false` or `gc.auto=0`), which a recursive copy can fail on with ENOENT, as `git-nested-repositories.test.ts` did on PR 1755's CI; the two fixtures that copy straight after a commit turn maintenance off, the four CI jobs that run tests set both keys globally (a "Git fixture settings" step), and `testing.md` says why — PR #1757 (`738c13bb6`), 2026-12-26, by TASKS_02; Greptile 5/5, CI 24/24; tests, CI and docs; nothing to install.
 
 T966 — a superseded DAG pass can no longer close a level or write merge status: the level checkpoint is fenced, with the debt total written before it, and dispatch recreates a removed worktree; the four issue merge-status writes and every level and plan write in scope are fenced, step row first; a refused merge save keeps the fixer-leftovers event and the next relocation still warns — PR #1752 (`047883154`), 2026-12-26, by TASKS_02; Greptile 5/5, CI 24/24; worker and docs; no migration. Install: worker restart. Connected PRE-EXISTING writes are T973.
 
