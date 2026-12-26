@@ -128,21 +128,23 @@ export function TaskClaims({
       setError(
         code === 'claim_park_resuming'
           ? 'This park is already resuming after a release. Refresh the task.'
-          : code === 'claim_park_stale'
-            ? 'This park is no longer current. Refresh the task before proceeding.'
-            : status === 401
-              ? 'Your session has expired. Sign in again before proceeding.'
-              : status === 404
-                ? 'This task is no longer available. Return to the task list.'
-                : status === 403
-                  ? 'You do not have permission to proceed with this task.'
-                  : status === 503 || status === 429
-                    ? 'Proceed is temporarily unavailable. Try again shortly.'
-                    : status === 409
-                      ? 'The task changed or is busy. Refresh the task and try again.'
-                      : status == null
-                        ? 'The connection failed. Check your connection and try again.'
-                        : 'The server could not complete Proceed. Refresh the task and try again.',
+          : code === 'claim_park_recovering'
+            ? 'This park is still returning files after a base update. Try again once it finishes.'
+            : code === 'claim_park_stale'
+              ? 'This park is no longer current. Refresh the task before proceeding.'
+              : status === 401
+                ? 'Your session has expired. Sign in again before proceeding.'
+                : status === 404
+                  ? 'This task is no longer available. Return to the task list.'
+                  : status === 403
+                    ? 'You do not have permission to proceed with this task.'
+                    : status === 503 || status === 429
+                      ? 'Proceed is temporarily unavailable. Try again shortly.'
+                      : status === 409
+                        ? 'The task changed or is busy. Refresh the task and try again.'
+                        : status == null
+                          ? 'The connection failed. Check your connection and try again.'
+                          : 'The server could not complete Proceed. Refresh the task and try again.',
       );
       setRevision((n) => n + 1);
     } finally {

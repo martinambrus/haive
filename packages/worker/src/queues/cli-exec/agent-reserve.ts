@@ -240,17 +240,21 @@ async function reserveContext(
  *  run itself, and an invocation that has already started must never advertise itself as waiting
  *  (packages/web/src/lib/step-banners.ts keys queued-vs-running on startedAt for exactly that
  *  reason). Run-start overwrites the line, so stale copy cannot outlive the wait. */
-async function markWaiting(db: Database, invocationId: string, holders: number): Promise<void> {
+export async function markWaiting(
+  db: Database,
+  invocationId: string,
+  statusMessage: string,
+): Promise<void> {
   await db
     .update(schema.cliInvocations)
-    .set({
-      statusMessage:
-        `Waiting — ${holders} task${holders === 1 ? '' : 's'} with a live environment ` +
-        `${holders === 1 ? 'has' : 'have'} priority for the CLI slots. ` +
-        `Your run starts automatically.`,
-    })
+    .set({ statusMessage })
     .where(
-      and(eq(schema.cliInvocations.id, invocationId), isNull(schema.cliInvocations.startedAt)),
+      and(
+        eq(schema.cliInvocations.id, invocationId),
+        isNull(schema.cliInvocations.startedAt),
+        isNull(schema.cliInvocations.endedAt),
+        isNull(schema.cliInvocations.supersededAt),
+      ),
     );
 }
 
@@ -421,7 +425,14 @@ export async function enforceRuntimeHolderReserve(
   }
   try {
     if (first) {
-      await markWaiting(db, payload.invocationId, holders.size).catch((err: unknown) => {
+      const count = holders.size;
+      await markWaiting(
+        db,
+        payload.invocationId,
+        `Waiting — ${count} task${count === 1 ? '' : 's'} with a live environment ` +
+          `${count === 1 ? 'has' : 'have'} priority for the CLI slots. ` +
+          `Your run starts automatically.`,
+      ).catch((err: unknown) => {
         log.warn({ err, invocationId: payload.invocationId }, 'agent reserve status mark failed');
       });
       log.info(

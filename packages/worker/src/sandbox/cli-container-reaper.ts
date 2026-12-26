@@ -63,14 +63,18 @@ async function reapOwnedSandboxes(
       pending?.unlisted.delete(filter),
     );
   };
-  const [labelIds, shellIds, ddevIds, appRunnerIds, ideIds, probeIds] = await Promise.all([
-    list('label=haive.task.id'),
-    list(`name=${containerPrefix(CONTAINER_FAMILY.shell)}`),
-    list('label=haive.ddev'),
-    list(`label=${APP_RUNNER_LABEL}`),
-    list(`label=${IDE_RUNNER_LABEL}`),
-    list('label=haive.toolchain-probe', true),
-  ]);
+  const [labelIds, shellIds, ddevIds, appRunnerIds, ideIds, probeIds, credentialIds] =
+    await Promise.all([
+      list('label=haive.task.id'),
+      list(`name=${containerPrefix(CONTAINER_FAMILY.shell)}`),
+      list('label=haive.ddev'),
+      list(`label=${APP_RUNNER_LABEL}`),
+      list(`label=${IDE_RUNNER_LABEL}`),
+      list('label=haive.toolchain-probe', true),
+      // A shutdown may catch a rotation between request and rename. Only
+      // boot owns orphaned helpers, including the create-to-start interval.
+      signal ? [] : list('label=haive.credential-helper', true),
+    ]);
   // The durable per-task runners (DDEV DinD + non-DDEV app-runner + browser IDE)
   // carry haive.task.id but are NOT orphaned CLI sandboxes — they're long-lived
   // task infra. Reaping the runtimes on every worker restart forced a slow cold
@@ -79,7 +83,7 @@ async function reapOwnedSandboxes(
   // IDE's own idle reaper grace-stops it after the tab closes. Preserve them all;
   // only the short-lived CLI sandboxes + terminal shells get reaped.
   const durable = new Set([...ddevIds, ...appRunnerIds, ...ideIds]);
-  const ids = Array.from(new Set([...labelIds, ...shellIds, ...probeIds])).filter(
+  const ids = Array.from(new Set([...labelIds, ...shellIds, ...probeIds, ...credentialIds])).filter(
     (id) => !durable.has(id),
   );
   if (ids.length === 0 || signal?.aborted) return 0;

@@ -1,5 +1,6 @@
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { createHash } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -19,6 +20,7 @@ import {
   runnerExec,
   ddevRestart,
   ddevSnapshot,
+  ddevSnapshotWritten,
   ddevMigrateDatabase,
   ddevRegisteredProjectName,
   ddevSafeRename,
@@ -352,7 +354,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         description: [
           `The implementation changed the database to ${detected.migrateTarget}.`,
           `This runs "ddev utility migrate-database ${detected.migrateTarget}" on the imported database`,
-          'after taking a snapshot (restore with "ddev snapshot restore haive-pre-migrate-<task>").',
+          'after backing it up as `haive-pre-migrate-<task>-<timestamp>`. Retry on the same runner reuses that snapshot. Restore it with `ddev snapshot restore <snapshot-name>`.',
           'Uncheck to leave the database unchanged — DDEV stays as booted and the new database config is not applied.',
         ].join('\n'),
         fields: [
@@ -444,7 +446,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         };
       }
 
-      const snapshotName = `haive-pre-migrate-${ctx.taskId}`;
+      const prefix = `haive-pre-migrate-${ctx.taskId}-`;
+      const backupMarker = `/tmp/haive-db-backup-${ctx.taskId}`;
       const marker = `/tmp/haive-db-migrated-${ctx.taskId}`;
       // Idempotency: the runner is kept alive on a failed step, so a Retry re-runs
       // apply. The marker (written only after a successful migrate) means "already
@@ -452,20 +455,95 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const seen = await runnerExec(handle, `test -f ${marker} && echo HAIVE_MIGRATED || true`, {
         timeoutMs: 15_000,
       });
+      // An absent marker exits zero too. A failed exec cannot authorize another migration.
+      if (seen.exitCode !== 0) {
+        ctx.logger.warn(
+          { exitCode: seen.exitCode, output: redactCredentialText(seen.output).slice(-300) },
+          'Could not read the DDEV migration marker',
+        );
+        throw new Error('Could not read the database migration marker in DDEV. Retry the step.');
+      }
+      // A retry can find a partially migrated database. Keep the original backup even
+      // then, and accept only a name we could have written for this task as restore advice.
+      const saved = await runnerExec(
+        handle,
+        `if test -e ${backupMarker}; then test -s ${backupMarker} && cat ${backupMarker}; fi`,
+        { timeoutMs: 15_000 },
+      );
+      let snapshotName = saved.output === '' ? null : saved.output.trim();
+      if (
+        saved.exitCode !== 0 ||
+        (snapshotName !== null &&
+          (!snapshotName.startsWith(prefix) || !/^\d{13}$/.test(snapshotName.slice(prefix.length))))
+      ) {
+        ctx.logger.warn(
+          { exitCode: saved.exitCode, output: redactCredentialText(saved.output).slice(-300) },
+          'Could not read the DDEV backup marker',
+        );
+        throw new Error('Could not read the database backup marker in DDEV. Retry the step.');
+      }
       if (!seen.output.includes('HAIVE_MIGRATED')) {
         ctx.throwIfCancelled();
-        const snap = await withDdevProgress(
-          ctx,
-          'Snapshotting the database before migration…',
-          (onLine) => ddevSnapshot(handle, snapshotName, { onLine }),
-        );
-        if (snap.exitCode !== 0) {
-          // A snapshot from a prior failed attempt may already exist — tolerate
-          // and proceed (the earlier snapshot is still a valid pre-migrate backup).
-          ctx.logger.warn(
-            { snapshotName, output: snap.output.slice(-500) },
-            'ddev snapshot non-zero (continuing to migrate)',
+        if (!snapshotName) {
+          const name = `${prefix}${Date.now()}`;
+          const snap = await withDdevProgress(
+            ctx,
+            'Snapshotting the database before migration…',
+            (onLine) => ddevSnapshot(handle, name, { onLine }),
           );
+          if (snap.exitCode !== 0) {
+            ctx.logger.warn(
+              { exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-500) },
+              'DDEV snapshot failed before migration',
+            );
+            throw new Error(
+              `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
+            );
+          }
+          // A snapshot can exit 0 having written nothing: DDEV does when the config already
+          // names another database type (see ddevSnapshotWritten). No file, no migration.
+          const stored = await ddevSnapshotWritten(handle, name);
+          if (stored.written !== true) {
+            const checked = stored.written !== null;
+            ctx.logger.warn(
+              checked
+                ? { snapshotOutput: redactCredentialText(snap.output).slice(-500) }
+                : {
+                    checkExitCode: stored.exitCode,
+                    checkOutput: redactCredentialText(stored.output).slice(-300),
+                  },
+              'DDEV snapshot left no backup before migration',
+            );
+            const typeChange = drift.migrateTarget.split(':')[0] !== baseline.dbType;
+            throw new Error(
+              !checked
+                ? 'Could not check the DDEV database backup. Retry the step.'
+                : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. ' +
+                    (typeChange
+                      ? 'DDEV cannot back up the running database while .ddev/config.yaml ' +
+                        'names another database type: revert the type change and retry, or ' +
+                        'skip the step.'
+                      : 'Retry the step.'),
+            );
+          }
+          // Publish a complete name without replacing a backup another attempt recorded first.
+          const written = await runnerExec(
+            handle,
+            `tmp=$(mktemp ${backupMarker}.XXXXXX) && trap 'unlink "$tmp"' EXIT && ` +
+              `echo ${name} > "$tmp" && ln -T "$tmp" ${backupMarker}`,
+            { timeoutMs: 15_000 },
+          );
+          if (written.exitCode !== 0) {
+            ctx.logger.warn(
+              {
+                exitCode: written.exitCode,
+                output: redactCredentialText(written.output).slice(-300),
+              },
+              'Could not write the DDEV backup marker',
+            );
+            throw new Error('Could not write the database backup marker in DDEV. Retry the step.');
+          }
+          snapshotName = name;
         }
         ctx.throwIfCancelled();
         const mig = await withDdevProgress(
@@ -516,7 +594,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // under the OLD name, so DDEV refuses ("already contains a project named <old>"). Detect
     // it and do a data-safe rename (snapshot -> stop --unlist old -> start new -> restore)
     // instead of restarting into the conflict.
-    const registeredName = await ddevRegisteredProjectName(handle);
+    const registeredName = await ddevRegisteredProjectName(handle, ctx.logger);
     const configText = workspace
       ? await readTextNoFollow(ddevConfigRef(workspace).anchor, ddevConfigRef(workspace).rel)
       : null;

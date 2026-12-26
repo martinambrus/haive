@@ -448,6 +448,17 @@ break through CI: for each configured private module it checks out the module's 
 local runs; a PR that moves one of these packages need not name modules by hand once the job is
 configured.
 
+After each successful build, `dev-libs` records two digests in `dist/.haive-build-inputs`: the
+inputs and the `dist` it wrote. The inputs are the package files (not `dist` at its root,
+`node_modules`, `.turbo`, `coverage`, `.vitest`, `.next` or `*.tsbuildinfo`), the base TypeScript
+config, the root `package.json` and both lockfiles (the root one and
+`external-modules/.lock/pnpm-lock.yaml`). Shared also includes the database digest, and every
+module includes all three library digests. A missing stamp, changed inputs or a `dist` changed
+behind the stamp forces a build, in pnpm's workspace order. When only `dist` changed, the build
+first drops `dist/.tsbuildinfo*`, because incremental `tsc` would otherwise re-emit nothing.
+Skipping unchanged packages and repairing only mismatched ownership keeps a web restart from
+waking the worker's polling watcher, which sees even a same-owner `chown` as a change.
+
 ### External modules CI configuration
 
 - Secret `HAIVE_MODULES_READ_TOKEN`: a fine-grained personal access token with Contents read-only on
@@ -857,9 +868,13 @@ untrusted fence.
 `issueHeadSnapshot()` takes no argument: the host resolves the task's repository from its rows (a task with no
 repository throws `StepHostBindingError` before any git call), reads the commit at HEAD of the task's bound tree
 (the worktree, else the repository root), and issues a committed snapshot of it from the repository's own `.git`
-([Fan-out dispatch](fan-out-dispatch.md)). It returns `{ref, tracked, omissions}`: pass `ref` as a seat's
+([Fan-out dispatch](fan-out-dispatch.md)). It returns `{ref, tracked, omissions, changed}`: pass `ref` as a seat's
 `snapshotRef`; `tracked` is every committed file path, sorted; `omissions` lists each committed symlink and
-submodule as `{path, kind}`, which the snapshot leaves out of its tree and of `tracked`. A module passes no commit, path or limit, and no host path reaches it. Each call writes a new copy
+submodule as `{path, kind}`, which the snapshot leaves out of its tree and of `tracked`. `changed` is
+`{files, truncated, scanError}`: the paths in `tracked` that are modified, staged, deleted or renamed away in the bound
+tree, which the snapshot (HEAD only) does not hold. It reads `git status` once, right after HEAD and before the copy
+is made, with untracked files never listed, and caps the list at 100 after filtering (`truncated`); it reads no fork
+point. A failed status gives an empty list with `scanError`, never an empty list alone. A module passes no commit, path or limit, and no host path reaches it. Each call writes a new copy
 (about 25 s on Haive's own tree, up to the snapshot byte cap on disk): one step issues once, stores the `ref` (never `tracked`, which can hold
 50,000 paths), and every later step and dispatch uses that ref; the copy is removed with the task's scratch workspace once the task is completed or cancelled and settled. On
 cancel the call rejects at once while the issue runs on, under the task's scratch lock, until it ends or reaches its

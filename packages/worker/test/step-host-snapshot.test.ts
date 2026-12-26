@@ -2,18 +2,34 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { logger } from '@haive/shared/logger';
-import type { StepContext } from '@haive/shared/step';
-import { gitRun, GIT_TIMED_OUT } from '../src/repo/git-exec.js';
-import { resolveTaskCommittedSnapshots, SNAPSHOT_LIMITS } from '../src/repo/committed-snapshot.js';
+import { TaskCancelledError, type StepContext } from '@haive/shared/step';
+import { gitExec, gitRun, GIT_TIMED_OUT } from '../src/repo/git-exec.js';
+import {
+  issueTaskCommittedSnapshot,
+  resolveTaskCommittedSnapshots,
+  SNAPSHOT_LIMITS,
+} from '../src/repo/committed-snapshot.js';
+import { runGitTool } from '../src/repo/git-tool.js';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
+import { snapshotRootChanges } from '../src/step-engine/steps/workflow/_impl-changes.js';
 
 vi.mock('../src/repo/git-exec.js', async (original) => {
   const actual = await original<typeof import('../src/repo/git-exec.js')>();
-  return { ...actual, gitRun: vi.fn(actual.gitRun) };
+  return { ...actual, gitRun: vi.fn(actual.gitRun), gitExec: vi.fn(actual.gitExec) };
+});
+
+vi.mock('../src/repo/committed-snapshot.js', async (original) => {
+  const actual = await original<typeof import('../src/repo/committed-snapshot.js')>();
+  return { ...actual, issueTaskCommittedSnapshot: vi.fn(actual.issueTaskCommittedSnapshot) };
+});
+
+vi.mock('../src/repo/git-tool.js', async (original) => {
+  const actual = await original<typeof import('../src/repo/git-tool.js')>();
+  return { ...actual, runGitTool: vi.fn(actual.runGitTool) };
 });
 
 let root: string;
@@ -177,6 +193,217 @@ it('returns every tracked path sorted, with no omissions', async () => {
   const head = await setup().host.issueHeadSnapshot();
   expect(head.tracked).toEqual(['A', 'b/inner', 'z.txt']);
   expect(head.omissions).toEqual([]);
+  expect(head.changed).toEqual({ files: [], truncated: false, scanError: null });
+});
+
+it('names only dirty snapshot-tracked paths, including deletions, without a fork point', async () => {
+  const dirty = join(root, userId, 'dirty');
+  await initRepo(dirty);
+  for (const name of ['modified', 'staged', 'deleted', 'staged-deleted'])
+    await writeFile(join(dirty, name), 'committed');
+  git(dirty, 'add', '.');
+  git(dirty, 'commit', '-qm', 'initial');
+  await writeFile(join(dirty, 'modified'), 'dirty');
+  await writeFile(join(dirty, 'staged'), 'staged');
+  git(dirty, 'add', 'staged');
+  await rm(join(dirty, 'deleted'));
+  git(dirty, 'rm', '-q', 'staged-deleted');
+  await writeFile(join(dirty, 'untracked'), 'new');
+  await writeFile(join(dirty, 'added'), 'new staged');
+  git(dirty, 'add', 'added');
+  const head = await setup({ storagePath: dirty }).host.issueHeadSnapshot();
+  expect(head.changed).toEqual({
+    files: ['deleted', 'modified', 'staged', 'staged-deleted'],
+    truncated: false,
+    scanError: null,
+  });
+});
+
+it('ignores an untracked embedded checkout whose HEAD cannot be read', async () => {
+  const dirty = join(root, userId, 'unreadable-nested');
+  await initRepo(dirty);
+  await writeFile(join(dirty, 'tracked'), 'before');
+  git(dirty, 'add', '.');
+  git(dirty, 'commit', '-qm', 'initial');
+  await writeFile(join(dirty, 'tracked'), 'after');
+  await initRepo(join(dirty, 'embedded'));
+  const actual = vi.mocked(gitRun).getMockImplementation()!;
+  const nestedRead = vi.fn();
+  vi.mocked(gitRun).mockImplementation(async (cwd, args, ...rest) => {
+    if (args.includes('--git-dir=.git') && args.includes('HEAD')) {
+      nestedRead();
+      return { stdout: '', stderr: 'unreadable nested HEAD', code: 128 };
+    }
+    return actual(cwd, args, ...rest);
+  });
+  try {
+    const head = await setup({ storagePath: dirty }).host.issueHeadSnapshot();
+    expect(head.changed).toEqual({ files: ['tracked'], truncated: false, scanError: null });
+    expect(nestedRead).not.toHaveBeenCalled();
+    const status = vi.mocked(gitExec).mock.calls.at(-1)!;
+    expect(status[0]).toContain('--untracked-files=no');
+  } finally {
+    vi.mocked(gitRun).mockImplementation(actual);
+  }
+});
+
+it('retains tracked changes beside an unreadable checked-out submodule', async () => {
+  const dirty = join(root, userId, 'unreadable-submodule');
+  await initRepo(dirty);
+  await writeFile(join(dirty, 'tracked'), 'before');
+  git(dirty, 'add', '.');
+  git(dirty, 'update-index', '--add', '--cacheinfo', `160000,${rootHead},sub`);
+  git(dirty, 'commit', '-qm', 'initial');
+  await writeFile(join(dirty, 'tracked'), 'after');
+  await mkdir(join(dirty, 'sub'));
+  await writeFile(join(dirty, 'sub', '.git'), 'gitdir: missing-git-dir\n');
+  // Validate the explicit flag against the real hardened runner before using the host.
+  await expect(
+    gitExec(['status', '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=all'], {
+      cwd: dirty,
+    }),
+  ).resolves.toMatchObject({ stdout: ' M tracked\0' });
+  const head = await setup({ storagePath: dirty }).host.issueHeadSnapshot();
+  expect(head.changed).toEqual({ files: ['tracked'], truncated: false, scanError: null });
+  expect(head.tracked).not.toContain('sub');
+  expect(head.omissions).toContainEqual({ path: 'sub', kind: 'submodule' });
+});
+
+it('names a snapshot-tracked file replaced by a staged gitlink', async () => {
+  const changed = join(root, userId, 'file-to-gitlink');
+  await initRepo(changed);
+  await writeFile(join(changed, 'replaced'), 'before');
+  git(changed, 'add', '.');
+  git(changed, 'commit', '-qm', 'initial');
+  await rm(join(changed, 'replaced'));
+  await mkdir(join(changed, 'replaced'));
+  await writeFile(join(changed, 'replaced', '.git'), 'gitdir: missing-git-dir\n');
+  git(changed, 'update-index', '--cacheinfo', `160000,${rootHead},replaced`);
+  const status = await gitExec(
+    ['status', '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=all'],
+    { cwd: changed },
+  );
+  expect(status.stdout).toBe('T  replaced\0');
+  const head = await setup({ storagePath: changed }).host.issueHeadSnapshot();
+  expect(head.tracked).toContain('replaced');
+  expect(head.changed).toEqual({ files: ['replaced'], truncated: false, scanError: null });
+});
+
+it('caps changed tracked paths after excluding paths the snapshot does not track', () => {
+  const scan = {
+    files: ['new-a', 't1', 'new-b', 't2', 't3'],
+    untracked: [],
+    nestedRepositories: {},
+    error: null,
+  };
+  expect(snapshotRootChanges(scan, new Set(['t1', 't2', 't3']), 2)).toEqual({
+    files: ['t1', 't2'],
+    truncated: true,
+    scanError: null,
+  });
+});
+
+it('caps the snapshot list at 100 paths by default', () => {
+  const files = Array.from({ length: 101 }, (_, i) => `t${i}`);
+  const changed = snapshotRootChanges(
+    { files, untracked: [], nestedRepositories: {}, error: null },
+    new Set(files),
+  );
+  expect(changed.files).toHaveLength(100);
+  expect(changed.truncated).toBe(true);
+});
+
+it('names the snapshot path removed by a staged rename', async () => {
+  const renamed = join(root, userId, 'renamed');
+  await initRepo(renamed);
+  await writeFile(join(renamed, 'old-name'), 'committed');
+  git(renamed, 'add', '.');
+  git(renamed, 'commit', '-qm', 'initial');
+  git(renamed, 'mv', 'old-name', 'new-name');
+  const head = await setup({ storagePath: renamed }).host.issueHeadSnapshot();
+  expect(head.changed).toEqual({ files: ['old-name'], truncated: false, scanError: null });
+});
+
+it('discloses a failed status instead of reporting a clean tree', async () => {
+  vi.mocked(gitExec).mockRejectedValueOnce(
+    Object.assign(new Error('status refused at /private/repositories/hidden/.git/index'), {
+      code: 128,
+    }),
+  );
+  try {
+    const head = await setup().host.issueHeadSnapshot();
+    expect(head.changed).toMatchObject({ files: [], truncated: false });
+    expect(head.changed.scanError).toContain('status refused at [path]');
+    expect(head.changed.scanError).not.toContain('/private/repositories/hidden');
+    expect(head.changed.scanError).not.toContain('fork point');
+  } finally {
+    vi.mocked(gitExec).mockRestore();
+  }
+});
+
+it('reads status from the same held worktree as HEAD', async () => {
+  await writeFile(join(tree, 'only-in-worktree'), 'dirty worktree');
+  try {
+    vi.mocked(gitExec).mockClear();
+    vi.mocked(runGitTool).mockClear();
+    const head = await setup({ worktreePath: tree }).host.issueHeadSnapshot();
+    expect(head.changed).toEqual({
+      files: ['only-in-worktree'],
+      truncated: false,
+      scanError: null,
+    });
+    const headCall = vi
+      .mocked(gitRun)
+      .mock.calls.find(([, args]) => args.includes('HEAD^{commit}'))!;
+    const statusCall = vi.mocked(gitExec).mock.calls.find(([args]) => args.includes('status'))!;
+    expect(headCall[0]).toMatch(/^\/proc\/self\/fd\/\d+$/);
+    expect(statusCall[1]?.cwd).toBe(headCall[0]);
+    expect(statusCall[1]?.env).toEqual(headCall[2]);
+    expect(statusCall[1]?.env?.GIT_CEILING_DIRECTORIES).toBe(dirname(tree));
+  } finally {
+    git(tree, 'restore', 'only-in-worktree');
+  }
+});
+
+it('reads status immediately after HEAD and before snapshot materialization', async () => {
+  vi.mocked(gitExec).mockClear();
+  vi.mocked(runGitTool).mockClear();
+  await setup().host.issueHeadSnapshot();
+  const heads = vi.mocked(gitRun).mock.calls.filter(([, args]) => args.includes('HEAD^{commit}'));
+  expect(heads).toHaveLength(1);
+  expect(vi.mocked(gitExec).mock.calls).toHaveLength(1);
+  const headIndex = vi.mocked(gitRun).mock.calls.indexOf(heads[0]!);
+  const headOrder = vi.mocked(gitRun).mock.invocationCallOrder[headIndex]!;
+  const statusOrder = vi.mocked(gitExec).mock.invocationCallOrder[0]!;
+  const materializeOrder = vi.mocked(runGitTool).mock.invocationCallOrder[0]!;
+  expect(statusOrder).toBeGreaterThan(headOrder);
+  expect(statusOrder).toBeLessThan(materializeOrder);
+});
+
+it('stops materialization when cancelled during root status', async () => {
+  const controller = new AbortController();
+  const { ctx } = setup();
+  const host = createStepHostServices({ ...ctx, signal: controller.signal });
+  vi.mocked(runGitTool).mockClear();
+  vi.mocked(gitExec).mockImplementationOnce(async () => {
+    controller.abort();
+    throw Object.assign(new Error('status aborted'), { name: 'AbortError' });
+  });
+  await expect(host.issueHeadSnapshot()).rejects.toBeInstanceOf(TaskCancelledError);
+  // hostCall rejects immediately; wait for the underlying issue too, so background copying
+  // cannot escape the assertion merely by starting after the caller was cancelled.
+  const issue = vi.mocked(issueTaskCommittedSnapshot).mock.results.at(-1)!.value;
+  await expect(issue).rejects.toBeInstanceOf(TaskCancelledError);
+  expect(runGitTool).not.toHaveBeenCalled();
+});
+
+it.each(['EMFILE', 'ENFILE'])('propagates %s from status', async (code) => {
+  vi.mocked(gitExec).mockRejectedValueOnce(Object.assign(new Error('resource limit'), { code }));
+  try {
+    await expect(setup().host.issueHeadSnapshot()).rejects.toMatchObject({ code });
+  } finally {
+    vi.mocked(gitExec).mockRestore();
+  }
 });
 
 it('issues a ref that the dispatch resolver accepts', async () => {

@@ -13,7 +13,11 @@ import {
 } from '@haive/shared/fs-safe';
 import { type StepContext, type StepHostServices } from '@haive/shared/step';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
-import { collectImplementationFiles } from './steps/workflow/_impl-changes.js';
+import {
+  collectImplementationFiles,
+  collectSnapshotRootChanges,
+  snapshotRootChanges,
+} from './steps/workflow/_impl-changes.js';
 import { loadTaskWorktreeDecision, decidedWorktreePath } from '../repo/task-worktree.js';
 import { checkHostCancellation, hostCall } from './host-call.js';
 import { assertPassOwnsStep } from './step-ownership.js';
@@ -104,25 +108,20 @@ export function createStepHostServices(
       throw error;
     }
   }
-  async function readHead(): Promise<string> {
-    const { resolved, held } = await bind();
-    try {
-      const result = await gitRun(
-        held ? `/proc/self/fd/${held.fd}` : resolved,
-        ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
-        // A tree whose .git is gone must not resolve to the repository around it.
-        { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
-        { signal: ctx.signal },
-      );
-      if (gitGaveNoAnswer(result))
-        throw new Error(`Reading HEAD failed: git gave no answer (code ${result.code}).`);
-      if (result.code === 1) throw new StepHostBindingError('The task tree has no committed HEAD.');
-      if (result.code !== 0)
-        throw new Error(`Reading HEAD failed: git exited with code ${result.code}.`);
-      return result.stdout.trim();
-    } finally {
-      await held?.close();
-    }
+  async function readHead(resolved: string, held?: FileHandle): Promise<string> {
+    const result = await gitRun(
+      held ? `/proc/self/fd/${held.fd}` : resolved,
+      ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+      // A tree whose .git is gone must not resolve to the repository around it.
+      { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
+      { signal: ctx.signal },
+    );
+    if (gitGaveNoAnswer(result))
+      throw new Error(`Reading HEAD failed: git gave no answer (code ${result.code}).`);
+    if (result.code === 1) throw new StepHostBindingError('The task tree has no committed HEAD.');
+    if (result.code !== 0)
+      throw new Error(`Reading HEAD failed: git exited with code ${result.code}.`);
+    return result.stdout.trim();
   }
   return {
     loadFixLoopDiagnosis() {
@@ -216,8 +215,36 @@ export function createStepHostServices(
         const { task } = await verifyIdentity();
         if (!task.repositoryId)
           throw new StepHostBindingError('The task has no repository to snapshot.');
-        const { ref, data } = await issueTaskCommittedSnapshot(ctx.db, ctx.taskId, readHead);
-        return { ref, tracked: data.entries.map((e) => e.path), omissions: data.omissions };
+        const { resolved, held } = await bind();
+        try {
+          let scan!: Awaited<ReturnType<typeof collectSnapshotRootChanges>>;
+          const { ref, data } = await issueTaskCommittedSnapshot(ctx.db, ctx.taskId, async () => {
+            const head = await readHead(resolved, held);
+            scan = await collectSnapshotRootChanges(
+              resolved,
+              ctx.signal,
+              held ? `/proc/self/fd/${held.fd}` : resolved,
+              { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
+            );
+            checkHostCancellation(ctx);
+            return head;
+          });
+          const tracked = data.entries.map((e) => e.path);
+          const changed = snapshotRootChanges(scan, new Set(tracked));
+          return {
+            ref,
+            tracked,
+            omissions: data.omissions,
+            changed: {
+              ...changed,
+              scanError: changed.scanError
+                ? scrubErrorPaths(safeErrorMessage(changed.scanError))
+                : changed.scanError,
+            },
+          };
+        } finally {
+          await held?.close();
+        }
       });
     },
     readSnapshotFile(input) {

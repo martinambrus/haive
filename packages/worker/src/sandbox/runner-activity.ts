@@ -21,6 +21,11 @@ const replacement = new AsyncLocalStorage<{ taskId: string; fence: Fence; active
 export const RUNNER_FENCE_WAIT_MS = 60 * 60_000;
 export class RunnerWaitError extends Error {}
 
+/** Whether a command would have to wait for a removal decision, replacement or restore. */
+export function runnerFenced(container: string): boolean {
+  return fences.has(container);
+}
+
 function hold(taskId: string, fence: Fence): void {
   for (const name of runnerNames(taskId))
     fences.set(name, (fences.get(name) ?? new Set()).add(fence));

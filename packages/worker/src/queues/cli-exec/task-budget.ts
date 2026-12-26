@@ -7,7 +7,8 @@ import { log } from './_shared.js';
 import { PAUSE_POLL_MS } from '../../orchestrator/pause.js';
 
 export interface BudgetJob {
-  job: Pick<Job, 'id' | 'moveToDelayed'>;
+  job: Pick<Job, 'id' | 'moveToDelayed'> & Partial<Pick<Job, 'updateData'>>;
+  codexMaxWaitMs?: number;
   token?: string;
 }
 

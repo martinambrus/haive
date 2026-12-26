@@ -46,7 +46,13 @@ vi.mock('../sandbox/ddev-runner.js', () => ({
   ensureDdevStarted: h.ensure,
   probeDdevRecovery: h.recovery,
 }));
+import { ddevRunnerName } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
+import {
+  beginRunnerReplacement,
+  whileRunnerBusy,
+  withRunnerReplacement,
+} from '../sandbox/runner-activity.js';
 import {
   interactiveCheckouts,
   withSubpathInteractiveCheckout,
@@ -83,6 +89,102 @@ beforeEach(() => {
 });
 afterEach(() => {
   while (releases.length) releases.pop()!();
+});
+
+describe('ddev-control during runtime replacement', () => {
+  function holdReplacement() {
+    const release = Promise.withResolvers<void>();
+    const replacement = withRunnerReplacement(taskId, async () => {
+      beginRunnerReplacement(taskId);
+      await release.promise;
+    });
+    return async () => {
+      release.resolve();
+      await replacement;
+    };
+  }
+
+  it.each(['status', 'logs', 'restart'] as const)(
+    'refuses %s before the fence opens and never runs it later',
+    async (action) => {
+      handle.container = ddevRunnerName(taskId);
+      const release = holdReplacement();
+      // Keep the real fence in the exec fake. An ordinary exec would wait here for up to an hour.
+      const run = vi.fn(async () => ({ exitCode: 0, output: 'ran' }));
+      h.exec.mockImplementation(() => whileRunnerBusy(handle.container, run));
+      const result = runDdevControl({ taskId, action });
+      const held = await Promise.race([
+        result,
+        new Promise((resolve) => setImmediate(() => resolve('waiting'))),
+      ]);
+      await release();
+      await result;
+      expect(held).toEqual({
+        ok: false,
+        error: expect.stringMatching(/runtime replacement.*retry in a few minutes/i),
+        output: expect.stringMatching(/runtime replacement.*retry in a few minutes/i),
+      });
+      expect(h.mounts).not.toHaveBeenCalled();
+      expect(h.ensure).not.toHaveBeenCalled();
+      expect(h.recovery).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      await expect(runDdevControl({ taskId, action })).resolves.toMatchObject({ ok: true });
+      expect(run).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['checkout', 'recovery'])(
+    'reports a failed restart when fenced during the %s recheck',
+    async (phase) => {
+      handle.container = ddevRunnerName(taskId);
+      let release!: () => Promise<void>;
+      h.exec.mockImplementationOnce(async () => {
+        if (phase === 'checkout') {
+          h.repoReads.mockImplementationOnce(async () => {
+            release = holdReplacement();
+          });
+        }
+        return { exitCode: 75, output: 'password=secret\n/private/runner failed\nlock busy' };
+      });
+      if (phase === 'recovery') {
+        h.recovery.mockImplementationOnce(async () => {
+          release = holdReplacement();
+          return 'warm-start';
+        });
+      }
+      const result = await restart();
+      await release();
+      expect(h.exec).toHaveBeenCalledOnce();
+      expect(h.recovery).toHaveBeenCalledTimes(phase === 'checkout' ? 0 : 1);
+      expect(h.ensure).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/ddev restart failed .*exit 75.*runtime replacement.*retry/i),
+        output: expect.stringContaining('lock busy'),
+      });
+      expect(result.output).not.toMatch(/secret=|password=|private/);
+    },
+  );
+
+  it.each(['1', '2'])(
+    'rechecks after reading mounts version %s before restarting or booting',
+    async (version) => {
+      handle.container = ddevRunnerName(taskId);
+      let release!: () => Promise<void>;
+      h.mounts.mockImplementationOnce(async () => {
+        release = holdReplacement();
+        return version;
+      });
+      const result = await restart();
+      await release();
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/runtime replacement/i),
+      });
+      expect(h.exec).not.toHaveBeenCalled();
+      expect(h.ensure).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('ddev restart gate', () => {

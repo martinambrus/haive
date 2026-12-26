@@ -20,6 +20,7 @@ import { readFile, type FileHandle } from 'node:fs/promises';
 import { createGunzip } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { databaseSnapshotRel } from '@haive/shared/database-snapshot-files';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -2032,11 +2033,24 @@ export function parseDdevProjectListForApproot(yamlText: string, approot: string
  *  data-safe rename is needed instead. NOTE: read the registry, NOT `ddev list` — list
  *  reports each project's CURRENT config name, so after a rename it already shows the NEW
  *  name and the drift is invisible. */
-export async function ddevRegisteredProjectName(handle: DdevRunnerHandle): Promise<string | null> {
-  const res = await runnerExec(handle, 'cat "$HOME/.ddev/project_list.yaml" 2>/dev/null || true', {
-    timeoutMs: 15_000,
-  });
-  if (res.exitCode !== 0) return null;
+/** The runner-side read behind `ddevRegisteredProjectName`. A missing registry prints nothing
+ *  and exits 0 (no project registered yet); a registry that exists but cannot be read exits
+ *  nonzero, so 07c reports the failed probe instead of reading it as "nothing registered". */
+export const DDEV_REGISTRY_READ_SCRIPT =
+  'f="$HOME/.ddev/project_list.yaml"; if [ -e "$f" ] || [ -L "$f" ]; then cat -- "$f"; fi';
+
+export async function ddevRegisteredProjectName(
+  handle: DdevRunnerHandle,
+  stepLogger: Pick<typeof logger, 'warn'> = log,
+): Promise<string | null> {
+  const res = await runnerExec(handle, DDEV_REGISTRY_READ_SCRIPT, { timeoutMs: 15_000 });
+  if (res.exitCode !== 0) {
+    stepLogger.warn(
+      { exitCode: res.exitCode, output: redactCredentialText(res.output).slice(-300) },
+      'Could not read the registered DDEV project name',
+    );
+    throw new Error('Could not read the registered DDEV project name. Retry the step.');
+  }
   return parseDdevProjectListForApproot(res.output, handle.projectDir);
 }
 
@@ -2061,6 +2075,34 @@ export async function ddevSnapshot(
   return ddevExec(handle, `snapshot --name=${name}`, { timeoutMs: 600_000, onLine: opts.onLine });
 }
 
+/** The runner-side check behind `ddevSnapshotWritten`: prints HAIVE_SNAPSHOT_WRITTEN when the
+ *  project holds a non-empty snapshot file `<name>-<engine>_<version>.<ext>` (DDEV 1.25.3), or the
+ *  `<name>` directory older DDEV wrote. Exits 0 either way. */
+export function ddevSnapshotWrittenScript(projectDir: string, name: string): string {
+  if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Invalid DDEV snapshot name');
+  const dir = `${shellQuote(projectDir)}/.ddev/db_snapshots`;
+  return (
+    `for f in ${dir}/${name}-* ${dir}/${name}; do ` +
+    `if [ -s "$f" ] || [ -d "$f" ]; then echo HAIVE_SNAPSHOT_WRITTEN; break; fi; done; true`
+  );
+}
+
+/** Whether `ddev snapshot --name=<name>` left a snapshot behind; its exit code is not enough.
+ *  MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
+ *  MySQL 8.0: the snapshot printed "Failed to snapshot <project>: exit status 127", wrote nothing
+ *  and exited 0. A version change within MariaDB (10.11 to 11.4) wrote its file. Null when the
+ *  check itself could not run; the check's own exit code and output come back for the log. */
+export async function ddevSnapshotWritten(
+  handle: DdevRunnerHandle,
+  name: string,
+): Promise<{ written: boolean | null; exitCode: number; output: string }> {
+  const result = await runnerExec(handle, ddevSnapshotWrittenScript(handle.projectDir, name), {
+    timeoutMs: 15_000,
+  });
+  if (result.exitCode !== 0) return { written: null, ...result };
+  return { written: result.output.includes('HAIVE_SNAPSHOT_WRITTEN'), ...result };
+}
+
 /** `ddev snapshot restore <name>` — repopulate the DB from a snapshot. Long
  *  timeout for large dumps. */
 export async function ddevSnapshotRestore(
@@ -2078,9 +2120,9 @@ export async function ddevSnapshotRestore(
  *  db volume (volumes are per-project), so the DB is snapshotted first and restored after:
  *  snapshot -> `ddev stop --unlist <old>` (non-destructive; drops the registration, keeps the
  *  old volume, which the per-task DinD runner discards at task end) -> `ddev start` (registers
- *  the new name from config) -> `ddev snapshot restore`. Snapshot/restore are no-ops when the
- *  env has no DB (a freshly-generated env with no import). Returns the `ddev start` result —
- *  exitCode 0 means the rename took effect. */
+ *  the new name from config) -> `ddev snapshot restore`. Only a project that explicitly
+ *  omits the DB can proceed without a snapshot. Once started, returns the `ddev start`
+ *  result — exitCode 0 means the rename took effect. */
 export async function ddevSafeRename(
   handle: DdevRunnerHandle,
   oldName: string,
@@ -2089,11 +2131,15 @@ export async function ddevSafeRename(
 ): Promise<{ exitCode: number; output: string }> {
   const snap = await ddevSnapshot(handle, snapshotName);
   const hadSnapshot = snap.exitCode === 0;
-  if (!hadSnapshot) {
-    log.info(
-      { oldName, output: snap.output.slice(-300) },
-      'ddev pre-rename snapshot non-zero (empty DB?) — continuing',
+  if (!hadSnapshot && !(await explicitlyOmitsDatabase(handle))) {
+    log.warn(
+      { oldName, exitCode: snap.exitCode, output: redactCredentialText(snap.output).slice(-300) },
+      'DDEV snapshot failed before rename',
     );
+    return {
+      exitCode: snap.exitCode,
+      output: `Database snapshot failed (exit ${snap.exitCode}). The old project was kept. Retry the step.`,
+    };
   }
   const stop = await ddevExec(handle, `stop --unlist ${oldName}`, { timeoutMs: 120_000 });
   if (stop.exitCode !== 0) {

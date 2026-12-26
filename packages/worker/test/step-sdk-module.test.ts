@@ -140,6 +140,7 @@ describe('compiled module step SDK consumer', () => {
         ref: snapshotRef,
         tracked: ['a'],
         omissions: [],
+        changed: { files: ['a'], truncated: false, scanError: null },
       })),
       readSnapshotFile: vi.fn(async () => ({ status: 'not-tracked' as const })),
     };
@@ -173,6 +174,7 @@ describe('compiled module step SDK consumer', () => {
       includeFileContents: true,
     });
     expect(result.head.tracked).toEqual(['a']);
+    expect(result.changed).toEqual({ files: ['a'], truncated: false, scanError: null });
     expect(host.readSnapshotFile).toHaveBeenCalledWith({
       ref: snapshotRef,
       path: 'a',

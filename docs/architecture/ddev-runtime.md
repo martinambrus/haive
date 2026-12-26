@@ -114,7 +114,7 @@ is kept. A failed or kept runner is not queued again for ten minutes.
 What happens next depends on whether the runner will be used again. A task between two steps
 (`running` or `queued`, not held) gets a replacement: the app runner is recreated from its own image
 and workspace and the recorded app booted again, or the DDEV ensure runs. Once removal starts,
-new runner commands wait for the replacement runner and its database restore. A failed boot or
+new runner commands wait for the replacement runner and its database restore. During either the removal check or the replacement, ddev-control asks the caller to retry in a few minutes. A failed boot or
 restore, or an hour waiting at the fence, fails the waiting command without running it.
 If the wait fails before a CLI invocation starts, the worker records the failure on the first
 attempt and resumes the step. A refused run gets no free retry. DAG level coders and reviewers
@@ -359,6 +359,16 @@ document's text alone. A
 quoted value holding ` #` is handed on whole and refused rather than read as the text before it.
 `ddevConfigUnreadable` names what the reader does not model: a first document `yaml` refuses or that is not a map, a key tagged other than `!` or `!!str` (a `!!binary` key decodes to another name in yaml.v3), and a tag other than `!!str`, `!!null` or `!` on `php_version`, `database.type` or `database.version`. When the `.ddev/` hash changed and it gives a reason, 07c plans `unsupported` with that reason instead of a restart.
 
+Before 07c migrates a database it needs a backup it can name. `ddev snapshot` exiting 0 is not
+proof: MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
+MySQL 8.0, the snapshot printed "Failed to snapshot" and exited 0 with no file written, so 07c
+also asks for the file (`ddevSnapshotWritten`) and refuses to migrate without it. A version change
+within MariaDB (10.11 to 11.4) snapshotted and migrated with the new config in place. The measured
+type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-database` takes the same snapshot first, fails it, and stops
+with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
+snapshot is written, and a Retry reuses that backup rather than snapshotting a half-migrated
+database.
+
 The DDEV project's Mailpit is surfaced at every step that already shows the running app (08a, Gate 2, `99-run-app-ready`), and the URL is always what `ddev describe -j` REPORTS (`parseDdevMailpitUrls`), never one we compose. That is what makes a single string right in both viewing modes: the headed browser runs INSIDE the runner and dials the same `*.ddev.site` name the host does, so the VNC half needs nothing published — MEASURED, `curl http://<project>.ddev.site:8025` from inside a runner answers 200. The host half publishes slots 3/4 at runner create (the DB-port argument: `01c` boots before the browser choice is known) and pins `ddev config global --mailpit-{http,https}-port` to the same numbers, in the exec that already sets `--router-*-port`; global config is per-runner, so no repo file is touched and nothing lands in review scope. NOTHING gets a `localhost` twin: the runner's whole traefik config carries one rule, `HostRegexp(^<project>\.ddev\.site$)`, with no catch-all, so `Host: localhost` is answered 404 on every entrypoint while `Host: <project>.ddev.site:9999` answers 200 — the router strips the port and matches the NAME (all MEASURED), and nothing here registers `additional_hostnames`. The app had carried such an entry since `83897d67` without it ever routing; it was removed rather than fixed, since the two `*.ddev.site` URLs already cover the case. `kind: 'localhost'` stays correct for `appRunnerAccessUrls`, whose port is published straight off the container with no router in front. Routing itself survives a port mismatch (the router strips the port before matching, MEASURED at 200 on a deliberately wrong one); the pin exists so the printed URL is right, and `decideMailpitHostUrls` drops a host link whose reported port disagrees with the published one, since a project's own `.ddev/config.yaml` OVERRIDES the global pin. The in-app "Open Mailpit" button is its own `runtime-ensure` job name, NOT a field on ENSURE — BullMQ coalesces requests with the same job ID, dropping a second payload silently — and it carries no URL, which the worker resolves itself so the route cannot aim that browser anywhere else. It navigates to the http URL: the runner's Chromium keeps a trust store separate from the system one curl uses, and an interstitial would land the user on a warning page instead of their mailbox.
 
 ## Separate database restoration
@@ -423,6 +433,14 @@ never ran, so a failed port allocation can still be cleaned up. A settled restor
 no obligation. The guard covers existing runners. A failed or aborted ensure removes
 the immutable ID it just created, even if a snapshot is owed or the nested daemon
 timed out. The restore remains owed for the next cold boot if it never finished.
+
+On a manual `docker start`, the runner entrypoint removes stale `/run/docker.pid` and
+`/run/docker/containerd/containerd.pid` before starting dockerd, keeping a file only while
+`/proc/<pid>/comm` names that daemon. MEASURED on the runner image with the old entrypoint: the
+restarted dockerd got PID 8 again, read 8 from the stale file and refused to start. The name
+check also removes a stale PID that some other process holds at cleanup time. Haive itself
+never runs `docker start` on a runner: ensure refuses an exited runner owed a restore, and
+removes and recreates any other.
 
 Checkout identity repair and checkout replacement check the database before stopping the
 container, while it can still answer. A refusal keeps the mount in place and blocks the

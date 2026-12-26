@@ -68,7 +68,7 @@ services:
       - haive-network
     restart: "no"
 
-  # One-shot: build @haive/database + @haive/shared exactly once, before api/worker/
+  # One-shot: build database, shared, web-kit and modules before api/worker/
   # web start (they gate on it via depends_on: service_completed_successfully). A
   # single writer for packages/{shared,database}/dist prevents the parallel-tsc
   # incremental-state corruption that happens when each service builds the libs on boot.
