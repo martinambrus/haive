@@ -1,4 +1,9 @@
-import { getCliProviderMetadata } from '@haive/shared';
+import {
+  ANTIGRAVITY_AUTO_COMPACT,
+  antigravityModelArg,
+  getCliProviderMetadata,
+  resolveContextWindow,
+} from '@haive/shared';
 import { SANDBOX_USER_HOME } from '../sandbox/sandbox-identity.js';
 import { BaseCliAdapter } from './base-adapter.js';
 import type { CliCommandSpec, CliProviderRecord, InvokeOpts } from './types.js';
@@ -47,12 +52,11 @@ export function antigravityStdinPrompt(prompt: string): string {
 export class AntigravityAdapter extends BaseCliAdapter {
   readonly providerName = 'antigravity' as const;
   readonly defaultExecutable = 'agy';
-  // autoCompactWindow stays inherited null: checked installer image's agy 1.4.0.
-  // AGY_CLI_AUTO_COMPACT_OVERRIDE appears in the binary, but static inspection of
-  // AutoCompactOverride shows an empty input spec; no working per-run lever was
-  // verified. The 1.5.15 changelog summary says it "adds customizable auto-compaction
-  // thresholds"; its env name and units were not verified. The automatic trigger's
-  // default is unknown.
+  // agy 1.6.3's embedded changelog confirms AGY_CLI_AUTO_COMPACT_OVERRIDE accepts
+  // tokens, K/M shorthand or a percentage against the active model's window.
+  // The installer image's 1.4.0 ignores it (AutoCompactOverride has an empty input
+  // spec). The automatic trigger's default is unknown.
+  override readonly autoCompactWindow = ANTIGRAVITY_AUTO_COMPACT;
   // agy is a full agentic CLI with native subagents, so Haive dispatches a
   // single native invocation (one `agy -p` call with an assembled multi-subagent
   // prompt) rather than sequential emulation. The splitter keeps a sequential
@@ -103,6 +107,20 @@ export class AntigravityAdapter extends BaseCliAdapter {
     '*.googleusercontent.com',
   ];
 
+  protected override autoCompactEnv(
+    provider: CliProviderRecord,
+    policyModel?: string | null,
+  ): Record<string, string> {
+    // Validate before capping so an invalid stored value still leaves agy's default intact.
+    const env = super.autoCompactEnv(provider);
+    const name = this.autoCompactWindow.name;
+    if (env[name] === undefined) return env;
+    // The policy appends --model after stored args. The row's model column is inert for agy.
+    const model = policyModel ?? antigravityModelArg(provider.cliArgs);
+    const window = resolveContextWindow(this.providerName, model);
+    return { [name]: String(Math.min(Number(env[name]), window)) };
+  }
+
   buildCliInvocation(
     provider: CliProviderRecord,
     prompt: string,
@@ -112,6 +130,7 @@ export class AntigravityAdapter extends BaseCliAdapter {
     const resolved = this.resolvePolicy('antigravity', opts);
     return {
       command: this.resolveExecutable(provider),
+      autoCompactLever: this.autoCompactWindow,
       // agy's own --help: `--input-format stream-json` "reads one NDJSON message
       // per line from stdin and runs a turn for each; it requires --output-format
       // stream-json". So the prompt goes over stdin and NOT in argv, which takes
@@ -137,7 +156,10 @@ export class AntigravityAdapter extends BaseCliAdapter {
         'stream-json',
         ...(resolved?.model ? ['--model', resolved.model] : []),
       ]),
-      env: this.mergedEnv(provider, opts),
+      env: {
+        ...this.autoCompactEnv(provider, resolved?.model),
+        ...this.mergedEnv(provider, opts),
+      },
       cwd: opts.cwd,
       outputFormat: 'antigravity-stream-json',
       stdinPrompt: antigravityStdinPrompt(prompt),

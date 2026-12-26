@@ -344,3 +344,27 @@ it('does not warn about a claude version pin', async () => {
   });
   expect(screen.queryByText(/is older than/)).toBeNull();
 });
+
+it('shows Antigravity tokens and warns only above the model window from CLI arguments', () => {
+  render(
+    <CliProviderForm
+      mode="edit"
+      provider={{ ...provider, name: 'antigravity', autoCompactWindow: 2000000 }}
+      metadata={{
+        ...meta({ kind: 'env', name: 'AGY_CLI_AUTO_COMPACT_OVERRIDE' }),
+        name: 'antigravity',
+        defaultModel: null,
+      }}
+    />,
+  );
+  const field = screen.getByLabelText('Auto-compact window (tokens)');
+  expect(screen.queryByLabelText('Auto-compact threshold (%)')).toBeNull();
+  expect(screen.queryByText(/above.*known.*window/i)).toBeNull();
+  fireEvent.change(screen.getByLabelText('Extra CLI arguments'), {
+    target: { value: '--model claude-sonnet' },
+  });
+  expect(screen.getByText(/above.*known.*window.*200,000.*Haive caps/i)).toBeTruthy();
+  expect(screen.queryByText(/Claude Code uses|Claude Code may not know/)).toBeNull();
+  fireEvent.change(field, { target: { value: '200000' } });
+  expect(screen.queryByText(/above.*known.*window/i)).toBeNull();
+});

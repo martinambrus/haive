@@ -37,14 +37,21 @@ const family = [
   new MuseAdapter(),
   new OpenRouterAdapter(),
 ];
-const unsupported = [new GeminiAdapter(), new AmpAdapter(), new AntigravityAdapter()];
+const antigravity = new AntigravityAdapter();
+const unsupported = [new GeminiAdapter(), new AmpAdapter()];
 beforeEach(() => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe('auto-compact adapter contract', () => {
-  for (const adapter of [...family, new CodexAdapter(), new GrokAdapter(), ...unsupported]) {
+  for (const adapter of [
+    ...family,
+    new CodexAdapter(),
+    new GrokAdapter(),
+    antigravity,
+    ...unsupported,
+  ]) {
     it(`${adapter.providerName} matches the API catalog capability`, () => {
       expect(adapter.autoCompactWindow).toEqual(
         CLI_PROVIDER_CATALOG[adapter.providerName].autoCompactWindow,
@@ -220,7 +227,7 @@ describe('exec-core records the window actually passed', () => {
 });
 
 describe('recording respects the adapter lever', () => {
-  it.each(unsupported)(
+  it.each([...unsupported, antigravity])(
     '$providerName does not claim a Claude env setting it cannot apply',
     (adapter) => {
       const spec = adapter.buildCliInvocation(
@@ -363,5 +370,70 @@ describe('grok percentage contract', () => {
     );
     expect(result.tokenUsage).toHaveProperty('autoCompactPercent', 70);
     expect(result.tokenUsage).not.toHaveProperty('autoCompactWindow');
+  });
+});
+
+const AGY_ENV = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+
+describe('Antigravity auto-compact window', () => {
+  it.each([
+    { cliArgs: ['--model claude-sonnet'], value: 700000, expected: '200000' },
+    { cliArgs: ['--model=claude-sonnet'], value: 175123, expected: '175123' },
+    { cliArgs: ['--model', 'gemini', '-model=claude-sonnet'], value: 700000, expected: '200000' },
+    { cliArgs: ['--model', 'unlisted'], value: 2000000, expected: '1048576' },
+    { cliArgs: null, value: 2000000, expected: '1048576' },
+    { cliArgs: null, value: null, expected: undefined },
+    { cliArgs: null, value: 10000001, expected: undefined },
+  ])(
+    'passes $expected for $cliArgs and $value in runs and terminals',
+    ({ cliArgs, value, expected }) => {
+      const row = provider({ cliArgs, model: 'claude-sonnet', autoCompactWindow: value });
+      expect(antigravity.buildCliInvocation(row, 'hello', {}).env[AGY_ENV]).toBe(expected);
+      expect(antigravity.buildShellEnv(row, {})[AGY_ENV]).toBe(expected);
+    },
+  );
+
+  it('caps at the policy model passed to the run', () => {
+    const spec = antigravity.buildCliInvocation(
+      provider({ model: 'gemini', autoCompactWindow: 700000 }),
+      'hello',
+      {
+        transportPolicy: {
+          model: 'claude-sonnet',
+          effort: null,
+          nativeWebDenied: false,
+          toolsOff: false,
+          mcp: 'inherit',
+        },
+      },
+    );
+    expect(spec.env[AGY_ENV]).toBe('200000');
+  });
+
+  it.each(['0.5M', '80%', ''])('preserves a hand-written override verbatim (%s)', (raw) => {
+    const row = provider({
+      cliArgs: ['--model', 'claude-sonnet'],
+      autoCompactWindow: 700000,
+      envVars: { [AGY_ENV]: raw },
+    });
+    expect(antigravity.buildCliInvocation(row, 'hello', {}).env[AGY_ENV]).toBe(raw);
+    expect(antigravity.buildShellEnv(row, {})[AGY_ENV]).toBe(raw);
+  });
+});
+
+describe('Antigravity usage', () => {
+  const usage = { inputTokens: 10, outputTokens: 1, totalTokens: 11 };
+  it('records the capped token count from the final env', () => {
+    const spec = antigravity.buildCliInvocation(
+      provider({ cliArgs: ['--model', 'claude-sonnet'], autoCompactWindow: 700000 }),
+      'hello',
+      {},
+    );
+    expect(withAutoCompactWindow(usage, spec)?.autoCompactWindow).toBe(200000);
+    expect(withAutoCompactWindow(null, spec)).toBeNull();
+    spec.env[AGY_ENV] = '50K';
+    expect(withAutoCompactWindow(usage, spec)?.autoCompactWindow).toBe(50000);
+    spec.env[AGY_ENV] = '80%';
+    expect(withAutoCompactWindow(usage, spec)).toEqual(usage);
   });
 });

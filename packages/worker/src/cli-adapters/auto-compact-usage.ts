@@ -1,4 +1,4 @@
-import { configArgValue, type CliTokenUsage } from '@haive/shared';
+import { CLAUDE_FAMILY_AUTO_COMPACT, configArgValue, type CliTokenUsage } from '@haive/shared';
 import type { CliCommandSpec } from './types.js';
 
 /** Bare percentage points only; do not apply Claude's suffix/floor rules. */
@@ -33,8 +33,9 @@ export function withAutoCompactWindow(
     if (raw && /^\d[\d_]*$/.test(raw)) value = Number(raw.replaceAll('_', ''));
   }
   // Claude clamps a below-floor raw value; do not mistake it for the window in force.
-  // Codex's raw override is independent of the form's Claude-derived validation floor.
-  const minimum = lever?.kind === 'env' ? 100000 : 1;
+  // Raw Codex and Antigravity overrides are independent of the form's Claude-derived floor.
+  const minimum =
+    lever?.kind === 'env' && lever.name === CLAUDE_FAMILY_AUTO_COMPACT.name ? 100000 : 1;
   return value !== undefined && Number.isSafeInteger(value) && value >= minimum
     ? { ...usage, autoCompactWindow: value }
     : usage;

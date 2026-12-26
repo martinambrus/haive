@@ -1,14 +1,13 @@
 import type { CliProviderName } from '../types/index.js';
 
 /**
- * Per-model context-window sizes (max input tokens). Used only to compute the
- * display-only "context left %" frozen on a finished step (Surface B).
- * FALLBACK ONLY: used when neither the OpenRouter catalog nor the window recorded with the
- * invocation exists.
+ * Per-model context-window sizes (max input tokens). The finished step's context
+ * badge falls back to this table when neither the OpenRouter catalog nor the
+ * invocation reports a window. Antigravity also uses it before launch to cap
+ * the structured auto-compact setting.
  *
  * VOLATILE: vendors bump these silently, so this is a best-effort lookup with a
- * conservative fallback, NOT a contract. A wrong value only skews a cosmetic
- * percentage; it never gates execution. Entries are matched case-insensitively
+ * conservative fallback, NOT a contract. Entries are matched case-insensitively
  * as substrings of the resolved model id, LONGEST match first (so 'gemini-2.5'
  * wins over a broad 'gemini').
  */
@@ -33,7 +32,7 @@ const MODEL_CONTEXT_WINDOWS: ReadonlyArray<{ match: string; tokens: number }> = 
   { match: 'grok', tokens: 256_000 },
 ];
 
-/** Provider-level fallback when no model id matches above (display-only). */
+/** Provider-level fallback when no model id matches above. */
 const PROVIDER_FALLBACK_WINDOW: Partial<Record<CliProviderName, number>> = {
   'claude-code': 200_000,
   codex: 200_000,
@@ -81,7 +80,7 @@ export function resolveContextWindow(
   return DEFAULT_CONTEXT_WINDOW_TOKENS;
 }
 
-/** Model-specific lookup for advisory limits; never uses a provider/global fallback. */
+/** Model-specific lookup; never uses a provider/global fallback. */
 export function resolveModelContextWindow(
   model: string | null | undefined,
   knownContextLength?: number | null,

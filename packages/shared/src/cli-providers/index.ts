@@ -1,9 +1,11 @@
 export * from './catalog.js';
 export {
+  ANTIGRAVITY_AUTO_COMPACT,
   CLAUDE_FAMILY_AUTO_COMPACT,
   CODEX_AUTO_COMPACT,
   GROK_AUTO_COMPACT,
   GROK_AUTO_COMPACT_VERIFIED_VERSION,
+  antigravityModelArg,
   codexAutoCompactCeiling,
   configArgValue,
   isBelowGrokAutoCompactVerified,

@@ -1,5 +1,6 @@
 import type { AuthMode, CliProviderName } from '../types/index.js';
 import {
+  ANTIGRAVITY_AUTO_COMPACT,
   CLAUDE_FAMILY_AUTO_COMPACT,
   CODEX_AUTO_COMPACT,
   GROK_AUTO_COMPACT,
@@ -311,7 +312,7 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     authConfigPaths: ['~/.gemini/antigravity-cli'],
     docsUrl: 'https://antigravity.google/docs/cli-getting-started',
     effortScale: null,
-    autoCompactWindow: null,
+    autoCompactWindow: ANTIGRAVITY_AUTO_COMPACT,
     // agy's workspace skills/agents dirs. MEASURED on 1.2.2 a headless run loads
     // neither, so the sandbox mirrors them into ~/.gemini/config at dispatch
     // (repoMirrors, cli-adapters/antigravity.ts). See AGENTS.md "Skills per CLI".

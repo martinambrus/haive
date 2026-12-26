@@ -98,7 +98,28 @@ describe('auto-compact provider writes', () => {
       ).toBe(value);
     }
   });
-  it.each(['gemini', 'amp', 'grok', 'antigravity'])(
+  it('accepts Antigravity tokens and preserves the configured value through read and clone', async () => {
+    setup();
+    const res = await send('POST', '/', {
+      name: 'antigravity',
+      label: 'Antigravity',
+      authMode: 'subscription',
+      isolateAuth: true,
+      autoCompactWindow: 700000,
+    });
+    expect(res.status).toBe(201);
+    const { provider } = (await res.json()) as { provider: { id: string } };
+    expect(provider).toMatchObject({ autoCompactWindow: 700000 });
+    const path = '/' + provider.id;
+    for (const response of [
+      await send('PATCH', path, { autoCompactWindow: 2000000 }),
+      await app.request(path),
+      await send('POST', path + '/clone', {}),
+    ]) {
+      expect(await response.json()).toMatchObject({ provider: { autoCompactWindow: 2000000 } });
+    }
+  });
+  it.each(['gemini', 'amp', 'grok'])(
     'refuses unsupported %s on create and update',
     async (name) => {
       setup(name);
