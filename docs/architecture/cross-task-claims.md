@@ -167,13 +167,14 @@ NOTHING`), so a later write never changes the outcome.
   managed checkout, a missing, symbolic, unreadable or changed ref, a conflicting local file,
   a failed plan read, a refused projection set-aside or a Git refusal. After a Git refusal the
   worker clears the recovery pin immediately only if HEAD still names the same branch and
-  commit, porcelain status is empty including untracked files, and no Git operation or
+  commit, porcelain status is empty including untracked files, no addition in the pinned diff
+  (including directories) exists on disk, and no Git operation or
   `index.lock` remains. Otherwise the next poll checks for a partial write. After a move the waiter
   stays parked until the worker releases its merge claim, restores file ownership, resyncs the
   project files and verifies every landing again. If the recorded base is unavailable, the
   waiter stays parked. After an interruption the worker waits for Git operations and
-  `index.lock` to clear. It skips recovery only if the base and HEAD still name the original
-  commit and `git status --porcelain` is empty. With the base unchanged, it hands back
+  `index.lock` to clear. Even a clean status can hide an ignored file or an empty directory.
+  With the base unchanged, recovery always hands back
   paths in the diff from the original commit to the pinned tip, including newly written
   files the index missed. It retries ownership and project file recovery using
   the original pre-move commit even if the base has advanced again. A 55-second cooldown per

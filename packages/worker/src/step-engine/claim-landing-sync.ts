@@ -13,6 +13,7 @@ import {
   requireCheckoutAccess,
   withCheckoutMutation,
 } from '@haive/shared/checkout-access';
+import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { claimParkEnvelopeSchema, type ClaimReleaseEvidence } from '@haive/shared/task-claims';
 import { planCheckoutDatabase, withPlanCheckoutAccess } from '../repo/checkout-access-scope.js';
@@ -32,7 +33,7 @@ import {
   finishBaseMove,
   LandingRecoveryError,
 } from './base-sync.js';
-import { isCommitAncestor, isHostCheckout, revParse } from './git-merge.js';
+import { isCommitAncestor, isHostCheckout, revParse, utf8Name } from './git-merge.js';
 import { claimMergeDir, inMergeDirLock, releaseMergeDir } from './merge-dir-claim.js';
 import { StepSupersededError, TaskCancelledError, type StepContext } from './step-definition.js';
 import { taskWriteTarget } from './step-ownership.js';
@@ -181,7 +182,9 @@ export async function syncClaimLanding(
         if (
           result.kind !== 'ff' &&
           (result.kind !== 'git' ||
-            (await fastForwardStatus(ctx.repoPath, RECOVERY_HELD, { ref, sha: local })) === 'clean')
+            ((await fastForwardStatus(ctx.repoPath, RECOVERY_HELD, { ref, sha: local })) ===
+              'clean' &&
+              (await incomingPathsAbsent(ctx.repoPath, local, tip))))
         )
           await recordMove(null);
         // A waiter's hold must not expose another task's identity or raw Git output.
@@ -237,6 +240,39 @@ export async function syncClaimLanding(
 
 const CHECKOUT_BLOCKED = 'Another worktree or Git operation holds the base.';
 const RECOVERY_HELD = 'Waiting to restore file ownership and project files.';
+
+// Status cannot see ignored additions or empty directories. Include added trees
+// (-t) and rename destinations. Keep the pin on any uncertain read.
+async function incomingPathsAbsent(
+  repoPath: string,
+  before: string,
+  tip: string,
+): Promise<boolean> {
+  const added = await gitRun(
+    repoPath,
+    [
+      'diff-tree',
+      '-r',
+      '-t',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      '--diff-filter=A',
+      before,
+      tip,
+      '--',
+    ],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  if (added.code !== 0) return false;
+  for (const raw of added.stdout.split('\0')) {
+    if (!raw) continue;
+    const name = utf8Name(raw);
+    if (name === null || (await lstatNoFollow(repoPath, name, { strict: true }))) return false;
+  }
+  return true;
+}
 
 async function checkoutHold(
   repoPath: string,
@@ -350,10 +386,10 @@ async function finishLandingRecovery(
   const { repoPath } = ctx;
   const { base, before, tip } = pending;
   const unchanged = (await revParse(repoPath, `refs/heads/${base}`)) === before;
+  // Even clean status misses ignored files and empty directories written before HEAD moved.
   if (unchanged) {
     const status = await fastForwardStatus(repoPath, RECOVERY_HELD);
     if (typeof status === 'object') return status.hold;
-    if (status === 'clean' && (await revParse(repoPath, 'HEAD')) === before) return null;
   }
   ctx.throwIfCancelled?.();
   assertCheckoutMutationOwner(owner);
