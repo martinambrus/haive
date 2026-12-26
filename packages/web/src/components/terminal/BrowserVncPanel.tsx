@@ -48,6 +48,10 @@ interface BrowserVncPanelProps {
    *  exactly where the button drives it. Null/absent off DDEV, on a project reporting no
    *  Mailpit, and on any step whose detect payload predates the field. */
   mailpitUrl?: string | null;
+  /** The project has a Mailpit although its address is not shown: a form detected under direct
+   *  access holds the published host port, which is gone once the runner is recreated without
+   *  it. The Open Mailpit button still works, because the server derives the address. */
+  mailpitAvailable?: boolean;
   /** task_steps row id whose CLI output the split view streams beside the browser.
    *  Passing it is what OFFERS the split view: only the browser-testing step, where an
    *  agent is actually driving this browser, has prose worth watching live. Panels
@@ -78,6 +82,7 @@ export function BrowserVncPanelSession({
   persistId,
   appUrl,
   mailpitUrl,
+  mailpitAvailable,
   terminalStepRowId,
 }: BrowserVncPanelProps) {
   const checkoutEpoch = useCheckoutEpoch();
@@ -457,7 +462,7 @@ export function BrowserVncPanelSession({
           <div className="flex items-center gap-2">
             {pasteNote && <span className="text-xs text-amber-400">{pasteNote}</span>}
             {mailpitNote && <span className="text-xs text-amber-400">{mailpitNote}</span>}
-            {expanded && state === 'connected' && mailpitUrl && (
+            {expanded && state === 'connected' && (mailpitUrl || mailpitAvailable) && (
               <button
                 type="button"
                 onClick={() => void openMailpit()}

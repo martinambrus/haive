@@ -70,9 +70,17 @@ vi.mock('@/lib/use-global-pause', async (original) => ({
   useBrowserDirectAccess: () => net.directAccess,
 }));
 vi.mock('@/components/terminal/BrowserVncPanel', () => ({
-  BrowserVncPanel: ({ appUrl, mailpitUrl }: { appUrl?: string; mailpitUrl?: string }) => (
+  BrowserVncPanel: ({
+    appUrl,
+    mailpitUrl,
+    mailpitAvailable,
+  }: {
+    appUrl?: string;
+    mailpitUrl?: string;
+    mailpitAvailable?: boolean;
+  }) => (
     <div>
-      VNC view {appUrl} {mailpitUrl}
+      VNC view {appUrl} {mailpitUrl} {mailpitAvailable ? 'mailpit-button' : ''}
     </div>
   ),
 }));
@@ -324,8 +332,10 @@ it.each([
     expect(textOf(view.tree())).toContain('VNC view');
     expect(textOf(view.tree())).not.toContain('Direct view');
     expect(textOf(view.tree())).not.toContain(liveBrowser.appUrl);
+    // The detected Mailpit address carries the published port too; the button stays.
+    expect(textOf(view.tree())).not.toContain(liveBrowser.mailpitUrl);
     if (detected.liveBrowser) {
-      expect(textOf(view.tree())).toContain(liveBrowser.mailpitUrl);
+      expect(textOf(view.tree())).toContain('mailpit-button');
     }
     net.directAccess = true;
     view.draw();
@@ -346,6 +356,7 @@ it('keeps the caption for a form opened in VNC', async () => {
     },
   ]);
   expect(textOf(view.tree())).toContain(liveBrowser.appUrl);
+  expect(textOf(view.tree())).toContain(liveBrowser.mailpitUrl);
 });
 
 it('does not request a desktop when detect confirmed there is no app', async () => {

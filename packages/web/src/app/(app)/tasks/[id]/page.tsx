@@ -297,9 +297,10 @@ function LiveBrowserPanel({
         title={opts.title}
         autoCollapse={opts.autoCollapse}
         persistId={step.id}
-        // A direct form can retain the old published port after switching to VNC.
+        // A direct form can retain the old published ports after switching to VNC.
         appUrl={det?.directAccess ? null : det?.liveBrowser?.appUrl}
-        mailpitUrl={det?.liveBrowser?.mailpitUrl}
+        mailpitUrl={det?.directAccess ? null : det?.liveBrowser?.mailpitUrl}
+        mailpitAvailable={!!det?.liveBrowser?.mailpitUrl}
         // Split view (browser beside the agent's prose) is offered only where an agent is
         // driving this browser — the browser-testing step. At gate 2 or in run_app the
         // browser is the user's to click, so there is no run to watch.
@@ -425,7 +426,8 @@ function RunAppReadyPanels({
           autoCollapse={autoCollapse}
           persistId={`${step.id}-vnc`}
           appUrl={direct ? null : (det?.liveBrowser?.appUrl ?? det?.appUrl)}
-          mailpitUrl={det?.liveBrowser?.mailpitUrl}
+          mailpitUrl={direct ? null : det?.liveBrowser?.mailpitUrl}
+          mailpitAvailable={!!det?.liveBrowser?.mailpitUrl}
         />
       )}
       {view === 'direct' && (

@@ -89,10 +89,10 @@ function elements(node: unknown): Element[] {
   const el = node as Element;
   return [el, ...elements(el.props.children)];
 }
-function draw() {
+function draw(props: { mailpitUrl?: string | null; mailpitAvailable?: boolean } = {}) {
   h.at = 0;
   h.effects = [];
-  h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false });
+  h.tree = BrowserVncPanel({ taskId: 'task', autoCollapse: false, ...props });
   for (const el of elements(h.tree)) {
     const ref = el.props.ref as { current: unknown } | undefined;
     if (ref && typeof ref === 'object') ref.current = {};
@@ -142,4 +142,22 @@ it('sends the accepted checkout epoch on the initial attach and ordinary reconne
   (h.sockets[0] as unknown as Socket).drop(1006, 'network drop');
   await vi.advanceTimersByTimeAsync(3000);
   expect(h.urls).toEqual([h.urls[0], h.urls[0]]);
+});
+
+function text(node: unknown): string {
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) return node.map(text).join('');
+  if (!node || typeof node !== 'object' || !('props' in node)) return '';
+  return text((node as Element).props.children);
+}
+
+it('offers Open Mailpit without a stale address when only its presence is known', () => {
+  draw({ mailpitUrl: null, mailpitAvailable: true });
+  expect(text(h.tree)).toContain('Open Mailpit');
+  expect(text(h.tree)).not.toContain('Mail catcher');
+  draw({ mailpitUrl: 'http://mail.local' });
+  expect(text(h.tree)).toContain('Open Mailpit');
+  expect(text(h.tree)).toContain('Mail catcher');
+  draw({});
+  expect(text(h.tree)).not.toContain('Open Mailpit');
 });
