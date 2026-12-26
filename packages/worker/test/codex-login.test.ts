@@ -1185,3 +1185,63 @@ it.each(['mirror', 'clear'])(
     expect(f.markers()).toEqual([marker]);
   },
 );
+
+it.each(['bytes', 'depth'])(
+  'T994a D5 checks the Node %s bound without a shell snapshot',
+  async (limit) => {
+    const f = fixture(),
+      a = f.task();
+    const raw = JSON.stringify({ ...JSON.parse(token(7200)), extra: [[0]] });
+    writeFileSync(join(f.login, 'auth.json'), raw);
+    // Check reads the permanent login directly. The extra byte is whitespace so
+    // even a reader that truncates at the cap would still parse a valid token.
+    const scope = { volume: 'permanent', maxAuthBytes: Buffer.byteLength(raw), maxAuthDepth: 3 };
+    const check = () =>
+      a.docker.run({
+        image: SANDBOX_CORE_IMAGE,
+        mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
+        cmd: [
+          'sh',
+          '-c',
+          credentials.codexCredentialScript('check', '/auth', undefined, '', undefined, scope),
+        ],
+      });
+    expect((await check()).exitCode).toBe(0);
+    if (limit === 'bytes') writeFileSync(join(f.login, 'auth.json'), raw + ' ');
+    else scope.maxAuthDepth = 2;
+    expect((await check()).exitCode).toBe(91);
+  },
+);
+
+it('T994a D5 keeps a rotation newer than the refused publication snapshot', async () => {
+  const f = fixture(),
+    a = f.task();
+  const marker = `.haive-codex-run-${randomUUID()}-owed-${a.taskId}-1`;
+  writeFileSync(join(f.login, marker), '');
+  const file = join(a.root, '.haive-cred', 'auth.json');
+  writeFileSync(file, '{');
+  utimesSync(file, 200, 200);
+  // Rotate after cp -a captured the invalid copy, just before Node reads it.
+  writeFileSync(
+    join(dirname(f.login), 'node'),
+    `#!/bin/sh
+cp "$BASE/fresh" "$ROOT/.haive-cred/auth.json"
+exec ${JSON.stringify(process.execPath)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  const drain = () =>
+    credentials.drainCodexPublications(
+      { volume: 'permanent' },
+      a.docker,
+      async () => a.mounts[0]!.source,
+      async () => [],
+    );
+  await expect(drain()).rejects.toBeInstanceOf(credentials.CodexLoginBusyError);
+  expect(f.markers()).toEqual([marker]);
+  expect(existsSync(file)).toBe(true);
+  expect(f.rotated()).toBe(false);
+  await expect(drain()).resolves.toBe(true);
+  expect(f.markers()).toEqual([]);
+  expect(f.rotated()).toBe(true);
+});

@@ -1623,3 +1623,28 @@ it('T994a D3 counts login waits across a different gate but excludes its hold', 
     check.mockRestore();
   }
 });
+
+it('T994a D5 restores the login wait when a Codex pickup passes but launch loses', async () => {
+  const credentials = await import('../src/sandbox/codex-credentials.js');
+  const check = vi.spyOn(credentials, 'codexLoginWait').mockResolvedValue(false);
+  const { db } = fakeDb({ codex: true });
+  stubs.executeByKind.mockRejectedValue(new credentials.CodexLoginBusyError());
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const data = { ...base, codexLoginDeferredAt: Date.now() - 1_190_000 };
+    const job = { id: 'late', updateData: vi.fn(), moveToDelayed: vi.fn() };
+    const deliver = (payload: CliExecJobPayload) =>
+      handleCliExecJob(db, payload, undefined, { job, token: 'tok' });
+    await expect(deliver(data)).rejects.toMatchObject({ name: 'DelayedError' });
+    expect(job.updateData).toHaveBeenNthCalledWith(1, base);
+    expect(job.moveToDelayed).toHaveBeenCalledWith(Date.now() + 10_000, 'tok');
+    vi.setSystemTime(Date.now() + 10_000);
+    await expect(deliver(job.updateData.mock.calls.at(-1)![0])).rejects.toThrow(
+      'Timed out waiting for the Codex login.',
+    );
+    expect(job.moveToDelayed).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    check.mockRestore();
+  }
+});
