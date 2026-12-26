@@ -622,8 +622,8 @@ export const runConfigStep: StepDefinition<RunConfigDetect, RunConfig> = {
       );
     }
 
-    // Creation copied the type presets through normalizeStepFormValues. This step
-    // is their only later writer: submitted fields win, while defaults only fill gaps.
+    // Creation copied the type presets through normalizeStepFormValues. Browser setup
+    // also saves its choices here. Submitted fields win, while defaults only fill gaps.
     // Empty 06a/07 entries must not erase migration or implementation guidance.
     const mergedPreAnswers = { ...task?.preAnswers };
     for (const [stepId, answers] of Object.entries(preAnswers)) {

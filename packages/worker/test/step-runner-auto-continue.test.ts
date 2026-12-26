@@ -11,6 +11,8 @@ import type { Database } from '@haive/database';
 import { configService, FIX_LOOP_ACTION_FIELD, type FormSchema } from '@haive/shared';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
+import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
+import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
 import { runConfigStep } from '../src/step-engine/steps/workflow/06-run-config.js';
 import { staleSubmitAction } from '../src/queues/_advance-guards.js';
 import * as activation from '../src/modules/activation.js';
@@ -30,6 +32,7 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => {
 });
 
 interface MockState {
+  previousSetup?: Record<string, unknown>;
   taskStepRow: Record<string, unknown>;
   taskRow: Record<string, unknown> | null;
   updates: { table: string; patch: Record<string, unknown> }[];
@@ -256,13 +259,20 @@ function makeMockDb(state: MockState): Database {
                 Promise.resolve(tableName === 'task_events' ? (state.gate?.checks ?? []) : []).then(
                   resolve,
                 ),
-              limit: async () =>
-                tableName === 'cli_invocations' &&
-                state.invocation &&
-                !state.invocation.consumedAt &&
-                !state.invocation.supersededAt
+              limit: async () => {
+                if (
+                  tableName === 'task_steps' &&
+                  state.previousSetup &&
+                  conditionValues(cond).includes('08a-browser-setup')
+                )
+                  return [state.previousSetup];
+                return tableName === 'cli_invocations' &&
+                  state.invocation &&
+                  !state.invocation.consumedAt &&
+                  !state.invocation.supersededAt
                   ? [state.invocation]
-                  : [],
+                  : [];
+              },
             }),
             for: async () => {
               if (tableName === 'task_steps') {
@@ -274,7 +284,7 @@ function makeMockDb(state: MockState): Database {
               if (tableName === 'cli_invocations')
                 return state.invocation ? [state.invocation] : [];
               return tableName === 'tasks' && taskFenceHolds(cond, state.taskRow)
-                ? [{ id: state.taskRow!.id }]
+                ? [state.taskRow!]
                 : [];
             },
           }),
@@ -470,7 +480,7 @@ function run(
   state: MockState,
   stepDef: StepDefinition,
   formValues?: Record<string, unknown>,
-  dispatch: Pick<Parameters<typeof advanceStep>[0], 'providers' | 'deps' | 'epoch'> = {},
+  dispatch: Pick<Parameters<typeof advanceStep>[0], 'providers' | 'deps' | 'epoch' | 'round'> = {},
 ) {
   return advanceStep({
     db: makeMockDb(state),
@@ -1822,6 +1832,115 @@ it.each(['submitted', 'saved', 'pre_answer'] as const)(
     });
   },
 );
+
+describe('08a browser setup presets', () => {
+  const id = browserSetupStep.metadata.id;
+  const step = browserSetupStep as StepDefinition;
+  const base = 'https://app.ddev.site:51000';
+  const moved = 'https://app.ddev.site:52000';
+  const runtime = {
+    browserTesting: true,
+    available: true,
+    skipReason: null,
+    ddevMode: true,
+    appRunnerMode: false,
+    appUrl: base,
+    appBooted: true,
+    envImageTag: null,
+    repoSubpath: null,
+    workspace: null,
+  };
+
+  beforeEach(() => {
+    vi.spyOn(browserRuntime, 'resolveBrowserRuntime').mockResolvedValue(runtime);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function setup(preset: Record<string, unknown>) {
+    const state = freshState();
+    state.taskStepRow.stepId = id;
+    state.taskRow = {
+      id: 'task-1',
+      autoContinue: true,
+      status: 'running',
+      orchestrationEpoch: 5,
+      preAnswers: { [id]: preset, '08b-test-management': { action: 'skip' } },
+    };
+    return state;
+  }
+
+  function nextRound(state: MockState) {
+    state.previousSetup = state.taskStepRow;
+    state.taskStepRow = { ...freshState().taskStepRow, id: 'ts-2', stepId: id, round: 1 };
+  }
+
+  it.each(['skip', 'interactive'])('keeps %s over the 06 preset on auto-continue', async (mode) => {
+    const state = setup({ mode: 'mcp' });
+    const choice = { mode, appUrl: base + '/admin' };
+    expect((await run(state, step, choice, { epoch: 5 })).status).toBe('done');
+    expect(state.taskRow!.preAnswers).toMatchObject({ [id]: choice });
+    nextRound(state);
+    expect((await run(state, step, undefined, { round: 1 })).status).toBe('done');
+    expect(state.taskStepRow.formValues).toEqual(choice);
+    expect(state.taskRow!.preAnswers).toMatchObject({ '08b-test-management': { action: 'skip' } });
+  });
+
+  it('keeps the edited page over a type preset when the runner moves', async () => {
+    const state = setup({ mode: 'mcp', appUrl: base + '/preset' });
+    const page = '/admin?q=1#tab';
+    expect((await run(state, step, { mode: 'mcp', appUrl: base + page })).status).toBe('done');
+    nextRound(state);
+    vi.mocked(browserRuntime.resolveBrowserRuntime).mockResolvedValue({
+      ...runtime,
+      appUrl: moved,
+    });
+    expect((await run(state, step, undefined, { round: 1 })).status).toBe('done');
+    expect(state.taskStepRow.formValues).toEqual({ mode: 'mcp', appUrl: moved + page });
+  });
+
+  it('auto-submits an untouched task-type preset', async () => {
+    const preset = { mode: 'interactive', appUrl: 'https://service.test:5173/reports' };
+    const state = setup(preset);
+    expect((await run(state, step)).status).toBe('done');
+    expect(state.taskStepRow.formValues).toEqual(preset);
+    nextRound(state);
+    expect((await run(state, step, undefined, { round: 1 })).status).toBe('done');
+    expect(state.taskStepRow.formValues).toEqual(preset);
+  });
+
+  it('lets a newly known runtime replace the untouched placeholder', async () => {
+    const state = setup({ mode: 'mcp' });
+    vi.mocked(browserRuntime.resolveBrowserRuntime).mockResolvedValue({ ...runtime, appUrl: null });
+    expect((await run(state, step)).status).toBe('done');
+    expect(state.taskStepRow.formValues).toMatchObject({ appUrl: 'http://localhost' });
+    nextRound(state);
+    vi.mocked(browserRuntime.resolveBrowserRuntime).mockResolvedValue(runtime);
+    expect((await run(state, step, undefined, { round: 1 })).status).toBe('done');
+    expect(state.taskStepRow.formValues).toMatchObject({ appUrl: base });
+  });
+
+  it('rolls back completion and fails if the preset write fails', async () => {
+    const state = setup({ mode: 'mcp' });
+    state.beforeWrite = (table, patch) => {
+      if (table === 'tasks' && patch.preAnswers) throw new Error('preset write failed');
+    };
+    const result = await run(state, step, { mode: 'skip' }, { epoch: 5 });
+    expect(result.status).toBe('failed');
+    expect(state.taskStepRow.output).toBeNull();
+    expect(state.taskRow!.preAnswers).toMatchObject({ [id]: { mode: 'mcp' } });
+  });
+
+  it('does not publish the choice after a Stop at the same epoch', async () => {
+    const state = setup({ mode: 'mcp' });
+    state.beforeWrite = (table, patch) => {
+      if (table === 'task_steps' && patch.status === 'done') state.taskRow!.status = 'failed';
+    };
+    const result = await run(state, step, { mode: 'skip' }, { epoch: 5 });
+    expect(result.status).toBe('superseded');
+    expect(state.taskStepRow.output).toBeNull();
+    expect(state.taskRow!.preAnswers).toMatchObject({ [id]: { mode: 'mcp' } });
+  });
+});
 
 describe('successful output contract boundary', () => {
   afterEach(() => vi.mocked(validateSuccessfulStepOutput).mockClear());
