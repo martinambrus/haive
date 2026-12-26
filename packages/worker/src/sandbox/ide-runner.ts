@@ -50,6 +50,7 @@ import { getRedis } from '../redis.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import { ideSessionHeld } from './ide-session.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { isReadOnlyLocalRepo } from '@haive/shared/schemas';
 import { listOwnedTaskRunnerIds, ownsRuntimeRunner } from './runtime-runner-ownership.js';
 
@@ -784,7 +785,17 @@ export async function killTaskIdeContainers(
   if (keepUserData) return ids.length;
 
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
-  await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(taskId)).catch(() => undefined);
+  const volume = ideUserDataVolumeName(taskId);
+  const removed = await defaultDockerRunner
+    .volumeRemove(volume)
+    .catch((err: unknown) => ({ ok: false, error: safeErrorMessage(err), stderr: '' }));
+  if (!removed.ok) {
+    // Forced removal normally succeeds for an absent volume. A concurrent teardown
+    // can also report absence explicitly, which needs no operator action.
+    const reason = removed.error || removed.stderr;
+    if (!/\bno such volume\b/i.test(reason))
+      log.warn({ taskId, volume, reason }, 'failed to remove task editor volume');
+  }
   try {
     const legacy = await ownedLegacyData(db, taskId);
     if (legacy && !(await defaultDockerRunner.volumeRemove(legacy)).ok)

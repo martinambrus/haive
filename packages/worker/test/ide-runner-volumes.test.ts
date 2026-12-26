@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   docker: vi.fn(async () => ({ stdout: '', stderr: '' })),
   volumes: new Map<string, string | null>(),
   exists: vi.fn(async (name: string, _options?: unknown) => h.volumes.has(name)),
-  remove: vi.fn(async () => ({ ok: true })),
+  remove: vi.fn(async () => ({ ok: true, stderr: '' })),
   warn: vi.fn(),
   label: vi.fn(async (name: string, key: string): Promise<string | null | undefined> =>
     key === 'haive.task.id' ? h.volumes.get(name) : null,
@@ -176,4 +176,29 @@ it('keeps task editor data and signals a retry when the container listing fails'
   h.list.mockRejectedValueOnce(new Error('listing timed out'));
   await expect(killTaskIdeContainers(task, db)).rejects.toBeInstanceOf(RunnerProbeError);
   expect(h.remove).not.toHaveBeenCalled();
+});
+
+it.each(['nonzero exit', 'rejection'])(
+  'warns on full-ID removal %s and still cleans up owned legacy data',
+  async (failure) => {
+    h.volumes.set(legacy, task);
+    if (failure === 'nonzero exit')
+      h.remove.mockResolvedValueOnce({ ok: false, stderr: 'volume is in use' });
+    else h.remove.mockRejectedValueOnce(new Error('daemon unavailable'));
+    await killTaskIdeContainers(task, db);
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ taskId: task, volume: full }),
+      expect.any(String),
+    );
+    expect(h.remove).toHaveBeenCalledWith(legacy);
+  },
+);
+
+it('does not warn when the full-ID volume was already removed', async () => {
+  h.remove.mockResolvedValueOnce({
+    ok: false,
+    stderr: `Error response from daemon: no such volume: ${full}`,
+  });
+  await killTaskIdeContainers(task, db);
+  expect(h.warn).not.toHaveBeenCalled();
 });
