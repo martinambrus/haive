@@ -197,16 +197,20 @@ function redactProbeMessage(message: string, secrets: readonly string[]): string
   for (const secret of secrets) {
     if (secret) message = message.replaceAll(secret, '[redacted]');
   }
-  return message
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/https?:\/\/[^\s"<>]+/gi, (link) => {
-      const url = URL.parse(link);
-      if (!url || url.username || url.password) return '[url]';
-      for (const value of url.searchParams.values()) {
-        if (value && value !== '[redacted]') return '[url]';
-      }
-      return link;
-    });
+  return (
+    message
+      .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+      // A quote in userinfo must not split the authority and expose the rest of a password.
+      .replace(/https?:\/\/(?:[^\s/?#<>]*@)?[^\s"<>]+/gi, (link) => {
+        const url = URL.parse(link);
+        if (!url || url.username || url.password || url.hash.includes('=')) return '[url]';
+        for (const value of url.searchParams.values()) {
+          // A bare query token parses as a name with an empty value.
+          if (value !== '[redacted]') return '[url]';
+        }
+        return link;
+      })
+  );
 }
 
 export function classifyAuthProbeOutput(

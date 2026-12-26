@@ -199,6 +199,19 @@ describe('classifyAuthProbeOutput', () => {
     }
   });
 
+  it.each([
+    'https://example.test/cb#access_token=TOKEN',
+    'https://example.test/cb#other=TOKEN',
+    'https://example.test/?TOKEN',
+    'https://user:pa"TOKEN@example.test/help',
+  ])('masks unknown URL credentials in %s', (template) => {
+    const key = randomBytes(16).toString('hex');
+    const stderr = `See ${template.replace('TOKEN', key)} for details`;
+    expect(classifyAuthProbeOutput({ stderr, stdout: '', exitCode: 1 }).message).toBe(
+      'See [url] for details',
+    );
+  });
+
   it('keeps help links and masks URL credentials and known secrets before clipping', () => {
     const key = randomBytes(16).toString('hex');
     const stderr = `See https://example.test/help https://user:${key}@example.test https://example.test/?key=${key} https://example.test/${key}`;
