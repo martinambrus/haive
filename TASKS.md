@@ -1843,7 +1843,7 @@ status: DONE 2026-12-26T04:05Z #1751 (`06dba16ee`, 24 CI pass, Greptile 5/5 and 
 
 ### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+17)
 
-status: taken items 16, 20, 22, 25, 26, 27, 28 (with T1006 item 11's `ddev-runner.ts` lines) as part E · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T21:14Z · (driving on branch `fix/t986e-ddev-restore-leftovers`) · items 23 and 24 need owner choices (asked) · part D MERGED 2026-12-26T21:13Z as #1801 (`8cfee128a`; items 17, 18, 19, 21; one Codex build, two Codex fix rounds plus session fixes for a control and Greptile's restart-state deadline, three Sonnet reviews; Codex counted as passed on the last push, which it never started; install: worker and api restart) · parts A, B and C merged earlier · next: part E (items 16, 20 and the part D leftovers 22-28, 07c and `ddev-runner.ts`) · item 7 after that · last: 2026-12-26T21:13Z · kind: fnf · priority: P2
+status: in review (#1807) items 16, 20, 22, 25, 26, 27, 28 (with T1006 item 11's `ddev-runner.ts` lines) as part E · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T21:14Z · (driving on branch `fix/t986e-ddev-restore-leftovers`) · items 23 and 24 need owner choices (asked) · part D MERGED 2026-12-26T21:13Z as #1801 (`8cfee128a`; items 17, 18, 19, 21; one Codex build, two Codex fix rounds plus session fixes for a control and Greptile's restart-state deadline, three Sonnet reviews; Codex counted as passed on the last push, which it never started; install: worker and api restart) · parts A, B and C merged earlier · next: part E (items 16, 20 and the part D leftovers 22-28, 07c and `ddev-runner.ts`) · item 7 after that · last: 2026-12-26T21:13Z · kind: fnf · priority: P2
 
 PR 1755 keeps a DDEV runner whose database may hold work (a restore owed, and tables present or not countable) from the access sweep, its recovery and the ensure's port-mismatch replacement. These paths still remove such a runner with its database volume:
 
@@ -1880,6 +1880,15 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 26. (same) `restoreExistingDdevDatabase` throws 'Cannot count DDEV database tables' before it checks for an omitted database (~:3358), so a retained obligation on such a project refuses CLI runs; `runDdevControl` throws during repository or workspace resolution despite its 'Never throws' contract (`queues/ddev-control-queue.ts`). PRE-EXISTING, minor.
 27. (same) The MCP shim's 1,200,000 ms restart abort is unreachable behind fetch's 300 s headers timeout (`ddev-mcp-server.ts` ~:83); status, logs and restart share concurrency 3 (`ddev-control-queue.ts` ~:196). PRE-EXISTING, minor.
 28. (same) The rename's uniquely named backup dumps in `.ddev/db_snapshots/` are never cleaned up, one per attempt that reaches the snapshot (`07c-ddev-reconcile.ts` ~:607); a failed restart is no longer logged by the api (the worker still logs it). New with part D, minor.
+
+Leftovers from T986 part E (2026-12-26; after #1807 merges; items 23 and 24 are T986F):
+
+29. A worker death between the warm start's first count and the owed record still leaves no obligation, so the next `reuse` serves the empty database (`sandbox/ddev-runner.ts` ~:2769 vs ~:3403). PRE-EXISTING, minor (narrow window).
+30. The apt-pin restore retry may refuse itself: if the second count after a successful repair is unreadable, the step reports "Found an unknown number of tables" instead of the build error; the restore stays owed (`ddev-runner.ts` ~:3408-3429). LOW.
+31. A Postgres block change that touches only the type, or a removed block, is classified `restart` (`07c-ddev-reconcile.ts` ~:168-200). PRE-EXISTING, minor.
+32. `hasDurabilitySnapshot` does not list rename dumps, so warm-start verification can pass a rename restore that applied nothing (`ddev-runner.ts` ~:3571-3588). PRE-EXISTING, minor.
+33. The api relays other finished worker failures' `error` and `output` without its own scrub, and restart progress lines are logged raw at debug level (`api/src/routes/ddev-control.ts` ~:111; `ddev-control-queue.ts` ~:137-175). PRE-EXISTING, minor.
+34. An unverified migration attempt that never switched the server (exit 75) keeps the backup marker as decided; after a Skip, a later round reuses that backup, so writes made in between are not backed up (`07c` ~:706-718). Minor.
 
 ### T957 · feature · Deep Project Analysis module: plan re-check, then prerequisites and the read-only scan and report
 
@@ -4777,7 +4786,7 @@ All low unless marked.
 
 ### T994 · FNF[private-auth-copies] · Follow-ups of the private CLI homes (T907): account swap, grok/amp and terminals, agy token name, claude recopy (+28)
 
-status: taken items 5, 6, 19, 20, 21, 27 as T994b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T21:36Z · (driving on branch `fix/t994b-terminal-logins`) · items 28-31 next as T994c · items 4, 22-26 parked · items 9-18 MERGED 2026-12-26T19:36Z as #1795 (`5060cb21e`; T994a; two Sonnet xhigh reviews, Greptile's identity finding fixed before merge; install: worker restart) · next: items 19 and 6 (terminal logins) after T1005 merges, since both edit `terminal-container.ts`; items 28 and 29 open · last: 2026-12-26T19:36Z · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
+status: in review (#1806) items 5, 6, 19, 20, 21, 27 as T994b · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T21:36Z · (driving on branch `fix/t994b-terminal-logins`) · items 28-31 next as T994c · items 4, 22-26 parked · items 9-18 MERGED 2026-12-26T19:36Z as #1795 (`5060cb21e`; T994a; two Sonnet xhigh reviews, Greptile's identity finding fixed before merge; install: worker restart) · next: items 19 and 6 (terminal logins) after T1005 merges, since both edit `terminal-container.ts`; items 28 and 29 open · last: 2026-12-26T19:36Z · filed: 2026-12-26T11:50Z by TASKS_01@DESKTOP-IUBG9OP (carried over from T907 when it closed; item numbers kept) · kind: fnf · P3
 
 4. [parked: diminishing returns; a low web race, read and not run] Related first-party, low: a `repositoryId` change can send one tooling-consent request with the previous CLI family (`web/src/components/repository-tooling-consent.tsx` ~:44). Read, not run.
 
@@ -4815,6 +4824,13 @@ status: taken items 5, 6, 19, 20, 21, 27 as T994b · owner: TASKS_02@ACTIVIT21 �
 29. (same) Grok and Gemini sibling runs share one task-copy MCP config, so a sibling with another tool profile can change a run's servers between that run's preparation and its boot (`packages/worker/src/sandbox/task-auth-volume.ts` ~:1699-1747, ~:1843-1950). PRE-EXISTING, consequential when mixed-profile runs overlap (frequency unmeasured). Fix direction: per-run inventories, as U4 does for Codex.
 30. (TASKS_01's T957 U4 review 3, 2026-12-26) The prompt lists url and sse project MCP servers that Codex and Grok drop when they register their MCP configuration (`packages/worker/src/sandbox/mcp-surface.ts` ~:506-535, `mcp-config.ts` ~:608), so the agent is told about tools it does not have. PRE-EXISTING, minor.
 31. (same) A failed Grok `mcp add` of ANY server makes a custom or integrations run refuse, not only a failed add of the required server (`packages/worker/src/queues/cli-exec/resolvers.ts` ~:669-686, `requireWritten` over every failed name). PRE-EXISTING, minor.
+
+Leftovers from T994b (2026-12-26; after #1806 merges):
+
+32. Item 6 itself: a Codex task terminal needs a credential lifecycle of its own (claim and publication) before it can use a private copy; grok and amp refresh behaviour is unmeasured. PRE-EXISTING, consequential.
+33. A swapped opaque `refresh_token` cannot be seen by the local publication check; the next in-place refresh of the permanent login would move it to the other account. Documented in sandbox.md. PRE-EXISTING, consequential, no local fix.
+34. Unmeasured: that a real refreshed codex `access_token` and `id_token` carry `chatgpt_account_id` (a one-time presence check with no values printed, owner approval needed); and `grok mcp remove`'s default scope (the add passes `-s user`). Minor.
+35. `retainUnresolvedAuthCopy` reads the codex `auth.json` with no size bound (`task-auth-volume.ts` ~:2126); `copyAuthFileBack` publishes under the advisory lock only, not the login flock. PRE-EXISTING, minor.
 
 ## Done
 
