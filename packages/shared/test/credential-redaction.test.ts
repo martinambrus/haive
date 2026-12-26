@@ -353,6 +353,35 @@ describe('common secret shapes beyond key=value', () => {
     },
   );
 
+  it.each([
+    'COMPOSER_AUTH={}',
+    "COMPOSER_AUTH='{}'",
+    'COMPOSER_AUTH: {{ composer_auth }}',
+    'interface Env { COMPOSER_AUTH: { bearer?: string } }',
+    ...['$GITHUB_TOKEN', '${GITHUB_TOKEN}', '${{ secrets.X }}'].map(
+      (token) => 'COMPOSER_AUTH: \'{"github-oauth": {"github.com": "' + token + '"}}\'',
+    ),
+  ])('keeps credential-free COMPOSER_AUTH visible in %s', (line) => {
+    expect(flagged(line)).toEqual([]);
+    expect(redactCredentialText(line)).toBe(line);
+    expect(createCredentialLineRedactor()(line)).toBe(line);
+  });
+
+  it('withholds COMPOSER_AUTH with a literal among placeholders', () => {
+    const json = JSON.stringify({
+      'github-oauth': { 'github.com': '$GITHUB_TOKEN', 'a.test': secret() },
+    });
+    for (const line of [
+      'COMPOSER_AUTH=' + json,
+      "COMPOSER_AUTH='" + json + "'",
+      "COMPOSER_AUTH: '" + json + "'",
+    ]) {
+      expect(flagged(line)).toEqual([1]);
+      expect(redactCredentialText(line) === CREDENTIAL_WITHHELD).toBe(true);
+      expect(createCredentialLineRedactor()(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+  });
+
   it('recognizes COMPOSER_AUTH as a credential name even for scalar dumps', () => {
     expect(flagged('COMPOSER_AUTH=' + secret())).toEqual([1]);
   });

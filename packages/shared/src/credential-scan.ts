@@ -287,6 +287,21 @@ function continues(line: string): boolean {
   return (line.length - i) % 2 === 1;
 }
 
+// Only exempt complete, single-line maps. The JSON reviver sees values, not host names.
+function placeholderAuthMap(json: string, escaped: boolean): boolean {
+  try {
+    let clean = true;
+    if (escaped) json = JSON.parse('"' + json + '"');
+    JSON.parse(json, (_key, value: unknown) => {
+      if (typeof value === 'string' && !shellPlaceholder(value, value)) clean = false;
+      return value;
+    });
+    return clean;
+  } catch {
+    return false;
+  }
+}
+
 // Count braces once across pretty-printed values. Keep no credential bytes
 // between progress updates, and ignore braces inside JSON strings.
 const COMPOSER_AUTH_LINES = 50;
@@ -314,7 +329,12 @@ function composerAuthLines() {
         i++;
       } else if (c === '"' && !escaped) quoted = !quoted;
       else if (!quoted && c === '{') depth++;
-      else if (!quoted && c === '}' && --depth === 0) break;
+      else if (!quoted && c === '}' && --depth === 0) {
+        if (start && placeholderAuthMap(line.slice(start - 1, i + 1), escaped)) {
+          return COMPOSER_AUTH_JSON.test(line.slice(i + 1));
+        }
+        break;
+      }
     }
     if (--remaining === 0) depth = 0;
     return true;
