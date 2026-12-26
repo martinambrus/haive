@@ -527,8 +527,9 @@ function parseProbeErrors(raw: string | undefined): {
 
 /** The page 08a recorded, at the address the runner serves it on now. The DDEV router's port
  *  can move with the browser access setting, and the app runner's browser uses its internal port.
- *  Only the address offered at setup moves. A different host or service port stays as typed. */
+ *  The address offered at setup moves, as does DDEV's portless localhost placeholder. */
 function liveAppUrl(
+  mode: 'ddev' | 'app-runner',
   live: string | null,
   recorded: string | null | undefined,
   published: string | null | undefined,
@@ -538,10 +539,13 @@ function liveAppUrl(
   try {
     const then = new URL(recorded);
     const now = new URL(live);
-    // The form's placeholder stands for the project too: no address was known when it was offered.
-    const atRouter = published
-      ? then.origin === new URL(published).origin
-      : then.origin === 'http://localhost';
+    // DDEV has always treated portless localhost as the project. On the app runner
+    // it is a placeholder only if setup had no address to offer.
+    const placeholder =
+      mode === 'ddev'
+        ? then.hostname === 'localhost' && then.port === ''
+        : !published && then.origin === 'http://localhost';
+    const atRouter = placeholder || (published && then.origin === new URL(published).origin);
     if (!atRouter) return recorded;
     const page = `${then.pathname}${then.search}${then.hash}`;
     // Joined to the origin as text: a path starting `//` resolved as a reference names another host.
@@ -887,7 +891,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // navigate below so the human's first paint is already the right size.
           await restoreRunnerBrowserWindow(ctx.taskId);
           const appUrl =
-            liveAppUrl(await ddevPrimaryUrl(handle), recorded, published) ?? 'http://localhost';
+            liveAppUrl('ddev', await ddevPrimaryUrl(handle), recorded, published) ??
+            'http://localhost';
           // http, not https: this URL is opened in the runner's own Chromium, which keeps a
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
@@ -921,7 +926,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             // Same restore as the DDEV branch above, for the same reason.
             await restoreAppRunnerBrowserWindow(ctx.taskId);
             const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
-            const appUrl = liveAppUrl(live, recorded, published) ?? live;
+            const appUrl = liveAppUrl('app-runner', live, recorded, published) ?? live;
             liveBrowser = { available: true, appUrl };
             const nav = await appRunnerExec(
               handle,

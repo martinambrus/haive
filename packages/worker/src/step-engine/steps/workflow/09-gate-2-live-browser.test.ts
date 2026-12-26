@@ -253,6 +253,20 @@ describe('gate-2 live browser bring-up', () => {
       'https://app.ddev.site:60222',
     ],
     [
+      'the live DDEV router for http://localhost/admin even with an offered address',
+      'https://app.ddev.site',
+      'http://localhost/admin',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin',
+    ],
+    [
+      'the live DDEV router for https://localhost/admin even with an offered address',
+      'https://app.ddev.site',
+      'https://localhost/admin',
+      'https://app.ddev.site:60222',
+      'https://app.ddev.site:60222/admin',
+    ],
+    [
       'the live host, whatever the recorded path holds',
       'https://app.ddev.site:51111',
       'https://app.ddev.site:51111//elsewhere.example/x',
@@ -501,6 +515,7 @@ describe('gate-2 live browser on the app-runner', () => {
     ['mcp', 'http://localhost:5173/admin', 'http://localhost:3000/orders?open=1#latest'],
     ['interactive', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
     ['interactive', 'http://localhost/admin', 'http://localhost/admin'],
+    ['interactive', 'https://localhost/admin', 'https://localhost/admin'],
     ['direct', 'http://localhost:5173/admin', 'http://localhost:5173/admin'],
   ])(
     'opens the chosen page on the app runner in %s mode after %s was typed',
