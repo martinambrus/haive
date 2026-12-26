@@ -16,7 +16,7 @@ import { gateContext, identity } from './support/nested-repo.js';
 vi.mock('../src/repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../src/repo/git-push.js')>()),
   originGitRun: (cwd: string, args: string[], _owner: unknown, env?: Record<string, string>) =>
-    gitRun(cwd, args, env, { allowFileTransport: true }),
+    gitRun(cwd, args, { ...identity, ...env }, { allowFileTransport: true }),
 }));
 vi.mock('../src/repo/bundle-git.js', () => ({
   bundleGitAuth: async () => ({ argv: [], env: {}, secret: null }),
@@ -53,20 +53,25 @@ const template = gitTemplate(async (root) => {
   await git(origin, 'commit', '-am', 'incoming');
   await git(local, 'fetch', 'origin');
   await git(local, 'config', 'merge.autoStash', 'true');
-  await writeFileNoFollow(local, 'file', 'user edit\n');
   return { origin, before, tip: await git(origin, 'rev-parse', 'HEAD') };
 });
 
-async function dirtyCheckout() {
+async function cleanCheckout() {
   const { dir, data } = await template.copy();
-  const local = path.join(dir, checkout);
+  return { dir, local: path.join(dir, checkout), ...data };
+}
+
+async function dirtyCheckout() {
+  const data = await cleanCheckout();
+  const { local } = data;
+  await writeFileNoFollow(local, 'file', 'user edit\n');
   async function unchanged() {
     expect.soft(await git(local, 'rev-parse', 'HEAD')).toBe(data.before);
     expect.soft(await readTextNoFollow(local, 'file')).toBe('user edit\n');
     expect.soft(await git(local, 'ls-files', '-u')).toBe('');
     expect.soft(await git(local, 'stash', 'list')).toBe('');
   }
-  return { dir, local, unchanged, ...data };
+  return { ...data, unchanged };
 }
 
 it('00a refuses a fast-forward over a local edit', async () => {
@@ -108,14 +113,7 @@ it('openMerge reports a refusal without opening or committing a merge', async ()
   await unchanged();
 });
 
-it.each([
-  ['merge.autoStash', true, false],
-  ['pull.rebase and rebase.autoStash', false, true],
-] as const)('bundle pull refuses a local edit with %s', async (_label, merge, rebase) => {
-  const { dir, local, origin, unchanged } = await dirtyCheckout();
-  await git(local, 'config', 'merge.autoStash', String(merge));
-  await git(local, 'config', 'pull.rebase', String(rebase));
-  await git(local, 'config', 'rebase.autoStash', String(rebase));
+function bundleDb(local: string, origin: string) {
   const fake = createFakeDb({ customBundles: schema.customBundles });
   fake.insert(schema.customBundles, {
     id: bundleId,
@@ -127,6 +125,18 @@ it.each([
     gitUrl: origin,
     gitBranch: 'main',
   });
+  return fake;
+}
+
+it.each([
+  ['merge.autoStash', true, false],
+  ['pull.rebase and rebase.autoStash', false, true],
+] as const)('bundle pull refuses a local edit with %s', async (_label, merge, rebase) => {
+  const { dir, local, origin, unchanged } = await dirtyCheckout();
+  await git(local, 'config', 'merge.autoStash', String(merge));
+  await git(local, 'config', 'pull.rebase', String(rebase));
+  await git(local, 'config', 'rebase.autoStash', String(rebase));
+  const fake = bundleDb(local, origin);
   await expect
     .soft(handleResyncGit({ bundleId, userId }, fake.db as unknown as Database, dir))
     .rejects.toThrow('git pull failed');
@@ -140,4 +150,39 @@ it('plan landing also refuses when the branch requests --autostash through merge
   await git(local, 'config', 'branch.main.mergeOptions', '--autostash');
   await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
   await unchanged();
+});
+
+it('plan landing fast-forwards despite --squash on the checked-out branch', async () => {
+  const { local, tip } = await cleanCheckout();
+  await git(local, 'branch', '-m', 'release/v1');
+  await git(local, 'tag', 'release/v1');
+  await git(local, 'config', 'branch.release/v1.mergeOptions', '--squash');
+  await landPlanMerge(local, tip);
+  expect.soft(await git(local, 'rev-parse', 'HEAD')).toBe(tip);
+  expect.soft(await git(local, 'diff', '--cached', '--name-only')).toBe('');
+});
+
+it('openMerge keeps the incoming changes despite -s ours', async () => {
+  const { local, tip } = await cleanCheckout();
+  await git(local, 'config', 'branch.main.mergeOptions', '-s ours');
+  expect((await openMerge(local, tip, ['--no-edit'], identity)).kind).toBe('merged');
+  expect(await git(local, 'show', 'HEAD:file')).toBe('incoming');
+});
+
+it('openMerge finishes the merge despite --no-commit', async () => {
+  const { local, before, tip } = await cleanCheckout();
+  await git(local, 'branch', '-m', 'work=A');
+  await git(local, 'config', 'branch.work=A.mergeOptions', '--no-commit');
+  expect((await openMerge(local, tip, ['--no-edit'], identity)).kind).toBe('merged');
+  expect.soft((await gitRun(local, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code).toBe(1);
+  expect.soft(await git(local, 'log', '-1', '--format=%P')).toBe(`${before} ${tip}`);
+});
+
+it('bundle pull fast-forwards to the incoming tree despite pull.twohead=ours', async () => {
+  const { dir, local, origin, tip } = await cleanCheckout();
+  await git(local, 'config', 'pull.twohead', 'ours');
+  const fake = bundleDb(local, origin);
+  await handleResyncGit({ bundleId, userId }, fake.db as unknown as Database, dir);
+  expect.soft(fake.rows(schema.customBundles)[0]?.lastSyncCommit).toBe(tip);
+  expect.soft(await git(local, 'show', 'HEAD:file')).toBe('incoming');
 });
