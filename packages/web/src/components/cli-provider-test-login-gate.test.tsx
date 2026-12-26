@@ -21,11 +21,12 @@ afterEach(() => vi.useRealTimers());
 const card = (
   loginBlockMessage?: string | null,
   rowAuthMode: 'subscription' | 'api_key' = 'subscription',
+  providerName: 'codex' | 'claude-code' = 'codex',
 ) =>
   createRenderer(() =>
     createElement(CliProviderTest, {
       providerId: 'p',
-      providerName: 'codex',
+      providerName,
       providerLabel: 'Codex',
       rowAuthMode,
       rowAuthStatus: 'auth_expired',
@@ -63,17 +64,26 @@ it('T1 gates the Log in inside a test result as well', async () => {
   expect(logins.every(isDisabled)).toBe(true);
 });
 
-it('shows a codex gateway refusal instead of diagnosing a missing login', async () => {
+it.each([
+  ['codex', 'api_key'],
+  ['codex', 'subscription'],
+  ['claude-code', 'api_key'],
+] as const)('handles a %s unknown error for %s', async (name, mode) => {
   const error = 'HTTP 502 Bad Gateway';
   h.probe.mockResolvedValue({
     ok: false,
     targetMode: 'cli',
     cli: { ok: false, authStatus: 'unknown_error', authMessage: error, error },
   });
-  const view = card(null, 'api_key');
+  const view = card(null, mode, name);
   fire.click(buttons(view.tree(), /^test connection$/i)[0]!);
   await vi.advanceTimersByTimeAsync(0);
   view.draw();
+  if (mode === 'subscription') {
+    expect(textOf(view.tree())).toContain('Not logged in');
+    expect(buttons(view.tree(), /^log in$/i)).toHaveLength(2);
+    return;
+  }
   expect(textOf(view.tree()).match(/HTTP 502 Bad Gateway/g)).toHaveLength(1);
   expect(textOf(view.tree())).not.toContain('Not logged in');
 });

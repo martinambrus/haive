@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type CliAuthMode,
   type CliAuthStatus,
   type CliProbePathResult,
   type CliProbeResult,
@@ -839,6 +840,7 @@ export default function CliProvidersPage() {
                               label="CLI"
                               res={testState.result.cli}
                               providerName={p.name}
+                              authMode={p.authMode}
                               onLogin={() => handleLogin(p)}
                               loginBlockMessage={image?.reason}
                             />
@@ -848,6 +850,7 @@ export default function CliProvidersPage() {
                               label="API"
                               res={testState.result.api}
                               providerName={p.name}
+                              authMode={p.authMode}
                               onLogin={() => handleLogin(p)}
                               loginBlockMessage={image?.reason}
                             />
@@ -969,20 +972,22 @@ function TestPathLine({
   label,
   res,
   providerName,
+  authMode,
   onLogin,
   loginBlockMessage,
 }: {
   label: string;
   res: CliProbePathResult;
   providerName: CliProviderName;
+  authMode: CliAuthMode;
   onLogin: () => void;
   loginBlockMessage?: string;
 }) {
   const loginPrompt =
     !res.ok &&
     res.authStatus &&
-    // A codex gateway refusal can be unknown_error. Keep its diagnosis visible.
-    !(providerName === 'codex' && res.authStatus === 'unknown_error') &&
+    // Keep an API-key gateway's refusal visible when the probe cannot classify it.
+    !(authMode === 'api_key' && res.authStatus === 'unknown_error') &&
     CLI_LOGIN_PROVIDERS.includes(providerName) &&
     LOGIN_RECOVERABLE.includes(res.authStatus);
   return (
