@@ -20,6 +20,7 @@ import {
   runnerExec,
   ddevRestart,
   ddevSnapshot,
+  ddevSnapshotWritten,
   ddevMigrateDatabase,
   ddevRegisteredProjectName,
   ddevSafeRename,
@@ -497,6 +498,22 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             );
             throw new Error(
               `Could not back up the DDEV database (exit ${snap.exitCode}). Retry the step.`,
+            );
+          }
+          // A snapshot can exit 0 having written nothing: DDEV does when the config already
+          // names another database type (see ddevSnapshotWritten). No file, no migration.
+          const stored = await ddevSnapshotWritten(handle, name);
+          if (stored !== true) {
+            ctx.logger.warn(
+              { checked: stored !== null, output: redactCredentialText(snap.output).slice(-500) },
+              'DDEV snapshot left no backup before migration',
+            );
+            throw new Error(
+              stored === null
+                ? 'Could not check the DDEV database backup. Retry the step.'
+                : 'DDEV reported a database snapshot but wrote none, as it does when ' +
+                    '.ddev/config.yaml changes the database type. Nothing was migrated. ' +
+                    'Revert the type change, or skip the step.',
             );
           }
           // Publish a complete name without replacing a backup another attempt recorded first.

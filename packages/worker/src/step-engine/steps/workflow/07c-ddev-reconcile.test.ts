@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   hashDdevInputs: vi.fn(),
   runnerExec: vi.fn(),
   ddevSnapshot: vi.fn(),
+  ddevSnapshotWritten: vi.fn(),
   ddevMigrateDatabase: vi.fn(),
   ddevFailureMessage: vi.fn(),
   ddevRestart: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   runnerExec: m.runnerExec,
   ddevSnapshot: m.ddevSnapshot,
+  ddevSnapshotWritten: m.ddevSnapshotWritten,
   ddevMigrateDatabase: m.ddevMigrateDatabase,
   ddevFailureMessage: m.ddevFailureMessage,
   ddevRestart: m.ddevRestart,
@@ -710,6 +712,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     m.ensureDdevWithProgress.mockReset().mockResolvedValue({ container: 'c', projectDir: '/r' });
     m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevSnapshot.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
+    m.ddevSnapshotWritten.mockReset().mockResolvedValue(true);
     m.ddevMigrateDatabase.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.ddevRestart.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
     m.resolveDdevWorkspace.mockResolvedValue({ repoSubpath: 'u/r', workspace });
@@ -756,6 +759,22 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       /^Could not back up the DDEV database .*Retry the step\.$/,
     );
     expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(m.ddevRestart).not.toHaveBeenCalled();
+  });
+
+  // MEASURED on DDEV 1.25.3: a type change (MariaDB running, config naming MySQL) snapshots
+  // with exit 0 and no file.
+  it.each([
+    [false, /wrote none.*Nothing was migrated.*skip the step\.$/],
+    [null, /^Could not check the DDEV database backup\. Retry the step\.$/],
+  ])('stops before migration when the snapshot left no file (check %s)', async (stored, copy) => {
+    await writeConfig('10.11');
+    m.ddevSnapshotWritten.mockResolvedValueOnce(stored);
+    await expect(migrate()).rejects.toThrow(copy);
+    const name = m.ddevSnapshot.mock.calls[0]![1];
+    expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), name);
     expect(m.runnerExec).toHaveBeenCalledTimes(2);
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
     expect(m.ddevRestart).not.toHaveBeenCalled();
