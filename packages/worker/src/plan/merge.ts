@@ -1,4 +1,5 @@
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
+import { mergeBlockers } from '../repo/merge-blockers.js';
 import { originGitRun, buildCredentialHelper, gitRun, scrubSecret } from '../repo/git-push.js';
 import { mergeStateHeld } from '../repo/git-operation.js';
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
@@ -372,19 +373,14 @@ export async function headCommit(repoPath: string): Promise<string> {
  */
 export async function landPlanMerge(repoPath: string, sha: string): Promise<string> {
   const before = await headCommit(repoPath);
-  const res = await gitRun(repoPath, ['merge', '--ff-only', '--no-autostash', sha]);
+  const res = await gitRun(repoPath, ['merge', '--ff-only', '--no-autostash', sha], {
+    LC_ALL: 'C',
+  });
   if (res.code !== 0) {
-    const changed = await gitRun(repoPath, [
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '-z',
-      '--untracked-files=no',
-    ]);
-    const first = changed.code === 0 ? changed.stdout.split('\0')[0]!.slice(3) : '';
+    const blockers = mergeBlockers(res.stderr);
+    if (blockers) throw new Error(`${blockers}, so the result could not be fast-forwarded in.`);
     throw new Error(
-      `${first ? `the checkout has uncommitted changes (${first})` : 'the checkout moved while the merge was open'}, ` +
-        `so the result could not be fast-forwarded in: ${res.stderr || res.stdout}`,
+      `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${res.stderr || res.stdout}`,
     );
   }
   return before;

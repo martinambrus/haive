@@ -78,13 +78,11 @@ export async function fastForwardCheckout(
 ): Promise<GitRunResult & { after: string; recovery?: CheckoutStatus }> {
   let result: GitRunResult;
   try {
-    result = await gitRun(repoPath, [
-      'merge',
-      '--ff-only',
-      '--no-autostash',
-      '--no-overwrite-ignore',
-      tip,
-    ]);
+    result = await gitRun(
+      repoPath,
+      ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', tip],
+      { LC_ALL: 'C' },
+    );
   } catch (err) {
     if ((await headCommit(repoPath)) === before.sha) {
       const status = await recoverUnmoved(repoPath, before, tip);

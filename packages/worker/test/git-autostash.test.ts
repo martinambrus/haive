@@ -46,11 +46,14 @@ const template = gitTemplate(async (root) => {
   await git(root, 'init', '-b', 'main', origin);
   await writeFileNoFollow(origin, 'file', 'base\n');
   await writeFileNoFollow(origin, 'other', 'base\n');
-  await git(origin, 'add', 'file', 'other');
+  await writeFileNoFollow(origin, 'earlier', 'base\n');
+  await git(origin, 'add', 'file', 'other', 'earlier');
   await git(origin, 'commit', '-m', 'base');
   const before = await git(origin, 'rev-parse', 'HEAD');
   await git(root, 'clone', '--no-hardlinks', origin, local);
   await writeFileNoFollow(origin, 'file', 'incoming\n');
+  await writeFileNoFollow(origin, 'new-file', 'incoming\n');
+  await git(origin, 'add', 'new-file');
   await git(origin, 'commit', '-am', 'incoming');
   await git(local, 'fetch', 'origin');
   await git(local, 'config', 'merge.autoStash', 'true');
@@ -96,14 +99,27 @@ it('refresh reports a refused fast-forward and preserves the edit', async () => 
     repositoryId: 'repo',
     userId,
   };
-  expect.soft(await fastForward(db, payload, local)).toMatch(/^Not refreshed: git refused/);
+  const notice = await fastForward(db, payload, local);
+  expect.soft(notice).toMatch(/^Not refreshed: git refused/);
+  expect.soft(notice).toMatch(/\bfile\b/);
+  expect.soft(notice).not.toContain('user edit');
   await unchanged();
 });
 
 it('plan landing names the local edit and leaves it in place', async () => {
   const { local, tip, unchanged } = await dirtyCheckout();
+  await writeFileNoFollow(local, 'earlier', 'unrelated edit');
   await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
   await unchanged();
+});
+
+it('plan landing names an untracked blocker without calling it a moved checkout', async () => {
+  const { local, tip } = await cleanCheckout();
+  await writeFileNoFollow(local, 'new-file', 'mine');
+  await expect(landPlanMerge(local, tip)).rejects.toThrow(
+    /untracked file would be overwritten \(new-file\)/,
+  );
+  expect(await readTextNoFollow(local, 'new-file')).toBe('mine');
 });
 
 it('openMerge reports a refusal without opening or committing a merge', async () => {

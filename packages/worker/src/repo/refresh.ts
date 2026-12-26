@@ -48,6 +48,7 @@ import {
   setAsideHaiveProjections,
   type KeptFiles,
 } from '../project-state/set-aside.js';
+import { mergeBlockers } from './merge-blockers.js';
 import { fastForwardCheckout } from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
@@ -562,7 +563,7 @@ async function fastForwardInMove(
     if (merged.code !== 0) {
       if (typeof merged.recovery === 'object') return `Not refreshed: ${merged.recovery.hold}`;
       return after === before
-        ? `Not refreshed: git refused the fast-forward (${firstLine(merged.stderr || merged.stdout)}).`
+        ? `Not refreshed: git refused the fast-forward (${mergeBlockers(merged.stderr) ?? firstLine(merged.stderr || merged.stdout)}).`
         : `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
     }
     break;
