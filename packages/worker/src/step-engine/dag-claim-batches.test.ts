@@ -762,10 +762,12 @@ describe('partial DAG claim batches', () => {
           (payload) => h.rows.find((row) => row.cliInvocationId === payload.invocationId)!.issueKey,
         ),
       ).toEqual(['B', 'C']);
-      expect(vi.mocked(openMerge).mock.calls.map((call) => call[1])).toEqual([
-        'feature--B',
-        'feature--C',
-      ]);
+      // Dying inside the merge status write loses it, so the next pass asks git about B again.
+      expect(vi.mocked(openMerge).mock.calls.map((call) => call[1])).toEqual(
+        boundary === 'merge'
+          ? ['feature--B', 'feature--B', 'feature--C']
+          : ['feature--B', 'feature--C'],
+      );
     });
   it('dispatches and ingests only free coders before the claim handoff', async () => {
     const h = fixture([issue('A', pending), issue('B', { outcome: 'pending', resolution: null })]);

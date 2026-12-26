@@ -4032,6 +4032,7 @@ describe('resolveEscalationPhase: a replanner run that never answered', () => {
       const planUpdates: { patch: Record<string, unknown>; cond: unknown }[] = [];
       const invUpdates: { patch: Record<string, unknown>; cond: unknown }[] = [];
       const db = {
+        transaction: async (fn: (tx: unknown) => unknown): Promise<unknown> => fn(db),
         query: {
           cliInvocations: { findFirst: async () => replannerInv },
         },
