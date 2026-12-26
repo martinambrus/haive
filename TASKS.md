@@ -1619,6 +1619,12 @@ status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stat
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
 
+### T1000 · fix · Host fast-forwards honour a repository's `merge.autoStash`, so a conflicting reapplied stash can pass as success
+
+status: open · filed: 2026-12-26T13:50Z by TASKS_02@ACTIVIT21 · found: T999 driver (codex, reproduced on unchanged code) and T999 review · kind: fix · priority: P3 · PRE-EXISTING, consequential
+
+`GIT_CONFIG_SAFETY_ARGS` (`packages/shared/src/git-args.ts` ~:37) does not override `merge.autoStash`. A repository whose config sets it makes the host's `merge --ff-only` stash local edits, move, and reapply them. When the reapplied stash conflicts, the step can report success while leaving conflicting user edits unmerged. Sites: 00a's fast-forward (now `packages/worker/src/step-engine/base-sync.ts` once T999 lands), `packages/worker/src/repo/refresh.ts` ~:513, `packages/worker/src/plan/merge.ts` ~:376. T999's landing sync already passes `--no-autostash`. Fix direction: pass `--no-autostash` at each fast-forward (or add `merge.autoStash=false` to the safety args after checking every caller), with a control per site. Starts after T999 merges (same files).
+
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T13:17Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
