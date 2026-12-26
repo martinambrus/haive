@@ -263,6 +263,14 @@ async function ensureAppServingInner(ctx: AppRuntimeCtx): Promise<ServingRuntime
   return { mode: 'none', url: null };
 }
 
+// The runner can still host the agent's desktop when its app is broken.
+export class AppDidNotAnswerError extends Error {
+  constructor(readonly handle: AppRunnerHandle) {
+    super('The app did not answer after relaunch.');
+    this.name = 'AppDidNotAnswerError';
+  }
+}
+
 /** The access panels and Gate 2 need a responding app, even for an HTTP error page. */
 export async function ensureAppRunnerServing(
   ctx: RelaunchCtx,
@@ -273,7 +281,7 @@ export async function ensureAppRunnerServing(
     (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir),
   );
   throwIfStopped(ctx);
-  if (!answered) throw new Error('The app did not answer after relaunch.');
+  if (!answered) throw new AppDidNotAnswerError(handle);
 }
 
 /** A recreated app runner (worker reload, daemon restart, host reboot, a changed browser access)

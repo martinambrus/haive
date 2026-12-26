@@ -502,11 +502,20 @@ describe('gate-2 live browser on the app-runner', () => {
     m.waitForPortInRunner.mockResolvedValue(false);
     m.launchAppInRunner.mockResolvedValue({ healthy: false, logTail: '' });
 
-    expect((await detect()).liveBrowser).toEqual({
+    const detected = await detect();
+    expect(detected.liveBrowser).toEqual({
       available: false,
       appUrl: null,
       reason: expect.stringContaining('did not answer'),
     });
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    expect(form.infoSections).toContainEqual(
+      expect.objectContaining({
+        title: 'Live browser unavailable',
+        body: expect.stringContaining('did not answer'),
+        defaultOpen: true,
+      }),
+    );
     expect(m.startAppBrowserDesktop).not.toHaveBeenCalled();
     expect(m.appRunnerExec).not.toHaveBeenCalled();
   });

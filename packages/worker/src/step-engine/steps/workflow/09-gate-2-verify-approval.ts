@@ -36,7 +36,7 @@ import {
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { bootFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
 import {
   CONFIG_KEYS,
   configService,
@@ -537,6 +537,9 @@ function smokeExcerpt(excerpt: string): string {
 function buildRuntimeErrorsBlock(detected: VerifyGateDetect): string {
   const lines: string[] = [];
   const lb = detected.liveBrowser;
+  if (lb?.available === false && lb.reason) {
+    lines.push('Live browser unavailable', scrubBootOutput(lb.reason));
+  }
   if (lb?.consoleErrors?.length) {
     lines.push('Browser console errors:', ...lb.consoleErrors.slice(0, 20).map((e) => `- ${e}`));
   }
@@ -546,7 +549,7 @@ function buildRuntimeErrorsBlock(detected: VerifyGateDetect): string {
   const rs = detected.runtimeSmoke;
   if (rs?.ran && runtimeSmokeVerdict(rs) !== 'pass' && rs.errorExcerpt) {
     lines.push(
-      `Runtime HTTP smoke${rs.httpStatus !== null ? ` (HTTP ${rs.httpStatus})` : ''} at ${rs.url ?? 'the app'} — response excerpt:`,
+      `Runtime HTTP smoke${rs.httpStatus ? ` (HTTP ${rs.httpStatus})` : ''} at ${rs.url ?? 'the app'} — response excerpt:`,
       smokeExcerpt(rs.errorExcerpt),
     );
   }
@@ -912,7 +915,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       if (err instanceof TaskCancelledError) throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
       ctx.logger.warn({ err }, 'gate-2 live browser bring-up failed');
-      liveBrowser = { available: false, appUrl: null, reason: safeErrorMessage(err) };
+      liveBrowser = { available: false, appUrl: null, reason: bootFailureReason(err) };
     }
 
     const rsOut = output.runtimeSmoke ?? null;
@@ -1475,12 +1478,12 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const detail = smokeUnsure
         ? `HTTP ${rs.httpStatus} — runtime health could not be verified`
         : smokePassed
-          ? rs.httpStatus !== null
+          ? rs.httpStatus
             ? `HTTP ${rs.httpStatus}`
             : undefined
           : smokeAdvisory
             ? 'browser testing passed; advisory only'
-            : rs.httpStatus !== null
+            : rs.httpStatus
               ? `responded HTTP ${rs.httpStatus} but the page shows a runtime error`
               : 'the app did not respond';
       const body = smokeUnsure
@@ -1499,7 +1502,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
               smokeAdvisory
                 ? 'Browser testing already passed, so this HTTP smoke is advisory only and did not affect the gate default. Review it only if the browser test might have missed a server-side error.'
                 : '',
-              rs.httpStatus !== null
+              rs.httpStatus
                 ? `The app was probed at ${rs.url ?? 'its runtime URL'} and responded with HTTP ${rs.httpStatus}, but the response body contains a runtime-error signature (e.g. a PHP fatal or a database-connection error rendered into the page).`
                 : `The app was probed at ${rs.url ?? 'its runtime URL'} but returned no readable HTTP response.`,
               '',
@@ -1552,6 +1555,17 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       title: 'Gate 2: Verification approval',
       description:
         'Review the verification results below, then approve to continue to the commit gate or reject to iterate on the implementation.',
+      ...(detected.liveBrowser?.available === false && detected.liveBrowser.reason
+        ? {
+            infoSections: [
+              {
+                title: 'Live browser unavailable',
+                body: fenced(scrubBootOutput(detected.liveBrowser.reason)),
+                defaultOpen: true,
+              },
+            ],
+          }
+        : {}),
       ...(rows.length > 0 ? { statusSummary: rows } : {}),
       fields: [
         {

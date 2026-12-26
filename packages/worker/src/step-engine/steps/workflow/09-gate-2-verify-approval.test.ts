@@ -759,6 +759,12 @@ describe('gate-2 status summary', () => {
     });
   });
 
+  it('rejects a saved zero status even if an older smoke marked it passed', () => {
+    const d = baseDetect({ runtimeSmoke: { ...failSmoke(0), passed: true } });
+    expect(decisionDefault(d)).toBe('reject');
+    expect(row(d, 'Runtime smoke')?.detail).toContain('did not respond');
+  });
+
   it('a standalone smoke failure defaults the gate to reject', () => {
     const d = baseDetect({ runtimeSmoke: failSmoke(null) });
     expect(decisionDefault(d)).toBe('reject');

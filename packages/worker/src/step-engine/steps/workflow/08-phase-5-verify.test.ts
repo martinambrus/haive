@@ -1,3 +1,4 @@
+import { silentAppFailure } from '../../../../test/support/silent-app.js';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,7 +34,11 @@ const {
 
 // withDdevProgress must be a real passthrough, not a stub: runSlot wraps every check in it,
 // so a mock that omits it makes the module throw the moment a test reaches a slot.
-vi.mock('./_app-runtime.js', () => ({ ensureAppServing, withDdevProgress }));
+vi.mock('./_app-runtime.js', async (original) => ({
+  ...(await original<typeof import('./_app-runtime.js')>()),
+  ensureAppServing,
+  withDdevProgress,
+}));
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   runnerHandleForTask,
@@ -283,6 +288,16 @@ describe('parseRuntimeSmokeOutput', () => {
   // Regression: a large response body pushes the head `HTTP/… NNN` status line out of
   // ddevExec's 8000-char tail-slice, leaving only body. The `-w` marker (appended after
   // the body) must still yield the status — otherwise it reads as a false "no response".
+  it.each(['000', '0'])('fails a curl probe that returned status %s', (code) => {
+    const raw = "curl: (7) Couldn't connect to server\nHAIVE_HTTP_CODE=" + code;
+    expect(parseRuntimeSmokeOutput(raw)).toEqual({
+      ran: true,
+      passed: false,
+      httpStatus: null,
+      errorExcerpt: "curl: (7) Couldn't connect to server",
+    });
+  });
+
   it('reads the status from the tail marker when the head status line was truncated', () => {
     const bodyOnly = '<html><body>Installer step 1</body></html>HAIVE_HTTP_CODE=200';
     const r = parseRuntimeSmokeOutput(bodyOnly);
@@ -1072,6 +1087,20 @@ describe('phase5VerifyStep.apply', () => {
         `DDEV environment could not start for runtime verification: ${cause}`,
       );
       expect(route(err!.message)).toBe(routed);
+    });
+
+    it('records a silent relaunch as a failed smoke in the result and ledger', async () => {
+      ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
+      const out = await runApply({ ddevMode: false }, {});
+      expect(out.runtimeSmoke).toMatchObject({
+        ran: true,
+        passed: false,
+        httpStatus: null,
+        errorExcerpt: expect.stringContaining('did not answer'),
+      });
+      expect(recordLedgerEntry.mock.calls[0]![3].text).toContain(
+        'runtime smoke: the app did not answer',
+      );
     });
 
     it('keeps a non-DDEV boot failure advisory', async () => {

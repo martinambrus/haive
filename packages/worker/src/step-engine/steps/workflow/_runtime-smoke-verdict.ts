@@ -7,7 +7,7 @@ export function runtimeSmokeVerdict(smoke: {
   httpStatus: number | null;
 }): 'pass' | 'fail' | 'unsure' | 'skip' {
   if (!smoke.ran) return 'skip';
-  if (smoke.passed === false) return 'fail';
+  if (smoke.httpStatus === 0 || smoke.passed === false) return 'fail';
   if (smoke.httpStatus !== null && smoke.httpStatus >= 400 && smoke.httpStatus < 500)
     return 'unsure';
   return smoke.passed === true ? 'pass' : 'unsure';
