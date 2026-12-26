@@ -131,7 +131,7 @@ export async function proceedClaimPark(
     if (envelope.data.landingMove)
       throw new HttpError(
         409,
-        'This park is still returning files after a base update. Try again once it finishes.',
+        'Wait for file recovery to finish before proceeding.',
         'claim_park_recovering',
       );
     const [changed] = await tx

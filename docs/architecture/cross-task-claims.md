@@ -165,20 +165,32 @@ NOTHING`), so a later write never changes the outcome.
   has diverged. A busy root claim, a task working in the root, another merge claim, an open Git
   operation or a linked worktree holding the base also keeps it parked. So does an unavailable
   managed checkout, a missing, symbolic, unreadable or changed ref, a conflicting local file,
-  a failed plan read, a refused projection set-aside or a Git refusal. After a move the waiter
+  a failed plan read, a refused projection set-aside or a Git refusal. After a Git refusal the
+  worker clears the recovery pin immediately only if HEAD still names the same branch and
+  commit, porcelain status is empty including untracked files, and no Git operation or
+  `index.lock` remains. Otherwise the next poll checks for a partial write. After a move the waiter
   stays parked until the worker releases its merge claim, restores file ownership, resyncs the
   project files and verifies every landing again. If the recorded base is unavailable, the
   waiter stays parked. After an interruption the worker waits for Git operations and
   `index.lock` to clear. It skips recovery only if the base and HEAD still name the original
   commit and `git status --porcelain` is empty. With the base unchanged, it hands back
   paths in the diff from the original commit to the pinned tip, including newly written
-  files the index missed. It retries ownership and project file recovery once per minute
-  per repository, using the original pre-move commit even if the base has advanced again. It
-  clears the pin on success and the waiter resumes once the base contains every landing.
-  Proceed anyway is refused (`claim_park_recovering`) while the pin is set. Retry, Stop and
-  cancel supersede the park and leave its pin in the journal. The worker retries these pins
-  at boot and every minute, even with claims off or the task ended. A new landing poll for
-  the same task also checks them before it continues.
+  files the index missed. It retries ownership and project file recovery using
+  the original pre-move commit even if the base has advanced again. A 55-second cooldown per
+  repository leaves room for timer jitter between minute sweeps. The worker clears the pin
+  on success and the waiter resumes once the base contains every landing. A hold mentions
+  `index.lock` only when the worker saw that marker. Proceed anyway is refused
+  (`claim_park_recovering`) while the pin is set. The API sees only the journal, so the
+  refusal gives no diagnosis of the checkout. Retry, Stop and
+  cancel supersede the park and leave its pin in the journal. If a failed or cancelled task
+  still has a waiting park, the sweep also recovers its pin, rechecking the task under the
+  directory lock and preserving the park state for Retry. The worker retries these pins
+  at boot and every minute, even with claims off or the task ended. Each pass reads at most 100 pins,
+  unattempted first, then the oldest attempt, recording `landingMove.lastAttemptAt` on the park that
+  takes the repository cooldown before starting recovery. The locked read and the final clear
+  compare the park state and the entire journal except that timestamp, since another attempt
+  can update it before losing the root claim. A new landing poll for the same task also checks
+  these pins before it continues.
   A landing with no named commit keeps its waiters parked until Proceed anyway.
 - **Hooks:** every terminal transition asks for a release after its own transaction commits,
   detached, so the ending never waits on the claims lock: the completed, cancelled and failed

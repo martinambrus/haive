@@ -1,11 +1,34 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
+import { writeFileNoFollow } from '@haive/shared/fs-safe';
 import { schema } from '@haive/database';
 import * as projections from '../src/project-state/set-aside.js';
 import * as gitPush from '../src/repo/git-push.js';
 import * as refresh from '../src/repo/refresh.js';
 import { StepSupersededError, TaskCancelledError } from '../src/step-engine/step-definition.js';
 import { fixture, git } from './support/claim-landing.js';
+
+it('names index.lock when the checkout guard sees it', async () => {
+  const f = await fixture();
+  await writeFileNoFollow(f.repoPath, '.git/index.lock', 'pending');
+  expect(await f.poll()).toMatchObject({
+    status: 'held',
+    reason: expect.stringContaining('index.lock'),
+  });
+  expect(await f.main()).toBe(f.base);
+});
+
+it('holds for an open Git operation even when no projection is dirty', async () => {
+  const f = await fixture();
+  await writeFileNoFollow(f.repoPath, '.git/CHERRY_PICK_HEAD', f.base);
+  const result = await f.poll();
+  expect(result).toMatchObject({
+    status: 'held',
+    reason: expect.stringContaining('Git operation'),
+  });
+  expect(result.reason).not.toContain('index.lock');
+  expect(await f.main()).toBe(f.base);
+});
 
 it('ignores parked worktree waiters, excludes itself and still fences a root task', async () => {
   const f = await fixture();
