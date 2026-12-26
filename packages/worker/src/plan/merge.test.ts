@@ -1293,7 +1293,9 @@ describe('landPlanMerge', () => {
 
     await write(local, 'README.md', 'edited meanwhile\n');
 
-    await expect(landPlanMerge(local, sha!)).rejects.toThrow(/uncommitted changes \(README\.md\)/);
+    await expect(landPlanMerge(local, sha!)).rejects.toThrow(
+      /uncommitted changes \(`README\.md`\)/,
+    );
     expect(await readFile(path.join(local, 'README.md'), 'utf8')).toBe('edited meanwhile\n');
   });
 });

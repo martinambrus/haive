@@ -106,10 +106,22 @@ it('refresh reports a refused fast-forward and preserves the edit', async () => 
   await unchanged();
 });
 
+it('formats Markdown-sensitive plan landing blockers as literal code', async () => {
+  const { local } = await cleanCheckout();
+  await git(local, 'switch', '-c', 'markup');
+  await writeFileNoFollow(local, '__init__.py', 'incoming');
+  await git(local, 'add', '__init__.py');
+  await git(local, 'commit', '-m', 'markup');
+  const tip = await git(local, 'rev-parse', 'HEAD');
+  await git(local, 'switch', 'main');
+  await writeFileNoFollow(local, '__init__.py', 'mine');
+  await expect(landPlanMerge(local, tip)).rejects.toThrow('`__init__.py`');
+});
+
 it('plan landing names the local edit and leaves it in place', async () => {
   const { local, tip, unchanged } = await dirtyCheckout();
   await writeFileNoFollow(local, 'earlier', 'unrelated edit');
-  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
+  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (`file`)');
   await unchanged();
 });
 
@@ -117,7 +129,7 @@ it('plan landing names an untracked blocker without calling it a moved checkout'
   const { local, tip } = await cleanCheckout();
   await writeFileNoFollow(local, 'new-file', 'mine');
   await expect(landPlanMerge(local, tip)).rejects.toThrow(
-    /untracked file would be overwritten \(new-file\)/,
+    /untracked file would be overwritten \(`new-file`\)/,
   );
   expect(await readTextNoFollow(local, 'new-file')).toBe('mine');
 });
@@ -165,7 +177,7 @@ it('plan landing also refuses when the branch requests --autostash through merge
   const { local, tip, unchanged } = await dirtyCheckout();
   await git(local, 'config', 'merge.autoStash', 'false');
   await git(local, 'config', 'branch.main.mergeOptions', '--autostash');
-  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (file)');
+  await expect.soft(landPlanMerge(local, tip)).rejects.toThrow('uncommitted changes (`file`)');
   await unchanged();
 });
 
@@ -241,7 +253,7 @@ it('plan landing names and preserves an ignored .env at an incoming path', async
   expect(await git(local, 'check-ignore', '.env')).toBe('.env');
   await expect
     .soft(landPlanMerge(local, incoming))
-    .rejects.toThrow('untracked file would be overwritten (.env)');
+    .rejects.toThrow('untracked file would be overwritten (`.env`)');
   expect.soft(await readTextNoFollow(local, '.env')).toBe('mine');
   expect(await git(local, 'rev-parse', 'HEAD')).toBe(before);
 });

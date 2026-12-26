@@ -1,6 +1,7 @@
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
+import { code } from '../step-engine/markdown-literal.js';
 import { mergeBlockers } from '../repo/merge-blockers.js';
 import { originGitRun, buildCredentialHelper, gitRun, scrubSecret } from '../repo/git-push.js';
 import { mergeStateHeld } from '../repo/git-operation.js';
@@ -405,6 +406,7 @@ export async function landPlanMerge(repoPath: string, sha: string): Promise<stri
   if (res.code !== 0) {
     const blockers = mergeBlockers(res.stderr, {
       paths: await mergeBlockerPaths(repoPath, before, sha),
+      formatPath: code,
     });
     if (blockers)
       throw new PlanLandingError(
