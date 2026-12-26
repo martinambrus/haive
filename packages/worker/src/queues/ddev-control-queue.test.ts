@@ -133,6 +133,39 @@ describe('ddev-control during runtime replacement', () => {
     },
   );
 
+  it.each(['checkout', 'recovery'])(
+    'reports a failed restart when fenced during the %s recheck',
+    async (phase) => {
+      handle.container = ddevRunnerName(taskId);
+      let release!: () => Promise<void>;
+      h.exec.mockImplementationOnce(async () => {
+        if (phase === 'checkout') {
+          h.repoReads.mockImplementationOnce(async () => {
+            release = holdReplacement();
+          });
+        }
+        return { exitCode: 75, output: 'password=secret\n/private/runner failed\nlock busy' };
+      });
+      if (phase === 'recovery') {
+        h.recovery.mockImplementationOnce(async () => {
+          release = holdReplacement();
+          return 'warm-start';
+        });
+      }
+      const result = await restart();
+      await release();
+      expect(h.exec).toHaveBeenCalledOnce();
+      expect(h.recovery).toHaveBeenCalledTimes(phase === 'checkout' ? 0 : 1);
+      expect(h.ensure).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/ddev restart failed .*exit 75.*runtime replacement.*retry/i),
+        output: expect.stringContaining('lock busy'),
+      });
+      expect(result.output).not.toMatch(/secret=|password=|private/);
+    },
+  );
+
   it.each(['1', '2'])(
     'rechecks after reading mounts version %s before restarting or booting',
     async (version) => {
