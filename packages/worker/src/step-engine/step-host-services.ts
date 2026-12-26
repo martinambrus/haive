@@ -226,6 +226,7 @@ export function createStepHostServices(
               held ? `/proc/self/fd/${held.fd}` : resolved,
               { ...STORED_OBJECTS_GIT_ENV, GIT_CEILING_DIRECTORIES: path.dirname(resolved) },
             );
+            checkHostCancellation(ctx);
             return head;
           });
           const tracked = data.entries.map((e) => e.path);

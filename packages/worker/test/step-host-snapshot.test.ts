@@ -6,15 +6,24 @@ import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { logger } from '@haive/shared/logger';
-import type { StepContext } from '@haive/shared/step';
+import { TaskCancelledError, type StepContext } from '@haive/shared/step';
 import { gitExec, gitRun, GIT_TIMED_OUT } from '../src/repo/git-exec.js';
-import { resolveTaskCommittedSnapshots, SNAPSHOT_LIMITS } from '../src/repo/committed-snapshot.js';
+import {
+  issueTaskCommittedSnapshot,
+  resolveTaskCommittedSnapshots,
+  SNAPSHOT_LIMITS,
+} from '../src/repo/committed-snapshot.js';
 import { runGitTool } from '../src/repo/git-tool.js';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
 
 vi.mock('../src/repo/git-exec.js', async (original) => {
   const actual = await original<typeof import('../src/repo/git-exec.js')>();
   return { ...actual, gitRun: vi.fn(actual.gitRun), gitExec: vi.fn(actual.gitExec) };
+});
+
+vi.mock('../src/repo/committed-snapshot.js', async (original) => {
+  const actual = await original<typeof import('../src/repo/committed-snapshot.js')>();
+  return { ...actual, issueTaskCommittedSnapshot: vi.fn(actual.issueTaskCommittedSnapshot) };
 });
 
 vi.mock('../src/repo/git-tool.js', async (original) => {
@@ -319,6 +328,23 @@ it('reads status immediately after HEAD and before snapshot materialization', as
   const materializeOrder = vi.mocked(runGitTool).mock.invocationCallOrder[0]!;
   expect(statusOrder).toBeGreaterThan(headOrder);
   expect(statusOrder).toBeLessThan(materializeOrder);
+});
+
+it('stops materialization when cancelled during root status', async () => {
+  const controller = new AbortController();
+  const { ctx } = setup();
+  const host = createStepHostServices({ ...ctx, signal: controller.signal });
+  vi.mocked(runGitTool).mockClear();
+  vi.mocked(gitExec).mockImplementationOnce(async () => {
+    controller.abort();
+    throw Object.assign(new Error('status aborted'), { name: 'AbortError' });
+  });
+  await expect(host.issueHeadSnapshot()).rejects.toBeInstanceOf(TaskCancelledError);
+  // hostCall rejects immediately; wait for the underlying issue too, so background copying
+  // cannot escape the assertion merely by starting after the caller was cancelled.
+  const issue = vi.mocked(issueTaskCommittedSnapshot).mock.results.at(-1)!.value;
+  await expect(issue).rejects.toBeInstanceOf(TaskCancelledError);
+  expect(runGitTool).not.toHaveBeenCalled();
 });
 
 it.each(['EMFILE', 'ENFILE'])('propagates %s from status', async (code) => {
