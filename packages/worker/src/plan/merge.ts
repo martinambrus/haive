@@ -8,7 +8,12 @@ import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
 import { isWorktreeRegistered } from '../repo/git-workspace.js';
-import { abortMerge as abortGitMerge, openMerge, utf8Name } from '../step-engine/git-merge.js';
+import {
+  abortMerge as abortGitMerge,
+  mergeBlockerPaths,
+  openMerge,
+  utf8Name,
+} from '../step-engine/git-merge.js';
 import { resolveHaiveProjectionConflicts } from './projection-merge.js';
 import type { Database } from '@haive/database';
 
@@ -398,11 +403,13 @@ export async function landPlanMerge(repoPath: string, sha: string): Promise<stri
     throw new PlanLandingError(before, scrubSecret(safeErrorMessage(err), null), { cause: err });
   }
   if (res.code !== 0) {
-    const blockers = await mergeBlockers(res.stderr, { repoPath });
+    const blockers = mergeBlockers(res.stderr, {
+      paths: await mergeBlockerPaths(repoPath, before, sha),
+    });
     if (blockers)
       throw new PlanLandingError(
         before,
-        `${blockers}, so the result could not be fast-forwarded in.`,
+        `The result could not be fast-forwarded in because ${blockers}.`,
       );
     const detail = scrubSecret(res.stderr || res.stdout, null);
     throw new PlanLandingError(

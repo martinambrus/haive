@@ -215,20 +215,16 @@ it('refresh preserves hand-back failure when resync fails too', async () => {
 
 it('renders each refresh blocker as literal inline code', async () => {
   const { dest, payload } = await fixture();
-  const names = ['pkg/__init__.py', 'src/*a*.ts', '[x](http://e)', '`file`'];
-  for (const name of names) {
-    if (name.includes('/')) await ensureDirNoFollow(dest, path.dirname(name));
-    await writeFileNoFollow(dest, name, 'mine');
+  const names = ['pkg/__init__.py', 'src/*a*.ts', '[x](http:/e)', '`file`'];
+  for (const dir of [root, dest]) {
+    for (const name of names) {
+      if (name.includes('/')) await ensureDirNoFollow(dir, path.dirname(name));
+      await writeFileNoFollow(dir, name, dir === root ? 'incoming' : 'mine');
+    }
   }
-  shim = await failGit(['merge', '--ff-only'], {
-    exit: 1,
-    stderr: [
-      'error: The following untracked working tree files would be overwritten by merge:',
-      ...names.map((name) => '\t' + name),
-      'Please move or remove them before you merge.',
-    ].join('\n'),
-  });
+  await git(root, ['add', '--', ...names]);
+  await git(root, ['commit', '-m', 'incoming Markdown paths']);
   expect(await fastForward(db, payload, dest)).toContain(
-    '`pkg/__init__.py`, `src/*a*.ts`, `[x](http://e)`, `` `file` ``',
+    '`[x](http:/e)`, `` `file` ``, `pkg/__init__.py`, `src/*a*.ts`',
   );
 });

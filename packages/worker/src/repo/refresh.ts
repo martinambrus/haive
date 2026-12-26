@@ -57,7 +57,7 @@ import {
 } from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
-import { handBackAfterMove } from '../step-engine/git-merge.js';
+import { handBackAfterMove, mergeBlockerPaths } from '../step-engine/git-merge.js';
 import { GitOperationUnreadableError } from './git-operation.js';
 import { GIT_TIMED_OUT, gitGaveNoAnswer, type GitRunResult } from './git-exec.js';
 import { provesUnbornHead } from './unborn-head.js';
@@ -568,7 +568,10 @@ async function fastForwardInMove(
     if (merged.code !== 0) {
       if (after !== before)
         return `Refresh failed: the fast-forward moved the checkout but failed (${firstLine(merged.stderr || merged.stdout)}).`;
-      const blockers = await mergeBlockers(merged.stderr, { repoPath: dest, formatPath: code });
+      const blockers = mergeBlockers(merged.stderr, {
+        paths: await mergeBlockerPaths(dest, before, target),
+        formatPath: code,
+      });
       if (typeof merged.recovery === 'object') {
         logger.warn(
           {
@@ -588,7 +591,8 @@ async function fastForwardInMove(
         );
         return `Not refreshed: ${interrupted}`;
       }
-      return `Not refreshed: git refused the fast-forward (${blockers ?? firstLine(merged.stderr || merged.stdout)}).`;
+      if (blockers) return `Not refreshed: git refused the fast-forward because ${blockers}.`;
+      return `Not refreshed: git refused the fast-forward (${firstLine(merged.stderr || merged.stdout)}).`;
     }
     break;
   }

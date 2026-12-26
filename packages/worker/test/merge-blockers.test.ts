@@ -1,15 +1,13 @@
 import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { landPlanMerge } from '../src/plan/merge.js';
 import { gitRun } from '../src/repo/git-exec.js';
 import { gitTemplate } from './support/git-template.js';
 import { git } from './support/nested-repo.js';
 import { expect, it } from 'vitest';
 import { mergeBlockers, MERGE_BLOCKER_LIMIT } from '../src/repo/merge-blockers.js';
 
-it('reports only paths in Git blocker lists and caps the combined count', async () => {
-  const { dir } = await template.copy();
-  await ensureDirNoFollow(dir, 'src');
-  for (const name of ['file with spaces', 'src/new', 'src/extra', 'more private text'])
-    await writeFileNoFollow(dir, name, 'mine');
+it('reports only paths in Git blocker lists and caps the combined count', () => {
+  const paths = new Set(['file with spaces', 'src/new', 'src/extra', 'more private text']);
   const stderr = [
     'warning: other output',
     '\tprivate text',
@@ -23,23 +21,52 @@ it('reports only paths in Git blocker lists and caps the combined count', async 
     '\tmore private text',
   ].join('\n');
   expect(MERGE_BLOCKER_LIMIT).toBe(5);
-  expect(await mergeBlockers(stderr, { repoPath: dir, limit: 2 })).toBe(
+  expect(mergeBlockers(stderr, { paths, limit: 2 })).toContain(
     'the checkout has uncommitted changes (file with spaces), an untracked file would be overwritten (src/new), and 1 more path',
   );
-  expect(await mergeBlockers('error: other failure\n\tprivate text', { repoPath: dir })).toBeNull();
+  expect(mergeBlockers(stderr, { paths, limit: 2 })).not.toMatch(/private text|src\/extra/);
+  expect(mergeBlockers('error: other failure\n\tprivate text', { paths })).toBeNull();
 });
 
 const template = gitTemplate(async (dir) => {
   await git(dir, ['init', '-b', 'main']);
-  await writeFileNoFollow(dir, 'removed', 'old');
-  await git(dir, ['add', 'removed']);
+  await git(dir, ['config', 'gc.auto', '0']);
+  for (const name of ['removed', 'victim.txt', 'old.txt'])
+    await writeFileNoFollow(dir, name, 'old');
+  await git(dir, ['add', '-A']);
   await git(dir, ['commit', '-m', 'base']);
   await git(dir, ['switch', '-c', 'incoming']);
   await git(dir, ['rm', 'removed']);
-  await writeFileNoFollow(dir, 'folder', 'incoming');
-  await git(dir, ['add', 'folder']);
+  for (const name of ['folder', 'victim.txt', 'old.txt', 'a\n\tb\nc'])
+    await writeFileNoFollow(dir, name, 'incoming');
+  await git(dir, ['add', '-A']);
   await git(dir, ['commit', '-m', 'replace']);
   await git(dir, ['switch', 'main']);
+  return (await git(dir, ['rev-parse', 'incoming'])).trim();
+});
+
+it.each([
+  ['rm', 'victim.txt'],
+  ['mv', 'old.txt', 'new.txt'],
+])('names the staged source after git %s when an incoming edit overlaps', async (...args) => {
+  const { dir, data: tip } = await template.copy();
+  await git(dir, args);
+  const failure = landPlanMerge(dir, tip);
+  await expect
+    .soft(failure)
+    .rejects.toThrow(
+      'error: Your local changes to the following files would be overwritten by merge:',
+    );
+  await expect(failure).rejects.toThrow('uncommitted changes');
+  await expect(failure).rejects.toThrow(args[1]!);
+});
+
+it('stops at a crafted newline name even when both apparent entries exist', async () => {
+  const { dir, data: tip } = await template.copy();
+  for (const name of ['a\n\tb\nc', 'a', 'b', 'folder']) await writeFileNoFollow(dir, name, 'mine');
+  const failure = landPlanMerge(dir, tip);
+  await expect.soft(failure).rejects.toThrow('some paths could not be listed');
+  await expect(failure).rejects.not.toThrow(/\b(?:a|b|folder)\b/);
 });
 
 it.each([
@@ -56,12 +83,12 @@ it.each([
     LC_ALL: 'C',
   });
   expect(stderr).toContain(header);
-  expect(await mergeBlockers(stderr, { repoPath: dir })).toBe(
+  expect(mergeBlockers(stderr, { paths: new Set([name]) })).toContain(
     `untracked files would be lost (${name})`,
   );
 });
 
-it('drops newline fragments and keeps later blockers even with core.quotePath enabled', async () => {
+it('stops before newline fragments and later blockers even with core.quotePath enabled', async () => {
   const { dir } = await template.copy();
   const names = ['a\ncontinuation', 'b\n\tfake\n\tmore', 'z-last'];
   await git(dir, ['switch', '-c', 'newline']);
@@ -78,8 +105,8 @@ it('drops newline fragments and keeps later blockers even with core.quotePath en
       { LC_ALL: 'C' },
     );
     expect(stderr).toContain('\ta\ncontinuation\n\tb\n\tfake\n\tmore\n\tz-last');
-    expect
-      .soft(await mergeBlockers(stderr, { repoPath: dir }))
-      .toBe('an untracked file would be overwritten (z-last), some paths could not be listed');
+    const notice = mergeBlockers(stderr, { paths: new Set(names) });
+    expect(notice).toContain('some paths could not be listed');
+    expect(notice).not.toMatch(/fake|more|z-last/);
   }
 });

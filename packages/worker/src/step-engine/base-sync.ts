@@ -18,7 +18,7 @@ import {
   interruptionNotice,
   type CheckoutStatus,
 } from './fast-forward.js';
-import { handBackAfterMove, revParse } from './git-merge.js';
+import { handBackAfterMove, mergeBlockerPaths, revParse } from './git-merge.js';
 import { seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { headCommit } from '../plan/merge.js';
 import {
@@ -416,7 +416,9 @@ export async function fastForwardBase(
           { base, stderr: fastForwardDiagnostic(res.stderr || res.stdout) },
           'base fast-forward recovery is on hold',
         );
-        const blockers = await mergeBlockers(res.stderr, { repoPath: ctx.repoPath });
+        const blockers = tip
+          ? mergeBlockers(res.stderr, { paths: await mergeBlockerPaths(ctx.repoPath, before, tip) })
+          : null;
         return {
           kind: 'changed',
           reason: blockers

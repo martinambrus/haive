@@ -248,6 +248,32 @@ async function differingFrom(dir: string, ref: string, tip?: string): Promise<st
   throw new Error(`git diff failed in ${dir}: ${(res.stderr || res.stdout).trim()}`);
 }
 
+/** Display-only verification for a refused fast-forward. A failed listing
+ * must not replace the original merge error or prevent ownership recovery. */
+export async function mergeBlockerPaths(
+  dir: string,
+  before: string,
+  tip: string,
+): Promise<ReadonlySet<string>> {
+  const paths = new Set<string>();
+  const ambiguous = new Set<string>();
+  try {
+    for (const raw of await differingFrom(dir, before, tip)) {
+      const name = utf8Name(raw);
+      if (name === null) continue;
+      const newline = name.indexOf('\n');
+      if (newline < 0) paths.add(name);
+      else ambiguous.add(name.slice(0, newline));
+    }
+  } catch {
+    return new Set();
+  }
+  // Git prints raw newlines. Even a changed path may be the first line
+  // of another changed path, so stop at that prefix too.
+  for (const prefix of ambiguous) paths.delete(prefix);
+  return paths;
+}
+
 /** What the set-aside moves out of the checkout, the state record's directories included: the worker writes it, and `restoreKeptMetadata` skips what it no longer owns. */
 export function isHaiveProjection(rel: string): boolean {
   return (
