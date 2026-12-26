@@ -335,9 +335,24 @@ export function scanTextForCredentials(file: string, content: string): Credentia
   return hits;
 }
 
-function privateKeyLines() {
+// Anchored base64 has one run and at most two padding characters.
+// The PEM header names are fixed and a blank line can separate them from the body.
+function keyBody(line: string): boolean {
+  const text = line.trim();
+  return (
+    !text ||
+    /^[A-Za-z0-9+/]+={0,2}$/.test(text) ||
+    /^(?:Proc-Type|DEK-Info|Comment):/i.test(text) ||
+    text.startsWith('-----END ')
+  );
+}
+
+function privateKeyLines(mode: 'progress' | 'evidence') {
   let end: string | undefined;
   return (line: string): boolean => {
+    // A progress line may just mention a marker. Resume on the first diagnostic,
+    // checking that line for a new key too. Evidence stays closed through EOF.
+    if (mode === 'progress' && end && !line.includes(end) && !keyBody(line)) end = undefined;
     end ??= PRIVATE_KEY.exec(line)?.[0].replace('-----BEGIN ', '-----END ');
     if (!end) return false;
     if (line.includes(end)) end = undefined;
@@ -348,7 +363,7 @@ function privateKeyLines() {
 /** One instance per output stream. Until a credential key appears, resume
  * parsing on the next line without hiding unrelated Composer commands. */
 export function createCredentialLineRedactor() {
-  const inKey = privateKeyLines();
+  const inKey = privateKeyLines('progress');
   let continuing = false;
   const state: ComposerContinuation = { prefix: '' };
   return (line: string): string => {
@@ -375,7 +390,7 @@ export function redactCredentialText(content: string): string {
   visitCredentials(content, (line) => lines.add(line));
   if (!lines.size) return content;
   let line = 0;
-  const inKey = privateKeyLines();
+  const inKey = privateKeyLines('evidence');
   return content.replace(/[^\n]*(?:\n|$)/g, (text) => {
     if (!text) return text;
     line++;

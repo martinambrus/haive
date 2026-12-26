@@ -42,6 +42,30 @@ describe('committed-secret rules at evidence sinks', () => {
       `before\n${CREDENTIAL_WITHHELD}\n${CREDENTIAL_WITHHELD}`,
     );
   });
+  it('resumes progress after an unterminated private key without showing its body', () => {
+    const redact = createCredentialLineRedactor();
+    const begin = 'found -----BEGIN ' + ['RSA', 'PRIVATE', 'KEY-----'].join(' ');
+    const body = randomBytes(47).toString('base64');
+    for (const line of [
+      begin,
+      'Proc-Type: 4,ENCRYPTED',
+      'DEK-Info: AES-256-CBC,' + randomBytes(16).toString('hex'),
+      '',
+      body,
+    ]) {
+      expect(redact(line) === CREDENTIAL_WITHHELD).toBe(true);
+    }
+    expect(redact('Starting web server')).toBe('Starting web server');
+    expect(redact('ready')).toBe('ready');
+    redact(begin);
+    expect(redact('TOKEN=' + randomBytes(24).toString('hex')) === CREDENTIAL_WITHHELD).toBe(true);
+    expect(redact('Running migrations')).toBe('Running migrations');
+    // Stored evidence still withholds an unfinished block through EOF.
+    expect(redactCredentialText(begin + '\nStarting web server')).toBe(
+      CREDENTIAL_WITHHELD + '\n' + CREDENTIAL_WITHHELD,
+    );
+  });
+
   it('withholds NUL content entirely even when discovery skips it', () => {
     const text = `before\0\nTOKEN="${randomBytes(24).toString('hex')}"\nafter`;
     expect(scanTextForCredentials('fixture', text)).toEqual([]);
@@ -321,6 +345,10 @@ describe('common secret shapes beyond key=value', () => {
       stream('composer config ' + '--global '.repeat(6000) + slash);
       stream('custom-headers.host ' + slash);
       stream(long + slash.repeat(50000));
+      stream('-----BEGIN ' + 'PRIVATE KEY-----');
+      stream('DEK-Info: ' + long);
+      stream(long);
+      stream(long + '!');
     `,
       ],
       { timeout: 3000 },
