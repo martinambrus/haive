@@ -27,6 +27,7 @@ import {
   refreshClaudeToken,
 } from '@haive/shared/claude-oauth';
 import { USAGE_PROVIDERS, type ProviderUsageConfig } from '../usage-window/fetchers/index.js';
+import { zaiUsageTarget } from '../usage-window/fetchers/zai.js';
 import {
   refusalResetAt,
   allowanceVerdict,
@@ -490,11 +491,19 @@ async function pollProvider(db: Database, provider: ProviderRow): Promise<void> 
 
   lastPollAt.set(key, Date.now()); // record the actual vendor-call time
 
-  // Where the run sends the key: the zai CLI takes Z_AI_API_URL first.
-  const baseUrl =
-    (provider.name === 'zai' ? provider.envVars?.Z_AI_API_URL : undefined) ??
-    provider.envVars?.ANTHROPIC_BASE_URL ??
-    null;
+  let baseUrl = provider.envVars?.ANTHROPIC_BASE_URL ?? null;
+  // zai's usage is asked where its key goes (T941); the other fetchers use their vendor's own host.
+  if (provider.name === 'zai') {
+    const target = zaiUsageTarget(provider.envVars);
+    if (!target) {
+      log.warn(
+        { providerId: provider.id, provider: provider.name },
+        'usage poll skipped: no endpoint variable names a host this key may be sent to',
+      );
+      return;
+    }
+    baseUrl = target.baseUrl;
+  }
   const ctx: UsageFetchContext = {
     fetchImpl: await resolveProbeFetch(db, provider.userId, baseUrl),
     providerName: provider.name,

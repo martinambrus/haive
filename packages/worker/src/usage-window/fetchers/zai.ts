@@ -1,3 +1,4 @@
+import { providerKeyDestinations } from '@haive/shared';
 import { readForgeJson } from '@haive/shared/forge';
 import {
   clampPct,
@@ -57,20 +58,32 @@ export function parseZaiUsage(json: unknown, now: number = Date.now()): UsageWin
   return out;
 }
 
-function originOf(url: string | null | undefined): string {
-  if (url) {
-    try {
-      return new URL(url).origin;
-    } catch {
-      // fall through to default
-    }
+/** The origin of an http(s) URL; null for a blank or malformed value, which names no host. */
+function httpOrigin(url: string | null | undefined): string | null {
+  try {
+    const { protocol, origin } = new URL(url ?? '');
+    return protocol === 'http:' || protocol === 'https:' ? origin : null;
+  } catch {
+    return null;
   }
-  return ZAI_DEFAULT_BASE;
+}
+
+/** Where a zai row's usage is asked: the first variable the run reads that names a host, else the
+ *  vendor's (a null base URL). Null when that host is not one of the key's destinations, as for a
+ *  row whose only value is blank or malformed: the vendor's does not stand in for it. */
+export function zaiUsageTarget(
+  env: Record<string, string> | null | undefined,
+): { baseUrl: string | null } | null {
+  const baseUrl =
+    [env?.Z_AI_API_URL, env?.ANTHROPIC_BASE_URL].find((url) => httpOrigin(url) !== null) ?? null;
+  const origin = httpOrigin(baseUrl ?? ZAI_DEFAULT_BASE)!;
+  return providerKeyDestinations('zai', env).includes(origin) ? { baseUrl } : null;
 }
 
 export const fetchZaiUsage: UsageFetcher = async (token, ctx): Promise<UsageFetchOutcome> => {
   try {
-    const base = originOf(ctx.baseUrl);
+    const base = ctx.baseUrl == null ? ZAI_DEFAULT_BASE : httpOrigin(ctx.baseUrl);
+    if (!base) return { ok: false, rateLimited: false, error: 'base URL names no http(s) host' };
     const res = await (ctx.fetchImpl ?? fetch)(`${base}${ZAI_USAGE_PATH}`, {
       method: 'GET',
       signal: AbortSignal.timeout(15_000),

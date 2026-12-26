@@ -83,7 +83,7 @@ export interface UsageFetchContext {
    *  which the endpoint REQUIRES (a blank UA is permanently 429'd). Null falls
    *  back to a constant. */
   cliVersion?: string | null;
-  /** Base URL override (zai reads the provider's ANTHROPIC_BASE_URL host). */
+  /** Base URL override. zai asks this host, and the vendor's only when it is unset. */
   baseUrl?: string | null;
   /** ChatGPT account id from codex auth.json (tokens.account_id). */
   accountId?: string | null;

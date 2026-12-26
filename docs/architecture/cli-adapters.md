@@ -121,7 +121,9 @@ env vars, so it would move the key unseen, and `splitSecretLikeEnv` leaves one i
 when its name looks secret. A row that joins a Claude login set by create, clone or settings save
 takes the set's token only if it sends nowhere a member holding it does not already send it
 (`seedJoinerFromSet`), and never when that save clears the row's token. The zai usage poll asks the
-host the run uses (`Z_AI_API_URL` first).
+first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an http(s) host, else the vendor's, and
+is skipped when that is not one of the row's destinations: a blank or malformed value never falls
+back to api.z.ai.
 
 Not covered: a token typed or signed in on one member of a shared login set still reaches every
 member (the form says so), a subscription login kept in an auth volume follows the row's base URL
