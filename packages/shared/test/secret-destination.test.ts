@@ -149,6 +149,9 @@ describe('whether a provider edit moves where its key goes', () => {
     ],
     ['the vendor spelled out', 'zai', {}, { ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic' }],
     ['a blank base URL on claude', 'claude-code', {}, { ANTHROPIC_BASE_URL: '' }],
+    // The zai adapter reads a blank endpoint as absent and falls back to z.ai's own.
+    ['a blank base URL on zai', 'zai', {}, { ANTHROPIC_BASE_URL: '' }],
+    ['a blank Z_AI_API_URL on zai', 'zai', {}, { Z_AI_API_URL: '  ' }],
     [
       'the in-stack ollama daemon spelled out',
       'ollama',
@@ -195,7 +198,12 @@ describe('whether a provider edit moves where its key goes', () => {
       { ANTHROPIC_BASE_URL: 'http://gateway.test' },
     ],
     ['Z_AI_API_URL', 'zai', {}, { Z_AI_API_URL: gw }],
-    ['a blank base URL on zai, which is Anthropic', 'zai', {}, { ANTHROPIC_BASE_URL: '' }],
+    [
+      'a gateway dropped beside a blank Z_AI_API_URL',
+      'zai',
+      { Z_AI_API_URL: '', ANTHROPIC_BASE_URL: gw },
+      { Z_AI_API_URL: '' },
+    ],
     [
       'ANTHROPIC_BASE_URL beside Z_AI_API_URL',
       'zai',

@@ -69,8 +69,9 @@ function httpOrigin(url: string | null | undefined): string | null {
 }
 
 /** Where a zai row's usage is asked: the first variable the run reads that names a host, else the
- *  vendor's (a null base URL). Null when that host is not one of the key's destinations, as for a
- *  row whose only value is blank or malformed: the vendor's does not stand in for it. */
+ *  vendor's (a null base URL), as for a row whose endpoint values are all blank, which a run reads
+ *  as unset. Null when that host is not one of the key's destinations, as for a row whose value is
+ *  malformed: the vendor's does not stand in for it. */
 export function zaiUsageTarget(
   env: Record<string, string> | null | undefined,
 ): { baseUrl: string | null } | null {

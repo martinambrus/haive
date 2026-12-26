@@ -152,9 +152,22 @@ describe('Z.AI usage poll owner egress', () => {
     },
   );
 
+  // A blank endpoint is unset, as for a run (`zaiBaseUrl`): the key goes to z.ai, so its usage is asked there.
+  it.each<Record<string, string>>([{ Z_AI_API_URL: '' }, { ANTHROPIC_BASE_URL: '  ' }])(
+    "asks z.ai's own host for a blank endpoint, where a run sends the key (%j)",
+    async (envVars) => {
+      const t = setup(null);
+      t.provider.envVars = envVars;
+      t.findOwner.mockResolvedValue({ role: 'admin' });
+      await t.tick();
+      expect(globalFetch).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^https:\/\/api\.z\.ai\//),
+        expect.anything(),
+      );
+    },
+  );
+
   it.each<Record<string, string>>([
-    { Z_AI_API_URL: '' },
-    { ANTHROPIC_BASE_URL: '  ' },
     { Z_AI_API_URL: 'api.z.ai' },
     { ANTHROPIC_BASE_URL: 'not a url' },
   ])('asks no host when no endpoint value names one (%j)', async (envVars) => {

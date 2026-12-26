@@ -43,16 +43,15 @@ export function appLoginDestinations(
 const ANTHROPIC_API = 'https://api.anthropic.com';
 
 /** Where a provider sends when the variables that pick its endpoint are unset, and what the CLI
- *  falls back to when one of them is blank. */
+ *  falls back to when one of them is blank. `skipBlank`: the adapter reads a blank one as unset. */
 const VENDOR_ENDPOINTS: Partial<
-  Record<CliProviderName, { env: readonly string[]; url: string; blank?: string }>
+  Record<
+    CliProviderName,
+    { env: readonly string[]; url: string; blank?: string; skipBlank?: boolean }
+  >
 > = {
   'claude-code': { env: ['ANTHROPIC_BASE_URL'], url: ANTHROPIC_API },
-  zai: {
-    env: ['Z_AI_API_URL', 'ANTHROPIC_BASE_URL'],
-    url: 'https://api.z.ai',
-    blank: ANTHROPIC_API,
-  },
+  zai: { env: ['Z_AI_API_URL', 'ANTHROPIC_BASE_URL'], url: 'https://api.z.ai', skipBlank: true },
   muse: { env: ['ANTHROPIC_BASE_URL'], url: 'https://api.meta.ai', blank: ANTHROPIC_API },
   openrouter: { env: ['ANTHROPIC_BASE_URL'], url: 'https://openrouter.ai', blank: ANTHROPIC_API },
   ollama: { env: ['ANTHROPIC_BASE_URL'], url: 'https://ollama.com', blank: ANTHROPIC_API },
@@ -77,12 +76,17 @@ export function providerKeyDestinations(
     if (name === 'ollama' && vendor && isInStackOllamaBaseUrl(url)) return vendor.url;
     return urlDestination(url);
   };
+  // zai's adapter reads a blank endpoint variable as unset (`zaiBaseUrl`), so it names nothing.
+  const unset = (key: string, value: string) =>
+    vendor?.skipBlank === true && vendor.env.includes(key) && !value.trim();
   const destinations = Object.entries(env ?? {})
-    .filter(([key]) => isEndpointEnvName(key))
+    .filter(([key, value]) => isEndpointEnvName(key) && !unset(key, value))
     .flatMap(([, value]) => destinationOf(value) ?? []);
   // No vendor address is known for this CLI: with no variable naming one, it uses its own default.
   if (!vendor) return destinations.length > 0 ? destinations : ['default'];
-  const read = vendor.env.map((key) => env?.[key]).find((value) => value !== undefined);
+  const read = vendor.env
+    .map((key) => [key, env?.[key]] as const)
+    .find(([key, value]) => value !== undefined && !unset(key, value))?.[1];
   if (read === undefined) destinations.push(vendor.url);
   destinations.push(`read ${read === undefined ? vendor.url : destinationOf(read)}`);
   return destinations;
