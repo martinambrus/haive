@@ -16,6 +16,9 @@ ones into five gitignored registries (`packages/api/src/modules.generated.ts`,
 package, source, version, parts), which the web production image ships at `/app/packages/web/modules.generated.json`
 so a build can read back what an image carries; and the `dev`, `build` and `typecheck` scripts of the api, worker and web run
 it first, as do the `test` scripts of the api, worker and web.
+Because Tailwind skips ignored clones under a glob, `globals.css` imports the generated
+`packages/web/src/generated/module-sources.css` with one concrete `@source` directory per
+selected external module that exports `./web` or `./dashboard`.
 
 Compiled module pages receive the host's `MarkdownView` component through `ModulePageProps`
 from `@haive/web-kit/host`, alongside `api`, `moduleId` and `path`. Pass this component to

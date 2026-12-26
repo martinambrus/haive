@@ -16,6 +16,7 @@ packages/web/src/generated/module-pages.ts
 packages/web/src/generated/module-task-tabs.ts
 packages/web/src/generated/module-dashboard.ts
 packages/web/src/generated/modules.json
+packages/web/src/generated/module-sources.css
 
 # Environment
 .env
