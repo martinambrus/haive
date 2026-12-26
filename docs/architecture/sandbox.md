@@ -967,8 +967,8 @@ the worker publishes are reachable from other tasks' sandboxes. They bind 127.0.
   also be stopped or recreated to close their database hops.
 - The DDEV router, app and Mailpit ports are published only in the per-task external access mode
   with `BROWSER_DIRECT_ACCESS`, and nothing authenticates in front of them. Switching access off
-  replaces or removes a runner still publishing them once nothing uses it (see
-  [DDEV runtime](ddev-runtime.md)).
+  replaces or removes a runner still publishing them once nothing uses it, except a DDEV one whose
+  unrestored database may hold work (see [DDEV runtime](ddev-runtime.md)).
 
 This MUST be closed before Haive is reachable over the web or shared by several users. Options
 recorded then:

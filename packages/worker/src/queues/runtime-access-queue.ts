@@ -21,7 +21,12 @@ import {
   readRunnerSpec,
   retireAppRunner,
 } from '../sandbox/app-runner.js';
-import { readDdevPublishedPorts, retireDdevRunner } from '../sandbox/ddev-runner.js';
+import {
+  ddevHoldsUnrestoredWork,
+  readDdevPublishedPorts,
+  retireDdevRunner,
+  runnerHandleForTask,
+} from '../sandbox/ddev-runner.js';
 import {
   runnerSessionOpen,
   withRunnersFenced,
@@ -320,6 +325,13 @@ async function ddevWorkspace(taskId: string): Promise<string> {
   return repoSubpath;
 }
 
+/** A DDEV runner that is gone holds nothing. */
+async function holdsUnrestoredWork(taskId: string): Promise<boolean> {
+  const presence = await requireRunnerPresence(ddevRunnerName(taskId));
+  if (presence.state === 'absent') return false;
+  return ddevHoldsUnrestoredWork(runnerHandleForTask(taskId, await ddevWorkspace(taskId)), taskId);
+}
+
 /** `busy`: left before anything was touched. `deferred`: something uses the runner, so it was kept,
  *  or the replacement an earlier run recorded waits. */
 export type RunnerAccessOutcome =
@@ -392,8 +404,12 @@ export async function reconcileRunnerAccess(
       else if (!(await retireAppRunner(taskId, guard()))) kept = true;
     }
     if (todo.ddev) {
-      // The ensure reconciles the access itself, and saves the database before it replaces.
-      if (plan.ddev) {
+      // Checked here for every way this removes it: a runner that is not serving cannot be counted.
+      if (await holdsUnrestoredWork(taskId)) {
+        log.warn({ taskId }, 'kept a DDEV runner whose database is still owed a restore');
+        kept = true;
+      } else if (plan.ddev) {
+        // The ensure reconciles the access itself, and saves the database before it replaces.
         await ensureDdevWithProgress({ taskId, db }, plan.ddev.repoSubpath, {
           removalGuard: guard(mark),
         });

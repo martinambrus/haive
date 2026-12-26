@@ -2708,6 +2708,14 @@ async function reconcileDdevAccess(
     // one it is owed.
     owed = await owedDatabaseRestore(getDb(), taskId);
     scope.throwIfAborted();
+    if (await ddevHoldsUnrestoredWork(handle, taskId)) {
+      const kept =
+        'The DDEV database is still owed a restore and may hold later work, so its runner was kept. Use Rebuild DDEV in the task action menu to restore the saved database, losing that work.';
+      if (outdated) throw new Error(`Cannot recreate the DDEV runner with updated mounts. ${kept}`);
+      log.warn({ taskId }, kept);
+      return handle;
+    }
+    scope.throwIfAborted();
   }
   if (hasDatabase && owed === undefined) {
     onPhase?.(
@@ -2926,6 +2934,18 @@ export async function restoreLatestSnapshot(
   log.warn(
     { taskId, attempts: failures },
     'no DDEV DB snapshot could be restored — first boot, no imported DB, or every restore failed',
+  );
+}
+
+/** A database still owed a restore may hold work done since, unless it provably has no tables.
+ *  Removing its runner drops it unsaved, which only Rebuild DDEV, a user's choice, may do. */
+export async function ddevHoldsUnrestoredWork(
+  handle: DdevRunnerHandle,
+  taskId: string,
+): Promise<boolean> {
+  return (
+    (await owedDatabaseRestore(getDb(), taskId)) !== undefined &&
+    (await countDdevTablesUnknownEngine(handle)) !== 0
   );
 }
 

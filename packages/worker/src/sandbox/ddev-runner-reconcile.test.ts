@@ -17,6 +17,8 @@ const h = vi.hoisted(() => ({
   /** The snapshot the database is still owed; undefined when none is. */
   owed: undefined as string | undefined,
   settle: vi.fn(),
+  /** The mounts version the runner was created with; undefined for the current one. */
+  mounts: undefined as string | undefined,
 }));
 vi.mock('../repo/database-restore.js', () => ({
   owedDatabaseRestore: async () => h.owed,
@@ -89,6 +91,7 @@ beforeEach(() => {
   h.dockerd = 'up';
   h.checkout = true;
   h.owed = undefined;
+  h.mounts = undefined;
   h.settle.mockClear();
   h.down.mockClear();
   h.exec.mockClear();
@@ -101,7 +104,8 @@ beforeEach(() => {
     if (args[0] === 'ps') stdout = present;
     else if (args[0] === 'inspect') {
       if (args.at(-2)?.includes(RUNNER_SUBPATH_LABEL)) stdout = subpath;
-      else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL)) stdout = RUNNER_MOUNTS_VERSION;
+      else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL))
+        stdout = h.mounts ?? RUNNER_MOUNTS_VERSION;
       else if (args.at(-2) === '{{.Id}}') stdout = 'runner-id';
       else stdout = h.ports;
     } else if (args[0] === 'exec') {
@@ -378,9 +382,25 @@ it('makes an ensure that arrives meanwhile boot its own', async () => {
   await expect(ensuring).rejects.toBe(reached);
 });
 
+/** Every table count answers `tables`, or no client answers one. */
+const counting = (tables: string | null) =>
+  h.spawn.mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: () => {},
+    });
+    setImmediate(() => {
+      if (tables !== null) child.stdout.emit('data', Buffer.from(`${tables}\n`));
+      child.emit('close', tables === null ? 1 : 0);
+    });
+    return child;
+  });
+
 // A new snapshot of it would be newer than the data it never got, and restore "successfully".
-it('takes no snapshot of a database that was never restored', async () => {
+it('takes no snapshot of an empty database that was never restored, and replaces it', async () => {
   h.owed = `haive-access-${task}-0`;
+  counting('0');
 
   await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
 
@@ -415,4 +435,33 @@ it.each([
     restores,
   );
   expect(h.settle).toHaveBeenCalledTimes(restores ? 1 : 0);
+});
+
+// Removing it would drop what was done since the restore it never got: only a rebuild may.
+it.each([
+  ['it has tables', '12'],
+  ['its tables cannot be counted', null],
+])('keeps a runner whose database is still owed a restore when %s', async (_why, tables) => {
+  publishing();
+  h.owed = `haive-access-${task}-0`;
+  counting(tables);
+
+  await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({
+    projectDir: `/repos/${subpath}`,
+  });
+  await retireDdevRunner(task, subpath, remove);
+
+  expect(verbs()).not.toContain('rm');
+  expect(verbs()).not.toContain('run');
+  expect(saves()).toEqual([]);
+});
+
+it('refuses to recreate such a runner for updated mounts', async () => {
+  h.owed = `haive-access-${task}-0`;
+  h.mounts = 'older';
+  counting('12');
+
+  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+
+  expect(verbs()).not.toContain('rm');
 });

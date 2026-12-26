@@ -26,6 +26,8 @@ const h = vi.hoisted(() => {
     /** The column a step or a CLI run was stamped on after the job began: its query must ask. */
     stepStamp: undefined as string | undefined,
     cliStamp: undefined as string | undefined,
+    /** The DDEV database is owed a restore and may hold later work. */
+    unrestored: false,
     /** What happens while a replacement is under way, before its removal. */
     meanwhile: null as null | (() => unknown),
     /** The job's data writes, each with the app runner's bindings as they stood then. */
@@ -203,6 +205,7 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
 }));
 vi.mock('../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../sandbox/ddev-runner.js')>()),
+  ddevHoldsUnrestoredWork: async () => h.state.unrestored,
   retireDdevRunner: async (taskId: string, subpath: string, removalGuard: Guard) => {
     h.state.calls.push(['retireDdevRunner', taskId, subpath]);
     await h.state.meanwhile?.();
@@ -329,6 +332,7 @@ beforeEach(() => {
   h.state.ranSince = undefined;
   h.state.stepStamp = undefined;
   h.state.cliStamp = undefined;
+  h.state.unrestored = false;
   h.state.meanwhile = null;
   h.state.settled = true;
   h.state.boot = BOOT;
@@ -585,6 +589,29 @@ describe('a task no step is about to run on', () => {
     await expect(reconcileRunnerAccess(TASK)).resolves.toBe('deferred');
 
     expect(h.state.runners.has(APP)).toBe(true);
+  });
+
+  it.each([
+    ['replacement', 'running'],
+    ['removal', 'failed'],
+  ])('defers a DDEV %s that would drop unrestored work', async (_what, status) => {
+    ddevRunner();
+    h.state.task = { repositoryId: null, status };
+    h.state.unrestored = true;
+
+    await expect(reconcileRunnerAccess(TASK)).resolves.toBe('deferred');
+
+    expect(h.state.calls).toEqual([]);
+    expect(h.state.runners.has(DDEV)).toBe(true);
+  });
+
+  // A stopped runner cannot be counted, but one that is gone has nothing left to drop.
+  it('boots a removed DDEV runner again while its database is owed a restore', async () => {
+    h.state.unrestored = true;
+
+    await expect(reconcileRunnerAccess(TASK, { replacing: DDEV_PLAN })).resolves.toBe('replaced');
+
+    expect(h.state.calls).toEqual([['ensureDdevWithProgress', TASK, SUBPATH]]);
   });
 
   it('fails when the removal leaves a port published', async () => {

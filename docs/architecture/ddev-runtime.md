@@ -115,7 +115,10 @@ dead, or parked with no save left to make) loses the runner and nothing is boote
 takes no RAM; its next use creates one. An app runner's removal takes its turn and is left to a later
 pass while something else holds it; a replacement waits for the turn. A DDEV runner saves its
 database first either way (a stopped project is started for that; one whose nested engine is down has
-nothing left to save), and the next cold boot restores the save.
+nothing left to save), and the next cold boot restores the save. One whose database is still owed a
+restore is kept, ports and all, while it has tables or they cannot be counted: the sweep leaves it,
+and an ensure does not replace it for a changed browser choice (for outdated mounts it fails, naming
+**Rebuild DDEV**). Only that rebuild, which the user asks for, discards it.
 
 Before the removal, the worker records what boots each replacement (the Redis hash
 `haive:runtime-access:owed`) and keeps the record until the replacement runs or the task no longer

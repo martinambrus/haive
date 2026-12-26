@@ -48,7 +48,8 @@ leaves one owed. An ensure that finds the runner serving restores it first when 
 tables; tables may hold work done since, so those are left for a rebuild. Saving then fails with that
 reason and reopens the form. **Rebuild DDEV** restores the owed snapshot, ahead of any newer one, and
 Retry saves. While it is owed, a browser-access change takes no snapshot of the database, which would
-outrank the one it is owed.
+outrank the one it is owed, so a runner whose database has tables, or cannot be counted, is kept
+rather than replaced.
 
 `exportDdevDatabase` streams binary stdout directly from `ddev export-db --gzip` to a held file
 descriptor. It validates the entire gzip stream with bounded memory, records compressed size and
