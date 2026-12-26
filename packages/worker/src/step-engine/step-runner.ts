@@ -57,6 +57,7 @@ import {
 import { fixTestReviewNotice } from './steps/workflow/_fix-test-edits.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { upgradeRunConfigSchema, normalizeStepFormValues } from '@haive/shared/schemas';
+import { pollTaskCancellation } from './task-cancellation.js';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
@@ -3678,8 +3679,6 @@ export function isFreshStepEntry(status: TaskStepRow['status']): boolean {
   return status === 'pending';
 }
 
-const CANCEL_POLL_INTERVAL_MS = 2_000;
-
 export function routesErrorToFixLoop(stepDef: StepDefinition, errorMessage: string): boolean {
   return typeof stepDef.fixLoopOnError === 'function'
     ? stepDef.fixLoopOnError(errorMessage)
@@ -3950,47 +3949,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
   }
   if (moduleSchemaNotReady(meta.id)) return { status: 'deferred', row };
 
-  const controller = new AbortController();
-  let superseded = false;
-  const throwIfCancelled = (): void => {
-    if (controller.signal.aborted) {
-      throw new TaskCancelledError();
-    }
-  };
+  const cancellation = pollTaskCancellation(db, taskId, params.epoch);
+  const { signal, throwIfCancelled } = cancellation;
   const supersededPass = (current: TaskStepRow): AdvanceStepResult => {
     log.info({ stepId: meta.id, taskId, round }, 'step pass superseded by a retry or skip');
     return { status: 'superseded', row: current };
   };
-  const pollTimer = setInterval(() => {
-    void (async () => {
-      try {
-        const statusRow = await db.query.tasks.findFirst({
-          where: eq(schema.tasks.id, taskId),
-          columns: { status: true, orchestrationEpoch: true },
-        });
-        // Abort the in-flight step when the task is stopped out-of-band. A user
-        // Cancel sets the task `cancelled`; a user Stop (cancel-active-cli) sets
-        // it `failed`. Both must reach a running deterministic apply loop — which
-        // only polls this flag, not its own step row — or Stop can't halt a long
-        // run like RAG-populate (it would keep embedding after the click).
-        if (statusRow?.status === 'cancelled' || statusRow?.status === 'failed') {
-          controller.abort();
-        } else if (
-          params.epoch != null &&
-          statusRow != null &&
-          statusRow.orchestrationEpoch > params.epoch
-        ) {
-          // A Retry moved the task past this pass, and the Retry's own pass waits for this one.
-          superseded = true;
-          controller.abort();
-        }
-      } catch (err) {
-        log.warn({ err, taskId }, 'cancel poll failed');
-      }
-    })();
-  }, CANCEL_POLL_INTERVAL_MS);
-
-  const ctx = buildStepContext(params, row, controller.signal, throwIfCancelled);
+  const ctx = buildStepContext(params, row, signal, throwIfCancelled);
   let opened = row.status !== 'pending';
 
   try {
@@ -5382,7 +5347,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     };
     return await runPipeline();
   } catch (err) {
-    if (superseded || err instanceof StepSupersededError) return supersededPass(row);
+    if (cancellation.superseded || err instanceof StepSupersededError) return supersededPass(row);
     // Missing pinned code is a dead task; the queue owns that durable state and its recovery.
     if (err instanceof UnresolvedStepError) throw err;
     if (err instanceof IntegrationBlockedError) {
@@ -5504,8 +5469,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     if (!failed) return supersededPass(row);
     return { status: 'failed', row: failed, error: storedError };
   } finally {
-    clearInterval(pollTimer);
-    if (!controller.signal.aborted) controller.abort();
+    cancellation.dispose();
   }
 }
 

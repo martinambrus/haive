@@ -29,7 +29,11 @@ vi.mock('@haive/shared/fs-safe', async () => ({
   lstatNoFollow: stat,
 }));
 
-import { restoreEmptyDdevDatabase, restoreLatestSnapshot } from './ddev-runner.js';
+import {
+  DdevSnapshotRestoreError,
+  restoreEmptyDdevDatabase,
+  restoreLatestSnapshot,
+} from './ddev-runner.js';
 
 const handle = { container: 'runner', projectDir: '/repos/user/project' };
 const config = (yaml: string) => '# Complete processed project configuration:\n' + yaml;
@@ -158,7 +162,9 @@ describe('a restore the database is still owed', () => {
     let failing = true;
     database(() => failing);
 
-    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('could not be restored');
+    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toBeInstanceOf(
+      DdevSnapshotRestoreError,
+    );
 
     expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
     expect(restore.settle).not.toHaveBeenCalled();
@@ -182,6 +188,48 @@ describe('a restore the database is still owed', () => {
     );
     expect(listing).not.toHaveBeenCalled();
     expect(restore.settle).toHaveBeenCalledWith(expect.anything(), 'task');
+  });
+
+  it('keeps the restore owed and says retry when the lifecycle lock is busy', async () => {
+    run.mockImplementation(async (_bin: string, args: string[]) => {
+      const command = args.at(-1) ?? '';
+      if (command.includes('ddev snapshot restore'))
+        throw Object.assign(new Error('busy'), { code: 75, stdout: '', stderr: '' });
+      return {
+        stdout: command.includes('configyaml') ? config('omit_containers: []\n') : '',
+        stderr: '',
+      };
+    });
+
+    const failure = await restoreLatestSnapshot(handle, 'task').catch((err: unknown) => err);
+
+    expect(failure).not.toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(failure).toMatchObject({ retryable: true });
+    expect(restore.owe).toHaveBeenCalledWith(expect.anything(), 'task', 'haive-import-task');
+    expect(restore.settle).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unnamed obligation owed when a snapshot cannot be inspected', async () => {
+    restore.owed.mockResolvedValue(null);
+    // As fs-safe reads it: lenient folds the I/O error into null, strict throws it.
+    stat.mockImplementation(async (_anchor: string, _rel: string, opts?: { strict?: boolean }) => {
+      if (opts?.strict) throw Object.assign(new Error('io'), { code: 'EIO' });
+      return null;
+    });
+    database();
+
+    await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('io');
+
+    expect(restore.settle).not.toHaveBeenCalled();
+  });
+
+  it('settles an unnamed obligation when the task has no snapshot on disk', async () => {
+    restore.owed.mockResolvedValue(null);
+    listing.mockResolvedValue([{ name: 'haive-import-other-postgres_17.zst' }]);
+    database(() => true);
+    await restoreLatestSnapshot(handle, 'task');
+    expect(restore.settle).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'task');
+    expect(run).toHaveBeenCalledTimes(1); // Only the config read.
   });
 
   it('records a restore as owed when the snapshots cannot be listed', async () => {

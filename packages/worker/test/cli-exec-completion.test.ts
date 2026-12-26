@@ -3,12 +3,18 @@ import {
   isCommittedSnapshotFailure,
 } from '../src/repo/committed-snapshot.js';
 import { randomBytes } from 'node:crypto';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { envelopeEncrypt, secretsService, type CliExecJobPayload } from '@haive/shared';
 
 const stubs = vi.hoisted(() => ({
+  ensure: vi.fn(),
+  presence: vi.fn(),
+  classify: vi.fn(),
+  restore: vi.fn(),
   scoreHouseRules: vi.fn((..._args: unknown[]): Promise<void> | undefined => undefined),
   executeByKind: vi.fn(),
   boundaryError: null as Error | null,
@@ -18,6 +24,21 @@ const stubs = vi.hoisted(() => ({
   cleanupScratch: vi.fn(async (..._args: unknown[]) => false),
   resolveGitEnv: vi.fn(async (..._args: unknown[]) => ({})),
   publishCliExit: vi.fn(async (..._args: unknown[]) => {}),
+}));
+
+vi.mock('../src/step-engine/steps/workflow/_app-runtime.js', async (original) => ({
+  ...(await original<object>()),
+  classifyRuntime: stubs.classify,
+  ensureDdevWithProgress: stubs.ensure,
+}));
+
+vi.mock('../src/sandbox/runner-probe.js', async (original) => ({
+  ...(await original<object>()),
+  requireRunnerPresence: stubs.presence,
+}));
+vi.mock('../src/sandbox/ddev-runner.js', async (original) => ({
+  ...(await original<object>()),
+  restoreExistingDdevDatabase: stubs.restore,
 }));
 
 vi.mock('../src/repo/scratch-workspace.js', async (original) => ({
@@ -72,6 +93,7 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => ({
   recordLedgerEntry: stubs.recordLedgerEntry,
 }));
 
+import { DdevSnapshotRestoreError } from '../src/sandbox/ddev-runner.js';
 import * as runners from '../src/sandbox/runner-activity.js';
 import { log } from '../src/queues/cli-exec/_shared.js';
 import { handleCliExecJob } from '../src/queues/cli-exec/handlers.js';
@@ -118,10 +140,18 @@ function fakeDb(opts: {
   supersededBeforeStart?: boolean;
   /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
   budgetRefusedBeforeStart?: boolean;
+  wonDuringWait?: 'started_at' | 'ended_at' | 'superseded_at';
+  owed?: string | null;
+  noRepo?: boolean;
   finalized?: boolean;
   started?: boolean;
   /** The task returned with each read of the run. */
-  task?: { status: string; deadAt: Date | null; budgetParkedAt?: Date | null };
+  task?: {
+    status: string;
+    deadAt: Date | null;
+    orchestrationEpoch?: number;
+    budgetParkedAt?: Date | null;
+  };
   /** Rows the provider-secrets read returns. */
   providerSecrets?: unknown[];
   providerSecretsError?: unknown;
@@ -136,8 +166,8 @@ function fakeDb(opts: {
   const handle = (tx: number | null): unknown => ({
     query: {
       cliInvocations: {
-        findFirst: async () => ({
-          id: RUN,
+        findFirst: async ({ where }: { where: unknown }) => ({
+          id: conditionValues(where)[0],
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -146,7 +176,20 @@ function fakeDb(opts: {
           task: opts.task ?? { status: 'running', deadAt: null },
         }),
       },
-      tasks: { findFirst: async () => ({ status: 'running' }) },
+      taskEvents: {
+        findFirst: async () =>
+          opts.owed === undefined
+            ? undefined
+            : { payload: { snapshot: opts.owed, restored: false } },
+      },
+      tasks: {
+        findFirst: async () => ({
+          status: 'running',
+          ...opts.task,
+          repositoryId: opts.noRepo ? null : 'repo',
+        }),
+      },
+      repositories: { findFirst: async () => ({ storagePath: BOUNDARY_ANCHOR }) },
       cliProviderSecrets: {
         findMany: async () => {
           if (opts.providerSecretsError) throw opts.providerSecretsError;
@@ -164,9 +207,16 @@ function fakeDb(opts: {
           if (start && opts.supersededBeforeStart) superseded = true;
           const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
           if (budgetRefusal) budgetRefused = true;
+          const lostWait =
+            opts.wonDuringWait &&
+            tableNameOf(table) === 'cli_invocations' &&
+            set.exitCode === -1 &&
+            new PgDialect()
+              .sqlToQuery(where as SQL)
+              .sql.includes(`"${opts.wonDuringWait}" is null`);
           const landed =
             start || (tableNameOf(table) === 'cli_invocations' && set.exitCode === -1)
-              ? opts.supersededBeforeStart || budgetRefusal
+              ? (start && opts.supersededBeforeStart) || budgetRefusal || lostWait
                 ? []
                 : [{ id: RUN }]
               : tableNameOf(table) === 'task_steps' && opts.stepOwned
@@ -228,6 +278,10 @@ const miningWrites = (writes: Write[]) =>
 
 beforeEach(() => {
   stubs.boundaryError = null;
+  stubs.ensure.mockReset();
+  stubs.presence.mockReset().mockResolvedValue({ state: 'present', running: true });
+  stubs.classify.mockReset().mockResolvedValue({ mode: 'ddev', repoSubpath: 'user/repo' });
+  stubs.restore.mockReset();
   stubs.executeByKind.mockReset();
   stubs.resumeStepIfLinked.mockReset();
   stubs.markCliParkBegin.mockClear();
@@ -944,6 +998,305 @@ describe('runner replacement before CLI execution', () => {
   const message =
     "The task's runtime was being replaced and did not become ready. Retry the step when the runtime is ready.";
 
+  it.each([
+    ['failed cold boot', false, 'ddev', false],
+    ['non-DDEV task', false, 'none', false],
+    ['no repository', true, 'none', false],
+    ['stopped runner', false, 'ddev', true],
+  ] as const)(
+    'leaves the restore for the next ensure with no running runner (%s)',
+    async (_why, noRepo, mode, stopped) => {
+      const { db } = fakeDb({ owed: 'saved', noRepo });
+      stubs.classify.mockResolvedValue({ mode, repoSubpath: 'user/repo' });
+      stubs.presence.mockResolvedValue(
+        stopped ? { state: 'present', running: false } : { state: 'absent' },
+      );
+      stubs.executeByKind.mockResolvedValue(ok);
+      await handleCliExecJob(db, base);
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(stubs.ensure).not.toHaveBeenCalled();
+      expect(stubs.restore).not.toHaveBeenCalled();
+    },
+  );
+
+  it('checks both the fence and the database when the tool profile is none', async () => {
+    const { db } = fakeDb({ owed: 'saved' });
+    const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+    stubs.executeByKind.mockResolvedValue(ok);
+    try {
+      await handleCliExecJob(db, { ...base, toolProfile: 'none' });
+      expect(busy).toHaveBeenCalledOnce();
+      expect(stubs.restore).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+    } finally {
+      busy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['recap', recap, 'running'],
+    ['completed task', base, 'completed'],
+    ['cancelled task', base, 'cancelled'],
+  ] as const)(
+    'skips the owed restore, not the runner fence, for a %s',
+    async (_why, payload, status) => {
+      const { db } = fakeDb({ owed: 'saved', task: { status, deadAt: null } });
+      stubs.executeByKind.mockResolvedValue(ok);
+      const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+      try {
+        await handleCliExecJob(db, payload);
+        // Every run still waits out a runner replacement (S27 in step-summary-redrive-db).
+        expect(busy).toHaveBeenCalledOnce();
+        expect(stubs.executeByKind).toHaveBeenCalledOnce();
+        expect(stubs.presence).not.toHaveBeenCalled();
+        expect(stubs.ensure).not.toHaveBeenCalled();
+      } finally {
+        busy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['no repository', 'unknown presence', 'checkout unavailable', 'fence failure'])(
+    'recommends retry before rebuild for %s',
+    async (why) => {
+      const { db, writes } = fakeDb({ owed: 'saved', noRepo: why === 'no repository' });
+      if (why === 'unknown presence') stubs.presence.mockRejectedValue(new Error('probe failed'));
+      if (why === 'checkout unavailable') stubs.restore.mockRejectedValue(new Error('unavailable'));
+      const busy = vi.spyOn(runners, 'whileTaskRunnersBusy');
+      if (why === 'fence failure') busy.mockRejectedValueOnce(new runners.RunnerWaitError());
+      try {
+        await handleCliExecJob(db, base);
+        expect(stubs.restore).toHaveBeenCalledTimes(why === 'checkout unavailable' ? 1 : 0);
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+        const error = runWrites(writes).at(-1)?.set.errorMessage;
+        expect(error).toMatch(
+          /^The task's runtime was being replaced .*Retry the step.*Rebuild DDEV/,
+        );
+        expect(error).not.toMatch(/runner was kept/i);
+        expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(base, false, error);
+      } finally {
+        busy.mockRestore();
+      }
+    },
+  );
+
+  it('blocks the CLI, retryably, when the DDEV config cannot be read', async () => {
+    const { db } = fakeDb({ owed: 'saved' });
+    stubs.classify.mockRejectedValue(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }));
+    stubs.executeByKind.mockResolvedValue(ok);
+    await handleCliExecJob(db, base);
+    expect(stubs.classify).toHaveBeenCalledWith(
+      expect.objectContaining({ strictConfigRead: true }),
+    );
+    expect(stubs.restore).not.toHaveBeenCalled();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  });
+
+  it.each(['not DDEV', 'another workspace'])(
+    'warns and admits the CLI when Haive cannot address the running database (%s)',
+    async (why) => {
+      const { db } = fakeDb({ owed: 'saved' });
+      if (why === 'not DDEV') stubs.classify.mockResolvedValue({ mode: 'none' });
+      else stubs.restore.mockResolvedValue('workspace-mismatch');
+      stubs.executeByKind.mockResolvedValue(ok);
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+      try {
+        await handleCliExecJob(db, base);
+        expect(stubs.restore).toHaveBeenCalledTimes(why === 'not DDEV' ? 0 : 1);
+        expect(stubs.executeByKind).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ taskId: base.taskId }),
+          expect.stringMatching(/restore/i),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ['surviving partial database', 'snapshot'],
+    ['step restarted a runner with an unnamed obligation', null],
+    ['restore fails again after restart', 'broken'],
+  ] as const)('owed restore blocks CLI admission after restart (%s)', async (_why, owed) => {
+    const { db, writes } = fakeDb({ owed });
+    const job = { id: 'boot', moveToDelayed: vi.fn(), attemptsMade: 0, opts: { attempts: 2 } };
+    stubs.executeByKind.mockResolvedValue(ok);
+    if (owed === 'broken') {
+      stubs.restore.mockRejectedValueOnce(new DdevSnapshotRestoreError('restore failed'));
+    }
+    await handleCliExecJob(db, base, undefined, { job, token: 'tok' });
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.restore).toHaveBeenCalledOnce();
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(runWrites(writes)).toMatchObject([
+      {
+        set: {
+          exitCode: -1,
+          endedAt: expect.any(Date),
+          errorMessage: expect.stringMatching(
+            /^The task's runtime was being replaced .*Rebuild DDEV.*import a database/i,
+          ),
+        },
+      },
+    ]);
+    expect(runWrites(writes).at(-1)!.set).not.toHaveProperty('startedAt');
+    expect(stubs.resumeStepIfLinked).toHaveBeenCalledExactlyOnceWith(
+      base,
+      false,
+      runWrites(writes).at(-1)!.set.errorMessage,
+    );
+  });
+
+  it.each(['snapshot', null])(
+    'owed restore settled by this pickup allows execution (%s)',
+    async (owed) => {
+      const opts: { owed?: string | null } = { owed };
+      const { db, writes } = fakeDb(opts);
+      stubs.restore.mockImplementationOnce(async () => {
+        expect(runners.taskRunnerBusy(base.taskId)).toBe(true);
+        expect(runWrites(writes).some((w) => w.set.startedAt)).toBe(false);
+        delete opts.owed;
+      });
+      stubs.executeByKind.mockResolvedValue(ok);
+      await handleCliExecJob(db, base);
+      expect(stubs.restore).toHaveBeenCalledExactlyOnceWith(
+        base.taskId,
+        'user/repo',
+        expect.any(AbortSignal),
+      );
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(runWrites(writes).some((w) => w.set.startedAt instanceof Date)).toBe(true);
+    },
+  );
+
+  it('honours a Stop while this pickup restores the database', async () => {
+    const opts = { owed: 'saved' as string | undefined, finalized: false };
+    const { db, writes } = fakeDb(opts);
+    stubs.restore.mockImplementationOnce(async () => {
+      opts.owed = undefined;
+      opts.finalized = true;
+    });
+    await handleCliExecJob(db, base);
+    expect(stubs.restore).toHaveBeenCalledOnce();
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it('never runs or closes a started redelivery still owed a restore', async () => {
+    const { db, writes } = fakeDb({ owed: 'saved', started: true });
+    await expect(handleCliExecJob(db, base)).rejects.toBeInstanceOf(runners.RunnerWaitError);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it.each(['Stop', 'Retry', 'Cancel'])(
+    'signals cancellation on %s and skips the CLI after settlement',
+    async (action) => {
+      const task = { status: 'running', deadAt: null, orchestrationEpoch: 5 };
+      const opts = { owed: 'saved' as string | undefined, task, finalized: false };
+      const { db } = fakeDb(opts);
+      const finish = Promise.withResolvers<void>();
+      let signal: AbortSignal | undefined;
+      stubs.restore.mockImplementationOnce(async (_id, _path, current) => {
+        signal = current;
+        await finish.promise;
+        opts.owed = undefined;
+      });
+      vi.useFakeTimers();
+      const pickup = handleCliExecJob(db, base);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(signal?.aborted).toBe(false);
+        opts.finalized = true;
+        if (action === 'Retry') task.orchestrationEpoch++;
+        else task.status = action === 'Stop' ? 'failed' : 'cancelled';
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(signal?.aborted).toBe(true);
+        finish.resolve();
+        await pickup;
+        expect(vi.getTimerCount()).toBe(0);
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+        expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        await pickup;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('serializes two pickups and rechecks the obligation before the second restore', async () => {
+    const opts: { owed?: string } = { owed: 'saved' };
+    const { db, writes } = fakeDb(opts);
+    const second = { ...base, invocationId: '66666666-6666-4666-8666-666666666666' };
+    const finish = Promise.withResolvers<void>();
+    stubs.executeByKind.mockResolvedValue(ok);
+    stubs.restore.mockImplementation(async () => {
+      await finish.promise;
+      delete opts.owed;
+    });
+    vi.useFakeTimers();
+    // Both pickups must see the debt before the first takes the boot turn.
+    const pickups = Promise.all([handleCliExecJob(db, base), handleCliExecJob(db, second)]);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stubs.restore).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).not.toHaveBeenCalled();
+      finish.resolve();
+      await pickups;
+      expect(stubs.presence).toHaveBeenCalledOnce();
+      expect(stubs.restore).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).toHaveBeenCalledTimes(2);
+      const starts = runWrites(writes).filter((w) => w.set.startedAt);
+      expect(starts.map((w) => conditionValues(w.where)[0]).sort()).toEqual([
+        RUN,
+        second.invocationId,
+      ]);
+    } finally {
+      finish.resolve();
+      await pickups;
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports progress on the unstarted invocation and fences other commands until settlement', async () => {
+    const opts: { owed?: string } = { owed: 'saved' };
+    const { db, writes } = fakeDb(opts);
+    const finish = Promise.withResolvers<void>();
+    stubs.executeByKind.mockResolvedValue(ok);
+    stubs.restore.mockImplementationOnce(async () => {
+      await finish.promise;
+      delete opts.owed;
+    });
+    vi.useFakeTimers();
+    const pickup = handleCliExecJob(db, base);
+    try {
+      await vi.advanceTimersByTimeAsync(2500);
+      const [progress] = runWrites(writes);
+      expect(progress?.set).toEqual({
+        statusMessage: expect.stringMatching(/restoring.*database/i),
+      });
+      const guard = new PgDialect().sqlToQuery(progress!.where as SQL).sql;
+      for (const column of ['started_at', 'ended_at', 'superseded_at'])
+        expect(guard).toContain(`"${column}" is null`);
+      const run = vi.fn(async () => {});
+      const command = runners.whileTaskRunnersBusy(base.taskId, run);
+      expect(run).not.toHaveBeenCalled();
+      finish.resolve();
+      await Promise.all([pickup, command]);
+      expect(run).toHaveBeenCalledOnce();
+      expect(stubs.executeByKind).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      finish.resolve();
+      await pickup;
+      vi.useRealTimers();
+    }
+  });
+
   it('starts no run if the task fails during the runner wait', async () => {
     const opts = {
       task: { status: 'running', deadAt: null },
@@ -1032,21 +1385,24 @@ describe('runner replacement before CLI execution', () => {
     }
   });
 
-  it('does not resume or fail the mining row if Stop won during the wait', async () => {
-    const { db, writes } = fakeDb({ supersededBeforeStart: true });
-    const wait = vi
-      .spyOn(runners, 'whileTaskRunnersBusy')
-      .mockRejectedValueOnce(new runners.RunnerWaitError());
-    try {
-      await handleCliExecJob(db, base);
-      expect(miningWrites(writes)).toEqual([]);
-      expect(stubs.publishCliExit).not.toHaveBeenCalled();
-      expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
-      expect(stubs.executeByKind).not.toHaveBeenCalled();
-    } finally {
-      wait.mockRestore();
-    }
-  });
+  it.each(['started_at', 'ended_at', 'superseded_at'] as const)(
+    'loses the wait failure update when %s changed',
+    async (wonDuringWait) => {
+      const { db, writes } = fakeDb({ wonDuringWait });
+      const wait = vi
+        .spyOn(runners, 'whileTaskRunnersBusy')
+        .mockRejectedValueOnce(new runners.RunnerWaitError());
+      try {
+        await handleCliExecJob(db, base);
+        expect(miningWrites(writes)).toEqual([]);
+        expect(stubs.publishCliExit).not.toHaveBeenCalled();
+        expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+      } finally {
+        wait.mockRestore();
+      }
+    },
+  );
 
   it('does not finalize an already started row on a redelivered wait failure', async () => {
     const { db, writes } = fakeDb({ started: true });

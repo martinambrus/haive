@@ -111,7 +111,12 @@ import {
   insertOwnedRun,
   updateOwnedStep,
 } from './step-ownership.js';
-import { runFinishedCleanly, runIsLive, runNeverAnswered } from './run-wait.js';
+import {
+  runFinishedCleanly,
+  runIsLive,
+  runNeverAnswered,
+  runnerAdmissionFailure,
+} from './run-wait.js';
 import { loadPreviousStepOutput } from './steps/onboarding/_helpers.js';
 import { hasWorkspaceEntry } from './workspace-probe.js';
 import {
@@ -442,8 +447,8 @@ function safeJsonParse(text: string): unknown {
   }
 }
 
-/** Max TRANSIENT (killed / orphaned / timed-out) re-dispatches of an issue's coder
- *  before its failure is treated as an ENVIRONMENT halt. Bounds auto-recovery so an
+/** Max infrastructure retries for each of an issue's coder and reviewer, including
+ *  runner admission failures, before an ENVIRONMENT halt. Bounds auto-recovery so an
  *  issue that keeps killing its runner (e.g. a persistent OOM) can't loop forever. */
 const DAG_MAX_INFRA_RETRIES = 2;
 
@@ -1088,9 +1093,10 @@ async function runLevelMerge(
     // Saved with the merge state below, so a person's later retry_ai keeps the shrink notice.
     if (lastFixerCut) state.lastFixerCut = true;
     const fixerCut = lastFixerCut && truncationRetryable(inv);
+    const blocked = runnerAdmissionFailure(inv);
     if (runNeverAnswered(inv) || fixerCut) {
       // A fixer that never answered, or was cut at the output limit, may have left the merge
-      // half-resolved, so its edits are discarded and it is dispatched again without spending an attempt.
+      // half-resolved. Refund the unused attempt even when admission halts this pass.
       const aborted = await abortMerge(integration.path);
       if (!aborted.ok) unaborted = aborted;
       if (target) {
@@ -1125,6 +1131,7 @@ async function runLevelMerge(
     await saveMergeState(db, m.current.id, level.id, state);
     await clearAiFix(db, m.current.id);
     if (unaborted) return haltUnaborted(m, branch, unaborted);
+    if (blocked) return haltMerge(m, blocked);
     if (target && isProviderRefusal(inv.errorMessage)) {
       return haltConflicts(
         m,
@@ -1819,16 +1826,18 @@ export async function ingestReviewRun(
     if (!ok) await consumeAndResolve((pass) => setResolution(pass, issue, 'failed_unrecoverable'));
     return;
   }
-  const reviewerFailure =
-    recordsFailures(ra.stepDef) && run.role === 'reviewer' && !verdict
-      ? classifyDagIssueFailure(inv)
-      : null;
+  const reviewerFailure = run.role === 'reviewer' && !verdict ? classifyDagIssueFailure(inv) : null;
+  const blocked = runnerAdmissionFailure(inv);
+  // A failed admission produced no verdict, but refunding it would bypass the retry cap.
+  const free = !blocked && runNeverAnswered(inv);
+  const retryInfra =
+    (blocked !== null || reviewerFailure === 'transient') &&
+    (free || issue.reviewInfraRetries < DAG_MAX_INFRA_RETRIES);
   // Preflight only a branch that will dispatch, before consuming the retained run or
   // charging recovery. Missing/blocked required providers must remain hard faults.
   const retryReviewer =
-    (reviewerFailure === 'truncated' && truncationRetryable(inv)) ||
-    (reviewerFailure === 'transient' &&
-      (runNeverAnswered(inv) || issue.reviewInfraRetries < DAG_MAX_INFRA_RETRIES));
+    recordsFailures(ra.stepDef) &&
+    ((reviewerFailure === 'truncated' && truncationRetryable(inv)) || retryInfra);
   const reviewPrompt = retryReviewer
     ? reviewerPrompt(issue, spec, await issueChangeSet(ra, issue))
     : undefined;
@@ -1876,17 +1885,7 @@ export async function ingestReviewRun(
   }
   if (run.role === 'reviewer') {
     if (!verdict) {
-      // A killed/orphaned reviewer never produced a verdict — re-run it (bounded by the
-      // reviewer's OWN transient budget, separate from the coder's), the same crash-resume
-      // the coder path gets, rather than failing the issue on a transient event.
-      const cls = classifyDagIssueFailure({
-        exitCode: inv.exitCode,
-        errorMessage: inv.errorMessage,
-      });
-      // Free when the reviewer never answered (preempted, never started or superseded), as on
-      // the coder path: none of those may spend an infrastructure-recovery budget.
-      const free = runNeverAnswered(inv);
-      if (cls === 'truncated' && truncationRetryable(inv)) {
+      if (reviewerFailure === 'truncated' && truncationRetryable(inv)) {
         await consume();
         const ok = await spawnReviewAgent(
           ra,
@@ -1909,7 +1908,7 @@ export async function ingestReviewRun(
           );
         return;
       }
-      if (cls === 'transient' && (free || issue.reviewInfraRetries < DAG_MAX_INFRA_RETRIES)) {
+      if (retryInfra) {
         await consume();
         await ownedIssueWrite(ra.db, ra.current.id, issue.id, {
           reviewInfraRetries: issue.reviewInfraRetries + (free ? 0 : 1),
@@ -1941,7 +1940,9 @@ export async function ingestReviewRun(
           pass,
           issue,
           'failed_unrecoverable',
-          `reviewer returned no valid reviewer verdict${inv.errorMessage ? `: ${inv.errorMessage}` : ''}`,
+          blocked
+            ? `${DAG_INFRA_EXHAUSTED_MARKER}: ${blocked}`
+            : `reviewer returned no valid reviewer verdict${inv.errorMessage ? `: ${inv.errorMessage}` : ''}`,
         ),
       );
     }
@@ -2304,6 +2305,10 @@ async function checkAuxiliaryEnvironment(
   role: AuxiliaryRole,
   inv: typeof schema.cliInvocations.$inferSelect,
 ) {
+  // These auxiliary slots would be refunded on every unstarted run, preventing
+  // the access worker from ever finding the step idle enough to retry recovery.
+  const blocked = runnerAdmissionFailure(inv);
+  if (blocked && role !== 'reviewer') throw new Error(blocked);
   try {
     assertEscalationEnvironment(inv, ra.stepDef);
   } catch (error) {
@@ -3788,6 +3793,7 @@ export async function resolveDagPhase(
             inv,
             false,
           );
+        const blocked = runnerAdmissionFailure(inv);
         let exhausted: string | null = null;
         // A coder that produced no usable result: was it KILLED (re-dispatch) or a real
         // failure (persist, then halt/escalate)? A killed/orphaned/timed-out coder never
@@ -3798,11 +3804,9 @@ export async function resolveDagPhase(
             exitCode: inv.exitCode,
             errorMessage: inv.errorMessage,
           });
-          // A run Haive preempted, one that never started and one a Retry, Resume or Stop
-          // superseded are no failure of the coder's, so all three re-dispatch for free. Charging
-          // them would let a busy machine drive a healthy issue to DAG_INFRA_EXHAUSTED and halt
-          // the task with a misleading "raise RUNTIME_MEMORY_MB" diagnosis.
-          const free = runNeverAnswered(inv);
+          // Preemption, a lost job or supersession still costs nothing. Only a failed
+          // runner admission spends infrastructure budget without having started.
+          const free = !blocked && runNeverAnswered(inv);
           // A coder SIGKILLed at its own budget needs MORE TIME, not another identical run.
           // Without this it burns every infra retry at the budget that just killed it and its
           // work is abandoned (MEASURED: a coder died at 1892s against a 30m budget, three
@@ -3832,7 +3836,8 @@ export async function resolveDagPhase(
             }
           }
           if (
-            (cls === 'transient' && (free || issue.infraRetries < DAG_MAX_INFRA_RETRIES)) ||
+            ((blocked !== null || cls === 'transient') &&
+              (free || issue.infraRetries < DAG_MAX_INFRA_RETRIES)) ||
             (cls === 'truncated' && truncationRetryable(inv))
           ) {
             // An advisor retry's fix coder has an agent-run row; step (B) would re-send it as a level coder.
@@ -3899,12 +3904,16 @@ export async function resolveDagPhase(
               { issueKey: issue.issueKey, attempt: issue.infraRetries + 1 },
               cls === 'truncated'
                 ? 'dag coder cut off at the output limit — re-dispatching smaller'
-                : 'dag coder killed/orphaned — re-dispatching',
+                : blocked
+                  ? 'dag coder blocked by runner admission — re-dispatching'
+                  : 'dag coder killed/orphaned — re-dispatching',
             );
             continue; // re-dispatched by step (B) on the next loop pass
           }
           if (refused) {
             result.concerns = `${issue.issueKey} coder was refused by the provider. Not retrying: the same prompt is refused again.`;
+          } else if (blocked) {
+            exhausted = `${DAG_INFRA_EXHAUSTED_MARKER}: ${blocked}`;
           } else if (cls === 'transient') {
             // Re-dispatch budget spent: a persistently-killed coder is an environment
             // problem (usually a runner OOM). Stamp the marker the ENVIRONMENT halt reads.
@@ -3946,7 +3955,7 @@ export async function resolveDagPhase(
           // A coder that left no result reported no files; the worktree still holds earlier edits.
           filesModified: result.parsed ? result.filesModified : (issue.filesModified ?? []),
           debtItems: result.debtItems,
-          concerns: result.concerns,
+          concerns: blocked ? null : result.concerns,
           ...(refused ? { errorMessage: inv.errorMessage } : {}),
           ...(exhausted ? { errorMessage: exhausted } : {}),
           similarSites: mergeSimilarSites(issue.similarSites, result.similarSites),

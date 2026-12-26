@@ -112,6 +112,7 @@ import {
   withAppRunnerTurn,
 } from './app-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
+import { withRunnerReplacement, whileTaskRunnersBusy, RunnerWaitError } from './runner-activity.js';
 import { RunnerProbeError } from './runner-probe.js';
 
 const TASK = '00000000-0000-4000-8000-0000000000c1';
@@ -468,4 +469,22 @@ describe('probing the app in the runner', () => {
     expect(strict).toContain('curl -fsS -o /dev/null "http://localhost:3000"');
     expect(any).toContain('curl -sS -o /dev/null "http://localhost:3000"');
   });
+});
+
+it('fences CLI pickup on recovery of a missing app runner without a removal', async () => {
+  const creating = latch();
+  const failed = latch();
+  const boot = withRunnerReplacement(TASK, async () => {
+    await expect(ensure()).rejects.toThrow('cold boot reached');
+    creating.release();
+    await failed.done;
+    return false;
+  });
+  await Promise.race([creating.done, boot]);
+  const run = vi.fn(async () => {});
+  const pickup = whileTaskRunnersBusy(TASK, run);
+  failed.release();
+  await expect(pickup).rejects.toBeInstanceOf(RunnerWaitError);
+  await boot;
+  expect(run).not.toHaveBeenCalled();
 });

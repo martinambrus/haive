@@ -325,6 +325,20 @@ describe('exclusive DDEV lifecycle operations', () => {
     await expect(exclusive).resolves.toBe('removed');
     await expect(later).resolves.toBe('new');
   });
+  it('can stop waiting for the boot turn without cancelling an independent boot', async () => {
+    const boots = new DdevBoots<string>();
+    const finish = Promise.withResolvers<string>();
+    const boot = boots.ensure('task', undefined, () => finish.promise);
+    const stop = new AbortController();
+    const run = vi.fn(async () => true);
+    const admission = boots.exclusive('task', run, stop.signal);
+    stop.abort();
+    await expect(admission).rejects.toBeInstanceOf(DdevBootAbortedError);
+    finish.resolve('ready');
+    await expect(boot).resolves.toBe('ready');
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('allows an explicit rebuild after the warm boot it waited for fails', async () => {
     const boots = new DdevBoots<string>();
     let fail!: (error: Error) => void;

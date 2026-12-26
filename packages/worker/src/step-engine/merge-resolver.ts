@@ -102,7 +102,12 @@ import {
   insertOwnedRun,
   updateOwnedStep,
 } from './step-ownership.js';
-import { runFinishedCleanly, runIsLive, runNeverAnswered } from './run-wait.js';
+import {
+  runFinishedCleanly,
+  runIsLive,
+  runNeverAnswered,
+  runnerAdmissionFailure,
+} from './run-wait.js';
 import { hasWorkspaceEntry } from './workspace-probe.js';
 import {
   isFatalProviderFailure,
@@ -1832,7 +1837,8 @@ async function resolveMergePhaseInMove(
       // Saved with the state below, so a person's later "Retry with AI" keeps the shrink notice.
       if (lastFixerCut) state = { ...state, lastFixerCut: true };
       truncatedOnce = lastFixerCut && !inv.truncationRetry;
-      if ((runNeverAnswered(inv) && !fix) || truncatedOnce) {
+      const blocked = runnerAdmissionFailure(inv);
+      if (!blocked && ((runNeverAnswered(inv) && !fix) || truncatedOnce)) {
         // A fixer that never answered, or was cut at the output limit, may have left the merge
         // half-resolved, so its edits are discarded and it is dispatched again without spending an attempt.
         await consumeMergeRun(db, inv.id);
@@ -1853,14 +1859,15 @@ async function resolveMergePhaseInMove(
         // not recover this run — abort the live merge and fail instead of spending the
         // remaining conflictRetries re-dispatching against a dead provider. "Retry with
         // AI" re-creates the conflict on demand once the provider is back.
-        if (isFatalProviderFailure(inv.errorMessage)) {
+        // A failed runner admission likewise needs the step to release the runtime.
+        if (blocked || isFatalProviderFailure(inv.errorMessage)) {
           await consumeMergeRun(db, inv.id);
           const failedDir = state.mergeDir;
           const aborted = await section(failedDir, () => abortMerge(failedDir));
           const why = inv.errorMessage ?? 'fatal provider error';
           if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, why);
           await settleGivenUp(db, current, params, state);
-          return haltFailed(db, current, params, state, why, 'fatal provider error');
+          return haltFailed(db, current, params, state, why, blocked ?? 'fatal provider error');
         }
         await consumeMergeRun(db, inv.id);
         // A fixer that crashed, timed out or failed on its own may have left a partial edit; a

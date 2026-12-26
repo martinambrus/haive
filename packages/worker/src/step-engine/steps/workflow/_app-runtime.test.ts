@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it, expect } from 'vitest';
@@ -74,5 +74,41 @@ describe('classifyRuntime', () => {
       repoSubpath: `${USER}/${REPO}/.haive/worktrees/feature-x`,
       knownUrl: 'https://worktree-project.ddev.site',
     });
+  });
+  async function ddevTask(config: 'unreadable' | 'link') {
+    root = await mkdtemp(path.join(tmpdir(), 'haive-classify-runtime-'));
+    await mkdir(path.join(root, '.ddev'), { recursive: true });
+    if (config === 'unreadable') {
+      await writeFile(path.join(root, '.ddev/config.yaml'), 'name: project\n');
+      await chmod(path.join(root, '.ddev/config.yaml'), 0o000);
+    } else {
+      await writeFile(path.join(root, 'elsewhere.yaml'), 'name: elsewhere\n');
+      await symlink(path.join(root, 'elsewhere.yaml'), path.join(root, '.ddev/config.yaml'));
+    }
+    const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
+    fake.insert(schema.tasks, { id: TASK, userId: USER, repositoryId: REPO });
+    return (strictConfigRead: boolean) =>
+      classifyRuntime({
+        db: fake.db as unknown as Database,
+        taskId: TASK,
+        repoPath: root,
+        logger: { info() {}, warn() {}, error() {}, debug() {} },
+        strictConfigRead,
+      });
+  }
+
+  // Root reads a mode-000 file, so the EACCES this needs exists only for an unprivileged run.
+  it.skipIf(process.getuid?.() === 0)(
+    'throws on an unreadable DDEV config only when the caller asks for a strict read',
+    async () => {
+      const classify = await ddevTask('unreadable');
+      expect((await classify(false)).mode).not.toBe('ddev');
+      await expect(classify(true)).rejects.toThrow();
+    },
+  );
+
+  it('answers "not DDEV" for a linked config even when strict', async () => {
+    const classify = await ddevTask('link');
+    expect((await classify(true)).mode).not.toBe('ddev');
   });
 });

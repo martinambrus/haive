@@ -23,6 +23,7 @@ import {
   ingestAdvisor,
 } from './dag-executor.js';
 import {
+  CLI_RUNNER_WAIT_HEADLINE,
   OUTPUT_TRUNCATION_HEADLINE,
   PROVIDER_FATAL_HEADLINES,
 } from '../queues/cli-exec/failure-class.js';
@@ -2336,4 +2337,52 @@ for (const role of ['reviewer', 'coder', 'issue_advisor', 'replanner'] as const)
     ]);
     if (role === 'replanner') expect(transaction).toHaveBeenCalledTimes(1); // Atomic decision only.
   });
+}
+
+for (const policy of ['fail-step', 'record-and-continue']) {
+  it.each(['issue_advisor', 'replanner', 'coder'] as const)(
+    `runner admission failure stops %s without free redispatch under ${policy}`,
+    async (role) => {
+      const h = auxiliaryHarness(role);
+      h.stepDef.dagExecute.failurePolicy = policy;
+      await expect(
+        h.fold(
+          auxiliaryFault('blocked', {
+            startedAt: null,
+            exitCode: -1,
+            errorMessage: CLI_RUNNER_WAIT_HEADLINE,
+          }),
+        ),
+      ).rejects.toThrow(CLI_RUNNER_WAIT_HEADLINE);
+      expect(h.enqueued).toEqual([]);
+      expect(h.plan.escalationLog ?? []).toEqual([]);
+    },
+  );
+}
+
+for (const policy of ['fail-step', 'record-and-continue']) {
+  it.each([0, 1, 2])(
+    `reviewer runner wait spends its own infrastructure budget under ${policy} at %i`,
+    async (used) => {
+      const h = auxiliaryHarness('reviewer');
+      h.stepDef.dagExecute.failurePolicy = policy;
+      h.rows[0]!.reviewInfraRetries = used;
+      await h.fold(
+        auxiliaryFault('blocked', {
+          startedAt: null,
+          exitCode: -1,
+          errorMessage: CLI_RUNNER_WAIT_HEADLINE,
+        }),
+      );
+      expect(h.rows[0]!.infraRetries).toBe(0);
+      expect(h.rows[0]!.reviewInfraRetries).toBe(Math.min(used + 1, 2));
+      expect(h.enqueued).toHaveLength(used < 2 ? 1 : 0);
+      if (used === 2)
+        expect(h.rows[0]).toMatchObject({
+          resolution: 'failed_unrecoverable',
+          errorMessage: expect.stringMatching(/^DAG_INFRA_EXHAUSTED: .*runtime/),
+        });
+      else expect(h.rows[0]!.resolution).toBeNull();
+    },
+  );
 }

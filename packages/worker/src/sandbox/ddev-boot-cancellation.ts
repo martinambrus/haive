@@ -20,7 +20,7 @@ type BootEntry<T> =
       promise: Promise<T>;
       subpath: string | symbol | undefined;
     }
-  | { exclusive: true; promise: Promise<ExclusiveOutcome<T>> };
+  | { exclusive: true; promise: Promise<ExclusiveOutcome<unknown>> };
 
 /** A caller at a newer epoch, or for another subpath, waits out the old boot and then gets its own.
  * Successful concurrent ensures still share one runner, as the runtime/VNC paths require. */
@@ -29,16 +29,20 @@ export class DdevBoots<T> {
 
   /** Reserve the same task entry for a destructive lifecycle operation. Unlike an
    * ensure, it must run after an earlier boot, including one that failed warm. */
-  async exclusive(taskId: string, run: () => Promise<T>): Promise<T> {
+  async exclusive<R>(taskId: string, run: () => Promise<R>, signal?: AbortSignal): Promise<R> {
+    if (signal?.aborted) throw new DdevBootAbortedError();
     const entry = this.inFlight.get(taskId);
     if (entry) {
-      await entry.promise.catch(() => {});
-      return this.exclusive(taskId, run);
+      await settledOrAborted(
+        entry.promise.catch(() => {}),
+        signal,
+      );
+      return this.exclusive(taskId, run, signal);
     }
     // Waiters need only the end of this operation. Its refusal/failure belongs to
     // the exclusive caller; a later ensure probes the runner for itself.
     const promise = Promise.resolve()
-      .then(async (): Promise<ExclusiveOutcome<T>> => {
+      .then(async (): Promise<ExclusiveOutcome<R>> => {
         try {
           return { ok: true, value: await run() };
         } catch (error) {

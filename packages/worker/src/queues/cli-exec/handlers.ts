@@ -40,6 +40,7 @@ import {
   CONFIG_RUNTIME_LIMITS_CHANNEL,
   QUEUE_NAMES,
   configService,
+  ddevRunnerName,
   decryptCliLoginCandidate,
   secretsService,
   createRedisConnection,
@@ -153,7 +154,24 @@ import {
   syncRefreshedAuthToUserVolumes,
 } from '../../sandbox/task-auth-volume.js';
 import { prepareLoginVolumes } from '../../sandbox/login-destinations.js';
-import { RunnerWaitError, whileTaskRunnersBusy } from '../../sandbox/runner-activity.js';
+import { owedDatabaseRestore } from '../../repo/database-restore.js';
+import {
+  classifyRuntime,
+  withDdevProgress,
+} from '../../step-engine/steps/workflow/_app-runtime.js';
+import {
+  DdevSnapshotRestoreError,
+  restoreExistingDdevDatabase,
+  withDdevRestoreFence,
+} from '../../sandbox/ddev-runner.js';
+import { requireRunnerPresence } from '../../sandbox/runner-probe.js';
+import { resolveRepoPath } from './app-reach.js';
+import { pollTaskCancellation } from '../../step-engine/task-cancellation.js';
+import {
+  RUNNER_FENCE_WAIT_MS,
+  RunnerWaitError,
+  whileTaskRunnersBusy,
+} from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
 import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
 
@@ -290,7 +308,7 @@ async function readCliInvocation(db: Database, invocationId: string) {
       errorMessage: true,
       tokenUsage: true,
     },
-    with: { task: { columns: { ...taskBudgetColumns, deadAt: true } } },
+    with: { task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } } },
   });
   if (!row) {
     log.warn({ invocationId }, 'cli invocation row missing');
@@ -339,6 +357,13 @@ async function endedForDeadTask(
   return true;
 }
 
+function needsRuntime(payload: CliExecJobPayload, status: string): boolean {
+  return payload.purpose !== 'step_summary' && status !== 'completed' && status !== 'cancelled';
+}
+
+const RESTORE_RETRY = `${CLI_RUNNER_WAIT_HEADLINE} and its database could not be checked. Retry the step when the runtime is ready. If that still fails, Rebuild DDEV restores the saved database and discards later changes.`;
+const RESTORE_REFUSAL = `${CLI_RUNNER_WAIT_HEADLINE} and its database is still owed a restore. Use Rebuild DDEV in the task action menu to restore the saved database and discard later changes, or import a database.`;
+
 async function admitCliExecJob(
   db: Database,
   payload: CliExecJobPayload,
@@ -351,6 +376,8 @@ async function admitCliExecJob(
   // Checked before the fence too, so a dead task never holds a slot through an hour's wait.
   if (await endedForDeadTask(db, before.row)) return;
 
+  // Every run waits out a runner replacement, summaries included (S27): `needsRuntime` gates the
+  // owed-restore check inside, never this fence.
   let entered = false;
   try {
     return await whileTaskRunnersBusy(payload.taskId, () => {
@@ -364,8 +391,90 @@ async function admitCliExecJob(
       db,
       payload,
       err,
-      `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`,
+      (await owedDatabaseRestore(db, payload.taskId)) !== undefined
+        ? RESTORE_RETRY
+        : `${CLI_RUNNER_WAIT_HEADLINE} and did not become ready. Retry the step when the runtime is ready.`,
     );
+  }
+}
+
+// Progress can arrive after the restore finishes. Never overwrite a live or finalized run.
+function unstartedInvocation(invocationId: string) {
+  return and(
+    eq(schema.cliInvocations.id, invocationId),
+    isNull(schema.cliInvocations.startedAt),
+    isNull(schema.cliInvocations.endedAt),
+    isNull(schema.cliInvocations.supersededAt),
+  );
+}
+
+// Boot preserves runtime containers but loses the in-process fence. A CLI can reach the
+// serving app directly, so it cannot rely on its first command to trigger recovery.
+async function restoreBeforeCli(
+  db: Database,
+  { taskId, invocationId }: CliExecJobPayload,
+  epoch: number,
+): Promise<boolean> {
+  const cancellation = pollTaskCancellation(
+    db,
+    taskId,
+    epoch,
+    AbortSignal.timeout(RUNNER_FENCE_WAIT_MS),
+  );
+  const { signal, throwIfCancelled } = cancellation;
+  try {
+    return await withDdevRestoreFence(taskId, signal, async () => {
+      throwIfCancelled();
+      // A previous pickup or ensure may have settled it while we waited for the boot turn.
+      if ((await owedDatabaseRestore(db, taskId)) === undefined) return true;
+      const presence = await requireRunnerPresence(ddevRunnerName(taskId));
+      // Nothing is reachable. The agent can fix a broken config and its first ensure restores.
+      if (presence.state === 'absent' || !presence.running) return true;
+
+      const repoPath = await resolveRepoPath(db, taskId);
+      if (!repoPath) throw new Error('Task repository is unavailable for database recovery');
+      const runtime = await classifyRuntime({
+        db,
+        taskId,
+        repoPath,
+        logger: log,
+        signal,
+        throwIfCancelled,
+        // An unreadable config proves nothing about DDEV: retry rather than admit onto the database.
+        strictConfigRead: true,
+      });
+      throwIfCancelled();
+      if (runtime.mode !== 'ddev' || !runtime.repoSubpath) {
+        log.warn(
+          { taskId, mode: runtime.mode },
+          'CLI pickup cannot restore a task that no longer uses DDEV',
+        );
+        return true;
+      }
+      const { repoSubpath } = runtime;
+      const emitProgress = async (statusMessage: string) => {
+        try {
+          await db
+            .update(schema.cliInvocations)
+            .set({ statusMessage })
+            .where(unstartedInvocation(invocationId));
+        } catch (err) {
+          log.warn({ err, invocationId }, 'failed to update database restore progress');
+        }
+      };
+      const result = await withDdevProgress({ emitProgress }, 'Restoring the DDEV database…', () =>
+        restoreExistingDdevDatabase(taskId, repoSubpath, signal),
+      );
+      throwIfCancelled();
+      if (result === 'workspace-mismatch') {
+        log.warn({ taskId }, 'CLI pickup cannot restore a DDEV runner for another workspace');
+        return true;
+      }
+      // Never overwrite later work. Tables leave the event outstanding.
+      return (await owedDatabaseRestore(db, taskId)) === undefined;
+    });
+  } finally {
+    cancellation.dispose();
   }
 }
 
@@ -385,6 +494,40 @@ async function runCliExecJob(
 
   // This common entry also covers token-less direct callers and every execution kind.
   await enforceTaskBudgetGate(db, payload.taskId, payload.invocationId, row.task, budgetJob);
+
+  if (
+    needsRuntime(payload, row.task.status) &&
+    (await owedDatabaseRestore(db, payload.taskId)) !== undefined
+  ) {
+    const ready = await restoreBeforeCli(db, payload, row.task.orchestrationEpoch).catch(
+      (err: unknown) => {
+        log.warn({ err, taskId: payload.taskId }, 'database recovery before CLI execution failed');
+        // A probe or wait that threw established nothing about the database.
+        return err instanceof DdevSnapshotRestoreError ? false : undefined;
+      },
+    );
+    // A restore can outlast the step or task that requested it.
+    const after = await readCliInvocation(db, payload.invocationId);
+    if (!after?.row) return after?.outcome;
+    if (await endedForDeadTask(db, after.row)) return;
+    if (
+      !ready ||
+      after.row.task.status === 'cancelled' ||
+      after.row.task.orchestrationEpoch > row.task.orchestrationEpoch
+    ) {
+      const failure = new RunnerWaitError(ready === false ? RESTORE_REFUSAL : RESTORE_RETRY);
+      // A redelivery cannot finalize a run another pickup already owns.
+      if (row.startedAt || after.row.startedAt) throw failure;
+      return recordCliFailure(db, payload, failure, failure.message);
+    }
+    await enforceTaskBudgetGate(
+      db,
+      payload.taskId,
+      payload.invocationId,
+      after.row.task,
+      budgetJob,
+    );
+  }
 
   // Decided with the prompt at dispatch, recorded when the run starts: a job that never starts was
   // given nothing.
@@ -694,14 +837,7 @@ async function recordCliFailure(
       // Stop, Retry or another pickup may have won while we waited. Only the winner
       // may close the stream, fail the mining row and resume the step.
       const [ended] = await failure
-        .where(
-          and(
-            byId,
-            isNull(schema.cliInvocations.startedAt),
-            isNull(schema.cliInvocations.endedAt),
-            isNull(schema.cliInvocations.supersededAt),
-          ),
-        )
+        .where(unstartedInvocation(invocationId))
         .returning({ id: schema.cliInvocations.id });
       if (!ended) return false;
     }

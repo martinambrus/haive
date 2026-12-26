@@ -43,6 +43,12 @@ import { noteSavedCliSkip } from './saved-cli-skip.js';
 import type { DispatchPlan } from '../orchestrator/dispatcher.js';
 
 export const MAX_CLAIM_REVISIT_RETRIES = 2;
+
+/** The revisit journal charges every replacement, even a run refused before start. */
+export function nextRevisitRetry(used = 0, limit = MAX_CLAIM_REVISIT_RETRIES): number | null {
+  return used >= limit ? null : used + 1;
+}
+
 /** Admitting adjusted paths gates the unit, so it outwaits an ordinary claim write. */
 const CLAIM_ADMISSION_LOCK_MS = 5_000;
 const promptHash = (prompt: string) => createHash('sha256').update(prompt).digest('hex');
@@ -748,8 +754,8 @@ export async function advanceClaimContinuation(
             !runFinishedCleanly(invocation) ||
             !invocation.rawOutput?.trim()))
       ) {
-        const retries = state.revisit.retries ?? 0;
-        if (retries >= (seams.revisitRetryLimit ?? MAX_CLAIM_REVISIT_RETRIES))
+        const retries = nextRevisitRetry(state.revisit.retries, seams.revisitRetryLimit);
+        if (retries === null)
           return hold(
             'The release revisit infrastructure retry limit was reached; retaining the hold. Retry after restoring the provider.',
             state.revisit.invocationId ?? undefined,
@@ -763,7 +769,7 @@ export async function advanceClaimContinuation(
               enqueued: false,
               decision: null,
               failure: null,
-              retries: retries + 1,
+              retries,
             },
           },
           async (tx) => {

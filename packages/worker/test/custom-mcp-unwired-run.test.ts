@@ -91,6 +91,7 @@ function fakeDb(customSteps: unknown) {
   let ended = false;
   const handle = (): unknown => ({
     query: {
+      taskEvents: { findFirst: async () => undefined },
       cliInvocations: {
         findFirst: async () => ({
           id: payload.invocationId,
