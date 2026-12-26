@@ -1782,6 +1782,12 @@ status: open · filed: 2026-12-26T04:39Z by TASKS_01@DESKTOP-IUBG9OP · found: T
 1. `packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts` ~:933: on the app runner in mcp mode gate 2 opens `boot.appUrl`, not the page 08a tested (the DDEV branch keeps the tested page). Not a one-line fix: the address 08a recorded can be a host-side port the runner's own browser cannot reach, so the page path has to be kept and the address taken from the runner.
 2. `packages/worker/src/step-engine/steps/workflow/08d-adversarial-qa.ts` ~:970: `appUrl` comes from the browser check result or the app boot output; on a DDEV task in interactive mode neither exists, so it is null and the adversary prompts leave out the "not logged in" lines.
 
+### T977 · FNF[ci-flakes] · A git fixture copied right after a commit races git's detached maintenance
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T05:03Z · last: 2026-12-26T05:03Z · (fixing) · was: open 2026-12-26 · kind: fix (tests and CI) · found: PR 1755 CI (worker 1/2, `git-nested-repositories.test.ts` > with a .gitmodules that is a link > merge, ENOENT on `oracle/.git/objects`), TASKS_02 · priority: P3
+
+NEW with T951's test (#1743) and present in 20 more test files. Git 2.47 and later run `git maintenance run --auto --detach` after a commit, and the detached process holds a lock file in `.git/objects`. MEASURED in the worker image (git 2.56.1, CI's version): a lock file was there right after the commit in 28 of 40 commits, and in 0 of 40 with `gc.auto=0` or `maintenance.auto=false`. A recursive copy made then fails when the lock vanishes. Fix: the fixture repositories turn maintenance off, CI sets both keys globally for its test jobs, and `testing.md` says so.
+
 ### T975 · bug · In interactive mode, gate 2 opens the recorded app address, not the one typed at browser setup
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-26T04:34Z (IN REVIEW as PR #1753 since 2026-12-26T04:39Z: interactive and direct mode take the setup output's address on the DDEV and app runner; controls red on the unfixed source re-run by the session, 28/28 fixed, 277 gate 2 tests; leftovers T976) · filed: 2026-12-26T04:08Z by TASKS_02@ACTIVIT21 · kind: fix · found: T954 driver (TASKS_02), code read · priority: P3
