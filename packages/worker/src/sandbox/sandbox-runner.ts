@@ -1,4 +1,8 @@
-import { mirrorCodexCredentials, refreshCodexCredentials } from './codex-credentials.js';
+import {
+  codexCreated,
+  mirrorCodexCredentials,
+  refreshCodexCredentials,
+} from './codex-credentials.js';
 import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
@@ -495,7 +499,7 @@ export async function runInSandbox(
     // Check each actual start, after slow setup and before the final cancellation poll.
     for (const mount of options.extraMounts ?? []) {
       if (mount.codexSharedCredentials && mount.privateCopy) {
-        codexClaim = randomUUID();
+        codexClaim = mount.codexLogin?.invocationId ?? options.invocationId ?? randomUUID();
         await refreshCodexCredentials(
           mount.source,
           runner,
@@ -591,7 +595,14 @@ export async function runInSandbox(
       stdinInitial: spec.stdinInitial,
       stdinPrompt: spec.stdinPrompt,
       onStdinWritable: spec.onStdinWritable,
-      guardCreate: spec.createFence,
+      guardCreate:
+        codexClaim && spec.createFence
+          ? async (create) => {
+              const created = await spec.createFence!(create);
+              if (created?.exitCode === 0) codexCreated(codexClaim!);
+              return created;
+            }
+          : spec.createFence,
     });
     if (resources && result.cleanup) {
       await runOwnedHook(() => resources.containers.cleaned(result.cleanup!));
@@ -615,6 +626,8 @@ export async function runInSandbox(
             await mirrorCodexCredentials(mount.source, docker, codexClaim, mount.codexLogin);
         } catch (err) {
           log.warn({ err, volume: mount.source }, 'failed to inspect Codex volume before mirror');
+        } finally {
+          if (codexClaim) codexCreated(codexClaim);
         }
       }
     }

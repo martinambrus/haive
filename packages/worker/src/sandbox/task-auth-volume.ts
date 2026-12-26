@@ -1,6 +1,8 @@
 import {
   CODEX_LOCK_WAIT_MS,
   credentialMounts,
+  codexHelperLabels,
+  liveCodexClaims,
   type CodexLogin,
   type CodexScope,
   CODEX_LOGIN_BUSY,
@@ -527,7 +529,7 @@ export function ensureTaskAuthVolumes(
         // the auth lock: building the image can take minutes.
         await ensureSandboxCoreImage(HELPER_IMAGE, runner);
         if (!grok) {
-          await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db);
+          await ensureTaskAuthVolumesUnlocked(ctx, taskId, runner, false, db, invocationId);
           holdCopy(cohort.ids, taskKey, ctx.destinations);
           return;
         }
@@ -823,6 +825,7 @@ async function ensureTaskAuthVolumesUnlocked(
   runner: DockerRunner,
   preserveGrokCopy = false,
   db?: Database,
+  invocationId?: string,
 ): Promise<void> {
   const meta = getCliProviderMetadata(ctx.providerName);
   for (let idx = 0; idx < meta.authConfigPaths.length; idx += 1) {
@@ -961,7 +964,12 @@ async function ensureTaskAuthVolumesUnlocked(
         }
       }
       if (readiness === 'ready') {
-        if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+        if (ctx.providerName === 'codex')
+          await ensureCodexCredentials(
+            taskVol,
+            runner,
+            invocationId ? { taskId, invocationId } : undefined,
+          );
         continue;
       }
       if (readiness === 'source_moved') {
@@ -1001,7 +1009,12 @@ async function ensureTaskAuthVolumesUnlocked(
             preserveGrokCopy,
           )
         ) {
-          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+          if (ctx.providerName === 'codex')
+            await ensureCodexCredentials(
+              taskVol,
+              runner,
+              invocationId ? { taskId, invocationId } : undefined,
+            );
           continue;
         }
         removed = await removeVolumeWithRetry(taskVol, runner);
@@ -1026,7 +1039,12 @@ async function ensureTaskAuthVolumesUnlocked(
             'auth source moved but the volume is held by a running invocation; ' +
               'continuing on the existing copy and refreshing at the next dispatch',
           );
-          if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+          if (ctx.providerName === 'codex')
+            await ensureCodexCredentials(
+              taskVol,
+              runner,
+              invocationId ? { taskId, invocationId } : undefined,
+            );
           continue;
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
@@ -1047,7 +1065,7 @@ async function ensureTaskAuthVolumesUnlocked(
         : undefined;
     try {
       if (release) ({ userHasData } = await readSource());
-      await makeTaskCopy(ctx, taskId, runner, idx, userHasData);
+      await makeTaskCopy(ctx, taskId, runner, idx, userHasData, invocationId);
     } finally {
       await release?.();
     }
@@ -1061,6 +1079,7 @@ async function makeTaskCopy(
   runner: DockerRunner,
   idx: number,
   userHasData: boolean,
+  invocationId?: string,
 ): Promise<void> {
   const userVol = userVolumeForCtx(ctx, idx);
   const taskVol = cliAuthTaskVolumeName(taskId, ctx.providerName, idx);
@@ -1147,6 +1166,10 @@ async function makeTaskCopy(
   const result = await runner.run({
     image: HELPER_IMAGE,
     cmd: ['bash', '-c', copyScript],
+    labels:
+      ctx.providerName === 'codex' && invocationId
+        ? codexHelperLabels({ taskId, invocationId })
+        : undefined,
     mounts,
     entrypoint: '',
     user: 'root',
@@ -1163,7 +1186,12 @@ async function makeTaskCopy(
     );
   }
 
-  if (ctx.providerName === 'codex') await ensureCodexCredentials(taskVol, runner);
+  if (ctx.providerName === 'codex')
+    await ensureCodexCredentials(
+      taskVol,
+      runner,
+      invocationId ? { taskId, invocationId } : undefined,
+    );
   log.info({ taskVol, userVol, userHasData }, 'task auth volume ready');
 }
 
@@ -1875,6 +1903,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
       image,
       cmd: ['sh', '-c', codex ? lockedCodexMcpScript(home, script, scope) : script],
       mounts: credentialMounts(taskVol, home, scope),
+      labels: codexHelperLabels(login),
       entrypoint: '',
       user: 'root',
       timeoutMs: HELPER_TIMEOUT_MS + (codex ? CODEX_LOCK_WAIT_MS : 0),
@@ -2213,8 +2242,30 @@ export function codexLoginForRun(
           if (!coversDestinations(copy, source) || !coversDestinations(source, copy))
             throw new CliAuthRetryableError('cli_auth_probe_unknown');
         }
+        // Take the liveness snapshot under the same advisory lock as the
+        // claim. A competing start cannot insert a newer marker in between.
+        const active =
+          mode === 'mirror'
+            ? undefined
+            : await liveCodexClaims(
+                await db.query.cliInvocations.findMany({
+                  columns: { id: true, endedAt: true, supersededAt: true },
+                  where: and(
+                    isNotNull(schema.cliInvocations.startedAt),
+                    isNull(schema.cliInvocations.endedAt),
+                    isNull(schema.cliInvocations.supersededAt),
+                    inArray(
+                      schema.cliInvocations.taskId,
+                      db
+                        .select({ id: schema.tasks.id })
+                        .from(schema.tasks)
+                        .where(eq(schema.tasks.userId, provider.userId)),
+                    ),
+                  ),
+                }),
+              );
         await release.assertHeld();
-        return await run({ volume });
+        return await run({ volume, active });
       } finally {
         await release();
       }

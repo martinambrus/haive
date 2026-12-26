@@ -77,7 +77,7 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
     const gate: credentials.CodexLogin = {
       taskId,
       invocationId,
-      withLock: async (run) => run({ volume: 'permanent' }),
+      withLock: async (run) => run({ volume: 'permanent', active: [...active] }),
     };
     const mounts = resolveTaskAuthMounts('codex', taskId);
     mounts[0]!.codexLogin = gate;
@@ -204,6 +204,7 @@ it('S verifies the current provider and both labels under the same advisory lock
   const volume = cliAuthScope(provider);
   let source = volume;
   const db = {
+    select: () => ({ from: () => ({ where: () => [] }) }),
     selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
     query: {
       cliProviders: { findFirst: async () => provider },
@@ -234,3 +235,46 @@ it('S verifies the current provider and both labels under the same advisory lock
     lock.mockRestore();
   }
 });
+it('D2 replaces its own orphan and labels every helper', async () => {
+  const f = fixture(),
+    a = f.task();
+  f.active.add(a.invocationId);
+  writeFileSync(
+    join(f.login, '.haive-codex-run-' + a.invocationId + '-' + (Date.now() + 999999)),
+    '',
+  );
+  await a.dispatch(async () => {
+    expect(f.markers()).toHaveLength(1);
+    expect(f.markers()[0]).toContain(a.invocationId);
+    return true;
+  });
+  expect(f.markers()).toEqual([]);
+  for (const c of f.calls.filter((c) => c.user === 'root'))
+    expect(c.labels).toMatchObject({
+      'haive.task.id': a.taskId,
+      'haive.invocation.id': a.invocationId,
+    });
+});
+it.each(['ended', 'superseded', 'gone', 'unknown'] as const)(
+  'D2 checks %s holder against the ledger and container',
+  async (state) => {
+    const id = randomUUID();
+    const row = {
+      id,
+      endedAt: state === 'ended' ? new Date() : null,
+      supersededAt: state === 'superseded' ? new Date() : null,
+    };
+    const active = await credentials.liveCodexClaims([row], async () =>
+      state === 'unknown' ? null : state === 'gone' ? [] : ['container'],
+    );
+    expect(active).toEqual(state === 'unknown' ? [id] : []);
+    const f = fixture(),
+      a = f.task();
+    writeFileSync(join(f.login, '.haive-codex-run-' + id + '-' + (Date.now() + 999999)), '');
+    active.forEach((s) => f.active.add(s));
+    if (state === 'unknown')
+      await expect(a.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    else await a.dispatch();
+    expect(f.markers()).toHaveLength(active.length);
+  },
+);

@@ -7,6 +7,7 @@ import {
   type DockerVolumeMount,
 } from './docker-runner.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
+import { listSandboxesForInvocation } from './sandbox-kill.js';
 import { shellQuote } from './shell-quote.js';
 
 const log = logger.child({ module: 'codex-credentials' });
@@ -20,6 +21,7 @@ export const CODEX_LOCK_WAIT_MS = 5 * 60_000;
 const LOGIN = '/root/haive-login';
 export interface CodexScope {
   volume: string;
+  active?: readonly string[];
 }
 export interface CodexLogin {
   taskId: string;
@@ -28,6 +30,36 @@ export interface CodexLogin {
     run: (scope?: CodexScope) => Promise<T>,
     mode: 'check' | 'refresh' | 'mirror' | 'mcp',
   ): Promise<T>;
+}
+
+type Owner = Pick<CodexLogin, 'taskId' | 'invocationId'>;
+export function codexHelperLabels(owner?: Owner) {
+  return owner
+    ? { 'haive.task.id': owner.taskId, 'haive.invocation.id': owner.invocationId }
+    : undefined;
+}
+
+// The singleton worker has admitted the run but Docker cannot list it until
+// create returns. A crash clears this bridge, never the durable claim.
+const launching = new Set<string>();
+export function codexCreated(id: string) {
+  launching.delete(id);
+}
+
+export async function liveCodexClaims(
+  rows: readonly { id: string; endedAt: Date | null; supersededAt: Date | null }[],
+  list = listSandboxesForInvocation,
+): Promise<string[]> {
+  const live = await Promise.all(
+    rows.map(async (row) => {
+      if (row.endedAt || row.supersededAt) return [];
+      if (launching.has(row.id)) return [row.id];
+      // An unavailable daemon is not proof of death. The deadline still applies.
+      const containers = await list(row.id);
+      return containers?.length === 0 ? [] : [row.id];
+    }),
+  );
+  return live.flat();
 }
 
 export function credentialMounts(
@@ -172,6 +204,7 @@ function credentialDecision(
   timeoutMs: number,
   claim = '',
   command = 'codex',
+  scope?: CodexScope,
 ): string {
   return `
 regular_or_absent "$cred/auth.json" || exit 91
@@ -182,6 +215,7 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const [cred, root, claim, budget] = process.argv.slice(2);
 const checkOnly = ${checkOnly};
+const live = ${JSON.stringify(scope?.active ?? null)};
 const lifetime = Number(budget) + ${LAUNCH_ALLOWANCE_MS};
 const file = cred + '/auth.json';
 const dueMs = 60_000;
@@ -203,17 +237,18 @@ function expiry() {
   } finally { fs.closeSync(fd); }
 }
 
-// The agent sees the root read-only. A worker death may lose the mirror,
+// A worker death may lose the mirror,
 // so put the deadline in the name and never read the marker's contents.
 function hasActiveRun() {
   let active = false;
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const name = entry.name;
-    const match = /^[.]haive-codex-run-[a-f0-9-]{36}-([0-9]+)$/.exec(name);
+    const match = /^[.]haive-codex-run-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
     if (!match) continue;
-    const deadline = Number(match[1]);
-    if (Number.isSafeInteger(deadline) && deadline > Date.now()) active = true;
+    const deadline = Number(match[2]);
+    if (match[1] !== claim && (!live || live.includes(match[1])) &&
+        Number.isSafeInteger(deadline) && deadline > Date.now()) active = true;
     else fs.unlinkSync(root + '/' + name);
   }
   return active;
@@ -323,7 +358,7 @@ ${mirror}
     'exec 2>/dev/null\n' +
     lock +
     (scope && mode !== 'check' ? reconcile : '') +
-    credentialDecision(mode === 'check', timeoutMs, claim, command) +
+    credentialDecision(mode === 'check', timeoutMs, claim, command, scope) +
     `printf '%s' "$verdict"\n`;
   if (mode === 'check') return decision;
   return (
@@ -362,6 +397,7 @@ export async function codexLoginBusy(
       user: 'root',
       network: 'none',
       pull: 'never',
+      labels: codexHelperLabels(login),
       cmd: ['sh', '-c', codexCredentialScript('check', '/auth', timeoutMs, '', undefined, scope)],
       mounts: [{ source, target: '/auth', readOnly: false }],
       timeoutMs: CODEX_LOCK_WAIT_MS,
@@ -402,7 +438,7 @@ verdict=skip
 for marker in "$login"/.haive-codex-run-*; do
   [ ! -L "$marker" ] && [ -f "$marker" ] || continue
   {
-    ${credentialDecision(true, 0)}
+    ${credentialDecision(true, 0, '', 'codex', scope)}
   } 2>/dev/null
   break
 done
@@ -444,6 +480,7 @@ export async function refreshCodexCredentials(
     const result = await runner
       .run({
         ...runtime,
+        labels: codexHelperLabels(login),
         env: { HAIVE_CODEX_ENV: JSON.stringify(env ?? {}) },
         privateEnvNames: ['HAIVE_CODEX_ENV'],
         entrypoint: '',
@@ -466,15 +503,21 @@ export async function refreshCodexCredentials(
       );
       throw new Error('Codex credential refresh failed');
     }
+    if (login) launching.add(claim);
   };
   return login ? login.withLock(refresh, 'refresh') : refresh();
 }
 
-export async function ensureCodexCredentials(volume: string, runner: DockerRunner): Promise<void> {
+export async function ensureCodexCredentials(
+  volume: string,
+  runner: DockerRunner,
+  owner?: Owner,
+): Promise<void> {
   const result = await runner.run({
     image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
     entrypoint: '',
     user: 'root',
+    labels: codexHelperLabels(owner),
     cmd: ['sh', '-c', codexCredentialScript('ensure')],
     mounts: [{ source: volume, target: '/auth', readOnly: false }],
     timeoutMs: CODEX_LOCK_WAIT_MS + 30_000,
@@ -503,6 +546,7 @@ export async function mirrorCodexCredentials(
     const run = (scope?: CodexScope) =>
       runner.run({
         image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+        labels: codexHelperLabels(login),
         entrypoint: '',
         user: 'root',
         cmd: [

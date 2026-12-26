@@ -50,7 +50,7 @@ vi.mock('../../redis.js', async (importOriginal) => ({
 vi.mock('../../db.js', () => ({
   getDb: () => ({
     query: {
-      cliInvocations: { findFirst: findInvocation },
+      cliInvocations: { findFirst: findInvocation, findMany: async () => [] },
       tasks: { findFirst: async () => undefined },
     },
     update: (...args: unknown[]) => {
