@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -168,6 +169,23 @@ describe('a database that came back empty from an interrupted replacement', () =
 });
 
 describe('a restore the database is still owed', () => {
+  it('scrubs restore diagnostics before choosing the tail', async () => {
+    const secret = randomBytes(16).toString('hex');
+    run.mockImplementation(async (_bin, args) => {
+      if (args.at(-1).includes('snapshot restore'))
+        throw Object.assign(new Error('failed'), {
+          code: 1,
+          stderr: 'password=' + secret + '\nCannot open /private/file.sql\nDisk full',
+        });
+      return { stdout: config('omit_containers: []\n'), stderr: '' };
+    });
+    const err = await restoreLatestSnapshot(handle, 'task', 'saved').catch((e: Error) => e);
+    expect(err).toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(String(err)).toContain('Disk full');
+    expect(String(err)).not.toContain('/private/');
+    expect(String(err)).not.toContain(secret);
+  });
+
   it('records the snapshot it could not restore, and settles it once one restores', async () => {
     let failing = true;
     database(() => failing);

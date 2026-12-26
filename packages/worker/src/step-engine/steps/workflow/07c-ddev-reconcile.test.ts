@@ -47,7 +47,10 @@ vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
 
 import { appliedBaselineOf, classifyDrift, ddevReconcileStep } from './07c-ddev-reconcile.js';
 import { AdvisedStepError } from '../../step-definition.js';
-import { parseDdevProjectListForApproot } from '../../../sandbox/ddev-runner.js';
+import {
+  DdevSnapshotRestoreError,
+  parseDdevProjectListForApproot,
+} from '../../../sandbox/ddev-runner.js';
 import { parseDdevConfig, renderDdevConfig, type DdevConfigFields } from '../_ddev-config.js';
 import type { DdevBaseline } from './01c-ddev-env.js';
 
@@ -788,6 +791,18 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     });
     expect(m.explicitlyOmitsDatabase).toHaveBeenCalledWith({ container: 'c', projectDir: '/r' });
     expect(m.ddevRestart).toHaveBeenCalledOnce();
+  });
+
+  it('excludes restore errors thrown by ensure from the fix loop', async () => {
+    await writeConfig('10.4');
+    const hook = "Task failed: Exec command 'setup' in container/service 'db': exit status 1";
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevSnapshotRestoreError(hook));
+    const error = await ddevReconcileStep.apply(ctx, {} as never).catch((err: Error) => err);
+    if (!(error instanceof Error)) throw new Error('Expected restore to fail');
+    expect(error.message).toContain(hook);
+    expect((ddevReconcileStep.fixLoopOnError as (message: string) => boolean)(error.message)).toBe(
+      false,
+    );
   });
 
   it('shows a rename restore hook failure without routing it back to implementation', async () => {

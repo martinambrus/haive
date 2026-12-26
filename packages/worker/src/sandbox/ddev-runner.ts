@@ -3238,7 +3238,7 @@ async function restoreDatabaseSnapshot(
     if (restored.exitCode === 75) throw ddevLifecycleBusyError();
     if (restored.exitCode !== 0) {
       throw new DdevSnapshotRestoreError(
-        `DDEV database snapshot ${snapshot} could not be restored: ${restored.output.slice(-1500)}`,
+        `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
       );
     }
     await settleDatabaseRestore(db, taskId);

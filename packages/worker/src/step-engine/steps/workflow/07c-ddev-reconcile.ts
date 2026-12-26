@@ -1,5 +1,6 @@
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
@@ -20,6 +21,7 @@ import type { DdevBaseline, DdevEnvApply } from './01c-ddev-env.js';
 import {
   buildDdevVersionProbe,
   runnerExec,
+  DdevSnapshotRestoreError,
   ddevRestart,
   ddevSnapshot,
   ddevSnapshotWritten,
@@ -51,7 +53,7 @@ import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js'
 
 // The fix-loop predicate receives only the message. Keep this marker ahead of
 // project names, restore output and logs, any of which may look like a hook failure.
-const RENAME_RESTORE_PREFIX = 'Database restore incomplete. ';
+const RESTORE_PREFIX = 'Database restore incomplete. ';
 
 type DriftKind = 'none' | 'restart' | 'db-migrate' | 'unsupported';
 
@@ -354,7 +356,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
   // These are code defects found late, which is exactly what the fix loop is for: hand the log
   // back to the implementer, capped by max_fix_rounds.
   fixLoopOnError: (message) =>
-    !message.startsWith(RENAME_RESTORE_PREFIX) && isDdevAgentFixableFailure(message),
+    !message.startsWith(RESTORE_PREFIX) && isDdevAgentFixableFailure(message),
 
   async shouldRun(ctx: StepContext): Promise<boolean> {
     const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01c-ddev-env');
@@ -465,7 +467,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
     // still up (preserving the imported DB), else re-boots the runner + `ddev start`
     // on the current .ddev/config.yaml. For the restart path that fresh start already
     // applies the new config, so the `ddevRestart` below becomes an idempotent re-apply.
-    const handle = await ensureDdevWithProgress(ctx, repoSubpath);
+    const handle = await ensureDdevWithProgress(ctx, repoSubpath).catch((err: unknown) => {
+      if (err instanceof DdevSnapshotRestoreError)
+        throw new Error(RESTORE_PREFIX + safeErrorMessage(err));
+      throw err;
+    });
     // Retry can find the new name already registered even when ensure could
     // not restore its database. A restart would hide that failure.
     const owed = await owedDatabaseRestore(ctx.db, ctx.taskId);
@@ -674,7 +680,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           `ddev rename ${registeredName} → ${configName} failed`,
           renamed.output,
         );
-        throw new Error(renamed.restoreFailed ? RENAME_RESTORE_PREFIX + message : message);
+        throw new Error(renamed.restoreFailed ? RESTORE_PREFIX + message : message);
       }
       return {
         action: 'restart',
