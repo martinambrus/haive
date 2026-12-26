@@ -73,7 +73,10 @@ export async function fetchOrigin(
       Object.assign(env, helper.env);
       argv.push(...helper.argv);
     } catch (err) {
-      return { ok: false, error: `credential load failed: ${(err as Error).message}` };
+      return {
+        ok: false,
+        error: `credential load failed: ${landing ? safeErrorMessage(err) : (err as Error).message}`,
+      };
     }
   }
   argv.push('fetch');
@@ -111,7 +114,13 @@ export async function fetchOrigin(
         : undefined,
     );
   } catch (err) {
-    if (!(err instanceof OriginUrlError)) throw err;
+    if (!(err instanceof OriginUrlError)) {
+      // Only this scope knows the bound secret. Preserve typed control-flow
+      // errors when the transport did not echo it.
+      if (landing && secret && safeErrorMessage(err).includes(secret))
+        throw new Error(scrubSecret(safeErrorMessage(err), secret));
+      throw err;
+    }
     if (!landing) ctx.logger.warn({ err: err.message }, 'base sync skipped: origin refused');
     return { ok: false, error: err.message };
   }
@@ -349,6 +358,16 @@ export async function fastForwardBase(
       if (headMoved)
         throw new Error(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
+        );
+      if (landing && !res.unmoved)
+        ctx.logger.warn(
+          {
+            repositoryId,
+            stderr: scrubSecret(res.stderr || res.stdout, null)
+              .trim()
+              .slice(0, 500),
+          },
+          'claim landing fast-forward refused, retaining hold',
         );
       if (!landing)
         ctx.logger.warn(

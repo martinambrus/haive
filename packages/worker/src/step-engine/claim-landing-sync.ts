@@ -124,7 +124,10 @@ export async function syncClaimLanding(
     });
     ctx.throwIfCancelled();
     if (!fetched.ok) {
-      ctx.logger.warn({ repositoryId }, 'claim landing fetch failed, retaining hold');
+      ctx.logger.warn(
+        { repositoryId, err: scrubSecret(fetched.error ?? '', null).slice(0, 500) },
+        'claim landing fetch failed, retaining hold',
+      );
       return 'Fetching the base from origin failed.';
     }
     const tip = fetched.tip;
@@ -204,7 +207,10 @@ export async function syncClaimLanding(
     if (err instanceof CheckoutUnavailableError || err instanceof RootClaimBusyError)
       attempt.reason = 'The checkout is busy or unavailable.';
     else {
-      ctx.logger.warn({ repositoryId }, 'claim landing sync failed, retaining hold');
+      ctx.logger.warn(
+        { repositoryId, err: scrubSecret(safeErrorMessage(err), null).slice(0, 500) },
+        'claim landing sync failed, retaining hold',
+      );
       attempt.reason = 'The base could not be synchronized with origin.';
     }
   } finally {

@@ -1,3 +1,4 @@
+import * as gitPush from '../src/repo/git-push.js';
 import * as merge from '../src/step-engine/git-merge.js';
 import * as projections from '../src/project-state/set-aside.js';
 import { expect, it, vi } from 'vitest';
@@ -94,5 +95,38 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
     expect(handBack).toHaveBeenLastCalledWith(f.repoPath, f.base, true);
     expect(sync).toHaveBeenCalledTimes(2);
     expect(f.fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(['fetch', 'exception', 'merge'])(
+  'logs a scrubbed %s diagnosis only in the worker',
+  async (failure) => {
+    const f = await fixture();
+    const cause = 'fixture diagnosis https://alice:private@example.invalid/repo?token=hidden';
+    if (failure === 'merge') {
+      const run = gitExec.gitRun;
+      vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
+        args[1].includes('--ff-only') ? { code: 1, stdout: '', stderr: cause } : run(...args),
+      );
+    } else {
+      f.fake.patch(schema.repositories, f.repositoryId, {
+        credentialsSecretId: crypto.randomUUID(),
+      });
+      vi.spyOn(gitPush, 'buildCredentialHelper').mockResolvedValue({
+        argv: [],
+        env: {},
+        secret: 'bound-secret',
+      });
+      if (failure === 'fetch')
+        f.fetch.mockResolvedValueOnce({ code: 128, stdout: '', stderr: cause + ' bound-secret' });
+      else f.fetch.mockRejectedValueOnce(new Error(cause + ' bound-secret'));
+    }
+    const result = await f.poll();
+    expect(result.status).toBe('held');
+    expect(result.reason).not.toContain('fixture diagnosis');
+    expect(f.warn).toHaveBeenCalledTimes(1);
+    const logs = JSON.stringify(f.warn.mock.calls);
+    expect(logs).toContain('fixture diagnosis');
+    expect(logs).not.toMatch(/alice|private|hidden|bound-secret/);
   },
 );
