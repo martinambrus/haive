@@ -494,7 +494,7 @@ export async function runInSandbox(
     // Check after slow setup and before the final cancellation poll. Sequential
     // steps share their first admission through synthesis.
     for (const mount of options.extraMounts ?? []) {
-      if (mount.codexSharedCredentials && mount.privateCopy) {
+      if (mount.codexSharedCredentials && mount.privateCopy && !mount.codexLogin?.apiKey) {
         const claim = mount.codexLogin?.invocationId ?? options.invocationId ?? randomUUID();
         const sequence = mount.codexLogin?.sequence;
         if (sequence?.runner) {

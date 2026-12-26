@@ -532,3 +532,23 @@ it('R2.1 refuses a second launch until the owed mirror succeeds', async () => {
   await b.dispatch();
   expect(b.starts).toEqual([true]);
 });
+it('R2.2 uses a gateway key with an existing unlabelled key volume without login work', async () => {
+  const f = guarded('api_key'),
+    a = f.task();
+  expect(
+    await credentials.codexLoginBusy(
+      a.mounts[0]!.source,
+      900000,
+      a.docker,
+      a.mounts[0]!.codexLogin,
+    ),
+  ).toBe(false);
+  await a.mcp();
+  await a.dispatch();
+  expect(a.starts).toHaveLength(1);
+  expect(f.acquire).not.toHaveBeenCalled();
+  expect(f.calls.filter((c) => c.user === 'root')).toHaveLength(1);
+  expect(
+    f.calls.flatMap((c) => c.mounts ?? []).every((m) => m.source !== cliAuthScope(f.provider)),
+  ).toBe(true);
+});

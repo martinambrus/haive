@@ -25,6 +25,7 @@ export interface CodexScope {
   waitMs?: number;
 }
 export interface CodexLogin {
+  apiKey?: boolean;
   taskId: string;
   invocationId: string;
   sequence?: { timeoutMs: number; runner?: DockerRunner };
@@ -499,6 +500,7 @@ export async function codexLoginBusy(
   runner: DockerRunner = defaultDockerRunner,
   login?: CodexLogin,
 ): Promise<boolean> {
+  if (login?.apiKey) return false;
   const check = async (scope?: CodexScope) => {
     // A pickup can precede volume creation or repair. The check in the actual
     // launch helper below remains authoritative even if this hint is unavailable.

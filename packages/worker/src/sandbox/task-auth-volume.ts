@@ -1915,7 +1915,11 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
   const execute = (scope?: CodexScope) =>
     runner.run({
       image,
-      cmd: ['sh', '-c', codex ? lockedCodexMcpScript(home, script, scope) : script],
+      cmd: [
+        'sh',
+        '-c',
+        codex && !login?.apiKey ? lockedCodexMcpScript(home, script, scope) : script,
+      ],
       mounts: credentialMounts(taskVol, home, scope),
       labels: codexHelperLabels(login),
       entrypoint: '',
@@ -2214,7 +2218,6 @@ async function verifyCodexCopy(
   )
     throw new CliAuthRetryableError('cli_auth_probe_unknown');
   const label = await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL);
-  if (label === NO_SOURCE_SENTINEL && provider.authMode === 'api_key') return false;
   const identity = authSourceIdentity(
     { ...provider, providerName: 'codex', providerId: provider.id },
     0,
@@ -2297,20 +2300,18 @@ export function codexLoginForRun(
   return {
     taskId,
     invocationId,
+    apiKey: provider.authMode === 'api_key',
     async withLock(run, mode) {
+      // The settings volume of a key-only gateway may have no destinations
+      // label. There is no OAuth login to reconcile, reserve or publish.
+      if (provider.authMode === 'api_key') return run();
       const volume = cliAuthScope(provider);
-      const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
       const waitMs = mode === 'mirror' ? releaseWaitMs : 0;
       const release = await waitForCliAuthLock(db, volume, waitMs);
       if (!release) throw new CodexLoginBusyError();
       try {
         if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) {
-          if (
-            mode === 'check' ||
-            (provider.authMode === 'api_key' &&
-              (await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL)) === NO_SOURCE_SENTINEL)
-          )
-            return await run();
+          if (mode === 'check') return await run();
           throw new CliAuthRetryableError('cli_auth_probe_unknown');
         }
         if (mode !== 'check') {
