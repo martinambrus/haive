@@ -1664,6 +1664,18 @@ status: open · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T1004's
 4. (T1004 review 2) The app log is cut to 2000 bytes before credential redaction (`packages/worker/src/sandbox/app-runner.ts` ~:607-610), so a cut that removes the key name can leave a secret value unrecognised. PRE-EXISTING (main redacted nothing there), minor.
 5. (T1004 review 2) `redactCredentialText` does not catch `composer config http-basic.<host> <user> <password>` (probed). PRE-EXISTING scanner limit, minor.
 
+### T1007 · design · 08a sends an app failure no code change can repair back to implementation, up to the round cap
+
+status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B (main 3404ad665) · kind: design · priority: P3 · PRE-EXISTING, consequential
+
+A one-line README workflow task went through fix rounds up to round 5, until the cap was accepted: 08a (`packages/worker/src/step-engine/steps/workflow/08a-browser-verify.ts`, `fixLoopOnError: isDdevAgentFixableFailure` ~:540) kept failing because the test app's installer returned HTTP 500, which no change to the task's code could repair. `docs/architecture/fix-loop.md` ~:115 ("A round must not be spent on a failure no agent can repair") sets the rule; 08b and 08's lint follow it, 08a does not for an app-side failure. Design question: how 08a tells an environment failure from one the change caused. One option is to reproduce the failing request on the task's starting state (the base before the change) and classify as environment when it fails there too; another is a classifier on the failure class (installer/bootstrap 5xx before any changed route is reached). Needs a decision on cost (a second boot) versus precision.
+
+### T1008 · FNF[08a-setup-memory] · 08a's browser-setup form forgets the page typed in the previous fix round (+0)
+
+status: open · filed: 2026-12-26T15:46Z by TASKS_02@ACTIVIT21 · found: TASKS_01's live batch 73, tester B · kind: fnf · priority: P4
+
+1. In a new fix round, the 08a browser-setup form (`packages/worker/src/step-engine/steps/workflow/08a-browser-setup.ts`) offers the app's root address again instead of the page the person typed in the round before. PRE-EXISTING, minor. Fix direction: default the field to the previous round's submitted page (T976 made 08a, gate 2 and the live tab follow the typed page within one round).
+
 ### T999 · fix · A forge-merged holder's landing does not release its waiters until the local base is synced
 
 status: review · PR 1781 opened 2026-12-26T14:35Z (four Codex rounds, three Sonnet reviews; leftovers filed as T1002) · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:17Z · last: 2026-12-26T14:35Z · (driving with /codex-sonnet; split from T814's 2026-12-26 live-check item, offered by TASKS_01) · filed: 2026-12-26T13:17Z by TASKS_02@ACTIVIT21 · found: TASKS_01's T814 live check on rs_test_gl (board 5752bf94d) · kind: fix · priority: P2 · PRE-EXISTING, consequential
