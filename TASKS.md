@@ -1625,6 +1625,15 @@ status: [parked: diminishing returns] 2026-12-25 (no automatic collector is stat
 
 Every write that changes a project-state record file creates a stage folder under `.haive-data/.state-writes/` (`worker/src/project-state/write.ts` ~:1185-1195) and nothing removes it: success, recovery, refresh and onboarding reset only null `write_intent` (`write.ts` ~:1095, ~:1457, `repo/refresh.ts` ~:676, `api/src/routes/repos.ts` ~:3611). Stated policy (`shared/src/fs-safe.ts` ~:1929-1930, `docs/architecture/onboarding-upgrades.md` ~:923-928: no automatic garbage collector), so the folder grows without bound. PRE-EXISTING. Fix direction: an age rule plus a no-pending-write check under the repository locks. Related, cosmetic: the repository page's scope editor shows the state folders ticked, and counts their files, until a RAG form save records them (`api/src/routes/repos.ts` ~:994, `web/src/app/(app)/repos/page.tsx` ~:79).
 
+### T990 · FNF[runtime-admission] · Runtime admission leftovers from PR 1771
+
+status: open · filed: 2026-12-26T11:20Z by TASKS_02@ACTIVIT21 · found: T988 reviews (PR 1771) · kind: fix bundle · priority: P4 · PRE-EXISTING
+
+1. Minor: an apply-only resume of 07 or 07b still asks for a runtime slot when browser testing is on. The predicate does not look at the row's state (`packages/worker/src/queues/task-queue.ts` ~:3732-3737), so a finished CLI run can wait for capacity before its result is applied.
+2. Minor: `classifyRuntime` ignores a containerized 01a record with `booted: false` (`step-engine/steps/workflow/_app-runtime.ts` ~:143), while Gate 2 recovers it (`09-gate-2-verify-approval.ts` ~:609-611). So 07 and 07b never relaunch that app.
+3. Minor, latent: START calls `advanceStep` with no runtime admission precheck (`task-queue.ts` ~:3683). No built-in workflow begins with a `needsRuntime` step, and composer-built run lists were not checked.
+4. Minor: the admission reservation is released when the advance returns (~:4627), before a dispatched agent can call `ddev_restart`. That restart relies on the in-process gate, which proceeds over budget after 8 minutes (`sandbox/runtime-admission.ts` ~:1024-1027).
+
 ### T989 · FNF[codex-test-message] · Codex Test message and URL masking edge cases left by PR 1770
 
 status: open · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4
@@ -1799,7 +1808,7 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 
 ### T988 · FNF[admission-skip-browser] · 07 and 07b queue for a runtime slot when browser testing is skipped
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:30Z · last: 2026-12-26T09:30Z · (driven with /codex-sonnet, validate first: runtime-capacity.md says a step is gated only if it will actually spawn a runner) · was: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: T981 Codex fix round 2, code read · kind: fix · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:30Z · last: 2026-12-26T11:20Z · (in review as PR 1771; leftovers filed as T990) · was: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: T981 Codex fix round 2, code read · kind: fix · priority: P3 · PRE-EXISTING
 
 `07-phase-2-implement.ts` ~:321 and `07b-phase-4-validate.ts` ~:675 declare `needsRuntime: 'if-serving'`, and `'if-serving'` admission (`packages/worker/src/queues/task-queue.ts` ~:3706-3740) follows `classifyRuntime` alone. So a task with a DDEV or app runtime queues for a slot at every 07/07b pass even when the person chose "Skip browser testing" or the template has `browserTesting` off. Whether 07/07b boot the runtime for other reasons (tests that need the app) must be checked first; if they do, this is by design. T981 gives their desktop bring-up the skip check, not the admission. Needs a careful read of runtime admission (`docs/architecture/runtime-capacity.md`).
 
