@@ -128,6 +128,8 @@ const latch = () => {
   return { done, release };
 };
 afterEach(() => releases.splice(0).forEach((release) => release()));
+/** One turn of the event loop: whatever nothing holds up has run by then. */
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 beforeEach(() => {
   h.state.containers.clear();
@@ -313,7 +315,7 @@ describe('a running app runner against the browser-access setting', () => {
     const installing = withAppRunnerTurn(NAME, () => work.done);
     const removalGuard = vi.fn(async () => false);
     const ensuring = ensureAppRunnerStarted(TASK, SUBPATH, 'image:tag', 3000, { removalGuard });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await tick();
 
     expect(removalGuard).not.toHaveBeenCalled();
 
@@ -415,7 +417,7 @@ describe('retiring an app runner', () => {
     const installing = withAppRunnerTurn(NAME, async () => {
       found.push(h.state.containers.has(NAME));
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await tick();
 
     expect(found).toEqual([]);
 
@@ -430,7 +432,7 @@ describe('retiring an app runner', () => {
     const retired = retireAppRunner(TASK, retiring.wait);
     const ensuring = ensure();
     const seen = settled(ensuring);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await tick();
 
     expect(seen.done).toBe(false);
 

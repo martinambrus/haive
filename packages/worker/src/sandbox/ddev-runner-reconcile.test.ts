@@ -356,15 +356,12 @@ it('makes an ensure that arrives meanwhile boot its own', async () => {
     return true;
   });
   await atGuard;
-  let seen = false;
+  h.exec.mockClear();
   const ensuring = ensureDdevStarted(task, subpath);
-  void ensuring.then(
-    () => (seen = true),
-    () => (seen = true),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // One turn of the event loop: an ensure nothing held up would be asking docker by then.
+  await new Promise<void>((resolve) => setImmediate(resolve));
 
-  expect(seen).toBe(false);
+  expect(h.exec).not.toHaveBeenCalled();
 
   release();
   await retired;
