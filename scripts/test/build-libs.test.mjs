@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  chownSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+
+const script = join(import.meta.dirname, '..', 'build-libs.sh');
+const database = 'packages/database';
+const shared = 'packages/shared';
+const kit = 'packages/web-kit';
+const local = 'modules/local';
+const external = 'external-modules/example';
+const packages = [database, shared, kit, local, external];
+const stamp = 'dist/.haive-build-inputs';
+
+function run(root, fail = '') {
+  const log = join(root, 'built');
+  writeFileSync(log, '');
+  const result = spawnSync('sh', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, APP_DIR: root, PATH: `${root}:${process.env.PATH}`, FAIL: fail },
+  });
+  assert.equal(result.status, fail ? 17 : 0, result.stderr);
+  return readFileSync(log, 'utf8').split('\n').filter(Boolean);
+}
+
+const template = mkdtempSync(join(tmpdir(), 'build-libs-'));
+after(() => rmSync(template, { recursive: true, force: true }));
+before(() => {
+  for (const pkg of packages) {
+    mkdirSync(join(template, pkg, 'src'), { recursive: true });
+    writeFileSync(join(template, pkg, 'package.json'), '{"scripts":{"build":"compile"}}');
+    writeFileSync(join(template, pkg, 'src/index.ts'), 'original');
+  }
+  // Accept both the original wildcard filters and individual workspace paths.
+  writeFileSync(
+    join(template, 'pnpm'),
+    `#!/bin/sh
+set -e
+while [ "$1" = --filter ]; do
+  case "$2" in
+    @haive/*) filter=packages/$(basename "$2") ;;
+    ./*) filter="$2" ;;
+    *) exit 2 ;;
+  esac
+  for path in $filter; do
+    pkg=\${path#./}
+    [ -f "$pkg/package.json" ] || continue
+    echo "$pkg" >> built
+    mkdir -p "$pkg/dist/js"
+    cp "$pkg/src/index.ts" "$pkg/dist/js/index.js"
+    if [ "$pkg" = "$FAIL" ]; then exit 17; fi
+  done
+  shift 2
+done
+[ "$1" = build ]
+`,
+    { mode: 0o755 },
+  );
+  assert.deepEqual(run(template), packages);
+});
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'build-libs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(template, root, { recursive: true });
+  return root;
+}
+
+function ctimes(root) {
+  return packages.flatMap((pkg) => {
+    const dist = join(root, pkg, 'dist');
+    return ['', ...readdirSync(dist, { recursive: true }).sort()].map((name) => [
+      pkg,
+      name,
+      statSync(join(dist, name), { bigint: true }).ctimeNs,
+    ]);
+  });
+}
+
+test('identical inputs skip every build and preserve all dist ctimes', (t) => {
+  const root = fixture(t);
+  const before = ctimes(root);
+  writeFileSync(join(root, local, 'src/index.ts'), 'original');
+  mkdirSync(join(root, shared, 'node_modules'));
+  writeFileSync(join(root, shared, 'node_modules/installed'), 'ignored');
+  const built = run(root);
+  assert.deepEqual(ctimes(root), before);
+  assert.deepEqual(built, []);
+});
+
+test('a source edit rebuilds only that module, including an external clone', (t) => {
+  const root = fixture(t);
+  writeFileSync(join(root, external, 'src/index.ts'), 'modified');
+  assert.deepEqual(run(root), [external]);
+  mkdirSync(join(root, local, 'migrations'));
+  writeFileSync(join(root, local, 'migrations/new.sql'), 'select 1');
+  assert.deepEqual(run(root), [local]);
+});
+
+test('shared invalidates both module trees, database also invalidates shared', (t) => {
+  const root = fixture(t);
+  writeFileSync(join(root, shared, 'src/index.ts'), 'modified');
+  assert.deepEqual(run(root), [shared, local, external]);
+  writeFileSync(join(root, database, 'src/index.ts'), 'modified');
+  assert.deepEqual(run(root), [database, shared, local, external]);
+});
+
+test('deleted dist and bad stamps rebuild only the affected packages', (t) => {
+  const root = fixture(t);
+  rmSync(join(root, kit, 'dist'), { recursive: true });
+  writeFileSync(join(root, local, stamp), 'stale');
+  assert.deepEqual(run(root), [kit, local]);
+  assert.deepEqual(run(root), []);
+});
+
+test('web-kit changes reach every module and the inherited config reaches every package', (t) => {
+  const root = fixture(t);
+  writeFileSync(join(root, kit, 'tsconfig.json'), '{}');
+  assert.deepEqual(run(root), [kit, local, external]);
+  writeFileSync(join(root, 'tsconfig.base.json'), '{}');
+  assert.deepEqual(run(root), packages);
+});
+
+test('an unreadable input forces a build without caching an incomplete digest', (t) => {
+  const root = fixture(t);
+  symlinkSync('missing', join(root, external, 'src/broken'));
+  assert.deepEqual(run(root), [external]);
+  assert.equal(existsSync(join(root, external, stamp)), false);
+  assert.deepEqual(run(root), [external]);
+});
+
+test('a partial build stops the chain and invalidates the old stamp even after a revert', (t) => {
+  const root = fixture(t);
+  const source = join(root, shared, 'src/index.ts');
+  writeFileSync(source, 'modified');
+  assert.deepEqual(run(root, shared), [shared]);
+  assert.equal(existsSync(join(root, shared, stamp)), false);
+  writeFileSync(source, 'original');
+  assert.deepEqual(run(root), [shared]);
+  assert.equal(readFileSync(join(root, shared, 'dist/js/index.js'), 'utf8'), 'original');
+});
+
+test('ownership repair after failure leaves a correctly owned file untouched', (t) => {
+  const root = fixture(t);
+  const marker = join(root, external, 'dist/marker');
+  writeFileSync(marker, '');
+  const before = statSync(marker, { bigint: true }).ctimeNs;
+  const { uid, gid } = statSync(root);
+  const other = process.getgroups().find((group) => group !== gid);
+  const repair = join(root, kit, 'dist/js/index.js');
+  if (other !== undefined) chownSync(repair, uid, other);
+  writeFileSync(join(root, database, 'src/index.ts'), 'modified');
+  run(root, database);
+  assert.equal(statSync(marker, { bigint: true }).ctimeNs, before);
+  assert.equal(statSync(repair).gid, gid);
+});

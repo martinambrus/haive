@@ -448,6 +448,12 @@ break through CI: for each configured private module it checks out the module's 
 local runs; a PR that moves one of these packages need not name modules by hand once the job is
 configured.
 
+After each successful build, `dev-libs` records a content digest in `dist/.haive-build-inputs`.
+It covers the package files and the base TypeScript config. Shared also includes the database
+digest, and every module includes all three library digests. A missing stamp forces a build.
+Skipping unchanged packages and repairing only mismatched ownership keeps a web restart from
+waking the worker's polling watcher, which sees even a same-owner `chown` as a change.
+
 ### External modules CI configuration
 
 - Secret `HAIVE_MODULES_READ_TOKEN`: a fine-grained personal access token with Contents read-only on
