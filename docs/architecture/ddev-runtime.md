@@ -5,7 +5,7 @@ The step's abort signal used to reach only runtime admission. Task `987e2eb2` st
 `01c-ddev-env`, retried `98-choose-view` from VNC to direct access, and spent five minutes
 with a pending step while the superseded startup still built images. `withDdevBootCancellation`
 owns the immutable container ID returned by `docker run` until bring-up and wiring finish.
-Aborting removes that runner and its anonymous Docker volume; killing the host's `docker exec`
+Aborting removes that runner and its anonymous Docker volume even during a restore. Killing the host's `docker exec`
 client alone cannot stop the nested process. Creation that finishes after the abort is removed
 too. `DdevBoots` keeps the old boot held until teardown settles, then a surviving caller boots
 with the current settings. Only a caller for the same subpath joins a boot: one for another
@@ -72,7 +72,7 @@ An unreachable or empty configured database cannot waive preservation.
 Snapshot failure leaves the existing runner intact. Cold recovery
 restores that access snapshot and refuses a failed restore rather than serving an empty database.
 Failed bring-up removes the newly created runner before releasing the boot, so Retry must
-attempt the cold restore again instead of reusing a serving runner with an empty database.
+attempt the cold restore again instead of reusing an empty or partly restored database.
 A later import or migration snapshot takes precedence by modification time, retaining the
 winning name even when both ordinary snapshots exist. A known snapshot that fails to restore
 does not fall back to an older database. Subsequent cold recovery cannot undo database work
@@ -149,7 +149,7 @@ restore is kept, ports and all, while it has tables. An unreadable count also ke
 merged configuration explicitly omits the database, in which case the sweep clears the restore
 obligation left by an interrupted boot. While the runner is kept, the sweep leaves its ports alone,
 and an ensure does not replace it for a changed browser choice (for outdated mounts it fails, naming
-**Rebuild DDEV**). Only that rebuild, which the user asks for, discards it.
+**Rebuild DDEV**). While the task can continue, only that rebuild discards it.
 
 Before the removal, the worker records what boots each replacement (the Redis hash
 `haive:runtime-access:owed`). A DDEV replacement is unfinished while its database is owed a restore.
@@ -413,3 +413,68 @@ Both checkout-stop and stale runner removal use `-v`: the anonymous nested `/var
 is recreated fresh, while named repository/CA/registry-cache volumes survive. A new DDEV runner
 restores the ordinary saved snapshot and loses newer unsnapshotted database changes. See
 [Repository refresh](repository-refresh.md) for bounded suspension and deployment.
+
+## Protecting an owed restore during removal
+
+Cold boot checks the current container by ID, including on a name conflict. If a restore
+is owed, a stopped runner cannot prove its database empty. Haive keeps it and points to
+**Rebuild DDEV**. Docker's `created` state with a zero `StartedAt` proves that the container
+never ran, so a failed port allocation can still be cleaned up. A settled restore leaves
+no obligation. The guard covers existing runners. A failed or aborted ensure removes
+the immutable ID it just created, even if a snapshot is owed or the nested daemon
+timed out. The restore remains owed for the next cold boot if it never finished.
+
+Checkout identity repair and checkout replacement check the database before stopping the
+container, while it can still answer. A refusal keeps the mount in place and blocks the
+checkout move. Interactive replacement checks every candidate before stopping any
+container. It reports `ddev_restore_owed` and releases the preparation in `error` so
+the user can repair the checkout and retry. Automatic retries would leave it `cloning`
+for up to 30 minutes. Neither state admits **Rebuild DDEV**, which requires a ready
+checkout. Cancel remains available if the user chooses to discard the task's database.
+Retirement also checks the actual runner ID, even when its workspace or
+nested daemon prevented a snapshot.
+
+The runtime reaper checks DDEV runners inside the activity fence, including exited
+containers. A refusal or a failed check logs a warning. Preemption tries the next eligible
+runner and reports no capacity if none can be taken. Agent preemption targets only CLI
+invocations. The CLI sweep excludes DDEV on the listing that selects its victims.
+
+Completing or cancelling the task and deleting its repository each count as explicit
+discard. Task cleanup, repository cleanup and the reaper can then remove the runner and
+its anonymous volume even with an outstanding restore. Cancel includes DDEV in its first
+removal pass. A failed task can still retry, so its database stays protected. PR wait keeps
+the runner only while a restore is owed and the database is not provably empty, and logs
+that it kept it; otherwise it removes the runner and its volume as before. A refused
+cleanup keeps the runner's access snapshots.
+
+Warm-start recovery, restore settlement and removal checks count tables across all
+visible MySQL and MariaDB databases except `information_schema`, `mysql`,
+`performance_schema` and `sys`. An import with `ddev import-db --database=<name>` can
+leave the default database empty. Only that default database counts when
+`01c1-restore-database` verifies an import or `11g-save-database` checks for an empty
+database before export. On PostgreSQL both checks and recovery include every
+non-system schema in the connected database.
+
+A warm start that succeeds after repairing `ddev_version_constraint` runs the same
+table count as the first attempt. If the database is empty, recovery restores the snapshot
+and verifies the result before returning the runner.
+
+## Recovery after a worker dies during snapshot restore
+
+The existing `ddev.database.restore` task event names the snapshot and records
+`started: true` just before dispatch. An obligation written before project startup lacks
+that flag. A known command failure, including a lock timeout, leaves the snapshot owed
+without the flag. A failed first-boot probe of a speculative name creates no obligation.
+
+CLI pickup, warm start, reuse and the access check probe the runner's lifecycle lock with
+`flock -n` before counting tables and again before acting on a readable count. Only the
+configured conflict exit (75) reports a busy lock. A stopped or missing runner, a Docker
+error or a failed fence makes the count unknown and protects the database. A busy lock
+or unknown count leaves the attempt pending. With the lock free, zero
+tables allow another restore. A positive count after a recorded start is assumed to mean
+the command finished after the worker died. Haive logs and settles it without replay.
+The count cannot distinguish that success from partial data or application writes after
+a failure whose result was lost. This assumption applies only to a recorded attempt.
+An access check that settles a restore allows replacement on the same pass. Reconciliation
+reads the obligation after the check so it saves the live database before replacement.
+Automatic removal by ID alone never infers success.

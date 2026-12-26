@@ -19,6 +19,18 @@ import {
 
 const transports = vi.hoisted(() => ({ set: vi.fn(), docker: {} as unknown }));
 vi.mock('../src/redis.js', () => ({ getRedis: () => ({ set: transports.set }) }));
+vi.mock('node:child_process', async (original) => {
+  const { promisify } = await import('node:util');
+  return {
+    ...(await original<typeof import('node:child_process')>()),
+    execFile: Object.assign(vi.fn(), {
+      [promisify.custom]: async () => ({
+        stdout: 'exited|2026-01-01T00:00:00Z|user/project',
+        stderr: '',
+      }),
+    }),
+  };
+});
 vi.mock('dockerode', () => ({
   default: vi.fn(function () {
     return transports.docker;
@@ -131,7 +143,7 @@ describe('replacement lifecycle barrier', () => {
 });
 
 function fixture() {
-  const fake = createFakeDb({ tasks: schema.tasks });
+  const fake = createFakeDb({ tasks: schema.tasks, taskEvents: schema.taskEvents });
   fake.insert(schema.tasks, {
     id: '00000000-0000-4000-8000-000000000001',
     repositoryId: '00000000-0000-4000-8000-000000000002',
@@ -191,7 +203,7 @@ function fixture() {
       remove: (opts: unknown) => remove(id, opts),
     }),
   };
-  return { db: fake.db as unknown as Database, docker, stop, remove, containers, live };
+  return { fake, db: fake.db as unknown as Database, docker, stop, remove, containers, live };
 }
 
 describe('strict stop before rename', () => {
@@ -520,4 +532,20 @@ describe('suspension phase deadlines', () => {
       expect(checkoutSessionCanRetry(reason, 100, 100 + CHECKOUT_SESSION_DEFER_MAX_MS)).toBe(false);
     }
   });
+});
+
+it('refuses checkout replacement before stopping any container when DDEV is owed a restore', async () => {
+  const h = fixture();
+  h.fake.insert(schema.taskEvents, {
+    taskId: '00000000-0000-4000-8000-000000000001',
+    eventType: 'ddev.database.restore',
+    payload: { snapshot: 'saved', restored: false },
+  });
+  await expect(
+    stopCheckoutContainers(h.db, '00000000-0000-4000-8000-000000000002', h.docker as never),
+  ).rejects.toMatchObject({ reason: 'ddev_restore_owed' });
+  expect(checkoutSessionCanRetry('ddev_restore_owed', 100, 101)).toBe(false);
+  expect(h.stop).not.toHaveBeenCalled();
+  expect(h.remove).not.toHaveBeenCalled();
+  expect(h.live.has('runtime')).toBe(true);
 });

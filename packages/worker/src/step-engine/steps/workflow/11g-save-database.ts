@@ -174,7 +174,7 @@ export const saveDatabaseStep: StepDefinition<Detected, { outcome: string; snaps
               config.output.indexOf('# Complete processed project configuration:'),
             ),
           );
-          if ((await ddevCountTables(handle, fields.dbType)) === 0) {
+          if ((await ddevCountTables(handle, fields.dbType, { scope: 'primary' })) === 0) {
             await discardDatabaseSnapshot(ctx, d.epoch);
             return { outcome: 'empty database; no snapshot saved' };
           }

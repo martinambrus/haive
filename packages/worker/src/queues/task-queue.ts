@@ -1718,6 +1718,7 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
     });
   });
   const ids: string[] = [];
+  const ddevIds: string[] = [];
   for (const line of list.split('\n')) {
     const [id, install, ddev, app, ide] = line.split('\t');
     if (!id) continue;
@@ -1725,25 +1726,35 @@ export async function killSandboxContainersByTaskLabel(taskId: string): Promise<
     // CLI sandboxes retain the default install's existing unlabeled compatibility rule.
     const owned =
       ddev || app || ide ? await ownsTaskRunner(id, install, taskId) : ownsLabelValue(install);
-    if (owned) ids.push(id);
+    if (owned) (ddev ? ddevIds : ids).push(id);
   }
-  if (ids.length === 0) return 0;
-  await new Promise<void>((resolve) => {
-    const child = spawn('docker', ['rm', '-f', ...ids]);
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve();
-    }, 30_000);
-    child.on('close', () => {
-      clearTimeout(timer);
-      resolve();
+  // Cancel discards DDEV. Include its anonymous store here because dedicated cleanup
+  // can only remove volumes for containers that survived this first pass.
+  await Promise.all([remove(ids, false), remove(ddevIds, true)]);
+  return ids.length + ddevIds.length;
+
+  async function remove(targets: string[], volumes: boolean): Promise<void> {
+    if (!targets.length) return;
+    await new Promise<void>((resolve) => {
+      const child = spawn('docker', ['rm', '-f', ...(volumes ? ['-v'] : []), ...targets]);
+      // A DDEV runner's nested Docker store is slow to tear down: most removals of one allow 60-90 s.
+      const timer = setTimeout(
+        () => {
+          child.kill('SIGKILL');
+          resolve();
+        },
+        volumes ? 90_000 : 30_000,
+      );
+      child.on('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-  return ids.length;
+  }
 }
 
 async function defaultContainerCleanup(db: Database, taskId: string): Promise<number> {

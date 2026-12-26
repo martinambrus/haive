@@ -341,7 +341,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       // Exit 0 is not proof a database arrived — see ddevCountTables. Only a
       // CONFIDENT zero blocks; null means the probe could not be read, which is not
       // evidence the database is empty and must not fail a project that is fine.
-      const tables = await ddevCountTables(handle, dbType);
+      const tables = await ddevCountTables(handle, dbType, { scope: 'primary' });
       if (tables === 0) {
         throw new Error(
           'The database dump imported without error but the database is EMPTY (0 tables). ' +

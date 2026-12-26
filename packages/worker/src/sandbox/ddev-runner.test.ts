@@ -693,7 +693,6 @@ describe('post-import table count', () => {
     expect(buildDdevTableCountCommand('/p', 'postgres')).toContain('ddev psql');
     expect(buildDdevTableCountCommand('/p', 'postgres')).toContain('information_schema.tables');
     expect(buildDdevTableCountCommand('/p', 'mariadb')).toContain('ddev mysql');
-    expect(buildDdevTableCountCommand('/p', 'mariadb')).toContain('table_schema = database()');
   });
 
   it("treats an unknown engine as mysql — DDEV's default when no database block is set", () => {
@@ -729,9 +728,16 @@ describe('table-count schema scope', () => {
     expect(cmd).not.toContain("= 'public'");
   });
 
-  it('leaves mysql alone — there a schema IS the database, so database() already covers it', () => {
-    expect(buildDdevTableCountCommand('/p', 'mariadb')).toContain('table_schema = database()');
-  });
+  it.each(['mysql', 'mariadb', null])(
+    'counts tables outside the default database on %s',
+    (engine) => {
+      const command = buildDdevTableCountCommand('/p', engine);
+      expect(command).toContain(
+        "table_schema not in ('information_schema', 'mysql', 'performance_schema', 'sys')",
+      );
+      expect(command).not.toContain('database()');
+    },
+  );
 });
 
 // The asymmetry here is easy to get backwards. `null` (unreadable count) is a safe
