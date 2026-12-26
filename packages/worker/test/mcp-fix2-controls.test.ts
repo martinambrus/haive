@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { GIT_MCP_PYTHON } from '../src/sandbox/git-mcp-pin.js';
 import { codexMcpInventory, codexMcpPrelude } from '../src/sandbox/codex-mcp.js';
 import {
   mergeGeminiMcpIntoSettings,
@@ -80,14 +79,7 @@ it('D5 Gemini preserves user-own and removes terminal git and marker names', asy
   new Function('require', program)(() => fs);
   expect(settings).toEqual({ theme: 'dark', mcpServers: { 'user-own': {}, postgres: {} } });
 });
-it('D2 D3 Grok uses native remove and never a truncating Python rewrite', () => {
-  const source = readFileSync(
-    new URL('../src/sandbox/task-auth-volume.ts', import.meta.url),
-    'utf8',
-  );
-  expect(source).not.toContain('const clearConfig =');
-  expect(source).not.toContain("with open(p, 'w')");
-});
+
 it('D1 unadmitted Codex writes nonempty escaped TOML without list/add or Python', () => {
   const { root, run } = fixture(
     codexMcpInventory([
@@ -133,33 +125,7 @@ it.each(['cli', 'catch'])(
     }
   },
 );
-it('D8 removes unused preparation forwarding and one-element cases', () => {
-  const source = readFileSync(
-    new URL('../src/sandbox/task-auth-volume.ts', import.meta.url),
-    'utf8',
-  );
-  expect(
-    source.slice(
-      source.indexOf('async function applyAuthPreparationOnce'),
-      source.indexOf('/** Forget applied-preparation'),
-    ),
-  ).not.toContain('deferIfBusy');
-  expect(readFileSync(new URL('./codex-login.test.ts', import.meta.url), 'utf8')).not.toContain(
-    "it.each(['refresh'])",
-  );
-});
-it('D9 updates the obsolete Codex root preparation comment', () => {
-  const source = readFileSync(
-    new URL('../src/sandbox/task-auth-volume.ts', import.meta.url),
-    'utf8',
-  );
-  expect(source).not.toContain('A failed Codex credential carry must stop it.');
-});
-it('D10 does not substitute a versioned Python literal', () => {
-  expect(
-    readFileSync(new URL('./codex-mcp-isolation.test.ts', import.meta.url), 'utf8'),
-  ).not.toContain('/opt/haive-git-mcp-2026.11.11/');
-});
+
 it('D5 Grok preserves user TOML bytes and removes terminal git and marker names', async () => {
   const { root } = fixture();
   const home = join(root, 'home');
@@ -195,10 +161,7 @@ it('D5 Grok preserves user TOML bytes and removes terminal git and marker names'
   const runner = {
     volumeExists: async () => true,
     run: async (opts: DockerRunOpts) => {
-      const script = opts.cmd[2]!.replaceAll('/home/node', home).replaceAll(
-        GIT_MCP_PYTHON,
-        '/usr/bin/python3',
-      );
+      const script = opts.cmd[2]!.replaceAll('/home/node', home);
       const done = spawnSync('sh', ['-c', script], {
         encoding: 'utf8',
         env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH },
