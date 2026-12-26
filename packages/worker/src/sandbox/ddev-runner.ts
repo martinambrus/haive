@@ -2861,7 +2861,11 @@ async function durabilitySnapshotEntries(
       !entry.name.startsWith(`${ddevImportSnapshotName(taskId)}-`)
     )
       continue;
-    const stat = await lstatNoFollow(anchor, joinRel(rel, `.ddev/db_snapshots/${entry.name}`));
+    // Strict: an empty list now settles an unnamed restore, so a stat that failed (EIO, EMFILE)
+    // must throw and keep the restore owed rather than read as "no snapshot".
+    const stat = await lstatNoFollow(anchor, joinRel(rel, `.ddev/db_snapshots/${entry.name}`), {
+      strict: true,
+    });
     if (!stat || (stat.kind !== 'file' && stat.kind !== 'directory')) continue;
     candidates.push({ name: entry.name, modified: stat.stats.mtimeMs });
   }
@@ -2958,6 +2962,9 @@ async function restoreDatabaseSnapshot(
     await oweDatabaseRestore(db, taskId, snapshot);
     signal?.throwIfAborted();
     const restored = await ddevSnapshotRestore(handle, snapshot);
+    // 75 is the lifecycle lock's conflict code: the restore never ran, so the snapshot has not
+    // failed and a retry after the holder finishes can still restore it.
+    if (restored.exitCode === 75) throw ddevLifecycleBusyError();
     if (restored.exitCode !== 0) {
       throw new DdevSnapshotRestoreError(
         `DDEV database snapshot ${snapshot} could not be restored: ${restored.output.slice(-1500)}`,
