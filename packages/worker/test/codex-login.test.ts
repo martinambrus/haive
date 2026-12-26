@@ -21,8 +21,14 @@ import {
 import type { DockerRunner, DockerRunOpts } from '../src/sandbox/docker-runner.js';
 import * as credentials from '../src/sandbox/codex-credentials.js';
 
+import { cliAuthTaskVolumeName } from '@haive/shared';
+import { cliAuthScope } from '@haive/shared/cli-auth-state';
+import { codexLoginForRun, syncProviderAuthBack } from '../src/sandbox/task-auth-volume.js';
+import * as locks from '../src/sandbox/cli-auth-lock.js';
+
 const dirs: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function token(seconds: number) {
@@ -63,10 +69,12 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
   const active = new Set<string>();
   const markers = () => readdirSync(login).filter((n) => n.startsWith('.haive-codex-run-'));
   const calls: DockerRunOpts[] = [];
+  const roots = new Map<string, string>();
   function task() {
     const taskId = randomUUID(),
       invocationId = randomUUID();
     const root = join(base, taskId);
+    roots.set(cliAuthTaskVolumeName(taskId, 'codex', 0), root);
     mkdirSync(root);
     const shared = join(root, '.haive-cred');
     mkdirSync(shared);
@@ -95,10 +103,12 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
           return ok;
         }
         let body = opts.cmd[2]!;
-        for (const m of opts.mounts!)
+        for (const m of opts.mounts!) {
+          const path = roots.get(m.source) ?? login;
           body = body
-            .replaceAll("'" + m.target + "'", "'" + (m.source === 'permanent' ? login : root) + "'")
+            .replaceAll("'" + m.target + "'", "'" + path + "'")
             .replaceAll(m.target + '/', m.target === '/auth' ? '/auth/' : root + '/');
+        }
         return promisify(execFile)('sh', ['-c', body], {
           timeout: 3000,
           env: { PATH: base + ':' + process.env.PATH, ROOT: root, BASE: base, LOGIN: login },
@@ -121,7 +131,7 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
         [{ name: 'fixture', command: 'node', args: [] }],
         docker,
         undefined,
-        gate,
+        mounts[0]!.codexLogin,
       );
     return {
       invocationId,
@@ -137,6 +147,7 @@ cat "$BASE/fresh" > "\${CODEX_HOME:-$ROOT}/auth.json"
   }
   return {
     login,
+    roots,
     task,
     active,
     markers,
@@ -231,6 +242,7 @@ it('S verifies the current provider and both labels under the same advisory lock
     },
   } as unknown as import('@haive/database').Database;
   const docker = {
+    run: async () => ({ exitCode: 0, stdout: '' }),
     volumeExists: async () => true,
     volumeLabel: async (_: string, key: string) =>
       key === 'haive.auth-source'
@@ -394,4 +406,129 @@ it('D5 covers sequential steps and synthesis with one full-budget claim', async 
     ),
   ).toHaveLength(2);
   expect(f.markers()).toEqual([]);
+});
+
+function guarded(mode: 'api_key' | 'subscription' = 'subscription', legacy = false) {
+  const f = fixture(600);
+  const provider = {
+    id: randomUUID(),
+    userId: randomUUID(),
+    name: 'codex',
+    authMode: mode,
+    isolateAuth: false,
+  } as const;
+  const volume = cliAuthScope(provider);
+  let held = false,
+    busy = false;
+  const acquire = vi.spyOn(locks, 'waitForCliAuthLock').mockImplementation(async () => {
+    if (busy || held) return null;
+    held = true;
+    return Object.assign(
+      async () => {
+        held = false;
+      },
+      {
+        assertHeld: async () => {
+          expect(held).toBe(true);
+        },
+      },
+    );
+  });
+  const db = {
+    select: () => ({ from: () => ({ where: () => [] }) }),
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
+    query: {
+      cliProviders: { findFirst: async () => provider },
+      cliInvocations: { findMany: async () => [] },
+      tasks: { findFirst: async () => undefined },
+    },
+  } as unknown as import('@haive/database').Database;
+  function task() {
+    const t = f.task();
+    t.docker.volumeExists = async (name) => name === volume || f.roots.has(name);
+    t.docker.volumeLabel = async (name, key) => {
+      if (key === 'haive.auth-source')
+        return legacy ? null : JSON.stringify({ ...provider, userVolume: volume, version: 1 });
+      if (mode === 'api_key' && name !== volume)
+        return JSON.stringify(['https://api.openai.com', 'https://gateway.invalid']);
+      return null;
+    };
+    t.mounts[0]!.codexLogin = codexLoginForRun(db, provider, t.taskId, t.invocationId, t.docker);
+    return t;
+  }
+  return {
+    ...f,
+    task,
+    acquire,
+    db,
+    provider,
+    held: () => held,
+    block: (value: boolean) => {
+      busy = value;
+    },
+  };
+}
+
+it.each(['pickup', 'release', 'harvest', 'gone'])(
+  'R2.1 recovers an owed release on %s',
+  async (path) => {
+    const f = guarded(),
+      a = f.task(),
+      b = f.task();
+    await a.dispatch(async () => {
+      a.rotate();
+      f.block(true);
+      return true;
+    });
+    expect(f.markers()).toHaveLength(1);
+    expect(f.rotated()).toBe(false);
+    await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+    expect(b.starts).toEqual([]);
+    f.block(false);
+    if (path === 'gone') f.roots.delete(a.mounts[0]!.source);
+    if (path === 'release')
+      await credentials.releaseCodexClaim(b.mounts[0]!, b.docker, b.invocationId);
+    else if (path === 'harvest')
+      await syncProviderAuthBack(b.taskId, f.provider, f.db, b.docker, 0);
+    else
+      expect(
+        await credentials.codexLoginBusy(
+          b.mounts[0]!.source,
+          900000,
+          b.docker,
+          b.mounts[0]!.codexLogin,
+        ),
+      ).toBe(false);
+    expect(f.rotated()).toBe(path !== 'gone');
+    expect(f.markers()).toEqual([]);
+    await b.dispatch();
+    expect(b.starts).toEqual([path !== 'gone']);
+    expect(f.acquire.mock.calls.some((c) => c[2] === 60_000)).toBe(true);
+  },
+);
+
+it('R2.1 refuses a second launch until the owed mirror succeeds', async () => {
+  const f = guarded(),
+    a = f.task(),
+    b = f.task();
+  await a.dispatch(async () => {
+    a.rotate();
+    f.block(true);
+    return true;
+  });
+  f.block(false);
+  const run = b.docker.run;
+  const spy = vi
+    .spyOn(b.docker, 'run')
+    .mockImplementation(async (o) =>
+      o.mounts?.some((m) => m.source === a.mounts[0]!.source)
+        ? { exitCode: 93, timedOut: false, stdout: '', stderr: '', durationMs: 0 }
+        : run(o),
+    );
+  await expect(b.dispatch()).rejects.toMatchObject({ name: 'CodexLoginBusyError' });
+  expect(b.starts).toEqual([]);
+  expect(f.markers()).toHaveLength(1);
+  spy.mockRestore();
+  await b.dispatch();
+  expect(b.starts).toEqual([true]);
 });

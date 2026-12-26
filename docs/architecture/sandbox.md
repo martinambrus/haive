@@ -69,8 +69,10 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   alongside another agent without waiting to refresh. A busy lock or login delays the job
   for 30 seconds. Neither delay holds a slot, lease or lock.
   Admission records an invocation marker on the permanent volume under the same locks.
-  Sequential steps and synthesis share one claim covering their combined budgets. The end
-  mirror carries back any rotation and releases the claim. Redelivery replaces its own marker.
+  Sequential steps and synthesis share one claim covering their combined budgets. Release
+  waits up to a minute to publish a rotation. The claim records the task that owes publication
+  until the mirror succeeds. The next pickup, harvest or release retries before admission,
+  clearing a missing task copy with a warning. Redelivery first settles its previous claim.
   Ended or superseded runs and lost containers no longer count. The worker covers the gaps
   before create and between steps. A marker expires after the run budget plus one minute
   per launch even when Docker cannot confirm removal.

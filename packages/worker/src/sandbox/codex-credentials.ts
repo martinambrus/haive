@@ -21,6 +21,8 @@ const LOGIN = '/root/haive-login';
 export interface CodexScope {
   volume: string;
   active?: readonly string[];
+  taskId?: string;
+  waitMs?: number;
 }
 export interface CodexLogin {
   taskId: string;
@@ -89,8 +91,11 @@ async function finishClaim(
   login?: CodexLogin,
 ) {
   try {
-    if (await runner.volumeExists(volume, { throwOnFailure: true }))
-      await mirrorCodexCredentials(volume, runner, claim, login);
+    if (await runner.volumeExists(volume, { throwOnFailure: true })) {
+      const published = await mirrorCodexCredentials(volume, runner, claim, login);
+      if (login && published !== true)
+        log.warn({ volume, claim }, 'Codex publication still owed on the next login check');
+    }
   } catch (err) {
     log.warn({ err, volume }, 'failed to inspect Codex volume before mirror');
   } finally {
@@ -133,7 +138,7 @@ function lockCredentials(root: string, scope?: CodexScope, checkLogin = false): 
   const acquire = (dir: 'root' | 'login', fd: 8 | 9) => `
 regular_or_absent "$${dir}/.auth-mirror.lock" || exit 91
 exec ${fd}>>"$${dir}/.auth-mirror.lock"
-flock -x -n -E ${CODEX_LOGIN_BUSY} ${fd} || {
+flock -x ${scope?.waitMs ? '-w ' + scope.waitMs / 1000 : '-n'} -E ${CODEX_LOGIN_BUSY} ${fd} || {
   status=$?
   trap - EXIT
   [ "$status" = ${CODEX_LOGIN_BUSY} ] && exit ${CODEX_LOGIN_BUSY}
@@ -314,6 +319,12 @@ function hasActiveRun() {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const name = entry.name;
+    // A publish obligation outlives both the invocation row and its deadline.
+    // Only the core mirror or confirmed volume removal may retire it.
+    if (/^[.]haive-codex-run-[a-f0-9-]{36}-owed-/.test(name)) {
+      active = true;
+      continue;
+    }
     const match = /^[.]haive-codex-run-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
     if (!match) continue;
     const deadline = Number(match[2]);
@@ -376,7 +387,7 @@ case "$verdict" in
     deadline=\${verdict%%:*}
     verdict=\${verdict#*:}
     case "$deadline" in ''|*[!0-9]*) exit 91 ;; esac
-    (set -C; : > "$login/.haive-codex-run-"${shellQuote(claim)}-"$deadline")
+    (set -C; : > "$login/.haive-codex-run-"${shellQuote(claim + (scope?.taskId ? '-owed-' + scope.taskId : ''))}-"$deadline")
     ;;
 esac
 fi
@@ -396,7 +407,7 @@ export function codexCredentialScript(
   if (mode === 'ensure') return lock + seed;
   if (mode === 'mirror') {
     const release = claim ? `rm -f -- "$login"/.haive-codex-run-${shellQuote(claim)}-*\n` : '';
-    return lock + release + (scope ? carry + mirrorTask + publish : mirror);
+    return lock + (scope ? carry + mirrorTask + publish : mirrorTask) + release;
   }
   const decision =
     'exec 2>/dev/null\n' +
@@ -417,6 +428,69 @@ esac
 ` +
     (scope ? mirrorTask + publish : mirror)
   );
+}
+
+// Write the obligation into the claim name at admission. If even the advisory
+// lock is unavailable at release, no second write is needed to make it durable.
+// The permanent volume supplies ids only. The caller derives the task volume
+// and verifies its provenance before allowing a carry.
+export async function drainCodexPublications(
+  scope: CodexScope,
+  runner: DockerRunner,
+  verify: (taskId: string) => Promise<string | null>,
+  live: () => Promise<string[]>,
+  owner?: Owner,
+) {
+  const list = await runner.run({
+    image: SANDBOX_CORE_IMAGE,
+    entrypoint: '',
+    user: 'root',
+    network: 'none',
+    labels: codexHelperLabels(owner),
+    mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
+    cmd: [
+      'sh',
+      '-c',
+      lockCredentials('/auth', scope, true) +
+        `
+for f in "$login"/.haive-codex-run-*-owed-*; do
+  [ ! -L "$f" ] && [ -f "$f" ] || continue
+  printf '%s\\n' "\${f##*/}"
+done
+`,
+    ],
+    timeoutMs: HELPER_TIMEOUT_MS,
+  });
+  if (list.exitCode !== 0 || list.timedOut) throw new CodexLoginBusyError();
+  for (const name of list.stdout.trim().split('\n')) {
+    const match = /^[.]haive-codex-run-([a-f0-9-]{36})-owed-([a-f0-9-]{36})-([0-9]+)$/.exec(name);
+    if (!match) continue;
+    const [, id, taskId, deadline] = match as [string, string, string, string];
+    scope.active ??= await live();
+    if (launching.has(id) || (scope.active.includes(id) && Number(deadline) > Date.now())) continue;
+    const volume = await verify(taskId);
+    const result = await runner.run({
+      image: SANDBOX_CORE_IMAGE,
+      entrypoint: '',
+      user: 'root',
+      network: 'none',
+      labels: codexHelperLabels({ taskId, invocationId: id }),
+      mounts: volume
+        ? credentialMounts(volume, '/auth', scope)
+        : [{ source: scope.volume, target: '/auth', readOnly: false }],
+      cmd: [
+        'sh',
+        '-c',
+        volume
+          ? codexCredentialScript('mirror', '/auth', undefined, id, undefined, scope)
+          : lockCredentials('/auth', scope, true) + 'rm -f -- "$login"/' + shellQuote(name),
+      ],
+      timeoutMs: HELPER_TIMEOUT_MS,
+    });
+    if (result.exitCode !== 0 || result.timedOut) throw new CodexLoginBusyError();
+    if (!volume)
+      log.warn({ taskId, invocationId: id }, 'Codex task volume gone before publication');
+  }
 }
 
 export async function codexLoginBusy(
@@ -599,7 +673,8 @@ export async function mirrorCodexCredentials(
   try {
     const run = (scope?: CodexScope) =>
       runner.run({
-        image: process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE,
+        image: SANDBOX_CORE_IMAGE,
+        network: 'none',
         labels: codexHelperLabels(login),
         entrypoint: '',
         user: 'root',

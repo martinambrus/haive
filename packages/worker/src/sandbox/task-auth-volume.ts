@@ -1,5 +1,6 @@
 import {
   credentialMounts,
+  drainCodexPublications,
   codexHelperLabels,
   liveCodexClaims,
   type CodexLogin,
@@ -2191,6 +2192,97 @@ export interface AuthSyncProvider {
   createdAt?: Date;
 }
 
+const CODEX_RELEASE_WAIT_MS = 60_000;
+
+async function verifyCodexCopy(
+  db: Database,
+  provider: AuthSyncProvider,
+  taskId: string,
+  runner: DockerRunner,
+  recovery = false,
+) {
+  const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+  const volume = cliAuthScope(provider);
+  const ledger = { missingProvider: false };
+  const rows = (await taskAuthProviders(db, taskId, ledger)).filter((p) => p.name === 'codex');
+  const current = rows.find((p) => (recovery ? cliAuthScope(p) === volume : p.id === provider.id));
+  if (
+    !current ||
+    current.userId !== provider.userId ||
+    current.authMode !== provider.authMode ||
+    cliAuthScope(current) !== volume
+  )
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  const label = await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL);
+  if (label === NO_SOURCE_SENTINEL && provider.authMode === 'api_key') return false;
+  const identity = authSourceIdentity(
+    { ...provider, providerName: 'codex', providerId: provider.id },
+    0,
+  );
+  const refused =
+    label === null
+      ? rows.some((p) => cliAuthScope(p) !== volume || p.authMode !== provider.authMode) ||
+        (await legacyAuthSourceUnchanged(db, taskId, rows, current, ledger.missingProvider))
+      : authSourceLabelRefusal(label, identity);
+  if (refused) throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  // A two-way carry requires coverage in both directions.
+  const destinations = async (name: string) =>
+    labelledDestinations('codex', await runner.volumeLabel?.(name, LOGIN_DESTINATIONS_LABEL));
+  const source = await destinations(volume),
+    copy = await destinations(taskVol);
+  if (!coversDestinations(copy, source) || !coversDestinations(source, copy))
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+
+  return true;
+}
+
+async function codexScope(
+  db: Database,
+  provider: AuthSyncProvider,
+  runner: DockerRunner,
+  owner?: Pick<CodexLogin, 'taskId' | 'invocationId'>,
+  waitMs = 0,
+) {
+  const live = async () =>
+    liveCodexClaims(
+      await db.query.cliInvocations.findMany({
+        columns: { id: true, endedAt: true, supersededAt: true },
+        where: and(
+          isNotNull(schema.cliInvocations.startedAt),
+          isNull(schema.cliInvocations.endedAt),
+          isNull(schema.cliInvocations.supersededAt),
+          inArray(
+            schema.cliInvocations.taskId,
+            db
+              .select({ id: schema.tasks.id })
+              .from(schema.tasks)
+              .where(eq(schema.tasks.userId, provider.userId)),
+          ),
+        ),
+      }),
+    );
+
+  const scope = {
+    volume: cliAuthScope(provider),
+    active: owner ? await live() : undefined,
+    taskId: owner?.taskId,
+    waitMs,
+  };
+  await drainCodexPublications(
+    scope,
+    runner,
+    async (taskId) => {
+      const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
+      if (!(await runner.volumeExists(taskVol, { throwOnFailure: true }))) return null;
+      await verifyCodexCopy(db, provider, taskId, runner, true);
+      return taskVol;
+    },
+    live,
+    owner,
+  );
+  return scope;
+}
+
 /** Dispatch and harvest resolve the same permanent volume. Never let a task
  * label choose a mount by name. A login change, moved provider or sign-out
  * between ensure and launch must not send a token into another scope. */
@@ -2200,6 +2292,7 @@ export function codexLoginForRun(
   taskId: string,
   invocationId: string,
   runner: DockerRunner = defaultDockerRunner,
+  releaseWaitMs = CODEX_RELEASE_WAIT_MS,
 ): CodexLogin {
   return {
     taskId,
@@ -2207,7 +2300,8 @@ export function codexLoginForRun(
     async withLock(run, mode) {
       const volume = cliAuthScope(provider);
       const taskVol = cliAuthTaskVolumeName(taskId, 'codex', 0);
-      const release = await waitForCliAuthLock(db, volume, 0);
+      const waitMs = mode === 'mirror' ? releaseWaitMs : 0;
+      const release = await waitForCliAuthLock(db, volume, waitMs);
       if (!release) throw new CodexLoginBusyError();
       try {
         if (!(await runner.volumeExists(volume, { throwOnFailure: true }))) {
@@ -2220,65 +2314,11 @@ export function codexLoginForRun(
           throw new CliAuthRetryableError('cli_auth_probe_unknown');
         }
         if (mode !== 'check') {
-          const ledger = { missingProvider: false };
-          const rows = (await taskAuthProviders(db, taskId, ledger)).filter(
-            (p) => p.name === 'codex',
-          );
-          const current = rows.find((p) => p.id === provider.id);
-          if (
-            !current ||
-            current.userId !== provider.userId ||
-            current.authMode !== provider.authMode ||
-            cliAuthScope(current) !== volume
-          )
-            throw new CliAuthRetryableError('cli_auth_probe_unknown');
-          const label = await runner.volumeLabel?.(taskVol, AUTH_SOURCE_LABEL);
-          if (label === NO_SOURCE_SENTINEL && provider.authMode === 'api_key') return await run();
-          const identity = authSourceIdentity(
-            { ...provider, providerName: 'codex', providerId: provider.id },
-            0,
-          );
-          const refused =
-            label === null
-              ? rows.some((p) => cliAuthScope(p) !== volume || p.authMode !== provider.authMode) ||
-                (await legacyAuthSourceUnchanged(db, taskId, rows, current, ledger.missingProvider))
-              : authSourceLabelRefusal(label, identity);
-          if (refused) throw new CliAuthRetryableError('cli_auth_probe_unknown');
-          // A two-way carry requires coverage in both directions.
-          const destinations = async (name: string) =>
-            labelledDestinations(
-              'codex',
-              await runner.volumeLabel?.(name, LOGIN_DESTINATIONS_LABEL),
-            );
-          const source = await destinations(volume),
-            copy = await destinations(taskVol);
-          if (!coversDestinations(copy, source) || !coversDestinations(source, copy))
-            throw new CliAuthRetryableError('cli_auth_probe_unknown');
+          if (!(await verifyCodexCopy(db, provider, taskId, runner))) return await run();
         }
-        // Take the liveness snapshot under the same advisory lock as the
-        // claim. A competing start cannot insert a newer marker in between.
-        const active =
-          mode === 'mirror'
-            ? undefined
-            : await liveCodexClaims(
-                await db.query.cliInvocations.findMany({
-                  columns: { id: true, endedAt: true, supersededAt: true },
-                  where: and(
-                    isNotNull(schema.cliInvocations.startedAt),
-                    isNull(schema.cliInvocations.endedAt),
-                    isNull(schema.cliInvocations.supersededAt),
-                    inArray(
-                      schema.cliInvocations.taskId,
-                      db
-                        .select({ id: schema.tasks.id })
-                        .from(schema.tasks)
-                        .where(eq(schema.tasks.userId, provider.userId)),
-                    ),
-                  ),
-                }),
-              );
+        const scope = await codexScope(db, provider, runner, { taskId, invocationId }, waitMs);
         await release.assertHeld();
-        return await run({ volume, active });
+        return await run(scope);
       } finally {
         await release();
       }
@@ -2564,6 +2604,8 @@ export async function syncProviderAuthBack(
       }
     }
     if (provider.name === 'codex') {
+      if (lockWaitMs === 0 && provider.authMode === 'subscription')
+        await codexScope(db, provider, runner);
       const mirrored = await mirrorCodexCredentials(taskVol, runner);
       if (mirrored === false) {
         if (outcome) outcome.retry = true;

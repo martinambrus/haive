@@ -316,7 +316,7 @@ it.each([0, 93])(
           },
         ],
       ]);
-      expect(run).toHaveBeenCalledTimes(1);
+      expect(run).toHaveBeenCalledTimes(exitCode === 0 ? 2 : 1);
       expect(run.mock.calls[0]?.[0]).toMatchObject({
         user: 'root',
         mounts: [{ source: cliAuthVolumeName('owner', 'codex', 0) }],
