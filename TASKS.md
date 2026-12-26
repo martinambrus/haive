@@ -1803,7 +1803,7 @@ So Haive refreshes a due token before the start, under its own lock; that is bei
 
 OWNER DECISION 2026-12-26 (asked by TASKS_02): close that gap with option 2. Near expiry, a login runs one codex agent at a time: a codex run that would overlap the token's expiry waits while another codex run of the same login is active.
 
-### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+8)
+### T986 · FNF[ddev-restore-owed] · Paths that still drop a DDEV database while a restore is owed (+11)
 
 status: open · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T13:30Z · last: 2026-12-26T14:41Z · (part A, items 5, 6, 8 and 11, MERGED 2026-12-26 as PR #1775 `ccba70428`, Greptile 5/5 and CI green after a P1 fix (an unreadable DDEV config no longer admits a run onto an owed database); part B, items 1-4, 10 and 12, MERGED 2026-12-26 as PR #1779 `2f56db47d`, Greptile 5/5 and CI green; items 7 and 9 minor, still open (P3/minor, unclaimed)) · was: open · filed: 2026-12-26T08:49Z by TASKS_02@ACTIVIT21 · found: T962 driver (PR 1755), code read · kind: fix bundle · priority: P3 · PRE-EXISTING
 
@@ -1826,6 +1826,9 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 10. PRE-EXISTING, consequential: a warm start that succeeds after the version repair skips the empty-database check (`ddev-runner.ts` ~:2497).
 11. Minor, a deliberate trade-off in PR 1755: a DAG level coder or reviewer whose run never started, because the runner wait failed, ends `failed_unrecoverable` as if the agent had failed (`step-engine/dag-executor.ts` ~:1934-1941, ~:3841-3884). It is bounded and visible. Classing it transient made it re-dispatch free forever, because a never-started run is charged to no budget. Fix direction: charge such a row against the DAG infrastructure budget at those two sites only.
 12. PRE-EXISTING, consequential, found by the part A driver (PR 1775): a `ddev snapshot restore` that finishes inside a surviving runner after the worker died is never settled (`sandbox/ddev-runner.ts` ~:2960-2969). The restore stays owed over a restored database, so the next CLI pickup finds tables and refuses until Rebuild DDEV. Fix direction: record the restore as started, with its snapshot name, before the command. On recovery, if that snapshot's restore is recorded as started and the runner's lifecycle lock is free, verify that the database is non-empty, and settle it.
+13. (T998 follow-up review) A failed `docker exec` (a probe fault) on the Drupal check makes 06a skip the migration and report `passed: true` (`packages/worker/src/step-engine/steps/workflow/06a-db-migrate.ts` ~:220-232 keys on the output, not the exit code). PRE-EXISTING on main, consequential (a skipped migration reads as passed).
+14. (same) A fault on 07c's marker read runs snapshot and migrate again (`07c-ddev-reconcile.ts` ~:452-455). PRE-EXISTING, minor.
+15. (same) A fault on `ddevSafeRename`'s snapshot renames with no restore owed (`packages/worker/src/sandbox/ddev-runner.ts` ~:2090-2106); the old volume is kept until the task ends. PRE-EXISTING, minor.
 
 ### T956 · benchmark · Code-review units for the step benchmark, then the DeepPattern re-test
 
