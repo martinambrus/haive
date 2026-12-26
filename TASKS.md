@@ -1795,7 +1795,7 @@ Measured from job logs on 2026-12-26: shard 2 of `Postgres-gated tests` took 839
 
 ### T988 · FNF[admission-skip-browser] · 07 and 07b queue for a runtime slot when browser testing is skipped
 
-status: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: T981 Codex fix round 2, code read · kind: fix · priority: P3 · PRE-EXISTING
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-26T09:30Z · last: 2026-12-26T09:30Z · (driven with /codex-sonnet, validate first: runtime-capacity.md says a step is gated only if it will actually spawn a runner) · was: open · filed: 2026-12-26T09:02Z by TASKS_02@ACTIVIT21 · found: T981 Codex fix round 2, code read · kind: fix · priority: P3 · PRE-EXISTING
 
 `07-phase-2-implement.ts` ~:321 and `07b-phase-4-validate.ts` ~:675 declare `needsRuntime: 'if-serving'`, and `'if-serving'` admission (`packages/worker/src/queues/task-queue.ts` ~:3706-3740) follows `classifyRuntime` alone. So a task with a DDEV or app runtime queues for a slot at every 07/07b pass even when the person chose "Skip browser testing" or the template has `browserTesting` off. Whether 07/07b boot the runtime for other reasons (tests that need the app) must be checked first; if they do, this is by design. T981 gives their desktop bring-up the skip check, not the admission. Needs a careful read of runtime admission (`docs/architecture/runtime-capacity.md`).
 
