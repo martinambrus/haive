@@ -3,6 +3,8 @@ import {
   isCommittedSnapshotFailure,
 } from '../src/repo/committed-snapshot.js';
 import { randomBytes } from 'node:crypto';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
@@ -118,6 +120,7 @@ function fakeDb(opts: {
   supersededBeforeStart?: boolean;
   /** Budget latch refuses the first CAS, then Resume clears it before the task re-read. */
   budgetRefusedBeforeStart?: boolean;
+  wonDuringWait?: 'started_at' | 'ended_at' | 'superseded_at';
   finalized?: boolean;
   started?: boolean;
   /** The task returned with each read of the run. */
@@ -164,9 +167,16 @@ function fakeDb(opts: {
           if (start && opts.supersededBeforeStart) superseded = true;
           const budgetRefusal = start && opts.budgetRefusedBeforeStart && !budgetRefused;
           if (budgetRefusal) budgetRefused = true;
+          const lostWait =
+            opts.wonDuringWait &&
+            tableNameOf(table) === 'cli_invocations' &&
+            set.exitCode === -1 &&
+            new PgDialect()
+              .sqlToQuery(where as SQL)
+              .sql.includes(`"${opts.wonDuringWait}" is null`);
           const landed =
             start || (tableNameOf(table) === 'cli_invocations' && set.exitCode === -1)
-              ? opts.supersededBeforeStart || budgetRefusal
+              ? (start && opts.supersededBeforeStart) || budgetRefusal || lostWait
                 ? []
                 : [{ id: RUN }]
               : tableNameOf(table) === 'task_steps' && opts.stepOwned
@@ -1032,21 +1042,24 @@ describe('runner replacement before CLI execution', () => {
     }
   });
 
-  it('does not resume or fail the mining row if Stop won during the wait', async () => {
-    const { db, writes } = fakeDb({ supersededBeforeStart: true });
-    const wait = vi
-      .spyOn(runners, 'whileTaskRunnersBusy')
-      .mockRejectedValueOnce(new runners.RunnerWaitError());
-    try {
-      await handleCliExecJob(db, base);
-      expect(miningWrites(writes)).toEqual([]);
-      expect(stubs.publishCliExit).not.toHaveBeenCalled();
-      expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
-      expect(stubs.executeByKind).not.toHaveBeenCalled();
-    } finally {
-      wait.mockRestore();
-    }
-  });
+  it.each(['started_at', 'ended_at', 'superseded_at'] as const)(
+    'loses the wait failure update when %s changed',
+    async (wonDuringWait) => {
+      const { db, writes } = fakeDb({ wonDuringWait });
+      const wait = vi
+        .spyOn(runners, 'whileTaskRunnersBusy')
+        .mockRejectedValueOnce(new runners.RunnerWaitError());
+      try {
+        await handleCliExecJob(db, base);
+        expect(miningWrites(writes)).toEqual([]);
+        expect(stubs.publishCliExit).not.toHaveBeenCalled();
+        expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+      } finally {
+        wait.mockRestore();
+      }
+    },
+  );
 
   it('does not finalize an already started row on a redelivered wait failure', async () => {
     const { db, writes } = fakeDb({ started: true });

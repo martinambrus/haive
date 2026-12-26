@@ -77,12 +77,20 @@ vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 import { configService, ddevRunnerName, RUNNER_SUBPATH_LABEL, taskHostPort } from '@haive/shared';
 import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
 import {
+  ddevExec,
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
   ensureDdevStarted,
   retireDdevRunner,
 } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
+
+import {
+  withRunnerReplacement,
+  whileTaskRunnersBusy,
+  RunnerWaitError,
+  beginRunnerReplacement,
+} from './runner-activity.js';
 
 const task = 'progress-fixture';
 const subpath = 'user/repo';
@@ -518,4 +526,68 @@ it('refuses to recreate such a runner for updated mounts', async () => {
   await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
 
   expect(verbs()).not.toContain('rm');
+});
+
+it.each(['checkout removal', 'warm start', 'serving restore'])(
+  'fences CLI pickup during recovery at %s',
+  async (phase) => {
+    h.direct = false;
+    h.checkout = phase !== 'checkout removal';
+    h.project = phase === 'warm start' ? 'stopped' : 'running';
+    h.owed = 'saved';
+    counting('3');
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'stop' || args.at(-1)?.includes('ddev start')) {
+        reached.resolve();
+        await release.promise;
+        throw new Error('interrupted');
+      }
+      return docker(bin, args);
+    });
+    if (phase === 'serving restore') {
+      const spawn = h.spawn.getMockImplementation()!;
+      h.spawn.mockImplementation((...args) => {
+        reached.resolve();
+        return spawn(...args);
+      });
+    }
+    const boot = withRunnerReplacement(task, async () => {
+      await ensureDdevStarted(task, subpath).catch(() => undefined);
+      return false;
+    });
+    await Promise.race([
+      reached.promise,
+      boot.then(() => {
+        throw new Error('missed recovery');
+      }),
+    ]);
+    const run = vi.fn(async () => {});
+    const pickup = whileTaskRunnersBusy(task, run).catch((err: unknown) => err);
+    release.resolve();
+    await boot;
+    expect(await pickup).toBeInstanceOf(RunnerWaitError);
+    expect(run).not.toHaveBeenCalled();
+  },
+);
+
+it('returns a ddevExec failure without running a command after a failed replacement', async () => {
+  const ready = Promise.withResolvers<boolean>();
+  const boot = withRunnerReplacement(task, () => {
+    beginRunnerReplacement(task);
+    return ready.promise;
+  });
+  const result = ddevExec(
+    { container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
+    'status',
+  );
+  ready.resolve(false);
+  await expect(result).resolves.toEqual({
+    exitCode: 1,
+    output: expect.stringContaining('Command was not run'),
+  });
+  await boot;
+  expect(h.exec).not.toHaveBeenCalled();
 });
